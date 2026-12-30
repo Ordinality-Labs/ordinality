@@ -10,8 +10,10 @@ from playwright.sync_api import sync_playwright
 
 try:
     from docs.prototypes.browser_test_harness import serve_prototypes
+    from docs.prototypes.focus_manager_workbench_cli_flows import verify_workbench_cli_controls
 except ModuleNotFoundError:
     from browser_test_harness import serve_prototypes
+    from focus_manager_workbench_cli_flows import verify_workbench_cli_controls
 
 
 def get_active_info(page) -> dict[str, object]:
@@ -617,22 +619,20 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
     page.goto(f"http://127.0.0.1:{port}/index.html#offline-proofs", wait_until="load")
     assert_focus_manager_loaded(page, "index.html#offline-proofs (more-views)")
 
-    menu = page.locator("#more-views-menu")
-    summary = page.locator("#more-views-menu > summary")
-    proof_link = page.locator("a#proof-link-change-id")
-    assert proof_link.count() == 1, "Expected a#proof-link-change-id on #offline-proofs"
+    menu, summary = page.locator("#more-views-menu"), page.locator("#more-views-menu > summary")
+    # button#proof-meta-file-btn sits under the open #more-views-menu popover (SC 2.4.11 Note 2).
+    proof_target = page.locator("button#proof-meta-file-btn")
+    assert proof_target.count() == 1, "Expected button#proof-meta-file-btn on #offline-proofs"
 
     def is_element_unobscured(selector: str) -> dict[str, object]:
         return page.evaluate(
             """(sel) => {
                 const el = document.querySelector(sel);
                 if (!el) return { found: false };
-                const r = el.getBoundingClientRect();
-                const cx = Math.round(r.left + r.width / 2);
-                const cy = Math.round(r.top + r.height / 2);
-                const topEl = document.elementFromPoint(cx, cy);
-                const menuEl = document.getElementById('more-views-menu');
-                const popover = document.querySelector('#more-views-menu .more-views-popover');
+                const r = el.getBoundingClientRect(), cy = Math.round(r.top + r.height / 2);
+                const d = Math.min(4, r.width / 4), els = [r.left + d, r.left + r.width / 2, r.right - d].map((x) => document.elementFromPoint(Math.round(x), cy));
+                const topEl = els.find((t) => !(t && (t === el || el.contains(t)))) ?? els[1];
+                const menuEl = document.getElementById('more-views-menu'), popover = document.querySelector('#more-views-menu .more-views-popover');
                 const popoverHidden = Boolean(menuEl && !menuEl.open) && (
                     !popover || (typeof popover.checkVisibility === 'function'
                         ? !popover.checkVisibility()
@@ -641,7 +641,7 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
                 return {
                     found: true,
                     visible: r.width > 0 && r.height > 0,
-                    unobscured: Boolean(topEl && (topEl === el || el.contains(topEl))),
+                    unobscured: els.every((t) => Boolean(t && (t === el || el.contains(t)))),
                     topTag: topEl ? topEl.tagName : null,
                     topClass: topEl && typeof topEl.className === 'string' ? topEl.className : null,
                     popoverHidden,
@@ -650,7 +650,7 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
             selector,
         )
 
-    # Flow 18a: Tab exit forward closes #more-views-menu and leaves a#proof-link-change-id unobscured
+    # Flow 18a: Tab exit forward closes #more-views-menu and leaves button#proof-meta-file-btn unobscured
     activate_with_keyboard(page, summary, "Enter")
     assert menu.evaluate("el => el.open"), "Expected #more-views-menu to open via Enter on summary"
     menu_item_count = page.locator("#more-views-menu .more-views-popover .nav-tab").count()
@@ -664,10 +664,10 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
     assert not info["isBody"], f"Tab exit from #more-views-menu dropped focus to BODY: {info}"
     assert info["tag"] != "SUMMARY", f"Tab exit should not pull focus back to summary: {info}"
 
-    proof_link.focus()
-    vis = is_element_unobscured("a#proof-link-change-id")
+    proof_target.focus()
+    vis = is_element_unobscured("button#proof-meta-file-btn")
     assert vis["visible"] and vis["unobscured"] and vis["popoverHidden"], (
-        f"Expected a#proof-link-change-id to remain visible and unobscured after Tab exit: {vis}"
+        f"Expected button#proof-meta-file-btn to remain visible and unobscured after Tab exit: {vis}"
     )
 
     if screenshots_dir is not None:
@@ -706,8 +706,8 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
     page.evaluate(
         """() => {
             const m = document.getElementById('more-views-menu');
-            const link = document.getElementById('proof-link-change-id');
-            link.focus();
+            const target = document.getElementById('proof-meta-file-btn');
+            target.focus();
             m.open = true;
         }"""
     )
@@ -725,20 +725,20 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
         }""",
         timeout=5000,
     )
-    assert get_active_info(page)["id"] == "proof-link-change-id"
-    pre_vis = is_element_unobscured("a#proof-link-change-id")
+    assert get_active_info(page)["id"] == "proof-meta-file-btn"
+    pre_vis = is_element_unobscured("button#proof-meta-file-btn")
     assert not pre_vis["unobscured"], (
-        f"Expected open #more-views-menu to obscure a#proof-link-change-id before Escape: {pre_vis}"
+        f"Expected open #more-views-menu to obscure button#proof-meta-file-btn before Escape: {pre_vis}"
     )
     page.keyboard.press("Escape")
     assert not menu.evaluate("el => el.open"), "Expected Escape from outside to close #more-views-menu"
     info = get_active_info(page)
-    assert info["id"] == "proof-link-change-id", (
-        f"Expected Escape from outside to preserve focus on a#proof-link-change-id, got {info}"
+    assert info["id"] == "proof-meta-file-btn", (
+        f"Expected Escape from outside to preserve focus on button#proof-meta-file-btn, got {info}"
     )
-    vis = is_element_unobscured("a#proof-link-change-id")
+    vis = is_element_unobscured("button#proof-meta-file-btn")
     assert vis["visible"] and vis["unobscured"] and vis["popoverHidden"], (
-        f"Expected a#proof-link-change-id to be visible and unobscured after Escape: {vis}"
+        f"Expected button#proof-meta-file-btn to be visible and unobscured after Escape: {vis}"
     )
 
     # Flow 18e: Outside pointer click closes #more-views-menu
@@ -796,11 +796,9 @@ def verify_list_renderer_focus(browser, port: int, screenshots_dir: Path | None)
     assert first_shelf_id, "Expected first .patch-shelf-name-btn to have data-shelf-id"
     info = activate_with_keyboard(page, first_shelf, "Enter")
     assert not info["isBody"], f"Patch Shelf expand dropped focus to BODY: {info}"
-    assert (
-        info["dataShelfId"] == first_shelf_id
-        and info["dataShelfControl"] == "toggle"
-        and info["ariaExpanded"] == "true"
-    ), f"Expected focus on expanded toggle {first_shelf_id}, got {info}"
+    assert info["dataShelfId"] == first_shelf_id and info["dataShelfControl"] == "toggle" and info["ariaExpanded"] == "true", (
+        f"Expected focus on expanded toggle {first_shelf_id}, got {info}"
+    )
     assert info["hasIndicator"], f"Missing visible focus indicator on .patch-shelf-name-btn: {info}"
 
     if screenshots_dir is not None:
@@ -824,8 +822,7 @@ def verify_list_renderer_focus(browser, port: int, screenshots_dir: Path | None)
     assert not info["isBody"], f"Patch Shelf collapse dropped focus to BODY: {info}"
     assert (
         info["dataShelfId"] == first_shelf_id
-        and info["dataShelfControl"] == "toggle"
-        and info["ariaExpanded"] == "false"
+        and info["dataShelfControl"] == "toggle" and info["ariaExpanded"] == "false"
     ), f"Expected focus on collapsed toggle {first_shelf_id}, got {info}"
 
     # Quick Pop removes first entry and moves focus to the next remaining .patch-shelf-name-btn
@@ -928,6 +925,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             verify_extended_views(browser, port, screenshots_dir)
             verify_more_views_menu_dismissal(browser, port, screenshots_dir)
             verify_list_renderer_focus(browser, port, screenshots_dir)
+            verify_workbench_cli_controls(browser, port, screenshots_dir)
             browser.close()
 
 
@@ -936,7 +934,7 @@ def main() -> int:
     parser.add_argument("--screenshots-dir", type=Path, default=None)
     args = parser.parse_args()
     run_verification(args.screenshots_dir)
-    print("PASS: all 21 keyboard focus-preservation, focus-handoff, menu-dismissal, and list-renderer flows succeeded.")
+    print("PASS: all 24 keyboard focus-preservation, focus-handoff, menu-dismissal, and workbench CLI flows succeeded.")
     return 0
 
 

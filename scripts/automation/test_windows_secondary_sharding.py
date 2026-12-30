@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -37,6 +38,22 @@ def _job_body(workflow_text: str, job_name: str) -> str:
     )
     assert match is not None, f"missing job {job_name} in check.yml"
     return match.group(1)
+
+
+def _parse_combined_default_filter(toml_text: str) -> set[tuple[str, str]]:
+    profile = tomllib.loads(toml_text)["profile"]["ci-windows-shard-combined"]
+    assert profile["inherits"] == "ci-windows-shard"
+    expr = profile["default-filter"]
+    if expr == "none()":
+        return set()
+    clause_re = re.compile(r"\(binary_id\(=([^)]+)\)\s*&\s*\((test\(=[^)]+\)(?:\s*\|\s*test\(=[^)]+\))*)\)\)")
+    pairs = {
+        (m.group(1), tm.group(1))
+        for m in clause_re.finditer(expr)
+        for tm in re.finditer(r"test\(=([^)]+)\)", m.group(2))
+    }
+    assert pairs, f"Failed to parse any tests from default-filter: {expr!r}"
+    return pairs
 
 
 class CheckPs1SecondaryShardingTest(unittest.TestCase):
@@ -72,6 +89,11 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
         )
         self.assertIn('} elseif ($CiLane -eq "NoDefaultTests") {', text)
         self.assertIn("function Get-NoDefaultLibArchivePath([string]$archivePath)", text)
+        self.assertIn("function Get-NoDefaultLibJunitPath([string]$junitPath)", text)
+        self.assertIn(
+            "[string]$ArchiveFile = $script:ArchiveFile, [string]$JunitOutput = $script:JunitOutput",
+            text,
+        )
         self.assertIn(
             'Invoke-NextestArchive "cargo nextest archive (no default features, lib)" (@("--archive-file", $noDefaultLibArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimLib + @("--lib"))',
             text,
@@ -84,12 +106,21 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
             '$noDefaultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")',
             text,
         )
+        self.assertIn('if ($ArchiveFile -ne "" -and $CiShard -ne 0) {', text)
         self.assertIn(
-            "cargo-nextest nextest run --archive-file $noDefaultLibArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @noDefaultPartitionArgs -E 'test(backend_)'",
+            'Invoke-WeightedArchiveShard -WorkPrefix "nextest-no-default-lib-extract-" -ConfigName "nextest-no-default-lib-shard.toml" -LogLabel "NoDefaultTests lib shard" -StepLabel "cargo nextest run (archive, no default features, lib backend_ tests)$nextestShardSuffix" -ListFailLabel "cargo nextest list (archive, no default features, lib backend_ tests)$nextestShardSuffix" -ListFilterArgs @("-E", "test(backend_)") -ArchiveFile $noDefaultLibArchiveFile -JunitOutput $noDefaultLibJunitOutput',
             text,
         )
         self.assertIn(
-            "cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @noDefaultPartitionArgs -E 'test(backend_)'",
+            'Invoke-WeightedArchiveShard -WorkPrefix "nextest-no-default-int-extract-" -ConfigName "nextest-no-default-int-shard.toml" -LogLabel "NoDefaultTests integration shard" -StepLabel "cargo nextest run (archive, no default features, integration backend_ tests)$nextestShardSuffix" -ListFailLabel "cargo nextest list (archive, no default features, integration backend_ tests)$nextestShardSuffix" -ListFilterArgs @("-E", "test(backend_)") -ArchiveFile $ArchiveFile -JunitOutput $JunitOutput',
+            text,
+        )
+        self.assertIn(
+            "cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimLib --lib -E 'test(backend_)'",
+            text,
+        )
+        self.assertIn(
+            "cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimTests --test integration --test unit_backend --test backend_integration -E 'test(backend_)'",
             text,
         )
         self.assertIn(
@@ -211,61 +242,76 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
         self.assertEqual(len([c for c in invocations if c[:1] == ["test"]]), 2, invocations)
         self.assertNotIn('"packages"', active_units_path.read_text(encoding="utf-8"))
 
-    @unittest.skipUnless(
-        shutil.which("pwsh"),
-        "pwsh is required to execute scripts/check.ps1",
-    )
-    def test_ci_lane_no_default_archive_shard_runs_partition_via_cargo_nextest(self) -> None:
+    @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")
+    def test_ci_lane_no_default_archive_shard_runs_weighted_partition_and_exports_junit(self) -> None:
         bin_dir = self.tmp_root / "no_default_shard_bin"
         bin_dir.mkdir()
-        log_path = self.tmp_root / "no-default-shard-invocations.jsonl"
+        lib_suites = {
+            "pqvcs-sign::lib": ("pqvcs-sign", ["backend_tests::sign_roundtrip", "backend_tests::verify_signature", "backend_tests::key_derivation", "backend_tests::context_reject"]),
+            "pqvcs-keystore::lib": ("pqvcs-keystore", ["backend_tests::keystore_wrap", "backend_tests::keystore_unwrap"]),
+        }
+        int_suites = {
+            "pqvcs-cli::backend_integration": ("pqvcs-cli", ["backend_prop_no_panic::prop_case_a", "backend_agent_scope::scope_case_a", "backend_agent_timeout_revert::timeout_case_a", "backend_ops::ops_case_a"]),
+            "pqvcs-kernel::integration": ("pqvcs-kernel", ["backend_prop_signing::sign_case_a", "backend_prop_verify::verify_case_a"]),
+        }
+        lib_payload_path, int_payload_path = self.tmp_root / "lib-list.json", self.tmp_root / "int-list.json"
+        for payload_path, suites in ((lib_payload_path, lib_suites), (int_payload_path, int_suites)):
+            payload_path.write_text(json.dumps({"rust-suites": {bid: {"package-name": pkg, "binary-id": bid, "status": "listed", "testcases": {n: {"filter-match": {"status": "matches"}} for n in names}} for bid, (pkg, names) in suites.items()}}), encoding="utf-8")
         nextest_stub = textwrap.dedent(
-            """\
-            import json
-            import os
-            import sys
+            f"""\
+            import json, os, sys
             from pathlib import Path
-
+            args = sys.argv[1:]
             log_file = Path(os.environ["STUB_CARGO_LOG"])
-            with log_file.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(sys.argv[1:]) + "\\n")
-            print("Summary [ 0.010s] 1 test run: 1 passed, 0 skipped")
+            if args[:2] == ["nextest", "list"]:
+                archive_arg = args[args.index("--archive-file") + 1]
+                meta_dir = Path(args[args.index("--extract-to") + 1]) / "target" / "nextest"
+                meta_dir.mkdir(parents=True, exist_ok=True)
+                (meta_dir / "cargo-metadata.json").write_text("{{}}", encoding="utf-8")
+                (meta_dir / "binaries-metadata.json").write_text("{{}}", encoding="utf-8")
+                is_lib = archive_arg.endswith(("-lib.tar.zst", "-lib-archive.tar.zst"))
+                payload = Path({str(lib_payload_path)!r} if is_lib else {str(int_payload_path)!r}).read_text(encoding="utf-8")
+                with log_file.open("a", encoding="utf-8") as h: h.write(json.dumps({{"op": "list", "args": args, "archive": archive_arg}}) + "\\n")
+                print(payload); raise SystemExit(0)
+            if args[:2] == ["nextest", "run"]:
+                cfg_path = Path(args[args.index("--config-file") + 1])
+                junit_path = Path(args[args.index("--target-dir-remap") + 1]) / "nextest" / "ci-windows-shard-combined" / "junit.xml"
+                junit_path.parent.mkdir(parents=True, exist_ok=True)
+                label = "lib" if "lib" in cfg_path.name else "int"
+                junit_path.write_text(f'<testsuites name="nextest-run-{{label}}"></testsuites>\\n', encoding="utf-8")
+                with log_file.open("a", encoding="utf-8") as h: h.write(json.dumps({{"op": "run", "args": args, "config": cfg_path.read_text(encoding="utf-8"), "label": label}}) + "\\n")
+                print("Summary [ 0.010s] 1 test run: 1 passed, 0 skipped"); raise SystemExit(0)
             raise SystemExit(0)
             """
         )
         _write_stub_binary(bin_dir, "cargo-nextest", nextest_stub)
-        archive_path = self.tmp_root / "no-default-shard.tar.zst"
-        lib_archive_path = self.tmp_root / "no-default-shard-lib.tar.zst"
+        archive_path, lib_archive_path = self.tmp_root / "no-default-shard.tar.zst", self.tmp_root / "no-default-shard-lib.tar.zst"
         archive_path.write_bytes(b"stub-nextest-archive")
         lib_archive_path.write_bytes(b"stub-nextest-lib-archive")
-
-        proc = self._run_check_ps1(
-            bin_dir,
-            log_path,
-            [
-                "-CiLane",
-                "NoDefaultTests",
-                "-CiShard",
-                "2",
-                "-CiShardCount",
-                "2",
-                "-ArchiveFile",
-                str(archive_path),
-            ],
-        )
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        invocations = [
-            json.loads(line)
-            for line in log_path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
-        self.assertEqual(len(invocations), 2, invocations)
-        for cmd, expected_archive in zip(invocations, (lib_archive_path, archive_path)):
-            self.assertEqual(cmd[:2], ["nextest", "run"])
-            self.assertEqual(cmd[cmd.index("--archive-file") + 1], str(expected_archive))
-            self.assertIn("--partition", cmd)
-            self.assertIn("count:2/2", cmd)
-            self.assertIn("test(backend_)", cmd)
+        assigned_lib: list[tuple[str, str]] = []
+        assigned_int: list[tuple[str, str]] = []
+        for shard in (1, 2):
+            log_path = self.tmp_root / f"no-default-shard-{shard}.jsonl"
+            junit_out = self.tmp_root / "junit" / f"windows-no-default-shard-{shard}-junit.xml"
+            lib_junit_out = self.tmp_root / "junit" / f"windows-no-default-shard-{shard}-lib-junit.xml"
+            proc = self._run_check_ps1(bin_dir, log_path, ["-CiLane", "NoDefaultTests", "-CiShard", str(shard), "-CiShardCount", "2", "-ArchiveFile", str(archive_path), "-JunitOutput", str(junit_out)])
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn(f"NoDefaultTests lib shard {shard}/2 bin-packed:", proc.stdout)
+            self.assertIn(f"NoDefaultTests integration shard {shard}/2 bin-packed:", proc.stdout)
+            self.assertTrue(lib_junit_out.is_file() and junit_out.is_file())
+            self.assertIn("nextest-run-lib", lib_junit_out.read_text(encoding="utf-8"))
+            self.assertIn("nextest-run-int", junit_out.read_text(encoding="utf-8"))
+            records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertEqual([r["op"] for r in records], ["list", "run", "list", "run"], records)
+            self.assertEqual((records[0]["archive"], records[2]["archive"]), (str(lib_archive_path), str(archive_path)))
+            for list_rec in (records[0], records[2]):
+                self.assertIn("-E", list_rec["args"]); self.assertIn("test(backend_)", list_rec["args"]); self.assertNotIn("--partition", list_rec["args"])
+            assigned_lib.extend(_parse_combined_default_filter(records[1]["config"]))
+            assigned_int.extend(_parse_combined_default_filter(records[3]["config"]))
+        expected_lib = [(b, n) for b, (_pkg, names) in lib_suites.items() for n in names]
+        expected_int = [(b, n) for b, (_pkg, names) in int_suites.items() for n in names]
+        self.assertEqual((len(assigned_lib), sorted(assigned_lib)), (len(expected_lib), sorted(expected_lib)))
+        self.assertEqual((len(assigned_int), sorted(assigned_int)), (len(expected_int), sorted(expected_int)))
 
 
 @unittest.skipUnless(
@@ -464,7 +510,20 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
         self.assertIn("shard: [1, 2]", no_default_shard)
         self.assertIn("name: windows-NoDefaultTests-archive", no_default_shard)
         self.assertIn(
-            'run: ./scripts/check.ps1 -CiLane NoDefaultTests -CiShard ${{ matrix.shard }} -CiShardCount 2 -ArchiveFile "$env:RUNNER_TEMP\\windows-NoDefaultTests-archive.tar.zst"',
+            'run: ./scripts/check.ps1 -CiLane NoDefaultTests -CiShard ${{ matrix.shard }} -CiShardCount 2 -ArchiveFile "$env:RUNNER_TEMP\\windows-NoDefaultTests-archive.tar.zst" -JunitOutput "$env:RUNNER_TEMP\\windows-no-default-shard-${{ matrix.shard }}-junit.xml"',
+            no_default_shard,
+        )
+        self.assertIn(
+            "name: Upload Windows NoDefaultTests shard JUnit XML (shard ${{ matrix.shard }}/2)",
+            no_default_shard,
+        )
+        self.assertIn("name: windows-shard-junit-no-default-${{ matrix.shard }}", no_default_shard)
+        self.assertIn(
+            "${{ runner.temp }}/windows-no-default-shard-${{ matrix.shard }}-lib-junit.xml",
+            no_default_shard,
+        )
+        self.assertIn(
+            "${{ runner.temp }}/windows-no-default-shard-${{ matrix.shard }}-junit.xml",
             no_default_shard,
         )
         self.assertNotIn("Swatinem/rust-cache", no_default_shard)
@@ -513,6 +572,10 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
             "WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT": "skipped",
             "WINDOWS_SHARD_RESULT": "success",
             "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped",
+            "SCOPE_ORD_TUI": "false",
+            "WINDOWS_ORD_TUI_RESULT": "skipped",
+            "SCOPE_VSCODE_EXTENSION": "false",
+            "WINDOWS_VSCODE_EXTENSION_RESULT": "skipped",
         }
         cases = (
             (

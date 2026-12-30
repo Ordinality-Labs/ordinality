@@ -57,6 +57,13 @@ history or Git moves.
   this run only (explicit `--deny-path` flags on the command line still apply).
 - `--allow-expired-exit`: preserve the child process exit status even if the
   delegation expires before the run closes.
+- `--isolated`: provision and run inside an isolated ephemeral secondary
+  workspace under `.ord/agent-workspaces/<name>` (and a linked Git worktree
+  when colocated), leaving the caller's working copy untouched.
+- `--workspace <name>`: explicit name for the isolated workspace provisioned
+  by `--isolated` (requires `--isolated`; defaults to `agent-<run_prefix>`).
+- `--base <rev>`: base revision for the isolated workspace provisioned by
+  `--isolated` (requires `--isolated`; defaults to `@-`, or the initial root).
 
 ### Accepted vs. refused edits
 
@@ -241,7 +248,9 @@ alignment, separates shared paths from per-run unique paths, and emits
 deterministic `ordinality.cli.v1` JSON when `--json` is passed. `ord agent promote`
 refuses active or dead runs, keeps all losing runs intact in the signed
 operation log (recording `--discard` only in local `.ord/runs/<run_id>/metadata`),
-and never deletes secondary workspaces automatically.
+automatically removes ephemeral workspaces created by `ord agent --isolated`
+for the promoted and `--discard` runs (unless `--keep-workspaces` is passed),
+and never deletes user-managed workspaces created with `ord workspace add`.
 
 ---
 
@@ -249,15 +258,35 @@ and never deletes secondary workspaces automatically.
 
 A single working copy can only hold one set of edits at a time. To run multiple
 coding agents in parallel against the same repository without lock contention
-or mixed attribution, create secondary linked workspaces with `ord workspace`.
+or mixed attribution, either pass `--isolated` directly to `ord agent` or
+create persistent linked workspaces with `ord workspace`.
 
 Each workspace keeps its own working-copy lock and state (`wc-state`,
 `wc-rev`, `checkout-pending`) while sharing the primary repository's object
 store (`.ord/objects`), signed operation log (`.ord/oplog`), signers, and run
-records. In a colocated Git repository, `ord workspace add` also creates or
-attaches a linked Git worktree.
+records. In a colocated Git repository, both `ord agent --isolated` and
+`ord workspace add` also create or attach a linked Git worktree.
 
-### Creating and listing workspaces
+### Single-flag isolated runs
+
+For one-off or competing agent attempts, pass `--isolated` to provision a
+managed ephemeral workspace under `.ord/agent-workspaces/<name>`, execute the
+agent inside it, and leave your primary working copy untouched:
+
+```console
+$ ord agent --isolated --name attempt-a -- ./run-agent-a.sh
+$ ord agent --isolated --workspace exp-b --base @- --name attempt-b -- ./run-agent-b.sh
+$ ord agent compare <run-a> <run-b>
+$ ord agent promote <run-a> --save -m "Adopt winning fix" --discard <run-b>
+```
+
+When `ord agent promote` succeeds, it automatically removes the ephemeral
+workspaces belonging to the promoted run and any `--discard` runs (pass
+`--keep-workspaces` to retain them, or `--dry-run` to preview what will be
+removed). Manually created `ord workspace add` workspaces are never removed
+automatically.
+
+### Creating and listing persistent workspaces
 
 ```console
 $ ord workspace add ../agent-docs --name docs
@@ -350,15 +379,51 @@ $ ord undo --run <run-prefix> --yes
 
 ## 5. Connecting MCP clients (`ord-mcp` stdio sidecar)
 
-If your coding client supports the Model Context Protocol (MCP), build and run
+If your coding client supports the Model Context Protocol (MCP), install and run
 the standalone `ord-mcp` stdio sidecar (`sidecars/ord-mcp/`) instead of wrapping
 raw shell commands. `ord-mcp` invokes `ord -C <repo> --lock-timeout <duration>
 --no-pager --json` over the `ordinality.cli.v1` contract, exposes typed JSON
 Schemas with MCP safety annotations (`readOnlyHint`, `destructiveHint`,
-`idempotentHint`), and propagates `ORD_AGENT_RUN`, `ORD_AGENT_KEY`, and
-`ORD_NON_INTERACTIVE=1` to child `ord` processes.
+`idempotentHint`, `openWorldHint`), provides read-only MCP resources
+(`ord://context`, `ord://status`, `ord://branches`, `ord://conflicts`,
+`ord://agent/policy`, `ord://log/recent`) and guided workflow prompts
+(`resolve_conflicts`, `review_agent_run`, `check_pr_readiness`), and propagates
+`ORD_AGENT_RUN`, `ORD_AGENT_KEY`, and `ORD_NON_INTERACTIVE=1` to child `ord`
+processes.
 
-Build the sidecar from source:
+### Installing `ord-mcp`
+
+Prebuilt binaries are published alongside `ord` for Linux, macOS, and Windows:
+
+- **Homebrew (macOS and Linux)** — `ord-mcp` is installed automatically with the
+  `ordinality` formula:
+
+  ```console
+  $ brew install Ordinality-Labs/tap/ordinality
+  ```
+
+- **Shell installer (Linux and macOS)**:
+
+  ```console
+  $ ./scripts/install-ord.sh --with-mcp
+  ```
+
+- **PowerShell installer (Windows)**:
+
+  ```powershell
+  pwsh scripts/install-ord.ps1 -WithMcp
+  ```
+
+- **GitHub Releases**: download the matching `ord-mcp-<tag>-<target>.tar.gz` or
+  `.zip` archive and verify its checksum against `SHA256SUMS`.
+
+Verify the installed binary:
+
+```console
+$ ord-mcp --version --json
+```
+
+If you prefer to build the sidecar from source:
 
 ```console
 $ cargo build --release --manifest-path sidecars/ord-mcp/Cargo.toml

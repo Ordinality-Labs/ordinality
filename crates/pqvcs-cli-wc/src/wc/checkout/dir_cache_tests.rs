@@ -217,20 +217,42 @@ fn dir_fd_cache_lru_order_eviction_counts_and_emfile_shrink_retry() {
     // and inserts the new entry while keeping len <= shrunk cap.
     let mut cache2 = DirFdCache::new(&wc_root, 8, NameFolding::default()).unwrap();
     checkout_probe::reset();
-    for i in 0..6 {
-        let name = format!("d{i}");
-        assert!(matches!(
-            cache2.resolve(&wc_root, name.as_bytes()).unwrap(),
-            DirLookup::Dir(_)
-        ));
-    }
-    assert_eq!(cache2.len(), 6);
-    assert_eq!(cache2.cap(), 8);
 
     #[cfg(target_os = "linux")]
-    let fd_count = || fs::read_dir("/proc/self/fd").unwrap().count();
+    let mut tracked_fds: Vec<(std::os::fd::RawFd, u64, u64)> = Vec::new();
     #[cfg(target_os = "linux")]
-    let fds_before_emfile = fd_count();
+    let assert_fd_not_bound_to = |raw_fd: std::os::fd::RawFd, dev: u64, ino: u64, label: &str| {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(meta) = fs::metadata(format!("/proc/self/fd/{raw_fd}")) {
+            assert_ne!(
+                (meta.dev(), meta.ino()),
+                (dev, ino),
+                "evicted FD {raw_fd} for {label} must not remain open to its original directory"
+            );
+        }
+    };
+
+    for i in 0..6 {
+        let name = format!("d{i}");
+        let lookup = cache2.resolve(&wc_root, name.as_bytes()).unwrap();
+        let DirLookup::Dir(fd) = lookup else {
+            panic!("expected DirLookup::Dir for {name}");
+        };
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::fs::MetadataExt;
+            let raw_fd = fd.as_raw_fd();
+            let meta = fs::metadata(format!("/proc/self/fd/{raw_fd}")).unwrap();
+            tracked_fds.push((raw_fd, meta.dev(), meta.ino()));
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = fd;
+    }
+    assert_eq!(cache2.len(), 6);
+    assert_eq!(cache2.live_slot_count(), 6);
+    assert_eq!(cache2.cap(), 8);
+    assert_eq!(checkout_probe::counts().dir_fd_drops, 0);
 
     checkout_probe::set_next_dir_open_errno(Some(rustix::io::Errno::MFILE));
     assert!(matches!(
@@ -243,23 +265,30 @@ fn dir_fd_cache_lru_order_eviction_counts_and_emfile_shrink_retry() {
         "cap should shrink to half the cached count"
     );
     assert_eq!(cache2.len(), 3, "len must stay within shrunk cap");
+    assert_eq!(
+        cache2.live_slot_count(),
+        cache2.len(),
+        "evicted slots must be cleared to None immediately"
+    );
     assert!(cache2.contains(b"d6"));
     assert!(!cache2.contains(b"d0"));
     assert!(!cache2.contains(b"d1"));
     assert!(!cache2.contains(b"d2"));
+    assert!(!cache2.contains(b"d3"));
     assert_eq!(
         checkout_probe::counts().dir_fd_evictions,
         4,
         "3 evicted on EMFILE + 1 evicted on inserting d6 into shrunk cap=3"
     );
+    assert_eq!(
+        checkout_probe::counts().dir_fd_drops,
+        4,
+        "all 4 evicted OwnedFds must be dropped immediately on EMFILE shrink-and-retry"
+    );
 
     #[cfg(target_os = "linux")]
-    {
-        let fds_after_emfile = fd_count();
-        assert!(
-            fds_after_emfile <= fds_before_emfile,
-            "evicted FDs must be closed without leaking: before={fds_before_emfile}, after={fds_after_emfile}"
-        );
+    for (idx, &(raw_fd, dev, ino)) in tracked_fds.iter().take(4).enumerate() {
+        assert_fd_not_bound_to(raw_fd, dev, ino, &format!("d{idx}"));
     }
 
     // Verify ENFILE also shrinks cap further (3 -> evict 1 -> cap=2) and retries.
@@ -270,7 +299,30 @@ fn dir_fd_cache_lru_order_eviction_counts_and_emfile_shrink_retry() {
     ));
     assert_eq!(cache2.cap(), 2);
     assert_eq!(cache2.len(), 2);
+    assert_eq!(
+        cache2.live_slot_count(),
+        cache2.len(),
+        "evicted slots must be cleared to None immediately on ENFILE"
+    );
+    assert!(!cache2.contains(b"d4"));
+    assert!(!cache2.contains(b"d5"));
+    assert!(cache2.contains(b"d6"));
     assert!(cache2.contains(b"d7"));
+    assert_eq!(
+        checkout_probe::counts().dir_fd_evictions,
+        6,
+        "1 evicted on ENFILE + 1 evicted on inserting d7 into shrunk cap=2"
+    );
+    assert_eq!(
+        checkout_probe::counts().dir_fd_drops,
+        6,
+        "all 2 newly evicted OwnedFds must be dropped immediately on ENFILE shrink-and-retry"
+    );
+
+    #[cfg(target_os = "linux")]
+    for (offset, &(raw_fd, dev, ino)) in tracked_fds.iter().skip(4).take(2).enumerate() {
+        assert_fd_not_bound_to(raw_fd, dev, ino, &format!("d{}", offset + 4));
+    }
 }
 
 #[test]

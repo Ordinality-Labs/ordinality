@@ -1,8 +1,10 @@
 //! Tests for async modal workflows (non-blocking redraws, spinner updates, Esc cancellation,
 //! write-mutation locking, Ctrl+C exit, error surfacing) and UTF-8 / multi-line TextPromptModal.
 
+#[cfg(unix)]
 use std::fs;
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -400,4 +402,195 @@ fn concurrent_write_mutation_is_rejected_and_errors_surface_in_footer() {
         err_banner.hint.as_deref(),
         Some("retry after other ord command finishes")
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn local_ops_slow_stash_list_esc_cancels_and_write_lock_blocks_concurrent_clean() {
+    let base = std::env::temp_dir().join(format!("ord-tui-local-ops-async-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).expect("create temp dir");
+
+    let stash_list_pid_file = base.join("stash-list.pid");
+    let clean_pid_file = base.join("clean.pid");
+    let args_log = base.join("args.log");
+    let stub = base.join("ord-local-ops-stub.sh");
+
+    let script = format!(
+        r#"#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    status)
+      printf '%s\n' '{{"schema":"ordinality.cli.v1","command":"status","ok":true,"data":{{"working_copy":"wc1","working_copy_prefix":"wc1","changes":[],"conflicts":[],"warnings":[]}}}}'
+      exit 0
+      ;;
+    stash)
+      printf '%s\n' "$$" > "{stash_pid}"
+      exec sleep 30
+      ;;
+    clean)
+      printf '%s\n' "$$" > "{clean_pid}"
+      exec sleep 30
+      ;;
+    split)
+      printf '%s\n' "$@" > "{args_log}"
+      printf '%s\n' '{{"schema":"ordinality.cli.v1","command":"split","ok":true,"data":{{"schema":"ordinality.cli.v1","dry_run":true,"target_change_prefix":"aaaa","first_change_prefix":"bbbb","first_revision_prefix":"1111","second_change_prefix":"cccc","second_revision_prefix":"2222","conflicts":[]}}}}'
+      exit 0
+      ;;
+    merge)
+      printf '%s\n' "$@" > "{args_log}"
+      printf '%s\n' '{{"schema":"ordinality.cli.v1","command":"merge","ok":true,"data":{{"schema":"ordinality.cli.v1","dry_run":true,"up_to_date":false,"summary":"Merge preview","conflicts":[],"working_copy_changes":[]}}}}'
+      exit 0
+      ;;
+  esac
+done
+exit 1
+"#,
+        stash_pid = stash_list_pid_file.display(),
+        clean_pid = clean_pid_file.display(),
+        args_log = args_log.display(),
+    );
+    write_executable(&stub, &script);
+
+    let client = OrdClient::new(stub, base.clone(), "5s".to_owned());
+    let mut app = App::new(client, None);
+    assert!(app.wait_for_idle(Duration::from_secs(5)));
+
+    // 1. Multi-line SplitPaths preserves internal spaces as a single CLI argument.
+    app.open_split_prompt();
+    if let Some(ActiveModal::TextPrompt(ref mut p)) = app.modal {
+        assert!(p.multiline, "SplitPaths prompt must be multiline");
+        p.input = "  docs/design notes.md  \n\n  src/my file.rs ".to_owned();
+        p.cursor = p.input.chars().count();
+    } else {
+        panic!("expected TextPrompt for SplitPaths");
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
+    assert!(app.wait_for_idle(Duration::from_secs(5)));
+    assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
+    let split_args: Vec<String> = fs::read_to_string(&args_log)
+        .expect("read split args log")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        split_args.iter().any(|a| a == "docs/design notes.md"),
+        "expected full path with space as single arg, got: {split_args:?}"
+    );
+    assert!(
+        split_args.iter().any(|a| a == "src/my file.rs"),
+        "expected second path with space as single arg, got: {split_args:?}"
+    );
+    app.handle_key(key(KeyCode::Esc));
+
+    // 2. Multi-line MergeRevsets preserves internal spaces as a single CLI argument.
+    app.open_merge_prompt();
+    if let Some(ActiveModal::TextPrompt(ref mut p)) = app.modal {
+        assert!(p.multiline, "MergeRevsets prompt must be multiline");
+        p.input = "  a | b \n\n  c & d  ".to_owned();
+        p.cursor = p.input.chars().count();
+    } else {
+        panic!("expected TextPrompt for MergeRevsets");
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
+    assert!(app.wait_for_idle(Duration::from_secs(5)));
+    assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
+    let merge_args: Vec<String> = fs::read_to_string(&args_log)
+        .expect("read merge args log")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        merge_args.iter().any(|a| a == "a | b"),
+        "expected revset with spaces as single arg, got: {merge_args:?}"
+    );
+    assert!(
+        merge_args.iter().any(|a| a == "c & d"),
+        "expected second revset with spaces as single arg, got: {merge_args:?}"
+    );
+    app.handle_key(key(KeyCode::Esc));
+
+    // 3. Slow stash_list opens LoadingModal immediately and Esc terminates the subprocess.
+    app.handle_key(key(KeyCode::Char('z')));
+    app.handle_key(key(KeyCode::Char('j'))); // Stash Pop
+    let start = Instant::now();
+    app.handle_key(key(KeyCode::Enter));
+    assert!(
+        start.elapsed() < Duration::from_millis(50),
+        "stash_list blocked UI thread"
+    );
+    assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
+    let stash_pid = wait_for_pid_file(&stash_list_pid_file, Duration::from_secs(5));
+    assert!(is_process_alive(stash_pid));
+
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.modal.is_none());
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while is_process_alive(stash_pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !is_process_alive(stash_pid),
+        "Esc should cancel and terminate stash_list child {stash_pid}"
+    );
+
+    // 4. Slow local write mutation (`Clean`) holds active_write_mutation, blocks Esc and concurrent writes,
+    // and exits cleanly on Ctrl+C while reaping the child process.
+    app.modal = Some(ActiveModal::Confirm(ord_tui::modal::ConfirmModal {
+        title: " Confirm Clean Files ".to_owned(),
+        header: "Dry-Run Preview: ord clean --force".to_owned(),
+        lines: vec!["Would remove temp.txt".to_owned()],
+        confirm_prompt: "Press [y]".to_owned(),
+        scroll: 0,
+        action: ord_tui::modal::ConfirmAction::Clean { ignored: false },
+    }));
+    let write_start = Instant::now();
+    app.handle_key(key(KeyCode::Char('y')));
+    assert!(
+        write_start.elapsed() < Duration::from_millis(50),
+        "confirming clean blocked UI thread"
+    );
+    assert!(app.has_active_write_mutation());
+    assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
+    let clean_pid = wait_for_pid_file(&clean_pid_file, Duration::from_secs(5));
+    assert!(is_process_alive(clean_pid));
+
+    // Esc cannot cancel an active write mutation.
+    app.handle_key(key(KeyCode::Esc));
+    assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
+    assert!(app.has_active_write_mutation());
+    assert!(is_process_alive(clean_pid));
+
+    // Attempting a concurrent local write mutation (StashPush) is rejected by the write lock.
+    app.modal = Some(ActiveModal::TextPrompt(TextPromptModal::new(
+        " Stash Push ",
+        "Message:",
+        "concurrent stash",
+        "Enter",
+        PromptAction::StashPushMessage,
+        false,
+    )));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.has_active_write_mutation());
+    assert!(app
+        .banner
+        .as_ref()
+        .is_some_and(|b| !b.is_error && b.message.contains("already in progress")));
+
+    // Ctrl+C exits promptly and reaps the child process.
+    let quit_start = Instant::now();
+    app.handle_key(ctrl('c'));
+    drop(app);
+    assert!(
+        quit_start.elapsed() < Duration::from_millis(100),
+        "Ctrl+C during slow clean took too long"
+    );
+    assert!(
+        !is_process_alive(clean_pid),
+        "orphan clean child {clean_pid} still alive after Ctrl+C"
+    );
+
+    let _ = fs::remove_dir_all(&base);
 }

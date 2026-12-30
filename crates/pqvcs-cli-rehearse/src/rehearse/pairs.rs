@@ -27,7 +27,7 @@ use crate::repo::Repo;
 use crate::revset;
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::tree::TreeCache;
-use crate::wc::tree_merge::merge_trees_with_cache;
+use crate::wc::tree_merge::merge_trees_deterministic;
 
 /// What to rehearse.
 #[derive(Debug, Clone)]
@@ -620,7 +620,7 @@ pub(super) fn rehearse_pair(
             error: None,
         });
     }
-    let merged = merge_trees_with_cache(
+    let merged = merge_trees_deterministic(
         cache,
         repo.config().hash,
         base_tree,

@@ -210,7 +210,11 @@ pub(super) fn apply_repair(item: &PlannedRepair, repo: &Repo) -> Result<ApplyOut
                 Err(source) => Err(CliError::io(ws_dir, source)),
             }
         }
-        PlannedRepair::RebuildPackIndex { .. } => Ok(ApplyOutcome::Repaired),
+        PlannedRepair::RebuildPackIndex { .. }
+        | PlannedRepair::ResumeInterruptedCheckout
+        | PlannedRepair::ResumeInterruptedGitExport
+        | PlannedRepair::CloseDeadAgentRun { .. }
+        | PlannedRepair::PruneStaleGitTracking { .. } => Ok(ApplyOutcome::Repaired),
         PlannedRepair::ReconstructBridgeConfig { expected, .. } => {
             match Repo::open_read_only_nonblocking(repo.root()) {
                 Ok((_, LockProbeStatus::WriterActive)) => {

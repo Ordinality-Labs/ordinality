@@ -214,6 +214,7 @@ pub(super) fn apply_resolution_dry_run(
                 replayed_descendants,
                 &rewrite.conflicted_revs,
                 &resolved_details,
+                &rewrite.auto_resolved_paths,
                 &wc_diff,
             );
             return write_stdout(ctx, &out);
@@ -235,6 +236,11 @@ pub(super) fn apply_resolution_dry_run(
             ));
         }
         let style = ctx.presentation().style();
+        out.push_str(&super::super::rebase::format_auto_resolved_summary(
+            &rewrite.auto_resolved_paths,
+            true,
+            style,
+        ));
         out.push_str(&format_dry_run_conflicts(&rewrite.conflicted_revs, style));
         out.push_str(&render_wc_diff(
             state.overlay,

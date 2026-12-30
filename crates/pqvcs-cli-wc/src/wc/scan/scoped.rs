@@ -166,23 +166,23 @@ pub(super) fn scan_revision_read_only_scoped(
         }
     }
 
-    let changed = if entry_delta.is_empty() {
-        None
+    let (changed, created) = if entry_delta.is_empty() {
+        (None, Vec::new())
     } else {
         let root = tree_cache.patch_tree(scan_store, base_tree_id, &entry_delta)?;
         if root != *base_tree_id {
-            let (_, new_view, rev, _) = store_changed_view(
+            let stored = store_changed_view(
                 repo,
-                scan_store,
+                &mut tree_cache,
                 &view,
                 &ws_rev,
                 &old_rev,
                 root,
                 Some(old_rev.time),
             )?;
-            Some((new_view, rev))
+            (Some((stored.view, stored.rev)), stored.created)
         } else {
-            None
+            (None, Vec::new())
         }
     };
 
@@ -202,11 +202,12 @@ pub(super) fn scan_revision_read_only_scoped(
 
     Ok(RevisionScan {
         changed,
+        created,
         state: WcState::default(),
         save_state: false,
         state_delta: None,
         report,
         snapshot_tree: None,
-        pending_tree_stats: tree_cache.take_dirty_stats(),
+        pending_tree_stats: tree_cache.take_dirty_records(),
     })
 }

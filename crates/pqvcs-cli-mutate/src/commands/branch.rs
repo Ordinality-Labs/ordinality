@@ -8,7 +8,8 @@ use std::fmt::Write as _;
 
 use clap::{Args, Subcommand};
 use pqvcs_cli_git::git::remotes::{
-    has_configured_branch_upstream, observe_all_upstreams, set_branch_upstream, BranchUpstream,
+    has_configured_branch_upstream, observe_all_upstreams, set_and_record_branch_upstream,
+    BranchUpstream,
 };
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -568,7 +569,7 @@ fn set_branch(
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
         .and_then(|()| {
             if let Some((git, resolved)) = &resolved_track {
-                set_branch_upstream(git, name, resolved)?;
+                set_and_record_branch_upstream(&repo, &op, git, name, resolved)?;
             }
             if ctx.is_json() {
                 write_stdout(ctx, &output)

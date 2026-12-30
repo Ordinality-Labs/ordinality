@@ -1388,7 +1388,6 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
     let mut env = EnvGuard::new();
     env.remove("VISUAL");
     env.set("EDITOR", "nonexistent-editor-binary");
-
     let rev_merge_args = |rev: &str| MergeArgs {
         revisions: vec![rev.to_owned()],
         from_rehearsal: None,
@@ -1398,8 +1397,8 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
         no_ff: false,
         force: false,
         dry_run: false,
+        no_reuse_resolutions: false,
     };
-
     // 1. UpToDate must not launch the editor.
     merge_with_terminal_for_test(&rev_merge_args("main"), &ctx, &key_store, true).unwrap();
 
@@ -1496,6 +1495,7 @@ fn merge_tty_abort_and_missing_editor_leave_oplog_unchanged() {
         no_ff: false,
         force: false,
         dry_run: false,
+        no_reuse_resolutions: false,
     };
 
     // 1. No editor configured and empty PATH -> actionable error, zero oplog/wc-state mutation.

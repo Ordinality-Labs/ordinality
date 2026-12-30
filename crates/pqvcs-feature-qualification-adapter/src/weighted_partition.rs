@@ -6,9 +6,23 @@ use serde_json::Value;
 
 use crate::{io_error, AdapterError, OwnedListedTest, PartitionSpec};
 
-/// Loaded duration weights (in milliseconds) for greedy weighted sharding.
+pub(crate) mod concurrency;
+
+use concurrency::{NextestConcurrencyConfig, TestConcurrency};
+
+/// Default fallback duration weight (50 ms = 0.05 s) for unlisted executable
+/// tests when a manifest omits `default_weight_secs`.
+pub(crate) const DEFAULT_WEIGHT_MS: u64 = 50;
+
+/// Deterministic per-shard runner slot count used when modeling concurrent
+/// execution across `threads-required` and `[test-groups]` limits.
+pub(crate) const DEFAULT_RUNNER_THREADS: usize = 4;
+
+/// Loaded duration weights (in milliseconds) for concurrency-aware LPT sharding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ShardWeights {
+    default_weight_ms: u64,
+    shard_overhead_ms: BTreeMap<u32, u64>,
     test_weights_ms: BTreeMap<String, u64>,
     module_weights_ms: BTreeMap<String, u64>,
     binary_weights_ms: BTreeMap<String, u64>,
@@ -26,6 +40,18 @@ fn seconds_to_ms(value: &Value) -> Option<u64> {
     Some(ms.min(u64::MAX as f64) as u64)
 }
 
+fn non_negative_seconds_to_ms(value: &Value) -> Option<u64> {
+    let secs = value.as_f64()?;
+    if !secs.is_finite() || secs < 0.0 {
+        return None;
+    }
+    let ms = (secs * 1000.0).round();
+    if !ms.is_finite() || ms < 0.0 {
+        return Some(0);
+    }
+    Some(ms.min(u64::MAX as f64) as u64)
+}
+
 fn parse_weight_map(root: &Value, key: &str) -> BTreeMap<String, u64> {
     let mut map = BTreeMap::new();
     let Some(obj) = root.get(key).and_then(Value::as_object) else {
@@ -34,6 +60,22 @@ fn parse_weight_map(root: &Value, key: &str) -> BTreeMap<String, u64> {
     for (entry_key, entry_val) in obj {
         if let Some(ms) = seconds_to_ms(entry_val) {
             map.insert(entry_key.clone(), ms);
+        }
+    }
+    map
+}
+
+fn parse_shard_overhead_map(root: &Value) -> BTreeMap<u32, u64> {
+    let mut map = BTreeMap::new();
+    let Some(obj) = root.get("shard_overhead_secs").and_then(Value::as_object) else {
+        return map;
+    };
+    for (entry_key, entry_val) in obj {
+        if let Ok(shard_idx) = entry_key.parse::<u32>()
+            && shard_idx >= 1
+            && let Some(ms) = non_negative_seconds_to_ms(entry_val)
+        {
+            map.insert(shard_idx, ms);
         }
     }
     map
@@ -50,7 +92,13 @@ impl ShardWeights {
         {
             return None;
         }
+        let default_weight_ms = value
+            .get("default_weight_secs")
+            .and_then(seconds_to_ms)
+            .unwrap_or(DEFAULT_WEIGHT_MS);
         let weights = Self {
+            default_weight_ms,
+            shard_overhead_ms: parse_shard_overhead_map(&value),
             test_weights_ms: parse_weight_map(&value, "test_weights_secs"),
             module_weights_ms: parse_weight_map(&value, "module_weights_secs"),
             binary_weights_ms: parse_weight_map(&value, "binary_weights_secs"),
@@ -92,6 +140,17 @@ impl ShardWeights {
         self.test_weights_ms.is_empty()
             && self.module_weights_ms.is_empty()
             && self.binary_weights_ms.is_empty()
+    }
+
+    pub(crate) fn default_weight_ms(&self) -> u64 {
+        self.default_weight_ms
+    }
+
+    pub(crate) fn shard_overhead_ms(&self, shard_index_1based: u32) -> u64 {
+        self.shard_overhead_ms
+            .get(&shard_index_1based)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Look up the measured duration weight (in milliseconds) for a canonical
@@ -151,7 +210,8 @@ pub(crate) fn split_canonical_test_id(test_id: &str) -> Option<(&str, &str, &str
     Some((package, binary, selector))
 }
 
-/// Deterministic FNV-1a 64-bit hash used for unseen-test fallback partitioning.
+/// Deterministic FNV-1a 64-bit hash used for equal-load tie-breaking and
+/// fallback partitioning.
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for &byte in bytes {
@@ -166,17 +226,75 @@ pub(crate) fn deterministic_shard_bucket(test_id: &str, total: u32) -> usize {
     (fnv1a_64(test_id.as_bytes()) % u64::from(total)) as usize
 }
 
-/// Partition `listing` across `total` shards (0-indexed in the returned Vec).
+struct ShardSimState {
+    overhead_ms: u64,
+    global_slots: Vec<u64>,
+    group_slots: BTreeMap<String, Vec<u64>>,
+    group_work: BTreeMap<String, u64>,
+    multi_thread_work: u64,
+    work_makespan: u64,
+    total_work: u64,
+}
+
+impl ShardSimState {
+    fn new(overhead_ms: u64, runner_threads: usize, test_groups: &BTreeMap<String, usize>) -> Self {
+        let mut group_slots = BTreeMap::new();
+        let mut group_work = BTreeMap::new();
+        for (name, &limit) in test_groups {
+            group_slots.insert(name.clone(), vec![0; limit.max(1)]);
+            group_work.insert(name.clone(), 0);
+        }
+        Self {
+            overhead_ms,
+            global_slots: vec![0; runner_threads.max(1)],
+            group_slots,
+            group_work,
+            multi_thread_work: 0,
+            work_makespan: 0,
+            total_work: 0,
+        }
+    }
+
+    fn makespan(&self) -> u64 {
+        self.overhead_ms.saturating_add(self.work_makespan)
+    }
+}
+
+/// Return the indices of the `k` earliest-finishing slots and the maximum
+/// completion time among those `k` slots (i.e., the earliest time all `k`
+/// slots are simultaneously available).
+fn earliest_k_slots(slots: &[u64], k: usize) -> (Vec<usize>, u64) {
+    let take = k.clamp(1, slots.len());
+    let mut indexed: Vec<(usize, u64)> = slots.iter().copied().enumerate().collect();
+    indexed.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let chosen: Vec<usize> = indexed.iter().take(take).map(|(idx, _)| *idx).collect();
+    let start_time = indexed[take - 1].1;
+    (chosen, start_time)
+}
+
+struct PlannedTest<'a> {
+    test: &'a OwnedListedTest,
+    weight_ms: u64,
+    concurrency: TestConcurrency,
+    preferred_shard: usize,
+}
+
+/// Partition `listing` across `total` shards (0-indexed in the returned Vec)
+/// using concurrency-aware Longest Processing Time bin-packing.
 ///
-/// Weighted executable tests are assigned greedily in descending duration order
-/// (Longest Processing Time) to the shard with the lowest accumulated weight
-/// (breaking ties by lowest shard index). Tests missing from `weights` (as well
-/// as compile-time ignored tests) are assigned via deterministic FNV-1a hash
-/// fallback so every listed test lands on exactly one shard.
-pub(crate) fn partition_all_shards<'a>(
+/// Every executable (non-ignored) test is packed with its measured weight from
+/// `weights` or `weights.default_weight_ms()` when unlisted. Concurrency rules
+/// (`threads-required` and `[test-groups]` `max-threads`) from `concurrency`
+/// are modeled per shard so multi-thread and concurrency-limited tests spread
+/// evenly across shards, with deterministic FNV-1a hash tie-breaking only on
+/// equal loads. Compile-time ignored tests are assigned via FNV-1a hash so
+/// every listed test lands on exactly one shard without distorting active load.
+pub(crate) fn partition_all_shards_with_concurrency<'a>(
     listing: &'a [OwnedListedTest],
     total: u32,
     weights: Option<&ShardWeights>,
+    concurrency: Option<&NextestConcurrencyConfig>,
+    runner_threads: usize,
 ) -> Vec<Vec<&'a OwnedListedTest>> {
     let shard_count = usize::try_from(total).expect("shard total fits in usize");
     assert!(shard_count > 0, "partition total must be positive");
@@ -196,41 +314,167 @@ pub(crate) fn partition_all_shards<'a>(
             }
         }
         Some(weights) => {
-            let mut weighted: Vec<(&'a OwnedListedTest, u64)> = Vec::new();
-            let mut unseen: Vec<&'a OwnedListedTest> = Vec::new();
+            let empty_groups = BTreeMap::new();
+            let groups_map =
+                concurrency.map_or(&empty_groups, NextestConcurrencyConfig::test_groups);
+            let effective_threads = runner_threads.max(1);
+
+            let mut states: Vec<ShardSimState> = (0..shard_count)
+                .map(|idx| {
+                    let overhead = weights.shard_overhead_ms(
+                        u32::try_from(idx + 1).expect("shard index fits in u32"),
+                    );
+                    ShardSimState::new(overhead, effective_threads, groups_map)
+                })
+                .collect();
+
+            let mut global_max_makespan = states
+                .iter()
+                .map(ShardSimState::makespan)
+                .max()
+                .unwrap_or(0);
+
+            let mut executable: Vec<PlannedTest<'a>> = Vec::new();
+            let mut ignored: Vec<&'a OwnedListedTest> = Vec::new();
 
             for test in listing {
-                if !test.ignored
-                    && let Some(weight_ms) = weights.lookup_weight_ms(&test.test_id)
-                {
-                    weighted.push((test, weight_ms));
+                if test.ignored {
+                    ignored.push(test);
                     continue;
                 }
-                unseen.push(test);
+                let weight_ms = weights
+                    .lookup_weight_ms(&test.test_id)
+                    .unwrap_or_else(|| weights.default_weight_ms());
+                let test_conc = concurrency
+                    .and_then(|cfg| {
+                        split_canonical_test_id(&test.test_id)
+                            .map(|(pkg, bin, sel)| cfg.resolve(pkg, bin, sel))
+                    })
+                    .unwrap_or_default();
+                executable.push(PlannedTest {
+                    test,
+                    weight_ms,
+                    concurrency: test_conc,
+                    preferred_shard: deterministic_shard_bucket(&test.test_id, total),
+                });
             }
 
-            // Deterministic LPT order: heaviest first, then canonical test_id ascending.
-            weighted.sort_by(|(left_test, left_w), (right_test, right_w)| {
-                right_w
-                    .cmp(left_w)
-                    .then_with(|| left_test.test_id.cmp(&right_test.test_id))
+            // Deterministic LPT order: heaviest first, higher threads-required
+            // first, tighter test-group concurrency limit first, then test_id.
+            executable.sort_by(|left, right| {
+                right
+                    .weight_ms
+                    .cmp(&left.weight_ms)
+                    .then_with(|| {
+                        right
+                            .concurrency
+                            .threads_required
+                            .cmp(&left.concurrency.threads_required)
+                    })
+                    .then_with(|| {
+                        let left_lim = left
+                            .concurrency
+                            .group_max_threads
+                            .unwrap_or(effective_threads);
+                        let right_lim = right
+                            .concurrency
+                            .group_max_threads
+                            .unwrap_or(effective_threads);
+                        left_lim.cmp(&right_lim)
+                    })
+                    .then_with(|| left.test.test_id.cmp(&right.test.test_id))
             });
 
-            let mut shard_loads: Vec<u64> = vec![0; shard_count];
-            for (test, weight_ms) in weighted {
+            for entry in executable {
+                let threads_needed = entry
+                    .concurrency
+                    .threads_required
+                    .clamp(1, effective_threads);
+                let group_name = entry.concurrency.test_group.as_deref();
+                let is_multi_thread = entry.concurrency.threads_required > 1;
+                let weighted_slots = entry.weight_ms.saturating_mul(threads_needed as u64);
+
                 let mut best_shard = 0usize;
-                let mut best_load = shard_loads[0];
-                for (shard_idx, &load) in shard_loads.iter().enumerate().skip(1) {
-                    if load < best_load {
-                        best_load = load;
+                let mut best_key = (u64::MAX, u64::MAX, u64::MAX, u64::MAX, u64::MAX, usize::MAX);
+                let mut best_global_idxs: Vec<usize> = Vec::new();
+                let mut best_group_idxs: Vec<usize> = Vec::new();
+                let mut best_finish_time = 0u64;
+
+                for (shard_idx, state) in states.iter().enumerate() {
+                    let (g_idxs, g_start) = earliest_k_slots(&state.global_slots, threads_needed);
+                    let (grp_idxs, start_time, cand_group_work) = if let Some(g_name) = group_name
+                        && let Some(grp_slots) = state.group_slots.get(g_name)
+                    {
+                        let grp_take = threads_needed.clamp(1, grp_slots.len());
+                        let (idxs, grp_start) = earliest_k_slots(grp_slots, grp_take);
+                        let prev_work = state.group_work.get(g_name).copied().unwrap_or(0);
+                        (
+                            idxs,
+                            g_start.max(grp_start),
+                            prev_work.saturating_add(entry.weight_ms),
+                        )
+                    } else {
+                        (Vec::new(), g_start, 0)
+                    };
+
+                    let finish_time = start_time.saturating_add(entry.weight_ms);
+                    let cand_work_makespan = state.work_makespan.max(finish_time);
+                    let cand_makespan = state.overhead_ms.saturating_add(cand_work_makespan);
+                    let cand_peak = global_max_makespan.max(cand_makespan);
+                    let cand_multi_thread_work = if is_multi_thread {
+                        state.multi_thread_work.saturating_add(entry.weight_ms)
+                    } else {
+                        0
+                    };
+                    let cand_effective_work = state
+                        .overhead_ms
+                        .saturating_mul(effective_threads as u64)
+                        .saturating_add(state.total_work)
+                        .saturating_add(weighted_slots);
+                    let cand_dist = (shard_idx + shard_count - entry.preferred_shard) % shard_count;
+
+                    let key = (
+                        cand_peak,
+                        cand_group_work,
+                        cand_multi_thread_work,
+                        cand_effective_work,
+                        cand_makespan,
+                        cand_dist,
+                    );
+                    if key < best_key {
+                        best_key = key;
                         best_shard = shard_idx;
+                        best_global_idxs = g_idxs;
+                        best_group_idxs = grp_idxs;
+                        best_finish_time = finish_time;
                     }
                 }
-                shard_loads[best_shard] = shard_loads[best_shard].saturating_add(weight_ms);
-                buckets[best_shard].push(test);
+
+                let chosen = &mut states[best_shard];
+                for idx in best_global_idxs {
+                    chosen.global_slots[idx] = best_finish_time;
+                }
+                if let Some(g_name) = group_name
+                    && let Some(grp_slots) = chosen.group_slots.get_mut(g_name)
+                {
+                    for idx in best_group_idxs {
+                        grp_slots[idx] = best_finish_time;
+                    }
+                    if let Some(work) = chosen.group_work.get_mut(g_name) {
+                        *work = work.saturating_add(entry.weight_ms);
+                    }
+                }
+                if is_multi_thread {
+                    chosen.multi_thread_work =
+                        chosen.multi_thread_work.saturating_add(entry.weight_ms);
+                }
+                chosen.work_makespan = chosen.work_makespan.max(best_finish_time);
+                chosen.total_work = chosen.total_work.saturating_add(weighted_slots);
+                global_max_makespan = global_max_makespan.max(chosen.makespan());
+                buckets[best_shard].push(entry.test);
             }
 
-            for test in unseen {
+            for test in ignored {
                 let bucket = deterministic_shard_bucket(&test.test_id, total);
                 buckets[bucket].push(test);
             }
@@ -243,16 +487,59 @@ pub(crate) fn partition_all_shards<'a>(
     buckets
 }
 
+/// Partition `listing` across `total` shards without nextest concurrency rules.
+#[cfg(test)]
+pub(crate) fn partition_all_shards<'a>(
+    listing: &'a [OwnedListedTest],
+    total: u32,
+    weights: Option<&ShardWeights>,
+) -> Vec<Vec<&'a OwnedListedTest>> {
+    partition_all_shards_with_concurrency(listing, total, weights, None, DEFAULT_RUNNER_THREADS)
+}
+
+/// Return the deterministically ordered list of tests assigned to `spec.index`
+/// (1-based) out of `spec.total`, honoring optional nextest concurrency rules.
+pub(crate) fn plan_weighted_shard_with_concurrency<'a>(
+    listing: &'a [OwnedListedTest],
+    spec: PartitionSpec,
+    weights: Option<&ShardWeights>,
+    concurrency: Option<&NextestConcurrencyConfig>,
+) -> Vec<&'a OwnedListedTest> {
+    let mut all = partition_all_shards_with_concurrency(
+        listing,
+        spec.total,
+        weights,
+        concurrency,
+        DEFAULT_RUNNER_THREADS,
+    );
+    let idx = usize::try_from(spec.index - 1).expect("shard index fits in usize");
+    all.swap_remove(idx)
+}
+
+/// Load `.config/nextest.toml` concurrency rules from `workspace_root` for the
+/// active profile and plan the assigned tests for `spec`.
+pub(crate) fn plan_shard<'a>(
+    listing: &'a [OwnedListedTest],
+    spec: PartitionSpec,
+    weights: Option<&ShardWeights>,
+    workspace_root: &Path,
+    ci_profile: bool,
+) -> Vec<&'a OwnedListedTest> {
+    let parent_profile = if ci_profile { "ci" } else { "default" };
+    let nextest_config_path = workspace_root.join(".config").join("nextest.toml");
+    let concurrency = NextestConcurrencyConfig::load_optional(&nextest_config_path, parent_profile);
+    plan_weighted_shard_with_concurrency(listing, spec, weights, Some(&concurrency))
+}
+
 /// Return the deterministically ordered list of tests assigned to `spec.index`
 /// (1-based) out of `spec.total`.
+#[cfg(test)]
 pub(crate) fn plan_weighted_shard<'a>(
     listing: &'a [OwnedListedTest],
     spec: PartitionSpec,
     weights: Option<&ShardWeights>,
 ) -> Vec<&'a OwnedListedTest> {
-    let mut all = partition_all_shards(listing, spec.total, weights);
-    let idx = usize::try_from(spec.index - 1).expect("shard index fits in usize");
-    all.swap_remove(idx)
+    plan_weighted_shard_with_concurrency(listing, spec, weights, None)
 }
 
 fn escape_nextest_exact_matcher(value: &str) -> String {

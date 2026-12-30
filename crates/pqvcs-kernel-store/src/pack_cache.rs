@@ -2,17 +2,16 @@
 
 mod handle_pool;
 mod merged_index;
+mod probe;
 
 use std::collections::{HashMap, HashSet};
-use std::fmt;
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(debug_assertions)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::SystemTime;
+use std::{fmt, fs, io};
 
 use self::handle_pool::{PackHandlePool, PackHandleSlot};
 use self::merged_index::MergedPackSnapshot;

@@ -5,7 +5,7 @@ use pqvcs_kernel::history::{Conflict, ConflictOrigin, ConflictSide, EntryKind, T
 use pqvcs_kernel::store::ObjectStore;
 
 use super::tests::CountingStore;
-use super::{conflict_paths, merge_trees_with_cache, TreeBudget, TreeCache};
+use super::{conflict_paths, merge_trees_deterministic, TreeBudget, TreeCache};
 
 #[test]
 fn conflict_paths_memoizes_clean_subtrees_and_enforces_dag_bombs() {
@@ -241,7 +241,7 @@ fn shared_dag_walk_scaling_benchmark() {
 }
 
 #[test]
-fn merge_trees_with_cache_reuses_clean_subtree_summaries_across_commits() {
+fn merge_trees_deterministic_reuses_clean_subtree_summaries_across_commits() {
     let store = CountingStore::memory(HashAlgorithm::Sha384);
     let clean_file = store_file(
         &store.inner(),
@@ -366,7 +366,7 @@ fn merge_trees_with_cache_reuses_clean_subtree_summaries_across_commits() {
             )
             .unwrap();
 
-        let res = merge_trees_with_cache(
+        let res = merge_trees_deterministic(
             &mut cache,
             HashAlgorithm::Sha384,
             &base_root,
@@ -491,7 +491,7 @@ fn warm_disk_stats_cache_eliminates_store_gets_for_fast_forward_merges() {
     // 1. Cold-cache fast-forward merge decodes every directory node (> 0 store.get calls).
     store.reset();
     let mut cold_cache = TreeCache::new(&store);
-    let cold_res = merge_trees_with_cache(
+    let cold_res = merge_trees_deterministic(
         &mut cold_cache,
         HashAlgorithm::Sha384,
         &base_root,
@@ -519,7 +519,7 @@ fn warm_disk_stats_cache_eliminates_store_gets_for_fast_forward_merges() {
     warm_cache.seed_stats_from_index(&loaded_index);
     store.reset();
 
-    let ff1 = merge_trees_with_cache(
+    let ff1 = merge_trees_deterministic(
         &mut warm_cache,
         HashAlgorithm::Sha384,
         &base_root,
@@ -531,7 +531,7 @@ fn warm_disk_stats_cache_eliminates_store_gets_for_fast_forward_merges() {
     assert_eq!(ff1.tree, target_root);
     assert!(ff1.conflicts.is_empty());
 
-    let ff2 = merge_trees_with_cache(
+    let ff2 = merge_trees_deterministic(
         &mut warm_cache,
         HashAlgorithm::Sha384,
         &base_root,
@@ -543,7 +543,7 @@ fn warm_disk_stats_cache_eliminates_store_gets_for_fast_forward_merges() {
     assert_eq!(ff2.tree, target_root);
     assert!(ff2.conflicts.is_empty());
 
-    let ff3 = merge_trees_with_cache(
+    let ff3 = merge_trees_deterministic(
         &mut warm_cache,
         HashAlgorithm::Sha384,
         &base_root,
@@ -613,7 +613,7 @@ fn warm_disk_stats_cache_eliminates_store_gets_for_fast_forward_merges() {
             .unwrap(),
         )
         .unwrap();
-    let merged_clean = merge_trees_with_cache(
+    let merged_clean = merge_trees_deterministic(
         &mut warm_cache,
         HashAlgorithm::Sha384,
         &base_root,
@@ -629,7 +629,7 @@ fn warm_disk_stats_cache_eliminates_store_gets_for_fast_forward_merges() {
     let mut after_merge_cache = TreeCache::new(&store);
     after_merge_cache.seed_stats_from_index(&reloaded_index);
     store.reset();
-    let ff_new = merge_trees_with_cache(
+    let ff_new = merge_trees_deterministic(
         &mut after_merge_cache,
         HashAlgorithm::Sha384,
         &base_root,
@@ -685,7 +685,7 @@ fn warm_disk_stats_cache_eliminates_store_gets_for_fast_forward_merges() {
     assert_eq!(expected_conflicts, vec![b"sub/boom.txt".to_vec()]);
 
     let mut conflict_cache = TreeCache::new(&store);
-    let c1 = merge_trees_with_cache(
+    let c1 = merge_trees_deterministic(
         &mut conflict_cache,
         HashAlgorithm::Sha384,
         &base_root,
@@ -699,7 +699,7 @@ fn warm_disk_stats_cache_eliminates_store_gets_for_fast_forward_merges() {
 
     let mut reloaded_conflict_cache = TreeCache::new(&store);
     reloaded_conflict_cache.seed_stats_from_index(&TreeStatsIndex::load_from(&cache_path, 65_536));
-    let c2 = merge_trees_with_cache(
+    let c2 = merge_trees_deterministic(
         &mut reloaded_conflict_cache,
         HashAlgorithm::Sha384,
         &base_root,

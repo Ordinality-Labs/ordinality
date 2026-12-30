@@ -13,7 +13,7 @@ use super::{
     build_entries, load_revision_data, order_oldest_first, pair_revisions, render, PairStatus,
     RangeDiffEntry, RevisionData,
 };
-use crate::commands::file_diff::DEFAULT_CONTEXT_LINES;
+use crate::commands::file_diff::{WhitespaceOptions, DEFAULT_CONTEXT_LINES};
 use crate::commands::integrate::load_change;
 use crate::commands::log::{warn_unreadable_key, Listing};
 use crate::commands::RunContext;
@@ -95,6 +95,7 @@ fn summarize_ordered_ranges(
             false,
             id,
             DEFAULT_CONTEXT_LINES,
+            WhitespaceOptions::default(),
         )?);
     }
     let mut right_revs = Vec::with_capacity(right_ids.len());
@@ -110,6 +111,7 @@ fn summarize_ordered_ranges(
             false,
             id,
             DEFAULT_CONTEXT_LINES,
+            WhitespaceOptions::default(),
         )?);
     }
 
@@ -134,13 +136,14 @@ fn summarize_ordered_ranges(
         })
         .collect();
 
-    let raw_pairs = pair_revisions(&left_keys, &right_keys);
+    let raw_pairs = pair_revisions(&left_keys, &right_keys, WhitespaceOptions::default());
     let entries = build_entries(
         &left_revs,
         &right_revs,
         &raw_pairs,
         DEFAULT_CONTEXT_LINES,
         false,
+        WhitespaceOptions::default(),
     );
     let mut equal = 0usize;
     let mut modified = 0usize;
@@ -274,4 +277,77 @@ pub fn summarize_predecessors(
         &right_ids,
         &mut changes,
     )?))
+}
+
+/// Concatenates per-file patches into one normalized patch string where hunk
+/// line-number headers (`@@ -a,b +c,d @@`) are normalized to `@@` so pure
+/// line-number shifts from rebasing compare equal.
+pub(super) fn normalize_revision_patch(diffs: &[super::FileDiff]) -> String {
+    let mut out = String::new();
+    for entry in diffs {
+        let Some(patch) = &entry.patch else {
+            continue;
+        };
+        let trimmed = patch.strip_suffix('\n').unwrap_or(patch);
+        if patch.is_empty() {
+            continue;
+        }
+        for line in trimmed.split('\n') {
+            if line.starts_with("@@ ") && line.ends_with(" @@") {
+                out.push_str("@@\n");
+            } else {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+/// Filters out boilerplate diff lines (`@@`, `new/deleted file mode`,
+/// `--- /dev/null`, `+++ /dev/null`) when scoring patch similarity so two
+/// unrelated one-line file additions are not falsely paired on shared headers.
+fn similarity_lines(normalized_patch: &str) -> String {
+    let mut out = String::with_capacity(normalized_patch.len());
+    for line in normalized_patch.lines() {
+        if line == "@@"
+            || line == "--- /dev/null"
+            || line == "+++ /dev/null"
+            || line.starts_with("new file mode ")
+            || line.starts_with("deleted file mode ")
+            || line.starts_with("old mode ")
+            || line.starts_with("new mode ")
+        {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// Computes the line edit cost `(edit_distance, total_lines)` between two
+/// normalized patches using Myers line diffing after stripping boilerplate
+/// header lines.
+pub(super) fn patch_edit_cost(
+    old_patch: &str,
+    new_patch: &str,
+    whitespace: pqvcs_cli_engine::commands::diff_core::WhitespaceOptions,
+) -> (usize, usize) {
+    let old_sig = similarity_lines(old_patch);
+    let new_sig = similarity_lines(new_patch);
+    let old_lines = old_sig.lines().count();
+    let new_lines = new_sig.lines().count();
+    let total = old_lines.saturating_add(new_lines);
+    if old_sig == new_sig {
+        return (0, total);
+    }
+    let td = pqvcs_cli_engine::commands::file_diff::diff_text_lines(
+        old_sig.as_bytes(),
+        new_sig.as_bytes(),
+        0,
+        whitespace,
+    );
+    let cost = td.insertions.saturating_add(td.deletions);
+    (cost, total)
 }

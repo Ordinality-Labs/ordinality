@@ -23,12 +23,15 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+mod blame_provenance;
 mod check_ignore;
 mod ignore_load;
 mod ignore_revs;
 mod search;
 mod track;
 mod untrack;
+
+use blame_provenance::{resolve_blame_provenance, write_blame_provenance_json, BlameProvenance};
 
 use check_ignore::check_ignore;
 pub use check_ignore::FileCheckIgnoreArgs;
@@ -51,7 +54,6 @@ use pqvcs_cli_engine::commands::file_blame::{
 };
 
 use clap::{Args, Subcommand};
-use pqvcs_kernel::chunk::open_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -234,9 +236,11 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
     let path_scope = [join_names(&names)];
     let resolved =
         resolve_read_only_revision(&repo, &idx, ctx, args.revision.as_deref(), &path_scope)?;
+    let blame_store =
+        super::promisor_hydrate::blame_store(&repo, &resolved.overlay, &resolved.rev_id, &names)?;
     let mut listing = Listing::open_with_store_and_presentation(
         &repo,
-        &resolved.overlay,
+        &blame_store,
         &idx,
         |r| warn_unreadable_key(r, ctx),
         ctx.presentation(),
@@ -271,45 +275,8 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         blame_options,
     )?;
     if ctx.is_json() {
-        let rev_hex = hex::encode(prepared.rev_id.digest());
-        let path_str = bytes_to_json_str(&prepared.target_path);
         return json::print_success_stream(ctx, "file annotate", |w| {
-            w.object(|data| {
-                data.field_str("revision", &rev_hex);
-                data.field_str("path", &path_str);
-                data.field_array("lines", |arr| {
-                    let mut lines_iter =
-                        iter_blame_lines(&prepared.target_bytes).skip(prepared.start_idx);
-                    for run in prepared.attributed.runs() {
-                        let Some(meta) = prepared.rev_meta.get(run.rev_idx) else {
-                            continue;
-                        };
-                        let origin_path_str = (meta.origin_path != prepared.target_path)
-                            .then(|| bytes_to_json_str(&meta.origin_path));
-                        for offset in 0..run.len {
-                            let line_no = prepared
-                                .start_idx
-                                .saturating_add(run.start)
-                                .saturating_add(offset)
-                                .saturating_add(1);
-                            let line_bytes = lines_iter.next().unwrap_or(&[]);
-                            let content = bytes_to_json_str(line_bytes);
-                            arr.object(|line| {
-                                line.field_u64("line_number", u64::try_from(line_no).unwrap_or(0));
-                                line.field_str("change_id", &meta.change_id);
-                                line.field_str("revision", &meta.revision_hex);
-                                line.field_u64("time", meta.time);
-                                line.field_str("timestamp", &meta.timestamp);
-                                line.field_str("signer", &meta.signer);
-                                if let Some(origin) = origin_path_str.as_deref() {
-                                    line.field_str("origin_path", origin);
-                                }
-                                line.field_str("content", &content);
-                            });
-                        }
-                    }
-                });
-            });
+            write_annotate_json(w, &prepared);
         });
     }
 
@@ -419,7 +386,7 @@ fn prepare_annotate<S: ObjectStore>(
                 loaded
             }
         };
-        let (time, signer, _tag) = if origin_id == &rev_id
+        let (time, signer, op_tag) = if origin_id == &rev_id
             && let Some(persisted_id) = persisted_wc_rev_id
         {
             if idx.creator(origin_id).is_some() {
@@ -432,6 +399,8 @@ fn prepare_annotate<S: ObjectStore>(
         } else {
             listing.revision_origin(origin_id, &change)
         };
+        let provenance =
+            resolve_blame_provenance(idx, listing, origin_id, &rev_id, persisted_wc_rev_id);
         let origin_path = attributed
             .origin_path(idx_pos)
             .map_or_else(|| target_path.clone(), <[u8]>::to_vec);
@@ -442,6 +411,8 @@ fn prepare_annotate<S: ObjectStore>(
             time,
             timestamp: format_time(time),
             signer,
+            op_tag,
+            provenance,
             origin_path,
         });
     }
@@ -499,6 +470,12 @@ fn stream_annotate_human(
         .map(|m| display_width(&m.signer))
         .max()
         .unwrap_or(0);
+    let max_marker_width = prepared
+        .rev_meta
+        .iter()
+        .map(|m| display_width(m.provenance.compact_marker()))
+        .max()
+        .unwrap_or(0);
     let has_rename_origin = prepared
         .rev_meta
         .iter()
@@ -551,6 +528,9 @@ fn stream_annotate_human(
             let time_styled = style.timestamp(&time_padded);
             let signer_padded = pad_right_display_width(&meta.signer, max_signer_width);
             let signer_styled = style.signer(&signer_padded);
+            let marker_padded =
+                pad_right_display_width(meta.provenance.compact_marker(), max_marker_width);
+            let marker_styled = meta.provenance.style_marker(&marker_padded, style);
             if has_rename_origin {
                 let origin_plain = escaped_origins.get(idx).map_or("", String::as_str);
                 let origin_padded = pad_right_display_width(origin_plain, max_origin_width);
@@ -560,10 +540,12 @@ fn stream_annotate_human(
                     style.path(&origin_padded)
                 };
                 format!(
-                    "{change_styled} {rev_styled} {time_styled} {signer_styled} {origin_styled}"
+                    "{change_styled} {rev_styled} {time_styled} {marker_styled} {signer_styled} {origin_styled}"
                 )
             } else {
-                format!("{change_styled} {rev_styled} {time_styled} {signer_styled}")
+                format!(
+                    "{change_styled} {rev_styled} {time_styled} {marker_styled} {signer_styled}"
+                )
             }
         })
         .collect();
@@ -577,6 +559,8 @@ fn stream_annotate_human(
         .saturating_add(rev_width)
         .saturating_add(1)
         .saturating_add(max_time_width)
+        .saturating_add(1)
+        .saturating_add(max_marker_width)
         .saturating_add(1)
         .saturating_add(max_signer_width)
         .saturating_add(origin_col_width);
@@ -674,45 +658,8 @@ pub(crate) fn annotate_with_listing_options<S: ObjectStore>(
         blame_options,
     )?;
     if as_json {
-        let rev_hex = hex::encode(prepared.rev_id.digest());
-        let path_str = bytes_to_json_str(&prepared.target_path);
         let out = json::success_stream("file annotate", 256, |w| {
-            w.object(|data| {
-                data.field_str("revision", &rev_hex);
-                data.field_str("path", &path_str);
-                data.field_array("lines", |arr| {
-                    let mut lines_iter =
-                        iter_blame_lines(&prepared.target_bytes).skip(prepared.start_idx);
-                    for run in prepared.attributed.runs() {
-                        let Some(meta) = prepared.rev_meta.get(run.rev_idx) else {
-                            continue;
-                        };
-                        let origin_path_str = (meta.origin_path != prepared.target_path)
-                            .then(|| bytes_to_json_str(&meta.origin_path));
-                        for offset in 0..run.len {
-                            let line_no = prepared
-                                .start_idx
-                                .saturating_add(run.start)
-                                .saturating_add(offset)
-                                .saturating_add(1);
-                            let line_bytes = lines_iter.next().unwrap_or(&[]);
-                            let content = bytes_to_json_str(line_bytes);
-                            arr.object(|line| {
-                                line.field_u64("line_number", u64::try_from(line_no).unwrap_or(0));
-                                line.field_str("change_id", &meta.change_id);
-                                line.field_str("revision", &meta.revision_hex);
-                                line.field_u64("time", meta.time);
-                                line.field_str("timestamp", &meta.timestamp);
-                                line.field_str("signer", &meta.signer);
-                                if let Some(origin) = origin_path_str.as_deref() {
-                                    line.field_str("origin_path", origin);
-                                }
-                                line.field_str("content", &content);
-                            });
-                        }
-                    }
-                });
-            });
+            write_annotate_json(w, &prepared);
         });
         return Ok(out);
     }
@@ -753,17 +700,13 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     else {
         return Err(CliError::PathNotFound(join_names(&names)));
     };
-    if kind == EntryKind::Conflict {
-        return Err(CliError::PathConflicted(join_names(&names)));
-    }
-    if !matches!(
+    let mut reader = super::promisor_hydrate::open_show_file(
+        &repo,
+        &resolved.overlay,
+        &names,
         kind,
-        EntryKind::File | EntryKind::Executable | EntryKind::Symlink
-    ) {
-        return Err(CliError::NotAFile(join_names(&names)));
-    }
-
-    let mut reader = open_file(&resolved.overlay, &target_id)?;
+        &target_id,
+    )?;
     let mut out = ctx.stdout_writer();
     while let Some(chunk) = reader.next_chunk()? {
         match out.write_all(chunk) {
@@ -847,6 +790,50 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
     print_paged(&out, ctx)
 }
 
+fn write_annotate_json<S: json::JsonSink>(
+    w: &mut json::JsonWriter<S>,
+    prepared: &PreparedAnnotate,
+) {
+    let rev_hex = hex::encode(prepared.rev_id.digest());
+    let path_str = bytes_to_json_str(&prepared.target_path);
+    w.object(|data| {
+        data.field_str("revision", &rev_hex);
+        data.field_str("path", &path_str);
+        data.field_array("lines", |arr| {
+            let mut lines_iter = iter_blame_lines(&prepared.target_bytes).skip(prepared.start_idx);
+            for run in prepared.attributed.runs() {
+                let Some(meta) = prepared.rev_meta.get(run.rev_idx) else {
+                    continue;
+                };
+                let origin_path_str = (meta.origin_path != prepared.target_path)
+                    .then(|| bytes_to_json_str(&meta.origin_path));
+                for offset in 0..run.len {
+                    let line_no = prepared
+                        .start_idx
+                        .saturating_add(run.start)
+                        .saturating_add(offset)
+                        .saturating_add(1);
+                    let line_bytes = lines_iter.next().unwrap_or(&[]);
+                    let content = bytes_to_json_str(line_bytes);
+                    arr.object(|line| {
+                        line.field_u64("line_number", u64::try_from(line_no).unwrap_or(0));
+                        line.field_str("change_id", &meta.change_id);
+                        line.field_str("revision", &meta.revision_hex);
+                        line.field_u64("time", meta.time);
+                        line.field_str("timestamp", &meta.timestamp);
+                        line.field_str("signer", &meta.signer);
+                        write_blame_provenance_json(line, &meta.provenance);
+                        if let Some(origin) = origin_path_str.as_deref() {
+                            line.field_str("origin_path", origin);
+                        }
+                        line.field_str("content", &content);
+                    });
+                }
+            }
+        });
+    });
+}
+
 struct RevisionMeta {
     change_id: String,
     revision_hex: String,
@@ -854,6 +841,9 @@ struct RevisionMeta {
     time: u64,
     timestamp: String,
     signer: String,
+    #[allow(dead_code)]
+    op_tag: &'static str,
+    provenance: BlameProvenance,
     origin_path: Vec<u8>,
 }
 

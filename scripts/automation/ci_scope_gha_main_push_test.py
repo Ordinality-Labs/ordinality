@@ -348,3 +348,119 @@ class CiScopeGhaMainPushMixin:
                 out = self.run_gha_mode(repo, base_env, mode="check", include_metadata=True)
                 for key in all_os_flags:
                     self.assertEqual(out[key], "true" if key in expected_true else "false", f"{label}:{key}")
+
+    def test_main_push_verified_zero_file_merge_green_and_failed_overrides(self) -> None:
+        repo, green_sha = self.init_workspace_repo()
+        git(repo, "checkout", "-b", "noop-pr", green_sha)
+        (repo / "tmp_noop.txt").write_text("temp\n", encoding="utf-8")
+        git(repo, "add", "tmp_noop.txt")
+        git(repo, "commit", "-m", "add temp file")
+        git(repo, "rm", "tmp_noop.txt")
+        git(repo, "commit", "-m", "revert temp file")
+        git(repo, "checkout", "main")
+        git(repo, "merge", "--no-ff", "-m", "Merge no-op PR", "noop-pr")
+        head_sha = git(repo, "rev-parse", "HEAD")
+        self.assertNotEqual(green_sha, head_sha)
+        self.assertEqual(git(repo, "rev-parse", f"{green_sha}^{{tree}}"), git(repo, "rev-parse", f"{head_sha}^{{tree}}"))
+
+        bin_dir, config_path, _ = self.install_gh_json_stub()
+        for mode, wf in (("check", "check.yml"), ("codeql", "codeql.yml")):
+            with self.subTest(case="green", mode=mode):
+                runs_key = f"repos/danielrwhitaker/ordinality/actions/workflows/{wf}/runs"
+                config_path.write_text(
+                    json.dumps({runs_key: {"json": {"workflow_runs": [{"id": 870, "event": "push", "conclusion": "success", "head_sha": green_sha}]}}}),
+                    encoding="utf-8",
+                )
+                env = self._main_push_env(bin_dir, config_path, green_sha, head_sha, "871")
+                env["WORKFLOW_FILE"] = wf
+                out = self.run_gha_mode(repo, env, mode=mode, include_metadata=True)
+                self.assertEqual(out["tier"], "docs")
+                self.assertEqual(out["affected_crates"], "")
+                for flag in (
+                    "rust", "linux_rust", "windows_rust", "macos_rust", "actions", "automation",
+                    "docs_static", "static_scripts", "conformance_static", "pulumi", "site",
+                    "sign_action", "verify_proof_action", "sentry_sidecar", "ord_tui",
+                    "vscode_extension", "appliance_container", "cache_pruning",
+                ):
+                    self.assertEqual(out[flag], "false", f"{mode}:{flag}")
+                if mode == "check":
+                    for sec in ("fault", "no_default", "e5", "doctest", "linux_fault", "windows_fault", "macos_fault"):
+                        self.assertEqual(out[sec], "false", sec)
+                    self.assertEqual(out["linux_secondary_lanes"], "[]")
+                    self.assertEqual(out["windows_secondary_lanes"], "[]")
+                    self.assertEqual(out["macos_secondary_lanes"], "[]")
+
+        # Prior failed main run: verified zero-file merge still re-runs ONLY the forced lanes.
+        runs_key = "repos/danielrwhitaker/ordinality/actions/workflows/check.yml/runs"
+        jobs_key = "repos/danielrwhitaker/ordinality/actions/runs/872/jobs"
+        fail_cases = (
+            ("pulumi", ["check (linux pulumi)", "check (linux)"], {"pulumi"}),
+            ("windows_e5", ["check (windows E5)", "check (windows)"], {"rust", "windows_rust", "e5"}),
+            ("linux_fault", ["check (linux FaultInjection)", "check (linux)"], {"fault", "linux_fault"}),
+        )
+        checked_flags = (
+            "rust", "linux_rust", "windows_rust", "macos_rust", "pulumi", "docs_static",
+            "fault", "no_default", "e5", "doctest", "linux_fault", "windows_fault", "macos_fault",
+            "sign_action", "verify_proof_action", "ord_tui", "vscode_extension", "appliance_container",
+        )
+        for label, failed_jobs, expected_true in fail_cases:
+            with self.subTest(case=f"failed_{label}"):
+                jobs = [{"name": "check (scope)", "status": "completed", "conclusion": "success"}] + [
+                    {"name": name, "status": "completed", "conclusion": "failure"} for name in failed_jobs
+                ]
+                config_path.write_text(
+                    json.dumps({
+                        runs_key: {"json": {"workflow_runs": [{"id": 872, "event": "push", "conclusion": "failure", "head_sha": green_sha}]}},
+                        jobs_key: {"json": {"total_count": len(jobs), "jobs": jobs}},
+                    }),
+                    encoding="utf-8",
+                )
+                out = self.run_gha_mode(
+                    repo,
+                    self._main_push_env(bin_dir, config_path, green_sha, head_sha, "873"),
+                    mode="check",
+                    include_metadata=True,
+                )
+                self.assertEqual(out["tier"], "docs")
+                for key in checked_flags:
+                    self.assertEqual(out[key], "true" if key in expected_true else "false", f"{label}:{key}")
+
+    def test_empty_diff_git_errors_and_mismatched_trees_fail_closed(self) -> None:
+        import shutil
+        from ci_scope_test_support import write_executable
+
+        repo, base_sha = self.init_repo()
+        (repo / "README.md").write_text("changed\n", encoding="utf-8")
+        git(repo, "add", "README.md")
+        git(repo, "commit", "-m", "docs change")
+        head_sha = git(repo, "rev-parse", "HEAD")
+        real_git = shutil.which("git")
+        assert real_git is not None
+
+        for label, diff_body in (
+            ("git_diff_nonzero", "exit 1"),
+            ("git_diff_empty_mismatched_tree", "exit 0"),
+        ):
+            with self.subTest(case=label):
+                fake_bin = self.tmp_root / f"fake_git_{label}"
+                fake_bin.mkdir()
+                write_executable(
+                    fake_bin / "git",
+                    f'#!/bin/sh\nif [ "${{1:-}}" = "diff" ]; then {diff_body}; fi\nexec "{real_git}" "$@"\n',
+                )
+                out = self.run_gha_mode(
+                    repo,
+                    {
+                        "PATH": str(fake_bin) + os.pathsep + os.environ.get("PATH", ""),
+                        "EVENT_NAME": "push",
+                        "EVENT_FORCED": "false",
+                        "BASE_SHA": base_sha,
+                        "HEAD_SHA": head_sha,
+                    },
+                    mode="check",
+                    include_metadata=True,
+                )
+                self.assertEqual(out["tier"], "high-risk-core")
+                self.assertEqual(out["rust"], "true")
+                self.assertEqual(out["actions"], "true")
+                self.assertEqual(out["pulumi"], "true")

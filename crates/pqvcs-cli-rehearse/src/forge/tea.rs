@@ -7,13 +7,14 @@ use pqvcs_kernel::json::JsonValue as Value;
 use crate::error::CliError;
 use crate::forge::github::extract_trailing_number;
 use crate::forge::{
-    parse_forge_json, require_capability, validate_branch_name, validate_handle,
-    validate_label_name, validate_list_state, validate_milestone, validate_pr_number,
-    ChangeRequestSummary, ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest,
-    EditChangeRequest, ForgeAdapter, ForgeCapabilities, ForgeKind, ForgeStatus, ForgeTarget,
-    ListChangeRequestFilters, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest,
-    ReopenChangeRequest, ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest,
-    ThreadReplyRequest,
+    derive_decision_from_reviews, parse_forge_json, require_capability,
+    require_planned_op_capability, validate_branch_name, validate_handle, validate_label_name,
+    validate_list_state, validate_milestone, validate_pr_number, ChangeRequestSummary,
+    ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
+    ForgeAdapter, ForgeCapabilities, ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters,
+    MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
+    ResolveThreadRequest, ReviewAction, ReviewEntry, ReviewFeedback, ReviewRequest,
+    ThreadReplyRequest, TopLevelComment,
 };
 
 /// Environment variable overriding the `tea` executable (used in tests and custom installs).
@@ -56,7 +57,7 @@ impl ForgeAdapter for TeaAdapter {
     fn capabilities(&self) -> ForgeCapabilities {
         ForgeCapabilities {
             checks: false,
-            reviews: false,
+            reviews: true,
             inline_comments: false,
             thread_actions: false,
             merge_queue: false,
@@ -184,6 +185,7 @@ impl ForgeAdapter for TeaAdapter {
         _request: &EditChangeRequest,
         _approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError> {
+        require_capability(self.kind, self.capabilities().edit, "pr edit")?;
         Err(CliError::Forge(format!(
             "pr edit is not supported by the {} adapter",
             self.kind.as_str()
@@ -271,9 +273,12 @@ impl ForgeAdapter for TeaAdapter {
         Ok(())
     }
 
-    fn reviews(&self, _target: &ForgeTarget, _number: u64) -> Result<ReviewFeedback, CliError> {
-        require_capability(self.kind, self.capabilities().reviews, "pr comments")
-            .map(|()| ReviewFeedback::default())
+    fn reviews(&self, target: &ForgeTarget, number: u64) -> Result<ReviewFeedback, CliError> {
+        target.validate()?;
+        validate_pr_number(number)?;
+        let args = build_reviews_args(target, number);
+        let stdout = self.run(&args)?;
+        parse_tea_reviews_json(&stdout)
     }
 
     fn reply_thread(
@@ -323,21 +328,35 @@ impl ForgeAdapter for TeaAdapter {
         Ok(())
     }
 
-    fn plan_command(&self, target: &ForgeTarget, op: PlannedForgeOp<'_>) -> Vec<String> {
+    fn plan_command(
+        &self,
+        target: &ForgeTarget,
+        op: PlannedForgeOp<'_>,
+    ) -> Result<Vec<String>, CliError> {
+        require_planned_op_capability(self.kind, self.capabilities(), &op)?;
         let mut argv = vec!["tea".to_owned()];
         match op {
             PlannedForgeOp::Create(req) => argv.extend(build_create_args(target, req)),
-            PlannedForgeOp::Edit(req) => argv.extend(build_view_args(target, req.number)),
+            PlannedForgeOp::Edit(_) => {
+                return require_capability(self.kind, false, "pr edit").map(|()| Vec::new());
+            }
             PlannedForgeOp::Checkout { number } => argv.extend(build_checkout_args(target, number)),
             PlannedForgeOp::Close(req) => argv.extend(build_close_args(target, req)),
             PlannedForgeOp::Reopen(req) => argv.extend(build_reopen_args(target, req)),
-            PlannedForgeOp::Ready(req) => argv.extend(build_view_args(target, req.number)),
+            PlannedForgeOp::Ready(_) => {
+                return require_capability(self.kind, false, "pr ready").map(|()| Vec::new());
+            }
             PlannedForgeOp::Review(req) => argv.extend(build_review_args(target, req)),
-            PlannedForgeOp::ReplyThread(req) => argv.extend(build_view_args(target, req.number)),
-            PlannedForgeOp::ResolveThread(req) => argv.extend(build_view_args(target, req.number)),
+            PlannedForgeOp::ReplyThread(_) => {
+                return require_capability(self.kind, false, "pr reply").map(|()| Vec::new());
+            }
+            PlannedForgeOp::ResolveThread(_) => {
+                return require_capability(self.kind, false, "pr resolve-thread")
+                    .map(|()| Vec::new());
+            }
             PlannedForgeOp::Merge(opts) => argv.extend(build_merge_args(target, opts)),
         }
-        argv
+        Ok(argv)
     }
 }
 
@@ -383,6 +402,18 @@ fn build_view_args(target: &ForgeTarget, number: u64) -> Vec<String> {
     let mut args = vec![
         "pulls".to_owned(),
         number.to_string(),
+        "--output".to_owned(),
+        "json".to_owned(),
+    ];
+    push_repo_flag(&mut args, target);
+    args
+}
+
+pub(super) fn build_reviews_args(target: &ForgeTarget, number: u64) -> Vec<String> {
+    let mut args = vec![
+        "pulls".to_owned(),
+        number.to_string(),
+        "--comments".to_owned(),
         "--output".to_owned(),
         "json".to_owned(),
     ];
@@ -451,19 +482,13 @@ fn build_reopen_args(target: &ForgeTarget, request: &ReopenChangeRequest) -> Vec
 
 fn build_review_args(target: &ForgeTarget, request: &ReviewRequest) -> Vec<String> {
     let mut args = match request.action {
-        ReviewAction::Approve => vec![
-            "pulls".to_owned(),
-            "approve".to_owned(),
-            request.number.to_string(),
-        ],
-        ReviewAction::RequestChanges => vec![
-            "pulls".to_owned(),
-            "reject".to_owned(),
-            request.number.to_string(),
-        ],
-        ReviewAction::Comment => vec!["comment".to_owned(), request.number.to_string()],
+        ReviewAction::Approve => vec!["pulls".to_owned(), "approve".to_owned()],
+        ReviewAction::RequestChanges => vec!["pulls".to_owned(), "reject".to_owned()],
+        ReviewAction::Comment => vec!["comment".to_owned()],
     };
     push_repo_flag(&mut args, target);
+    args.push("--".to_owned());
+    args.push(request.number.to_string());
     if let Some(body) = request.body.as_deref().filter(|b| !b.is_empty()) {
         args.push(body.to_owned());
     }
@@ -658,5 +683,99 @@ fn parse_tea_pr_view_json(stdout: &str) -> Result<ChangeRequestView, CliError> {
             .unwrap_or_default()
             .to_owned(),
         is_draft: obj.get("draft").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+fn normalize_tea_review_state(raw: &str) -> String {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "APPROVED" | "APPROVE" => "APPROVED".to_owned(),
+        "REQUEST_CHANGES" | "CHANGES_REQUESTED" | "REJECT" | "REJECTED" => {
+            "CHANGES_REQUESTED".to_owned()
+        }
+        "COMMENT" | "COMMENTED" => "COMMENTED".to_owned(),
+        "DISMISSED" => "DISMISSED".to_owned(),
+        "PENDING" => "PENDING".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn tea_login(obj: &std::collections::BTreeMap<String, Value>) -> String {
+    obj.get("user")
+        .or_else(|| obj.get("poster"))
+        .or_else(|| obj.get("author"))
+        .and_then(Value::as_object)
+        .and_then(|u| u.get("login").or_else(|| u.get("username")))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+pub(super) fn parse_tea_reviews_json(stdout: &str) -> Result<ReviewFeedback, CliError> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return Ok(ReviewFeedback::default());
+    }
+    let value = parse_forge_json(trimmed)?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| CliError::Forge("tea pull comments JSON was not an object".to_owned()))?;
+
+    let mut reviews = Vec::new();
+    if let Some(raw_reviews) = obj.get("reviews").and_then(Value::as_array) {
+        for rev_obj in raw_reviews.iter().filter_map(Value::as_object) {
+            let raw_state = rev_obj
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("COMMENTED");
+            reviews.push(ReviewEntry {
+                author: tea_login(rev_obj),
+                state: normalize_tea_review_state(raw_state),
+                body: rev_obj
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                submitted_at: rev_obj
+                    .get("submitted_at")
+                    .or_else(|| rev_obj.get("created_at"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            });
+        }
+    }
+
+    let mut comments = Vec::new();
+    if let Some(raw_comments) = obj.get("comments").and_then(Value::as_array) {
+        for c in raw_comments.iter().filter_map(Value::as_object) {
+            comments.push(TopLevelComment {
+                author: tea_login(c),
+                body: c
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                created_at: c
+                    .get("created_at")
+                    .or_else(|| c.get("created"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            });
+        }
+    }
+
+    let review_decision = obj
+        .get("review_decision")
+        .or_else(|| obj.get("reviewDecision"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| derive_decision_from_reviews(&reviews));
+    Ok(ReviewFeedback {
+        review_decision,
+        reviews,
+        comments,
+        threads: Vec::new(),
     })
 }

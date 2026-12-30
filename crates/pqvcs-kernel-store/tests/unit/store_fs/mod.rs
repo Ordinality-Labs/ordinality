@@ -127,6 +127,10 @@ fn encoded_blob(payload: &[u8]) -> Vec<u8> {
 }
 
 fn assert_no_temp_files(root: &Path) {
+    assert_no_temp_files_with_context(root, "");
+}
+
+fn assert_no_temp_files_with_context(root: &Path, context: &str) {
     let objects = root.join("objects");
     if !objects.exists() {
         return;
@@ -143,7 +147,7 @@ fn assert_no_temp_files(root: &Path) {
                 let name = name.to_string_lossy();
                 assert!(
                     !name.starts_with(TEMP_PREFIX),
-                    "leftover temp file: {}",
+                    "leftover temp file: {}\n{context}",
                     path.display()
                 );
             }
@@ -163,4 +167,5 @@ mod part_1;
 mod part_2;
 #[cfg(target_os = "linux")]
 mod same_mount_tests;
+mod sim_pilot_tests;
 mod snapshot_tests;

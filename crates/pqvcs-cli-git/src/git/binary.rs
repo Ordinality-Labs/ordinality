@@ -410,11 +410,7 @@ impl Git {
     }
 
     /// Runs a Git command with `GIT_NO_LAZY_FETCH=1`.
-    pub(crate) fn run_no_lazy_fetch(
-        &self,
-        args: &[&OsStr],
-        stdin: &[u8],
-    ) -> Result<Vec<u8>, CliError> {
+    pub fn run_no_lazy_fetch(&self, args: &[&OsStr], stdin: &[u8]) -> Result<Vec<u8>, CliError> {
         let mut command = self.command(args);
         command.env("GIT_NO_LAZY_FETCH", "1");
         execute_configured(command, args, stdin)

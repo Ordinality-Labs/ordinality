@@ -8,7 +8,7 @@ Sources, highest first: the kernel ([Git formats](../../crates/pqvcs-kernel/src/
 
 ## 1. Conventions
 
-M3 defines four domain tags across three object kinds, all using the [M1 canonical encoding](../format-spec/01-encoding.md): ASCII tag and one NUL byte, then the fields in table order. `bytes` is a 4-byte big-endian length followed by that many bytes; `u64` is an 8-byte big-endian unsigned integer; `list<T>` is a 4-byte big-endian count followed by the items. A compound list item is its fields in order with no prefix of its own. An embedded [Object_ID](../format-spec/02-objects.md#22-object_id) is the algorithm name and raw digest, each encoded as `bytes`.
+M3 defines five domain tags across four object kinds, all using the [M1 canonical encoding](../format-spec/01-encoding.md): ASCII tag and one NUL byte, then the fields in table order. `bytes` is a 4-byte big-endian length followed by that many bytes; `u64` is an 8-byte big-endian unsigned integer; `list<T>` is a 4-byte big-endian count followed by the items. A compound list item is its fields in order with no prefix of its own. An embedded [Object_ID](../format-spec/02-objects.md#22-object_id) is the algorithm name and raw digest, each encoded as `bytes`.
 
 Byte sorting is lexicographic on unsigned bytes, with a proper prefix before the longer value. The M1 [decoder rules](../format-spec/01-encoding.md#12-decoder-rules) apply. In particular, a strict prefix of a valid object can fail with `Truncated`, `LengthExceedsInput` or `CountExceedsInput`, depending on where it ends; extra bytes fail with `TrailingBytes`. The list prechecks use minimum item sizes of 16 bytes each for a Foreign_Entry and a secondary workspace `HEAD` entry, 4 bytes for a boundary parent Git_ID, and 8 bytes each for a ref pair and an Object_ID. The value errors added here are `InvalidValue`.
 
@@ -16,7 +16,7 @@ Byte sorting is lexicographic on unsigned bytes, with a proper prefix before the
 
 ## 2. Domain tags
 
-These four tags extend the [M1](../format-spec/01-encoding.md#13-domain-tags) and [M2](../m2/format.md#2-domain-tags) tables (Requirements 2.1, 2.9):
+These five tags extend the [M1](../format-spec/01-encoding.md#13-domain-tags) and [M2](../m2/format.md#2-domain-tags) tables (Requirements 2.1, 2.9):
 
 | Constant | Tag | Kind | Hashed? |
 | --- | --- | --- | --- |
@@ -24,6 +24,7 @@ These four tags extend the [M1](../format-spec/01-encoding.md#13-domain-tags) an
 | `GIT_SYNC` | `pqvcs/gitsync/v1` | Git_Sync_Record | Yes: Object_ID |
 | `GIT_SYNC_V2` | `pqvcs/gitsync/v2` | Git_Sync_Record | Yes: Object_ID |
 | `GIT_LINK` | `pqvcs/gitlink/v1` | Git_Link | Yes: Object_ID |
+| `GIT_PROMISOR` | `pqvcs/gitpromisor/v1` | Git_Promisor_Ref | Yes: Object_ID |
 
 These are unsigned objects in `.ord/objects/`. The object store selects the decoder by tag. The repository's object hash covers the entire canonical encoding, including the tag and its NUL. The Git_ID inside an object is a different kind of ID.
 
@@ -736,6 +737,52 @@ f9d30d71f83c9a310e3df97d275aada240497c677236bbf5659ecd2336d7fcc8d1ad93a78a82e81f
 
 ```hex tree-submodule.txt submodule sha512
 efc0e155b47ebd9fed32f5875cb25744c1c71500c8e2b04b4d6f48def5a2c1899ff746333012f341c7878aa709a0bbb132fb547a8ff939ba8a9870f4c0e01764 ; SHA-512 Object_ID digest
+```
+
+## 7a. Git_Promisor_Ref (`pqvcs/gitpromisor/v1`)
+
+A `Git_Promisor_Ref` records a deferred Git partial-clone promisor blob reference without changing `pqvcs/tree/v1` or `Entry_Kind` codes `1..=6`. Regular file (`1`), executable (`2`), and symlink (`3`) tree entries may point to a `Git_Promisor_Ref` when the underlying Git blob is omitted locally by a partial-clone filter.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| 1 | `u64` | Git object format (`1` = SHA-1, `2` = SHA-256) |
+| 2 | `bytes` | Raw Git blob ID (20 bytes for SHA-1, 32 bytes for SHA-256) |
+| 3 | `bytes` | Optional partial-clone filter string (for example `blob:none`), or empty when absent |
+
+In [vector `promisors.txt`](../../crates/pqvcs-kernel/vectors/git/promisors.txt):
+
+**Case `sha1_blob_none` (`promisors.txt`).**
+
+```hex promisors.txt sha1_blob_none encoding
+70717663732f67697470726f6d69736f722f763100 ; domain tag pqvcs/gitpromisor/v1, then NUL
+0000000000000001         ; 1 object format: sha1
+00000014 64ae1fb64118eb18ff1b9ba6924a86923bcf276e ; 2 deferred blob Git_ID
+00000009 626c6f623a6e6f6e65 ; 3 filter: blob:none
+```
+
+```hex promisors.txt sha1_blob_none sha384
+9f0f99af02a8644ecfae3140492ddf864c7c449f90b2ed474d6d5a8afadce07c936ec6c800ba281e22ef7017cdba1e99 ; SHA-384 Object_ID digest
+```
+
+```hex promisors.txt sha1_blob_none sha512
+13aaef18ef959612a660e744fa329af780d0b60eb99009d678c6757909943d8f13e62c63aaea34833c406944abf21cec63209e75283fc1fdf5b2291d1f62c8a1 ; SHA-512 Object_ID digest
+```
+
+**Case `sha256_no_filter` (`promisors.txt`).**
+
+```hex promisors.txt sha256_no_filter encoding
+70717663732f67697470726f6d69736f722f763100 ; domain tag pqvcs/gitpromisor/v1, then NUL
+0000000000000002         ; 1 object format: sha256
+00000020 7e998dcf5805813c48774ec4a3b9cfc712418bdf699ad84a4aa1ff41d8e0fc6a ; 2 deferred blob Git_ID
+00000000                 ; 3 filter: absent
+```
+
+```hex promisors.txt sha256_no_filter sha384
+56fb0b232db4582feeb63526d7f0cb49f8dce7cb3fe8587943e94ef198d70226ed27df64de28031cfecc41ea838b24a4 ; SHA-384 Object_ID digest
+```
+
+```hex promisors.txt sha256_no_filter sha512
+51a71fa41e0a6fac628c13ed37b2d23e8642acb2aaee9d4ecca94a0ead4acbb304258d31868d80bd09426bd939eea1e313db7eaf3948f22c20b770fe6e46f970 ; SHA-512 Object_ID digest
 ```
 
 ## 8. Operation types

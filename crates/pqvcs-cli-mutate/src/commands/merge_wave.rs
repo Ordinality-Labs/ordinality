@@ -342,7 +342,7 @@ fn compute_wave_merge(
     for member_rev in &wave.member_revs {
         let mb = merge_base_tree(&mut cache, hash_alg, &wave.base_rev, member_rev)?;
         let member_tree = load_change(store, member_rev)?.tree;
-        let integrated = tree_merge::merge_trees_with_cache(
+        let integrated = tree_merge::merge_trees_deterministic(
             &mut cache,
             hash_alg,
             &mb,
@@ -361,7 +361,7 @@ fn compute_wave_merge(
         acc_tree = Some(match acc_tree {
             None => integrated.tree,
             Some(prev) => {
-                let merged = tree_merge::merge_trees_with_cache(
+                let merged = tree_merge::merge_trees_deterministic(
                     &mut cache,
                     hash_alg,
                     &wave.base_tree,
@@ -452,5 +452,6 @@ fn compute_wave_merge(
         created: vec![merge_id, next_wc_id],
         summary,
         conflicted_revs: Vec::new(),
+        auto_resolved_paths: Vec::new(),
     })
 }

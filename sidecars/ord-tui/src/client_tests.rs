@@ -122,8 +122,33 @@ fn builds_restore_resolve_squash_rebase_undo_redo_args() {
         vec!["resolve", "--show", "--", "--leading-dash.txt"]
     );
     assert_eq!(
-        build_resolve_take_args("conflict.txt", "current", false),
+        build_resolve_take_args("conflict.txt", "current", None, false),
         vec!["resolve", "--take", "current", "--", "conflict.txt"]
+    );
+    assert_eq!(
+        build_resolve_take_args("conflict.txt", "ours", Some(2), false),
+        vec![
+            "resolve",
+            "--take",
+            "ours",
+            "--hunk",
+            "2",
+            "--",
+            "conflict.txt"
+        ]
+    );
+    assert_eq!(
+        build_resolve_take_args("conflict.txt", "theirs", Some(1), true),
+        vec![
+            "resolve",
+            "--take",
+            "theirs",
+            "--hunk",
+            "1",
+            "--dry-run",
+            "--",
+            "conflict.txt"
+        ]
     );
     assert_eq!(
         build_resolve_mark_resolved_args("conflict.txt", true),
@@ -229,18 +254,35 @@ fn parses_daily_mutation_envelopes() {
         "file (10 bytes)"
     );
 
-    let resolve_show_raw = r#"{"schema":"ordinality.cli.v1","command":"resolve","ok":true,"data":{"schema":"pqvcs/resolve/v1","mode":"show","revision":"rev1","is_working_copy":true,"conflicts":[{"path":"c.txt","kind":"text","origin":"merge","multi_sided":false,"modified_on_disk":false,"hunk_count":1,"sides":[{"role":"add","label":"ours","kind":"file","detail":"10 bytes"},{"role":"base","label":"base","kind":"file","detail":null},{"role":"add","label":"theirs","kind":"file","detail":"12 bytes"}],"preview":"<<<<<<< ours\nhello\n||||||| base\nworld\n=======\nhi\n>>>>>>> theirs\n"}]}}"#;
+    let resolve_show_raw = r#"{"schema":"ordinality.cli.v1","command":"resolve","ok":true,"data":{"schema":"pqvcs/resolve/v1","mode":"show","revision":"rev1","is_working_copy":true,"conflicts":[{"path":"c.txt","kind":"text","origin":"merge","multi_sided":false,"modified_on_disk":false,"hunk_count":1,"hunks":[{"index":1,"kind":"merge","start_line":1,"end_line":7,"available_sides":["ours","base","theirs"]}],"sides":[{"role":"add","label":"ours","kind":"file","detail":"10 bytes"},{"role":"base","label":"base","kind":"file","detail":null},{"role":"add","label":"theirs","kind":"file","detail":"12 bytes"}],"preview":"<<<<<<< ours\nhello\n||||||| base\nworld\n=======\nhi\n>>>>>>> theirs\n"}]}}"#;
     let resolve_show: ResolveShowData =
         parse_envelope("resolve", resolve_show_raw, "", Some(0)).expect("resolve show");
     assert_eq!(resolve_show.mode, "show");
     assert_eq!(resolve_show.conflicts.len(), 1);
     assert_eq!(resolve_show.conflicts[0].hunk_count, Some(1));
+    assert_eq!(resolve_show.conflicts[0].hunks.len(), 1);
+    assert_eq!(resolve_show.conflicts[0].hunks[0].index, 1);
+    assert_eq!(resolve_show.conflicts[0].hunks[0].start_line, 1);
+    assert_eq!(resolve_show.conflicts[0].hunks[0].end_line, 7);
+    assert_eq!(
+        resolve_show.conflicts[0].hunks[0].available_sides,
+        vec!["ours", "base", "theirs"]
+    );
     assert!(resolve_show.conflicts[0].preview.contains("<<<<<<< ours"));
 
     let resolve_raw = r#"{"schema":"ordinality.cli.v1","command":"resolve","ok":true,"data":{"schema":"pqvcs/resolve/v1","mode":"take","dry_run":false,"revision":"rev1","is_working_copy":true,"op_id":"op5","resolved_revision":"rev2","created_revisions":["rev2"],"resolved":[{"path":"c.txt","action":"take current"}]}}"#;
     let resolve: ResolveApplyData =
         parse_envelope("resolve", resolve_raw, "", Some(0)).expect("resolve");
     assert_eq!(resolve.resolved.len(), 1);
+    assert_eq!(resolve.hunk, None);
+
+    let resolve_hunk_raw = r#"{"schema":"ordinality.cli.v1","command":"resolve","ok":true,"data":{"schema":"pqvcs/resolve/v1","mode":"take","dry_run":false,"revision":"rev1","is_working_copy":true,"op_id":null,"resolved_revision":"rev1","created_revisions":[],"hunk":1,"remaining_hunks":0,"conflict_open":true,"ready_to_mark_resolved":true,"resolved":[{"path":"c.txt","action":"take ours (hunk 1)"}]}}"#;
+    let resolve_hunk: ResolveApplyData =
+        parse_envelope("resolve", resolve_hunk_raw, "", Some(0)).expect("resolve hunk");
+    assert_eq!(resolve_hunk.mode, "take");
+    assert_eq!(resolve_hunk.hunk, Some(1));
+    assert_eq!(resolve_hunk.remaining_hunks, Some(0));
+    assert!(resolve_hunk.ready_to_mark_resolved);
 
     let squash_raw = r#"{"schema":"ordinality.cli.v1","command":"squash","ok":true,"data":{"schema":"pqvcs/squash/v1","dry_run":true,"op_id":null,"source_change_prefix":"chg2","dest_change_prefix":"chg1","dest_revision_prefix":"rev2","conflicts":[]}}"#;
     let squash: SquashData = parse_envelope("squash", squash_raw, "", Some(0)).expect("squash");

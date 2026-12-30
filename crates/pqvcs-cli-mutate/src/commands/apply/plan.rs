@@ -1,7 +1,4 @@
 //! Atomic in-memory staging and tree planning for `ord apply`.
-
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-
 use pqvcs_cli_engine::commands::apply_core::hunk::{
     apply_hunks_exact, diagnose_bytes_line_ending_mismatch, diagnose_hunk_line_ending_mismatch,
     expected_deleted_file, materialize_created_file, synthesize_absent_file_three_way,
@@ -11,7 +8,11 @@ use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{ConflictOrigin, EntryKind};
 use pqvcs_kernel::store::ObjectStore;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use super::binary::{apply_binary_block, BinaryBlockKind};
+use super::parser::{FilePatch, Hunk, PatchOp};
+use super::{ApplyPlan, FileOutcome, FileOutcomeStatus};
 use crate::commands::integrate::load_change;
 use crate::display::escape;
 use crate::error::CliError;
@@ -20,11 +21,8 @@ use crate::wc::merge::looks_binary;
 use crate::wc::portable::NameFolding;
 use crate::wc::state::Entry;
 use crate::wc::tree::{CachedTrees, TreeCache};
-use crate::wc::tree_merge::merge_trees_with_cache;
-
-use super::binary::{apply_binary_block, BinaryBlockKind};
-use super::parser::{FilePatch, Hunk, PatchOp};
-use super::{ApplyPlan, FileOutcome, FileOutcomeStatus};
+use crate::wc::tree_merge::merge_trees_with_resolution_cache;
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 #[derive(Debug, Clone)]
 enum StagedFile {
@@ -567,13 +565,15 @@ pub(super) fn plan_apply(
             combined_theirs.insert(path, entry);
         }
         let theirs_tree = cache.patch_tree(store, &current.tree, &combined_theirs)?;
-        let merged = merge_trees_with_cache(
+        let res_cache = repo.and_then(|r| open_resolution_cache_if_enabled(r.dir(), false));
+        let merged = merge_trees_with_resolution_cache(
             &mut cache,
             hash_alg,
             &base_tree,
             &current.tree,
             &theirs_tree,
             ConflictOrigin::Merge,
+            res_cache.as_ref(),
         )?;
         (merged.tree, merged.conflicts)
     };

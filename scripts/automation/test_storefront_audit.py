@@ -396,11 +396,8 @@ class StorefrontAuditLogicTests(unittest.TestCase):
             mock.patch.object(
                 storefront_audit, "check_walkthrough_url", return_value=(True, "HTTP 200")
             ),
-            mock.patch.object(
-                storefront_audit,
-                "check_domain_mx_records",
-                return_value=(True, "3 MX record(s)"),
-            ),
+            mock.patch.object(storefront_audit, "check_domain_mx_records", return_value=(True, "3 MX record(s)")),
+            mock.patch.object(storefront_audit.site_audit, "find_live_site_drift", return_value=[]),
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
         ):
@@ -525,11 +522,8 @@ class StorefrontAuditLogicTests(unittest.TestCase):
                 "check_walkthrough_url",
                 return_value=(True, "HTTP 200"),
             ),
-            mock.patch.object(
-                storefront_audit,
-                "check_domain_mx_records",
-                return_value=(True, "3 MX record(s)"),
-            ),
+            mock.patch.object(storefront_audit, "check_domain_mx_records", return_value=(True, "3 MX record(s)")),
+            mock.patch.object(storefront_audit.site_audit, "find_live_site_drift", return_value=[]),
             redirect_stdout(stdout_buf),
             redirect_stderr(stderr_buf),
         ):
@@ -579,11 +573,8 @@ class StorefrontAuditLogicTests(unittest.TestCase):
                     "check_walkthrough_url",
                     return_value=(True, "HTTP 200"),
                 ),
-                mock.patch.object(
-                    storefront_audit,
-                    "check_domain_mx_records",
-                    return_value=(True, "3 MX record(s)"),
-                ),
+                mock.patch.object(storefront_audit, "check_domain_mx_records", return_value=(True, "3 MX record(s)")),
+                mock.patch.object(storefront_audit.site_audit, "find_live_site_drift", return_value=[]),
                 redirect_stdout(stdout_buf),
                 redirect_stderr(stderr_buf),
             ):
@@ -752,8 +743,8 @@ class StorefrontRepositoryContractTests(unittest.TestCase):
         self.assertIn("Ordinality-Labs/ordinality/security/advisories/new", root_md_text)
         self.assertIn("Ordinality-Labs/ordinality/issues/new/choose", root_md_text)
         self.assertNotIn("Ordinality-Labs/ordinality/discussions", root_md_text)
-        self.assertNotIn("ordinality-labs.github.io/ordinality", (ROOT / "README.md").read_text(encoding="utf-8"))
-        self.assertNotIn("Ordinality-Labs/ordinality/discussions", (ROOT / "SUPPORT.md").read_text(encoding="utf-8"))
+        self.assertNotIn("ordinality-labs.github.io/ordinality", storefront_audit.DEFAULT_README_PATH.read_text(encoding="utf-8"))
+        self.assertNotIn("Ordinality-Labs/ordinality/discussions", storefront_audit.DEFAULT_CONTACT_DOC_PATHS[0].read_text(encoding="utf-8"))
 
         md_templates = sorted(template_dir.glob("*.md"))
         self.assertTrue(

@@ -14,16 +14,17 @@ use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::super::log_export::{self, ExportFile, ExportNode};
+use super::super::log_export::{self, ExportFile, ExportMode, ExportNode};
 use super::super::log_graph::{GraphStyle, NodeKind, RenderOptions};
+pub(in crate::commands) use super::follow::collect_evolog_html_files;
 use super::follow::collect_export_files;
-use super::{hex_prefix, prefix, Listing, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
+use super::{hex_prefix, prefix, type_name, Listing, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::delegation_path;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
-use crate::term::{format_utc_time, Style};
+use crate::term::format_utc_time;
 use crate::wc::tree::TreeCache;
 
 /// Graph connector and glyph style for `ord log`.
@@ -50,7 +51,7 @@ pub enum LogFormat {
     Html,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ChangeStatus {
     Added,
     Modified,
@@ -102,12 +103,12 @@ pub(in crate::commands) fn resolve_render_options(
     RenderOptions { style, use_color }
 }
 
-pub(in crate::commands) fn empty_format_output(format: LogFormat) -> String {
+pub(in crate::commands) fn empty_format_output(format: LogFormat, mode: ExportMode) -> String {
     match format {
         LogFormat::Text => String::new(),
         LogFormat::Dot => log_export::render_dot(&[]),
         LogFormat::Mermaid => log_export::render_mermaid(&[]),
-        LogFormat::Html => log_export::render_html(&[]),
+        LogFormat::Html => log_export::render_html_with_mode(&[], mode),
     }
 }
 
@@ -148,6 +149,7 @@ pub(in crate::commands) type ExportFilesMap = HashMap<ObjectId, (Vec<ExportFile>
 
 pub(in crate::commands) struct ExportInput<'a> {
     pub format: LogFormat,
+    pub mode: ExportMode,
     pub ordered: &'a [ObjectId],
     pub displayed_set: &'a HashSet<&'a ObjectId>,
     pub effective_parents: &'a HashMap<ObjectId, Vec<ObjectId>>,
@@ -222,12 +224,23 @@ pub(in crate::commands) fn render_export_format<S: ObjectStore>(
         };
         let has_conflict = input.conflict_by_rev.get(id).copied().unwrap_or(false);
         let is_wc = input.working_copy == Some(id);
-        let run_id = listing
-            .idx
-            .creator(id)
+        let creator = listing.idx.creator(id);
+        let run_id = creator
             .and_then(|op| op.run.as_deref())
             .map(|run| hex_prefix(run, RUN_PREFIX));
-        let (time, signer, _tag) = listing.revision_origin(id, change);
+        let op_type = (input.mode == ExportMode::Evolog)
+            .then(|| creator.map(|op| type_name(op.op_type)))
+            .flatten();
+        let (time, signer, raw_tag) = listing.revision_origin(id, change);
+        let op_tag = if input.mode == ExportMode::Evolog {
+            match raw_tag {
+                " [rescue]" => Some("rescue".to_owned()),
+                " [run closed]" => Some("run closed".to_owned()),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let timestamp = format_utc_time(time);
         let is_agent = run_id.is_some();
         let kind = classify_node(is_wc, has_conflict, is_agent);
@@ -261,12 +274,14 @@ pub(in crate::commands) fn render_export_format<S: ObjectStore>(
             has_conflict,
             files,
             files_overflow,
+            op_type,
+            op_tag,
         });
     }
     match input.format {
         LogFormat::Dot => log_export::render_dot(&export_nodes),
         LogFormat::Mermaid => log_export::render_mermaid(&export_nodes),
-        LogFormat::Html => log_export::render_html(&export_nodes),
+        LogFormat::Html => log_export::render_html_with_mode(&export_nodes, input.mode),
         LogFormat::Text => String::new(),
     }
 }
@@ -586,63 +601,12 @@ impl<S: ObjectStore> ObjectStore for CachedReadStore<'_, S> {
     }
 }
 
-/// Computes read-only unified diff lines for `change` compared against its
-/// first parent (or an empty tree for root revisions), optionally filtered by
-/// `path_filters`.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn revision_patch_lines(
-    repo: &Repo,
-    store: &dyn ObjectStore,
-    change: &Change,
-    changes: &mut HashMap<ObjectId, Change>,
-    path_filters: &[Vec<u8>],
-    find_renames: Option<u8>,
-    style: Style,
-    patch_mode: super::super::diff::PatchRenderMode,
-) -> Result<Vec<String>, CliError> {
-    let parent_tree = if let Some(parent_id) = change.parents.first() {
-        let tree = if let Some(parent) = changes.get(parent_id) {
-            parent.tree.clone()
-        } else {
-            let bytes = store.get(parent_id)?;
-            let parent = Change::decode(&bytes).map_err(KernelError::from)?;
-            let tree = parent.tree.clone();
-            changes.insert(parent_id.clone(), parent);
-            tree
-        };
-        if tree == change.tree {
-            return Ok(Vec::new());
-        }
-        Some(tree)
-    } else {
-        None
-    };
-
-    let diffs = super::super::diff::compute_tree_diffs(
-        store,
-        parent_tree.as_ref(),
-        &change.tree,
-        path_filters,
-        repo.config().name_folding(),
-        super::super::diff::DiffOptions {
-            find_renames,
-            ..super::super::diff::DiffOptions::default()
-        },
-    )?;
-    if diffs.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut rendered = String::new();
-    super::super::diff::render_patches_styled(&mut rendered, &diffs, style, patch_mode);
-    Ok(rendered.lines().map(str::to_owned).collect())
-}
-
 /// Largest Delegation file read. A composite Delegation is about 6 KB.
 const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
 
 /// The decoded [`DelegationRecord`] in `.ord/runs/<run>/delegation`, only if
 /// its Entry_ID is `named`, the Delegation the Operation says it ran under.
-fn read_delegation_record(repo: &Repo, run: &[u8], named: &[u8]) -> Option<DelegationRecord> {
+pub(crate) fn read_delegation(repo: &Repo, run: &[u8], named: &[u8]) -> Option<DelegationRecord> {
     let run: [u8; 16] = run.try_into().ok()?;
     let BoundedFile::Bytes(bytes) = regular_file::read_bounded_following_symlinks(
         &delegation_path(repo, &run),
@@ -665,7 +629,7 @@ fn read_delegation_record(repo: &Repo, run: &[u8], named: &[u8]) -> Option<Deleg
 /// The workload ID in `.ord/runs/<run>/delegation`, only if its Entry_ID is
 /// `named`, the Delegation the Operation says it ran under.
 pub(crate) fn read_workload(repo: &Repo, run: &[u8], named: &[u8]) -> Option<Vec<u8>> {
-    Some(read_delegation_record(repo, run, named)?.workload)
+    Some(read_delegation(repo, run, named)?.workload)
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@
 //! rebasing, linear splicing, and atomic interactive plan execution.
 
 pub(in crate::commands) mod interactive;
+mod interactive_replay;
 mod splice;
 mod stack;
 mod todo;
@@ -32,14 +33,12 @@ use crate::revset;
 use crate::term::Style;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
+pub(crate) use pqvcs_cli_engine::commands::integrate::replay_revision_with_cache;
 use pqvcs_cli_engine::commands::integrate::{
     after_snapshot, dedup_preserving_order, descendants_of, descendants_of_target_cached,
     ensure_no_existing_conflicts, format_conflict_summary, format_dry_run_conflicts, load_change,
     load_change_cached, load_current_view, reachable_children_cached, resolve_revisions,
     resolve_single, rev_prefix, topo_sort_cached,
-};
-pub(crate) use pqvcs_cli_engine::commands::integrate::{
-    replay_revision, replay_revision_with_cache,
 };
 use pqvcs_cli_wc::wc::resolution_cache::{open_resolution_cache_if_enabled, ResolutionCache};
 
@@ -768,7 +767,9 @@ fn replay_set(
     }
     Ok(())
 }
-fn format_rebase_summary(
+pub(crate) use interactive_replay::format_auto_resolved_summary;
+
+pub(super) fn format_rebase_summary(
     rebased_count: usize,
     auto_resolved_paths: &[Vec<u8>],
     style: Style,
@@ -779,14 +780,11 @@ fn format_rebase_summary(
         "revisions"
     };
     let mut out = format!("{} {rebased_count} {noun}\n", style.ok("rebased"));
-    for path in auto_resolved_paths {
-        out.push_str(&format!(
-            "{} {} {}\n",
-            style.ok("auto-resolved"),
-            style.path(&crate::display::escape(path)),
-            style.dim("from cache"),
-        ));
-    }
+    out.push_str(&format_auto_resolved_summary(
+        auto_resolved_paths,
+        false,
+        style,
+    ));
     out
 }
 
@@ -801,14 +799,11 @@ fn format_rebase_dry_run_summary(
         "revisions"
     };
     let mut out = format!("{} {rebased_count} {noun}\n", style.dim("would rebase"));
-    for path in auto_resolved_paths {
-        out.push_str(&format!(
-            "{} {} {}\n",
-            style.ok("would auto-resolve"),
-            style.path(&crate::display::escape(path)),
-            style.dim("from cache"),
-        ));
-    }
+    out.push_str(&format_auto_resolved_summary(
+        auto_resolved_paths,
+        true,
+        style,
+    ));
     out
 }
 

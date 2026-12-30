@@ -480,7 +480,7 @@ fn evolog_unicode_graph_semantic_glyphs_and_dot_mermaid_exports() {
     assert_eq!(empty_mermaid, "flowchart TD\n");
 
     // Reject --format combined with --json.
-    for fmt in ["text", "dot", "mermaid"] {
+    for fmt in ["text", "dot", "mermaid", "html"] {
         let conflict = ord.run_in_process(["evolog", "--format", fmt, "--json"]);
         assert_ne!(
             conflict.status.code(),

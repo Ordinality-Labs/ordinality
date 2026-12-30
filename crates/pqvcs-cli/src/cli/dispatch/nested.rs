@@ -11,7 +11,9 @@ use crate::commands::branch::{
     BranchCreateArgs, BranchDeleteArgs, BranchListArgs, BranchRenameArgs, BranchSetArgs,
     BranchTrackArgs, BranchUntrackArgs,
 };
-use crate::commands::bundle::{BundleCreateArgs, BundleImportArgs, BundleVerifyArgs};
+use crate::commands::bundle::{
+    BundleCreateArgs, BundleImportArgs, BundleListRefsArgs, BundleVerifyArgs,
+};
 use crate::commands::config::{
     ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
 };
@@ -84,6 +86,7 @@ pub(in crate::cli) enum NestedChild {
     ProofShow,
     BundleCreate,
     BundleVerify,
+    BundleListRefs,
     BundleImport,
     HostedPreview,
     HostedEnroll,
@@ -229,6 +232,7 @@ impl NestedChild {
             (TopCommand::Proof, "show") => Some(Self::ProofShow),
             (TopCommand::Bundle, "create") => Some(Self::BundleCreate),
             (TopCommand::Bundle, "verify") => Some(Self::BundleVerify),
+            (TopCommand::Bundle, "list-refs") => Some(Self::BundleListRefs),
             (TopCommand::Bundle, "import") => Some(Self::BundleImport),
             (TopCommand::Hosted, "preview") => Some(Self::HostedPreview),
             (TopCommand::Hosted, "enroll") => Some(Self::HostedEnroll),
@@ -375,6 +379,7 @@ impl NestedChild {
             Self::ProofShow => ProofShowArgs::augment_args(ClapCommand::new("show")),
             Self::BundleCreate => BundleCreateArgs::augment_args(ClapCommand::new("create")),
             Self::BundleVerify => BundleVerifyArgs::augment_args(ClapCommand::new("verify")),
+            Self::BundleListRefs => BundleListRefsArgs::augment_args(ClapCommand::new("list-refs")),
             Self::BundleImport => BundleImportArgs::augment_args(ClapCommand::new("import")),
             Self::HostedPreview => PreviewArgs::augment_args(ClapCommand::new("preview")),
             Self::HostedEnroll => EnrollArgs::augment_args(ClapCommand::new("enroll")),
@@ -547,6 +552,7 @@ impl NestedChild {
             Self::ProofShow => "Show IDs and producer-reported evidence without verifying acceptance",
             Self::BundleCreate => "Export a signed, self-contained revision range to an `.ordb` bundle file",
             Self::BundleVerify => "Verify a signed `.ordb` bundle offline without modifying the repository",
+            Self::BundleListRefs => "List branches, tags, and tips packaged inside a signed `.ordb` bundle offline",
             Self::BundleImport => "Verify and import an `.ordb` bundle into the local repository",
             Self::HostedPreview => "Preview the exact enrollment scope and pin digest without writing anything",
             Self::HostedEnroll => "Install the previewed pin after repeating its digest",

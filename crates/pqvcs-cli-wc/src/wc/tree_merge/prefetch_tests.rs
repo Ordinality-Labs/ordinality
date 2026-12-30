@@ -8,7 +8,7 @@ use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 use pqvcs_kernel::KernelError;
 
-use super::{merge_trees_with_cache, TreeCache};
+use super::{merge_trees_deterministic, TreeCache};
 
 struct BatchCountingStore<'a> {
     inner: &'a dyn ObjectStore,
@@ -159,7 +159,7 @@ fn merge_trees_cold_batches_uncached_dirs_and_warm_skips_identical_subtrees() {
     // directories are batch-prefetched together (never falling back to single get).
     let counting = BatchCountingStore::new(&store);
     let mut cold_cache = TreeCache::new(&counting);
-    let res = merge_trees_with_cache(
+    let res = merge_trees_deterministic(
         &mut cold_cache,
         HashAlgorithm::Sha384,
         &base,
@@ -214,7 +214,7 @@ fn merge_trees_cold_batches_uncached_dirs_and_warm_skips_identical_subtrees() {
     counting.reset();
     let mut warm_cache = TreeCache::new(&counting);
     warm_cache.seed_stats_from_index(&loaded_index);
-    let warm_res = merge_trees_with_cache(
+    let warm_res = merge_trees_deterministic(
         &mut warm_cache,
         HashAlgorithm::Sha384,
         &base,
@@ -269,7 +269,7 @@ fn untouched_identical_dag_bomb_directory_rejected_by_tree_budget() {
     let theirs = make_root(b"line1\ntheirs2\n");
 
     let mut cache = TreeCache::new(&store);
-    let err = merge_trees_with_cache(
+    let err = merge_trees_deterministic(
         &mut cache,
         HashAlgorithm::Sha384,
         &base,

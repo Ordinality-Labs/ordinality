@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
@@ -18,8 +18,9 @@ use super::editor;
 use super::integrate::{
     after_snapshot, dedup_preserving_order, empty_tree_id, ensure_no_existing_conflicts,
     format_conflict_summary, format_dry_run_conflicts, load_change, load_current_view,
-    merge_base_tree, resolve_revisions, rev_prefix,
+    resolve_revisions, rev_prefix,
 };
+use super::merge_parent::merge_parent_trees;
 use super::message::{self, MessageArgs};
 use super::save::{
     attached_sync_point_branch, branch_to_move, id_prefix, print_snapshot_warnings, write_stdout,
@@ -37,7 +38,7 @@ use crate::wc::checkout;
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::TreeCache;
-use crate::wc::tree_merge;
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Stable schema tag for `ord merge --json` payloads.
 pub(crate) const MERGE_JSON_SCHEMA: &str = "pqvcs/merge/v1";
@@ -90,6 +91,9 @@ pub struct MergeArgs {
     /// Show what merge would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
+    /// Disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/`.
+    #[arg(long = "no-reuse-resolutions")]
+    pub no_reuse_resolutions: bool,
 }
 
 #[cfg(any(test, debug_assertions))]
@@ -105,6 +109,7 @@ pub(super) enum MergeOutcomePlan {
         created: Vec<ObjectId>,
         summary: String,
         conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
+        auto_resolved_paths: Vec<Vec<u8>>,
     },
 }
 
@@ -253,6 +258,7 @@ pub(super) fn apply_merge_plan_locked(
         created,
         summary,
         conflicted_revs,
+        auto_resolved_paths,
     } = plan
     else {
         if as_json {
@@ -264,6 +270,7 @@ pub(super) fn apply_merge_plan_locked(
                     obj.field_null("op_id");
                     obj.field_array("created_revisions", |_| {});
                     obj.field_array("conflicts", |_| {});
+                    obj.field_array("auto_resolved", |_| {});
                 });
             });
             return write_stdout(ctx, &out).map_err(|e| after_snapshot(snapshot_op, e));
@@ -343,6 +350,11 @@ pub(super) fn apply_merge_plan_locked(
                         });
                     }
                 });
+                obj.field_array("auto_resolved", |arr| {
+                    for p in &auto_resolved_paths {
+                        arr.str(&String::from_utf8_lossy(p));
+                    }
+                });
             });
         });
         return super::finish_with_context(repo, idx, signer, Some(bridge))
@@ -353,13 +365,15 @@ pub(super) fn apply_merge_plan_locked(
             });
     }
 
+    let style = ctx.presentation().style();
     let mut out = summary;
+    out.push_str(&super::rebase::format_auto_resolved_summary(
+        &auto_resolved_paths,
+        false,
+        style,
+    ));
     if !conflicted_revs.is_empty() {
-        out.push_str(&format_conflict_summary(
-            &conflicted_revs,
-            next_wc,
-            ctx.presentation().style(),
-        ));
+        out.push_str(&format_conflict_summary(&conflicted_revs, next_wc, style));
     }
 
     write_stdout(ctx, &out)
@@ -405,6 +419,7 @@ pub(super) fn render_merge_dry_run(
         new_wc_tree,
         summary,
         conflicted_revs,
+        auto_resolved_paths,
         ..
     } = plan
     else {
@@ -415,6 +430,7 @@ pub(super) fn render_merge_dry_run(
                     obj.field_bool("dry_run", true);
                     obj.field_bool("up_to_date", true);
                     obj.field_array("conflicts", |_| {});
+                    obj.field_array("auto_resolved", |_| {});
                 });
             });
             return write_stdout(ctx, &out);
@@ -442,6 +458,11 @@ pub(super) fn render_merge_dry_run(
                         });
                     }
                 });
+                obj.field_array("auto_resolved", |arr| {
+                    for p in &auto_resolved_paths {
+                        arr.str(&String::from_utf8_lossy(p));
+                    }
+                });
                 write_wc_diff_fields(obj, &wc_diff);
             });
         });
@@ -450,6 +471,11 @@ pub(super) fn render_merge_dry_run(
 
     let mut out = summary;
     let style = ctx.presentation().style();
+    out.push_str(&super::rebase::format_auto_resolved_summary(
+        &auto_resolved_paths,
+        true,
+        style,
+    ));
     out.push_str(&format_dry_run_conflicts(&conflicted_revs, style));
     out.push_str(&render_wc_diff(overlay, &old_wc_tree, &new_wc_tree, style)?);
     write_stdout(ctx, &out)
@@ -512,7 +538,9 @@ fn prepare_merge_prompt(
         ensure_no_existing_conflicts(&mut cache, parent_id, &change, active_wc, "merge")?;
     }
 
-    let (_, conflicted_paths) = merge_parent_trees(&mut cache, hash_alg, &parents)?;
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), args.no_reuse_resolutions);
+    let (_, conflicted_paths, _) =
+        merge_parent_trees(&mut cache, hash_alg, &parents, res_cache.as_ref())?;
     let mut out = String::from(
         "\n# Please enter the description for this merge. Lines starting\n\
          # with '#' will be ignored, and an empty message aborts the merge.\n#\n\
@@ -578,39 +606,6 @@ fn resolve_merge_parents(
     } else {
         Ok((resolved, false))
     }
-}
-
-fn merge_parent_trees(
-    cache: &mut TreeCache<'_>,
-    hash_alg: HashAlgorithm,
-    parents: &[ObjectId],
-) -> Result<(ObjectId, Vec<Vec<u8>>), CliError> {
-    let Some(first_parent) = parents.first() else {
-        return Err(CliError::Integrate(
-            "merge requires at least two distinct revisions".to_owned(),
-        ));
-    };
-    let mut acc_tree = load_change(cache.store(), first_parent)?.tree;
-    let mut prev_rev = first_parent.clone();
-    let mut conflicted_paths: Vec<Vec<u8>> = Vec::new();
-    for next_parent in parents.iter().skip(1) {
-        let base_tree = merge_base_tree(cache, hash_alg, &prev_rev, next_parent)?;
-        let next_tree = load_change(cache.store(), next_parent)?.tree;
-        let merged = tree_merge::merge_trees_with_cache(
-            cache,
-            hash_alg,
-            &base_tree,
-            &acc_tree,
-            &next_tree,
-            ConflictOrigin::Merge,
-        )?;
-        acc_tree = merged.tree;
-        conflicted_paths.extend(merged.conflicts);
-        prev_rev = next_parent.clone();
-    }
-    conflicted_paths.sort();
-    conflicted_paths.dedup();
-    Ok((acc_tree, conflicted_paths))
 }
 
 fn compute_merge(
@@ -690,6 +685,7 @@ fn compute_merge(
                     created: vec![next_wc_id],
                     summary,
                     conflicted_revs: Vec::new(),
+                    auto_resolved_paths: Vec::new(),
                 });
             }
         }
@@ -713,7 +709,9 @@ fn compute_merge(
             "merge requires at least two distinct revisions".to_owned(),
         ));
     };
-    let (acc_tree, conflicted_paths) = merge_parent_trees(&mut cache, hash_alg, &parents)?;
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), args.no_reuse_resolutions);
+    let (acc_tree, conflicted_paths, auto_resolved_paths) =
+        merge_parent_trees(&mut cache, hash_alg, &parents, res_cache.as_ref())?;
 
     let trailers = message::resolve_trailers(&args.message, repo)?;
     let description = message::compose_message(message.unwrap_or(""), &trailers).into_bytes();
@@ -775,5 +773,6 @@ fn compute_merge(
         created: vec![merge_id, next_wc_id],
         summary,
         conflicted_revs,
+        auto_resolved_paths,
     })
 }

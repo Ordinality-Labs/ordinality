@@ -13,8 +13,8 @@ use ord_tui::modal::{ActiveModal, ConfirmAction, ConfirmModal};
 use ord_tui::model::{
     AgentListData, AgentRunSummary, AgentShowData, BlameData, BlameLine, DiffData, DiffFile,
     DiffSummary, EvologData, EvologEntry, FileListData, LogRevision, OpEntry, OpLogData,
-    RehearsePlanData, RehearseTotals, ResolveConflict, ResolveListData, ResolveShowData,
-    ResolveShowEntry, ResolveSideSummary, StatusChange, UndoPlanData, VerifyData,
+    ResolveConflict, ResolveListData, ResolveShowData, ResolveShowEntry, ResolveSideSummary,
+    StatusChange, UndoPlanData, VerifyData,
 };
 use ord_tui::ui;
 use ord_tui::worker::{WorkerPayload, WorkerResponse};
@@ -158,6 +158,8 @@ fn stale_blame_and_agent_responses_are_discarded_by_request_id() {
                 revision: "rev2".to_owned(),
                 timestamp: "now".to_owned(),
                 signer: "alice".to_owned(),
+                provenance: None,
+                origin_path: None,
                 content: "second content".to_owned(),
             }],
         })),
@@ -173,6 +175,8 @@ fn stale_blame_and_agent_responses_are_discarded_by_request_id() {
                 revision: "rev1".to_owned(),
                 timestamp: "old".to_owned(),
                 signer: "bob".to_owned(),
+                provenance: None,
+                origin_path: None,
                 content: "stale first content".to_owned(),
             }],
         })),
@@ -545,17 +549,25 @@ fn jump_half_page_tab_focus_and_independent_detail_scroll_offsets() {
     assert_eq!(app.active_tab, Tab::Status);
 
     // Verify independent scroll offsets across all 7 detail panes.
+    let long_text: String = (0..20).map(|i| format!("line {i}\n")).collect();
     app.active_tab = Tab::Status;
     app.focused_pane = PaneFocus::Right;
     app.handle_key(key(KeyCode::Char('j')));
     assert_eq!(app.status_scroll, 1);
 
+    app.log.revisions = vec![serde_json::from_value(
+        serde_json::json!({"change_id": "c1", "revision": "r1", "description": long_text}),
+    )
+    .unwrap()];
     app.active_tab = Tab::Log;
     app.focused_pane = PaneFocus::Right;
     app.handle_key(key(KeyCode::Char('j')));
     app.handle_key(key(KeyCode::Char('j')));
     assert_eq!(app.log_scroll, 2);
 
+    app.diff = serde_json::from_value(
+        serde_json::json!({"files": [{"path": "src/lib.rs", "change": "modified", "patch": long_text}]}),
+    ).unwrap();
     app.active_tab = Tab::Diff;
     app.focused_pane = PaneFocus::Right;
     app.handle_key(key(KeyCode::Char('j')));
@@ -563,27 +575,39 @@ fn jump_half_page_tab_focus_and_independent_detail_scroll_offsets() {
     app.handle_key(key(KeyCode::Char('j')));
     assert_eq!(app.diff_scroll, 3);
 
+    let blame_lines: Vec<_> = (0..20)
+        .map(|i| serde_json::json!({"line_number": i + 1, "change_id": "c1", "revision": "r1", "content": format!("x={i}")}))
+        .collect();
+    app.blame =
+        serde_json::from_value(serde_json::json!({"path": "src/lib.rs", "lines": blame_lines}))
+            .unwrap();
     app.active_tab = Tab::Blame;
     app.focused_pane = PaneFocus::Right;
     app.handle_key(ctrl('d'));
     assert_eq!(app.blame_scroll, 5);
 
+    let changes: Vec<_> = (0..10)
+        .map(|i| serde_json::json!({"path": format!("f{i}.rs"), "action": "modified"}))
+        .collect();
+    app.agent_detail = Some(
+        serde_json::from_value(serde_json::json!({"run_id": "run-1", "changes": changes})).unwrap(),
+    );
     app.active_tab = Tab::Agents;
     app.focused_pane = PaneFocus::Right;
     app.handle_key(key(KeyCode::Char('j')));
     assert_eq!(app.agent_scroll, 1);
 
     app.active_tab = Tab::ProofAndWaves;
-    app.verify = Some(VerifyData::default());
-    app.rehearse = Some(RehearsePlanData {
-        schema: String::new(),
-        stage: "plan".to_owned(),
-        complete: true,
-        incomplete_reason: None,
-        candidates: vec![],
-        totals: RehearseTotals::default(),
-        waves: None,
+    app.verify = Some(VerifyData {
+        warnings: (0..15).map(|i| format!("w{i}")).collect(),
+        ..VerifyData::default()
     });
+    let members: Vec<_> = (0..15)
+        .map(|i| serde_json::json!({"index": i, "explanation": format!("m{i}")}))
+        .collect();
+    app.rehearse = Some(serde_json::from_value(
+        serde_json::json!({"stage": "plan", "complete": true, "waves": {"waves": [{"wave": 1, "members": members, "verified": true}]}}),
+    ).unwrap());
     app.focused_pane = PaneFocus::Left;
     app.handle_key(key(KeyCode::Char('j')));
     app.handle_key(key(KeyCode::Char('j')));
@@ -681,6 +705,7 @@ fn conflicts_tab_supports_split_focus_scrolling_stale_rejection_and_side_picker(
                 multi_sided: false,
                 modified_on_disk: false,
                 hunk_count: None,
+                hunks: vec![],
                 sides: vec![],
                 preview: preview_body,
             }],
@@ -701,6 +726,7 @@ fn conflicts_tab_supports_split_focus_scrolling_stale_rejection_and_side_picker(
                 multi_sided: false,
                 modified_on_disk: true,
                 hunk_count: Some(2),
+                hunks: vec![],
                 sides: vec![],
                 preview: "stale".to_owned(),
             }],

@@ -8,7 +8,7 @@ use crate::json::{JsonObject, JsonSink};
 use crate::term::Style;
 
 /// Active bisect session metadata included in [`super::StatusReport`].
-pub(super) struct BisectStatus {
+pub(crate) struct BisectStatus {
     pub(super) state: &'static str,
     pub(super) original_revision: String,
     pub(super) original_revision_prefix: String,
@@ -25,7 +25,7 @@ pub(super) struct BisectStatus {
 }
 
 impl BisectStatus {
-    pub(super) fn from_state(state: &BisectState) -> Self {
+    pub(crate) fn from_state(state: &BisectState) -> Self {
         let state_label = if state.culprit.is_some() {
             "isolated"
         } else if state.current.is_some() {
@@ -78,7 +78,7 @@ pub(super) fn render_bisect_banner(out: &mut String, bisect: &BisectStatus, styl
     );
 }
 
-pub(super) fn write_bisect_json<S: JsonSink>(obj: &mut JsonObject<'_, S>, bisect: &BisectStatus) {
+pub(crate) fn write_bisect_json<S: JsonSink>(obj: &mut JsonObject<'_, S>, bisect: &BisectStatus) {
     obj.field_str("state", bisect.state);
     obj.field_str("original_revision", &bisect.original_revision);
     obj.field_str("original_revision_prefix", &bisect.original_revision_prefix);

@@ -129,7 +129,7 @@ pub(super) fn write_status_data<S: JsonSink>(w: &mut JsonWriter<S>, status: &Sta
     });
 }
 
-fn write_git_observation<S: JsonSink>(
+pub(crate) fn write_git_observation<S: JsonSink>(
     obj: &mut JsonObject<'_, S>,
     observation: &GitObservation,
     view: &View,
@@ -221,7 +221,7 @@ fn write_git_observation<S: JsonSink>(
     }
 }
 
-fn write_path_change<S: JsonSink>(obj: &mut JsonObject<'_, S>, change: &PathChange) {
+pub(crate) fn write_path_change<S: JsonSink>(obj: &mut JsonObject<'_, S>, change: &PathChange) {
     let path = escape_cow(&change.path);
     obj.field_str("path", &path);
     match change.kind {

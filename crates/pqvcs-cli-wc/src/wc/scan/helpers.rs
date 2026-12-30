@@ -20,7 +20,7 @@ use crate::wc::tree::SnapshotTreeState;
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_core::wc::tree::{TreeStats, TreeStatsIndex};
+use pqvcs_cli_core::wc::tree::{TreeStatsIndex, TreeStatsRecord};
 use pqvcs_cli_core::wc::MAX_EXCLUDE_FILE_BYTES;
 
 use super::meta::{list_dir_std, DirEntryKind};
@@ -120,6 +120,9 @@ pub struct RevisionScan {
     /// When the Working_Copy's Tree differs: the new View and the new
     /// Revision it names, both already stored and flushed.
     pub changed: Option<(View, ObjectId)>,
+    /// All revisions created by this snapshot (the rewritten working copy plus
+    /// any strict descendants replayed when `@` is mid-stack).
+    pub created: Vec<ObjectId>,
     /// The new WC_State, not yet saved. Save it only after the Operation
     /// naming the Revision is appended: until then it describes files the
     /// Operation_Log doesn't hold, and Checkout would replace them unrescued.
@@ -139,13 +142,19 @@ pub struct RevisionScan {
     /// tree cache retained from this scan for downstream reuse in the same
     /// command invocation.
     pub(crate) snapshot_tree: Option<SnapshotTreeState>,
-    /// Newly computed verified [`TreeStats`] entries deferred until this scan
-    /// is actually persisted to `.ord/` (never written on read-only or refused
-    /// scans).
-    pub(crate) pending_tree_stats: Vec<(ObjectId, TreeStats)>,
+    /// Newly computed verified [`TreeStatsRecord`] entries (including subtree
+    /// conflict state) deferred until this scan is actually persisted to `.ord/`
+    /// (never written on read-only or refused scans).
+    pub(crate) pending_tree_stats: Vec<(ObjectId, TreeStatsRecord)>,
 }
 
 impl RevisionScan {
+    /// All revisions created by this snapshot (the rewritten working copy plus
+    /// any strict descendants replayed when `@` is mid-stack).
+    pub fn created_revisions(&self) -> &[ObjectId] {
+        &self.created
+    }
+
     /// Whether `state` should be persisted to disk even when the working copy
     /// did not change.
     pub fn save_state(&self) -> bool {
@@ -164,7 +173,7 @@ impl RevisionScan {
         self.state
             .save_with_delta(repo, self.state_delta.as_ref())?;
         if !self.pending_tree_stats.is_empty() {
-            TreeStatsIndex::persist_entries(repo, &self.pending_tree_stats);
+            TreeStatsIndex::persist_records(repo, &self.pending_tree_stats);
             self.pending_tree_stats.clear();
         }
         Ok(())
@@ -173,6 +182,20 @@ impl RevisionScan {
     /// Takes the retained [`SnapshotTreeState`] from this scan, if requested.
     pub fn take_snapshot_tree(&mut self) -> Option<SnapshotTreeState> {
         self.snapshot_tree.take()
+    }
+
+    /// Returns all created revisions from this scan, falling back to `fallback`.
+    pub fn created_or_single<'a>(&'a self, fallback: &'a ObjectId) -> &'a [ObjectId] {
+        Self::slice_or_single(&self.created, fallback)
+    }
+
+    /// Returns `created` when non-empty, or a single-element slice of `fallback`.
+    pub fn slice_or_single<'a>(created: &'a [ObjectId], fallback: &'a ObjectId) -> &'a [ObjectId] {
+        if created.is_empty() {
+            std::slice::from_ref(fallback)
+        } else {
+            created
+        }
     }
 }
 
@@ -185,8 +208,13 @@ impl RevisionScan {
         state: WcState,
         report: SnapshotReport,
     ) -> Self {
+        let created = changed
+            .as_ref()
+            .map(|(_, rev)| vec![rev.clone()])
+            .unwrap_or_default();
         Self {
             changed,
+            created,
             state,
             save_state: true,
             state_delta: None,

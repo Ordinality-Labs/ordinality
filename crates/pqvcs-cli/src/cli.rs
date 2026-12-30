@@ -19,6 +19,8 @@ mod complete;
 #[cfg(test)]
 mod complete_coverage_tests;
 #[cfg(test)]
+mod complete_resolve_fix_pr_tests;
+#[cfg(test)]
 mod complete_tests;
 mod dispatch;
 mod early_error;
@@ -39,6 +41,8 @@ mod shallow_help_tests;
 mod startup;
 #[cfg(test)]
 mod startup_cache_tests;
+#[cfg(test)]
+mod startup_scope_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -68,10 +72,12 @@ use crate::commands::bundle::{self, BundleCommand};
 use crate::commands::clean::{self, CleanArgs};
 use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand};
+use crate::commands::context;
 use crate::commands::describe::{self, DescribeArgs};
 use crate::commands::diff::{self, DiffArgs};
 use crate::commands::doctor::{self, DoctorArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
+use crate::commands::edit::{self, EditArgs};
 use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
 use crate::commands::fix::{self, FixArgs};
@@ -114,6 +120,7 @@ use crate::commands::{cherry_pick, revert, CherryPickArgs, RevertArgs};
 use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext};
 use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
+use pqvcs_cli_inspect::commands::context::ContextArgs;
 use pqvcs_cli_mutate::commands::sparse::{self, SparseCommand};
 
 #[cfg(test)]
@@ -233,6 +240,8 @@ enum Command {
     Push(PushArgs),
     /// Show what changed in the working copy.
     Status(StatusArgs),
+    /// Show a read-only, budget-capped repository orientation packet.
+    Context(ContextArgs),
     /// Show line-level changes in the working copy or between revisions.
     Diff(DiffArgs),
     /// Show revision metadata, signer provenance, and diff output.
@@ -248,6 +257,8 @@ enum Command {
     /// Switch the working copy onto a branch or revision.
     #[command(visible_alias = "checkout")]
     Switch(SwitchArgs),
+    /// Position the working copy directly on a revision for in-place editing.
+    Edit(EditArgs),
     /// Step the working-copy parent forward to a child revision.
     Next(StepArgs),
     /// Step the working-copy parent backward to a parent revision.
@@ -340,7 +351,7 @@ enum Command {
     File(FileCommand),
     /// Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`).
     Blame(FileAnnotateArgs),
-    /// Create, list, or delete lightweight tags.
+    /// Create, list, inspect, verify, or delete lightweight, annotated, and signed tags.
     #[command(subcommand)]
     Tag(TagCommand),
     /// Export, list, label, and manage local trust for signer keys.
@@ -397,7 +408,20 @@ fn startup_prefs_mode(command: &Command) -> StartupPrefsMode {
             | ConfigCommand::Path(_),
         ) => StartupPrefsMode::None,
         Command::Init(_) | Command::Clone(_) => StartupPrefsMode::GlobalOnly,
+        Command::Config(ConfigCommand::List(args)) if args.global => StartupPrefsMode::GlobalOnly,
         _ => StartupPrefsMode::Repository,
+    }
+}
+
+fn is_directory_free_global_config(cli: &Cli) -> bool {
+    if !cli.global.change_dir.is_empty() || cli.global.repository.is_some() {
+        return false;
+    }
+    match &cli.command {
+        Command::Config(ConfigCommand::List(a)) => a.global,
+        Command::Config(ConfigCommand::Path(a)) => a.global,
+        Command::Config(ConfigCommand::Get(a)) => a.global,
+        _ => false,
     }
 }
 
@@ -491,8 +515,12 @@ fn run_with_sinks(
         .with_command_label(command_label(&cli.command));
         return completions::completions(a, &ctx);
     }
+    let directory_free_global_config = is_directory_free_global_config(cli);
     let resolved = match preloaded_ctx {
         Some(ctx) => ctx,
+        None if directory_free_global_config && caller_cwd.is_none() => {
+            RunContext::without_directory(presentation)
+        }
         None => match caller_cwd {
             Some(cwd) => RunContext::resolve_from(
                 cwd,
@@ -515,10 +543,14 @@ fn run_with_sinks(
     .with_pager_cmd(pager_cmd)
     .with_lock_timeout(cli.global.lock_timeout)
     .with_command_label(command_label(&cli.command));
-    presentation.verbose(&format!(
-        "working directory: {}",
-        crate::display::escape(ctx.repo_dir().as_os_str().as_encoded_bytes())
-    ));
+    if directory_free_global_config {
+        presentation.verbose("running command: config");
+    } else {
+        presentation.verbose(&format!(
+            "working directory: {}",
+            crate::display::escape(ctx.repo_dir().as_os_str().as_encoded_bytes())
+        ));
+    }
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
         Command::Clone(a) => git::clone_top(a, &ctx),
@@ -526,12 +558,14 @@ fn run_with_sinks(
         Command::Pull(a) => git::pull_top(a, &ctx),
         Command::Push(a) => git::push_top(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
+        Command::Context(a) => context::context(a, &ctx),
         Command::Diff(a) => diff::diff(a, &ctx),
         Command::Show(a) => show::show(a, &ctx),
         Command::RangeDiff(a) => range_diff::range_diff(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
         Command::Branch(a) => branch::branch(a, &ctx),
         Command::Switch(a) => switch::switch(a, &ctx),
+        Command::Edit(a) => edit::edit(a, &ctx),
         Command::Next(a) => step::next(a, &ctx),
         Command::Prev(a) => step::prev(a, &ctx),
         Command::Stash(a) => stash::stash(a, &ctx),

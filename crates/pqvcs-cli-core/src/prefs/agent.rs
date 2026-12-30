@@ -505,6 +505,8 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
         | PrefKey::MergeTool
         | PrefKey::MergeToolCmd
         | PrefKey::MergeReuseResolutions
+        | PrefKey::GitAutoSyncLfs
+        | PrefKey::GitAutoSyncSubmodules
         | PrefKey::LogDefaultRevset
         | PrefKey::LogTemplate
         | PrefKey::BlameIgnoreRevsFile

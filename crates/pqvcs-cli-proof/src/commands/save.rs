@@ -1,9 +1,4 @@
-//! `ord save [-m M] [--include P...] [--allow-empty]` (Requirements 11.1 to
-//! 11.3).
-
-use std::io::{self, BufRead};
-use std::path::{Path, PathBuf};
-
+//! `ord save [-m M] [--include P...] [--allow-empty]` (Requirements 11.1 to 11.3).
 use clap::Args;
 use pqvcs_cli_engine::commands::message::{self, MessageArgs};
 use pqvcs_cli_wc::wc::overlay::{DetachedOverlay, ScanOverlayStore};
@@ -16,6 +11,8 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
+use std::io::{self, BufRead};
+use std::path::{Path, PathBuf};
 
 mod agent_proof;
 
@@ -278,10 +275,10 @@ fn save_with_terminal_and_input(
                 } else {
                     build_scoped_tree(&repo, &overlay, base_tree, &current.tree, &save_paths)?
                 };
-                if saved_tree == *base_tree && !args.allow_empty {
+                if paths::trees_eq(&repo, &overlay, base_tree, &saved_tree)? && !args.allow_empty {
                     return Err(CliError::NothingToSave);
                 }
-                let diff = diff_trees(&overlay, Some(base_tree), &saved_tree, &empty_tree)?;
+                let diff = diff_trees(&repo, &overlay, Some(base_tree), &saved_tree, &empty_tree)?;
                 let attached = attached_sync_point_branch(&repo, &idx)?;
                 let moved_branch = branch_to_move(&view, current.parents.first(), &attached);
                 let target_branch = match (&moved_branch, &attached) {
@@ -291,6 +288,7 @@ fn save_with_terminal_and_input(
                 };
                 let verbose_diff = if args.verbose || ctx.presentation().verbosity.is_verbose() {
                     Some(build_verbose_diff(
+                        &repo,
                         &overlay,
                         Some(base_tree),
                         &saved_tree,
@@ -621,8 +619,10 @@ fn save_with_terminal_and_input(
             .into_bytes(),
             None => prev_change.description.clone(),
         };
-        let unchanged = amended_tree == prev_change.tree && description == prev_change.description;
-        if unchanged && !args.allow_empty {
+        if !args.allow_empty
+            && description == prev_change.description
+            && paths::trees_eq(&repo, &batch, &prev_change.tree, &amended_tree)?
+        {
             drop(amend_cache);
             drop(batch);
             return Err(CliError::NothingToSave);
@@ -635,13 +635,11 @@ fn save_with_terminal_and_input(
             .first()
             .map(|gp| Ok::<_, CliError>(load_change(&batch, gp)?.tree))
             .transpose()?;
-        let diff = diff_trees(
-            &batch,
-            grandparent_tree.as_ref(),
-            &amended_tree,
-            &empty_tree,
-        )?;
+        let gp = grandparent_tree.as_ref();
+        let diff = diff_trees(&repo, &batch, gp, &amended_tree, &empty_tree)?;
         let attached = attached_sync_point_branch(&repo, &idx)?;
+        let res_cache =
+            pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled(repo.dir(), false);
         let staged = amend::stage_amend_with_replay(
             &batch,
             repo.config().hash,
@@ -656,6 +654,7 @@ fn save_with_terminal_and_input(
             &attached,
             args.no_rebase,
             now,
+            res_cache.as_ref(),
         )?;
         let saved_id = prev_change.id;
         (
@@ -686,7 +685,7 @@ fn save_with_terminal_and_input(
         } else {
             build_scoped_tree_with_cache(&repo, &batch, base_tree, &current.tree, &save_paths)?
         };
-        if saved_tree == *base_tree && !args.allow_empty {
+        if paths::trees_eq(&repo, &batch, base_tree, &saved_tree)? && !args.allow_empty {
             drop(save_cache);
             drop(batch);
             return Err(CliError::NothingToSave);
@@ -694,7 +693,7 @@ fn save_with_terminal_and_input(
         if let Some(cache) = save_cache {
             cache.persist_local_stats(&repo);
         }
-        let diff = diff_trees(&batch, Some(base_tree), &saved_tree, &empty_tree)?;
+        let diff = diff_trees(&repo, &batch, Some(base_tree), &saved_tree, &empty_tree)?;
         let description = message.as_deref().unwrap_or("").as_bytes().to_vec();
         let (described, next, next_view) = stage_save_objects_with_trees_in_batch(
             &repo,

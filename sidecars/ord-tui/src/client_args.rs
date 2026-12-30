@@ -117,8 +117,17 @@ pub(crate) fn build_resolve_show_args(path: &str) -> Vec<String> {
     ]
 }
 
-pub(crate) fn build_resolve_take_args(path: &str, side: &str, dry_run: bool) -> Vec<String> {
+pub(crate) fn build_resolve_take_args(
+    path: &str,
+    side: &str,
+    hunk: Option<usize>,
+    dry_run: bool,
+) -> Vec<String> {
     let mut args = vec!["resolve".to_owned(), "--take".to_owned(), side.to_owned()];
+    if let Some(hunk_idx) = hunk {
+        args.push("--hunk".to_owned());
+        args.push(hunk_idx.to_string());
+    }
     if dry_run {
         args.push("--dry-run".to_owned());
     }
