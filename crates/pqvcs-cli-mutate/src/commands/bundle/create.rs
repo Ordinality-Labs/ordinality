@@ -138,7 +138,7 @@ pub(super) fn create(args: &BundleCreateArgs, ctx: &RunContext) -> Result<(), Cl
             }
             _ => {
                 return Err(CliError::Bundle(format!(
-                    "unexpected object kind {:?} reachable from revision closure ({})",
+                    "unexpected object kind {} reachable from revision closure ({})",
                     inspected.kind(),
                     id.render()
                 )));
