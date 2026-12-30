@@ -169,7 +169,7 @@ export class StatusTreeProvider
     const client = this.getClient();
     const root = this.getWorkspaceRoot();
     if (!client || !root) {
-      return [new vscode.TreeItem("Open a folder containing an .ord repository")];
+      return [];
     }
     try {
       const status = await client.status();
@@ -326,7 +326,9 @@ export class LogTreeProvider
   private readonly onDidChangeEmitter = new vscode.EventEmitter<void>();
   public readonly onDidChangeTreeData = this.onDidChangeEmitter.event;
 
-  constructor(private readonly getClient: () => OrdClient | undefined) {}
+  constructor(
+    private readonly getClient: (repoRoot?: string) => OrdClient | undefined
+  ) {}
 
   public refresh(): void {
     this.onDidChangeEmitter.fire();
@@ -339,7 +341,9 @@ export class LogTreeProvider
   public async getChildren(
     element?: vscode.TreeItem
   ): Promise<vscode.TreeItem[]> {
-    const client = this.getClient();
+    const client = this.getClient(
+      element instanceof LogTreeItem ? element.repoRoot : undefined
+    );
     if (!client) {
       return [];
     }
@@ -371,18 +375,58 @@ export class LogTreeProvider
   }
 }
 
+function resolveProviderRepoKey(
+  repoRoot?: string,
+  getWorkspaceRoot?: () => string | undefined,
+  client?: OrdClient
+): string | undefined {
+  const raw =
+    repoRoot ??
+    getWorkspaceRoot?.() ??
+    (client && typeof client.getRepoDir === "function"
+      ? client.getRepoDir()
+      : undefined);
+  return raw ? path.resolve(raw) : undefined;
+}
+
 export class EvologTreeProvider
   implements vscode.TreeDataProvider<vscode.TreeItem>
 {
   private readonly onDidChangeEmitter = new vscode.EventEmitter<void>();
   public readonly onDidChangeTreeData = this.onDidChangeEmitter.event;
-  private targetRevision = "@";
+  private readonly targetRevisions = new Map<string, string>();
+  private fallbackTargetRevision = "@";
 
-  constructor(private readonly getClient: () => OrdClient | undefined) {}
+  constructor(
+    private readonly getClient: () => OrdClient | undefined,
+    private readonly getWorkspaceRoot?: () => string | undefined
+  ) {}
 
-  public setTarget(revision: string): void {
-    this.targetRevision = revision;
+  public setTarget(revision: string, repoRoot?: string): void {
+    const repoKey =
+      resolveProviderRepoKey(repoRoot, this.getWorkspaceRoot) ??
+      resolveProviderRepoKey(undefined, undefined, this.getClient());
+    if (repoKey) {
+      this.targetRevisions.set(repoKey, revision);
+    } else {
+      this.fallbackTargetRevision = revision;
+    }
     this.onDidChangeEmitter.fire();
+  }
+
+  public getTarget(repoRoot?: string): string {
+    const repoKey =
+      resolveProviderRepoKey(repoRoot, this.getWorkspaceRoot) ??
+      resolveProviderRepoKey(undefined, undefined, this.getClient());
+    return repoKey
+      ? (this.targetRevisions.get(repoKey) ?? "@")
+      : this.fallbackTargetRevision;
+  }
+
+  public removeRepo(repoRoot: string): void {
+    if (this.targetRevisions.delete(path.resolve(repoRoot))) {
+      this.onDidChangeEmitter.fire();
+    }
   }
 
   public refresh(): void {
@@ -398,8 +442,12 @@ export class EvologTreeProvider
     if (!client) {
       return [];
     }
+    const repoKey = resolveProviderRepoKey(undefined, this.getWorkspaceRoot, client);
+    const targetRevision = repoKey
+      ? (this.targetRevisions.get(repoKey) ?? "@")
+      : this.fallbackTargetRevision;
     try {
-      const evolog = await client.evolog(this.targetRevision);
+      const evolog = await client.evolog(targetRevision);
       return evolog.entries.map((e: EvologEntry) => {
         const marker = e.is_working_copy ? "@ " : "o ";
         const op = e.op_type ?? "op";
@@ -562,12 +610,15 @@ export class ConflictsTreeProvider
 }
 
 export class AgentRunTreeItem extends vscode.TreeItem {
-  constructor(public readonly run: AgentRunSummary) {
+  public readonly repoRoot?: string;
+
+  constructor(public readonly run: AgentRunSummary, repoRoot?: string) {
     const workload = run.workload ?? "agent";
     super(
       `${shortId(run.run_id, 10)} (${workload})`,
       vscode.TreeItemCollapsibleState.None
     );
+    this.repoRoot = repoRoot;
     this.description = `${run.status} · ${run.operations} ops${run.undone ? " · undone" : ""}`;
     this.tooltip = [
       `Run ID:     ${run.run_id}`,
@@ -606,12 +657,16 @@ export class AgentsTreeProvider
     if (!client) {
       return [];
     }
+    const repoRoot =
+      typeof client.getRepoDir === "function"
+        ? client.getRepoDir()
+        : undefined;
     try {
       const list = await client.agentList();
       if (list.runs.length === 0) {
         return [new vscode.TreeItem("No agent runs recorded")];
       }
-      return list.runs.map((r) => new AgentRunTreeItem(r));
+      return list.runs.map((r) => new AgentRunTreeItem(r, repoRoot));
     } catch (err) {
       return [errorItem(err)];
     }
@@ -634,19 +689,6 @@ export class ProofTreeProvider
     private readonly getClient: () => OrdClient | undefined,
     private readonly getWorkspaceRoot?: () => string | undefined
   ) {}
-
-  private resolveRepoKey(
-    client?: OrdClient,
-    repoRoot?: string
-  ): string | undefined {
-    const raw =
-      repoRoot ??
-      this.getWorkspaceRoot?.() ??
-      (client && typeof client.getRepoDir === "function"
-        ? client.getRepoDir()
-        : undefined);
-    return raw ? path.resolve(raw) : undefined;
-  }
 
   public setVerifyData(repoRoot: string, verify: VerifyData): void {
     this.verifyCache.set(path.resolve(repoRoot), { verify, stale: false });
@@ -692,7 +734,7 @@ export class ProofTreeProvider
     if (!client) {
       return [];
     }
-    const repoKey = this.resolveRepoKey(client);
+    const repoKey = resolveProviderRepoKey(undefined, this.getWorkspaceRoot, client);
     try {
       let entry = repoKey ? this.verifyCache.get(repoKey) : undefined;
       if (!entry) {

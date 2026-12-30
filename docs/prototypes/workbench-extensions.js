@@ -63,7 +63,24 @@
     if (typeof b.announceStatus === 'function') b.announceStatus(msg);
   }
 
-  /* 1. Rehearsal Matrix: Synthesize Plan (`ord rehearse plan`) */
+  function bumpSyncedWorkspaceRev(labelSuffix) {
+    var tag = document.getElementById('synced-workspace-tag');
+    if (!tag) return '#4092';
+    var txt = tag.textContent || '';
+    var m = txt.match(/#(\d+)/);
+    var nextNum = m ? parseInt(m[1], 10) + 1 : 4092;
+    var nextRev = '#' + nextNum;
+    if (m) {
+      tag.textContent = txt.replace(/#\d+/, nextRev);
+    } else if (labelSuffix) {
+      tag.textContent = 'Synced: ws default (' + nextRev + ')';
+    }
+    var b = bridge();
+    if (typeof b.refreshIndicators === 'function') b.refreshIndicators();
+    return nextRev;
+  }
+
+  /* 1. Rehearsal Matrix: Synthesize Plan (`ord rehearse plan`) & Wave Landing (`ord merge --from-rehearsal plan.json --wave 1`) */
   function initRehearsalPlan() {
     var copyBtn = document.getElementById('rehearsal-copy-cmd-btn');
     var feedbackEl = document.getElementById('rehearsal-feedback');
@@ -84,62 +101,242 @@
     planBox.setAttribute('aria-label', 'Synthesized merge plan');
     feedbackEl.parentNode.insertBefore(planBox, feedbackEl);
 
+    function pairStatus(reh, idA, idB) {
+      if (!reh || !reh.pairMatrix) return null;
+      return reh.pairMatrix[idA + '|' + idB] || reh.pairMatrix[idB + '|' + idA] || null;
+    }
+
+    function buildWaves(reh) {
+      var active = reh.candidates.filter(function (c) {
+        return c.availability === 'available' && c.selected;
+      });
+      var ordered = active.slice().sort(function (a, c) {
+        return (a.overlayMib || 0) - (c.overlayMib || 0);
+      });
+      var cleanMembers = [];
+      var blockedMembers = [];
+      ordered.forEach(function (cand) {
+        var conflictCount = 0;
+        cleanMembers.forEach(function (member) {
+          var pair = pairStatus(reh, member.id, cand.id);
+          if (pair && pair.class === 'conflict') {
+            conflictCount += (pair.conflicts && pair.conflicts.length) || 1;
+          }
+        });
+        if (conflictCount > 0) {
+          blockedMembers.push({ candidate: cand, conflicts: conflictCount });
+        } else {
+          cleanMembers.push(cand);
+        }
+      });
+
+      var waves = [];
+      if (cleanMembers.length > 0) {
+        waves.push({
+          wave: 1,
+          candidates: cleanMembers.map(function (c) {
+            return { id: c.id, name: c.name, state: c.state };
+          }),
+          conflicts: 0,
+          status: cleanMembers.every(function (c) { return c.state === 'landed'; }) ? 'landed' : 'clean'
+        });
+      }
+      blockedMembers.forEach(function (entry) {
+        waves.push({
+          wave: waves.length + 1,
+          candidates: [{ id: entry.candidate.id, name: entry.candidate.name, state: entry.candidate.state }],
+          conflicts: entry.conflicts,
+          status: 'blocked'
+        });
+      });
+      return waves;
+    }
+
+    function renderPlanPreview(st) {
+      var b = bridge();
+      var reh = st && st.data && st.data.rehearsal;
+      var waves = st && st.rehearsalWaves;
+      if (!reh || !Array.isArray(waves) || waves.length === 0) return;
+      var base = reh.base || 'main';
+      var strictDrift = Boolean(st.rehearsalStrictDrift);
+      var planPath = '.ord/rehearsal-plan.json';
+
+      var preserve = function (fn) {
+        if (global.OrdFocusManager && typeof global.OrdFocusManager.preserveFocus === 'function') {
+          global.OrdFocusManager.preserveFocus(planBox, fn, {
+            getKey: function (el) {
+              if (!el || !el.getAttribute) return null;
+              return el.id ||
+                el.getAttribute('data-rehearsal-wave-dry-run') ||
+                el.getAttribute('data-rehearsal-wave-land') ||
+                el.getAttribute('data-rehearsal-wave-resolve');
+            }
+          });
+        } else {
+          fn();
+        }
+      };
+
+      planBox.hidden = false;
+      preserve(function () {
+        planBox.innerHTML =
+          '<div class="card-header" style="padding: 0; border-bottom: none;">' +
+            '<h3 class="section-label">MERGE PLAN (' + waves.length + (waves.length === 1 ? ' wave' : ' waves') + ')</h3>' +
+            '<span class="code-chip">' + escapeHtml(['ord rehearse plan', '--base', base].join(' ')) + '</span>' +
+          '</div>' +
+          '<div class="rehearsal-plan-toolbar">' +
+            '<label class="rehearsal-strict-label">' +
+              '<input type="checkbox" id="rehearsal-strict-drift-toggle"' + (strictDrift ? ' checked' : '') + '>' +
+              '<span>Strict Drift (<code class="mono">--strict-all-candidates</code>)</span>' +
+            '</label>' +
+            '<span class="code-chip">' + escapeHtml(planPath) + '</span>' +
+          '</div>' +
+          '<ol class="rehearsal-plan-steps">' +
+            waves.map(function (w) {
+              var members = w.candidates.map(function (c) { return c.id + ' ' + c.name; }).join(', ');
+              var isBlocked = w.conflicts > 0;
+              var isLanded = w.status === 'landed';
+              var badge = isBlocked
+                ? '<span class="badge badge-danger">Blocked · ' + w.conflicts + (w.conflicts === 1 ? ' conflict' : ' conflicts') + '</span>'
+                : isLanded
+                  ? '<span class="badge badge-accent">landed</span>'
+                  : '<span class="badge badge-ok">clean</span>';
+              var landLabel = isLanded ? 'Wave ' + w.wave + ' Landed' : 'Land Wave ' + w.wave;
+              var resolveBtnHtml = isBlocked
+                ? '<button type="button" class="btn btn-xs" data-rehearsal-wave-resolve="' + w.wave + '">Open in Conflict Resolver</button>'
+                : '';
+              return (
+                '<li class="rehearsal-wave-row" data-rehearsal-wave="' + w.wave + '">' +
+                  '<div class="rehearsal-wave-meta">' +
+                    '<span class="mono"><strong>Wave ' + w.wave + ':</strong> ' + escapeHtml(members) + '</span>' +
+                    badge +
+                  '</div>' +
+                  '<div class="rehearsal-wave-actions">' +
+                    '<button type="button" class="btn btn-xs" data-rehearsal-wave-dry-run="' + w.wave + '">Dry Run</button>' +
+                    '<button type="button" class="btn btn-xs btn-primary" data-rehearsal-wave-land="' + w.wave + '"' +
+                      (isBlocked || isLanded ? ' disabled' : '') +
+                      (isBlocked ? ' title="Resolve wave conflicts before landing"' : '') +
+                    '>' + escapeHtml(landLabel) + '</button>' +
+                    resolveBtnHtml +
+                  '</div>' +
+                '</li>'
+              );
+            }).join('') +
+          '</ol>';
+
+        var strictCb = document.getElementById('rehearsal-strict-drift-toggle');
+        if (strictCb) {
+          strictCb.addEventListener('change', function () {
+            st.rehearsalStrictDrift = Boolean(strictCb.checked);
+            announce(
+              st.rehearsalStrictDrift
+                ? 'Enabled Strict Drift verification (--strict-all-candidates).'
+                : 'Disabled Strict Drift verification.'
+            );
+          });
+        }
+
+        function runWaveMerge(waveNum, isDryRun) {
+          var targetWave = waves.find(function (w) { return w.wave === waveNum; });
+          if (!targetWave) return;
+          if (!isDryRun && (targetWave.conflicts > 0 || targetWave.status === 'landed')) return;
+          var parts = ['$ ord merge', '--from-rehearsal', planPath, '--wave', String(waveNum)];
+          if (st.rehearsalStrictDrift) parts.push('--strict-all-candidates');
+          if (isDryRun) parts.push('--dry-run');
+          parts.push('--json');
+          var cmd = parts.join(' ');
+          var candidateIds = targetWave.candidates.map(function (c) { return c.id; });
+          var newRev = null;
+          if (!isDryRun) {
+            targetWave.status = 'landed';
+            targetWave.candidates.forEach(function (wc) {
+              wc.state = 'landed';
+              var cand = reh.candidates.find(function (c) { return c.id === wc.id; });
+              if (cand) cand.state = 'landed';
+            });
+            newRev = bumpSyncedWorkspaceRev('wave-' + waveNum);
+          }
+          var payloadData = {
+            from_rehearsal: planPath,
+            wave: waveNum,
+            base: base,
+            candidates: candidateIds,
+            strict_all_candidates: Boolean(st.rehearsalStrictDrift),
+            drift_check: 'passed',
+            dry_run: Boolean(isDryRun),
+            conflicts: targetWave.conflicts,
+            status: isDryRun ? (targetWave.conflicts > 0 ? 'blocked' : 'clean') : 'landed',
+            workspace_revision: newRev
+          };
+          var payload = typeof b.cliEnvelope === 'function'
+            ? b.cliEnvelope('merge', payloadData)
+            : JSON.stringify(payloadData, null, 2);
+          st.rehearsalLastCmd = cmd;
+          st.rehearsalLastJson = payload;
+          var msg = isDryRun
+            ? 'Dry-run checked Wave ' + waveNum + ' (' + candidateIds.join(', ') + ')' +
+              (st.rehearsalStrictDrift ? ' with strict drift check' : '') + ' — 0 objects written.'
+            : 'Landed Wave ' + waveNum + ' (' + candidateIds.join(', ') + ') onto ' + base + ' (' + newRev + ').';
+          feedbackEl.textContent = msg;
+          logCli(cmd, payload);
+          announce(msg);
+          if (typeof b.renderRehearsalMatrix === 'function') b.renderRehearsalMatrix();
+          renderPlanPreview(st);
+        }
+
+        planBox.querySelectorAll('[data-rehearsal-wave-dry-run]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            runWaveMerge(parseInt(btn.getAttribute('data-rehearsal-wave-dry-run'), 10), true);
+          });
+        });
+
+        planBox.querySelectorAll('[data-rehearsal-wave-land]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            runWaveMerge(parseInt(btn.getAttribute('data-rehearsal-wave-land'), 10), false);
+          });
+        });
+
+        planBox.querySelectorAll('[data-rehearsal-wave-resolve]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var resolverBtn = document.getElementById('rehearsal-open-resolver-btn');
+            if (resolverBtn) resolverBtn.click();
+          });
+        });
+      });
+    }
+
     planBtn.addEventListener('click', function () {
       var b = bridge();
       var st = typeof b.getState === 'function' ? b.getState() : null;
       var reh = st && st.data && st.data.rehearsal;
       if (!reh) return;
-      var active = reh.candidates.filter(function (c) {
-        return c.availability === 'available' && c.selected;
-      });
       var base = reh.base || 'main';
-      var ordered = active.slice().sort(function (a, c) {
-        return (a.overlayMib || 0) - (c.overlayMib || 0);
-      });
-      var steps = ordered.map(function (c, idx) {
-        var conflicts = 0;
-        if (idx > 0 && reh.pairMatrix) {
-          var prev = ordered[idx - 1];
-          var k1 = prev.id + '|' + c.id;
-          var k2 = c.id + '|' + prev.id;
-          var pair = reh.pairMatrix[k1] || reh.pairMatrix[k2];
-          if (pair && pair.class === 'conflict') {
-            conflicts = (pair.conflicts && pair.conflicts.length) || 1;
-          }
-        }
-        return {
-          step: idx + 1,
-          candidate: c.id,
-          name: c.name,
-          status: conflicts > 0 ? 'resolve-required' : 'clean',
-          conflicts: conflicts
-        };
-      });
+      var waves = buildWaves(reh);
+      st.rehearsalWaves = waves;
 
       var cmd = ['$ ord rehearse plan', '--base', base, '--json'].join(' ');
-      var payload = typeof b.cliEnvelope === 'function'
-        ? b.cliEnvelope('rehearse plan', { base: base, strategy: 'min-conflict-order', steps: steps })
-        : JSON.stringify({ base: base, steps: steps });
+      var basePin = (reh.bases && (reh.bases[base] || reh.bases.main)) || { head: 'sha384:0123456789abcdef', tree: 'sha384:fedcba9876543210' };
+      var ordered = reh.candidates.filter(function (c) {
+        return c.availability === 'available' && c.selected;
+      }).slice().sort(function (a, c) {
+        return (a.overlayMib || 0) - (c.overlayMib || 0);
+      });
+      var payload = global.OrdCliEnvelope.buildRehearsePlan({
+        base: basePin,
+        overlay_cap_bytes: Math.round((reh.overlayCapMib || 64) * 1024 * 1024),
+        candidates: ordered.map(function (c, idx) {
+          return { index: idx, source: c.source, name: c.id + ' ' + c.name, head: c.head, availability: c.availability, state: c.state || 'rehearsed' };
+        }),
+        pairs: [],
+        waves: waves
+      });
 
       st.rehearsalLastCmd = cmd;
       st.rehearsalLastJson = payload;
 
-      planBox.hidden = false;
-      planBox.innerHTML =
-        '<div class="card-header" style="padding: 0; border-bottom: none;">' +
-          '<h3 class="section-label">MERGE PLAN (' + steps.length + ' steps)</h3>' +
-          '<span class="code-chip">' + escapeHtml(['ord rehearse plan', '--base', base].join(' ')) + '</span>' +
-        '</div>' +
-        '<ol class="rehearsal-plan-steps">' +
-          steps.map(function (s) {
-            var badge = s.conflicts > 0
-              ? '<span class="badge badge-danger">' + s.conflicts + ' conflict</span>'
-              : '<span class="badge badge-ok">clean</span>';
-            return '<li><span class="mono">' + escapeHtml(s.candidate + ' ' + s.name) + '</span> ' + badge + '</li>';
-          }).join('') +
-        '</ol>';
+      renderPlanPreview(st);
 
-      var msg = 'Synthesized ' + steps.length + '-step merge plan onto ' + base + ' via ord rehearse plan.';
+      var msg = 'Synthesized ' + waves.length + '-wave merge plan onto ' + base + ' via ord rehearse plan.';
       feedbackEl.textContent = msg;
       logCli(cmd, payload);
       announce(msg);
@@ -245,9 +442,12 @@
       st.proofDirty[bundleId] = false;
 
       var cmd = ['$ ord proof create', '-m', '"' + msgText + '"', '--output', filePath, '--json'].join(' ');
-      var payload = typeof b.cliEnvelope === 'function'
-        ? b.cliEnvelope('proof create', { bundle_id: bundleId, output: filePath, message: msgText })
-        : JSON.stringify({ bundle_id: bundleId, output: filePath });
+      var payload = global.OrdCliEnvelope.buildProofCreate({
+        proof_path: filePath,
+        proof_digest: newBundle.treeDigest,
+        warrant_id: newBundle.acwId || 'acw_4092_8f2a',
+        branch: (st.data.repo && st.data.repo.branch) || 'main'
+      });
       logCli(cmd, payload);
       var fb = document.getElementById('proof-verify-feedback');
       if (fb) fb.textContent = 'Created offline proof bundle ' + filePath + ' via ord proof create.';
@@ -287,7 +487,7 @@
       if (dryOut) dryOut.textContent = out;
       if (badge) badge.textContent = 'colocated';
       if (fb) fb.innerHTML = 'Verified colocation for <code class="mono">' + escapeHtml(repoName) + '</code> via <code class="mono">ord git colocate</code>';
-      logCli(cmd, typeof b.cliEnvelope === 'function' ? b.cliEnvelope('git colocate', { repo: repoName, colocated: true }) : out);
+      logCli(cmd, global.OrdCliEnvelope.buildGitColocate({ already_colocated: true, colocated: true }));
       announce('Verified Git colocation for ' + repoName + ' via ord git colocate.');
     });
   }
@@ -326,7 +526,18 @@
     document.getElementById('settings-who-btn').addEventListener('click', function () {
       showOut(
         '$ ord who --json',
-        { schema: 'ordinality.cli.v1', command: 'who', signer: 'dan@local-workstation', device_key: '7f05f2e8812c', profile: 'default (ML-DSA-87 + ECDSA P-384)' },
+        global.OrdCliEnvelope.buildWho(
+          {
+            mode: 'key',
+            key_id: '7f05f2e8812c4a91d0e8f3b2',
+            label: 'dan@local-workstation',
+            profile: 'default',
+            algorithm: 'id-MLDSA87-ECDSA-P384-SHA512',
+            key_store: 'local-keyring',
+            agent_run_id: null
+          },
+          { pretty: true }
+        ),
         'Loaded local signer identity via ord who.'
       );
     });
@@ -334,7 +545,7 @@
     document.getElementById('settings-version-btn').addEventListener('click', function () {
       showOut(
         '$ ord version --json',
-        { schema: 'ordinality.cli.v1', command: 'version', version: '0.1.0-preview', local_first: true, hosted_client: false },
+        global.OrdCliEnvelope.buildVersion({ version: '0.1.0-preview', commit: 'local-preview' }, { pretty: true }),
         'Displayed local CLI version via ord version.'
       );
     });
@@ -342,7 +553,19 @@
     document.getElementById('settings-init-btn').addEventListener('click', function () {
       showOut(
         '$ ord init --strict --json',
-        { schema: 'ordinality.cli.v1', command: 'init', strict: true, git_colocation: 'active', signing_profile: 'strict' },
+        global.OrdCliEnvelope.buildInit(
+          {
+            root: '.',
+            op_id: 'op_0001_init',
+            colocated: true,
+            git_colocation: 'active',
+            signing_profile: 'strict',
+            hash: 'sha384',
+            device_key_id: '7f05f2e8812c4a91d0e8f3b2',
+            tracked_files: 42
+          },
+          { pretty: true }
+        ),
         'Previewed strict repository initialization via ord init --strict.'
       );
     });
