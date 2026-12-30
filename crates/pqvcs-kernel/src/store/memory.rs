@@ -74,6 +74,25 @@ impl ObjectStore for MemoryStore {
         verified(id, bytes)
     }
 
+    fn get_if_prefix(
+        &self,
+        id: &ObjectId,
+        prefix: &[u8],
+        _max_uncompressed_len_hint: Option<u64>,
+    ) -> Result<Option<Vec<u8>>, KernelError> {
+        let maybe_bytes = {
+            let guard = self.objects.read().unwrap_or_else(PoisonError::into_inner);
+            let Some(bytes) = guard.get(id) else {
+                return Err(KernelError::NotFound(id.clone()));
+            };
+            bytes.starts_with(prefix).then(|| bytes.clone())
+        };
+        match maybe_bytes {
+            Some(bytes) => verified(id, bytes).map(Some),
+            None => Ok(None),
+        }
+    }
+
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
         Ok(self
             .objects

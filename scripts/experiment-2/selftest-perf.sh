@@ -615,116 +615,34 @@ SH
             "$dir/sto-c.out" "$dir/sto-c.err" "$dir/sto-p.out" "$dir/sto-p.err" "" "" "$dir" simple-slow
         [ "$E2E_EVAL_CODE_C" = "124" ] && [ "$E2E_EVAL_CODE_P" = "124" ] || exit 1
 
-        # 9. Non-fast-path scenario falls back to e2e_run_eval cleanly
-        e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'printf "%s\n" "$EXPERIMENT_SIDE"' \
-            "$dir/fb-c.out" "$dir/fb-c.err" "$dir/fb-p.out" "$dir/fb-p.err" "" "" "$dir" fallback
+        # 9. Non-fast-path scenario falls back to parallel e2e_run_eval cleanly
+        e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'printf "%s:%s:%s:%s\n" "$EXPERIMENT_SIDE" "$EXPERIMENT_REMOTE" "$EXPERIMENT_ROW" "$EXPERIMENT_COMMAND"' \
+            "$dir/fb-c.out" "$dir/fb-c.err" "$dir/fb-p.out" "$dir/fb-p.err" "rem-c" "rem-p" "$dir" fallback
         [ "$E2E_EVAL_CODE_C" = "0" ] && [ "$E2E_EVAL_CODE_P" = "0" ] || exit 1
-        [ "$(cat "$dir/fb-c.out")" = "colocated" ] && [ "$(cat "$dir/fb-p.out")" = "plain" ] || exit 1
+        [ "$(cat "$dir/fb-c.out")" = "colocated:rem-c:$dir:fallback" ] || exit 1
+        [ "$(cat "$dir/fb-p.out")" = "plain:rem-p:$dir:fallback" ] || exit 1
+        [ ! -e "$dir/fb-c.out.eval-code" ] && [ ! -e "$dir/fb-p.out.eval-code" ] || exit 1
+
+        # 10. Fallback preserves asymmetric exit codes, helpers.sh sourcing, launch-failed:*, and timeout
+        e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'if [ "$EXPERIMENT_SIDE" = colocated ]; then exit 7; else expect_exit 1 false && exit 3; fi' \
+            "$dir/fba-c.out" "$dir/fba-c.err" "$dir/fba-p.out" "$dir/fba-p.err" "" "" "$dir" fallback-asym
+        [ "$E2E_EVAL_CODE_C" = "7" ] && [ "$E2E_EVAL_CODE_P" = "3" ] || exit 1
+        [ ! -e "$dir/fba-c.out.eval-code" ] && [ ! -e "$dir/fba-p.out.eval-code" ] || exit 1
+
+        PATH="$rejecting_path" e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'printf "%s\n" "$EXPERIMENT_SIDE"' \
+            "$dir/fbl-c.out" "$dir/fbl-c.err" "$dir/fbl-p.out" "$dir/fbl-p.err" "" "" "$dir" fallback-launch
+        [ "$E2E_EVAL_CODE_C" = "launch-failed:125" ] && [ "$E2E_EVAL_CODE_P" = "launch-failed:125" ] || exit 1
+        [ ! -e "$dir/fbl-c.out.eval-code" ] && [ ! -e "$dir/fbl-p.out.eval-code" ] || exit 1
+
+        E2E_SCENARIO_TIMEOUT=1 e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'sleep 10; printf "%s\n" "$EXPERIMENT_SIDE"' \
+            "$dir/fbto-c.out" "$dir/fbto-c.err" "$dir/fbto-p.out" "$dir/fbto-p.err" "" "" "$dir" fallback-timeout
+        [ "$E2E_EVAL_CODE_C" = "124" ] && [ "$E2E_EVAL_CODE_P" = "124" ] || exit 1
+        [ ! -e "$dir/fbto-c.out.eval-code" ] && [ ! -e "$dir/fbto-p.out.eval-code" ] || exit 1
     )
 }
 if command -v timeout >/dev/null 2>&1; then
     check 'e2e_run_eval_pair normalizes git_help, runs simple git directly, and detects launch failures' run_eval_pair_git_help_and_simple_git
 fi
 
-parallel_prepare_pair_checks() {
-    local dir="$tmp/prepare-pair"
-    mkdir -p "$dir/base-colocated/.ord" "$dir/base-plain"
-    (
-        export E2E_GIT_BIN="${ORD_GIT:-git}"
-        export GIT_CONFIG_NOSYSTEM=1
-        export GIT_CONFIG_GLOBAL="$dir/gitconfig"
-        : > "$GIT_CONFIG_GLOBAL"
-
-        git init -q --template= -b main "$dir/base-colocated"
-        git -C "$dir/base-colocated" config user.name 'Selftest'
-        git -C "$dir/base-colocated" config user.email 'selftest@example.invalid'
-        printf 'hello\n' > "$dir/base-colocated/README.md"
-        printf 'marker\n' > "$dir/base-colocated/.ord/state"
-        git -C "$dir/base-colocated" add README.md
-        git -C "$dir/base-colocated" commit -q -m 'base'
-        cp -a "$dir/base-colocated/." "$dir/base-plain/"
-        e2e_strip_ord_from_plain "$dir/base-plain"
-        git clone -q --bare "$dir/base-colocated" "$dir/base-remote.git"
-
-        E2E_BASE_COLOCATED="$dir/base-colocated"
-        E2E_BASE_PLAIN="$dir/base-plain"
-        E2E_BASE_REMOTE="$dir/base-remote.git"
-        export E2E_BASE_COLOCATED E2E_BASE_PLAIN E2E_BASE_REMOTE
-
-        # 1. Parallel base + remote copy succeeds and configures origin on both sides
-        e2e_prepare_pair "$dir/row-ok" - 1 || exit 1
-        [ -f "$dir/row-ok/colocated/README.md" ] && [ -d "$dir/row-ok/colocated/.ord" ] || exit 1
-        [ -f "$dir/row-ok/plain/README.md" ] && [ ! -d "$dir/row-ok/plain/.ord" ] || exit 1
-        [ -d "$dir/row-ok/remote-colocated.git" ] && [ -d "$dir/row-ok/remote-plain.git" ] || exit 1
-        [ "$(git -C "$dir/row-ok/colocated" remote get-url origin)" = "$dir/row-ok/remote-colocated.git" ] || exit 1
-        [ "$(git -C "$dir/row-ok/plain" remote get-url origin)" = "$dir/row-ok/remote-plain.git" ] || exit 1
-
-        # 2. Failure in colocated copy propagates non-zero when plain copy succeeds
-        ! E2E_BASE_COLOCATED="$dir/does-not-exist" e2e_prepare_pair "$dir/row-fail-c" - 0 2>/dev/null || exit 1
-
-        # 3. Failure in plain copy propagates non-zero when colocated copy succeeds
-        mkdir -p "$dir/row-fail-p"
-        printf 'blocker\n' > "$dir/row-fail-p/plain"
-        ! e2e_prepare_pair "$dir/row-fail-p" - 0 2>/dev/null || exit 1
-
-        # 4. Failure in parallel remote copy propagates non-zero
-        mkdir -p "$dir/row-fail-r"
-        printf 'blocker\n' > "$dir/row-fail-r/remote-plain.git"
-        ! e2e_prepare_pair "$dir/row-fail-r" - 1 2>/dev/null || exit 1
-    )
-}
-check 'e2e_prepare_pair overlaps base/remote copies and propagates copy failures' parallel_prepare_pair_checks
-
-filter_branch_squelch_warning_checks() {
-    local dir="$tmp/filter-branch-squelch"
-    mkdir -p "$dir/work/rows/commands" "$dir/bin" "$dir/base-colocated/.ord" "$dir/base-plain"
-    cat > "$dir/bin/fake-ord" <<'SH'
-#!/bin/sh
-exit 0
-SH
-    chmod +x "$dir/bin/fake-ord"
-    (
-        unset FILTER_BRANCH_SQUELCH_WARNING
-        export E2E_WORK="$dir/work"
-        export E2E_GIT_BIN="${ORD_GIT:-$(command -v git)}"
-        export E2E_ORD_BIN="$dir/bin/fake-ord"
-        e2e_prepare_environment "$dir/work"
-        [ "${FILTER_BRANCH_SQUELCH_WARNING:-}" = "1" ] || exit 1
-        [ "$(bash -c 'printf "%s" "${FILTER_BRANCH_SQUELCH_WARNING:-}"')" = "1" ] || exit 1
-
-        git init -q --template= -b main "$dir/base-colocated"
-        printf 'hello\n' > "$dir/base-colocated/README.md"
-        printf 'marker\n' > "$dir/base-colocated/.ord/state"
-        mkdir -p "$dir/base-colocated/.git/info"
-        printf '/.ord/\n' >> "$dir/base-colocated/.git/info/exclude"
-        git -C "$dir/base-colocated" add README.md
-        git -C "$dir/base-colocated" commit -q -m 'base'
-        cp -a "$dir/base-colocated/." "$dir/base-plain/"
-        e2e_strip_ord_from_plain "$dir/base-plain"
-
-        E2E_BASE_COLOCATED="$dir/base-colocated"
-        E2E_BASE_PLAIN="$dir/base-plain"
-        export E2E_BASE_COLOCATED E2E_BASE_PLAIN
-        e2e_capture_base_fingerprints || exit 1
-
-        local filter_row
-        filter_row="$(awk -F'\t' '$1 == "filter-branch" { print; exit }' "$(e2e_commands_file)")"
-        [ -n "$filter_row" ] || exit 1
-
-        E2E_COMMAND_RESULTS=()
-        E2E_COMMAND_SAME_OR_DOCUMENTED=0
-        E2E_COMMAND_FAILURES=0
-
-        local start_s="$SECONDS"
-        E2E_SCENARIO_TIMEOUT=8 e2e_run_command_row "$filter_row" 1
-        local elapsed_s=$((SECONDS - start_s))
-        [ "$elapsed_s" -lt 8 ] || exit 1
-        [ "$E2E_COMMAND_FAILURES" -eq 0 ] || exit 1
-        [ "$E2E_COMMAND_SAME_OR_DOCUMENTED" -eq 1 ] || exit 1
-        [ "$(cat "$dir/work/rows/commands/001-filter-branch/colocated.code")" = "0" ] || exit 1
-        [ "$(cat "$dir/work/rows/commands/001-filter-branch/plain.code")" = "0" ] || exit 1
-        ! grep -Fq 'FILTER_BRANCH_SQUELCH_WARNING' "$dir/work/rows/commands/001-filter-branch/colocated.err" || exit 1
-        ! grep -Fq 'FILTER_BRANCH_SQUELCH_WARNING' "$dir/work/rows/commands/001-filter-branch/plain.err" || exit 1
-    )
-}
-check 'e2e_prepare_environment exports FILTER_BRANCH_SQUELCH_WARNING=1 and filter-branch passes without sleeping' filter_branch_squelch_warning_checks
+# shellcheck source=scripts/experiment-2/selftest-perf-parallel.sh
+source scripts/experiment-2/selftest-perf-parallel.sh

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -11,11 +12,25 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from docs.prototypes import prototype_content_audit
+from docs.prototypes import prototype_audit, prototype_audit_a11y, prototype_content_audit
+from docs.prototypes.browser_test_harness import serve_prototypes
+from docs.prototypes.prototype_audit import CORE_VIEWS, PROTOTYPE_DIR, is_core_view_covered
+from docs.prototypes.prototype_audit_a11y import (
+    index_panel_interactive_controls,
+    panel_has_interactive_controls,
+)
+from docs.prototypes.prototype_cli_coverage import (
+    CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS,
+    _index_ord_commands,
+    audit_cli_family_prototype_coverage,
+    is_static_or_fixture_file,
+)
 from docs.prototypes.prototype_content_audit import (
     CLI_COMMAND_DIRS,
+    CLI_SCAN_EXTENSIONS,
     audit_cli_commands,
     audit_live_prototype_execution,
+    collect_prototype_files,
     extract_ord_commands_from_text,
     load_ord_cli_schema,
     validate_ord_command,
@@ -298,6 +313,305 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
                 any("nothing to save" in str(e["error"]) and e["file"] == "TryIt.html" for e in fail_report["errors"]),
                 fail_report,
             )
+
+    def test_workbench_cli_syntax_for_log_hunk_resolve_git_sparse_and_proof_verify(self) -> None:
+        global_flags, commands = load_ord_cli_schema()
+
+        for bad_cmd in (
+            "ord log --actor agent",
+            "ord log --node 4091",
+        ):
+            with self.subTest(bad_cmd=bad_cmd):
+                err = validate_ord_command(bad_cmd, global_flags, commands)
+                self.assertIsNotNone(err, f"Expected `{bad_cmd}` to fail validation")
+
+        for good_cmd in (
+            "ord log --author agent",
+            "ord resolve --take ours --hunk 1 src/auth/token.rs",
+            "ord resolve --take theirs --hunk 2 src/auth/token.rs",
+            "ord resolve --mark-resolved src/auth/token.rs",
+            "ord git sparse init --no-cone",
+            "ord git sparse set --no-cone src/auth/**",
+            "ord git sparse add Cargo.toml",
+            "ord git sparse list",
+            "ord git sparse disable",
+            "ord shelve show wip-hunks",
+            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers",
+        ):
+            with self.subTest(good_cmd=good_cmd):
+                err = validate_ord_command(good_cmd, global_flags, commands)
+                self.assertIsNone(err, f"Expected `{good_cmd}` to pass validation, got: {err}")
+
+        self.assertNotIn("git sparse", CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS)
+
+        app_js = (PROTOTYPE_DIR / "app.js").read_text(encoding="utf-8")
+        self.assertIn("--take ' + choice + ' --hunk ' + hunk.index", app_js)
+        self.assertNotIn("# hunk ", app_js)
+        self.assertNotIn("# combined hunk ", app_js)
+
+        controls_js = (PROTOTYPE_DIR / "workbench-controls.js").read_text(encoding="utf-8")
+        self.assertIn("ord git sparse init --no-cone", controls_js)
+        self.assertNotIn("host.executeCommand('ord sparse ", controls_js)
+
+        router_js = (PROTOTYPE_DIR / "command-router.js").read_text(encoding="utf-8")
+        self.assertIn("ord git sparse list", router_js)
+        self.assertIn("ord shelve show wip-hunks", router_js)
+        self.assertIn("--trust-anchors .ord/signers", router_js)
+
+        index_html = (PROTOTYPE_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertIn(
+            'data-ord-cmd="ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers"',
+            index_html,
+        )
+
+    def test_workbench_runtime_rejects_log_actor_and_emits_hunk_git_sparse_and_proof_args(self) -> None:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("playwright is not installed in this environment")
+
+        with serve_prototypes(PROTOTYPE_DIR) as port:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True)
+                page = browser.new_page(viewport={"width": 1280, "height": 900})
+                page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+
+                # 1. Working Copy proof verify verb button carries active bundle + trust anchors
+                proof_btn = page.locator(".ord-verb-btn[data-ord-cmd^='ord proof verify ']")
+                self.assertEqual(
+                    proof_btn.get_attribute("data-ord-cmd"),
+                    "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers",
+                )
+                page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+                self.assertEqual(
+                    proof_btn.get_attribute("data-ord-cmd"),
+                    "ord proof verify .ord/proofs/pcc_2203c9e1.ocp --trust-anchors .ord/signers",
+                )
+                page.locator("#repo-selector").select_option("my-team/app-repo@main")
+
+                # 2. Sparse controls emit public `ord git sparse` commands
+                page.locator("#sparse-edit-toggle").click()
+                page.locator("#sparse-list-btn").click()
+                page.locator("#toggle-cli-btn").click()
+                cli_entries = page.locator("#cli-log-entries").text_content() or ""
+                self.assertIn("ord git sparse list", cli_entries)
+
+                # 3. CLI drawer rejects `ord log --actor` and `--node`, accepts `--author`
+                page.locator("#cli-command-input").fill("ord log --actor agent")
+                page.locator("#cli-run-btn").click()
+                actor_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+                self.assertIn("error: unknown flag `--actor`", actor_out)
+                self.assertIn("--author", actor_out)
+
+                page.locator("#cli-command-input").fill("ord log --node 4091")
+                page.locator("#cli-run-btn").click()
+                node_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+                self.assertIn("error: unknown flag `--node`", node_out)
+
+                page.locator("#cli-command-input").fill("ord log --author agent")
+                page.locator("#cli-run-btn").click()
+                author_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+                self.assertNotIn("error: unknown flag", author_out)
+
+                # 4. Conflict resolver emits `--hunk <N>` on `--take` and no `--hunk`/comment on `--mark-resolved`
+                page.locator("#close-cli-btn").click()
+                page.locator('button.nav-tab[data-view="conflict-resolver"]').click()
+                page.locator('#hunk-actions button[data-choice="ours"]').click()
+                page.locator('#hunk-actions button[data-choice="both"]').click()
+                page.locator("#toggle-cli-btn").click()
+                cmds = [
+                    (page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").nth(i).text_content() or "").strip()
+                    for i in range(page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").count())
+                ]
+                self.assertTrue(
+                    any("ord resolve --take ours --hunk 1 " in c and "#" not in c for c in cmds),
+                    cmds,
+                )
+                self.assertTrue(
+                    any(
+                        "ord resolve --mark-resolved " in c and "--hunk" not in c and "#" not in c
+                        for c in cmds
+                    ),
+                    cmds,
+                )
+
+                browser.close()
+
+    def test_single_pass_cli_coverage_matches_legacy_regex_on_live_prototypes(self) -> None:
+        _, commands = load_ord_cli_schema()
+        visible_commands = {name: spec for name, spec in commands.items() if not spec.hidden}
+        live_commands = sorted(visible_commands.keys())
+        interactive_texts: list[tuple[str, str]] = []
+        static_texts: list[tuple[str, str]] = []
+        for path in collect_prototype_files(PROTOTYPE_DIR, CLI_SCAN_EXTENSIONS):
+            rel = path.relative_to(PROTOTYPE_DIR).as_posix()
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            if is_static_or_fixture_file(rel):
+                static_texts.append((rel, text))
+            else:
+                interactive_texts.append((rel, text))
+
+        report = audit_cli_family_prototype_coverage(PROTOTYPE_DIR)
+        expected_covered_sources: dict[str, list[str]] = {}
+        expected_doc_only_sources: dict[str, list[str]] = {}
+        for cmd in live_commands:
+            pattern = re.compile(rf"\bord\s+{re.escape(cmd)}\b")
+            hits = [rel for rel, text in interactive_texts if pattern.search(text)]
+            static_hits = [rel for rel, text in static_texts if pattern.search(text)]
+            if hits:
+                expected_covered_sources[cmd] = hits
+            elif static_hits:
+                expected_doc_only_sources[cmd] = static_hits
+
+        self.assertEqual(report["covered_sources"], expected_covered_sources)
+        self.assertEqual(report["doc_only_sources"], expected_doc_only_sources)
+        self.assertEqual(report["interactive_file_count"], len(interactive_texts))
+        self.assertEqual(report["static_file_count"], len(static_texts))
+
+        expected_sub_covered: dict[str, list[str]] = {}
+        expected_doc_only_sub_sources: dict[str, list[str]] = {}
+        for family in sorted(name for name in expected_covered_sources if visible_commands[name].subcommands):
+            covered_subs: list[str] = []
+            for sub in sorted(
+                sub_name
+                for sub_name, sub_spec in visible_commands[family].subcommands.items()
+                if not sub_spec.hidden
+            ):
+                sub_pattern = re.compile(rf"\bord\s+{re.escape(family)}\s+{re.escape(sub)}\b")
+                if any(sub_pattern.search(text) for _, text in interactive_texts):
+                    covered_subs.append(sub)
+                else:
+                    static_sub_hits = [rel for rel, text in static_texts if sub_pattern.search(text)]
+                    if static_sub_hits:
+                        expected_doc_only_sub_sources[f"{family} {sub}"] = static_sub_hits
+            expected_sub_covered[family] = covered_subs
+
+        self.assertEqual(report["subcommand_covered"], expected_sub_covered)
+        self.assertEqual(report["doc_only_subcommand_sources"], expected_doc_only_sub_sources)
+
+    def test_single_pass_token_index_matches_legacy_regex_on_edge_cases(self) -> None:
+        samples = (
+            "ord status\nord diff",
+            "ord ord status",
+            "ord git-custom",
+            "ord git-custom status",
+            "ord git- status",
+            "ord   git\t\n  status",
+            "ord key export-manifest-extra",
+            "ord range-diff --json",
+            "word status record diff ord_status",
+            "ord status_extra ord git_custom",
+            "ord --help ord.status ord/diff",
+            "ord pr\ncreate\nord pr list-all",
+        )
+        probe_commands = ("status", "diff", "ord", "git", "git-custom", "key", "range-diff", "pr")
+        probe_subcommands = (
+            ("git", "status"),
+            ("git-custom", "status"),
+            ("key", "export"),
+            ("key", "export-manifest"),
+            ("key", "export-manifest-extra"),
+            ("pr", "create"),
+            ("pr", "list"),
+            ("pr", "list-all"),
+            ("status", "ord"),
+            ("ord", "status"),
+        )
+        for sample in samples:
+            cmds_seen, subs_seen = _index_ord_commands(sample)
+            for cmd in probe_commands:
+                expected = bool(re.search(rf"\bord\s+{re.escape(cmd)}\b", sample))
+                with self.subTest(sample=sample, cmd=cmd):
+                    self.assertEqual(cmd in cmds_seen, expected)
+            for family, sub in probe_subcommands:
+                expected = bool(re.search(rf"\bord\s+{re.escape(family)}\s+{re.escape(sub)}\b", sample))
+                with self.subTest(sample=sample, sub=f"{family} {sub}"):
+                    self.assertEqual((family, sub) in subs_seen, expected)
+
+    def test_single_pass_panel_index_matches_per_panel_parser_and_parses_once_in_audit(self) -> None:
+        html_text = (PROTOTYPE_DIR / "index.html").read_text(encoding="utf-8")
+        app_js_text = prototype_audit.read_prototype_sources(prototype_audit.APP_SCRIPT_FILES)
+        panel_index = index_panel_interactive_controls(html_text)
+        for name, marker in CORE_VIEWS:
+            with self.subTest(view=name):
+                legacy = is_core_view_covered(name, marker, html_text, app_js_text)
+                indexed = is_core_view_covered(name, marker, html_text, app_js_text, panel_index=panel_index)
+                self.assertEqual(indexed, legacy)
+                if marker.startswith('data-view-panel="'):
+                    self.assertEqual(
+                        panel_has_interactive_controls(name, html_text, app_js_text, panel_index=panel_index),
+                        panel_has_interactive_controls(name, html_text, app_js_text),
+                    )
+
+        synthetic_html = (
+            '<section data-view-panel="outer"><div id="outer-mount"></div>'
+            '<section data-view-panel="inner"><button>Run</button></section></section>'
+            '<section data-view-panel="passive"><p>Static only</p></section>'
+            '<section data-view-panel="js-bound"><div id="js-target"></div></section>'
+            '<section data-view-panel="split"><p>First</p></section>'
+            '<section data-view-panel="split"><a href="#go">Second</a></section>'
+        )
+        synthetic_js = 'document.getElementById("js-target").addEventListener("click", () => {});'
+        synthetic_index = index_panel_interactive_controls(synthetic_html)
+        for panel in ("outer", "inner", "passive", "js-bound", "split", "missing"):
+            with self.subTest(synthetic_panel=panel):
+                self.assertEqual(
+                    panel_has_interactive_controls(panel, synthetic_html, synthetic_js, panel_index=synthetic_index),
+                    panel_has_interactive_controls(panel, synthetic_html, synthetic_js),
+                )
+
+        with (
+            patch(
+                "docs.prototypes.prototype_audit.index_panel_interactive_controls",
+                wraps=index_panel_interactive_controls,
+            ) as mock_index,
+            patch(
+                "docs.prototypes.prototype_audit_a11y._AllPanelsInteractiveControlParser",
+                wraps=prototype_audit_a11y._AllPanelsInteractiveControlParser,
+            ) as mock_parser,
+        ):
+            report = prototype_audit.audit()
+            self.assertTrue(report["passed"], report)
+            self.assertEqual(mock_index.call_count, 1)
+            self.assertEqual(mock_parser.call_count, 1)
+
+    def test_hidden_commands_rejected_in_interactive_prototypes_only(self) -> None:
+        global_flags, commands = load_ord_cli_schema()
+        self.assertTrue(commands["sparse"].hidden)
+        self.assertTrue(commands["rehearse"].subcommands["pr"].hidden)
+        self.assertFalse(commands["hosted"].hidden)
+        self.assertFalse(commands["git"].subcommands["sparse"].hidden)
+        self.assertFalse(commands["pr"].subcommands["view"].hidden)
+
+        self.assertIsNotNone(
+            validate_ord_command("ord sparse list", global_flags, commands, reject_hidden=True)
+        )
+        self.assertIsNotNone(
+            validate_ord_command("ord rehearse pr 1786", global_flags, commands, reject_hidden=True)
+        )
+        self.assertIsNone(
+            validate_ord_command("ord git sparse list", global_flags, commands, reject_hidden=True)
+        )
+        self.assertIsNone(
+            validate_ord_command("ord pr view 1786", global_flags, commands, reject_hidden=True)
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "controls.js").write_text(
+                "host.executeCommand('ord sparse list');\n"
+                "host.executeCommand('ord rehearse pr 1786');\n",
+                encoding="utf-8",
+            )
+            (tmp / "README.md").write_text(
+                "Legacy shims `ord sparse list` and `ord rehearse pr 1786` are deprecated.\n",
+                encoding="utf-8",
+            )
+            report = audit_cli_commands(tmp)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["error_count"], 2, report)
+            err_files = {e["file"] for e in report["errors"]}
+            self.assertEqual(err_files, {"controls.js"}, report)
 
 
 if __name__ == "__main__":

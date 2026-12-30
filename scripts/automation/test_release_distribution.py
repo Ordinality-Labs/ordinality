@@ -813,16 +813,19 @@ exit 1
             sums = tmp_path / "SHA256SUMS"
             out = tmp_path / "ordinality.rb"
 
+            brew_targets = (
+                "x86_64-apple-darwin",
+                "aarch64-apple-darwin",
+                "x86_64-unknown-linux-gnu",
+                "aarch64-unknown-linux-gnu",
+            )
+            brew_tools = ("ord", "pqvcs-sign", "ord-tui", "ord-mcp")
             sums.write_text(
                 "\n".join(
-                    f"{d * 64}  {tool}-v0.1.0-{target}.tar.gz"
-                    for target, (d_ord, d_sign, d_tui) in (
-                        ("x86_64-apple-darwin", ("1", "2", "9")),
-                        ("aarch64-apple-darwin", ("3", "4", "a")),
-                        ("x86_64-unknown-linux-gnu", ("5", "6", "b")),
-                        ("aarch64-unknown-linux-gnu", ("7", "8", "c")),
+                    f"{format(idx, 'x') * 64}  {tool}-v0.1.0-{target}.tar.gz"
+                    for idx, (target, tool) in enumerate(
+                        (t, b) for t in brew_targets for b in brew_tools
                     )
-                    for tool, d in (("ord", d_ord), ("pqvcs-sign", d_sign), ("ord-tui", d_tui))
                 )
                 + "\n",
                 encoding="utf-8",
@@ -837,13 +840,14 @@ exit 1
             formula = out.read_text(encoding="utf-8")
             self.assertIn('version "0.1.0"', formula)
             for target in ("x86_64-apple-darwin", "aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"):
-                for tool in ("ord", "pqvcs-sign", "ord-tui"):
+                for tool in ("ord", "pqvcs-sign", "ord-tui", "ord-mcp"):
                     self.assertIn(f"{tool}-v0.1.0-{target}.tar.gz", formula)
             self.assertEqual(formula.count("on_intel do"), 2)
             self.assertEqual(formula.count("on_arm do"), 2)
             self.assertIn('bin.install_symlink "ord" => "ordinality"', formula)
             self.assertIn("ordinality version --json", formula)
             self.assertIn("ord-tui --version --json", formula)
+            self.assertIn("ord-mcp --version --json", formula)
             self.assertIn('bash_completion.install "completions/pqvcs-sign.bash" => "pqvcs-sign"', formula)
             self.assertIn('zsh_completion.install "completions/_pqvcs-sign"', formula)
             self.assertIn('fish_completion.install "completions/pqvcs-sign.fish"', formula)
@@ -863,18 +867,7 @@ exit 1
                 encoding="utf-8",
             )
             proc_missing = subprocess.run(
-                [
-                    "python3",
-                    str(RENDER_BREW),
-                    "--version",
-                    "v0.1.0",
-                    "--checksums",
-                    str(sums),
-                    "--template",
-                    str(BREW_TMPL),
-                    "--out",
-                    str(tmp_path / "missing.rb"),
-                ],
+                ["python3", str(RENDER_BREW), "--version", "v0.1.0", "--checksums", str(sums), "--template", str(BREW_TMPL), "--out", str(tmp_path / "missing.rb")],
                 capture_output=True,
                 text=True,
             )
@@ -931,6 +924,7 @@ exit 1
             "scripts/check-pe-imports.py", "--forbid-eager shell32.dll", "--forbid-eager ws2_32.dll", "--require-delayload ws2_32.dll",
             "name: record-${{ matrix.env }}", "name: release-windows-binaries", "name: release-windows-assets",
             "name: release-ord-tui-x86_64-pc-windows-msvc", "ord-tui-$($env:TAG)-x86_64-pc-windows-msvc.zip",
+            "name: release-ord-mcp-x86_64-pc-windows-msvc", "ord-mcp-$($env:TAG)-x86_64-pc-windows-msvc.zip",
         ):
             self.assertIn(token, build_windows_block)
 

@@ -199,9 +199,19 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         )
         self.assertIn('} elseif ($CiLane -eq "E5") {', text)
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $e5Packages + @("-p", "pqvcs-cli", "--lib", "--tests", "--bin", "ord") + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $e5Packages + @("--lib", "--tests") + $featureArgs)',
             text,
         )
+        e5_archive_match = re.search(
+            r'\} elseif \(\$CiLane -eq "E5"\) \{(.*?)\} elseif \(\$CiPrCore\) \{',
+            text,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(e5_archive_match, "missing E5 archive build block in scripts/check.ps1")
+        assert e5_archive_match is not None
+        self.assertNotIn('"-p", "pqvcs-cli"', e5_archive_match.group(1))
+        self.assertNotIn('"--bin", "ord"', e5_archive_match.group(1))
+        self.assertNotIn('throw "Extracted ord binary not found: $extractedOrdBin"', text)
         self.assertIn(
             'Record-CargoJsonUnits "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter }',
             text,
