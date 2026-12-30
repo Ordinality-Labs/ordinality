@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import tempfile
 import unittest
@@ -128,6 +129,105 @@ class SiteAuditTests(unittest.TestCase):
             errors = site_audit.audit_tablist_aria(site_copy)
             self.assertTrue(any('aria-controls="missing-panel"' in e for e in errors), errors)
             self.assertTrue(any('aria-labelledby="missing-tab"' in e for e in errors), errors)
+
+    def test_try_cli_sandbox_passes_on_repo(self) -> None:
+        errors = site_audit.audit_try_cli_sandbox(site_audit.SITE_DIR)
+        self.assertEqual(errors, [])
+
+    def test_rejects_legacy_schema_version_and_result_in_fixtures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            init_json = fixtures["init"]["json"]
+            init_json["schema_version"] = init_json.pop("schema")
+            init_json["result"] = init_json.pop("data")
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+
+            errors = site_audit.audit_try_cli_sandbox(site_copy)
+            self.assertTrue(any("schema_version" in e for e in errors), errors)
+            self.assertTrue(any("top-level key 'result'" in e for e in errors), errors)
+
+    def test_rejects_nonexistent_cli_flag_in_fixture_usage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures["proof-warrant"]["diff"] = (
+                "Usage: ord proof warrant --run <RUN_ID> --allow <glob> --out allowed.acw\n"
+                "Issues a warrant."
+            )
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+
+            errors = site_audit.audit_try_cli_sandbox(site_copy)
+            self.assertTrue(any("--allow" in e or "unknown flag" in e for e in errors), errors)
+
+    def test_rejects_out_of_scope_agent_success_fixture(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures["agent"]["json"]["data"]["touched_paths"] = ["charts/Sales.tsx"]
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+
+            errors = site_audit.audit_try_cli_sandbox(site_copy)
+            self.assertTrue(any("out-of-scope path" in e for e in errors), errors)
+
+    def test_accepts_agent_refusal_error_envelope(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures["agent"]["json"] = {
+                "schema": "ordinality.cli.v1",
+                "command": "agent",
+                "ok": False,
+                "error": {
+                    "kind": "scope_violation",
+                    "message": "refused out-of-scope edit to charts/Sales.tsx outside src/**",
+                },
+            }
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+
+            errors = site_audit.audit_try_cli_sandbox(site_copy)
+            self.assertEqual(errors, [])
+
+    def test_rejects_try_html_initial_output_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            try_html = site_copy / "try.html"
+            text = try_html.read_text(encoding="utf-8")
+            mismatched_json = json.dumps(
+                {
+                    "schema": "ordinality.cli.v1",
+                    "command": "init",
+                    "ok": True,
+                    "data": {"repo_root": ".different"},
+                },
+                indent=2,
+            )
+            try_html.write_text(
+                text.replace("{{try_init_json}}", mismatched_json),
+                encoding="utf-8",
+            )
+
+            errors = site_audit.audit_try_cli_sandbox(site_copy)
+            self.assertTrue(any("does not match site/cli-fixtures.json[init]" in e for e in errors), errors)
+
+    def test_rejects_wrong_restore_default_and_git_mapping_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures["restore"]["json"]["data"]["default_source"] = "HEAD"
+            fixtures["git-mapping"]["json"]["data"] = {
+                "mappings": [{"ord_ref": "refs/ord/heads/main", "git_ref": "refs/heads/main"}]
+            }
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+
+            errors = site_audit.audit_try_cli_sandbox(site_copy)
+            self.assertTrue(any("default_source must be '@-'" in e for e in errors), errors)
+            self.assertTrue(any("data.entries" in e for e in errors), errors)
 
 
 if __name__ == "__main__":
