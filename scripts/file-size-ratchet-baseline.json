@@ -350,7 +350,7 @@
     "sidecars/ord-tui/src/app_remote.rs": 873,
     "sidecars/ord-tui/src/client.rs": 895,
     "sidecars/ord-tui/src/model.rs": 896,
-    "sidecars/ord-tui/src/ui_views.rs": 831
+    "sidecars/ord-tui/src/ui_views.rs": 823
   },
   "test_allowlist": {
     "crates/pqvcs-build-firewall/src/firewall/tests/mod.rs": 892,
@@ -623,7 +623,7 @@
     "scripts/automation/test_ci_scope_gha_events.py": 997,
     "scripts/automation/test_ci_scope_workflow_contracts.py": 976,
     "scripts/automation/test_ci_scope_workflow_diff.py": 865,
-    "scripts/automation/test_ci_scope_workflows.py": 995,
+    "scripts/automation/test_ci_scope_workflows.py": 984,
     "scripts/automation/test_cli_docs_coverage.py": 951,
     "scripts/automation/test_file_size_ratchet.py": 895,
     "scripts/automation/test_gha_sccache_and_scoped_caches.py": 988,

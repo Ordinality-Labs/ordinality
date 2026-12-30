@@ -94,11 +94,15 @@ crates/*-test-support/**
 **/*_bench.rs
 **/*_harness.rs
 **/*_fixtures.rs
+**/*_fixture*.py
+**/*-test.sh
 **/test_*.py
 **/*_test.py
 **/*_test_support.py
-**/*_support.py
-**/*_fixtures.py
+scripts/automation/workflow_cache_keys_support.py
+scripts/automation/workflow_linker_hash_support.py
+scripts/automation/harness_helpers.py
+docs/harness_common.py
 **/*.test.ts
 **/*.spec.ts
 

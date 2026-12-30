@@ -815,38 +815,21 @@ exit 1
 
             sums.write_text(
                 "\n".join(
-                    [
-                        f"{'1' * 64}  ord-v0.1.0-x86_64-apple-darwin.tar.gz",
-                        f"{'2' * 64}  pqvcs-sign-v0.1.0-x86_64-apple-darwin.tar.gz",
-                        f"{'9' * 64}  ord-tui-v0.1.0-x86_64-apple-darwin.tar.gz",
-                        f"{'3' * 64}  ord-v0.1.0-aarch64-apple-darwin.tar.gz",
-                        f"{'4' * 64}  pqvcs-sign-v0.1.0-aarch64-apple-darwin.tar.gz",
-                        f"{'a' * 64}  ord-tui-v0.1.0-aarch64-apple-darwin.tar.gz",
-                        f"{'5' * 64}  ord-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
-                        f"{'6' * 64}  pqvcs-sign-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
-                        f"{'b' * 64}  ord-tui-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
-                        f"{'7' * 64}  ord-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
-                        f"{'8' * 64}  pqvcs-sign-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
-                        f"{'c' * 64}  ord-tui-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
-                    ]
+                    f"{d * 64}  {tool}-v0.1.0-{target}.tar.gz"
+                    for target, (d_ord, d_sign, d_tui) in (
+                        ("x86_64-apple-darwin", ("1", "2", "9")),
+                        ("aarch64-apple-darwin", ("3", "4", "a")),
+                        ("x86_64-unknown-linux-gnu", ("5", "6", "b")),
+                        ("aarch64-unknown-linux-gnu", ("7", "8", "c")),
+                    )
+                    for tool, d in (("ord", d_ord), ("pqvcs-sign", d_sign), ("ord-tui", d_tui))
                 )
                 + "\n",
                 encoding="utf-8",
             )
 
             proc = subprocess.run(
-                [
-                    "python3",
-                    str(RENDER_BREW),
-                    "--version",
-                    "v0.1.0",
-                    "--checksums",
-                    str(sums),
-                    "--template",
-                    str(BREW_TMPL),
-                    "--out",
-                    str(out),
-                ],
+                ["python3", str(RENDER_BREW), "--version", "v0.1.0", "--checksums", str(sums), "--template", str(BREW_TMPL), "--out", str(out)],
                 capture_output=True,
                 text=True,
             )
@@ -907,24 +890,17 @@ exit 1
         wf_support.assert_workflows_have_no_step_local_env_in_if(self, workflows_dir)
         wf_support.assert_release_contract_guards_catch_regressions(self, release_text, preview_text)
         self.assertNotIn("outputs.digest != ''", release_text)
-        self.assertIn("uses: ./actions/push-and-attest-ghcr", release_text)
-        self.assertIn("--locked --profile release-dist", release_text)
         targets = (
-            "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
-            "x86_64-apple-darwin", "aarch64-apple-darwin",
-            "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc",
+            "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin",
+            "aarch64-apple-darwin", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc",
         )
         for target in targets:
             self.assertIn(target, release_text)
-        for runner in (
-            "ubuntu-latest", "ubuntu-24.04-arm",
-            "macos-15-intel", "macos-15",
-            "windows-latest",
-            "windows-11-arm",
-        ):
+        for runner in ("ubuntu-latest", "ubuntu-24.04-arm", "macos-15-intel", "macos-15", "windows-latest", "windows-11-arm"):
             self.assertIn(runner, release_text)
         for token in (
-            "SHA256SUMS", "actions/attest-build-provenance@", "subject-checksums: dist/SHA256SUMS",
+            "uses: ./actions/push-and-attest-ghcr", "--locked --profile release-dist", "SHA256SUMS",
+            "actions/attest-build-provenance@", "subject-checksums: dist/SHA256SUMS",
             "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
             "-C link-arg=-Wl,-z,pack-relative-relocs", "readelf -d", "(RELR)", "(RELRSZ)",
             "readelf -SW", r"\.symtab", r"\.strtab",
@@ -937,14 +913,38 @@ exit 1
 
         build_block = wf_support.extract_job_block(release_text, "build")
         self.assertNotIn("steps.meta.outputs", build_block)
+        self.assertNotIn("x86_64-pc-windows-msvc", build_block)
+        self.assertIn("aarch64-pc-windows-msvc", build_block)
+        self.assertIn("scripts/check-pe-imports.py", build_block)
         offline_step = wf_support.extract_step_block(build_block, "Build air-gapped offline-only ord and pqvcs-sign binaries (Linux x86_64)")
         for token in (
-            "TAG: ${{ needs.resolve.outputs.tag }}",
-            'if [[ -z "${TAG:-}" ]]; then',
-            "dist/ord-offline-${TAG}-${TARGET}.tar.gz",
-            "dist/pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz",
+            "TAG: ${{ needs.resolve.outputs.tag }}", 'if [[ -z "${TAG:-}" ]]; then',
+            "dist/ord-offline-${TAG}-${TARGET}.tar.gz", "dist/pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz",
         ):
             self.assertIn(token, offline_step)
+
+        build_windows_block = wf_support.extract_job_block(release_text, "build_windows")
+        for token in (
+            "runs-on: windows-latest", "env: [a, b]", "C:\\repro-a\\tree", "D:\\repro-b\\src",
+            "scripts/repro-record.ps1", "-Profile release-dist", "-Features 'pqvcs-cli/hosted-client,pqvcs-sign/https-transport'",
+            "ord.exe version --json", "ord.exe hosted --help", "pqvcs-sign.exe --version --json",
+            "scripts/check-pe-imports.py", "--forbid-eager shell32.dll", "--forbid-eager ws2_32.dll", "--require-delayload ws2_32.dll",
+            "name: record-${{ matrix.env }}", "name: release-windows-binaries", "name: release-windows-assets",
+            "name: release-ord-tui-x86_64-pc-windows-msvc", "ord-tui-$($env:TAG)-x86_64-pc-windows-msvc.zip",
+        ):
+            self.assertIn(token, build_windows_block)
+
+        verify_windows_block = wf_support.extract_job_block(release_text, "verify_windows_repro")
+        self.assertEqual(wf_support.extract_job_needs(verify_windows_block), ["build_windows"])
+        self.assertIn("uses: ./actions/compare-repro-records", verify_windows_block)
+        package_block = wf_support.extract_job_block(release_text, "package")
+        self.assertIn("verify_windows_repro", wf_support.extract_job_needs(package_block))
+        for token in (
+            "name: release-windows-binaries", "name: release-windows-assets", "name: repro-verified-checksums",
+            "sha256sum -c ../repro-checksums/repro-sha256sums.txt", "x86_64-pc-windows-msvc.zip",
+        ):
+            self.assertIn(token, package_block)
+        self.assertLess(package_block.index("repro-sha256sums.txt"), package_block.index('sha256sum "${sorted[@]}" > SHA256SUMS'))
 
         sign_text = SIGN_ACTION_YML.read_text(encoding="utf-8")
         for token in ("build-from-source:", "--features https-transport", "fetch-release-binary.sh", "--allow-fallback", "steps.download.outputs.used-binary != 'true'"):
