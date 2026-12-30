@@ -24,13 +24,13 @@ use pqvcs_server_ops::land_receipt::{self, Id as NativeId, ReceiptPin};
 
 /// Tag of the local immutable preseal record. This is private durable state,
 /// not a published authority record or admission wire type.
-pub const PRESEAL_RECORD_TAG: &[u8] = b"pqvcs-server-core/preseal-private/v1\0";
+pub(crate) const PRESEAL_RECORD_TAG: &[u8] = b"pqvcs-server-core/preseal-private/v1\0";
 /// Maximum bytes accepted for one private preseal record.
-pub const MAX_PRESEAL_RECORD_BYTES: usize = 400_000;
+pub(crate) const MAX_PRESEAL_RECORD_BYTES: usize = 400_000;
 /// Maximum bytes accepted for a signature algorithm name in a record.
-pub const MAX_PRESEAL_ALGORITHM_BYTES: usize = 256;
+pub(crate) const MAX_PRESEAL_ALGORITHM_BYTES: usize = 256;
 /// Maximum bytes accepted for a native journal root.
-pub const MAX_PRESEAL_ROOT_BYTES: usize = 64;
+pub(crate) const MAX_PRESEAL_ROOT_BYTES: usize = 64;
 
 fn malformed(message: &'static str) -> PresealError {
     PresealError::MalformedInput(message)

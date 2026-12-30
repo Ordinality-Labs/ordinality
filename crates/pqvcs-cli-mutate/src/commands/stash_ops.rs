@@ -829,7 +829,7 @@ pub(crate) fn show(args: &StashShowArgs, ctx: &RunContext) -> Result<(), CliErro
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{encode_stash_description, parse_stash_description};
 
     #[test]
     fn stash_description_round_trips_named_and_unnamed() {

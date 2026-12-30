@@ -155,7 +155,7 @@ pub(crate) fn render(result: &Rehearsal, style: Style) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{render, CandidateRow, CandidateState, PairClass, Rehearsal, Style};
     use crate::rehearse::pairs_types::{BasePin, Completion, ConflictInfo, PairRow};
     use crate::rehearse::types::{Source, State};
     use crate::term::strip_ansi;

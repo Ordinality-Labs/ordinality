@@ -758,7 +758,7 @@ fn decode_huffman_block(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{apply_git_delta, inflate_zlib, MAX_BINARY_PATCH_BYTES};
 
     #[test]
     fn decodes_git_binary_literal_block() {
