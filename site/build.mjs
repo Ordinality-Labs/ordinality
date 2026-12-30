@@ -36,7 +36,8 @@ function storeBlob(content) {
   const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
   const hash = createHash('sha256').update(buf).digest('hex').slice(0, 16);
   if (!Object.hasOwn(blobs, hash)) {
-    blobs[hash] = gzipSync(buf, { level: 9 }).toString('base64');
+    const gz = gzipSync(buf, { level: 9 });
+    blobs[hash] = [gz.toString('base64'), gz.byteLength];
   }
   return { hash, length: buf.byteLength };
 }
@@ -199,14 +200,24 @@ const protoFiles = existsSync(protoDir)
       .sort()
   : [];
 const protoHtmlFiles = [];
-for (const name of protoFiles) {
+const protoAssetFiles = protoFiles
+  .filter(name => {
+    if (name.endsWith('.html')) {
+      protoHtmlFiles.push(name);
+      return false;
+    }
+    return true;
+  })
+  .sort((a, b) => (a === 'tokens.css' ? -1 : b === 'tokens.css' ? 1 : a.localeCompare(b)));
+
+for (const name of protoAssetFiles) {
   const ext = name.slice(name.lastIndexOf('.'));
-  if (ext === '.html') {
-    protoHtmlFiles.push(name);
-    continue;
-  }
   const mime = mimeByExt[ext];
-  const content = readFileSync(new URL(name, protoDir), 'utf8');
+  let content = readFileSync(new URL(name, protoDir), 'utf8');
+  if (ext === '.css' && workbenchAssetUrls.has('/workbench/tokens.css')) {
+    const tokensName = workbenchAssetUrls.get('/workbench/tokens.css').slice('/workbench/'.length);
+    content = content.replaceAll('@import "./tokens.css";', `@import "./${tokensName}";`);
+  }
   addStatic(`/workbench/${name}`, mime, content, workbenchAssetUrls);
 }
 
@@ -226,6 +237,8 @@ for (const name of protoHtmlFiles) {
   if (name === 'index.html') {
     content = content
       .replace('</title>', `</title>\n${workbenchHeadSeo}`)
+      .replaceAll('href="index.html"', 'href="/workbench/"')
+      .replaceAll('href="index.html#', 'href="/workbench/#')
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
       .replaceAll('href="TryIt.html"', 'href="/try/"');
     add('/workbench/', mimeByExt['.html'], rewriteWorkbenchRefs(content));
