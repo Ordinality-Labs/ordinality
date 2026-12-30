@@ -556,3 +556,223 @@ fn plan_tree_folded_clash_submodule_scans_do_not_double_charge_main_walk() {
     assert_eq!(cross_diff.removals.len(), 25_000);
     assert_eq!(cross_diff.writes.len(), 25_000);
 }
+
+fn tree_entry(name: &[u8], kind: EntryKind, target: ObjectId) -> TreeEntry {
+    TreeEntry {
+        name: name.to_vec(),
+        kind,
+        target,
+    }
+}
+
+fn wrap_chain(store: &MemoryStore, mut target: ObjectId, depth: usize) -> ObjectId {
+    for _ in 0..depth {
+        target = put_tree(store, vec![tree_entry(b"c", EntryKind::Directory, target)]);
+    }
+    target
+}
+
+#[test]
+fn plan_tree_diff_dir_replaced_by_file_skips_write_on_nested_submodule_in_single_pass() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let old_blob = put_blob(&store, b"old");
+    let file_blob = put_blob(&store, b"replacement-file");
+    let submod_id = ObjectId::of_encoded(HashAlgorithm::Sha384, b"nested-submodule-commit");
+
+    // 10 * 420 = 4,200 unique leaf dirs (> TreeCache's 4,096 LRU capacity while
+    // each level's prefetch stays under 4,096) so a second walk would re-fetch
+    // evicted leaf trees from the store.
+    let mut target_entries = Vec::with_capacity(11);
+    for p in 0..10 {
+        let group_entries: Vec<TreeEntry> = (0..420)
+            .map(|i| {
+                let leaf = put_tree(
+                    &store,
+                    vec![tree_entry(
+                        format!("f{p:02}_{i:03}.txt").as_bytes(),
+                        EntryKind::File,
+                        old_blob.clone(),
+                    )],
+                );
+                tree_entry(format!("d{i:03}").as_bytes(), EntryKind::Directory, leaf)
+            })
+            .collect();
+        let group_dir = put_tree(&store, group_entries);
+        target_entries.push(tree_entry(
+            format!("g{p:02}").as_bytes(),
+            EntryKind::Directory,
+            group_dir,
+        ));
+    }
+    let nested_dir = put_tree(
+        &store,
+        vec![
+            tree_entry(b"keep_removed.txt", EntryKind::File, old_blob.clone()),
+            tree_entry(b"sub", EntryKind::Submodule, submod_id.clone()),
+        ],
+    );
+    target_entries.push(tree_entry(
+        b"zz_nested",
+        EntryKind::Directory,
+        nested_dir.clone(),
+    ));
+    let target_dir = put_tree(&store, target_entries);
+    let from_root = put_tree(
+        &store,
+        vec![tree_entry(
+            b"target",
+            EntryKind::Directory,
+            target_dir.clone(),
+        )],
+    );
+    let to_root = put_tree(
+        &store,
+        vec![tree_entry(b"target", EntryKind::File, file_blob.clone())],
+    );
+
+    let tracking = TrackingStore {
+        inner: &store,
+        single_gets: RefCell::new(Vec::new()),
+        batch_calls: RefCell::new(Vec::new()),
+    };
+    let diff = plan_tree_diff(&tracking, &from_root, &to_root, NameFolding::default()).unwrap();
+    assert_eq!(diff.removals.len(), 4_201);
+    assert!(diff.writes.is_empty());
+    assert_eq!(
+        tracking.single_gets.borrow().as_slice(),
+        &[from_root, to_root, target_dir, nested_dir],
+        "replaced directory must be walked once without re-fetching evicted subtrees"
+    );
+
+    // Under case folding, a clash inside the replaced directory still picks the
+    // submodule-containing branch so the replacement write is skipped.
+    let folding = NameFolding {
+        case: true,
+        ..NameFolding::default()
+    };
+    let clean_dir = put_tree(
+        &store,
+        vec![tree_entry(b"plain.txt", EntryKind::File, old_blob)],
+    );
+    let sub_dir = put_tree(
+        &store,
+        vec![tree_entry(b"s", EntryKind::Submodule, submod_id)],
+    );
+    let folded_target = put_tree(
+        &store,
+        vec![
+            tree_entry(b"Dir", EntryKind::Directory, clean_dir),
+            tree_entry(b"dir", EntryKind::Directory, sub_dir),
+        ],
+    );
+    let from_folded = put_tree(
+        &store,
+        vec![tree_entry(b"target", EntryKind::Directory, folded_target)],
+    );
+    let to_folded = put_tree(
+        &store,
+        vec![tree_entry(b"target", EntryKind::File, file_blob)],
+    );
+    let folded_diff = plan_tree_diff(&store, &from_folded, &to_folded, folding).unwrap();
+    assert!(folded_diff.writes.is_empty());
+}
+
+fn clash_root(store: &MemoryStore, blob: &ObjectId, dir_target: ObjectId) -> ObjectId {
+    put_tree(
+        store,
+        vec![
+            tree_entry(b"A", EntryKind::File, blob.clone()),
+            tree_entry(b"a", EntryKind::Directory, dir_target),
+        ],
+    )
+}
+
+fn assert_budget_err(store: &MemoryStore, root: &ObjectId, folding: NameFolding, needle: &str) {
+    let err = plan_tree_full(store, root, folding).unwrap_err();
+    assert!(err.to_string().contains(needle), "{err}");
+}
+
+#[test]
+fn submodule_memo_enforces_depth_limit_for_shared_clean_and_submodule_subtrees() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let blob = put_blob(&store, b"v1");
+    let submod_id = ObjectId::of_encoded(HashAlgorithm::Sha384, b"shared-submodule");
+    let folding = NameFolding {
+        case: true,
+        ..NameFolding::default()
+    };
+
+    let build_shared_depth_root = |shared: ObjectId, chain_len: usize| {
+        let deep_branch = wrap_chain(&store, clash_root(&store, &blob, shared.clone()), chain_len);
+        put_tree(
+            &store,
+            vec![
+                tree_entry(b"A", EntryKind::File, blob.clone()),
+                tree_entry(b"a", EntryKind::Directory, shared),
+                tree_entry(b"z_deep", EntryKind::Directory, deep_branch),
+            ],
+        )
+    };
+
+    // 1. Cached Clean subtree (max_depth = 10) re-hit at depth 247 (257 >= 256).
+    let depth_err = "working-copy tree depth limit";
+    let leaf_clean = put_tree(
+        &store,
+        vec![tree_entry(b"leaf.txt", EntryKind::File, blob.clone())],
+    );
+    let clean_root = build_shared_depth_root(wrap_chain(&store, leaf_clean, 10), 246);
+    assert_budget_err(&store, &clean_root, folding, depth_err);
+
+    // 2. Cached HasSubmodule subtree (rel_depth = 10) re-hit at depth 247 (257 >= 256).
+    let leaf_submod = put_tree(
+        &store,
+        vec![tree_entry(b"sub", EntryKind::Submodule, submod_id)],
+    );
+    let submod_root = build_shared_depth_root(wrap_chain(&store, leaf_submod, 10), 246);
+    assert_budget_err(&store, &submod_root, folding, depth_err);
+
+    // 3. Non-tree child (`try_load` -> None) succeeds at depth 1 and caches
+    //    empty `TreeStats`, then enforces depth limit at depth 256.
+    let shallow_root = clash_root(&store, &blob, blob.clone());
+    let writes = plan_tree_full(&store, &shallow_root, folding).unwrap();
+    assert_eq!(writes.len(), 1);
+    let deep_missing_root = build_shared_depth_root(blob.clone(), 254);
+    assert_budget_err(&store, &deep_missing_root, folding, depth_err);
+}
+
+#[test]
+fn submodule_memo_enforces_entry_and_path_byte_limits_for_dag_shared_subtrees() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let blob = put_blob(&store, b"v1");
+    let folding = NameFolding {
+        case: true,
+        ..NameFolding::default()
+    };
+    let entry_err = "working-copy tree entry limit";
+    let bytes_err = "working-copy tree path byte limit";
+
+    // 1. Entry-count bomb inside a clash loser candidate (`A` beats `a` in byte
+    //    order, so only `entry_contains_submodule` scans `a`).
+    let entry_bomb = build_entry_count_dag(&store, 11, 1_000, &blob);
+    let entry_root = clash_root(&store, &blob, entry_bomb);
+    assert_budget_err(&store, &entry_root, folding, entry_err);
+
+    // 2. Path-byte bomb inside a single DAG-shared clash candidate (~163 MiB).
+    let bytes_bomb = build_path_bytes_dag(&store, 150, 9, 100, &blob);
+    let bytes_root = clash_root(&store, &blob, bytes_bomb);
+    assert_budget_err(&store, &bytes_root, folding, bytes_err);
+
+    // 3. Repeated memo hits on a valid ~81 MiB subtree across two clashes
+    //    exceed the 128 MiB submodule path-byte budget (~162 MiB combined).
+    let large_clean = build_path_bytes_dag(&store, 150, 8, 100, &blob);
+    let repeated_root = put_tree(
+        &store,
+        vec![
+            tree_entry(b"A", EntryKind::File, blob.clone()),
+            tree_entry(b"a", EntryKind::Directory, large_clean.clone()),
+            tree_entry(b"B", EntryKind::File, blob),
+            tree_entry(b"b", EntryKind::Directory, large_clean),
+        ],
+    );
+    assert_budget_err(&store, &repeated_root, folding, bytes_err);
+}
