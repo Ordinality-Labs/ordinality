@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { registerAgentCommands } from "./agentCommands";
+import type { RepoClientResolver } from "./extension";
 import { registerHistoryCommands } from "./historyCommands";
 import { OrdClient } from "./ordClient";
 import { WorkspaceManager } from "./workspaceManager";
@@ -7,6 +8,7 @@ import { WorkspaceManager } from "./workspaceManager";
 export interface GitCommandDeps {
   workspaceManager: WorkspaceManager;
   getClient: (repoRoot?: string) => OrdClient | undefined;
+  resolveRepoClient: RepoClientResolver;
   refreshAll: (repoRoot?: string) => void;
   showError: (err: unknown) => void;
 }
@@ -22,20 +24,17 @@ export function registerWorkflowParityCommands(
 }
 
 export function registerGitCommands(deps: GitCommandDeps): vscode.Disposable[] {
-  const { workspaceManager, getClient, refreshAll, showError } = deps;
+  const { resolveRepoClient, refreshAll, showError } = deps;
 
   return [
     vscode.commands.registerCommand(
       "ordinality.gitPull",
       async (target?: string | vscode.SourceControl) => {
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
-        if (!repoRoot) {
+        const resolved = await resolveRepoClient(target);
+        if (!resolved) {
           return;
         }
-        const client = getClient(repoRoot);
-        if (!client) {
-          return;
-        }
+        const { repoRoot, client } = resolved;
         const strategy = await vscode.window.showQuickPick(
           [
             { label: "Fast-forward only (default)", mode: "ffOnly" as const },
@@ -83,14 +82,11 @@ export function registerGitCommands(deps: GitCommandDeps): vscode.Disposable[] {
     vscode.commands.registerCommand(
       "ordinality.gitColocate",
       async (target?: string | vscode.SourceControl) => {
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
-        if (!repoRoot) {
+        const resolved = await resolveRepoClient(target);
+        if (!resolved) {
           return;
         }
-        const client = getClient(repoRoot);
-        if (!client) {
-          return;
-        }
+        const { repoRoot, client } = resolved;
         try {
           const result = await client.gitColocate();
           refreshAll(repoRoot);
