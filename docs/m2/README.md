@@ -287,6 +287,27 @@ An unmaterialized path is still in history. It could not be written on this disk
 
 Pass `--json` to emit the `ordinality.cli.v1` JSON envelope with `"command":"status"`. The `data` object contains `working_copy`, `working_copy_prefix`, `parent`, `parent_prefix`, `changes`, `conflicts`, `unmaterialized_paths`, `pending_paths`, `too_large`, `rescues`, `portability_warnings`, `git` (`null` in standalone repositories, or an object with `status` `"active"`, `"unavailable"`, or `"ownership_refused"`), `bisect` (`null`, or an active bisect session object with `state` `"isolated"`, `"in_progress"`, or `"ambiguous"`, `original_revision`, `original_revision_prefix`, `current`, `current_prefix`, `culprit`, `culprit_prefix`, `bad`, `bad_prefix`, `good_count`, `skipped_count`, and `steps_count`), `rebase` (`null`, or an active paused-rebase object with `state`, `current_head`, `current_head_prefix`, `original_view`, `original_view_prefix`, `remaining_steps`, `continue_command`, and `abort_command`), and `warnings`.
 
+### `ord context [--max-bytes <bytes>] [--log-limit <n>] [--section <section>] [--profile <name>] [--json]`
+
+Emits a single read-only, budget-capped repository orientation packet under a shared read lock. `ord context` never takes a working-copy snapshot, never writes to `.ord/` or `.git/`, never touches signing keys, and never reads or exposes `ORD_AGENT_KEY`.
+
+Sections included by default:
+
+- `status`: working-copy changes, conflicts, unmaterialized/pending paths, rescues, portability warnings, colocated Git status, and active bisect/rebase state.
+- `diffstat`: per-file line insertions/deletions and summary counts against `@-` (without unified patch hunks).
+- `branches`: active branch/HEAD state, linear stack summary, and tracked branch list with upstream status.
+- `log`: recent revision summaries starting from `@` (capped by `--log-limit`, default `10`).
+- `agent`: active `ord agent` run identity (from `ORD_AGENT_RUN`, if set) and resolved guardrail policy (`--profile` selects a named `agent.profile.<name>.*` profile).
+- `workspaces`: sibling workspaces sharing the same `.ord` store and any active agent runs per workspace.
+
+Flags:
+
+- `--max-bytes <bytes>`: cap the rendered `--json` envelope size in bytes (default `65536`, minimum `1024`). When truncation is required, sections are trimmed in deterministic priority order (`identity`, `agent`, `status` with conflicts before changes, `diffstat`, `branches`, `log`, `workspaces`) and `data.budget` reports `max_bytes`, `used_bytes`, `truncated`, `omitted_sections`, `omitted_counts`, and `drill_down` recovery commands.
+- `--log-limit <n>`: maximum number of recent revisions to include in `log` (default `10`).
+- `--section <section>`: restrict output to specific sections (`status`, `diffstat`, `branches`, `log`, `agent`, `workspaces`; repeatable or comma-separated).
+- `--profile <name>`: resolve agent guardrails with the named `agent.profile.<name>.*` profile active.
+- `--json`: emit the `ordinality.cli.v1` JSON envelope with `"command":"context"`.
+
 ### `ord diff [-r <rev> | --from <rev> --to <rev>] [-U <n>] [--stat] [--word-diff] [-M] [-c] [--tool <tool>] [--json] [<path>...]`
 
 Shows unified line-level diffs or per-file change summaries under a shared read lock. `ord diff` never takes a persisted working-copy snapshot and never records an operation.
