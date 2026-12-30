@@ -15,7 +15,7 @@ use crate::{OrdHarness, TestDir};
 
 static CACHED_PROBE_EXE: OnceLock<(TestDir, PathBuf)> = OnceLock::new();
 
-fn cached_probe_exe() -> &'static Path {
+pub(super) fn cached_probe_exe() -> &'static Path {
     &CACHED_PROBE_EXE
         .get_or_init(|| {
             let exe_dir = TestDir::new_executable("git-probe");
@@ -32,6 +32,37 @@ fn cached_probe_exe() -> &'static Path {
             (exe_dir, exe)
         })
         .1
+}
+
+/// Returns `true` when `path` points at a `GitProbe` shim inside a
+/// `pqvcs-cli-git-probe-<...>/probe bin/{git,git.exe}` directory.
+pub(super) fn is_probe_exe_path(path: &Path) -> bool {
+    let Some(file_name) = path.file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
+    let exe_matches = if cfg!(windows) {
+        file_name.eq_ignore_ascii_case("git.exe")
+    } else {
+        file_name == "git"
+    };
+    if !exe_matches {
+        return false;
+    }
+    let Some(bin_dir) = path.parent() else {
+        return false;
+    };
+    if bin_dir.file_name() != Some(OsStr::new("probe bin")) {
+        return false;
+    }
+    let Some(probe_dir) = bin_dir.parent() else {
+        return false;
+    };
+    let Some(probe_dir_name) = probe_dir.file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
+    probe_dir_name
+        .strip_prefix("pqvcs-cli-git-probe-")
+        .is_some_and(|suffix| !suffix.is_empty())
 }
 
 pub struct GitProbe {
