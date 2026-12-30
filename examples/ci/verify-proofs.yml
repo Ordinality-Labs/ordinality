@@ -12,7 +12,7 @@
 # Setup:
 # 1. Copy this file to `.github/workflows/verify-proofs.yml` in your repository.
 # 2. Keep the action pinned to a full 40-character commit SHA from
-#    https://github.com/Ordinality-Labs/ordinality (for example, `v0.1.0-preview.1`).
+#    https://github.com/Ordinality-Labs/ordinality (for example, a `v0.1.0-preview.N` release commit).
 # 3. Adjust `files:` to match where your pull requests commit or stage `.ocp`
 #    proof bundles.
 
@@ -33,7 +33,7 @@ jobs:
       - name: Verify Ordinality proof bundles offline
         id: verify
         # Pinned to a full 40-character commit SHA from Ordinality-Labs/ordinality.
-        uses: Ordinality-Labs/ordinality/actions/verify-proof@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1
+        uses: Ordinality-Labs/ordinality/actions/verify-proof@9b762cca91083515fb0d4bd026b8cb899133de74 # main
         with:
           files: |
             proofs/**/*.ocp
