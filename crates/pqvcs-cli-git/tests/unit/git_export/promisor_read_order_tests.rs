@@ -4,12 +4,21 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use pqvcs_cli_core::CliError;
+use pqvcs_cli_git::git::attributes::AttributesLoader;
+use pqvcs_cli_git::git::config;
+use pqvcs_cli_git::git::convert::{self, AttributeScratch, FilterReusePolicy};
+use pqvcs_cli_git::git::export::{BuildError, Objects, TreeBuilder};
+use pqvcs_cli_git::git::objects::{parse_tree, CatFile};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::GitPromisorRef;
+use pqvcs_kernel::git::{GitId, GitPromisorRef, ObjectFormat};
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{EntryKind, Tree};
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
 
-use super::*;
+use super::{blob, entry, tree, with_tree_builder, Scratch, FORMAT};
 
 struct PerObjectCountingStore<'a> {
     inner: &'a dyn ObjectStore,

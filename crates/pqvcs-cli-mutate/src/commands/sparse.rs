@@ -535,5 +535,4 @@ fn sparse_with_prefix(
 }
 
 #[cfg(test)]
-#[path = "sparse_tests.rs"]
 mod tests;
