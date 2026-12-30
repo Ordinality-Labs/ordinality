@@ -249,7 +249,6 @@
     }
 
     var outputToolbar = null;
-    var routerCapture = null;
     function setOutput(cmd, payload, opts) {
       var o = opts || {};
       var outText = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
@@ -258,14 +257,7 @@
       var cmdBadge = document.getElementById('pr-cli-output-cmd');
       if (outputToolbar) outputToolbar.onNewOutput(); else if (pre) pre.textContent = state.lastOutput;
       if (cmdBadge) cmdBadge.textContent = cmd;
-      if (routerCapture) {
-        var isErr = typeof payload === 'string' && payload.indexOf('error:') === 0;
-        routerCapture.output = outText;
-        routerCapture.exitCode = isErr ? 1 : 0;
-        routerCapture.isError = isErr;
-        return;
-      }
-      if (!o.skipCliDrawer) logToCli('$ ' + cmd, outText);
+      if (global.OrdCommandRouter && global.OrdCommandRouter.capturePrOutput(payload, outText)) return; if (!o.skipCliDrawer) logToCli('$ ' + cmd, outText);
     }
 
     function renderInitialOutput() {
@@ -933,21 +925,7 @@
       global.OrdShellBus.store.subscribe('pr-workbench', 'store:reset', onTrustOrReset);
     }
     renderAllPr(); renderInitialOutput();
-    var cliRunner = global.OrdPrWorkbenchCli ? global.OrdPrWorkbenchCli.create({ getRepoData: getRepoData, getForge: getForge, getSelectedPr: getSelectedPr, getDefaultProof: getDefaultProof, relDiffPath: relDiffPath, setOutput: setOutput, renderAllPr: renderAllPr, announce: function (msg) { if (routerCapture) { routerCapture.announcement = msg; return; } announce(msg); } }) : null;
-    if (global.OrdCommandRouter && typeof global.OrdCommandRouter.registerAdapter === 'function' && cliRunner) {
-      global.OrdCommandRouter.registerAdapter('pr-workbench', {
-        execute: function (parsed) {
-          routerCapture = { output: '', exitCode: 0, announcement: '', isError: false };
-          try {
-            cliRunner.executeCommand(parsed.normalizedCmd || parsed.cleaned);
-          } finally {
-            var captured = routerCapture;
-            routerCapture = null;
-          }
-          return captured;
-        }
-      });
-    }
+    var cliRunner = global.OrdPrWorkbenchCli ? global.OrdPrWorkbenchCli.create({ getRepoData: getRepoData, getForge: getForge, getSelectedPr: getSelectedPr, getDefaultProof: getDefaultProof, relDiffPath: relDiffPath, setOutput: setOutput, renderAllPr: renderAllPr, announce: function (msg) { if (global.OrdCommandRouter && global.OrdCommandRouter.capturePrAnnounce(msg)) return; announce(msg); } }) : null; if (global.OrdCommandRouter) global.OrdCommandRouter.registerPrAdapter(cliRunner);
     global.OrdPrWorkbench = {
       setRepo: setRepository, setRepository: setRepository, getRepository: function () { return state.repoId; }, render: renderAllPr,
       executeCommand: function (rawCmd) { if (cliRunner) cliRunner.executeCommand(rawCmd); }, resetRepo: resetRepo,

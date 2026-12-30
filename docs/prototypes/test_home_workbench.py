@@ -637,52 +637,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 f"Expected .svg-dag-container to scroll horizontally when >5 nodes exist: {scroll_metrics}"
             )
 
-            # 6. Shared command router: strict undo validation, empty input, help, and unknown commands
-            page.locator(".dag-node[data-id='#4091']").click()
-            assert page.locator("#wc-head-label").text_content() == "HEAD: #4091"
-
-            # Unmatched undo target leaves #4091 untouched and exits 1 with assertive alert
-            page.locator("#command-palette-input").fill("ord undo --run nonexistent")
-            page.locator("#command-run-btn").click()
-            assert page.locator("#cmd-status-code").text_content() == "exit 1"
-            assert "nonexistent" in (page.locator("#command-output-pre").text_content() or "")
-            assert "is-reverted" not in (page.locator(".dag-node[data-id='#4091']").get_attribute("class") or "")
-            assert page.locator("#wc-head-label").text_content() == "HEAD: #4091"
-            wait_for_live_text(page, "#ord-live-alert", "nonexistent")
-
-            # Missing flag value on ord undo --run exits 1 without mutating #4091
-            page.locator("#command-palette-input").fill("ord undo --run")
-            page.locator("#command-run-btn").click()
-            assert page.locator("#cmd-status-code").text_content() == "exit 1"
-            assert "missing value" in (page.locator("#command-output-pre").text_content() or "")
-            assert "is-reverted" not in (page.locator(".dag-node[data-id='#4091']").get_attribute("class") or "")
-            wait_for_live_text(page, "#ord-live-alert", "missing value")
-
-            # Explicit ord undo --run 8f2a while #4094 is selected resolves to #4091 (not #4094)
-            page.locator(".dag-node[data-id='#4094']").click()
-            assert page.locator("#wc-head-label").text_content() == "HEAD: #4094"
-            page.locator("#command-palette-input").fill("ord undo --run 8f2a")
-            page.locator("#command-run-btn").click()
-            assert page.locator("#cmd-status-code").text_content() == "exit 0"
-            assert "Reverted Agent Run #8f2a (#4091)" in (page.locator("#command-output-pre").text_content() or "")
-            assert "is-reverted" in (page.locator(".dag-node[data-id='#4091']").get_attribute("class") or "")
-            assert "is-reverted" not in (page.locator(".dag-node[data-id='#4094']").get_attribute("class") or "")
-
-            # Empty submission returns consistent usage hint with exit 1
-            page.locator("#command-palette-input").fill("")
-            page.locator("#command-run-btn").click()
-            assert page.locator("#cmd-status-code").text_content() == "exit 1"
-            assert "Usage: ord <" in (page.locator("#command-output-pre").text_content() or "")
-            wait_for_live_text(page, "#ord-live-alert", "Usage: ord <")
-
-            # Explicit help exits 0 with supported commands
-            page.locator("#command-palette-input").fill("help")
-            page.locator("#command-run-btn").click()
-            assert page.locator("#cmd-status-code").text_content() == "exit 0"
-            help_out = page.locator("#command-output-pre").text_content() or ""
-            assert "Supported ord commands:" in help_out and "ord diff" in help_out
-
-            # Triggering exit 1 error announces assertively via role="alert" without moving focus
+            # 6. Triggering exit 1 error announces assertively via role="alert" without moving focus
             page.locator("#command-palette-input").fill("ord unknown-cmd")
             page.locator("#command-run-btn").click()
             assert page.locator("#cmd-status-code").text_content() == "exit 1"

@@ -4694,11 +4694,7 @@
       setOverlayOpen(cliDrawer, toggleCliBtn, true, { rootClass: 'cli-drawer-open', initialFocusEl: closeCliBtn });
       syncSharedOverlay('cli-drawer', true, { panel: cliDrawer, returnFocusEl: toggleCliBtn, isOpen: function () { return cliDrawer.classList.contains('is-open'); }, close: closeCliDrawer });
     }
-    openCliDrawerRef = function () {
-      if (!cliDrawer.classList.contains('is-open')) {
-        openCliDrawer();
-      }
-    };
+    openCliDrawerRef = function () { if (!cliDrawer.classList.contains('is-open')) openCliDrawer(); };
     function closeCliDrawer() {
       syncSharedOverlay('cli-drawer', false);
       setOverlayOpen(cliDrawer, toggleCliBtn, false, { rootClass: 'cli-drawer-open' });
@@ -4707,14 +4703,9 @@
     window.OrdShellCommandDispatcher = function (rawCmd) {
       var cleaned = String(rawCmd || '').replace(/^\$\s*/, '').trim();
       var paletteInput = document.getElementById('command-palette-input');
-      if (paletteInput && cleaned) {
-        paletteInput.value = '$ ' + cleaned;
-      }
+      if (paletteInput && cleaned) paletteInput.value = '$ ' + cleaned;
       if (window.OrdCommandRouter && typeof window.OrdCommandRouter.dispatch === 'function') {
-        return window.OrdCommandRouter.dispatch(rawCmd, {
-          surface: 'palette',
-          activeView: state.activeView
-        });
+        return window.OrdCommandRouter.dispatch(rawCmd, { surface: 'palette', activeView: state.activeView });
       }
       return executeCliCommand(rawCmd);
     };

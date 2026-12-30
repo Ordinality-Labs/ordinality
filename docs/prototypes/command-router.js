@@ -411,6 +411,112 @@
     return result;
   }
 
+  function findRevisionIndexByUndoTarget(ws, targetToken) {
+    var clean = String(targetToken || '').trim().replace(/^#/, '');
+    if (!clean) return -1;
+    var cleanLower = clean.toLowerCase();
+    var directIdx = ws.revisions.findIndex(function (r) {
+      if (!r) return false;
+      var revNum = String(r.id || '').replace(/^#/, '').toLowerCase();
+      if (revNum === cleanLower) return true;
+      if (r.changeId && String(r.changeId).toLowerCase() === cleanLower) return true;
+      if (r.runId && String(r.runId).toLowerCase() === cleanLower) return true;
+      if (r.opId && (String(r.opId).toLowerCase() === cleanLower || String(r.opId).toLowerCase().indexOf(cleanLower) === 0)) return true;
+      if (r.label && String(r.label).toLowerCase().indexOf('#' + cleanLower) !== -1) return true;
+      return false;
+    });
+    if (directIdx !== -1) return directIdx;
+    var cliAdapter = getAdapter('cli-drawer');
+    if (cliAdapter && typeof cliAdapter.resolveActionLogTarget === 'function') {
+      var matchedOp = cliAdapter.resolveActionLogTarget(targetToken);
+      if (matchedOp && matchedOp.id) {
+        var opRevId = '#' + String(matchedOp.id).replace(/^#/, '');
+        return ws.revisions.findIndex(function (r) { return r && r.id === opRevId; });
+      }
+    }
+    return -1;
+  }
+
+  function executeWorkingCopyUndo(ctx, parsed, undoParsed) {
+    ctx.setActiveVerbButton('ord undo');
+    var ws = ctx.getActiveWorkspace();
+    var cleaned = (parsed && (parsed.normalizedCmd || parsed.cleaned)) || '';
+    if ((!undoParsed || (!undoParsed.explicitTarget && !undoParsed.dryRun)) && ctx.tryUndoPatch) {
+      var patchRes = ctx.tryUndoPatch(cleaned, ws);
+      if (patchRes) return patchRes;
+    }
+    var targetIdx = ws.selectedRevIndex;
+    if (undoParsed && undoParsed.explicitTarget) {
+      targetIdx = findRevisionIndexByUndoTarget(ws, undoParsed.targetToken);
+      if (targetIdx === -1) {
+        var notFoundMsg = 'error: no revision or action log operation matched undo target "' + undoParsed.targetToken + '".';
+        return { output: notFoundMsg, exitCode: 1, announcement: notFoundMsg, isError: true };
+      }
+    }
+    var targetRev = ws.revisions[targetIdx];
+    if (!targetRev) {
+      var noRevMsg = 'Cannot undo: no active revision selected.';
+      return { output: noRevMsg, exitCode: 1, announcement: noRevMsg, isError: true };
+    }
+    if (targetRev.reverted) {
+      var alreadyMsg = 'Cannot undo ' + targetRev.id + ' (' + targetRev.label + '): revision is already reverted.';
+      return { output: alreadyMsg, exitCode: 1, announcement: alreadyMsg, isError: true };
+    }
+    var parentId = targetRev.parents && targetRev.parents.length > 0 ? targetRev.parents[0] : null;
+    if (!parentId) {
+      var rootMsg = 'Cannot undo root revision ' + targetRev.id + ' (' + targetRev.label + '): no parent revision exists.';
+      return { output: rootMsg, exitCode: 1, announcement: rootMsg, isError: true };
+    }
+    var parentIdx = ws.revisions.findIndex(function (r) { return r.id === parentId; });
+    if (parentIdx === -1) {
+      var missingParentMsg = 'Cannot undo ' + targetRev.id + ': parent revision ' + parentId + ' not found.';
+      return { output: missingParentMsg, exitCode: 1, announcement: missingParentMsg, isError: true };
+    }
+    var parentRev = ws.revisions[parentIdx];
+    if (undoParsed && undoParsed.dryRun) {
+      var dryMsg = 'Dry-run ready for ' + targetRev.id + ' (' + targetRev.label + ') -> would restore working copy to ' + parentRev.id + ' (' + parentRev.label + ').';
+      return { output: dryMsg, exitCode: 0, announcement: 'ord undo exited 0. ' + dryMsg, isError: false };
+    }
+    targetRev.reverted = true;
+    targetRev.tooltipStatus = 'reverted';
+    ws.selectedRevIndex = parentIdx;
+    ws.selectedFile = parentRev.defaultFile || ws.fileOrder[0] || '';
+    ctx.renderAll();
+    var undoMsg = 'Reverted ' + targetRev.label + ' (' + targetRev.id + ') -> restored working copy to ' + parentRev.id + ' (' + parentRev.label + ').';
+    ctx.notifyChange('undo');
+    return { output: undoMsg, exitCode: 0, announcement: 'ord undo exited 0. ' + undoMsg, isError: false };
+  }
+
+  var prCapture = null;
+  function capturePrOutput(payload, outText) {
+    if (!prCapture) return false;
+    var isErr = typeof payload === 'string' && payload.indexOf('error:') === 0;
+    prCapture.output = outText;
+    prCapture.exitCode = isErr ? 1 : 0;
+    prCapture.isError = isErr;
+    return true;
+  }
+  function capturePrAnnounce(msg) {
+    if (!prCapture) return false;
+    prCapture.announcement = msg;
+    return true;
+  }
+  function registerPrAdapter(cliRunner) {
+    if (!cliRunner) return;
+    registerAdapter('pr-workbench', {
+      execute: function (parsed) {
+        prCapture = { output: '', exitCode: 0, announcement: '', isError: false };
+        var captured = prCapture;
+        try {
+          cliRunner.executeCommand(parsed.normalizedCmd || parsed.cleaned);
+        } finally {
+          prCapture = null;
+        }
+        return captured;
+      }
+    });
+  }
+
   global.OrdCommandRouter = {
     EMPTY_USAGE_MESSAGE: EMPTY_USAGE_MESSAGE,
     tokenize: tokenize,
@@ -419,6 +525,10 @@
     registerAdapter: registerAdapter,
     getAdapter: getAdapter,
     buildHelpOutput: buildHelpOutput,
+    executeWorkingCopyUndo: executeWorkingCopyUndo,
+    capturePrOutput: capturePrOutput,
+    capturePrAnnounce: capturePrAnnounce,
+    registerPrAdapter: registerPrAdapter,
     dispatch: dispatch
   };
 })(window);

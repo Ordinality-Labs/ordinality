@@ -852,137 +852,20 @@
     captureWcBaseline(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false); reportWcDirty();
   }
 
-  function findRevisionIndexByUndoTarget(ws, targetToken) {
-    const clean = String(targetToken || '').trim().replace(/^#/, '');
-    if (!clean) return -1;
-    const cleanLower = clean.toLowerCase();
-    const directIdx = ws.revisions.findIndex(function (r) {
-      if (!r) return false;
-      const revNum = String(r.id || '').replace(/^#/, '').toLowerCase();
-      if (revNum === cleanLower) return true;
-      if (r.changeId && String(r.changeId).toLowerCase() === cleanLower) return true;
-      if (r.runId && String(r.runId).toLowerCase() === cleanLower) return true;
-      if (r.opId && (String(r.opId).toLowerCase() === cleanLower || String(r.opId).toLowerCase().indexOf(cleanLower) === 0)) return true;
-      if (r.label && String(r.label).toLowerCase().indexOf('#' + cleanLower) !== -1) return true;
-      return false;
-    });
-    if (directIdx !== -1) return directIdx;
-
-    if (global.OrdCommandRouter && typeof global.OrdCommandRouter.getAdapter === 'function') {
-      const cliAdapter = global.OrdCommandRouter.getAdapter('cli-drawer');
-      if (cliAdapter && typeof cliAdapter.resolveActionLogTarget === 'function') {
-        const matchedOp = cliAdapter.resolveActionLogTarget(targetToken);
-        if (matchedOp && matchedOp.id) {
-          const opRevId = '#' + String(matchedOp.id).replace(/^#/, '');
-          return ws.revisions.findIndex(function (r) { return r && r.id === opRevId; });
-        }
-      }
-    }
-    return -1;
-  }
-
   function executeWorkingCopyUndo(parsed, undoParsed) {
-    setActiveVerbButton('ord undo');
-    const ws = getActiveWorkspace();
-    const cleaned = (parsed && (parsed.normalizedCmd || parsed.cleaned)) || '';
-    if (
-      (!undoParsed || (!undoParsed.explicitTarget && !undoParsed.dryRun)) &&
-      global.OrdHunkSelection &&
-      global.OrdHunkSelection.tryUndoPatch
-    ) {
-      capturedCommandResult = null;
-      const handledPatchUndo = global.OrdHunkSelection.tryUndoPatch(cleaned, {
-        ws: ws,
-        renderDagAndScrubber: renderDagAndScrubber,
-        renderFileTree: renderFileTree,
-        renderDiffPane: renderDiffPane,
-        setCommandOutput: captureSetCommandOutput,
-        notifyChange: notifyChange,
-      });
-      if (handledPatchUndo && capturedCommandResult) {
-        const res = capturedCommandResult;
+    return global.OrdCommandRouter.executeWorkingCopyUndo({
+      setActiveVerbButton: setActiveVerbButton,
+      getActiveWorkspace: getActiveWorkspace,
+      renderAll: function () { renderDagAndScrubber(); renderFileTree(); renderDiffPane(); },
+      notifyChange: notifyChange,
+      tryUndoPatch: function (cleaned, ws) {
+        if (!global.OrdHunkSelection || !global.OrdHunkSelection.tryUndoPatch) return null;
         capturedCommandResult = null;
-        reportWcDirty();
-        return res;
-      }
-    }
-    let targetIdx = ws.selectedRevIndex;
-
-    if (undoParsed && undoParsed.explicitTarget) {
-      targetIdx = findRevisionIndexByUndoTarget(ws, undoParsed.targetToken);
-      if (targetIdx === -1) {
-        const notFoundMsg =
-          'error: no revision or action log operation matched undo target "' +
-          undoParsed.targetToken +
-          '".';
-        return { output: notFoundMsg, exitCode: 1, announcement: notFoundMsg, isError: true };
-      }
-    }
-
-    const targetRev = ws.revisions[targetIdx];
-    if (!targetRev) {
-      const noRevMsg = 'Cannot undo: no active revision selected.';
-      return { output: noRevMsg, exitCode: 1, announcement: noRevMsg, isError: true };
-    }
-
-    if (targetRev.reverted) {
-      const alreadyMsg =
-        'Cannot undo ' + targetRev.id + ' (' + targetRev.label + '): revision is already reverted.';
-      return { output: alreadyMsg, exitCode: 1, announcement: alreadyMsg, isError: true };
-    }
-
-    const parentId = targetRev.parents && targetRev.parents.length > 0 ? targetRev.parents[0] : null;
-    if (!parentId) {
-      const rootMsg =
-        'Cannot undo root revision ' + targetRev.id + ' (' + targetRev.label + '): no parent revision exists.';
-      return { output: rootMsg, exitCode: 1, announcement: rootMsg, isError: true };
-    }
-
-    const parentIdx = ws.revisions.findIndex(function (r) {
-      return r.id === parentId;
-    });
-    if (parentIdx === -1) {
-      const missingParentMsg =
-        'Cannot undo ' + targetRev.id + ': parent revision ' + parentId + ' not found.';
-      return { output: missingParentMsg, exitCode: 1, announcement: missingParentMsg, isError: true };
-    }
-
-    const parentRev = ws.revisions[parentIdx];
-    if (undoParsed && undoParsed.dryRun) {
-      const dryMsg =
-        'Dry-run ready for ' +
-        targetRev.id +
-        ' (' +
-        targetRev.label +
-        ') -> would restore working copy to ' +
-        parentRev.id +
-        ' (' +
-        parentRev.label +
-        ').';
-      return { output: dryMsg, exitCode: 0, announcement: 'ord undo exited 0. ' + dryMsg, isError: false };
-    }
-
-    targetRev.reverted = true;
-    targetRev.tooltipStatus = 'reverted';
-    ws.selectedRevIndex = parentIdx;
-    ws.selectedFile = parentRev.defaultFile || ws.fileOrder[0] || '';
-
-    renderDagAndScrubber();
-    renderFileTree();
-    renderDiffPane();
-
-    const undoMsg =
-      'Reverted ' +
-      targetRev.label +
-      ' (' +
-      targetRev.id +
-      ') -> restored working copy to ' +
-      parentRev.id +
-      ' (' +
-      parentRev.label +
-      ').';
-    notifyChange('undo');
-    return { output: undoMsg, exitCode: 0, announcement: 'ord undo exited 0. ' + undoMsg, isError: false };
+        const ok = global.OrdHunkSelection.tryUndoPatch(cleaned, { ws: ws, renderDagAndScrubber: renderDagAndScrubber, renderFileTree: renderFileTree, renderDiffPane: renderDiffPane, setCommandOutput: captureSetCommandOutput, notifyChange: notifyChange });
+        if (!ok || !capturedCommandResult) return null;
+        const res = capturedCommandResult; capturedCommandResult = null; reportWcDirty(); return res;
+      },
+    }, parsed, undoParsed);
   }
 
   let capturedCommandResult = null;
