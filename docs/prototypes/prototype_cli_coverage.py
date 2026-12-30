@@ -97,8 +97,6 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "op restore": "Low-level operation-log state restore; superseded by ord undo/redo in prototype.",
     "pr close": "PR close mutation; emitted dynamically via action template in PR workbench preview.",
     "pr reopen": "Reopen closed PR; emitted dynamically via action template in PR workbench preview.",
-    "pr reply": "Inline PR review thread reply mutation; terminal-first review response primitive.",
-    "pr resolve-thread": "Inline PR review thread resolve/unresolve mutation; terminal-first review response primitive.",
     "proof protect": "Low-level proof policy protection helper; terminal-first utility.",
     "proof warrant": "Standalone agent warrant inspection; reflected via Agent Guardrails.",
     "rehearse package": "Offline rehearsal archive packaging; terminal-first export utility.",
@@ -133,7 +131,7 @@ def audit_cli_family_prototype_coverage(
         else subcommand_exclusions
     )
     _, commands = load_ord_cli_schema(cli_rs, cli_command_dirs)
-    visible_commands = {name: spec for name, spec in commands.items() if not getattr(spec, "hidden", False)}
+    visible_commands = {name: spec for name, spec in commands.items() if not spec.hidden}
     live_commands = sorted(visible_commands.keys())
     live_families = sorted(name for name, spec in visible_commands.items() if spec.subcommands)
     live_single_verbs = sorted(name for name, spec in visible_commands.items() if not spec.subcommands)
@@ -213,7 +211,7 @@ def audit_cli_family_prototype_coverage(
         subcommands = sorted(
             sub_name
             for sub_name, sub_spec in commands[family].subcommands.items()
-            if not getattr(sub_spec, "hidden", False)
+            if not sub_spec.hidden
         )
         covered_subs: list[str] = []
         for sub in subcommands:

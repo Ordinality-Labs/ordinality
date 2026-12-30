@@ -34,8 +34,8 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         self.assertEqual(cov["uncategorized_count"], 0)
         self.assertEqual(cov["uncategorized"], [])
         self.assertEqual(cov["stale_exclusions"], [])
-        self.assertGreaterEqual(cov["total_commands"], 54)
-        self.assertGreaterEqual(cov["total_families"], 17)
+        self.assertGreaterEqual(cov["total_commands"], 55)
+        self.assertGreaterEqual(cov["total_families"], 18)
         self.assertEqual(cov["family_covered_count"], 14)
         self.assertGreaterEqual(cov["single_verb_total"], 37)
         self.assertIn("pr", cov["covered"])
@@ -70,10 +70,11 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         self.assertIn("checkpoint", cov["subcommand_covered"]["agent"])
         self.assertIn("rollback", cov["subcommand_covered"]["agent"])
         self.assertIn("watch", cov["subcommand_covered"]["agent"])
-        self.assertIn("comments", cov["subcommand_covered"]["pr"])
+        self.assertTrue({"comments", "reply", "resolve-thread"}.issubset(cov["subcommand_covered"]["pr"]))
         self.assertIn("plan", cov["subcommand_covered"]["rehearse"])
         self.assertIn("create", cov["subcommand_covered"]["proof"])
         self.assertIn("colocate", cov["subcommand_covered"]["git"])
+        self.assertIn("sparse", cov["subcommand_covered"]["git"])
         self.assertEqual(
             set(cov["subcommand_covered"]["branch"]),
             {"create", "delete", "list", "set"},
@@ -264,7 +265,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 # Default GitHub PR #1786
                 self.assertIn("PR #1786", page.locator("#pr-detail-title").text_content() or "")
                 self.assertIn(
-                    "ord rehearse pairs --base main",
+                    "ord pr view 1786",
                     page.locator("#pr-rehearsal-text").text_content() or "",
                 )
                 self.assertIn(
@@ -334,7 +335,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
 
                 # Re-run rehearsal
                 page.locator("#pr-rehearse-btn").click()
-                self.assertIn("ord rehearse pairs --base main", page.locator("#pr-cli-output-cmd").text_content() or "")
+                self.assertIn("ord pr view 1786", page.locator("#pr-cli-output-cmd").text_content() or "")
 
                 # Keyboard focus visibility on forge toggle buttons (WCAG 2.2 SC 2.4.7)
                 page.locator("#pr-forge-github-btn").focus()
@@ -744,7 +745,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
 
                 for cmd_str, expected_out in [
                     ("ord pr merge 204 --dry-run", '"action": "merge_dry_run"'),
-                    ("ord rehearse pairs --base main", '"read_only": true'),
+                    ("ord pr view 204", '"rehearsal":'),
                     (
                         "ord clone https://github.com/my-team/core-sdk.git",
                         "Planned colocated clone: https://github.com/my-team/core-sdk.git -> ./core-sdk",
@@ -764,15 +765,15 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                     self.assertIn(expected_out, latest_out)
                     self.assertNotIn("Local prototype commands:", latest_out)
 
-                # 5. Unknown PR number returns clean local error without throwing
-                page.locator("#cli-command-input").fill("ord pr view 9999")
-                page.locator("#cli-run-btn").click()
+                # 5. Inline thread Reply + Resolve/Reopen and CLI drawer replay
+                from docs.prototypes.pr_workbench_focus_gitlab_checks import assert_thread_reply_and_resolve_cli_flows
+                assert_thread_reply_and_resolve_cli_flows(self, page)
+
+                # 6. Unknown PR number returns clean local error without throwing
+                page.locator("#cli-command-input").fill("ord pr view 9999"); page.locator("#cli-run-btn").click()
                 err_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
                 self.assertIn("error: no PR #9999 found", err_out)
-
-                # 6. Fallback help includes active repo proof path and all supported command families
-                page.locator("#cli-command-input").fill("ord help")
-                page.locator("#cli-run-btn").click()
+                page.locator("#cli-command-input").fill("ord help"); page.locator("#cli-run-btn").click()
                 help_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
                 self.assertIn(".ord/proofs/pcc_2203c9e1.ocp", help_out)
                 for token in [
@@ -782,7 +783,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                     "ord bisect",
                     "ord workspace",
                     "ord pr",
-                    "ord rehearse",
+                    "ord pr view 1786",
                     "ord clone https://github.com/my-team/core-sdk.git",
                     "ord pull --dry-run",
                 ]:

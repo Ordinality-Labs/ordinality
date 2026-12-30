@@ -285,6 +285,12 @@
     var header = document.querySelector('header.topbar');
     if (header) {
       var rect = header.getBoundingClientRect();
+      if (rect.height > 0) {
+        document.documentElement.style.setProperty(
+          '--shell-header-h',
+          Math.ceil(rect.height) + 'px'
+        );
+      }
       if (rect.bottom > 0) {
         document.documentElement.style.setProperty(
           '--doctor-drawer-top',
@@ -369,6 +375,20 @@
         runDoctorCommand(btn.getAttribute('data-doctor-cmd') || 'ord doctor');
       });
     });
+
+    syncDrawerTopOffset();
+    if (typeof global.addEventListener === 'function') {
+      global.addEventListener('resize', syncDrawerTopOffset);
+      global.addEventListener('load', syncDrawerTopOffset);
+      global.addEventListener('hashchange', syncDrawerTopOffset);
+    }
+    var headerEl = document.querySelector('header.topbar');
+    if (headerEl && typeof global.ResizeObserver === 'function') {
+      var headerObserver = new global.ResizeObserver(function () {
+        syncDrawerTopOffset();
+      });
+      headerObserver.observe(headerEl);
+    }
   }
 
   if (document.readyState === 'loading') {

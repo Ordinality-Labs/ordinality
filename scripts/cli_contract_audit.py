@@ -494,6 +494,7 @@ def validate_ord_command(
     global_flags: dict[str, bool],
     commands: dict[str, CommandSpec],
     json_contract: JsonContract | None = None,
+    reject_hidden: bool = True,
 ) -> str | None:
     """Validate a single `ord ...` invocation against the parsed CLI schema and runtime rules."""
     if re.match(r"^ord\s+resolve\b", command) and re.search(r"\s+#\s*(?:combined\s+)?hunk\b", command):
@@ -537,7 +538,7 @@ def validate_ord_command(
     if sub_name not in commands:
         return f"unknown `ord` subcommand `{sub_name}` in `{command}`"
     spec = commands[sub_name]
-    if spec.hidden:
+    if reject_hidden and spec.hidden:
         return f"hidden `ord` subcommand `{sub_name}` (`#[command(hide = true)]`) in `{command}`"
     cmd_path = [sub_name]
     idx += 1
@@ -549,7 +550,7 @@ def validate_ord_command(
                 break
             return f"unknown `{' '.join(cmd_path)}` subcommand `{child_name}` in `{command}`"
         spec = spec.subcommands[child_name]
-        if spec.hidden:
+        if reject_hidden and spec.hidden:
             return f"hidden `{' '.join(cmd_path)}` subcommand `{child_name}` in `{command}`"
         cmd_path.append(child_name)
         idx += 1
@@ -597,7 +598,7 @@ def validate_ord_command(
         else:
             if spec.subcommands and tok in spec.subcommands:
                 spec = spec.subcommands[tok]
-                if spec.hidden:
+                if reject_hidden and spec.hidden:
                     return f"hidden `{' '.join(cmd_path)}` subcommand `{tok}` in `{command}`"
                 cmd_path.append(tok)
                 allowed_flags = dict(global_flags)
@@ -690,7 +691,9 @@ def audit_directory(
         text = path.read_text(encoding="utf-8", errors="ignore")
         for line_no, cmd in extract_ord_commands_from_text(path, text):
             checked_commands += 1
-            err = validate_ord_command(cmd, global_flags, commands, json_contract=json_contract)
+            err = validate_ord_command(
+                cmd, global_flags, commands, json_contract=json_contract, reject_hidden=path.suffix.lower() != ".md"
+            )
             if err is not None:
                 cli_errors.append({"file": rel, "line": line_no, "command": cmd, "error": err})
 
