@@ -135,8 +135,8 @@ impl App {
 
         let pos = Position::new(event.column, event.row);
 
-        // Trap all mouse events when the help overlay is visible.
-        if self.show_help {
+        // Trap all mouse events when the help or error inspector overlay is visible.
+        if self.show_help || self.show_error_inspector {
             return false;
         }
 
