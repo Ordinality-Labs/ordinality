@@ -460,6 +460,7 @@ p + .textlink { margin-top: .75rem }
 .proof-file dt { color: var(--ink-muted); font-size: .9375rem }
 .proof-file dd { font-family: var(--font-mono); font-size: .9375rem; color: var(--ink); overflow-wrap: anywhere }
 .proof-file b, .proof-file dl div:last-child dd { color: var(--ok) }
+.proof-file.is-pending b, .proof-file.is-pending dl div:last-child dd { color: var(--ink-muted) }
 .proof-file.is-error b, .proof-file.is-error dl div:last-child dd { color: var(--del-fg) }
 .proof-file.is-error { border-color: var(--del-fg) }
 .proof-file b { display: block; margin-bottom: .25rem }
@@ -812,6 +813,7 @@ p + .textlink { margin-top: .75rem }
   white-space: nowrap;
 }
 .history-badge.is-selected { background: var(--cobalt); color: var(--panel) }
+.history-badge.is-applied { background: var(--ok-tint); border: 1px solid var(--ok-border); color: var(--ok) }
 .history-meta { font: .74rem/1.35 var(--font-mono); color: var(--ink-muted) }
 .sandbox-actions {
   display: flex;
@@ -836,6 +838,7 @@ p + .textlink { margin-top: .75rem }
 .sandbox-btn.primary:hover { background: var(--cobalt-hover); border-color: var(--cobalt-hover) }
 .sandbox-btn.outline { border: 1px solid var(--control-border); color: var(--ink); background: var(--panel) }
 .sandbox-btn.outline:hover { border-color: var(--control-border-hover); background: var(--surface-low) }
+.sandbox-btn:disabled { cursor: default; background: var(--ok-tint); border-color: var(--ok-border); color: var(--ok) }
 .sandbox-preview {
   display: flex;
   flex-direction: column;
@@ -896,6 +899,7 @@ p + .textlink { margin-top: .75rem }
 .sandbox-lens-panel .diff-del { color: var(--del-fg) }
 .sandbox-lens-panel .diff-add { color: var(--add-fg) }
 .sandbox-lens-panel .lens-ok { color: var(--ok); font-weight: 600 }
+.sandbox-lens-panel .lens-pending { color: var(--ink-muted); font-weight: 600 }
 .sandbox-cli {
   border-radius: var(--radius-md);
   border: 1px solid var(--hairline);
@@ -907,6 +911,7 @@ p + .textlink { margin-top: .75rem }
 .sandbox-cli .cli-cmd { color: var(--cobalt); font-weight: 600 }
 .sandbox-cli .cli-val { color: var(--ink) }
 .sandbox-cli .cli-ok { color: var(--ok); font-weight: 600 }
+.sandbox-cli .cli-pending { color: var(--ink-muted); font-weight: 600 }
 .sandbox-noscript { padding: 1rem 1.35rem; border-top: 1px solid var(--hairline); background: var(--surface) }
 .sandbox-noscript p { max-width: none; font-size: .92rem }
 
@@ -956,6 +961,7 @@ p + .textlink { margin-top: .75rem }
 }
 .try-status-pill.is-ok { background: var(--ok-tint); border: 1px solid var(--ok-border); color: var(--ok) }
 .try-output-pane pre { font-size: .8rem; line-height: 1.58; color: var(--ink) }
+.try-sandbox-output.is-ready .try-output-pane pre { color: var(--ink-muted) }
 .try-output-pane code { font-size: inherit; color: inherit; background: none; padding: 0 }
 .try-output-pane code::before { content: none }
 .try-sandbox-foot {
