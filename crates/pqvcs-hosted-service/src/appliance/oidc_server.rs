@@ -1,20 +1,27 @@
-//! TLS 1.3 HTTPS OIDC token-exchange server backed by a nonblocking accept loop
-//! and a bounded standard-library worker thread pool.
+//! TLS 1.3 HTTPS OIDC token-exchange server backed by an OS-multiplexed idle
+//! keep-alive reactor and a bounded standard-library worker thread pool.
 
-use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::io::Write;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use pqvcs_hosted_net::{
+    serve_accept_loop_with_reactor, CancellationToken, KeepAliveConfig, WorkItem, WorkerOutcome,
+    DEFAULT_SERVER_MAX_IDLE_CONNECTIONS,
+};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{json, Value};
 
 use super::admin_api::{handle_admin_request, AdminAuthConfig, HttpRequestContext, HttpResponse};
+#[cfg(not(unix))]
+use super::http_keepalive::configure_http_socket;
+use super::http_keepalive::{drive_http_session, establish_http_tls_session, HttpTlsSession};
 use super::http_safety::{
     format_validated_http_head, write_response_bytes, INVALID_RESPONSE_HEADER_BODY,
 };
@@ -29,14 +36,13 @@ use super::scim_api::{handle_scim_request, percent_decode};
 use super::siem_forwarder::{SiemForwarderHandle, SiemPushConfig, SiemPushForwarder};
 
 /// Default bounded HTTP request size limit (64 KiB) for OIDC and admin routes.
-const MAX_HTTP_REQUEST_BYTES: usize = 64 * 1024;
+pub(super) const MAX_HTTP_REQUEST_BYTES: usize = 64 * 1024;
 /// Extended bounded HTTP request size limit (512 KiB) for signed SAML 2.0 POST
 /// assertions (`/v1/saml/acs`) and SCIM 2.0 directory payloads (`/scim/v2/*`).
-const MAX_SAML_OR_SCIM_HTTP_REQUEST_BYTES: usize = 512 * 1024;
-const CONNECTION_IO_TIMEOUT: Duration = Duration::from_secs(10);
-const READ_POLL_INTERVAL: Duration = Duration::from_millis(200);
-const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(2);
-const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(5);
+pub(super) const MAX_SAML_OR_SCIM_HTTP_REQUEST_BYTES: usize = 512 * 1024;
+pub(super) const CONNECTION_IO_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const READ_POLL_INTERVAL: Duration = Duration::from_millis(200);
+const STOP_BRIDGE_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const MIN_OIDC_WORKERS: usize = 4;
 const MAX_OIDC_WORKERS: usize = 8;
 const MIN_OIDC_QUEUE_CAPACITY: usize = 16;
@@ -69,13 +75,19 @@ pub struct OidcExchangeServer {
     allowed_private_jwks_hosts: Arc<[String]>,
     worker_count: usize,
     queue_capacity: usize,
+    keep_alive: KeepAliveConfig,
+    max_idle_connections: usize,
+    accepted_connections: Arc<AtomicUsize>,
+    tls_handshakes: Arc<AtomicUsize>,
 }
 
 /// Handle to a running background [`OidcExchangeServer`].
 pub struct OidcExchangeServerHandle {
     addr: SocketAddr,
-    stop: Arc<AtomicBool>,
+    cancel: CancellationToken,
     siem_stop: Option<Arc<AtomicBool>>,
+    accepted_connections: Arc<AtomicUsize>,
+    tls_handshakes: Arc<AtomicUsize>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -84,6 +96,18 @@ impl OidcExchangeServerHandle {
     #[must_use]
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Number of TCP connections accepted by this server.
+    #[must_use]
+    pub fn accepted_connections(&self) -> usize {
+        self.accepted_connections.load(Ordering::SeqCst)
+    }
+
+    /// Number of TLS 1.3 handshakes completed by this server.
+    #[must_use]
+    pub fn tls_handshakes(&self) -> usize {
+        self.tls_handshakes.load(Ordering::SeqCst)
     }
 
     /// Signals the background SIEM forwarder (if configured) to stop without
@@ -96,8 +120,7 @@ impl OidcExchangeServerHandle {
 
     /// Signals the background server to shut down and joins its thread.
     pub fn shutdown(mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(200));
+        self.cancel.cancel();
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
@@ -106,8 +129,7 @@ impl OidcExchangeServerHandle {
 
 impl Drop for OidcExchangeServerHandle {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(100));
+        self.cancel.cancel();
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
@@ -161,6 +183,10 @@ impl OidcExchangeServer {
             allowed_private_jwks_hosts: Arc::from([]),
             worker_count,
             queue_capacity,
+            keep_alive: KeepAliveConfig::default(),
+            max_idle_connections: DEFAULT_SERVER_MAX_IDLE_CONNECTIONS,
+            accepted_connections: Arc::new(AtomicUsize::new(0)),
+            tls_handshakes: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -216,6 +242,23 @@ impl OidcExchangeServer {
         self.queue_capacity = queue_capacity.max(1);
         self
     }
+
+    /// Overrides the HTTP/1.1 keep-alive bounds (`idle_timeout`, `max_requests`,
+    /// `max_lifetime`) enforced on persistent TLS 1.3 connections.
+    #[must_use]
+    pub fn with_keep_alive(mut self, keep_alive: KeepAliveConfig) -> Self {
+        self.keep_alive = keep_alive;
+        self
+    }
+
+    /// Overrides the maximum number of idle keep-alive TLS sessions parked in
+    /// the reactor.
+    #[must_use]
+    pub fn with_max_idle_connections(mut self, max_idle_connections: usize) -> Self {
+        self.max_idle_connections = max_idle_connections;
+        self
+    }
+
     /// Returns the local bound socket address.
     pub fn local_addr(&self) -> Result<SocketAddr, String> {
         self.listener
@@ -232,20 +275,24 @@ impl OidcExchangeServer {
             None => None,
         };
         let siem_stop = siem_handle.as_ref().map(SiemForwarderHandle::stop_flag);
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_flag = Arc::clone(&stop);
+        let cancel = CancellationToken::new();
+        let cancel_bg = cancel.clone();
+        let accepted_connections = Arc::clone(&self.accepted_connections);
+        let tls_handshakes = Arc::clone(&self.tls_handshakes);
         let join = thread::spawn(move || {
-            self.serve_loop_with_siem(siem_handle, &stop_flag);
+            self.serve_loop_with_siem(siem_handle, &cancel_bg);
         });
         Ok(OidcExchangeServerHandle {
             addr,
-            stop,
+            cancel,
             siem_stop,
+            accepted_connections,
+            tls_handshakes,
             join: Some(join),
         })
     }
 
-    /// Runs the nonblocking accept loop backed by a bounded queue and fixed
+    /// Runs the reactor-backed accept loop with a bounded queue and fixed
     /// worker thread pool until `stop` becomes `true`, returning a startup
     /// error if configured SIEM push settings fail to initialize.
     pub fn try_serve_loop(mut self, stop: &AtomicBool) -> Result<(), String> {
@@ -253,152 +300,111 @@ impl OidcExchangeServer {
             Some(cfg) => Some(SiemPushForwarder::spawn(cfg)?),
             None => None,
         };
-        self.serve_loop_with_siem(siem_handle, stop);
-        Ok(())
-    }
-
-    fn serve_loop_with_siem(self, siem_handle: Option<SiemForwarderHandle>, stop: &AtomicBool) {
-        let worker_count = self.worker_count.max(1);
-        let queue_capacity = self.queue_capacity.max(1);
-        if self.listener.set_nonblocking(true).is_err() {
+        let cancel = CancellationToken::new();
+        if stop.load(Ordering::SeqCst) {
             if let Some(handle) = siem_handle {
                 handle.shutdown();
             }
-            return;
+            return Ok(());
         }
+        let done = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let cancel_watcher = cancel.clone();
+            let done_ref = &done;
+            let _watcher = scope.spawn(move || {
+                while !done_ref.load(Ordering::Acquire) {
+                    if stop.load(Ordering::SeqCst) {
+                        cancel_watcher.cancel();
+                        break;
+                    }
+                    thread::sleep(STOP_BRIDGE_POLL_INTERVAL);
+                }
+            });
+            self.serve_loop_with_siem(siem_handle, &cancel);
+            done.store(true, Ordering::Release);
+        });
+        Ok(())
+    }
 
-        let (tx, rx) = mpsc::sync_channel::<TcpStream>(queue_capacity);
-        let rx = Arc::new(Mutex::new(rx));
+    fn serve_loop_with_siem(
+        self,
+        siem_handle: Option<SiemForwarderHandle>,
+        cancel: &CancellationToken,
+    ) {
+        let worker_count = self.worker_count.max(1);
+        let queue_capacity = self.queue_capacity.max(1);
         let tls_config = self.tls_config;
         let auth_config = self.auth_config;
         let allowed_private_jwks_hosts = self.allowed_private_jwks_hosts;
-        let appliance_dir = self.appliance_dir;
+        let appliance_dir = Arc::new(self.appliance_dir);
         let http_metrics = Arc::new(HttpMetrics::new());
         let siem_metrics = siem_handle.as_ref().map(SiemForwarderHandle::metrics);
         let readiness = Arc::new(ReadinessChecker::new(
-            appliance_dir.clone(),
+            (*appliance_dir).clone(),
             self.postgres_url,
             siem_metrics.clone(),
             self.siem_max_lag_bytes,
             self.readyz_cache_ttl,
         ));
+        let keep_alive = self.keep_alive;
+        let max_idle_connections = self.max_idle_connections;
+        let accepted_connections = Arc::clone(&self.accepted_connections);
+        let tls_handshakes = Arc::clone(&self.tls_handshakes);
 
-        thread::scope(|scope| {
-            let mut workers = Vec::with_capacity(worker_count);
-            for index in 0..worker_count {
-                let rx = Arc::clone(&rx);
-                let tls_config = Arc::clone(&tls_config);
-                let auth_config = Arc::clone(&auth_config);
-                let http_metrics = Arc::clone(&http_metrics);
-                let siem_metrics = siem_metrics.clone();
-                let readiness = Arc::clone(&readiness);
-                let allowed_private_jwks_hosts = Arc::clone(&allowed_private_jwks_hosts);
-                let appliance_dir = appliance_dir.as_path();
-                match thread::Builder::new()
-                    .name(format!("oidc-exchange-worker-{index}"))
-                    .spawn_scoped(scope, move || loop {
-                        let stream = {
-                            let Ok(guard) = rx.lock() else {
-                                break;
-                            };
-                            match guard.recv() {
-                                Ok(stream) => stream,
-                                Err(_) => break,
-                            }
+        let _ = serve_accept_loop_with_reactor(
+            &self.listener,
+            cancel,
+            worker_count,
+            queue_capacity,
+            max_idle_connections,
+            move |work: WorkItem<HttpTlsSession>, worker_cancel| {
+                with_allowed_private_jwks_hosts(&allowed_private_jwks_hosts, || match work {
+                    WorkItem::New(stream) => {
+                        accepted_connections.fetch_add(1, Ordering::SeqCst);
+                        let Some(session) = establish_http_tls_session(
+                            stream,
+                            &tls_config,
+                            keep_alive,
+                            worker_cancel,
+                            &tls_handshakes,
+                        ) else {
+                            return WorkerOutcome::Done;
                         };
-                        if stop.load(Ordering::SeqCst) {
-                            let _ = stream.shutdown(Shutdown::Both);
-                            drop(stream);
-                            break;
-                        }
-                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            with_allowed_private_jwks_hosts(&allowed_private_jwks_hosts, || {
-                                handle_tls_connection(
-                                    stream,
-                                    &tls_config,
-                                    &auth_config,
-                                    appliance_dir,
-                                    &http_metrics,
-                                    siem_metrics.as_deref(),
-                                    &readiness,
-                                    stop,
-                                );
-                            });
-                        }));
-                    }) {
-                    Ok(handle) => workers.push(handle),
-                    Err(_) => {
-                        if workers.is_empty() {
-                            drop(tx);
-                            return;
-                        }
-                        break;
+                        drive_http_session(
+                            session,
+                            None,
+                            &auth_config,
+                            appliance_dir.as_path(),
+                            &http_metrics,
+                            siem_metrics.as_deref(),
+                            &readiness,
+                            worker_cancel,
+                        )
                     }
-                }
-            }
-
-            while !stop.load(Ordering::SeqCst) {
-                match self.listener.accept() {
-                    Ok((stream, _)) => match tx.try_send(stream) {
-                        Ok(()) => {}
-                        Err(mpsc::TrySendError::Full(stream)) => {
-                            let _ = stream.shutdown(Shutdown::Both);
-                            drop(stream);
+                    WorkItem::Parked { session, deadline } => {
+                        #[cfg(not(unix))]
+                        if !configure_http_socket(session.stream.get_ref()) {
+                            pqvcs_hosted_net::ParkedSession::close_clean(session);
+                            return WorkerOutcome::Done;
                         }
-                        Err(mpsc::TrySendError::Disconnected(stream)) => {
-                            let _ = stream.shutdown(Shutdown::Both);
-                            drop(stream);
-                            break;
-                        }
-                    },
-                    Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                        thread::sleep(ACCEPT_POLL_INTERVAL);
+                        drive_http_session(
+                            session,
+                            Some(deadline),
+                            &auth_config,
+                            appliance_dir.as_path(),
+                            &http_metrics,
+                            siem_metrics.as_deref(),
+                            &readiness,
+                            worker_cancel,
+                        )
                     }
-                    Err(_) => {
-                        thread::sleep(ACCEPT_ERROR_BACKOFF);
-                    }
-                }
-            }
-
-            drop(tx);
-            for handle in workers {
-                let _ = handle.join();
-            }
-        });
+                })
+            },
+        );
         if let Some(handle) = siem_handle {
             handle.shutdown();
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn handle_tls_connection(
-    stream: TcpStream,
-    tls_config: &Arc<ServerConfig>,
-    auth_config: &AdminAuthConfig,
-    appliance_dir: &Path,
-    http_metrics: &HttpMetrics,
-    siem_metrics: Option<&SiemMetrics>,
-    readiness: &ReadinessChecker,
-    stop: &AtomicBool,
-) {
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(READ_POLL_INTERVAL));
-    let _ = stream.set_write_timeout(Some(CONNECTION_IO_TIMEOUT));
-    let Ok(conn) = ServerConnection::new(Arc::clone(tls_config)) else {
-        let _ = stream.shutdown(Shutdown::Both);
-        return;
-    };
-    let mut tls = StreamOwned::new(conn, stream);
-    let _ = handle_http_connection(
-        &mut tls,
-        auth_config,
-        appliance_dir,
-        http_metrics,
-        siem_metrics,
-        readiness,
-        stop,
-    );
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -465,151 +471,18 @@ pub(super) fn parse_content_length(head: &str) -> Result<usize, RequestFramingEr
     Ok(parsed.unwrap_or(0))
 }
 
-fn handle_http_connection(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn dispatch_http_request(
     stream: &mut StreamOwned<ServerConnection, TcpStream>,
+    head_str: &str,
+    body: &[u8],
+    keep_alive: bool,
     auth_config: &AdminAuthConfig,
     appliance_dir: &Path,
     http_metrics: &HttpMetrics,
     siem_metrics: Option<&SiemMetrics>,
     readiness: &ReadinessChecker,
-    stop: &AtomicBool,
 ) -> Result<(), String> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let mut framing: Option<(usize, usize, usize)> = None;
-    let mut max_request_bytes = MAX_HTTP_REQUEST_BYTES;
-    let read_deadline = Instant::now() + CONNECTION_IO_TIMEOUT;
-
-    loop {
-        if stop.load(Ordering::SeqCst) {
-            return Err("OIDC server shutting down".to_owned());
-        }
-        let n = match stream.read(&mut chunk) {
-            Ok(n) => n,
-            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                if stop.load(Ordering::SeqCst) {
-                    return Err("OIDC server shutting down".to_owned());
-                }
-                if Instant::now() >= read_deadline {
-                    return Err("read OIDC request: timed out".to_owned());
-                }
-                continue;
-            }
-            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-            Err(err) => return Err(format!("read OIDC request: {err}")),
-        };
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if buf.len() > max_request_bytes {
-            write_http_json(
-                stream,
-                413,
-                "Payload Too Large",
-                &json!({"error": "request too large"}),
-            )?;
-            return Ok(());
-        }
-        if framing.is_none()
-            && let Some(pos) = find_header_end(&buf)
-        {
-            let Ok(head_str) = buf
-                .get(..pos)
-                .ok_or(())
-                .and_then(|b| std::str::from_utf8(b).map_err(|_| ()))
-            else {
-                return write_http_json(
-                    stream,
-                    400,
-                    "Bad Request",
-                    &json!({"error": "malformed HTTP headers"}),
-                );
-            };
-            let req_path = head_str
-                .lines()
-                .next()
-                .and_then(|line| line.split_whitespace().nth(1))
-                .map(|t| t.split_once('?').map_or(t, |(p, _)| p))
-                .unwrap_or("");
-            if req_path == "/v1/saml/acs" || req_path.starts_with("/scim/v2/") {
-                max_request_bytes = MAX_SAML_OR_SCIM_HTTP_REQUEST_BYTES;
-            }
-            let content_length = match parse_content_length(head_str) {
-                Ok(len) => len,
-                Err(RequestFramingError::InvalidContentLength) => {
-                    return write_http_json(
-                        stream,
-                        400,
-                        "Bad Request",
-                        &json!({"error": "invalid Content-Length header"}),
-                    );
-                }
-                Err(RequestFramingError::ConflictingTransferEncoding) => {
-                    return write_http_json(
-                        stream,
-                        400,
-                        "Bad Request",
-                        &json!({"error": "conflicting Transfer-Encoding and Content-Length headers"}),
-                    );
-                }
-                Err(RequestFramingError::UnsupportedTransferEncoding) => {
-                    return write_http_json(
-                        stream,
-                        501,
-                        "Not Implemented",
-                        &json!({"error": "Transfer-Encoding is not supported"}),
-                    );
-                }
-                Err(RequestFramingError::ContentLengthTooLarge) => {
-                    return write_http_json(
-                        stream,
-                        413,
-                        "Payload Too Large",
-                        &json!({"error": "request too large"}),
-                    );
-                }
-            };
-            let body_start = pos.checked_add(4);
-            let expected_len = body_start.and_then(|s| s.checked_add(content_length));
-            let (Some(body_start), Some(expected_len)) = (body_start, expected_len) else {
-                return write_http_json(
-                    stream,
-                    413,
-                    "Payload Too Large",
-                    &json!({"error": "request too large"}),
-                );
-            };
-            if expected_len > max_request_bytes {
-                return write_http_json(
-                    stream,
-                    413,
-                    "Payload Too Large",
-                    &json!({"error": "request too large"}),
-                );
-            }
-            framing = Some((pos, body_start, expected_len));
-        }
-        if let Some((_, _, expected_len)) = framing
-            && buf.len() >= expected_len
-        {
-            break;
-        }
-    }
-
-    let Some((pos, body_start, expected_len)) = framing else {
-        write_http_json(
-            stream,
-            400,
-            "Bad Request",
-            &json!({"error": "malformed HTTP request"}),
-        )?;
-        return Ok(());
-    };
-    let head_str = buf
-        .get(..pos)
-        .and_then(|b| std::str::from_utf8(b).ok())
-        .unwrap_or("");
     let request_line = head_str.lines().next().unwrap_or("");
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
@@ -624,15 +497,6 @@ fn handle_http_connection(
         .peer_certificates()
         .and_then(|certs| certs.first())
         .map(|c| c.as_ref().to_vec());
-    let body_end = buf.len().min(expected_len);
-    let Some(body) = buf.get(body_start..body_end) else {
-        return write_http_json(
-            stream,
-            400,
-            "Bad Request",
-            &json!({"error": "malformed HTTP request"}),
-        );
-    };
 
     if path.starts_with("/v1/admin/") || path.starts_with("/scim/v2/") {
         let req = HttpRequestContext {
@@ -651,13 +515,13 @@ fn handle_http_connection(
             handle_scim_request(&req)
         };
         http_metrics.record(path, resp.status);
-        return write_http_response(stream, &resp);
+        return write_http_response(stream, &resp, keep_alive);
     }
 
     match (method, path) {
         ("GET", "/healthz") => {
             http_metrics.record(path, 200);
-            write_http_json(stream, 200, "OK", &json!({"status": "ok"}))
+            write_http_json(stream, 200, "OK", &json!({"status": "ok"}), keep_alive)
         }
         ("GET", "/readyz") => {
             let (ready, body) = readiness.check();
@@ -667,7 +531,7 @@ fn handle_http_connection(
                 (503, "Service Unavailable")
             };
             http_metrics.record(path, status);
-            write_http_json(stream, status, reason, &body)
+            write_http_json(stream, status, reason, &body, keep_alive)
         }
         ("GET", "/metrics") => {
             http_metrics.record(path, 200);
@@ -678,6 +542,7 @@ fn handle_http_connection(
                 "OK",
                 "text/plain; version=0.0.4; charset=utf-8",
                 &body,
+                keep_alive,
             )
         }
         ("POST", "/v1/oidc/exchange") => {
@@ -690,6 +555,7 @@ fn handle_http_connection(
                         400,
                         "Bad Request",
                         &json!({"error": format!("invalid JSON body: {err}")}),
+                        keep_alive,
                     );
                 }
             };
@@ -700,6 +566,7 @@ fn handle_http_connection(
                     400,
                     "Bad Request",
                     &json!({"error": "missing id_token"}),
+                    keep_alive,
                 );
             };
             let repo_id = parsed
@@ -727,34 +594,47 @@ fn handle_http_connection(
                             "repository_ids": result.repository_ids,
                             "credentials_conf": result.credentials_conf,
                         }),
+                        keep_alive,
                     )
                 }
                 Err(err) => {
                     eprintln!("oidc-exchange error: {err}");
                     let (code, reason, client_error) = sanitize_auth_exchange_error("OIDC", &err);
                     http_metrics.record(path, code);
-                    write_http_json(stream, code, reason, &json!({"error": client_error}))
+                    write_http_json(
+                        stream,
+                        code,
+                        reason,
+                        &json!({"error": client_error}),
+                        keep_alive,
+                    )
                 }
             }
         }
         ("GET", "/v1/saml/metadata") => {
             let resp = handle_saml_metadata(appliance_dir);
             http_metrics.record(path, resp.status);
-            write_http_response(stream, &resp)
+            write_http_response(stream, &resp, keep_alive)
         }
         ("GET", "/v1/saml/login") => {
             let resp = handle_saml_login(appliance_dir, query);
             http_metrics.record(path, resp.status);
-            write_http_response(stream, &resp)
+            write_http_response(stream, &resp, keep_alive)
         }
         ("POST", "/v1/saml/acs") => {
             let resp = handle_saml_acs(appliance_dir, body);
             http_metrics.record(path, resp.status);
-            write_http_response(stream, &resp)
+            write_http_response(stream, &resp, keep_alive)
         }
         _ => {
             http_metrics.record(path, 404);
-            write_http_json(stream, 404, "Not Found", &json!({"error": "not found"}))
+            write_http_json(
+                stream,
+                404,
+                "Not Found",
+                &json!({"error": "not found"}),
+                keep_alive,
+            )
         }
     }
 }
@@ -915,7 +795,7 @@ fn extract_saml_acs_params(body: &[u8]) -> Result<(String, Option<String>), Stri
     Ok((saml_resp, repo_id))
 }
 
-fn find_header_end(buf: &[u8]) -> Option<usize> {
+pub(super) fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
 
@@ -933,8 +813,9 @@ fn extract_header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
 pub(super) fn write_http_response<S: Write>(
     stream: &mut S,
     resp: &HttpResponse,
+    keep_alive: bool,
 ) -> Result<(), String> {
-    let head = match format_validated_http_head(resp) {
+    let head = match format_validated_http_head(resp, keep_alive) {
         Ok(head) => head,
         Err(err) => {
             let _ = write_http_text(
@@ -943,6 +824,7 @@ pub(super) fn write_http_response<S: Write>(
                 "Internal Server Error",
                 "application/json",
                 INVALID_RESPONSE_HEADER_BODY,
+                false,
             );
             return Err(err);
         }
@@ -956,13 +838,15 @@ fn write_http_text<S: Write>(
     reason: &str,
     content_type: &str,
     body: &str,
+    keep_alive: bool,
 ) -> Result<(), String> {
     let payload = body.as_bytes();
+    let connection = if keep_alive { "keep-alive" } else { "close" };
     let resp = format!(
         "HTTP/1.1 {status} {reason}\r\n\
          Content-Type: {content_type}\r\n\
          Content-Length: {}\r\n\
-         Connection: close\r\n\r\n",
+         Connection: {connection}\r\n\r\n",
         payload.len()
     );
     stream
@@ -972,12 +856,20 @@ fn write_http_text<S: Write>(
         .map_err(|err| format!("write HTTP text response: {err}"))
 }
 
-fn write_http_json<S: Write>(
+pub(super) fn write_http_json<S: Write>(
     stream: &mut S,
     status: u16,
     reason: &str,
     body: &Value,
+    keep_alive: bool,
 ) -> Result<(), String> {
     let payload = serde_json::to_string(body).map_err(|err| format!("encode JSON: {err}"))?;
-    write_http_text(stream, status, reason, "application/json", &payload)
+    write_http_text(
+        stream,
+        status,
+        reason,
+        "application/json",
+        &payload,
+        keep_alive,
+    )
 }
