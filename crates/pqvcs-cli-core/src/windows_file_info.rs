@@ -14,7 +14,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
-use windows_sys::Win32::Foundation::FILETIME;
+use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, FILETIME};
 use windows_sys::Win32::Storage::FileSystem::{
     FileAttributeTagInfo, FileBasicInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
     GetFileType, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DEVICE,
@@ -190,6 +190,89 @@ pub fn entry_info_for_path(path: &Path) -> io::Result<Option<WindowsFileInfo>> {
         creation_time_ns: filetime_to_unix_ns(info.ftCreationTime),
         file_attributes: info.dwFileAttributes,
     }))
+}
+
+/// Opens `path` as a file, directory, or reparse point without following
+/// reparse points and without requesting read or write data access
+/// (`access_mode(0)`).
+fn open_entry_no_follow(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .access_mode(0)
+        .share_mode(SHARE_ALL)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+}
+
+/// Queries `(dwVolumeSerialNumber, nFileIndexHigh, nFileIndexLow)` from an
+/// already-open Windows `File` handle, including directories and reparse
+/// points.
+///
+/// Returns `Ok(None)` when the handle is not `FILE_TYPE_DISK`, reports a zero
+/// 64-bit file index, or resides on a filesystem that does not support
+/// `GetFileInformationByHandle`.
+fn query_entry_id(file: &File) -> io::Result<Option<(u32, u32, u32)>> {
+    let handle = file.as_raw_handle();
+    // SAFETY: `handle` is borrowed from a live `std::fs::File` for the
+    // duration of this call.
+    let file_type = unsafe { GetFileType(handle) };
+    if file_type != FILE_TYPE_DISK {
+        return Ok(None);
+    }
+
+    let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: `handle` is a valid open file handle and `info.as_mut_ptr()`
+    // points to writable storage for `BY_HANDLE_FILE_INFORMATION`.
+    let ok = unsafe { GetFileInformationByHandle(handle, info.as_mut_ptr()) };
+    if ok == 0 {
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Unsupported
+            || matches!(
+                err.raw_os_error().and_then(|code| u32::try_from(code).ok()),
+                Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED)
+            )
+        {
+            return Ok(None);
+        }
+        return Err(err);
+    }
+    // SAFETY: `GetFileInformationByHandle` returned non-zero and initialized
+    // `info`.
+    let info = unsafe { info.assume_init() };
+    if info.nFileIndexHigh == 0 && info.nFileIndexLow == 0 {
+        return Ok(None);
+    }
+    Ok(Some((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    )))
+}
+
+/// Returns whether `a` and `b` refer to the same Windows directory entry
+/// without following reparse points (symlinks or directory junctions).
+///
+/// Both handles are held open simultaneously while querying `GetFileType` and
+/// `GetFileInformationByHandle` so the filesystem cannot reuse a file index
+/// between calls.
+///
+/// - Returns `Ok(Some(false))` when either path does not exist
+///   (`ErrorKind::NotFound`).
+/// - Returns `Ok(None)` when either handle is not `FILE_TYPE_DISK`, reports a
+///   zero 64-bit file index, or resides on a filesystem that does not support
+///   `GetFileInformationByHandle`.
+/// - Otherwise compares `(dwVolumeSerialNumber, nFileIndexHigh, nFileIndexLow)`.
+pub fn same_entry_for_paths(a: &Path, b: &Path) -> io::Result<Option<bool>> {
+    let (file_a, file_b) = match (open_entry_no_follow(a), open_entry_no_follow(b)) {
+        (Ok(file_a), Ok(file_b)) => (file_a, file_b),
+        (Err(e), _) | (_, Err(e)) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(Some(false));
+        }
+        (Err(e), _) | (_, Err(e)) => return Err(e),
+    };
+    let (Some(id_a), Some(id_b)) = (query_entry_id(&file_a)?, query_entry_id(&file_b)?) else {
+        return Ok(None);
+    };
+    Ok(Some(id_a == id_b))
 }
 
 /// Queries `(size, mtime_ns, fingerprint)` from an already-open `File` handle
