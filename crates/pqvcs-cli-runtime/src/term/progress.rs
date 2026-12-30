@@ -16,6 +16,11 @@ use crate::run_context::RunContext;
 /// commands avoid terminal flicker.
 const DEFAULT_INITIAL_DELAY: Duration = Duration::from_millis(150);
 
+/// Test-only: initial delay in milliseconds before displaying transient
+/// progress, overriding [`DEFAULT_INITIAL_DELAY`] (accepts `0` for immediate
+/// rendering).
+pub(crate) const PROGRESS_DELAY_ENV: &str = "ORD_TEST_PROGRESS_DELAY_MS";
+
 /// Default minimum interval between in-place count updates within the same phase.
 const DEFAULT_MIN_INTERVAL: Duration = Duration::from_millis(80);
 
@@ -87,12 +92,14 @@ impl<'a> ProgressReporter<'a> {
     ///
     /// Gated on `!ctx.is_json() && !ctx.presentation().is_quiet() && ctx.stderr_is_terminal()`.
     pub fn new(ctx: &'a RunContext) -> Self {
+        let initial_delay =
+            resolve_initial_delay(crate::env::var(PROGRESS_DELAY_ENV).ok().as_deref());
         Self::with_hooks(
             ctx,
             ctx.stderr_is_terminal(),
             crate::console::enable_stderr_vt,
             Instant::now(),
-            DEFAULT_INITIAL_DELAY,
+            initial_delay,
             DEFAULT_MIN_INTERVAL,
         )
     }
@@ -243,6 +250,13 @@ impl Drop for ProgressReporter<'_> {
             self.finished = true;
         }
     }
+}
+
+fn resolve_initial_delay(env_override: Option<&str>) -> Duration {
+    if let Some(ms) = env_override.and_then(|v| v.parse::<u64>().ok()) {
+        return Duration::from_millis(ms);
+    }
+    DEFAULT_INITIAL_DELAY
 }
 
 fn resolve_progress_mode(
@@ -601,3 +615,7 @@ mod tests {
         reporter.finish();
     }
 }
+
+#[cfg(test)]
+#[path = "progress_delay_tests.rs"]
+mod delay_tests;
