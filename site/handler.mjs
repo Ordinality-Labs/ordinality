@@ -1,5 +1,5 @@
 // build.mjs passes the deduplicated gzip blobs and route metadata into createHandler(data).
-const redirects = {
+export const redirects = {
   '/Home.html': '/workbench/#working-copy',
   '/HowItWorks.html': '/how-it-works/',
   '/TryIt.html': '/try/',
@@ -25,10 +25,42 @@ function matchesIfNoneMatch(headerValue, etag) {
   return false;
 }
 
+function acceptsGzip(header) {
+  if (!header) return false;
+  for (const part of header.split(',')) {
+    const [encoding, ...params] = part.trim().toLowerCase().split(';');
+    if (encoding.trim() !== 'gzip') continue;
+    const qParam = params.map(p => p.trim()).find(p => p.startsWith('q='));
+    if (!qParam) return true;
+    const q = Number.parseFloat(qParam.slice(2));
+    return !Number.isNaN(q) && q > 0;
+  }
+  return false;
+}
+
+function decodeBase64(b64) {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
 export function createHandler(data) {
   const { blobs, routes } = data;
+  const gzipCache = new Map();
   const decodedCache = new Map();
   const pendingDecodes = new Map();
+
+  function getGzipBytes(hash) {
+    let bytes = gzipCache.get(hash);
+    if (!bytes) {
+      bytes = decodeBase64(blobs[hash][0]);
+      gzipCache.set(hash, bytes);
+    }
+    return bytes;
+  }
 
   async function decodeBlob(hash) {
     const cached = decodedCache.get(hash);
@@ -36,7 +68,7 @@ export function createHandler(data) {
     let pending = pendingDecodes.get(hash);
     if (!pending) {
       pending = (async () => {
-        const compressed = Uint8Array.from(atob(blobs[hash]), ch => ch.charCodeAt(0));
+        const compressed = getGzipBytes(hash);
         const stream = new Response(compressed).body.pipeThrough(new DecompressionStream('gzip'));
         const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
         decodedCache.set(hash, bytes);
@@ -72,32 +104,54 @@ export function createHandler(data) {
         headers.set('Cache-Control', 'public, max-age=3600');
         return new Response(null, { status: 308, headers });
       }
-      if (Object.hasOwn(redirects, pathname) || Object.hasOwn(routes, pathname + '/')) {
-        headers.set('Location', withSearch(redirects[pathname] ?? pathname + '/', search));
+      const indexTarget = pathname.endsWith('/index.html')
+        ? pathname.slice(0, -'index.html'.length)
+        : null;
+      const redirectTarget = Object.hasOwn(redirects, pathname)
+        ? redirects[pathname]
+        : indexTarget && Object.hasOwn(routes, indexTarget)
+          ? indexTarget
+          : Object.hasOwn(routes, pathname + '/')
+            ? pathname + '/'
+            : null;
+      if (redirectTarget) {
+        headers.set('Location', withSearch(redirectTarget, search));
         headers.set('Cache-Control', 'public, max-age=3600');
         return new Response(null, { status: 308, headers });
       }
       const head = request.method === 'HEAD';
-      const assetKey = pathname === '/workbench/index.html' ? '/workbench/' : pathname;
-      const found = assetKey !== '/404.html' && Object.hasOwn(routes, assetKey);
+      const found = pathname !== '/404.html' && Object.hasOwn(routes, pathname);
       if (!found) headers.set('X-Robots-Tag', 'noindex');
+      const gzip = acceptsGzip(request.headers.get('Accept-Encoding'));
       if (!found) {
         const [type, hash, byteLength] = routes['/404.html'];
         headers.set('Content-Type', type);
-        headers.set('Content-Length', String(byteLength));
         headers.set('Cache-Control', 'no-store');
+        headers.set('Vary', 'Accept-Encoding');
+        if (gzip) {
+          headers.set('Content-Encoding', 'gzip');
+          headers.set('Content-Length', String(blobs[hash][1]));
+          return new Response(head ? null : getGzipBytes(hash), { status: 404, headers });
+        }
+        headers.set('Content-Length', String(byteLength));
         const body = head ? null : await decodeBlob(hash);
         return new Response(body, { status: 404, headers });
       }
-      const [type, hash, byteLength, immutable] = routes[assetKey];
+      const [type, hash, byteLength, immutable] = routes[pathname];
       const etag = `"${hash}"`;
       const cacheControl = immutable ? 'public, max-age=31536000, immutable' : 'no-cache';
       headers.set('ETag', etag);
       headers.set('Cache-Control', cacheControl);
+      headers.set('Vary', 'Accept-Encoding');
       if (matchesIfNoneMatch(request.headers.get('If-None-Match'), etag)) {
         return new Response(null, { status: 304, headers });
       }
       headers.set('Content-Type', type);
+      if (gzip) {
+        headers.set('Content-Encoding', 'gzip');
+        headers.set('Content-Length', String(blobs[hash][1]));
+        return new Response(head ? null : getGzipBytes(hash), { status: 200, headers });
+      }
       headers.set('Content-Length', String(byteLength));
       const body = head ? null : await decodeBlob(hash);
       return new Response(body, { status: 200, headers });
