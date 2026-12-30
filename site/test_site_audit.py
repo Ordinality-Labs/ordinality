@@ -129,6 +129,37 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any('aria-controls="missing-panel"' in e for e in errors), errors)
             self.assertTrue(any('aria-labelledby="missing-tab"' in e for e in errors), errors)
 
+    def test_rejects_404_missing_noindex_and_leaked_seo_tags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            proto_src = site_audit.REPO_ROOT / "docs" / "prototypes"
+            proto_dst = Path(tmp) / "docs" / "prototypes"
+            for asset in proto_src.iterdir():
+                if asset.suffix in {".html", ".css", ".js"}:
+                    shutil.copy2(asset, proto_dst / asset.name)
+            handler = site_copy / "handler.mjs"
+            handler.write_text(
+                handler.read_text(encoding="utf-8").replace(
+                    "if (!found) headers.set('X-Robots-Tag', 'noindex');\n", ""
+                ),
+                encoding="utf-8",
+            )
+            build = site_copy / "build.mjs"
+            build.write_text(
+                build.read_text(encoding="utf-8").replace(
+                    "id === '404'", "false"
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(any("GET 404: expected X-Robots-Tag: noindex" in e for e in errors), errors)
+            self.assertTrue(any("HEAD 404: expected X-Robots-Tag: noindex" in e for e in errors), errors)
+            self.assertTrue(any("GET /404.html: expected X-Robots-Tag: noindex" in e for e in errors), errors)
+            self.assertTrue(any("GET 404: missing noindex robots meta tag" in e for e in errors), errors)
+            self.assertTrue(any('GET 404: must not emit rel="canonical"' in e for e in errors), errors)
+            self.assertTrue(any("GET 404: must not emit og: tags" in e for e in errors), errors)
+            self.assertTrue(any("GET 404: must not emit twitter: tags" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()
