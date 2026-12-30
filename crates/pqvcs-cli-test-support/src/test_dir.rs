@@ -1,5 +1,6 @@
 //! Temporary test directories removed on drop.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -95,4 +96,48 @@ pub fn write_backdated(path: &Path, contents: &[u8]) {
         .unwrap()
         .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
         .unwrap();
+}
+
+/// Recursively snapshots every regular file under `root` as a map from path
+/// relative to `root` to raw file bytes.
+///
+/// Panics if `root` cannot be read or traversed.
+pub fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let ft = entry.file_type().unwrap();
+            if ft.is_dir() {
+                stack.push(path);
+            } else if ft.is_file() {
+                let rel = path.strip_prefix(root).unwrap().to_path_buf();
+                out.insert(rel, std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// Like [`snapshot_tree`], but returns an empty map if `root` does not exist
+/// or cannot be opened as a directory.
+pub fn snapshot_tree_if_exists(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    if std::fs::read_dir(root).is_err() {
+        return BTreeMap::new();
+    }
+    snapshot_tree(root)
+}
+
+/// Writes `script` to `dir.path().join(name)` with mode `0o755` and returns
+/// the resulting path.
+#[cfg(unix)]
+pub fn write_executable(dir: &TestDir, name: &str, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = dir.path().join(name);
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
 }
