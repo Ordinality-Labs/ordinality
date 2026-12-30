@@ -1,9 +1,12 @@
 //! Ratatui rendering shell (header, footer, modals, and layout) for `ord-tui`.
 
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Tabs};
+use ratatui::widgets::{
+    Block, Borders, List, ListItem, ListState, Paragraph, Scrollbar, ScrollbarOrientation,
+    ScrollbarState, Tabs, Wrap,
+};
 use ratatui::Frame;
 
 use crate::app::{App, Tab};
@@ -78,6 +81,16 @@ pub(crate) fn record_split_panes(app: &App, left: Rect, right: Option<Rect>) {
     layout.right_pane = right;
 }
 
+pub(crate) fn split_detail_panes(app: &App, area: Rect, left_width: u16) -> [Rect; 2] {
+    let panes = Layout::horizontal([
+        Constraint::Percentage(left_width),
+        Constraint::Percentage(100 - left_width),
+    ])
+    .areas(area);
+    record_split_panes(app, panes[0], Some(panes[1]));
+    panes
+}
+
 pub(crate) fn render_tab_list<'a>(
     frame: &mut Frame<'_>,
     app: &App,
@@ -115,6 +128,93 @@ pub(crate) fn pane_block<'a>(title: impl Into<Line<'a>>, focused: bool) -> Block
         .borders(Borders::ALL)
         .border_style(border_style)
         .title(title)
+}
+
+pub(crate) fn clamp_scroll_for_area(scroll: u16, content_len: usize, area: Rect) -> u16 {
+    let viewport = usize::from(area.height.saturating_sub(2).max(1));
+    let max_scroll = content_len
+        .saturating_sub(viewport)
+        .min(usize::from(u16::MAX)) as u16;
+    scroll.min(max_scroll)
+}
+
+pub(crate) fn render_vertical_scrollbar(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    content_len: usize,
+    scroll: u16,
+    focused: bool,
+) {
+    if area.height < 3 || area.width == 0 {
+        return;
+    }
+    let viewport = usize::from(area.height.saturating_sub(2).max(1));
+    if content_len <= viewport {
+        return;
+    }
+    let max_scroll = content_len.saturating_sub(viewport);
+    let position = usize::from(scroll).min(max_scroll);
+    let color = if focused {
+        Color::Cyan
+    } else {
+        Color::DarkGray
+    };
+    let scrollbar =
+        Scrollbar::new(ScrollbarOrientation::VerticalRight).style(Style::default().fg(color));
+    let mut state = ScrollbarState::new(max_scroll.saturating_add(1))
+        .position(position)
+        .viewport_content_length(viewport);
+    frame.render_stateful_widget(
+        scrollbar,
+        area.inner(Margin {
+            vertical: 1,
+            horizontal: 0,
+        }),
+        &mut state,
+    );
+}
+
+pub(crate) fn render_scrollable_paragraph<'a>(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: impl Into<Line<'a>>,
+    lines: Vec<Line<'a>>,
+    scroll: u16,
+    focused: bool,
+    wrap: bool,
+) {
+    let content_len = lines.len();
+    let clamped = clamp_scroll_for_area(scroll, content_len, area);
+    let mut paragraph = Paragraph::new(lines)
+        .block(pane_block(title, focused))
+        .scroll((clamped, 0));
+    if wrap {
+        paragraph = paragraph.wrap(Wrap { trim: false });
+    }
+    frame.render_widget(paragraph, area);
+    render_vertical_scrollbar(frame, area, content_len, clamped, focused);
+}
+
+pub(crate) fn render_scrollable_code_paragraph<'a>(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: impl Into<Line<'a>>,
+    lines: Vec<Line<'a>>,
+    scroll: (u16, u16),
+    focused: bool,
+    wrap_code: bool,
+) {
+    let content_len = lines.len();
+    let clamped = clamp_scroll_for_area(scroll.0, content_len, area);
+    let paragraph = crate::ui_diff::build_code_paragraph(
+        lines,
+        pane_block(title, focused),
+        clamped,
+        scroll.1,
+        wrap_code,
+    );
+    frame.render_widget(paragraph, area);
+    render_vertical_scrollbar(frame, area, content_len, clamped, focused);
 }
 
 pub(crate) fn format_list_title(base: &str, filter: &str, shown: usize, total: usize) -> String {
