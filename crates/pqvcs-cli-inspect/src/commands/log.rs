@@ -72,8 +72,9 @@ use line_range::{
 use template::LOG_AFTER_HELP;
 
 pub(super) use format::{
-    classify_node, collect_conflicts, empty_format_output, render_export_format,
-    render_git_operation, resolve_render_options, ExportInput, GitOperationInfo,
+    classify_node, collect_conflicts, collect_evolog_html_files, empty_format_output,
+    render_export_format, render_git_operation, resolve_render_options, ExportInput,
+    GitOperationInfo,
 };
 use format::{
     collect_html_export_files, collect_log_ref_maps, normalize_op_type, render_local_operation,
@@ -710,7 +711,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             view,
             !query.no_graph || query.format != LogFormat::Text,
         )?;
-
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
         if query.format != LogFormat::Text {
             let files_by_rev = collect_html_export_files(
@@ -723,6 +723,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             )?;
             let input = ExportInput {
                 format: query.format,
+                mode: super::log_export::ExportMode::Log,
                 ordered,
                 displayed_set: &displayed_set,
                 effective_parents,
@@ -736,7 +737,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             };
             return Ok(render_export_format(&input, self));
         }
-
         let maps = (&branch_map, &tag_map, &conflict_by_rev, working_copy);
         let tpl_state = query
             .template
@@ -1131,7 +1131,7 @@ fn empty_revisions_output(query: &RevisionQuery<'_>) -> String {
     if query.json {
         json_output::empty_revisions_json()
     } else {
-        empty_format_output(query.format)
+        empty_format_output(query.format, super::log_export::ExportMode::Log)
     }
 }
 
