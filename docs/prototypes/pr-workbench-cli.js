@@ -514,14 +514,43 @@
         var pre = document.getElementById('pr-cli-output-pre');
         var text = (pre && pre.textContent) || ctx.getLastOutput() || '';
         var statusEl = document.getElementById('pr-cli-output-status');
+        var writePromise;
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-          navigator.clipboard.writeText(text).catch(function () {});
+          try {
+            writePromise = Promise.resolve(navigator.clipboard.writeText(text));
+          } catch (err) {
+            writePromise = Promise.reject(err);
+          }
+        } else {
+          writePromise = Promise.reject(new Error('Clipboard API unavailable'));
         }
-        if (statusEl) {
-          statusEl.dataset.sticky = 'copy';
-          statusEl.textContent = 'Copied output';
-        }
-        ctx.announce('Copied PR CLI output to clipboard.');
+        writePromise.then(
+          function () {
+            if (statusEl) {
+              statusEl.dataset.sticky = 'copy';
+              statusEl.textContent = 'Copied output';
+            }
+            ctx.announce('Copied PR CLI output to clipboard.');
+          },
+          function () {
+            if (pre && window.getSelection) {
+              var selection = window.getSelection();
+              if (selection && typeof selection.selectAllChildren === 'function') {
+                selection.selectAllChildren(pre);
+              }
+            }
+            var failMsg = 'Clipboard unavailable. Copy the selected output manually.';
+            if (statusEl) {
+              statusEl.dataset.sticky = 'copy';
+              statusEl.textContent = failMsg;
+            }
+            if (global.OrdLiveAnnouncer && typeof global.OrdLiveAnnouncer.announceAlert === 'function') {
+              global.OrdLiveAnnouncer.announceAlert(failMsg);
+            } else {
+              ctx.announce(failMsg);
+            }
+          }
+        );
       });
     }
     var expandBtn = document.getElementById('pr-cli-output-expand-btn');
