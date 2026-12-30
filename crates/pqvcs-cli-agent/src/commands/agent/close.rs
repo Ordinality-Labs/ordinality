@@ -888,7 +888,7 @@ pub(super) fn delegation_expired(child_exit: Option<i32>) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{close_dead_runs_with, current_view, op_type, record, wc, Signer};
     use crate::ops::test_support::{fixture, init};
     use pqvcs_cli_core::wc::state::{self, WcState};
     use pqvcs_kernel::clock::{Clock, SystemClock};
