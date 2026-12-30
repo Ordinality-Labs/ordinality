@@ -296,6 +296,9 @@ pub(crate) fn render_help_modal_with_cache(frame: &mut Frame<'_>, cache: &mut La
         Line::from("  j / k / Up / Down      : Move selection or scroll focused detail pane"),
         Line::from("  g / G                  : Jump to top / bottom of focused pane"),
         Line::from("  Ctrl+d / Ctrl+u        : Scroll half-page down / up (PgUp/PgDn: 10 lines)"),
+        Line::from("  { / }                  : Jump prev / next hunk (Diff) or conflict block (Conflicts)"),
+        Line::from("  h/l / Left/Right/Home  : Pan horizontally / reset col 0 (Diff & Blame, wrap off)"),
+        Line::from("  W (on Diff / Blame)    : Toggle code line wrapping"),
         Line::from("  / / f                  : Filter active list (Log `/`: revset `ord log -r`)"),
         Line::from("  Enter / b / e          : Diff/PR detail/Oplog restore | Blame | Evolog"),
         Line::from(
@@ -307,10 +310,14 @@ pub(crate) fn render_help_modal_with_cache(frame: &mut Frame<'_>, cache: &mut La
             "  R (on Oplog)           : Dry-run restore selected operation (`ord op restore`)",
         ),
         Line::from("  u / U                  : Dry-run Undo (or Agent run undo) / Redo"),
-        Line::from("  F / p / P / Y          : Remote Fetch / Pull / Push / Git Sync"),
-        Line::from("  y / Ctrl+x             : Git Sync menu (worker) / Cancel Git remote"),
         Line::from(
-            "  z / M / L / v / X      : Stash menu | Dry-run Merge / Split / Revert / Clean",
+            "  F / p / P / Y          : Remote Fetch / Pull / Push / Git Sync (Esc or Ctrl+x cancels)",
+        ),
+        Line::from(
+            "  y (non-PR tabs)        : Git Sync & Remote menu (same workflows; Esc/Ctrl+x cancels)",
+        ),
+        Line::from(
+            "  z/M/L/v (Status/Log), X: Stash | Dry-run Merge / Split / Revert / Clean (Status)",
         ),
         Line::from(
             "  K/y/o/N/M (on 9:PRs)   : Offline Check / Stack Sync / Checkout / Create / Ready",
@@ -321,7 +328,9 @@ pub(crate) fn render_help_modal_with_cache(frame: &mut Frame<'_>, cache: &mut La
         Line::from(
             "  Alt+m / F2 / --no-mouse: Toggle mouse capture for native terminal text selection",
         ),
-        Line::from("  r / ? / Esc            : Refresh (forge on 9:PRs) / Help / Cancel / Clear"),
+        Line::from(
+            "  r / ? / Esc / Ctrl+x   : Refresh (forge on 9:PRs) / Help / Cancel remote / Clear",
+        ),
         Line::from("  q / Ctrl+c             : Quit (Ctrl+c exits from all modes & modals)"),
     ];
     let help = Paragraph::new(lines)

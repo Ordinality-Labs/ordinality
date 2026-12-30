@@ -430,6 +430,7 @@ impl App {
                         self.diff = data;
                         self.diff_selected = 0;
                         self.diff_scroll = 0;
+                        self.diff_hscroll = 0;
                         self.diff_target_label = label;
                     }
                     Err(err) => self.set_error(Tab::Diff, &err),
@@ -472,6 +473,7 @@ impl App {
                     Ok(data) => {
                         self.blame = data;
                         self.blame_scroll = 0;
+                        self.blame_hscroll = 0;
                     }
                     Err(err) => self.set_error(Tab::Blame, &err),
                 }
@@ -679,13 +681,6 @@ impl App {
                     Err(err) => self.set_error(Tab::Agents, &err),
                 }
             }
-            payload @ (WorkerPayload::GitColocate(_)
-            | WorkerPayload::GitSyncExt(_)
-            | WorkerPayload::GitFetchExt(_)
-            | WorkerPayload::GitPull { .. }
-            | WorkerPayload::GitPushOpts { .. }) => {
-                self.handle_git_remote_payload(id, payload);
-            }
             WorkerPayload::Workspaces(result) => {
                 if self.latest_tab_req[Tab::Workspaces.index()] != Some(id) {
                     return;
@@ -699,6 +694,9 @@ impl App {
                     }
                     Err(err) => self.set_error(Tab::Workspaces, &err),
                 }
+            }
+            WorkerPayload::GitColocate(result) => {
+                self.apply_git_colocate_payload(id, result);
             }
             payload @ (WorkerPayload::GitFetch(_)
             | WorkerPayload::Pull { .. }
@@ -716,6 +714,16 @@ impl App {
             | WorkerPayload::PrCheckout { .. }
             | WorkerPayload::PrReady { .. }) => self.apply_remote_worker_payload(id, payload),
             other => self.apply_modal_worker_payload(id, other),
+        }
+    }
+
+    pub(crate) fn toggle_watch(&mut self) {
+        if self.watch_active {
+            self.stop_watch();
+            self.set_info("stopped live agent watch stream");
+        } else {
+            self.start_watch();
+            self.set_info("started live agent watch stream (`ord agent watch --all`)");
         }
     }
 
