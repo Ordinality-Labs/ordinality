@@ -601,54 +601,37 @@ resolve_main_push_base() {
 }
 
 treeless_diff_ready() {
-    local base_sha="$1"
-    local head_sha="$2"
-    local event_name="$3"
-    if ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null || ! git cat-file -e "${head_sha}^{commit}" 2>/dev/null; then
-        return 1
-    fi
+    local base_sha="$1" head_sha="$2" event_name="$3"
+    git cat-file -e "${base_sha}^{commit}" 2>/dev/null && git cat-file -e "${head_sha}^{commit}" 2>/dev/null || return 1
+    if [[ "$event_name" == "pull_request" ]]; then git merge-base "$base_sha" "$head_sha" >/dev/null 2>&1
+    else git merge-base --is-ancestor "$base_sha" "$head_sha" 2>/dev/null; fi
+}
+
+verify_empty_git_diff_trees() {
+    local base_sha="$1" head_sha="$2" event_name="$3" ref_base="$1" base_tree="" head_tree=""
     if [[ "$event_name" == "pull_request" ]]; then
-        git merge-base "$base_sha" "$head_sha" >/dev/null 2>&1
+        ref_base="$(git merge-base "$base_sha" "$head_sha" 2>/dev/null)" || return 1
     else
-        git merge-base --is-ancestor "$base_sha" "$head_sha" 2>/dev/null
+        git merge-base --is-ancestor "$base_sha" "$head_sha" 2>/dev/null || return 1
     fi
+    base_tree="$(git rev-parse --verify "${ref_base}^{tree}" 2>/dev/null)" || return 1
+    head_tree="$(git rev-parse --verify "${head_sha}^{tree}" 2>/dev/null)" || return 1
+    is_valid_oid "$base_tree" && [[ "$base_tree" == "$head_tree" ]]
 }
 
 fetch_treeless_diff() {
-    local base_sha="$1"
-    local head_sha="$2"
-    local event_name="$3"
-
-    if ! is_valid_oid "$base_sha" || ! is_valid_oid "$head_sha"; then
-        return 1
-    fi
-    if ! git remote get-url origin >/dev/null 2>&1; then
-        return 1
-    fi
-
-    if ! GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags --filter=blob:none --depth=1 origin "$base_sha" "$head_sha" 2>/dev/null; then
-        return 1
-    fi
-
+    local base_sha="$1" head_sha="$2" event_name="$3"
+    is_valid_oid "$base_sha" && is_valid_oid "$head_sha" && git remote get-url origin >/dev/null 2>&1 || return 1
+    GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags --filter=blob:none --depth=1 origin "$base_sha" "$head_sha" 2>/dev/null || return 1
     if ! treeless_diff_ready "$base_sha" "$head_sha" "$event_name"; then
         local deepen
         for deepen in 64 256 1024; do
-            if [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" != "true" ]]; then
-                break
-            fi
-            if ! GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags --filter=blob:none --deepen="$deepen" origin "$base_sha" "$head_sha" 2>/dev/null; then
-                return 1
-            fi
-            if treeless_diff_ready "$base_sha" "$head_sha" "$event_name"; then
-                break
-            fi
+            [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" == "true" ]] || break
+            GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags --filter=blob:none --deepen="$deepen" origin "$base_sha" "$head_sha" 2>/dev/null || return 1
+            treeless_diff_ready "$base_sha" "$head_sha" "$event_name" && break
         done
     fi
-
-    if ! treeless_diff_ready "$base_sha" "$head_sha" "$event_name"; then
-        return 1
-    fi
-
+    treeless_diff_ready "$base_sha" "$head_sha" "$event_name" || return 1
     if [[ "$event_name" == "pull_request" ]]; then
         git diff --name-only --no-renames "${base_sha}...${head_sha}" 2>/dev/null
     else
@@ -734,49 +717,42 @@ _helper_call() {
 
 set_fail_closed_scope_defaults
 changed=""
+diff_resolved=false
 can_scope_secondary=false
 resolved_base=""
 reset_forced_scope_flags
 if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; then
     can_diff=true
     repo="${GH_REPO:-${GITHUB_REPOSITORY:-}}"
-
-    if [[ -z "${BASE_SHA:-}" || -z "${HEAD_SHA:-}" ]] || is_zero_oid "${BASE_SHA:-}" || is_zero_oid "${HEAD_SHA:-}"; then
-        can_diff=false
-    fi
-    if [[ "${EVENT_NAME:-}" == "push" && "${EVENT_FORCED:-}" == "true" ]]; then
-        can_diff=false
-    fi
-
+    if [[ -z "${BASE_SHA:-}" || -z "${HEAD_SHA:-}" ]] || is_zero_oid "${BASE_SHA:-}" || is_zero_oid "${HEAD_SHA:-}"; then can_diff=false; fi
+    [[ "${EVENT_NAME:-}" == "push" && "${EVENT_FORCED:-}" == "true" ]] && can_diff=false
     if [[ "$can_diff" == true && "${EVENT_NAME:-}" == "push" && "${REF_NAME:-}" == "main" ]]; then
-        if resolve_main_push_base "$repo"; then
-            BASE_SHA="$resolved_base"
-        else
-            can_diff=false
-        fi
+        if resolve_main_push_base "$repo"; then BASE_SHA="$resolved_base"; else can_diff=false; fi
     fi
-
-    if [[ "$can_diff" == true && "${EVENT_NAME:-}" == "push" && "$BASE_SHA" == "$HEAD_SHA" ]]; then
-        can_diff=false
-    fi
+    [[ "$can_diff" == true && "${EVENT_NAME:-}" == "push" && "$BASE_SHA" == "$HEAD_SHA" ]] && can_diff=false
 
     if [[ "$can_diff" == true ]]; then
         is_shallow=false
-        if [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" == "true" ]]; then
-            is_shallow=true
-        fi
-
+        [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" == "true" ]] && is_shallow=true
         if [[ "${EVENT_NAME:-}" == "pull_request" ]]; then
-            changed="$(git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA" 2>/dev/null || true)"
+            if changed="$(git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA" 2>/dev/null)"; then
+                if [[ -n "${changed//[[:space:]]/}" ]]; then diff_resolved=true
+                elif verify_empty_git_diff_trees "$BASE_SHA" "$HEAD_SHA" "pull_request"; then changed=""; diff_resolved=true; fi
+            else
+                changed=""
+            fi
         else
-            if [[ "$is_shallow" != true ]] && ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-                if git remote get-url origin >/dev/null 2>&1; then
-                    git fetch --no-tags --filter=blob:none origin "$BASE_SHA" >/dev/null 2>&1 || true
-                fi
+            if [[ "$is_shallow" != true ]] && ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null && git remote get-url origin >/dev/null 2>&1; then
+                git fetch --no-tags --filter=blob:none origin "$BASE_SHA" >/dev/null 2>&1 || true
             fi
             if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
                 if git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA" 2>/dev/null; then
-                    changed="$(git diff --name-only --no-renames "$BASE_SHA..$HEAD_SHA" 2>/dev/null || true)"
+                    if changed="$(git diff --name-only --no-renames "$BASE_SHA..$HEAD_SHA" 2>/dev/null)"; then
+                        if [[ -n "${changed//[[:space:]]/}" ]]; then diff_resolved=true
+                        elif verify_empty_git_diff_trees "$BASE_SHA" "$HEAD_SHA" "push"; then changed=""; diff_resolved=true; fi
+                    else
+                        changed=""
+                    fi
                 elif [[ "$is_shallow" != true ]]; then
                     can_diff=false
                 fi
@@ -784,27 +760,40 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         fi
 
         # Secondary fallback when local git history cannot resolve BASE_SHA:
-        # Ask GitHub for the comparison between the event's exact base and head commits;
-        # unlike the pull-request files endpoint, this cannot drift to a newer head on rerun.
-        compare_truncated=false
-        compare_failed=false
-        if [[ "$can_diff" == true && -z "$changed" ]]; then
+        # Ask GitHub for the comparison between exact base and head commits;
+        # unlike the pull-request files endpoint, this cannot drift on rerun.
+        compare_truncated=false; compare_failed=false
+        if [[ "$can_diff" == true && "$diff_resolved" != true ]]; then
             if [[ -n "$repo" ]] && command -v gh >/dev/null 2>&1; then
                 if [[ "${EVENT_NAME:-}" == "push" ]]; then
-                    compare_jq='if .status == "ahead" then .files[] | [(.filename // ""), (.previous_filename // "")] | @tsv else empty end'
+                    compare_jq='"__META__|\(.status // "")|\((.files // []) | length)|\(.base_commit.commit.tree.sha // "")|\((.commits // [])[-1].commit.tree.sha // "")", (if .status == "ahead" then ((.files // [])[] | [(.filename // ""), (.previous_filename // "")] | @tsv) else empty end)'
                 else
-                    compare_jq='.files[] | [(.filename // ""), (.previous_filename // "")] | @tsv'
+                    compare_jq='"__META__|\(.status // "")|\((.files // []) | length)|\(.merge_base_commit.commit.tree.sha // "")|\((.commits // [])[-1].commit.tree.sha // "")", ((.files // [])[] | [(.filename // ""), (.previous_filename // "")] | @tsv)'
                 fi
                 if api_rows="$(gh api "repos/${repo}/compare/${BASE_SHA}...${HEAD_SHA}" --jq "$compare_jq" 2>/dev/null)"; then
-                    if [[ -n "$api_rows" ]]; then
-                        file_count="$(printf '%s\n' "$api_rows" | grep -c . || true)"
-                        # The compare endpoint truncates its file list at 300 entries.
-                        # Fall back to an on-demand treeless git fetch when the ceiling is reached.
-                        if [[ "$file_count" -gt 0 && "$file_count" -lt 300 ]]; then
-                            changed="$(printf '%s\n' "$api_rows" | tr '\t' '\n')"
-                        elif [[ "$file_count" -ge 300 ]]; then
-                            compare_truncated=true
+                    compare_header="${api_rows%%$'\n'*}"; compare_header="${compare_header%$'\r'}"
+                    if [[ "$compare_header" == __META__\|* ]]; then
+                        IFS='|' read -r _ cmp_status file_count cmp_base_tree cmp_head_tree <<< "$compare_header"
+                        cmp_files=""; [[ "$api_rows" == *$'\n'* ]] && cmp_files="${api_rows#*$'\n'}"
+                        if [[ "$file_count" =~ ^[0-9]+$ ]]; then
+                            # The compare endpoint truncates its file list at 300 entries.
+                            if [[ "$file_count" -ge 300 ]]; then
+                                [[ "${EVENT_NAME:-}" != "push" || "$cmp_status" == "ahead" ]] && compare_truncated=true
+                            elif [[ "$file_count" -gt 0 ]]; then
+                                if [[ ( "${EVENT_NAME:-}" != "push" || "$cmp_status" == "ahead" ) && -n "${cmp_files//[[:space:]]/}" ]]; then
+                                    changed="$(printf '%s\n' "$cmp_files" | tr '\t' '\n')"
+                                    diff_resolved=true
+                                fi
+                            elif [[ -z "${cmp_files//[[:space:]]/}" ]] && is_valid_oid "$cmp_base_tree" && [[ "$cmp_base_tree" == "$cmp_head_tree" ]]; then
+                                if [[ "$cmp_status" == "ahead" || ( "${EVENT_NAME:-}" == "pull_request" && "$cmp_status" == "diverged" ) ]]; then
+                                    changed=""; diff_resolved=true
+                                fi
+                            fi
+                        else
+                            compare_failed=true
                         fi
+                    else
+                        compare_failed=true
                     fi
                 else
                     compare_failed=true
@@ -814,42 +803,51 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
             fi
         fi
 
-        if [[ "$can_diff" == true && -z "$changed" && ( "$compare_truncated" == true || ( "$is_shallow" == true && "$compare_failed" == true ) ) ]]; then
-            changed="$(fetch_treeless_diff "$BASE_SHA" "$HEAD_SHA" "${EVENT_NAME:-}" || true)"
+        if [[ "$can_diff" == true && "$diff_resolved" != true && ( "$compare_truncated" == true || ( "$is_shallow" == true && "$compare_failed" == true ) ) ]]; then
+            if changed="$(fetch_treeless_diff "$BASE_SHA" "$HEAD_SHA" "${EVENT_NAME:-}")"; then
+                if [[ -n "${changed//[[:space:]]/}" ]]; then diff_resolved=true
+                elif verify_empty_git_diff_trees "$BASE_SHA" "$HEAD_SHA" "${EVENT_NAME:-}"; then changed=""; diff_resolved=true; fi
+            else
+                changed=""
+            fi
         fi
     fi
 
     script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
     py_bin="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
     check_workflow_scoped=false; check_workflow_changed=false; wf_scope_automation_all=false
-    if [[ -z "$changed" ]]; then
+    if [[ "$diff_resolved" != true ]]; then
         set_fail_closed_scope_defaults
     else
-        classify_input="$changed"
-        if printf '%s\n' "$changed" | grep -Fxq ".github/workflows/check.yml"; then
-            check_workflow_changed=true
-            if [[ "$mode" == "check" && "$can_diff" == true ]]; then
-                _json_esc "$PWD"; _j_root="$_esc_out"; _json_esc "$BASE_SHA"; _j_base="$_esc_out"
-                _json_esc "$HEAD_SHA"; _j_head="$_esc_out"; _json_esc "${EVENT_NAME:-}"; _j_ev="$_esc_out"
-                if _helper_call "{\"op\":\"workflow_diff\",\"repo_root\":\"${_j_root}\",\"base_sha\":\"${_j_base}\",\"head_sha\":\"${_j_head}\",\"event_name\":\"${_j_ev}\"}"; then
-                    wf_fail_closed=true
-                    while IFS='=' read -r k v; do
-                        [[ -z "$k" ]] && continue
-                        if [[ "$k" == "fail_closed" ]]; then wf_fail_closed="$v"
-                        elif [[ "$v" == "true" && "$k" =~ ^[a-z0-9_]+$ ]]; then printf -v "wf_scope_${k}" '%s' true; fi
-                    done <<< "$_helper_kv"
-                    if [[ "$wf_fail_closed" == "false" ]]; then
-                        check_workflow_scoped=true
-                        classify_input="$(printf '%s\n' "$changed" | grep -Fxv ".github/workflows/check.yml" || true)"
+        if [[ -z "${changed//[[:space:]]/}" ]]; then
+            reset_scope_flags
+        else
+            classify_input="$changed"
+            if printf '%s\n' "$changed" | grep -Fxq ".github/workflows/check.yml"; then
+                check_workflow_changed=true
+                if [[ "$mode" == "check" && "$can_diff" == true ]]; then
+                    _json_esc "$PWD"; _j_root="$_esc_out"; _json_esc "$BASE_SHA"; _j_base="$_esc_out"
+                    _json_esc "$HEAD_SHA"; _j_head="$_esc_out"; _json_esc "${EVENT_NAME:-}"; _j_ev="$_esc_out"
+                    if _helper_call "{\"op\":\"workflow_diff\",\"repo_root\":\"${_j_root}\",\"base_sha\":\"${_j_base}\",\"head_sha\":\"${_j_head}\",\"event_name\":\"${_j_ev}\"}"; then
+                        wf_fail_closed=true
+                        while IFS='=' read -r k v; do
+                            [[ -z "$k" ]] && continue
+                            if [[ "$k" == "fail_closed" ]]; then wf_fail_closed="$v"
+                            elif [[ "$v" == "true" && "$k" =~ ^[a-z0-9_]+$ ]]; then printf -v "wf_scope_${k}" '%s' true; fi
+                        done <<< "$_helper_kv"
+                        if [[ "$wf_fail_closed" == "false" ]]; then
+                            check_workflow_scoped=true
+                            classify_input="$(printf '%s\n' "$changed" | grep -Fxv ".github/workflows/check.yml" || true)"
+                        fi
                     fi
                 fi
             fi
-        fi
-        if [[ "$check_workflow_scoped" == true && -z "${classify_input//[[:space:]]/}" ]]; then
-            reset_scope_flags; tier=automation
-        else
-            classify_paths "$classify_input"
-            [[ "$check_workflow_scoped" == true ]] && promote_tier "automation"
+            if [[ "$check_workflow_scoped" == true && -z "${classify_input//[[:space:]]/}" ]]; then
+                reset_scope_flags; tier=automation
+            else
+                classify_paths "$classify_input"
+                [[ "$check_workflow_scoped" == true ]] && promote_tier "automation"
+            fi
         fi
         for _flag in rust linux_rust linux_rust_static cli_smoke windows_rust macos_rust macos_specific deps static_scripts conformance_static \
             docs_static prototype_browser actions action_pins automation m8_lab cache_pruning \
@@ -902,6 +900,8 @@ if [[ "$mode" == "check" ]]; then
     if [[ "$gha_rust" != "true" ]]; then
         fault=false; no_default=false; e5=false; doctest=false
         [[ "$linux_rust_static" != "true" ]] && { no_default_clippy=false; sign_https_clippy=false; firewall_provenance_clippy=false; }
+    elif [[ "$can_scope_secondary" == true && -z "$changed" ]]; then
+        fault=false; no_default=false; e5=false; doctest=false
     else
         fault=true; no_default=true; e5=true; doctest=true
         graph_scoped=false

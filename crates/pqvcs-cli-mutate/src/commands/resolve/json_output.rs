@@ -72,6 +72,7 @@ pub(super) fn format_apply_json(
     resolved_id: &ObjectId,
     created: &[ObjectId],
     resolved_details: &[(Vec<u8>, String)],
+    auto_resolved: &[Vec<u8>],
     checkout_report: Option<&CheckoutReport>,
 ) -> String {
     let mode_str = match mode {
@@ -103,6 +104,11 @@ pub(super) fn format_apply_json(
                         });
                     }
                 });
+                obj.field_array("auto_resolved", |arr| {
+                    for path in auto_resolved {
+                        arr.str(&String::from_utf8_lossy(path));
+                    }
+                });
                 match checkout_report {
                     Some(report) => obj.field_object("checkout", |co| {
                         co.field_u64("written", report.written.len() as u64);
@@ -128,6 +134,7 @@ pub(super) fn format_apply_dry_run_json(
     replayed_descendants: usize,
     replay_conflicts: &[(ObjectId, Vec<Vec<u8>>)],
     resolved_details: &[(Vec<u8>, String)],
+    auto_resolved: &[Vec<u8>],
     wc_diff: &DryRunWcDiff,
 ) -> String {
     let mode_str = match mode {
@@ -170,6 +177,11 @@ pub(super) fn format_apply_dry_run_json(
                             item.field_str("path", &String::from_utf8_lossy(path));
                             item.field_str("action", how);
                         });
+                    }
+                });
+                obj.field_array("auto_resolved", |arr| {
+                    for path in auto_resolved {
+                        arr.str(&String::from_utf8_lossy(path));
                     }
                 });
                 write_wc_diff_fields(obj, wc_diff);

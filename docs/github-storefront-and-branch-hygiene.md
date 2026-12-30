@@ -107,12 +107,14 @@ serves the zero-install browser walkthrough deployed from `docs/prototypes/` by
 > **Workflow least-privilege guardrail:** Once GitHub Pages is enabled with
 > GitHub Actions as the build source in repository settings, do **not** add
 > `pages: write` to the `build` job in `.github/workflows/pages.yml`; keep
-> `pages: write` scoped strictly to the `deploy` job. Before calling
-> `actions/configure-pages`, the read-only `build` job runs
-> `scripts/automation/check_pages_enabled.py` (`GET /repos/{owner}/{repo}`) so
-> `push` and `workflow_dispatch` runs fail loudly with a step-summary
-> remediation notice if GitHub Pages is disabled instead of silently skipping
-> deployment with a green check.
+> `pages: write` scoped strictly to the `deploy` job. The read-only `build` job
+> always runs prototype audits, the mdBook build, and local link checks first,
+> then runs `scripts/automation/check_pages_enabled.py`
+> (`GET /repos/{owner}/{repo}`) before `actions/configure-pages`. When GitHub
+> Pages is disabled (`has_pages: false`), `push` runs emit a `::warning::`
+> annotation and step-summary remediation notice and skip deployment cleanly so
+> post-merge docs validation remains green, while manual `workflow_dispatch`
+> runs (and GitHub API errors) still fail closed.
 
 ```bash
 # Enable GitHub Pages with GitHub Actions as the build source.
