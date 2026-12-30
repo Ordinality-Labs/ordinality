@@ -25,12 +25,15 @@ def assert_target_cache_encodes_linker_rustflags_hash(
         "windows_secondary_fault_build",
         "windows_secondary_no_default_build",
         "windows_pr_core_build",
+        "windows_ord_tui",
+        "windows_vscode_extension",
     }
     linux_target_jobs = {
         "linux_build",
         "linux_static",
         "linux_secondary",
         "linux_ord_tui",
+        "linux_ord_mcp",
         "linux_vscode_extension",
     }
     found_windows: set[str] = set()

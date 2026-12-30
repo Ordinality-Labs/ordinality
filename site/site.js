@@ -60,6 +60,98 @@ for (const tablist of document.querySelectorAll('[role="tablist"]')) {
   tablist.hidden = false;
 }
 
+if (byId('home-preview')) {
+  const homeSteps = [
+    {
+      cmd: '$ ord save -m "Save dashboard"  # rev_4091',
+      line1Label: 'Recorded: ',
+      line1Val: 'charts/Sales.tsx (BarChart baseline)',
+      line2Label: 'Untouched: ',
+      line2Val: 'toolbar/Export.tsx (not yet added)',
+      proof: 'Verified (rev_4091)'
+    },
+    {
+      cmd: '$ ord agent --name agent -- ./update-chart  # run 8f2a',
+      line1Label: 'Changed: ',
+      line1Val: 'charts/Sales.tsx (BarChart -> LineChart)',
+      line2Label: 'Preserves: ',
+      line2Val: 'toolbar/Export.tsx (human rev_4093)',
+      proof: 'Verified (warrant allowed.acw)'
+    },
+    {
+      cmd: '$ ord save -m "Add CSV export"  # rev_4093',
+      line1Label: 'Added: ',
+      line1Val: 'toolbar/Export.tsx (+24 -0)',
+      line2Label: 'Separate from: ',
+      line2Val: 'charts/Sales.tsx (agent run 8f2a)',
+      proof: 'Verified (rev_4093)'
+    }
+  ];
+  const dryRunState = {
+    cmd: '$ ord undo --run 8f2a --dry-run',
+    line1Label: 'Reverts: ',
+    line1Val: 'charts/Sales.tsx',
+    line2Label: 'Preserves: ',
+    line2Val: 'toolbar/Export.tsx',
+    proof: 'Verified'
+  };
+
+  const rows = [...document.querySelectorAll('#home-preview-list .hero-preview-row')];
+  const dryRunBtn = byId('home-dry-run-btn');
+  const readout = byId('home-preview-readout');
+  let selectedHomeStep = 1;
+  let dryRunActive = true;
+
+  function renderHomePreview() {
+    rows.forEach((row, i) => {
+      const active = i === selectedHomeStep;
+      row.classList.toggle('is-active', active);
+      row.setAttribute('aria-pressed', String(active));
+    });
+    if (dryRunBtn) {
+      dryRunBtn.setAttribute('aria-pressed', String(dryRunActive));
+      dryRunBtn.classList.toggle('primary', dryRunActive);
+      dryRunBtn.classList.toggle('outline', !dryRunActive);
+    }
+    if (!readout) return;
+    const state = dryRunActive ? dryRunState : homeSteps[selectedHomeStep];
+    readout.innerHTML = '';
+    const lines = [
+      ['cli-cmd', state.cmd, ''],
+      ['cli-val', state.line1Val, state.line1Label],
+      ['cli-val', state.line2Val, state.line2Label],
+      ['cli-ok', state.proof, 'Proof change.ocp: ']
+    ];
+    for (const [cls, value, prefix] of lines) {
+      const div = document.createElement('div');
+      if (prefix) div.append(prefix);
+      const span = document.createElement('span');
+      span.className = cls;
+      span.textContent = value;
+      div.append(span);
+      readout.append(div);
+    }
+  }
+
+  rows.forEach(row => {
+    row.addEventListener('click', () => {
+      selectedHomeStep = Number(row.dataset.homeStep);
+      dryRunActive = false;
+      renderHomePreview();
+    });
+  });
+
+  if (dryRunBtn) {
+    dryRunBtn.addEventListener('click', () => {
+      dryRunActive = !dryRunActive;
+      if (dryRunActive) selectedHomeStep = 1;
+      renderHomePreview();
+    });
+  }
+
+  renderHomePreview();
+}
+
 if (byId('workflow-sandbox')) {
   const steps = [
     {
@@ -123,8 +215,11 @@ if (byId('workflow-sandbox')) {
   const applyUndoBtn = byId('wf-apply-undo');
   const verifyProofBtn = byId('wf-verify-proof');
   const step4Badge = byId('wf-step4-badge');
+  const proofCard = byId('wf-proof-card');
+  const proofChanged = byId('wf-proof-changed');
   const proofIntact = byId('wf-proof-intact');
   const proofVerdict = byId('wf-proof-verdict');
+  const proofToggles = [...document.querySelectorAll('#wf-proof-card .proof-toggle')];
   const tablist = document.querySelector('[data-sandbox-tabs="workflow"]');
 
   let currentStep = 3;
@@ -132,6 +227,39 @@ if (byId('workflow-sandbox')) {
   let undoApplied = false;
   let proofVerified = true;
   let proofCount = 0;
+  let proofMode = 'valid';
+
+  function renderProofCard() {
+    proofToggles.forEach(btn => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.proofMode === proofMode));
+    });
+    if (proofCard) {
+      proofCard.classList.toggle('is-error', proofMode !== 'valid');
+    }
+    if (proofMode === 'tamper') {
+      if (proofChanged) proofChanged.textContent = 'charts/Sales.tsx';
+      if (proofIntact) proofIntact.textContent = '✗ Tampered (SHA-384 MISMATCH)';
+      if (proofVerdict) {
+        proofVerdict.innerHTML = '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "DIGEST_MISMATCH"</code>)</b> The recorded tree digest does not match the signed proof bundle.';
+      }
+    } else if (proofMode === 'scope') {
+      if (proofChanged) proofChanged.textContent = 'charts/Sales.tsx, toolbar/Export.tsx';
+      if (proofIntact) proofIntact.textContent = '✗ Scope violation (toolbar/Export.tsx outside warrant)';
+      if (proofVerdict) {
+        proofVerdict.innerHTML = '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "SCOPE_VIOLATION"</code>)</b> The recorded edit touched a file outside the granted permission.';
+      }
+    } else {
+      if (proofChanged) proofChanged.textContent = 'charts/Sales.tsx';
+      if (proofIntact) {
+        proofIntact.textContent = proofCount > 0
+          ? `✓ Intact (SHA-384 PASS · verified offline #${proofCount})`
+          : '✓ Intact (SHA-384 PASS)';
+      }
+      if (proofVerdict) {
+        proofVerdict.innerHTML = '<b>&#10003; Verified (<code>accepted: true</code>, <code>code: "OK"</code>)</b> The recorded edit was within the agent&rsquo;s permission.';
+      }
+    }
+  }
 
   function renderWorkflow() {
     const step = steps[currentStep];
@@ -181,6 +309,7 @@ if (byId('workflow-sandbox')) {
     }
 
     if (currentView === 'working-copy') {
+      cliOutput.hidden = true;
       lensPanel.hidden = false;
       lensPanel.innerHTML = '';
       const head = document.createElement('div');
@@ -195,36 +324,44 @@ if (byId('workflow-sandbox')) {
         lensPanel.append(div);
       }
     } else if (currentView === 'offline-proofs') {
+      cliOutput.hidden = true;
       lensPanel.hidden = false;
       lensPanel.innerHTML = '';
       const head = document.createElement('div');
       head.className = 'lens-head';
       head.textContent = 'Offline Proof Inspector · change.ocp';
       lensPanel.append(head);
+      const changedLine = proofMode === 'scope'
+        ? 'Changed paths: charts/Sales.tsx, toolbar/Export.tsx (run 8f2a)'
+        : 'Changed paths: charts/Sales.tsx (run 8f2a)';
+      const sigLine = proofMode === 'tamper'
+        ? 'Signature:     ML-DSA-87 + ECDSA P-384 · SHA-384 tree MISMATCH'
+        : 'Signature:     ML-DSA-87 + ECDSA P-384 · SHA-384 tree PASS';
+      const verdictLine = proofMode === 'tamper'
+        ? 'Verdict:       accepted: false · code: "DIGEST_MISMATCH"'
+        : proofMode === 'scope'
+          ? 'Verdict:       accepted: false · code: "SCOPE_VIOLATION"'
+          : `Verdict:       accepted: true · code: "OK" (${proofText})`;
       const rows = [
         'Allowed scope: charts/Sales.tsx (warrant allowed.acw)',
-        'Changed paths: charts/Sales.tsx (run 8f2a)',
-        'Signature:     ML-DSA-87 + ECDSA P-384 · SHA-384 tree PASS',
-        `Verdict:       accepted: true · code: "OK" (${proofText})`
+        changedLine,
+        sigLine,
+        verdictLine
       ];
       for (const text of rows) {
         const div = document.createElement('div');
-        if (text.startsWith('Verdict:')) div.className = 'lens-ok';
+        if (text.startsWith('Verdict:')) {
+          div.className = proofMode === 'valid' ? 'lens-ok' : 'diff-del';
+        }
         div.textContent = text;
         lensPanel.append(div);
       }
     } else {
       lensPanel.hidden = true;
+      cliOutput.hidden = false;
     }
 
-    if (proofIntact) {
-      proofIntact.textContent = proofCount > 0
-        ? `✓ Intact (SHA-384 PASS · verified offline #${proofCount})`
-        : '✓ Intact (SHA-384 PASS)';
-    }
-    if (proofVerdict) {
-      proofVerdict.innerHTML = '<b>&#10003; Verified (<code>accepted: true</code>, <code>code: "OK"</code>)</b> The recorded edit was within the agent&rsquo;s permission.';
-    }
+    renderProofCard();
   }
 
   historyButtons.forEach(btn => {
@@ -253,6 +390,7 @@ if (byId('workflow-sandbox')) {
   });
 
   verifyProofBtn.addEventListener('click', () => {
+    proofMode = 'valid';
     proofVerified = true;
     proofCount += 1;
     currentView = 'offline-proofs';
@@ -260,6 +398,13 @@ if (byId('workflow-sandbox')) {
     if (proofTab) proofTab.click();
     verifyProofBtn.textContent = 'change.ocp Verified ✓';
     renderWorkflow();
+  });
+
+  proofToggles.forEach(btn => {
+    btn.addEventListener('click', () => {
+      proofMode = btn.dataset.proofMode || 'valid';
+      renderWorkflow();
+    });
   });
 
   exportBtn.addEventListener('click', () => {
@@ -311,12 +456,20 @@ if (byId('commands')) {
     if (!fx) return;
     if (statusPill) statusPill.textContent = fx.status;
     if (diffOutput) diffOutput.textContent = fx.diff;
-    if (jsonOutput) jsonOutput.textContent = JSON.stringify(fx.json, null, 2);
-    if (jsonPill) {
-      const ok = Boolean(fx.json?.ok);
-      const okLabel = ok ? 'ok: true' : 'ok: false';
-      jsonPill.textContent = runCounter > 0 ? `${okLabel} · run #${runCounter}` : okLabel;
-      jsonPill.classList.toggle('is-ok', ok);
+    if (fx.json != null) {
+      if (jsonOutput) jsonOutput.textContent = JSON.stringify(fx.json, null, 2);
+      if (jsonPill) {
+        const ok = Boolean(fx.json?.ok);
+        const okLabel = ok ? 'ok: true' : 'ok: false';
+        jsonPill.textContent = runCounter > 0 ? `${okLabel} · run #${runCounter}` : okLabel;
+        jsonPill.classList.toggle('is-ok', ok);
+      }
+    } else {
+      if (jsonOutput) jsonOutput.textContent = fx.jsonNotice || 'Plain-text output only: `--json` is not supported for this command.';
+      if (jsonPill) {
+        jsonPill.textContent = runCounter > 0 ? `no --json · run #${runCounter}` : 'no --json';
+        jsonPill.classList.remove('is-ok');
+      }
     }
   }
 

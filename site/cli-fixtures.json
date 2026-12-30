@@ -134,21 +134,8 @@
   "agent": {
     "status": "run 8f2a · scoped",
     "diff": "Started delegated run 8f2a (agent-runner-04, scope: src/**)\nCaptured working-copy edit:\n  M src/charts/Sales.tsx (+1 -1)",
-    "json": {
-      "schema": "ordinality.cli.v1",
-      "command": "agent",
-      "ok": true,
-      "data": {
-        "run_id": "8f2a",
-        "actor": "agent-runner-04",
-        "scope": [
-          "src/**"
-        ],
-        "touched_paths": [
-          "src/charts/Sales.tsx"
-        ]
-      }
-    }
+    "json": null,
+    "jsonNotice": "Plain-text output only: `ord agent` does not support `--json`.\nUse `ord agent list --json` or `ord agent show <run-id> --json` for machine-readable output."
   },
   "agent-list": {
     "status": "1 recorded run",
@@ -285,34 +272,28 @@
   },
   "proof-protect": {
     "status": "read-only · help",
-    "diff": "Usage: ord proof protect <PROOF> --descriptor <PATH> --reconciliation <PATH> --evaluation-time <MS> [-o <PATH> | --output <PATH>]\nComposes an offline protected v2 proof from a verified v1 proof and local witness evidence.",
-    "json": {
-      "schema": "ordinality.cli.v1",
-      "command": "proof protect",
-      "ok": true,
-      "data": {
-        "local_only": true,
-        "requires_proof": true
-      }
-    }
+    "diff": "Usage: ord proof protect <PROOF> --descriptor <PATH> --reconciliation <PATH> --evaluation-time <MS> --trust-anchors <PATH> --output <PATH>\nComposes an offline protected v2 proof from local witness evidence.",
+    "json": null,
+    "jsonNotice": "Plain-text output only: `ord proof protect` does not support `--json`.\nVerify the resulting bundle with `ord proof verify <bundle> --trust-anchors <path> --json`."
   },
   "config": {
     "status": "local · .ord/config",
-    "diff": "signature.profile = composite-mldsa87-p384\ngit.colocated     = true\nnetwork.enabled   = false",
+    "diff": "format                  = 1\nhash                    = sha384\nprofile                 = default\ngit_provenance_trailers = false",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "config list",
       "ok": true,
       "data": {
-        "signature.profile": "composite-mldsa87-p384",
-        "git.colocated": true,
-        "network.enabled": false
+        "format": 1,
+        "hash": "sha384",
+        "profile": "default",
+        "git_provenance_trailers": false
       }
     }
   },
   "version": {
-    "status": "0.1.0 preview",
-    "diff": "Ordinality 0.1.0 (early developer preview)\nLocal-first CLI · draft unfrozen formats · no daemon",
+    "status": "ord 0.1.0",
+    "diff": "ord 0.1.0 (dev, Ordinality)\nLocal-first CLI · early developer preview · draft unfrozen formats · no daemon",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "version",
@@ -320,41 +301,44 @@
       "data": {
         "product": "Ordinality",
         "binary": "ord",
-        "version": "0.1.0-preview",
-        "formats_frozen": false
+        "version": "0.1.0",
+        "package": "pqvcs-cli",
+        "commit": "dev"
       }
     }
   },
   "git-colocate": {
     "status": ".ord <-> .git linked",
-    "diff": "Colocated .ord/ with existing .git/ repository.\nTracked refs/ord/heads/main <-> refs/heads/main",
+    "diff": "Colocated .ord/ with existing .git/ repository.\nTracked refs/heads/main (divergent imports park under refs/ord/parked/<branch>/<n>)",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "git colocate",
       "ok": true,
       "data": {
         "colocated": true,
-        "ord_ref": "refs/ord/heads/main",
-        "git_ref": "refs/heads/main"
+        "tracked_refs": [
+          "refs/heads/main"
+        ]
       }
     }
   },
   "git-sync": {
     "status": "synced · 0 drift",
-    "diff": "Synced .ord/ <-> .git/ on local machine.\n  refs/ord/heads/main -> refs/heads/main (fast-forward)\n  Uncommitted drift: 0 files",
+    "diff": "Synced .ord/ <-> .git/ on local machine.\n  refs/heads/main (fast-forward)\n  Parked refs: 0 · Uncommitted drift: 0 files",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "git sync",
       "ok": true,
       "data": {
         "synced_refs": 1,
+        "parked_refs": [],
         "uncommitted_drift": 0
       }
     }
   },
   "git-mapping": {
     "status": "2 mapped refs",
-    "diff": "ORD REF               GIT REF          STATE\nrefs/ord/heads/main   refs/heads/main  synced\nrefs/ord/runs/8f2a    HEAD~1           ephemeral",
+    "diff": "GIT REF                 ORD REVISION  STATE\nrefs/heads/main         rev_4093      synced\nrefs/ord/parked/main/1  rev_4092      parked",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "git mapping",
