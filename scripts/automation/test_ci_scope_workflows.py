@@ -253,27 +253,16 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         windows_static_body = self._extract_check_workflow_job_body(workflow_text, "windows_static")
         self.assertIn("ORD_BUILD_COMMIT: static-check", windows_static_body)
         self.assertIn('./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ScopeSignHttps "$env:SCOPE_SIGN_HTTPS" -ScopeClippyPackages "$env:SCOPE_CLIPPY_PACKAGES"', windows_static_body)
-        for job_name in ("linux_build", "linux_secondary", "windows_build", "windows_secondary_fault_build", "windows_pr_core_build"):
+        for job_name in ("linux_build", "linux_secondary", "linux_ord_tui", "linux_vscode_extension", "windows_build", "windows_secondary_fault_build", "windows_pr_core_build", "windows_ord_tui", "windows_vscode_extension", "macos_ord_tui", "macos_vscode_extension"):
             with self.subTest(ord_build_commit_job=job_name):
                 self.assertIn("ORD_BUILD_COMMIT: ci-build", self._extract_check_workflow_job_body(workflow_text, job_name))
+        self.assertIn("ORD_BUILD_COMMIT: ci-build", self._extract_check_workflow_job_body(CHECK_WORKFLOW.with_name("nightly.yml").read_text(encoding="utf-8"), "tier4_rust"))
 
         linux_gate = self._extract_check_workflow_job_body(workflow_text, "linux")
-        self.assertIn(
-            "SCOPE_LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}",
-            linux_gate,
-        )
-        self.assertIn(
-            "SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}",
-            linux_gate,
-        )
-        self.assertIn(
-            "SCOPE_CONFORMANCE_STATIC: ${{ needs.scope.outputs.conformance_static }}",
-            linux_gate,
-        )
-        self.assertIn(
-            "LINUX_CONFORMANCE_STATIC_RESULT: ${{ needs.linux_conformance_static.result }}",
-            linux_gate,
-        )
+        self.assertIn("SCOPE_LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}", linux_gate)
+        self.assertIn("SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}", linux_gate)
+        self.assertIn("SCOPE_CONFORMANCE_STATIC: ${{ needs.scope.outputs.conformance_static }}", linux_gate)
+        self.assertIn("LINUX_CONFORMANCE_STATIC_RESULT: ${{ needs.linux_conformance_static.result }}", linux_gate)
         assert_docs_static_workflow_contract(
             self, scope_block, conformance_static_block, self._extract_check_workflow_job_body(workflow_text, "linux_docs_static"), linux_gate
         )
@@ -431,97 +420,43 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             windows_body,
         )
 
-        gate_run_match = re.search(
-            r"^      - name: Require Linux checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
-            linux_body,
-            flags=re.MULTILINE | re.DOTALL,
-        )
-        self.assertIsNotNone(gate_run_match, "missing Require Linux checks to pass run script")
-        assert gate_run_match is not None
-        gate_script = "\n".join(
-            line[10:] if line.startswith(" " * 10) else line
-            for line in gate_run_match.group(1).splitlines()
-        )
-
-        def non_rust_env(**overrides: str) -> dict[str, str]:
-            base_env = {
-                "EVENT_NAME": "pull_request",
-                "SCOPE_RESULT": "success",
-                "SCOPE_SKIP": "false",
-                "SCOPE_LINUX_RUST": "false",
-                "SCOPE_ACTIONS": "false",
-                "SCOPE_AUTOMATION": "false",
-                "SCOPE_M8_LAB": "false",
-                "SCOPE_SIGN_ACTION": "false",
-                "SCOPE_VERIFY_PROOF_ACTION": "false",
-                "SCOPE_SENTRY_SIDECAR": "false",
-                "LINUX_AUTOMATION_RESULT": "skipped",
-                "LINUX_BUILD_RESULT": "skipped",
-                "LINUX_STATIC_RESULT": "skipped",
-                "LINUX_SECONDARY_RESULT": "skipped",
-                "LINUX_SHARD_RESULT": "skipped",
-                "LINUX_E5_RESULT": "skipped",
-                "LINUX_CLI_SMOKE_RESULT": "skipped",
-                "LINUX_SIGN_ACTION_RESULT": "skipped",
-                "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
-            }
-            base_env.update(overrides)
-            return base_env
-
-        def rust_env(**overrides: str) -> dict[str, str]:
-            base_env = non_rust_env(
-                SCOPE_LINUX_RUST="true",
-                SCOPE_FAULT="true",
-                SCOPE_NO_DEFAULT="true",
-                SCOPE_E5="true",
-                LINUX_SECONDARY_LANES='["NoDefaultBackend","FaultInjection"]',
-                LINUX_AUTOMATION_RESULT="success",
-                LINUX_BUILD_RESULT="success",
-                LINUX_STATIC_RESULT="success",
-                LINUX_SECONDARY_RESULT="success",
-                LINUX_SHARD_RESULT="success",
-                LINUX_E5_RESULT="success",
-                LINUX_CLI_SMOKE_RESULT="success",
-            )
-            base_env.update(overrides)
-            return base_env
+        gate_script = self.extract_linux_gate_script(linux_body)
 
         cases = [
             # (label, env_overrides, expected_rc, expected_verify)
-            ("draft_pr_skips_automation_and_rust", non_rust_env(SCOPE_SKIP="true", SCOPE_LINUX_RUST="", SCOPE_ACTIONS="", SCOPE_AUTOMATION="", SCOPE_M8_LAB="", SCOPE_SIGN_ACTION="", SCOPE_VERIFY_PROOF_ACTION="", SCOPE_SENTRY_SIDECAR=""), 0, "verify=false"),
-            ("docs_only_pr_passes_when_automation_skipped", non_rust_env(), 0, "verify=false"),
-            ("non_rust_automation_pr_passes_when_automation_succeeds", non_rust_env(SCOPE_AUTOMATION="true", LINUX_AUTOMATION_RESULT="success"), 0, "verify=false"),
-            ("non_rust_automation_pr_fails_when_automation_skipped", non_rust_env(SCOPE_AUTOMATION="true", LINUX_AUTOMATION_RESULT="skipped"), 1, None),
-            ("non_rust_m8_lab_pr_passes_when_automation_succeeds", non_rust_env(SCOPE_M8_LAB="true", LINUX_AUTOMATION_RESULT="success"), 0, "verify=false"),
-            ("non_rust_m8_lab_pr_fails_when_automation_skipped", non_rust_env(SCOPE_M8_LAB="true", LINUX_AUTOMATION_RESULT="skipped"), 1, None),
-            ("non_rust_actions_only_pr_passes_when_smoke_jobs_skipped", non_rust_env(SCOPE_ACTIONS="true"), 0, "verify=false"),
-            ("non_rust_sign_action_pr_passes_when_sign_action_succeeds", non_rust_env(SCOPE_ACTIONS="true", SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success"), 0, "verify=false"),
-            ("non_rust_sign_action_pr_fails_when_sign_action_skipped", non_rust_env(SCOPE_ACTIONS="true", SCOPE_SIGN_ACTION="true"), 1, None),
-            ("non_rust_verify_proof_action_pr_passes_when_succeeds", non_rust_env(SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success"), 0, "verify=false"),
-            ("non_rust_verify_proof_action_pr_passes_when_cold_job_skipped", non_rust_env(SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="skipped"), 0, "verify=false"),
-            ("non_rust_verify_proof_action_full_ci_pr_fails_when_cold_job_skipped", non_rust_env(FULL_CI="true", SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="skipped"), 1, None),
-            ("non_rust_verify_proof_action_full_ci_pr_passes_when_cold_job_succeeds", non_rust_env(FULL_CI="true", SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="success"), 0, "verify=false"),
-            ("non_rust_verify_proof_action_push_fails_when_cold_job_skipped", non_rust_env(EVENT_NAME="push", SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", SCOPE_ACTION_COLD="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="skipped"), 1, None),
-            ("non_rust_verify_proof_action_push_passes_when_cold_job_succeeds", non_rust_env(EVENT_NAME="push", SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", SCOPE_ACTION_COLD="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="success"), 0, "verify=false"),
-            ("non_rust_verify_proof_action_pr_fails_when_skipped", non_rust_env(SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true"), 1, None),
-            ("non_rust_sign_action_pr_fails_when_sign_action_fails", non_rust_env(SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="failure"), 1, None),
-            ("non_rust_ready_pr_fails_when_automation_fails", non_rust_env(LINUX_AUTOMATION_RESULT="failure"), 1, None),
-            ("non_rust_ready_pr_fails_when_automation_cancelled", non_rust_env(LINUX_AUTOMATION_RESULT="cancelled"), 1, None),
-            ("rust_ready_pr_passes_when_all_succeed_and_sign_action_skipped", rust_env(), 0, "verify=true"),
-            ("rust_ready_pr_fails_when_automation_skipped", rust_env(LINUX_AUTOMATION_RESULT="skipped"), 1, None),
-            ("rust_push_without_automation_passes_when_automation_skipped", rust_env(EVENT_NAME="push", LINUX_AUTOMATION_RESULT="skipped"), 0, "verify=true"),
-            ("rust_push_with_m8_lab_fails_when_automation_skipped", rust_env(EVENT_NAME="push", SCOPE_M8_LAB="true", LINUX_AUTOMATION_RESULT="skipped"), 1, None),
-            ("rust_and_sign_action_pr_passes_when_all_succeed", rust_env(SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success"), 0, "verify=true"),
-            ("rust_and_sign_action_pr_fails_when_sign_action_fails", rust_env(SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="failure"), 1, None),
-            ("rust_ready_pr_fails_when_automation_fails", rust_env(LINUX_AUTOMATION_RESULT="failure"), 1, None),
-            ("rust_ready_pr_fails_when_cli_smoke_fails", rust_env(LINUX_CLI_SMOKE_RESULT="failure"), 1, None),
-            ("rust_ready_pr_fails_when_cli_smoke_skipped", rust_env(LINUX_CLI_SMOKE_RESULT="skipped"), 1, None),
-            ("non_rust_ready_pr_fails_when_cli_smoke_fails", non_rust_env(LINUX_CLI_SMOKE_RESULT="failure"), 1, None),
-            ("linux_rust_static_passes_when_linux_static_succeeds", non_rust_env(SCOPE_LINUX_RUST_STATIC="true", LINUX_STATIC_RESULT="success"), 0, "verify=false"),
-            ("linux_rust_static_fails_when_linux_static_skipped", non_rust_env(SCOPE_LINUX_RUST_STATIC="true", LINUX_STATIC_RESULT="skipped"), 1, None),
-            ("cli_smoke_passes_when_linux_cli_smoke_succeeds", non_rust_env(SCOPE_CLI_SMOKE="true", LINUX_CLI_SMOKE_RESULT="success"), 0, "verify=false"),
-            ("cli_smoke_fails_when_linux_cli_smoke_skipped", non_rust_env(SCOPE_CLI_SMOKE="true", LINUX_CLI_SMOKE_RESULT="skipped"), 1, None),
+            ("draft_pr_skips_automation_and_rust", self.linux_gate_non_rust_env(SCOPE_SKIP="true", SCOPE_LINUX_RUST="", SCOPE_ACTIONS="", SCOPE_AUTOMATION="", SCOPE_M8_LAB="", SCOPE_SIGN_ACTION="", SCOPE_VERIFY_PROOF_ACTION="", SCOPE_SENTRY_SIDECAR=""), 0, "verify=false"),
+            ("docs_only_pr_passes_when_automation_skipped", self.linux_gate_non_rust_env(), 0, "verify=false"),
+            ("non_rust_automation_pr_passes_when_automation_succeeds", self.linux_gate_non_rust_env(SCOPE_AUTOMATION="true", LINUX_AUTOMATION_RESULT="success"), 0, "verify=false"),
+            ("non_rust_automation_pr_fails_when_automation_skipped", self.linux_gate_non_rust_env(SCOPE_AUTOMATION="true", LINUX_AUTOMATION_RESULT="skipped"), 1, None),
+            ("non_rust_m8_lab_pr_passes_when_automation_succeeds", self.linux_gate_non_rust_env(SCOPE_M8_LAB="true", LINUX_AUTOMATION_RESULT="success"), 0, "verify=false"),
+            ("non_rust_m8_lab_pr_fails_when_automation_skipped", self.linux_gate_non_rust_env(SCOPE_M8_LAB="true", LINUX_AUTOMATION_RESULT="skipped"), 1, None),
+            ("non_rust_actions_only_pr_passes_when_smoke_jobs_skipped", self.linux_gate_non_rust_env(SCOPE_ACTIONS="true"), 0, "verify=false"),
+            ("non_rust_sign_action_pr_passes_when_sign_action_succeeds", self.linux_gate_non_rust_env(SCOPE_ACTIONS="true", SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success"), 0, "verify=false"),
+            ("non_rust_sign_action_pr_fails_when_sign_action_skipped", self.linux_gate_non_rust_env(SCOPE_ACTIONS="true", SCOPE_SIGN_ACTION="true"), 1, None),
+            ("non_rust_verify_proof_action_pr_passes_when_succeeds", self.linux_gate_non_rust_env(SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success"), 0, "verify=false"),
+            ("non_rust_verify_proof_action_pr_passes_when_cold_job_skipped", self.linux_gate_non_rust_env(SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="skipped"), 0, "verify=false"),
+            ("non_rust_verify_proof_action_full_ci_pr_fails_when_cold_job_skipped", self.linux_gate_non_rust_env(FULL_CI="true", SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="skipped"), 1, None),
+            ("non_rust_verify_proof_action_full_ci_pr_passes_when_cold_job_succeeds", self.linux_gate_non_rust_env(FULL_CI="true", SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="success"), 0, "verify=false"),
+            ("non_rust_verify_proof_action_push_fails_when_cold_job_skipped", self.linux_gate_non_rust_env(EVENT_NAME="push", SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", SCOPE_ACTION_COLD="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="skipped"), 1, None),
+            ("non_rust_verify_proof_action_push_passes_when_cold_job_succeeds", self.linux_gate_non_rust_env(EVENT_NAME="push", SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", SCOPE_ACTION_COLD="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="success"), 0, "verify=false"),
+            ("non_rust_verify_proof_action_pr_fails_when_skipped", self.linux_gate_non_rust_env(SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true"), 1, None),
+            ("non_rust_sign_action_pr_fails_when_sign_action_fails", self.linux_gate_non_rust_env(SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="failure"), 1, None),
+            ("non_rust_ready_pr_fails_when_automation_fails", self.linux_gate_non_rust_env(LINUX_AUTOMATION_RESULT="failure"), 1, None),
+            ("non_rust_ready_pr_fails_when_automation_cancelled", self.linux_gate_non_rust_env(LINUX_AUTOMATION_RESULT="cancelled"), 1, None),
+            ("rust_ready_pr_passes_when_all_succeed_and_sign_action_skipped", self.linux_gate_rust_env(), 0, "verify=true"),
+            ("rust_ready_pr_fails_when_automation_skipped", self.linux_gate_rust_env(LINUX_AUTOMATION_RESULT="skipped"), 1, None),
+            ("rust_push_without_automation_passes_when_automation_skipped", self.linux_gate_rust_env(EVENT_NAME="push", LINUX_AUTOMATION_RESULT="skipped"), 0, "verify=true"),
+            ("rust_push_with_m8_lab_fails_when_automation_skipped", self.linux_gate_rust_env(EVENT_NAME="push", SCOPE_M8_LAB="true", LINUX_AUTOMATION_RESULT="skipped"), 1, None),
+            ("rust_and_sign_action_pr_passes_when_all_succeed", self.linux_gate_rust_env(SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success"), 0, "verify=true"),
+            ("rust_and_sign_action_pr_fails_when_sign_action_fails", self.linux_gate_rust_env(SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="failure"), 1, None),
+            ("rust_ready_pr_fails_when_automation_fails", self.linux_gate_rust_env(LINUX_AUTOMATION_RESULT="failure"), 1, None),
+            ("rust_ready_pr_fails_when_cli_smoke_fails", self.linux_gate_rust_env(LINUX_CLI_SMOKE_RESULT="failure"), 1, None),
+            ("rust_ready_pr_fails_when_cli_smoke_skipped", self.linux_gate_rust_env(LINUX_CLI_SMOKE_RESULT="skipped"), 1, None),
+            ("non_rust_ready_pr_fails_when_cli_smoke_fails", self.linux_gate_non_rust_env(LINUX_CLI_SMOKE_RESULT="failure"), 1, None),
+            ("linux_rust_static_passes_when_linux_static_succeeds", self.linux_gate_non_rust_env(SCOPE_LINUX_RUST_STATIC="true", LINUX_STATIC_RESULT="success"), 0, "verify=false"),
+            ("linux_rust_static_fails_when_linux_static_skipped", self.linux_gate_non_rust_env(SCOPE_LINUX_RUST_STATIC="true", LINUX_STATIC_RESULT="skipped"), 1, None),
+            ("cli_smoke_passes_when_linux_cli_smoke_succeeds", self.linux_gate_non_rust_env(SCOPE_CLI_SMOKE="true", LINUX_CLI_SMOKE_RESULT="success"), 0, "verify=false"),
+            ("cli_smoke_fails_when_linux_cli_smoke_skipped", self.linux_gate_non_rust_env(SCOPE_CLI_SMOKE="true", LINUX_CLI_SMOKE_RESULT="skipped"), 1, None),
         ]
 
         self.run_gate_script_cases(gate_script, cases, base_env={**BASE_LINUX_GATE_ENV, **LINUX_GATE_BASE_ENV, "SCOPE_DOCTEST": "false"}, use_github_output=True, subtest_key="case")
@@ -875,64 +810,14 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             linux_body,
         )
 
-        gate_run_match = re.search(
-            r"^      - name: Require Linux checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
-            linux_body,
-            flags=re.MULTILINE | re.DOTALL,
-        )
-        self.assertIsNotNone(gate_run_match, "missing Require Linux checks to pass run script")
-        assert gate_run_match is not None
-        gate_script = "\n".join(
-            line[10:] if line.startswith(" " * 10) else line
-            for line in gate_run_match.group(1).splitlines()
-        )
-
-        def non_rust_env(**overrides: str) -> dict[str, str]:
-            env = {
-                "EVENT_NAME": "pull_request",
-                "SCOPE_RESULT": "success",
-                "SCOPE_SKIP": "false",
-                "SCOPE_LINUX_RUST": "false",
-                "SCOPE_ACTIONS": "false",
-                "SCOPE_AUTOMATION": "false",
-                "SCOPE_M8_LAB": "false",
-                "SCOPE_SIGN_ACTION": "false",
-                "SCOPE_VERIFY_PROOF_ACTION": "false",
-                "LINUX_AUTOMATION_RESULT": "skipped",
-                "LINUX_BUILD_RESULT": "skipped",
-                "LINUX_STATIC_RESULT": "skipped",
-                "LINUX_SECONDARY_RESULT": "skipped",
-                "LINUX_SHARD_RESULT": "skipped",
-                "LINUX_SIGN_ACTION_RESULT": "skipped",
-                "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-            }
-            env.update(overrides)
-            return env
-
-        def rust_env(**overrides: str) -> dict[str, str]:
-            env = non_rust_env(
-                SCOPE_LINUX_RUST="true",
-                SCOPE_FAULT="true",
-                SCOPE_NO_DEFAULT="true",
-                SCOPE_E5="true",
-                LINUX_SECONDARY_LANES='["NoDefaultBackend","FaultInjection"]',
-                LINUX_AUTOMATION_RESULT="success",
-                LINUX_BUILD_RESULT="success",
-                LINUX_STATIC_RESULT="success",
-                LINUX_SECONDARY_RESULT="success",
-                LINUX_SHARD_RESULT="success",
-                LINUX_E5_RESULT="success",
-                LINUX_CLI_SMOKE_RESULT="success",
-            )
-            env.update(overrides)
-            return env
+        gate_script = self.extract_linux_gate_script(linux_body)
 
         self.run_gate_script_cases(
             gate_script,
             [
                 (
                     "non_rust_appliance_pr_passes_when_appliance_succeeds",
-                    non_rust_env(
+                    self.linux_gate_non_rust_env(
                         SCOPE_APPLIANCE_CONTAINER="true",
                         LINUX_APPLIANCE_CONTAINER_RESULT="success",
                     ),
@@ -941,7 +826,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 ),
                 (
                     "non_rust_appliance_pr_fails_when_appliance_skipped",
-                    non_rust_env(
+                    self.linux_gate_non_rust_env(
                         SCOPE_APPLIANCE_CONTAINER="true",
                         LINUX_APPLIANCE_CONTAINER_RESULT="skipped",
                     ),
@@ -950,7 +835,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 ),
                 (
                     "non_rust_appliance_pr_fails_when_appliance_fails",
-                    non_rust_env(
+                    self.linux_gate_non_rust_env(
                         SCOPE_APPLIANCE_CONTAINER="true",
                         LINUX_APPLIANCE_CONTAINER_RESULT="failure",
                     ),
@@ -959,7 +844,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 ),
                 (
                     "rust_and_appliance_pr_passes_when_appliance_succeeds",
-                    rust_env(
+                    self.linux_gate_rust_env(
                         SCOPE_APPLIANCE_CONTAINER="true",
                         LINUX_APPLIANCE_CONTAINER_RESULT="success",
                     ),
@@ -968,7 +853,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 ),
                 (
                     "rust_and_appliance_pr_fails_when_appliance_fails",
-                    rust_env(
+                    self.linux_gate_rust_env(
                         SCOPE_APPLIANCE_CONTAINER="true",
                         LINUX_APPLIANCE_CONTAINER_RESULT="failure",
                     ),
@@ -977,7 +862,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 ),
                 (
                     "rust_and_appliance_pr_fails_when_appliance_skipped",
-                    rust_env(
+                    self.linux_gate_rust_env(
                         SCOPE_APPLIANCE_CONTAINER="true",
                         LINUX_APPLIANCE_CONTAINER_RESULT="skipped",
                     ),
