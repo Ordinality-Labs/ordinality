@@ -454,6 +454,11 @@ const workerMod = await import(pathToFileURL(process.argv[1]).href);
 const worker = workerMod.default;
 const errors = [];
 
+const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
+const EXPECTED_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
+const DEFAULT_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+
 async function check(path, method = 'GET') {
   const res = await worker.fetch(new Request('https://ordinality.dev' + path, { method }));
   const text = await res.text();
@@ -462,15 +467,43 @@ async function check(path, method = 'GET') {
     ct: res.headers.get('content-type') || '',
     allow: res.headers.get('allow') || '',
     location: res.headers.get('location') || '',
+    hsts: res.headers.get('strict-transport-security') || '',
+    csp: res.headers.get('content-security-policy') || '',
+    permissionsPolicy: res.headers.get('permissions-policy') || '',
+    xfo: res.headers.get('x-frame-options') || '',
     xcto: res.headers.get('x-content-type-options') || '',
+    referrerPolicy: res.headers.get('referrer-policy') || '',
     text
   };
+}
+
+function checkSecurityHeaders(r, label, isWorkbench = false) {
+  if (r.hsts !== EXPECTED_HSTS) {
+    errors.push(`${label}: expected strict-transport-security ${EXPECTED_HSTS}, got ${r.hsts}`);
+  }
+  const expectedCsp = isWorkbench ? WORKBENCH_CSP : DEFAULT_CSP;
+  if (r.csp !== expectedCsp) {
+    errors.push(`${label}: expected content-security-policy ${expectedCsp}, got ${r.csp}`);
+  }
+  if (r.permissionsPolicy !== EXPECTED_PERMISSIONS_POLICY) {
+    errors.push(`${label}: expected permissions-policy ${EXPECTED_PERMISSIONS_POLICY}, got ${r.permissionsPolicy}`);
+  }
+  if (r.xfo !== 'DENY') {
+    errors.push(`${label}: expected x-frame-options DENY, got ${r.xfo}`);
+  }
+  if (r.xcto !== 'nosniff') {
+    errors.push(`${label}: expected x-content-type-options nosniff, got ${r.xcto}`);
+  }
+  if (r.referrerPolicy !== 'no-referrer') {
+    errors.push(`${label}: expected referrer-policy no-referrer, got ${r.referrerPolicy}`);
+  }
 }
 
 for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   const r = await check(route, 'GET');
   if (r.status !== 200) errors.push(`${route}: expected 200, got ${r.status}`);
   if (r.ct !== 'text/html; charset=utf-8') errors.push(`${route}: unexpected content-type ${r.ct}`);
+  checkSecurityHeaders(r, `GET ${route}`, false);
   if (/\\{\\{\\w+\\}\\}/.test(r.text)) errors.push(`${route}: unexpanded template placeholder`);
   if (r.text.includes('/404.html')) errors.push(`${route}: nav or page references /404.html`);
   if (!r.text.includes('href="/workbench/"')) errors.push(`${route}: missing Workbench nav link`);
@@ -479,6 +512,7 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
 const wbRoot = await check('/workbench/', 'GET');
 if (wbRoot.status !== 200) errors.push(`GET /workbench/: expected 200, got ${wbRoot.status}`);
 if (wbRoot.ct !== 'text/html; charset=utf-8') errors.push(`GET /workbench/: unexpected content-type ${wbRoot.ct}`);
+checkSecurityHeaders(wbRoot, 'GET /workbench/', true);
 if (!wbRoot.text.includes('href="/how-it-works/"')) errors.push('GET /workbench/: missing rewritten /how-it-works/ link');
 if (!wbRoot.text.includes('href="/try/"')) errors.push('GET /workbench/: missing rewritten /try/ link');
 
@@ -486,25 +520,30 @@ const wbSlash = await check('/workbench', 'GET');
 if (wbSlash.status !== 308 || wbSlash.location !== '/workbench/') {
   errors.push(`GET /workbench: expected 308 -> /workbench/, got ${wbSlash.status} -> ${wbSlash.location}`);
 }
+checkSecurityHeaders(wbSlash, 'GET /workbench', true);
 
 const homeRedirect = await check('/Home.html', 'GET');
 if (homeRedirect.status !== 308 || homeRedirect.location !== '/workbench/#working-copy') {
   errors.push(`GET /Home.html: expected 308 -> /workbench/#working-copy, got ${homeRedirect.status} -> ${homeRedirect.location}`);
 }
+checkSecurityHeaders(homeRedirect, 'GET /Home.html', false);
 
 const wbCss = await check('/workbench/tokens.css', 'GET');
 if (wbCss.status !== 200 || wbCss.ct !== 'text/css; charset=utf-8' || wbCss.xcto !== 'nosniff') {
   errors.push(`GET /workbench/tokens.css: unexpected response ${wbCss.status} ${wbCss.ct}`);
 }
+checkSecurityHeaders(wbCss, 'GET /workbench/tokens.css', true);
 
 const wbJs = await check('/workbench/app.js', 'GET');
 if (wbJs.status !== 200 || wbJs.ct !== 'text/javascript; charset=utf-8' || wbJs.xcto !== 'nosniff') {
   errors.push(`GET /workbench/app.js: unexpected response ${wbJs.status} ${wbJs.ct}`);
 }
+checkSecurityHeaders(wbJs, 'GET /workbench/app.js', true);
 
 const nfGet = await check('/definitely-not-a-route', 'GET');
 if (nfGet.status !== 404) errors.push(`GET 404: expected 404, got ${nfGet.status}`);
 if (nfGet.ct !== 'text/html; charset=utf-8') errors.push(`GET 404: expected text/html; charset=utf-8, got ${nfGet.ct}`);
+checkSecurityHeaders(nfGet, 'GET 404', false);
 if (!nfGet.text.includes('<!doctype html>')) errors.push('GET 404: response does not use site/layout.html');
 if (!nfGet.text.includes('href="/"')) errors.push('GET 404: missing link back to /');
 if (!nfGet.text.includes('href="/docs/"')) errors.push('GET 404: missing link to /docs/');
@@ -512,17 +551,21 @@ if (!nfGet.text.includes('href="/docs/"')) errors.push('GET 404: missing link to
 const nfHead = await check('/definitely-not-a-route', 'HEAD');
 if (nfHead.status !== 404) errors.push(`HEAD 404: expected 404, got ${nfHead.status}`);
 if (nfHead.ct !== 'text/html; charset=utf-8') errors.push(`HEAD 404: expected text/html; charset=utf-8, got ${nfHead.ct}`);
+checkSecurityHeaders(nfHead, 'HEAD 404', false);
 if (nfHead.text.length !== 0) errors.push(`HEAD 404: expected empty body, got ${nfHead.text.length} bytes`);
 
 const direct404 = await check('/404.html', 'GET');
 if (direct404.status !== 404) errors.push(`GET /404.html: expected 404, got ${direct404.status}`);
+checkSecurityHeaders(direct404, 'GET /404.html', false);
 
 const sitemap = await check('/sitemap.xml', 'GET');
 if (sitemap.status !== 200) errors.push(`GET /sitemap.xml: expected 200, got ${sitemap.status}`);
+checkSecurityHeaders(sitemap, 'GET /sitemap.xml', false);
 if (sitemap.text.includes('404')) errors.push('GET /sitemap.xml: must not include 404 route');
 
 const method405 = await check('/', 'POST');
 if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);
+checkSecurityHeaders(method405, 'POST /', false);
 
 console.log(JSON.stringify({ errors }));
 """

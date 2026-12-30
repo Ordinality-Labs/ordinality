@@ -9,11 +9,21 @@ function withSearch(target, search) {
   return hash === -1 ? target + search : target.slice(0, hash) + search + target.slice(hash);
 }
 
+const STRICT_TRANSPORT_SECURITY = 'max-age=31536000; includeSubDomains';
+const PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
+const DEFAULT_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+
 export function createHandler(data) {
   return {
     fetch(request) {
       const { pathname, search } = new URL(request.url);
+      const isWorkbench = pathname === '/workbench' || pathname.startsWith('/workbench/');
       const headers = new Headers({
+        'Strict-Transport-Security': STRICT_TRANSPORT_SECURITY,
+        'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : DEFAULT_CSP,
+        'Permissions-Policy': PERMISSIONS_POLICY,
+        'X-Frame-Options': 'DENY',
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer'
       });

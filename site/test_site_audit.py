@@ -129,6 +129,36 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any('aria-controls="missing-panel"' in e for e in errors), errors)
             self.assertTrue(any('aria-labelledby="missing-tab"' in e for e in errors), errors)
 
+    def _copy_site_with_workbench(self, tmp: str) -> Path:
+        site_copy, _ = self._copy_site(tmp)
+        proto_src = site_audit.REPO_ROOT / "docs" / "prototypes"
+        proto_dst = site_copy.parent / "docs" / "prototypes"
+        for name in ("index.html", "app.js"):
+            shutil.copy2(proto_src / name, proto_dst / name)
+        return site_copy
+
+    def test_rejects_missing_security_headers_in_handler(self) -> None:
+        header_cases = [
+            ("'Strict-Transport-Security': STRICT_TRANSPORT_SECURITY,", "strict-transport-security"),
+            ("'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : DEFAULT_CSP,", "content-security-policy"),
+            ("'Permissions-Policy': PERMISSIONS_POLICY,", "permissions-policy"),
+            ("'X-Frame-Options': 'DENY',", "x-frame-options"),
+            ("'X-Content-Type-Options': 'nosniff',", "x-content-type-options"),
+            ("'Referrer-Policy': 'no-referrer'", "referrer-policy"),
+        ]
+        for snippet, expected_header in header_cases:
+            with self.subTest(missing=expected_header), tempfile.TemporaryDirectory() as tmp:
+                site_copy = self._copy_site_with_workbench(tmp)
+                handler = site_copy / "handler.mjs"
+                original = handler.read_text(encoding="utf-8")
+                self.assertIn(snippet, original)
+                handler.write_text(original.replace(snippet, ""), encoding="utf-8")
+                errors = site_audit.audit_build_and_worker(site_copy)
+                self.assertTrue(
+                    any(expected_header in e for e in errors),
+                    f"Expected missing {expected_header} error, got: {errors}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
