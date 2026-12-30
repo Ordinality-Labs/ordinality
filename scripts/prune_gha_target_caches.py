@@ -7,9 +7,7 @@ the target git ref (default: `refs/heads/main`) across managed cache families:
   - `v0-rust-<prefix>-<os>[-<arch>]-*` (`cargo-registry`, `shard`, `codeql`, `bench`)
   - `cargo-registry-packed-<os>-<arch>-*`
   - `codeql-rust-target-<os>-<arch>-*`
-  - `action-build`: `ord-verify-proof-build-<os>-<arch>-*`,
-    `ord-verify-proof-target-<os>-<arch>-*`, `pqvcs-sign-build-<os>-<arch>-*`,
-    `pqvcs-sign-target-<os>-<arch>-*`, and `pqvcs-build-firewall-<os>-<arch>-*`
+  - `action-build`: `ord-verify-proof-{build,deps,target}-<os>-<arch>-*`, `ord-verify-provenance-{build,deps,target}-<os>-<arch>-*`, `pqvcs-sign-{build,deps,target}-<os>-<arch>-*`, and `pqvcs-build-firewall-<os>-<arch>-*`
   - `cargo-deny-advisory-db-<os>-<arch>-*`
   - `sentry-sidecar`: `sentry-sidecar-target-<os>-<arch>-*` and
     `sentry-sidecar-cargo-registry-<os>-<arch>-*`
@@ -26,17 +24,13 @@ the target ref whose `last_accessed_at` (falling back to `created_at`) exceeds
 `--main-max-age-days` (default: 5; 0 to disable). Also prunes all cache keys
 (including tool/toolchain caches) on `refs/pull/*/merge` when their pull
 request is closed or exceeds the configurable inactivity threshold
-(`--pr-max-age-days`, default: 3), immediately purges PR-scoped `sccache/*`,
-`ord-verify-proof-build-*`, and `pqvcs-sign-build-*` entries, deduplicates
+(`--pr-max-age-days`, default: 3), immediately purges PR-scoped `sccache/*`, `ord-verify-proof-{build,deps}-*`, `ord-verify-provenance-{build,deps}-*`, and `pqvcs-sign-{build,deps}-*` entries, deduplicates
 active managed non-age-only cache families on open pull requests to the newest
 `--keep` entry/entries per `(pr_number, family, group_key)`, and enforces a
 configurable LRU cap (`--pr-max-mib`, default: 512; 0 to disable) across
 remaining open-PR caches.
 
-Pinned tool and toolchain caches (`ord-verify-proof-toolchain-*`,
-`rust-toolchain-*`, `playwright-chromium-*`, `sccache-*`, `mold-*`,
-`cargo-deny-<os>-<arch>-<version>`, `gitleaks-cache-*`, `cargo-nextest-*`)
-on `refs/heads/main` are never modified.
+Pinned tool and toolchain caches (`ord-verify-{proof,provenance}-toolchain-*`, `rust-toolchain-*`, `playwright-chromium-*`, `sccache-*`, `mold-*`, `cargo-deny-<os>-<arch>-<version>`, `gitleaks-cache-*`, `cargo-nextest-*`) on `refs/heads/main` are never modified.
 
 Usage:
     python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 512] [--buildkit-max-mib 1024] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 2] [--delete-delay-ms 250] [--max-deletes 200] [--dry-run]
@@ -107,7 +101,7 @@ V0_RUST_KEY_RE = re.compile(
 CARGO_REGISTRY_PACKED_KEY_RE = re.compile(r"^(cargo-registry-packed-[^-]+-[^-]+)-")
 CODEQL_TARGET_KEY_RE = re.compile(r"^(codeql-rust-target-[^-]+-[^-]+)-")
 ACTION_BUILD_KEY_RE = re.compile(
-    r"^((?:ord-verify-proof-build|ord-verify-proof-deps|ord-verify-proof-target|pqvcs-sign-build|pqvcs-sign-deps|pqvcs-sign-target|pqvcs-build-firewall)-[^-]+-[^-]+)-"
+    r"^((?:ord-verify-proof-build|ord-verify-proof-deps|ord-verify-proof-target|ord-verify-provenance-build|ord-verify-provenance-deps|ord-verify-provenance-target|pqvcs-sign-build|pqvcs-sign-deps|pqvcs-sign-target|pqvcs-build-firewall)-[^-]+-[^-]+)-"
 )
 ADVISORY_DB_KEY_RE = re.compile(r"^(cargo-deny-advisory-db-[^-]+-[^-]+)-")
 SENTRY_SIDECAR_KEY_RE = re.compile(
@@ -145,12 +139,10 @@ AGE_ONLY_FAMILIES = frozenset({"sccache-gha", "buildkit-gha"})
 # PR cache key prefixes that are always purged on `refs/pull/*/merge` regardless
 # of whether the pull request is open or closed.
 PR_IMMEDIATE_PURGE_PREFIXES = (
-    "sccache/",
-    "ord-replay-",
-    "ord-verify-proof-build-",
-    "ord-verify-proof-deps-",
-    "pqvcs-sign-build-",
-    "pqvcs-sign-deps-",
+    "sccache/", "ord-replay-",
+    "ord-verify-proof-build-", "ord-verify-proof-deps-",
+    "ord-verify-provenance-build-", "ord-verify-provenance-deps-",
+    "pqvcs-sign-build-", "pqvcs-sign-deps-",
 )
 
 
@@ -201,9 +193,7 @@ class PrunePlan:
 def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     """Classify a managed cache key into `(family, group_key)` or `None`.
 
-    Returns `None` for unmanaged keys such as pinned tool/toolchain caches
-    (`ord-verify-proof-toolchain-*`, `rust-toolchain-*`, `mold-*`,
-    `cargo-deny-*`, `gitleaks-cache-*`, `cargo-nextest-*`).
+    Returns `None` for unmanaged keys such as pinned tool/toolchain caches (`ord-verify-{proof,provenance}-toolchain-*`, `rust-toolchain-*`, `mold-*`, `cargo-deny-*`, `gitleaks-cache-*`, `cargo-nextest-*`).
     """
     if cache_key.startswith("rust-target-"):
         match = LANE_KEY_RE.match(cache_key)
@@ -217,17 +207,11 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     if cache_key.startswith("codeql-rust-target-"):
         match = CODEQL_TARGET_KEY_RE.match(cache_key)
         return ("codeql-rust-target", match.group(1)) if match else None
-    if cache_key.startswith(
-        (
-            "ord-verify-proof-build-",
-            "ord-verify-proof-deps-",
-            "ord-verify-proof-target-",
-            "pqvcs-sign-build-",
-            "pqvcs-sign-deps-",
-            "pqvcs-sign-target-",
-            "pqvcs-build-firewall-",
-        )
-    ):
+    if cache_key.startswith((
+        "ord-verify-proof-build-", "ord-verify-proof-deps-", "ord-verify-proof-target-",
+        "ord-verify-provenance-build-", "ord-verify-provenance-deps-", "ord-verify-provenance-target-",
+        "pqvcs-sign-build-", "pqvcs-sign-deps-", "pqvcs-sign-target-", "pqvcs-build-firewall-",
+    )):
         match = ACTION_BUILD_KEY_RE.match(cache_key)
         return ("action-build", match.group(1)) if match else None
     if cache_key.startswith("cargo-deny-advisory-db-"):
@@ -477,6 +461,8 @@ def plan_cache_pruning(
                 (
                     "ord-verify-proof-build-",
                     "ord-verify-proof-deps-",
+                    "ord-verify-provenance-build-",
+                    "ord-verify-provenance-deps-",
                     "pqvcs-sign-build-",
                     "pqvcs-sign-deps-",
                 )
@@ -598,9 +584,9 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Delete superseded or stale rust-target-*, v0-rust-*, cargo-registry-packed-*, "
-            "codeql-rust-target-*, ord-verify-proof-build-*, pqvcs-sign-build-*, "
-            "pqvcs-build-firewall-*, cargo-deny-advisory-db-*, sentry-sidecar-target-*, "
-            "sentry-sidecar-cargo-registry-*, ord-tui-target-*, aws-lc-prefix-*, "
+            "codeql-rust-target-*, ord-verify-proof-build-*, ord-verify-provenance-build-*, "
+            "pqvcs-sign-build-*, pqvcs-build-firewall-*, cargo-deny-advisory-db-*, "
+            "sentry-sidecar-target-*, sentry-sidecar-cargo-registry-*, ord-tui-target-*, "
             "aws-lc-primitive-boundary-*, sccache-gha-*, index-<scope>-*, and buildkit-* "
             "GitHub Actions caches on main, plus all caches on stale PR refs."
         )

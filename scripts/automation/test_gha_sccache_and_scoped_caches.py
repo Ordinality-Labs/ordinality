@@ -338,12 +338,13 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(text.count(expected_rw_expr), export_count)
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
         self.assertEqual(text.count("run: sccache --show-stats"), export_count)
-        self.assertEqual(export_count, 16)
+        self.assertEqual(export_count, 17)
         target_cached_jobs = {
             "linux_build": ("Restore target cache", "target_cache"),
             "linux_secondary": ("Restore target cache", "target_cache"),
             "linux_sign_action": ("Restore pqvcs-sign target cache", "sign_target_cache"),
             "linux_verify_proof_action": ("Restore verify-proof target cache", "verify_proof_target_cache"),
+            "linux_verify_provenance_action": ("Restore verify-provenance target cache", "verify_provenance_target_cache"),
             "linux_sentry_sidecar": ("Restore sidecar target cache", "sidecar_target_cache"),
             "linux_ord_tui": ("Restore ord-tui target cache", "ord_tui_target_cache"),
             "windows_build": ("Restore target cache", "target_cache"),
@@ -383,20 +384,11 @@ cat "{caches_file.as_posix()}"
                     f"if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && "
                     f"(runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
                 )
-            elif job_name == "linux_verify_proof_action":
-                expected_export_if = (
-                    f"if: needs.scope.outputs.linux_rust != 'true' && "
-                    f"runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
-                )
-                expected_sccache_if = (
-                    f"if: needs.scope.outputs.linux_rust != 'true' && "
-                    f"(runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
-                )
-                self.assertLess(
-                    job_body.index("- name: Configure sccache"),
-                    job_body.index("- name: Restore source mtimes from verify-proof target cache"),
-                    "linux_verify_proof_action must configure sccache before restoring source mtimes",
-                )
+            elif job_name in ("linux_verify_proof_action", "linux_verify_provenance_action"):
+                expected_export_if = f"if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
+                expected_sccache_if = f"if: needs.scope.outputs.linux_rust != 'true' && (runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
+                mtime_step = "- name: Restore source mtimes from " + ("verify-proof" if job_name == "linux_verify_proof_action" else "verify-provenance") + " target cache"
+                self.assertLess(job_body.index("- name: Configure sccache"), job_body.index(mtime_step), f"{job_name} must configure sccache before restoring source mtimes")
             elif job_name == "linux_ord_tui":
                 cold_ord_expr = (
                     "(needs.scope.outputs.linux_rust != 'true' && "
