@@ -36,6 +36,34 @@ pub const RUN_PREFIX: usize = TERM_RUN;
 
 const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
 
+/// All canonical operation type codes supported by [`type_name`].
+pub const KNOWN_OP_TYPES: &[u64] = &[
+    op_type::INIT,
+    op_type::SNAPSHOT,
+    op_type::SAVE,
+    op_type::UNDO,
+    op_type::RESTORE,
+    op_type::RUN_START,
+    op_type::RUN_END,
+    op_type::UNDO_RUN,
+    op_type::RESCUE,
+    op_type::RUN_CLOSED,
+    op_type::GIT_IMPORT,
+    op_type::GIT_EXPORT,
+    op_type::REBASE,
+    op_type::MERGE,
+    op_type::DUPLICATE,
+    op_type::TAG,
+    op_type::OP_RESTORE,
+    op_type::UNDO_SELECTIVE,
+    op_type::WORKSPACE,
+    op_type::BRANCH,
+    op_type::SWITCH,
+    op_type::STASH_PUSH,
+    op_type::STASH_POP,
+    op_type::STASH_DROP,
+];
+
 /// What an Operation type is called in listings.
 pub fn type_name(t: u64) -> String {
     match t {

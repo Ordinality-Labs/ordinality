@@ -741,9 +741,7 @@ def check_coverage_details(
     onramp_readme: Path | None = None,
     extra_cli_docs: tuple[Path, ...] | None = None,
     include_onramp_and_actions: bool | None = None,
-    command_reference: Path | None = None,
-    docs_readme: Path | None = None,
-    changed_files: Sequence[str] | None = None,
+    command_reference: Path | None = None, docs_readme: Path | None = None, docs_index: Path | None = None, changed_files: Sequence[str] | None = None,
 ) -> CoverageResult:
     """Return (cli_commands, documented_map, visible_surface, hidden_commands, errors)."""
     scope = plan_cli_docs_scope(changed_files)
@@ -883,9 +881,10 @@ def check_coverage_details(
             errors.extend(check_action_manifests_against_readmes(resolved_action_readmes, root))
 
     if scope.check_docs_readme:
-        resolved_docs_readme = docs_readme if docs_readme is not None else (root / "docs" / "README.md")
-        if docs_readme is not None or root.resolve() == ROOT.resolve() or resolved_docs_readme.is_file():
-            errors.extend(check_docs_readme_command_count(resolved_docs_readme, len(visible_surface)))
+        for override, rel, label in ((docs_readme, Path("docs/README.md"), "docs/README.md"), (docs_index, Path("docs/index.md"), "docs/index.md")):
+            resolved = override if override is not None else (root / rel)
+            if override is not None or root.resolve() == ROOT.resolve() or resolved.is_file():
+                errors.extend(check_docs_readme_command_count(resolved, len(visible_surface), doc_label=label))
 
     run_onramp_checks = root.resolve() == ROOT.resolve() if include_onramp_and_actions is None else include_onramp_and_actions
     if run_onramp_checks:
