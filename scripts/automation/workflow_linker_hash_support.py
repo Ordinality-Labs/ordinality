@@ -152,6 +152,37 @@ def assert_target_cache_encodes_linker_rustflags_hash(
     for rk in (sidecar_rks[1], sidecar_rks[2], sidecar_rks[4], sidecar_rks[5]):
         test_case.assertNotIn("rustflags_hash", rk)
 
+    # windows_ord_tui ord-tui-target-* must also encode windows_linker rustflags_hash.
+    tui_match = re.search(
+        r"^  windows_ord_tui:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+        jobs_section,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    test_case.assertIsNotNone(tui_match, "missing windows_ord_tui in check.yml")
+    assert tui_match is not None
+    tui_body = tui_match.group(1)
+    test_case.assertIn("id: windows_linker", tui_body)
+    test_case.assertLess(
+        tui_body.index("id: windows_linker"),
+        tui_body.index("- name: Restore ord-tui target cache"),
+    )
+    tui_restore = re.search(
+        r"^      - name: Restore ord-tui target cache\n(.*?)(?=^      - |\Z)",
+        tui_body,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    test_case.assertIsNotNone(tui_restore)
+    assert tui_restore is not None
+    tui_key = re.search(r"^\s+key:\s*(ord-tui-target-.+?)\s*$", tui_restore.group(1), flags=re.MULTILINE)
+    test_case.assertIsNotNone(tui_key)
+    assert tui_key is not None
+    test_case.assertIn(win_seg, tui_key.group(1))
+    tui_rks = re.findall(r"^\s{12}(ord-tui-target-.+?)\s*$", tui_restore.group(1), flags=re.MULTILINE)
+    test_case.assertEqual(len(tui_rks), 3)
+    test_case.assertTrue(tui_rks[0].endswith(win_seg))
+    for rk in tui_rks[1:]:
+        test_case.assertNotIn("rustflags_hash", rk)
+
     # Verify nightly.yml (tier4_rust) and bencher.yml (bench) omit linux_linker rustflags_hash.
     for rel_path, job_id in (
         (".github/workflows/nightly.yml", "tier4_rust"),
