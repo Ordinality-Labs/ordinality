@@ -42,13 +42,13 @@ pub use stats_index::{tree_stats_from_sorted_leaf_paths, TreeStatsIndex};
 #[cfg(test)]
 pub(crate) use stats_index::{ConflictState, TREE_STATS_CACHE_FILE};
 
-/// Aggregated expanded-tree counts for one tree node, used for O(unique nodes)
-/// DAG budget validation before performing per-path I/O.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Aggregated expanded-tree counts for O(unique nodes) DAG budget validation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TreeStats {
     pub(crate) entries: usize,
     pub(crate) path_bytes: usize,
     pub(crate) max_depth: usize,
+    pub(crate) max_depth_exact: bool,
 }
 
 /// Controls whether empty directories are omitted or kept during tree flattening.
