@@ -20,6 +20,7 @@ use pqvcs_wire::sha384;
 
 use crate::daemon_config::{
     create_private_dir_all, hex_encode, read_bounded, write_immutable, write_private_atomic,
+    ScopeLockTable,
 };
 use crate::ingress::canonical_scope_digest;
 use crate::operations::FileOperationsSink;
@@ -374,8 +375,11 @@ impl TelemetryDaemon {
         let mut record = Vec::from(RETRY_TAG);
         pb(&mut record, &sha384(payload))?;
         pb(&mut record, response)?;
-        write_immutable(&self.retry_path(retry_key), &record, true)
+        let created = write_immutable(&self.retry_path(retry_key), &record, true)
             .map_err(|_| rejected("ERR_M8_TELEMETRY_RETRY_STORE_UNAVAILABLE"))?;
+        if !created && self.read_retry(retry_key, payload)?.as_deref() != Some(response) {
+            return Err(rejected("ERR_M8_TELEMETRY_REQUEST_CONFLICT"));
+        }
         Ok(())
     }
 
@@ -614,6 +618,18 @@ impl TelemetryDaemon {
         Ok(result)
     }
 
+    fn peek_action(payload: &[u8]) -> Result<u64, TransportError> {
+        let mut reader = Reader::new(payload);
+        reader
+            .tag(TELEMETRY_REQUEST_TAG)
+            .map_err(|_| malformed("tag"))?;
+        ru(&mut reader, "action")
+    }
+
+    fn is_read_only_action(action: u64) -> bool {
+        action == ACTION_READ_STATUS
+    }
+
     #[doc(hidden)]
     pub fn handle_request(
         &self,
@@ -622,22 +638,35 @@ impl TelemetryDaemon {
     ) -> Result<HostedResponse, TransportError> {
         let expected_scope = canonical_scope_digest(&request.scope);
         Self::check_payload_scope(&request.payload, &expected_scope)?;
+        let read_only = Self::peek_action(&request.payload)
+            .map(Self::is_read_only_action)
+            .unwrap_or(false);
         let retry_key = Self::retry_key(identity, &expected_scope, &request.request_id);
-        if let Some(response) = self.read_retry(&retry_key, &request.payload)? {
+        if !read_only && let Some(response) = self.read_retry(&retry_key, &request.payload)? {
             return HostedResponse::new(request.request_id.clone(), "host-inert-retry", response);
         }
         let response = self.dispatch(&request.payload, &expected_scope)?;
-        self.write_retry(&retry_key, &request.payload, &response)?;
+        if !read_only {
+            self.write_retry(&retry_key, &request.payload, &response)?;
+        }
         HostedResponse::accepted(request.request_id.clone(), response)
     }
 }
 
-/// Mutex-serialized telemetry/audit service.
-pub struct TelemetryService(std::sync::Mutex<TelemetryDaemon>);
+/// Scoped lock-striped telemetry/audit service with a dedicated spool mutex.
+pub struct TelemetryService {
+    daemon: TelemetryDaemon,
+    scope_locks: ScopeLockTable,
+    spool_lock: std::sync::Mutex<()>,
+}
 impl TelemetryService {
-    /// Creates a serialized service.
+    /// Creates a scoped lock-striped telemetry/audit service.
     pub fn new(daemon: TelemetryDaemon) -> Self {
-        Self(std::sync::Mutex::new(daemon))
+        Self {
+            daemon,
+            scope_locks: ScopeLockTable::new(),
+            spool_lock: std::sync::Mutex::new(()),
+        }
     }
 }
 impl ServiceHandler for TelemetryService {
@@ -658,11 +687,26 @@ impl ServiceHandler for TelemetryService {
             return Err(TransportError::ScopeDenied);
         }
         match request.operation.as_str() {
-            "archive" | "review" | "status" | "audit-read" => self
-                .0
-                .lock()
-                .map_err(|_| rejected("ERR_M8_TELEMETRY_STORE_UNAVAILABLE"))?
-                .handle_request(identity, &request),
+            "archive" | "review" | "status" | "audit-read" => {
+                let expected_scope = canonical_scope_digest(&request.scope);
+                match TelemetryDaemon::peek_action(&request.payload).ok() {
+                    Some(ACTION_READ_STATUS) => self.daemon.handle_request(identity, &request),
+                    Some(ACTION_EMIT_OBSERVATION) => {
+                        let _guard = self
+                            .spool_lock
+                            .lock()
+                            .map_err(|_| rejected("ERR_M8_TELEMETRY_STORE_UNAVAILABLE"))?;
+                        self.daemon.handle_request(identity, &request)
+                    }
+                    _ => {
+                        let _guard = self
+                            .scope_locks
+                            .write(&expected_scope)
+                            .map_err(|_| rejected("ERR_M8_TELEMETRY_STORE_UNAVAILABLE"))?;
+                        self.daemon.handle_request(identity, &request)
+                    }
+                }
+            }
             _ => Err(TransportError::UnknownFrame),
         }
     }
