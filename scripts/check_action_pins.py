@@ -13,7 +13,9 @@ references pinned by `@sha256:<64-hex>` digest.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -30,6 +32,25 @@ PINNED_ACTION_RE = re.compile(
 PINNED_DOCKER_RE = re.compile(r"^docker://.+@sha256:[0-9a-f]{64}$")
 USES_LINE_RE = re.compile(r"^\s*(?:-\s+)?uses\s*:\s*(.+)$")
 BLOCK_SCALAR_RE = re.compile(r":\s*[|>][+-]?\d*\s*(?:#.*)?$")
+ORDINALITY_ACTION_RE = re.compile(
+    r"^Ordinality-Labs/ordinality/actions/([A-Za-z0-9_.-]+)@(.+)$"
+)
+INLINE_ORDINALITY_USES_RE = re.compile(
+    r"uses:\s*Ordinality-Labs/ordinality/actions/([A-Za-z0-9_.-]+)@([^\s`'\"#]+)"
+)
+SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+YAML_KEY_RE = re.compile(r"^([A-Za-z0-9_.-]+)\s*:(?:\s*(.*))?$")
+FENCE_START_RE = re.compile(r"^\s*```([A-Za-z0-9_-]*)\s*$")
+FENCE_END_RE = re.compile(r"^\s*```\s*$")
+
+
+@dataclass(frozen=True)
+class DocumentedActionPin:
+    path: Path
+    lineno: int
+    action_name: str
+    ref: str
+    with_inputs: tuple[tuple[int, str], ...]
 
 
 def strip_yaml_comment_and_quotes(raw_value: str) -> str:
@@ -401,6 +422,279 @@ def check_dependabot_coverage(action_dirs: set[str], dependabot_path: Path) -> l
     return errors
 
 
+def iter_documented_pin_files(root: Path) -> list[Path]:
+    """Return documented starter workflows and action/onramp READMEs under `root`."""
+    files: list[Path] = []
+    examples_ci = root / "examples" / "ci"
+    if examples_ci.is_dir():
+        files.extend(p for p in sorted(examples_ci.iterdir()) if p.is_file() and p.suffix in (".yml", ".yaml"))
+    actions_dir = root / "actions"
+    if actions_dir.is_dir():
+        files.extend(p for p in sorted(actions_dir.glob("*/README.md")) if p.is_file())
+    onramp_readme = root / "docs" / "onramp" / "README.md"
+    if onramp_readme.is_file():
+        files.append(onramp_readme)
+    return files
+
+
+def _rel_display(path: Path, root: Path) -> Path:
+    try:
+        return path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return path
+
+
+def extract_yaml_step_action_pins(
+    lines: list[str], path: Path, root: Path, base_lineno: int = 1
+) -> tuple[list[DocumentedActionPin], list[str]]:
+    """Parse YAML workflow lines for external SHA pins and Ordinality action `with:` keys."""
+    pins: list[DocumentedActionPin] = []
+    errors: list[str] = []
+    rel = _rel_display(path, root)
+    block_indent: int | None = None
+    step_dash_indent: int | None = None
+    step_key_indent: int | None = None
+    step_uses: tuple[int, str, str] | None = None
+    step_with_inputs: list[tuple[int, str]] = []
+    with_parent_indent: int | None = None
+    with_key_indent: int | None = None
+
+    def flush_step() -> None:
+        nonlocal step_uses, step_with_inputs, with_parent_indent, with_key_indent
+        if step_uses is not None:
+            pins.append(DocumentedActionPin(path, step_uses[0], step_uses[1], step_uses[2], tuple(step_with_inputs)))
+        step_uses, step_with_inputs, with_parent_indent, with_key_indent = None, [], None, None
+
+    for offset, line in enumerate(lines):
+        lineno = base_lineno + offset
+        stripped = line.lstrip()
+        indent = len(line) - len(stripped)
+        if block_indent is not None:
+            if not stripped or indent > block_indent:
+                continue
+            block_indent = None
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        is_dash = stripped == "-" or stripped.startswith("- ")
+        if step_dash_indent is not None and (indent < step_dash_indent or (indent == step_dash_indent and not is_dash)):
+            flush_step()
+            step_dash_indent = step_key_indent = None
+
+        if is_dash and (step_dash_indent is None or indent <= step_dash_indent):
+            flush_step()
+            step_dash_indent = indent
+            after_dash = stripped[1:]
+            after_stripped = after_dash.lstrip()
+            if not after_stripped or after_stripped.startswith("#"):
+                step_key_indent = None
+                continue
+            eff_indent = indent + 1 + (len(after_dash) - len(after_stripped))
+            step_key_indent, key_text = eff_indent, after_stripped
+        else:
+            eff_indent, key_text = indent, stripped
+            if step_dash_indent is not None and step_key_indent is None and eff_indent > step_dash_indent:
+                step_key_indent = eff_indent
+
+        if with_parent_indent is not None:
+            if eff_indent <= with_parent_indent:
+                with_parent_indent = with_key_indent = None
+            else:
+                if with_key_indent is None:
+                    with_key_indent = eff_indent
+                if eff_indent == with_key_indent:
+                    km = YAML_KEY_RE.match(key_text)
+                    if km:
+                        step_with_inputs.append((lineno, km.group(1)))
+                if BLOCK_SCALAR_RE.search(line):
+                    block_indent = eff_indent
+                continue
+
+        if BLOCK_SCALAR_RE.search(line):
+            block_indent = eff_indent
+            continue
+
+        uses_match = USES_LINE_RE.match(line)
+        if uses_match:
+            uses_val = strip_yaml_comment_and_quotes(uses_match.group(1))
+            if not uses_val:
+                errors.append(f"{rel}:{lineno}: empty uses: directive")
+            elif uses_val.startswith("./"):
+                continue
+            elif uses_val.startswith("docker://"):
+                if not PINNED_DOCKER_RE.match(uses_val):
+                    errors.append(f"{rel}:{lineno}: unpinned docker action '{uses_val}' (must pin to @sha256:<64-hex>)")
+            else:
+                if not PINNED_ACTION_RE.match(uses_val):
+                    errors.append(
+                        f"{rel}:{lineno}: unpinned external action '{uses_val}' (must pin to a 40-character commit SHA)"
+                    )
+                ord_match = ORDINALITY_ACTION_RE.match(uses_val)
+                if ord_match:
+                    step_uses = (lineno, ord_match.group(1), ord_match.group(2))
+            continue
+
+        if step_dash_indent is not None and step_key_indent is not None and eff_indent == step_key_indent:
+            if re.match(r"^with\s*:\s*(?:#.*)?$", key_text):
+                with_parent_indent, with_key_indent = eff_indent, None
+
+    flush_step()
+    return pins, errors
+
+
+def extract_markdown_action_pins(path: Path, root: Path) -> tuple[list[DocumentedActionPin], list[str]]:
+    """Extract Ordinality action pins from Markdown prose and fenced YAML blocks."""
+    pins: list[DocumentedActionPin] = []
+    errors: list[str] = []
+    rel = _rel_display(path, root)
+    in_fence, fence_lang, fence_start = False, "", 0
+    fence_lines: list[str] = []
+
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not in_fence:
+            start_match = FENCE_START_RE.match(line)
+            if start_match:
+                in_fence, fence_lang, fence_start, fence_lines = True, start_match.group(1).lower(), lineno + 1, []
+                continue
+            for match in INLINE_ORDINALITY_USES_RE.finditer(line):
+                action_name, ref = match.group(1), match.group(2)
+                if ref in ("\u2026", "..."):
+                    continue
+                if not SHA40_RE.match(ref):
+                    errors.append(
+                        f"{rel}:{lineno}: unpinned external action 'Ordinality-Labs/ordinality/actions/{action_name}@{ref}' "
+                        "(must pin to a 40-character commit SHA)"
+                    )
+                pins.append(DocumentedActionPin(path, lineno, action_name, ref, ()))
+        elif FENCE_END_RE.match(line):
+            if fence_lang in ("yaml", "yml"):
+                block_pins, block_errors = extract_yaml_step_action_pins(fence_lines, path, root, base_lineno=fence_start)
+                pins.extend(block_pins)
+                errors.extend(block_errors)
+            in_fence, fence_lang, fence_lines = False, "", []
+        else:
+            fence_lines.append(line)
+    return pins, errors
+
+
+def parse_action_manifest_inputs(yaml_text: str) -> set[str]:
+    """Parse top-level `inputs:` keys from a composite `action.yml` without PyYAML."""
+    declared: set[str] = set()
+    in_inputs = False
+    input_indent: int | None = None
+    block_indent: int | None = None
+
+    for line in yaml_text.splitlines():
+        stripped = line.lstrip()
+        indent = len(line) - len(stripped)
+        if block_indent is not None:
+            if not stripped or indent > block_indent:
+                continue
+            block_indent = None
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not in_inputs:
+            if indent == 0 and re.match(r"^inputs\s*:\s*(?:#.*)?$", stripped):
+                in_inputs, input_indent = True, None
+            elif BLOCK_SCALAR_RE.search(line):
+                block_indent = indent
+            continue
+        if indent == 0:
+            break
+        if input_indent is None:
+            input_indent = indent
+        if indent == input_indent:
+            km = YAML_KEY_RE.match(stripped)
+            if km:
+                declared.add(km.group(1))
+        if BLOCK_SCALAR_RE.search(line):
+            block_indent = indent
+    return declared
+
+
+def _git_is_shallow(repo_root: Path) -> bool:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--is-shallow-repository"],
+        capture_output=True, text=True, check=False,
+    )
+    return proc.returncode == 0 and proc.stdout.strip().lower() == "true"
+
+
+def validate_documented_action_pins(
+    repo_root: Path, files: list[Path] | None = None
+) -> tuple[int, list[str]]:
+    """Verify documented Ordinality action pins resolve their action manifest and inputs in git."""
+    target_files = iter_documented_pin_files(repo_root) if files is None else files
+    if not target_files:
+        return 0, []
+
+    pins: list[DocumentedActionPin] = []
+    errors: list[str] = []
+    for path in target_files:
+        if path.suffix in (".yml", ".yaml"):
+            file_pins, file_errors = extract_yaml_step_action_pins(path.read_text(encoding="utf-8").splitlines(), path, repo_root)
+        else:
+            file_pins, file_errors = extract_markdown_action_pins(path, repo_root)
+        pins.extend(file_pins)
+        errors.extend(file_errors)
+
+    commit_present_cache: dict[str, str | None] = {}
+    action_inputs_cache: dict[tuple[str, str], set[str] | None] = {}
+    shallow_checked: bool | None = None
+
+    for pin in pins:
+        if not SHA40_RE.match(pin.ref):
+            continue
+        rel, sha = _rel_display(pin.path, repo_root), pin.ref
+        if sha not in commit_present_cache:
+            cat_proc = subprocess.run(
+                ["git", "-C", str(repo_root), "cat-file", "-t", sha], capture_output=True, text=True, check=False
+            )
+            if cat_proc.returncode != 0 or cat_proc.stdout.strip() != "commit":
+                if shallow_checked is None:
+                    shallow_checked = _git_is_shallow(repo_root)
+                commit_present_cache[sha] = (
+                    f"pinned commit '{sha}' is missing from this shallow git checkout; fetch full history "
+                    "(e.g., `fetch-depth: 0` or `git fetch --unshallow`) to validate documented action pins"
+                    if shallow_checked
+                    else f"pinned commit '{sha}' was not found in local git history "
+                    "(if running in a shallow checkout, fetch full history with `fetch-depth: 0`)"
+                )
+            else:
+                commit_present_cache[sha] = None
+
+        if commit_present_cache[sha] is not None:
+            errors.append(f"{rel}:{pin.lineno}: {commit_present_cache[sha]}")
+            continue
+
+        cache_key = (sha, pin.action_name)
+        if cache_key not in action_inputs_cache:
+            manifest_text: str | None = None
+            for manifest_name in ("action.yml", "action.yaml"):
+                show_proc = subprocess.run(
+                    ["git", "-C", str(repo_root), "show", f"{sha}:actions/{pin.action_name}/{manifest_name}"],
+                    capture_output=True, text=True, check=False,
+                )
+                if show_proc.returncode == 0:
+                    manifest_text = show_proc.stdout
+                    break
+            action_inputs_cache[cache_key] = (
+                parse_action_manifest_inputs(manifest_text) if manifest_text is not None else None
+            )
+
+        declared_inputs = action_inputs_cache[cache_key]
+        if declared_inputs is None:
+            errors.append(f"{rel}:{pin.lineno}: pinned commit '{sha}' does not contain 'actions/{pin.action_name}/action.yml'")
+            continue
+        for input_lineno, input_key in pin.with_inputs:
+            if input_key not in declared_inputs:
+                errors.append(
+                    f"{rel}:{input_lineno}: input '{input_key}' is not declared in 'actions/{pin.action_name}/action.yml' at pinned commit '{sha}'"
+                )
+
+    return len(pins), errors
+
+
 def main(argv: list[str]) -> int:
     check_dependabot = not argv
     targets = [Path(arg) for arg in argv] if argv else list(DEFAULT_DIRS)
@@ -419,20 +713,24 @@ def main(argv: list[str]) -> int:
             if action_dir is not None:
                 action_dirs_with_external_uses.add(action_dir)
 
+    doc_pin_count = 0
     if check_dependabot:
         dependabot_path = ROOT / ".github" / "dependabot.yml"
         all_errors.extend(
             check_dependabot_coverage(action_dirs_with_external_uses, dependabot_path)
         )
+        doc_pin_count, doc_pin_errors = validate_documented_action_pins(ROOT)
+        all_errors.extend(doc_pin_errors)
 
     if all_errors:
         for err in all_errors:
             print(f"ERROR: {err}", file=sys.stderr)
         return 1
 
+    doc_summary = f" and {doc_pin_count} documented Ordinality action pins" if doc_pin_count else ""
     print(
         f"Action pin check passed ({total_external} external uses directives "
-        f"checked across {len(files)} YAML files)."
+        f"checked across {len(files)} YAML files{doc_summary})."
     )
     return 0
 
