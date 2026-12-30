@@ -27,6 +27,8 @@
 
     function renderAgentGuardrails() {
       var ag = state.data.agentGuardrails;
+      var compareRuns = window.OrdAgentControls && window.OrdAgentControls.ensureCompareRuns
+        ? window.OrdAgentControls.ensureCompareRuns(state, ag) : [];
       var filtered =
         state.agentStatusFilter === 'all'
           ? ag.runs
@@ -52,7 +54,9 @@
       }
 
       document.getElementById('agent-run-count').textContent =
-        filtered.length + (filtered.length === 1 ? ' run' : ' runs');
+        compareRuns.length >= 2
+          ? compareRuns.length + ' runs selected for compare'
+          : filtered.length + (filtered.length === 1 ? ' run' : ' runs');
 
       var selected =
         filtered.find(function (r) {
@@ -67,31 +71,18 @@
         listEl.innerHTML = filtered
           .map(function (r) {
             var isSel = selected && r.prefix === selected.prefix;
+            var isChecked = compareRuns.indexOf(r.prefix) !== -1;
+            var statusText = r.discarded ? 'discarded' : r.status;
             return (
-              '<li><button type="button" class="queue-item-btn' +
-              (isSel ? ' is-selected' : '') +
-              '" data-agent-run="' +
-              escapeHtml(r.prefix) +
-              '">' +
-              '<div class="queue-meta">' +
-              '<span class="queue-path">' +
-              escapeHtml(r.prefix) +
-              '</span>' +
-              '<span class="' +
-              runStatusBadgeClass(r.status) +
-              '">' +
-              escapeHtml(r.status) +
-              '</span>' +
-              '</div>' +
-              '<div class="queue-meta">' +
-              '<span class="mono text-muted">' +
-              escapeHtml(r.workload) +
-              '</span>' +
-              '<span class="mono text-muted">' +
-              r.ops +
-              ' ops</span>' +
-              '</div>' +
-              '</button></li>'
+              '<li class="agent-run-row' + (isChecked ? ' is-compare-selected' : '') + '">' +
+              '<label class="agent-run-check-wrap" title="Select run ' + escapeHtml(r.prefix) + ' for comparison">' +
+              '<input type="checkbox" class="agent-run-checkbox" data-agent-compare-check="' + escapeHtml(r.prefix) +
+              '" aria-label="Select run ' + escapeHtml(r.prefix) + ' for comparison"' + (isChecked ? ' checked' : '') + '></label>' +
+              '<button type="button" class="queue-item-btn' + (isSel ? ' is-selected' : '') + '" data-agent-run="' + escapeHtml(r.prefix) + '">' +
+              '<div class="queue-meta"><span class="queue-path">' + escapeHtml(r.prefix) + '</span>' +
+              '<span class="' + runStatusBadgeClass(statusText) + '">' + escapeHtml(statusText) + '</span></div>' +
+              '<div class="queue-meta"><span class="mono text-muted">' + escapeHtml(r.workload) + '</span>' +
+              '<span class="mono text-muted">' + r.ops + ' ops</span></div></button></li>'
             );
           })
           .join('');
@@ -100,29 +91,26 @@
         if (window.OrdAriaState && typeof window.OrdAriaState.syncCurrentGroup === 'function') {
           window.OrdAriaState.syncCurrentGroup(
             agentRunBtns,
-            function (btn) {
-              return selected && btn.getAttribute('data-agent-run') === selected.prefix;
-            },
+            function (btn) { return selected && btn.getAttribute('data-agent-run') === selected.prefix; },
             { activeClass: 'is-selected', token: 'true' }
           );
         } else {
           agentRunBtns.forEach(function (btn) {
             var isSel = Boolean(selected && btn.getAttribute('data-agent-run') === selected.prefix);
             btn.classList.toggle('is-selected', isSel);
-            if (isSel) {
-              btn.setAttribute('aria-current', 'true');
-            } else {
-              btn.removeAttribute('aria-current');
-            }
+            if (isSel) btn.setAttribute('aria-current', 'true');
+            else btn.removeAttribute('aria-current');
           });
+        }
+
+        if (window.OrdAgentControls && window.OrdAgentControls.wireCompareChecks) {
+          window.OrdAgentControls.wireCompareChecks(listEl, state, announceStatus, renderAgentGuardrails);
         }
 
         agentRunBtns.forEach(function (btn) {
           btn.addEventListener('click', function () {
             state.selectedAgentRun = btn.getAttribute('data-agent-run');
-            var run = ag.runs.find(function (item) {
-              return item.prefix === state.selectedAgentRun;
-            });
+            var run = ag.runs.find(function (item) { return item.prefix === state.selectedAgentRun; });
             document.getElementById('agent-action-feedback').textContent = '';
             if (run) {
               appendCliLog(
@@ -139,6 +127,12 @@
             renderAgentGuardrails();
           });
         });
+      }, {
+        getKey: function (el) {
+          if (!el || !el.getAttribute) return null;
+          var c = el.getAttribute('data-agent-compare-check');
+          return c ? 'c:' + c : el.getAttribute('data-agent-run');
+        }
       });
 
       if (selected) {
