@@ -657,11 +657,7 @@ fn undo_op_dry_run_includes_unsaved_files_without_mutation() {
 fn undo_dry_run_refuses_active_git_operation_unless_forced() {
     let ord = OrdHarness::shared("undo-dry-run-git-in-progress");
     pqvcs_cli_test_support::git::init_git(&ord, "false");
-    let run_isolated = |args: &[&str]| {
-        let mut cmd = ord.command(args);
-        pqvcs_cli_test_support::git::isolate_git(&mut cmd, &ord);
-        cmd.output().unwrap()
-    };
+    let run_isolated = |args: &[&str]| pqvcs_cli_test_support::git::run_ord_in_process(&ord, args);
 
     let init = run_isolated(&["init", "--git"]);
     assert!(init.status.success(), "{init:?}");
@@ -712,11 +708,7 @@ fn undo_dry_run_refuses_active_git_operation_unless_forced() {
 fn undo_dry_run_warns_on_pending_markers_and_colocated_git_drift() {
     let ord = OrdHarness::shared("undo-dry-run-preflight-warnings");
     pqvcs_cli_test_support::git::init_git(&ord, "false");
-    let run_isolated = |args: &[&str]| {
-        let mut cmd = ord.command(args);
-        pqvcs_cli_test_support::git::isolate_git(&mut cmd, &ord);
-        cmd.output().unwrap()
-    };
+    let run_isolated = |args: &[&str]| pqvcs_cli_test_support::git::run_ord_in_process(&ord, args);
 
     let init = run_isolated(&["init", "--git"]);
     assert!(init.status.success(), "{init:?}");
@@ -894,11 +886,7 @@ fn redo_reverses_repeated_undo_chain_and_stops_when_superseded() {
 fn redo_dry_run_warns_with_command_name_and_respects_git_in_progress() {
     let ord = OrdHarness::shared("redo-dry-run-preflight");
     pqvcs_cli_test_support::git::init_git(&ord, "false");
-    let run_isolated = |args: &[&str]| {
-        let mut cmd = ord.command(args);
-        pqvcs_cli_test_support::git::isolate_git(&mut cmd, &ord);
-        cmd.output().unwrap()
-    };
+    let run_isolated = |args: &[&str]| pqvcs_cli_test_support::git::run_ord_in_process(&ord, args);
 
     assert!(run_isolated(&["init", "--git"]).status.success());
     write_work(&ord, "a.txt", b"v1\n");
@@ -946,12 +934,14 @@ fn undo_and_redo_emit_color_aware_feedback_matching_plain_output() {
     write_work(&ord, "b.txt", b"new\n");
     let prefix = op_prefix(&snapshot(&ord).op);
 
-    let dry_plain = String::from_utf8(ord.run(["--color=never", "undo", "-n"]).stdout).unwrap();
-    let dry_color = String::from_utf8(ord.run(["--color=always", "undo", "-n"]).stdout).unwrap();
+    let dry_plain =
+        String::from_utf8(ord.run_in_process(["--color=never", "undo", "-n"]).stdout).unwrap();
+    let dry_color =
+        String::from_utf8(ord.run_in_process(["--color=always", "undo", "-n"]).stdout).unwrap();
     assert!(!dry_plain.contains('\x1b') && dry_color.contains("\x1b["));
     assert_eq!(strip_ansi(&dry_color), dry_plain);
 
-    let undo_out = ord.run(["--color=always", "undo"]);
+    let undo_out = ord.run_in_process(["--color=always", "undo"]);
     assert_eq!(undo_out.status.code(), Some(0));
     let undo_color = String::from_utf8(undo_out.stdout).unwrap();
     assert!(undo_color.contains("\x1b["));
@@ -966,14 +956,14 @@ fn undo_and_redo_emit_color_aware_feedback_matching_plain_output() {
     );
 
     let redo_dry_plain =
-        String::from_utf8(ord.run(["--color=never", "redo", "-n"]).stdout).unwrap();
+        String::from_utf8(ord.run_in_process(["--color=never", "redo", "-n"]).stdout).unwrap();
     let redo_dry_color =
-        String::from_utf8(ord.run(["--color=always", "redo", "-n"]).stdout).unwrap();
+        String::from_utf8(ord.run_in_process(["--color=always", "redo", "-n"]).stdout).unwrap();
     assert!(!redo_dry_plain.contains('\x1b') && redo_dry_color.contains("\x1b["));
     assert_eq!(strip_ansi(&redo_dry_color), redo_dry_plain);
     assert!(redo_dry_plain.contains(&format!("would redo sha384:{prefix} (snapshot)\n")));
 
-    let redo_out = ord.run(["--color=always", "redo"]);
+    let redo_out = ord.run_in_process(["--color=always", "redo"]);
     assert_eq!(redo_out.status.code(), Some(0));
     let redo_color = String::from_utf8(redo_out.stdout).unwrap();
     assert!(redo_color.contains("\x1b["));
