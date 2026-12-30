@@ -5,6 +5,8 @@ use crate::commands::log_export::{ExportFile, ExportNode};
 use crate::commands::log_graph::NodeKind;
 use crate::display::escape;
 
+mod interaction;
+
 fn id(name: &[u8]) -> ObjectId {
     ObjectId::of_encoded(HashAlgorithm::Sha384, name)
 }
@@ -715,9 +717,35 @@ fn html_satisfies_wcag_aria_heading_shortcut_and_reflow_invariants() {
         .find("<h1 class=\"brand-title\">Ordinality DAG Viewer</h1>")
         .expect("populated state must include <h1 class=\"brand-title\">");
     let h2_pos = html
-        .find("<h2>Revision Details</h2>")
-        .expect("populated state must include <h2>");
+        .find("<h2 id=\"detail-heading\" tabindex=\"-1\">Revision Details</h2>")
+        .expect("populated state must include <h2 id=\"detail-heading\" tabindex=\"-1\">");
     assert!(h1_pos < h2_pos, "<h1> must precede <h2> in populated state");
+
+    // SC 2.5.3: #conflict-filter accessible name starts with visible text.
+    assert!(html.contains(
+        "id=\"conflict-filter\" type=\"button\" class=\"conflict-chip\" aria-pressed=\"false\" aria-label=\"1 conflict, filter conflicted revisions\">1 conflict</button>"
+    ));
+    assert!(!html.contains("aria-label=\"Filter conflicted revisions ("));
+
+    // SC 2.4.3 / SC 2.1.1: detail focus restoration, scoped arrow keys, and node focus sync.
+    assert!(html.contains("detailBody.contains(document.activeElement)"));
+    assert!(html.contains("if (restoreDetailFocus && detailHeading) detailHeading.focus();"));
+    assert!(html.contains("detailPanel.contains(target)"));
+    assert!(html.contains("shortcutGuide.contains(target)"));
+    assert!(html.contains("targetEl.focus({ preventScroll: true })"));
+    assert!(html.contains("el.addEventListener('focus', function () {"));
+
+    // SC 4.1.3 / SC 4.1.2: polite live status region and full file-status labels.
+    assert!(html.contains(
+        "<div id=\"dag-status\" class=\"sr-only\" role=\"status\" aria-live=\"polite\" aria-atomic=\"true\"></div>"
+    ));
+    assert!(html.contains(".sr-only { position: absolute;"));
+    assert!(html.contains("function announceStatus(msg)"));
+    assert!(html.contains(
+        "FILE_STATUS_LABELS = { A: 'Added', M: 'Modified', D: 'Deleted', C: 'Conflicted' }"
+    ));
+    assert!(html.contains("vis.setAttribute('aria-hidden', 'true')"));
+    assert!(html.contains("sr.className = 'sr-only'"));
 
     // SC 4.1.2: #dag-svg uses role="group" (never role="img") around focusable .dag-node buttons.
     assert!(

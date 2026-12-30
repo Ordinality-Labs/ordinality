@@ -405,6 +405,7 @@ pub(super) fn create(
             args.stack,
             &push_branches,
             &outcomes,
+            &[],
             ctx.is_json(),
         );
     }
@@ -539,6 +540,7 @@ pub(super) fn create(
 
     // Pass 2 (for `--stack`): synchronize base branches, deterministic stack
     // navigation links, and `.ocp` proof summaries across all PRs in bounded parallel.
+    let mut warnings: Vec<String> = Vec::new();
     if args.stack {
         let links = build_stack_links(outcomes.iter().map(|o| {
             (
@@ -621,26 +623,31 @@ pub(super) fn create(
             }
         }
 
-        let edit_results = if pending_edits.is_empty() {
-            Vec::new()
-        } else {
+        if !pending_edits.is_empty() && !adapter.capabilities().edit {
+            warnings.push(format!(
+                "skipped stack link/base updates for {} {}(s): pr edit is not supported by the {} adapter",
+                pending_edits.len(),
+                target.kind.short_label(),
+                target.kind.as_str()
+            ));
+        } else if !pending_edits.is_empty() {
             let edit_total = u64::try_from(pending_edits.len()).unwrap_or(u64::MAX);
             progress.phase_with_count("updating pull requests...", 0, Some(edit_total));
-            run_bounded_parallel_with_progress(
+            let edit_results = run_bounded_parallel_with_progress(
                 &pending_edits,
                 DEFAULT_FORGE_CONCURRENCY,
                 |edit| adapter.edit(&target, &edit.request, &approval),
                 |done, total| progress.set_count(done, Some(total)),
-            )?
-        };
-        for (edit, updated) in pending_edits.into_iter().zip(edit_results) {
-            if !edit.was_created
-                && let Some(outcome) = outcomes.get_mut(edit.outcome_idx)
-            {
-                if !updated.url.is_empty() {
-                    outcome.url = updated.url;
+            )?;
+            for (edit, updated) in pending_edits.into_iter().zip(edit_results) {
+                if !edit.was_created
+                    && let Some(outcome) = outcomes.get_mut(edit.outcome_idx)
+                {
+                    if !updated.url.is_empty() {
+                        outcome.url = updated.url;
+                    }
+                    outcome.action = "updated";
                 }
-                outcome.action = "updated";
             }
         }
     }
@@ -653,10 +660,12 @@ pub(super) fn create(
         args.stack,
         &push_branches,
         &outcomes,
+        &warnings,
         ctx.is_json(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_create_output(
     ctx: &RunContext,
     target: &ForgeTarget,
@@ -664,6 +673,7 @@ fn render_create_output(
     stack: bool,
     pushed: &[String],
     outcomes: &[CreateOutcome],
+    warnings: &[String],
     as_json: bool,
 ) -> Result<(), CliError> {
     if as_json {
@@ -700,9 +710,18 @@ fn render_create_output(
                 Json::Array(pushed.iter().map(Json::text).collect()),
             ),
             ("requests", Json::Array(requests)),
+            (
+                "warnings",
+                Json::Array(warnings.iter().map(Json::text).collect()),
+            ),
         ]);
         ctx.print_stdout(&json::success("pr create", data))
     } else {
+        if !ctx.presentation().is_quiet() {
+            for warning in warnings {
+                ctx.write_warning(warning);
+            }
+        }
         let style = ctx.presentation().style();
         let mut out = String::new();
         if dry_run && !pushed.is_empty() {
@@ -727,32 +746,6 @@ fn render_create_output(
                     super::render::style_refs_right(style, &o.head_ref, &o.base_ref),
                     escape(o.title.as_bytes())
                 );
-                if let Some(digest) = &o.proof_digest {
-                    let _ = writeln!(
-                        out,
-                        "{} {}",
-                        style.dim("  proof:"),
-                        style.revision_id_unique(&escape(digest.as_bytes()))
-                    );
-                }
-                if o.provenance_attached {
-                    let _ = writeln!(
-                        out,
-                        "{} {}",
-                        style.dim("  provenance:"),
-                        style.ok("verified offline (would attach)")
-                    );
-                }
-                if let Some(cmd) = &o.command {
-                    let _ = writeln!(
-                        out,
-                        "{}",
-                        style.dim(&format!(
-                            "  command: {}",
-                            super::render::escape_command(cmd)
-                        ))
-                    );
-                }
             } else {
                 let action_styled = match o.action {
                     "created" | "updated" => style.ok(o.action),
@@ -773,22 +766,26 @@ fn render_create_output(
                     "{action_styled} {pr_part}: {}{url_part}",
                     super::render::style_refs_right(style, &o.head_ref, &o.base_ref)
                 );
-                if let Some(digest) = &o.proof_digest {
-                    let _ = writeln!(
-                        out,
-                        "{} {}",
-                        style.dim("  proof:"),
-                        style.revision_id_unique(&escape(digest.as_bytes()))
-                    );
-                }
-                if o.provenance_attached {
-                    let _ = writeln!(
-                        out,
-                        "{} {}",
-                        style.dim("  provenance:"),
-                        style.ok("verified offline (attached)")
-                    );
-                }
+            }
+            if let Some(digest) = &o.proof_digest {
+                let _ = writeln!(
+                    out,
+                    "{} {}",
+                    style.dim("  proof:"),
+                    style.revision_id_unique(&escape(digest.as_bytes()))
+                );
+            }
+            if o.provenance_attached {
+                let label = if dry_run {
+                    "verified offline (would attach)"
+                } else {
+                    "verified offline (attached)"
+                };
+                let _ = writeln!(out, "{} {}", style.dim("  provenance:"), style.ok(label));
+            }
+            if dry_run && let Some(cmd) = &o.command {
+                let cmd_str = super::render::escape_command(cmd);
+                let _ = writeln!(out, "{}", style.dim(&format!("  command: {cmd_str}")));
             }
         }
         ctx.print_human(&out)

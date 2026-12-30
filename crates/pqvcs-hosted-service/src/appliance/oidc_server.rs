@@ -15,6 +15,9 @@ use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{json, Value};
 
 use super::admin_api::{handle_admin_request, AdminAuthConfig, HttpRequestContext, HttpResponse};
+use super::http_safety::{
+    format_validated_http_head, write_response_bytes, INVALID_RESPONSE_HEADER_BODY,
+};
 use super::iam::{exchange_oidc_token, exchange_saml_assertion, load_iam_state};
 use super::jwks_cache::with_allowed_private_jwks_hosts;
 use super::observability::{
@@ -728,7 +731,7 @@ fn handle_http_connection(
                 }
                 Err(err) => {
                     eprintln!("oidc-exchange error: {err}");
-                    let (code, reason, client_error) = sanitize_oidc_exchange_error(&err);
+                    let (code, reason, client_error) = sanitize_auth_exchange_error("OIDC", &err);
                     http_metrics.record(path, code);
                     write_http_json(stream, code, reason, &json!({"error": client_error}))
                 }
@@ -766,54 +769,54 @@ fn extract_license_error_code(err: &str) -> Option<&str> {
     (len > "ERR_LICENSE_".len()).then_some(&tail[..len])
 }
 
-fn sanitize_oidc_exchange_error(err: &str) -> (u16, &'static str, String) {
-    if let Some(license_code) = extract_license_error_code(err) {
-        (
-            403,
-            "Forbidden",
-            format!("{license_code}: OIDC token exchange denied"),
-        )
+fn sanitize_auth_exchange_error(protocol: &str, err: &str) -> (u16, &'static str, String) {
+    if let Some(code) = extract_license_error_code(err) {
+        let msg = format!("{code}: {protocol} authentication denied");
+        (403, "Forbidden", msg)
     } else if err.contains("host-deny-scope") {
-        (
-            403,
-            "Forbidden",
-            "host-deny-scope: OIDC authentication denied".to_owned(),
-        )
+        let msg = format!("host-deny-scope: {protocol} authentication denied");
+        (403, "Forbidden", msg)
     } else {
-        (401, "Unauthorized", "OIDC authentication failed".to_owned())
+        let msg = format!("{protocol} authentication failed");
+        (401, "Unauthorized", msg)
     }
 }
 
-fn handle_saml_metadata(appliance_dir: &Path) -> HttpResponse {
-    let state = match load_iam_state(appliance_dir) {
-        Ok(s) => s,
-        Err(err) => {
-            return HttpResponse::json(500, "Internal Server Error", &json!({"error": err}))
-        }
-    };
-    let Some(saml) = state.saml.as_ref() else {
-        return HttpResponse::json(
+fn internal_server_error(context: &str, err: &str) -> HttpResponse {
+    eprintln!("{context}: {err}");
+    let body = json!({"error": "internal server error"});
+    HttpResponse::json(500, "Internal Server Error", &body)
+}
+
+fn load_saml_config(
+    appliance_dir: &Path,
+    context: &str,
+) -> Result<super::SamlConfig, HttpResponse> {
+    let state =
+        load_iam_state(appliance_dir).map_err(|err| internal_server_error(context, &err))?;
+    state.saml.ok_or_else(|| {
+        HttpResponse::json(
             404,
             "Not Found",
             &json!({"error": "SAML 2.0 is not configured on this appliance"}),
-        );
-    };
-    HttpResponse::xml("application/samlmetadata+xml", render_sp_metadata_xml(saml))
+        )
+    })
+}
+
+fn handle_saml_metadata(appliance_dir: &Path) -> HttpResponse {
+    match load_saml_config(appliance_dir, "saml-metadata error") {
+        Ok(saml) => HttpResponse::xml(
+            "application/samlmetadata+xml",
+            render_sp_metadata_xml(&saml),
+        ),
+        Err(resp) => resp,
+    }
 }
 
 fn handle_saml_login(appliance_dir: &Path, query: Option<&str>) -> HttpResponse {
-    let state = match load_iam_state(appliance_dir) {
+    let saml = match load_saml_config(appliance_dir, "saml-login error") {
         Ok(s) => s,
-        Err(err) => {
-            return HttpResponse::json(500, "Internal Server Error", &json!({"error": err}))
-        }
-    };
-    let Some(saml) = state.saml.as_ref() else {
-        return HttpResponse::json(
-            404,
-            "Not Found",
-            &json!({"error": "SAML 2.0 is not configured on this appliance"}),
-        );
+        Err(resp) => return resp,
     };
     let relay_state = query.and_then(|q| {
         q.split('&').find_map(|pair| {
@@ -829,11 +832,11 @@ fn handle_saml_login(appliance_dir: &Path, query: Option<&str>) -> HttpResponse 
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    match build_sp_login_redirect(saml, relay_state.as_deref(), now_secs) {
+    match build_sp_login_redirect(&saml, relay_state.as_deref(), now_secs) {
         Ok((req_id, location)) => {
             HttpResponse::redirect(location, vec![("X-SAML-Request-ID".to_owned(), req_id)])
         }
-        Err(err) => HttpResponse::json(500, "Internal Server Error", &json!({"error": err})),
+        Err(err) => internal_server_error("saml-login redirect error", &err),
     }
 }
 
@@ -862,13 +865,9 @@ fn handle_saml_acs(appliance_dir: &Path, body: &[u8]) -> HttpResponse {
             }),
         ),
         Err(err) => {
-            let (code, reason) = if err.contains("host-deny-scope") || err.contains("ERR_LICENSE_")
-            {
-                (403, "Forbidden")
-            } else {
-                (401, "Unauthorized")
-            };
-            HttpResponse::json(code, reason, &json!({"error": err}))
+            eprintln!("saml-acs error: {err}");
+            let (code, reason, client_error) = sanitize_auth_exchange_error("SAML", &err);
+            HttpResponse::json(code, reason, &json!({"error": client_error}))
         }
     }
 }
@@ -931,31 +930,24 @@ fn extract_header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
-fn write_http_response<S: Write>(stream: &mut S, resp: &HttpResponse) -> Result<(), String> {
-    let mut head = format!(
-        "HTTP/1.1 {} {}\r\n\
-         Content-Type: {}\r\n\
-         Content-Length: {}\r\n",
-        resp.status,
-        resp.reason,
-        resp.content_type,
-        resp.body.len()
-    );
-    for (k, v) in &resp.extra_headers {
-        head.push_str(&format!("{k}: {v}\r\n"));
-    }
-    head.push_str("Connection: close\r\n\r\n");
-    stream
-        .write_all(head.as_bytes())
-        .and_then(|()| {
-            if !resp.body.is_empty() {
-                stream.write_all(&resp.body)
-            } else {
-                Ok(())
-            }
-        })
-        .and_then(|()| stream.flush())
-        .map_err(|err| format!("write HTTP response: {err}"))
+pub(super) fn write_http_response<S: Write>(
+    stream: &mut S,
+    resp: &HttpResponse,
+) -> Result<(), String> {
+    let head = match format_validated_http_head(resp) {
+        Ok(head) => head,
+        Err(err) => {
+            let _ = write_http_text(
+                stream,
+                500,
+                "Internal Server Error",
+                "application/json",
+                INVALID_RESPONSE_HEADER_BODY,
+            );
+            return Err(err);
+        }
+    };
+    write_response_bytes(stream, head.as_bytes(), &resp.body)
 }
 
 fn write_http_text<S: Write>(

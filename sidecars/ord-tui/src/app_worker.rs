@@ -517,6 +517,12 @@ impl App {
                             .and_then(|p| data.conflicts.iter().find(|entry| entry.path == p))
                             .cloned()
                             .or_else(|| data.conflicts.into_iter().next());
+                        let max_hunk = matched
+                            .as_ref()
+                            .map_or(0, |e| e.hunks.len().saturating_sub(1));
+                        if self.conflict_hunk_selected > max_hunk {
+                            self.conflict_hunk_selected = max_hunk;
+                        }
                         self.conflict_preview = matched;
                         self.conflict_scroll = 0;
                     }
@@ -672,6 +678,13 @@ impl App {
                     }
                     Err(err) => self.set_error(Tab::Agents, &err),
                 }
+            }
+            payload @ (WorkerPayload::GitColocate(_)
+            | WorkerPayload::GitSyncExt(_)
+            | WorkerPayload::GitFetchExt(_)
+            | WorkerPayload::GitPull { .. }
+            | WorkerPayload::GitPushOpts { .. }) => {
+                self.handle_git_remote_payload(id, payload);
             }
             WorkerPayload::Workspaces(result) => {
                 if self.latest_tab_req[Tab::Workspaces.index()] != Some(id) {

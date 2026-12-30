@@ -28,6 +28,7 @@ impl NestedChild {
             Self::ProofShow => "show",
             Self::BundleCreate => "create",
             Self::BundleVerify => "verify",
+            Self::BundleListRefs => "list-refs",
             Self::BundleImport => "import",
             Self::HostedPreview => "preview",
             Self::HostedEnroll => "enroll",
@@ -191,7 +192,12 @@ impl NestedChild {
                 Self::ProofProtect,
                 Self::ProofShow,
             ],
-            TopCommand::Bundle => &[Self::BundleCreate, Self::BundleVerify, Self::BundleImport],
+            TopCommand::Bundle => &[
+                Self::BundleCreate,
+                Self::BundleVerify,
+                Self::BundleListRefs,
+                Self::BundleImport,
+            ],
             TopCommand::Hosted => &[
                 Self::HostedPreview,
                 Self::HostedEnroll,

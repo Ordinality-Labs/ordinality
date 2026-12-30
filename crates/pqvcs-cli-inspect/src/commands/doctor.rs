@@ -719,35 +719,25 @@ pub(crate) fn render(
 }
 
 pub(crate) fn orphan_counts_json(report: &OrphanReport) -> Json {
+    let count = |class| Json::Number(report.count_by_class(class));
     Json::Object(vec![
-        (
-            "dead_agent_run",
-            Json::Number(report.count_by_class(OrphanClass::DeadAgentRun)),
-        ),
-        (
-            "unsaved_files",
-            Json::Number(report.count_by_class(OrphanClass::UnsavedFiles)),
-        ),
+        ("dead_agent_run", count(OrphanClass::DeadAgentRun)),
+        ("unsaved_files", count(OrphanClass::UnsavedFiles)),
         (
             "unpublished_revision",
-            Json::Number(report.count_by_class(OrphanClass::UnpublishedRevision)),
+            count(OrphanClass::UnpublishedRevision),
         ),
         (
             "interrupted_checkout",
-            Json::Number(report.count_by_class(OrphanClass::InterruptedCheckout)),
+            count(OrphanClass::InterruptedCheckout),
         ),
         (
             "interrupted_git_export",
-            Json::Number(report.count_by_class(OrphanClass::InterruptedGitExport)),
+            count(OrphanClass::InterruptedGitExport),
         ),
-        (
-            "parked_git_commit",
-            Json::Number(report.count_by_class(OrphanClass::ParkedGitCommit)),
-        ),
-        (
-            "stale_lock_or_root",
-            Json::Number(report.count_by_class(OrphanClass::StaleLockOrRoot)),
-        ),
+        ("parked_git_commit", count(OrphanClass::ParkedGitCommit)),
+        ("stale_lock_or_root", count(OrphanClass::StaleLockOrRoot)),
+        ("stale_git_tracking", count(OrphanClass::StaleGitTracking)),
     ])
 }
 

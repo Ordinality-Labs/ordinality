@@ -435,7 +435,7 @@ fn push_with_terminal_and_input(
         pending_ops.push(PendingOp {
             op_type: op_type::SNAPSHOT,
             view: snap_view,
-            created: std::slice::from_ref(snap_rev),
+            created: crate::wc::scan::RevisionScan::slice_or_single(&scan.created, snap_rev),
             second_input: None,
         });
     }
@@ -725,7 +725,7 @@ pub(crate) fn apply_or_pop(
         pending_ops.push(PendingOp {
             op_type: op_type::SNAPSHOT,
             view: snap_view,
-            created: std::slice::from_ref(snap_rev),
+            created: crate::wc::scan::RevisionScan::slice_or_single(&scan.created, snap_rev),
             second_input: None,
         });
     }

@@ -460,7 +460,7 @@ class CiScopeMacosContractsMixin:
         for snippet in (
             "name: check (macos apple silicon)",
             "runs-on: ubuntu-latest",
-            "needs: [scope, macos_build, macos_clippy, macos_pr_core_build, macos_pr_core_shard, macos_shard, macos_secondary]",
+            "needs: [scope, macos_build, macos_clippy, macos_pr_core_build, macos_pr_core_shard, macos_shard, macos_secondary, macos_ord_tui, macos_vscode_extension]",
             "if: always() && !cancelled()",
         ):
             self.assertIn(snippet, macos_body)
@@ -487,6 +487,8 @@ class CiScopeMacosContractsMixin:
             "SCOPE_SKIP": "false",
             "SCOPE_MACOS_RUST": "true",
             "SCOPE_MACOS_SPECIFIC": "false",
+            "SCOPE_ORD_TUI": "false",
+            "SCOPE_VSCODE_EXTENSION": "false",
             "SCOPE_CACHE_PRUNING": "false",
             "SCOPE_FAULT": "true",
             "SCOPE_NO_DEFAULT": "true",
@@ -499,6 +501,8 @@ class CiScopeMacosContractsMixin:
             "MACOS_PR_CORE_SHARD_RESULT": "skipped",
             "MACOS_SHARD_RESULT": "success",
             "MACOS_SECONDARY_RESULT": "success",
+            "MACOS_ORD_TUI_RESULT": "skipped",
+            "MACOS_VSCODE_EXTENSION_RESULT": "skipped",
         }
         for case_name, overrides, expected_rc in (
             ("all_pass", {}, 0),

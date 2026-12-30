@@ -55,6 +55,7 @@ pub(super) fn record_scan_returning_context_with_batch(
 ) -> Result<(SnapshotReport, WcState, Option<SnapshotTreeState>), CliError> {
     let RevisionScan {
         changed,
+        created,
         mut state,
         save_state,
         state_delta,
@@ -65,6 +66,11 @@ pub(super) fn record_scan_returning_context_with_batch(
 
     let did_change = changed.is_some();
     if let Some((view, rev)) = changed {
+        let created_slice = if created.is_empty() {
+            std::slice::from_ref(&rev)
+        } else {
+            created.as_slice()
+        };
         #[cfg(target_os = "linux")]
         if snapshot_paths_same_dev(repo)
             && let Some(batch) = batch
@@ -73,7 +79,7 @@ pub(super) fn record_scan_returning_context_with_batch(
             let pending = PendingOp {
                 op_type: op_type::SNAPSHOT,
                 view: &view,
-                created: std::slice::from_ref(&rev),
+                created: created_slice,
                 second_input: None,
             };
             let (mut op_ids, syncfs_used) = record_batch_coalesced_with_op_ids(
@@ -105,7 +111,7 @@ pub(super) fn record_scan_returning_context_with_batch(
             signer.resolve()?,
             op_type::SNAPSHOT,
             &view,
-            std::slice::from_ref(&rev),
+            created_slice,
             None,
         )?);
     } else if let Some(batch) = batch {

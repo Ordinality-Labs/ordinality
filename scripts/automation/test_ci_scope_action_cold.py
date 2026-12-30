@@ -261,7 +261,6 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
                 "LINUX_STATIC_RESULT": "skipped",
                 "LINUX_SECONDARY_RESULT": "skipped",
                 "LINUX_SHARD_RESULT": "skipped",
-                "LINUX_REFUSALS_RESULT": "skipped",
                 "LINUX_SIGN_ACTION_RESULT": "skipped",
                 "LINUX_SIGN_ACTION_COLD_RESULT": "skipped",
                 "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",

@@ -1,11 +1,11 @@
 //! Multi-forge adapter trait and shared types for pull/merge request workflows.
-//!
-//! Authentication and network transport are delegated exclusively to external
-//! forge CLIs (`gh` via `ORD_GH`, `glab` via `ORD_GLAB`, `tea` via `ORD_TEA`,
-//! `az` via `ORD_AZ`) with interactive prompts disabled. No HTTP client crate
-//! or credential store is linked.
+//! Authentication and network transport are delegated to external forge CLIs
+//! (`gh`/`ORD_GH`, `glab`/`ORD_GLAB`, `tea`/`ORD_TEA`, `az`/`ORD_AZ`), non-interactive,
+//! with no HTTP client crate or credential store linked.
 
 pub(crate) mod azure;
+pub(crate) mod azure_api;
+pub(crate) mod azure_parse;
 #[cfg(test)]
 mod azure_tests;
 #[cfg(test)]

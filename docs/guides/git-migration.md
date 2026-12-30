@@ -80,13 +80,15 @@ In Ordinality, every state change is recorded as a signed operation in
 | Git command | Ordinality (`ord`) equivalent | Notes |
 | --- | --- | --- |
 | `git init` | `ord init` | Creates `.ord` colocated with `.git` (pass `--no-git` for standalone). |
-| `git clone <url>` | `ord clone <url>` | Clones via Git and initializes `.ord` colocation in one step (also `ord git clone`). |
+| `git clone <url>` | `ord clone <url>` | Clones via Git and initializes `.ord` colocation in one step (also `ord git clone`; supports `--filter=blob:none --sparse` with deferred promisor objects that avoid fetching out-of-cone blobs). |
 | `git fetch` | `ord fetch` | Fetches from Git remote and imports remote-tracking refs into `ord` (also `ord git fetch`). |
-| `git pull` | `ord pull` | Fast-forward-only by default; supports `--rebase`, `--merge`, `--stack`, and `--dry-run`. |
+| `git pull` | `ord pull` | Fast-forward-only by default; supports `--rebase`, `--merge`, `--stack`, and `--dry-run` (opt-in `git.auto_sync_lfs` / `git.auto_sync_submodules` preferences sync LFS/submodules automatically). |
 | `git push` | `ord push` | Exports local `ord` revisions to `.git` and pushes (also `ord git push`; supports `--stack`, `-u`, `-f`, `-n`). |
 | `git remote ...` | `ord git remote <list\|add\|remove\|rename\|set-url\|show>` | Lists or manages colocated Git remotes and syncs remote-tracking refs (bare `ord git remote` lists remotes). |
 | `git worktree add <dir>` | `ord workspace add <dir>` | Creates a linked working copy sharing one `.ord` object store and oplog. |
-| `git sparse-checkout ...` | `ord git sparse <init\|set\|add\|list\|disable>` | Manages colocated Git sparse-checkout patterns. |
+| `git sparse-checkout ...` | `ord git sparse <init\|set\|add\|list\|disable>` | Manages colocated Git sparse-checkout patterns and batch-hydrates newly included promisor blobs on demand. |
+| `git lfs ...` | `ord git lfs <pull\|fetch\|push\|checkout\|status\|track\|untrack\|ls-files\|migrate\|prune>` | Delegates Git LFS operations and syncs Ordinality (set `ord config set git.auto_sync_lfs true` to auto-run `git lfs pull` after `ord switch` and `ord pull`). |
+| `git submodule ...` | `ord git submodule <init\|update\|sync\|status\|add\|deinit\|foreach\|set-url>` | Delegates Git submodule operations and syncs Ordinality (set `ord config set git.auto_sync_submodules true` to auto-run `git submodule update --init --recursive` after `ord switch` and `ord pull`). |
 
 ### Everyday editing and inspection
 
@@ -111,9 +113,9 @@ In Ordinality, every state change is recorded as a signed operation in
 | --- | --- | --- |
 | `git branch` | `ord branch list` | Lists signed branches synced with colocated Git `refs/heads/*` (pass `-v` for upstream tracking status). |
 | `git branch <name>` | `ord branch create <name> [--track <upstream>]` | Creates a branch and optionally configures upstream tracking (also aliased as `ord bookmark`). |
-| `git branch -m [<old>] <new>` | `ord branch rename [<old>] <new> [-f\|--force]` | Renames a local branch (defaults to active branch), updates `.ord/head`, and migrates `[branch "<old>"]` in colocated `.git/config`. `ord undo` restores the signed branch name and `.ord/head`, but does not revert external `.git/config` tracking edits. |
-| `git branch -u <upstream> [<branch>]` | `ord branch track <upstream> [<branch>]` | Configures `branch.<name>.remote` and `branch.<name>.merge` in colocated `.git/config` (outside the signed oplog; not reverted by `ord undo`). |
-| `git branch --unset-upstream [<branch>]` | `ord branch untrack [<branch>]` | Clears upstream tracking config for a branch in colocated `.git/config`. |
+| `git branch -m [<old>] <new>` | `ord branch rename [<old>] <new> [-f\|--force]` | Renames a local branch (defaults to active branch), updates `.ord/head`, and migrates `[branch "<old>"]` in colocated `.git/config`. Records local tracking transitions so `ord undo` and `ord redo` restore the signed branch name, `.ord/head`, and `.git/config` tracking. |
+| `git branch -u <upstream> [<branch>]` | `ord branch track <upstream> [<branch>]` | Configures `branch.<name>.remote` and `branch.<name>.merge` in colocated `.git/config`, recording a signed branch operation and local tracking transition restored by `ord undo` and `ord redo`. |
+| `git branch --unset-upstream [<branch>]` | `ord branch untrack [<branch>]` | Clears upstream tracking config for a branch in colocated `.git/config`, recording a signed branch operation and local tracking transition restored by `ord undo` and `ord redo`. |
 | `git switch <branch>` / `git checkout -b <name> --track <upstream>` | `ord switch <branch>` / `ord switch -c <name> --track <upstream>` | Updates working copy, `.ord/head`, colocated Git `HEAD`, and optional upstream tracking (alias `checkout`). |
 | `git tag <name>` | `ord tag set <name>` | Creates lightweight tags synced with `refs/tags/*`. |
 | `git stash push` / `git stash pop` | `ord stash push` / `ord stash pop` | Signed stashes (`push`, `list`, `show`, `apply`, `pop`, `drop`, `clear`); see also `ord shelve`. |

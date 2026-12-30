@@ -152,6 +152,10 @@ pub struct ResolveArgs {
     #[arg(long, value_name = "SIDE", conflicts_with_all = ["list", "show", "extract", "side", "mark_resolved", "tool", "cache_list", "cache_clear"])]
     pub take: Option<ConflictSideArg>,
 
+    /// Resolve only the Nth conflict hunk (1-based) in a working-copy text conflict (requires --take).
+    #[arg(long, value_name = "N", requires = "take", conflicts_with_all = ["list", "show", "extract", "side", "mark_resolved", "tool", "cache_list", "cache_clear"])]
+    pub hunk: Option<usize>,
+
     /// Resolve the given conflicted paths using their current on-disk state.
     #[arg(long, conflicts_with_all = ["list", "show", "extract", "side", "take", "tool", "cache_list", "cache_clear"])]
     pub mark_resolved: bool,
@@ -213,26 +217,7 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
         return extract_side(ctx, rev_expr, dest, side, &args.paths, ctx.is_json());
     }
     if let Some(side) = args.take {
-        if args.dry_run {
-            return dry_run::apply_resolution_dry_run(
-                ctx,
-                rev_expr,
-                args.force,
-                args.all,
-                &args.paths,
-                ResolutionMode::Take(side),
-                ctx.is_json(),
-            );
-        }
-        return apply_resolution(
-            ctx,
-            rev_expr,
-            args.force,
-            args.all,
-            &args.paths,
-            ResolutionMode::Take(side),
-            ctx.is_json(),
-        );
+        return hunk::dispatch_take(args, ctx, rev_expr, side);
     }
     if args.mark_resolved {
         let mode = ResolutionMode::MarkResolved {
@@ -314,16 +299,7 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         drop(repo);
     }
-    if rev_expr.is_some() {
-        let mut out = render_conflict_list(ctx, rev_expr, &args.paths)?;
-        let style = ctx.presentation().style();
-        out.push_str(&format!(
-            "{} interactive resolve targets `@` only; pass --take, --show, or --tool with -r\n",
-            style.warning("note:"),
-        ));
-        return write_stdout(ctx, &out);
-    }
-    resolve_interactive(ctx, args.force, &args.paths)
+    resolve_interactive(ctx, rev_expr, args.force, &args.paths)
 }
 
 /// Disambiguates `ord resolve --tool <path>` from `ord resolve --tool <TOOL> <path>`.
@@ -418,8 +394,6 @@ fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>, as_json: bool) -> Re
     let out = json_output::format_list_json(&target.rev_id, target.is_wc, &items);
     write_stdout(ctx, &out)
 }
-
-use json_output::write_conflict_summary_fields;
 
 fn load_working_copy(repo: &Repo, idx: &OpIndex) -> Result<TargetRevision, CliError> {
     load_target_revision(repo, idx, None)
@@ -1673,12 +1647,15 @@ use extract::{
 #[cfg(test)]
 use extract::{disk_path_for_platform, extract_tree_for_platform, DiskPathPlatform};
 mod format;
+mod hunk;
 mod interactive;
+mod interactive_hunk;
 #[cfg(test)]
 use interactive::resolve_interactive_in;
 use interactive::{resolve_interactive, show_conflicts};
 
 mod json_output;
+mod preview_style;
 mod tool_mode;
 use tool_mode::{resolve_configured_tool, resolve_tool_entry_kind, validate_tool_conflict};
 #[cfg(test)]

@@ -1,5 +1,6 @@
 //! Reusable modal state types for `ord-tui` prompts, pickers, and dry-run confirmations.
 
+use crate::client_ext::{GitPullOptions, GitPushOptions, SplitOptions};
 use crate::model::UndoPlanData;
 use crate::worker::{CancelSlot, RequestId};
 
@@ -262,6 +263,9 @@ pub enum PromptAction {
     LogRevset,
     SquashDest { source: String },
     RebaseDest { revision: String },
+    MergeRevsets,
+    SplitPaths { revision: String },
+    StashPushMessage,
     PrCreateTitle { stack: bool, draft: bool },
 }
 
@@ -305,7 +309,10 @@ pub enum PickerAction {
     SwitchBranch,
     SwitchDirtyStrategy { target: String },
     DeleteBranch,
-    ResolveTakeSide { path: String },
+    ResolveTakeSide { path: String, hunk: Option<usize> },
+    GitMenu,
+    StashMenu,
+    StashSelect { op: String },
     PullMode,
     PushMode,
     PrCreateMode,
@@ -370,9 +377,30 @@ pub enum ConfirmAction {
     ResolveTake {
         path: String,
         side: String,
+        hunk: Option<usize>,
     },
     ResolveMarkResolved {
         path: String,
+    },
+    GitColocate,
+    GitPull {
+        options: GitPullOptions,
+    },
+    GitPushOpts {
+        options: GitPushOptions,
+    },
+    Merge {
+        revsets: Vec<String>,
+    },
+    Split {
+        options: SplitOptions,
+    },
+    Revert {
+        revsets: Vec<String>,
+    },
+    Clean,
+    StashDrop {
+        target: String,
     },
     Pull {
         stack: bool,

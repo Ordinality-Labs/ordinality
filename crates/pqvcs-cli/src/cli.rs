@@ -19,6 +19,8 @@ mod complete;
 #[cfg(test)]
 mod complete_coverage_tests;
 #[cfg(test)]
+mod complete_resolve_fix_pr_tests;
+#[cfg(test)]
 mod complete_tests;
 mod dispatch;
 mod early_error;
@@ -68,10 +70,12 @@ use crate::commands::bundle::{self, BundleCommand};
 use crate::commands::clean::{self, CleanArgs};
 use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand};
+use crate::commands::context;
 use crate::commands::describe::{self, DescribeArgs};
 use crate::commands::diff::{self, DiffArgs};
 use crate::commands::doctor::{self, DoctorArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
+use crate::commands::edit::{self, EditArgs};
 use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
 use crate::commands::fix::{self, FixArgs};
@@ -114,6 +118,7 @@ use crate::commands::{cherry_pick, revert, CherryPickArgs, RevertArgs};
 use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext};
 use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
+use pqvcs_cli_inspect::commands::context::ContextArgs;
 use pqvcs_cli_mutate::commands::sparse::{self, SparseCommand};
 
 #[cfg(test)]
@@ -233,6 +238,8 @@ enum Command {
     Push(PushArgs),
     /// Show what changed in the working copy.
     Status(StatusArgs),
+    /// Show a read-only, budget-capped repository orientation packet.
+    Context(ContextArgs),
     /// Show line-level changes in the working copy or between revisions.
     Diff(DiffArgs),
     /// Show revision metadata, signer provenance, and diff output.
@@ -248,6 +255,8 @@ enum Command {
     /// Switch the working copy onto a branch or revision.
     #[command(visible_alias = "checkout")]
     Switch(SwitchArgs),
+    /// Position the working copy directly on a revision for in-place editing.
+    Edit(EditArgs),
     /// Step the working-copy parent forward to a child revision.
     Next(StepArgs),
     /// Step the working-copy parent backward to a parent revision.
@@ -526,12 +535,14 @@ fn run_with_sinks(
         Command::Pull(a) => git::pull_top(a, &ctx),
         Command::Push(a) => git::push_top(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
+        Command::Context(a) => context::context(a, &ctx),
         Command::Diff(a) => diff::diff(a, &ctx),
         Command::Show(a) => show::show(a, &ctx),
         Command::RangeDiff(a) => range_diff::range_diff(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
         Command::Branch(a) => branch::branch(a, &ctx),
         Command::Switch(a) => switch::switch(a, &ctx),
+        Command::Edit(a) => edit::edit(a, &ctx),
         Command::Next(a) => step::next(a, &ctx),
         Command::Prev(a) => step::prev(a, &ctx),
         Command::Stash(a) => stash::stash(a, &ctx),

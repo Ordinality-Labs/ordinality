@@ -15,6 +15,7 @@
 //! read-only doctor scan after repairs complete.
 
 mod apply;
+mod write_apply;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
@@ -23,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_cli_runtime::term::ProgressReporter;
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel_store::{PackIndexIssue, PackIndexIssueKind};
+use pqvcs_kernel_store::PackIndexIssue;
 
 use self::apply::{apply_repair, ApplyOutcome};
 use super::super::bridge_config::{
@@ -39,7 +40,7 @@ use crate::git::index::lock as git_index_lock;
 use crate::helpers::load_view;
 use crate::json::Json;
 use crate::ops::OpIndex;
-use crate::repo::{LockMode, LockProbeStatus, Repo};
+use crate::repo::{LockProbeStatus, Repo};
 
 const SHORT_ID_LEN: usize = 8;
 
@@ -73,6 +74,14 @@ enum PlannedRepair {
         source: BridgeConfigSource,
         reason: String,
     },
+    ResumeInterruptedCheckout,
+    ResumeInterruptedGitExport,
+    CloseDeadAgentRun {
+        run_hex: String,
+    },
+    PruneStaleGitTracking {
+        branch: String,
+    },
 }
 
 impl PlannedRepair {
@@ -91,6 +100,10 @@ impl PlannedRepair {
                 .map(|name| format!(".ord/objects/packs/{}", escape(name.as_encoded_bytes())))
                 .unwrap_or_else(|| escape(idx_path.as_os_str().as_encoded_bytes())),
             Self::ReconstructBridgeConfig { .. } => ".ord/git/config".to_owned(),
+            Self::ResumeInterruptedCheckout => crate::wc::checkout::MARKER.to_owned(),
+            Self::ResumeInterruptedGitExport => crate::git::sync::MARKER.to_owned(),
+            Self::CloseDeadAgentRun { run_hex } => short_hex(run_hex).to_owned(),
+            Self::PruneStaleGitTracking { branch } => orphan::stale_tracking_id(branch),
         }
     }
 
@@ -102,6 +115,10 @@ impl PlannedRepair {
             Self::MissingLinkedWorkspace { .. } => "missing_linked_workspace",
             Self::RebuildPackIndex { .. } => "rebuild_pack_index",
             Self::ReconstructBridgeConfig { .. } => "reconstruct_bridge_config",
+            Self::ResumeInterruptedCheckout => "resume_interrupted_checkout",
+            Self::ResumeInterruptedGitExport => "resume_interrupted_git_export",
+            Self::CloseDeadAgentRun { .. } => "close_dead_agent_run",
+            Self::PruneStaleGitTracking { .. } => "prune_stale_git_tracking",
         }
     }
 
@@ -135,6 +152,19 @@ impl PlannedRepair {
                 "back up and reconstruct .ord/git/config (object_format = {}, verified from {}; {reason})",
                 bridge_format_name(expected.object_format),
                 source.label(),
+            ),
+            Self::ResumeInterruptedCheckout => {
+                "resume interrupted checkout (.ord/checkout-pending)".to_owned()
+            }
+            Self::ResumeInterruptedGitExport => {
+                "resume interrupted Git export (.ord/git/export-pending)".to_owned()
+            }
+            Self::CloseDeadAgentRun { run_hex } => {
+                format!("close dead agent run {}", short_hex(run_hex))
+            }
+            Self::PruneStaleGitTracking { branch } => format!(
+                "remove stale Git tracking config for deleted branch '{}'",
+                escape(branch.as_bytes()),
             ),
         }
     }
@@ -346,14 +376,14 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
     let mut repaired = Vec::new();
     let mut skipped = plan.skipped;
     let planned = plan.repairable.clone();
-    let mut pack_repairs = Vec::new();
+    let mut write_repairs = Vec::new();
     let total_repairs = u64::try_from(plan.repairable.len()).unwrap_or(u64::MAX);
     let mut completed_repairs: u64 = 0;
     progress.phase_with_count("applying repairs...", 0, Some(total_repairs));
 
     for item in &plan.repairable {
-        if matches!(item, PlannedRepair::RebuildPackIndex { .. }) {
-            pack_repairs.push(item.clone());
+        if write_apply::is_write_lock_repair(item) {
+            write_repairs.push(item.clone());
             continue;
         }
         match apply_repair(item, repo)? {
@@ -377,29 +407,18 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
     }
 
     // Drop the initial non-blocking Repo handle before acquiring a write lock
-    // for pack index rebuilds or re-running the trailing read-only doctor scan.
+    // for write-lock repairs or re-running the trailing read-only doctor scan.
     drop(snapshot);
 
-    if !pack_repairs.is_empty() {
-        progress.phase_with_count(
-            "rebuilding pack indexes...",
-            completed_repairs,
-            Some(total_repairs),
-        );
-        let write_repo = ctx.open_repo(LockMode::Write)?;
-        for item in &pack_repairs {
-            if let PlannedRepair::RebuildPackIndex { pack_path, .. } = item {
-                write_repo.store().rebuild_pack_index(pack_path)?;
-                repaired.push(AppliedItem {
-                    id: item.id(),
-                    kind: item.kind(),
-                    action: item.action(),
-                });
-                completed_repairs = completed_repairs.saturating_add(1);
-                progress.set_count(completed_repairs, Some(total_repairs));
-            }
-        }
-    }
+    write_apply::apply_write_lock_repairs(
+        ctx,
+        &write_repairs,
+        &mut repaired,
+        &mut skipped,
+        &mut completed_repairs,
+        total_repairs,
+        &mut progress,
+    )?;
 
     let after: DoctorSnapshot = collect_diagnostics(ctx, Some(&mut progress));
     progress.finish();
@@ -411,69 +430,6 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
         skipped,
     };
     emit_report(ctx, &after, Some(&summary), args.strict)
-}
-
-fn add_pack_index_repairs(
-    plan: &mut RepairPlan,
-    lock_status: LockProbeStatus,
-    pack_index_issues: &[PackIndexIssue],
-) {
-    for issue in pack_index_issues {
-        let reason = match &issue.kind {
-            PackIndexIssueKind::CorruptIndex { reason } => reason.clone(),
-            PackIndexIssueKind::MissingIndex => "missing pack index".to_owned(),
-        };
-        let item = PlannedRepair::RebuildPackIndex {
-            pack_path: issue.pack_path.clone(),
-            idx_path: issue.idx_path.clone(),
-            reason,
-        };
-        if lock_status == LockProbeStatus::WriterActive {
-            plan.skipped.push(SkippedItem {
-                id: item.id(),
-                reason: "refused: active ord writer holds .ord/lock".to_owned(),
-                next: "wait for the active ord process to finish, then re-run 'ord doctor --fix'"
-                    .to_owned(),
-            });
-        } else {
-            plan.repairable.push(item);
-        }
-    }
-}
-
-fn add_bridge_config_repair(
-    plan: &mut RepairPlan,
-    lock_status: LockProbeStatus,
-    bridge_config: Option<&BridgeConfigInspection>,
-) {
-    match bridge_config {
-        Some(BridgeConfigInspection::Repairable(info)) => {
-            if lock_status == LockProbeStatus::WriterActive {
-                plan.skipped.push(SkippedItem {
-                    id: ".ord/git/config".to_owned(),
-                    reason: "refused: active ord writer holds .ord/lock".to_owned(),
-                    next:
-                        "wait for the active ord process to finish, then re-run 'ord doctor --fix'"
-                            .to_owned(),
-                });
-            } else {
-                plan.repairable
-                    .push(PlannedRepair::ReconstructBridgeConfig {
-                        expected: info.expected,
-                        source: info.source,
-                        reason: info.reason.clone(),
-                    });
-            }
-        }
-        Some(BridgeConfigInspection::Unrepairable(info)) => {
-            plan.skipped.push(SkippedItem {
-                id: ".ord/git/config".to_owned(),
-                reason: format!("refused: {}", info.refusal_reason),
-                next: info.next.clone(),
-            });
-        }
-        Some(BridgeConfigInspection::Absent | BridgeConfigInspection::Valid(_)) | None => {}
-    }
 }
 
 fn build_repair_plan(
@@ -675,10 +631,10 @@ fn build_repair_plan(
     }
 
     // 5. Corrupt or missing pack indexes — index-independent (rebuilt under LockMode::Write).
-    add_pack_index_repairs(&mut plan, lock_status, pack_index_issues);
+    write_apply::add_pack_index_repairs(&mut plan, lock_status, pack_index_issues);
 
     // 5b. Corrupt `.ord/git/config` bridge metadata.
-    add_bridge_config_repair(&mut plan, lock_status, bridge_config);
+    write_apply::add_bridge_config_repair(&mut plan, lock_status, bridge_config);
 
     let idx = match idx {
         Ok(idx) => idx,
@@ -783,6 +739,13 @@ fn build_repair_plan(
             }
         }
     }
+
+    // 6b. Valid interrupted checkout and Git export markers, dead agent runs,
+    //     and orphaned `.git/config` branch tracking sections (repaired under LockMode::Write).
+    write_apply::plan_interrupted_checkout(repo, lock_status, &mut plan, &mut handled_ids);
+    write_apply::plan_interrupted_git_export(repo, lock_status, &mut plan, &mut handled_ids);
+    write_apply::plan_dead_agent_runs(repo, idx, lock_status, &mut plan, &mut handled_ids);
+    write_apply::plan_stale_git_tracking(repo, idx, lock_status, &mut plan, &mut handled_ids);
 
     // 7. Any remaining non-auto-repairable orphan items.
     if let Some(report) = report {

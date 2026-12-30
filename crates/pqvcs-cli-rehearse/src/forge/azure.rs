@@ -2,16 +2,27 @@
 
 use std::process::{Command, Stdio};
 
-use pqvcs_kernel::json::JsonValue as Value;
-
 use crate::error::CliError;
+use crate::forge::azure_api::{
+    build_create_thread_args, build_log_content_args, build_logs_list_args, build_policy_list_args,
+    build_pr_iteration_changes_args, build_pr_iterations_args, build_pr_statuses_args,
+    build_pr_threads_list_args, build_reply_thread_args, build_resolve_thread_args,
+    build_reviewer_list_args, inline_thread_payload, reply_thread_payload, resolve_thread_payload,
+    top_level_thread_payload, TempPayloadFile,
+};
+use crate::forge::azure_parse::{
+    extract_build_id_from_url, parse_az_build_log_content, parse_az_iteration_changes_to_diff,
+    parse_az_latest_build_log_id, parse_az_latest_iteration_id, parse_az_policy_checks_json,
+    parse_az_pr_list_json, parse_az_pr_statuses_json, parse_az_pr_view_json, parse_az_reviews,
+};
 use crate::forge::{
-    parse_forge_json, require_capability, validate_branch_name, validate_handle,
-    validate_list_state, validate_pr_number, ChangeRequestSummary, ChangeRequestView, CheckStatus,
-    CloseChangeRequest, CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeCapabilities,
-    ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeMethod,
-    MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
-    ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest, ThreadReplyRequest,
+    require_capability, validate_branch_name, validate_handle, validate_line_number,
+    validate_list_state, validate_numeric_id, validate_pr_number, validate_review_path,
+    validate_thread_id, ChangeRequestSummary, ChangeRequestView, CheckStatus, CloseChangeRequest,
+    CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeCapabilities, ForgeKind,
+    ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeMethod, MergeRequestOptions,
+    PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest, ResolveThreadRequest, ReviewAction,
+    ReviewFeedback, ReviewRequest, ThreadReplyRequest,
 };
 
 /// Environment variable overriding the `az` executable (used in tests and custom installs).
@@ -50,7 +61,7 @@ impl AzureDevOpsAdapter {
     }
 }
 
-fn split_azdo_repo(target: &ForgeTarget) -> Result<(String, String, String), CliError> {
+pub(super) fn split_azdo_repo(target: &ForgeTarget) -> Result<(String, String, String), CliError> {
     let mut parts = target.repo.split('/');
     let (Some(org), Some(project), Some(repo), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
@@ -71,13 +82,13 @@ fn split_azdo_repo(target: &ForgeTarget) -> Result<(String, String, String), Cli
 impl ForgeAdapter for AzureDevOpsAdapter {
     fn capabilities(&self) -> ForgeCapabilities {
         ForgeCapabilities {
-            checks: false,
-            reviews: false,
-            inline_comments: false,
-            thread_actions: false,
+            checks: true,
+            reviews: true,
+            inline_comments: true,
+            thread_actions: true,
             merge_queue: false,
             draft_toggle: true,
-            diff: false,
+            diff: true,
             edit: true,
         }
     }
@@ -125,9 +136,15 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         parse_az_pr_view_json(&stdout)
     }
 
-    fn diff(&self, _target: &ForgeTarget, _number: u64) -> Result<String, CliError> {
-        require_capability(ForgeKind::AzureDevOps, self.capabilities().diff, "pr diff")
-            .map(|()| String::new())
+    fn diff(&self, target: &ForgeTarget, number: u64) -> Result<String, CliError> {
+        target.validate()?;
+        validate_pr_number(number)?;
+        let iter_args = build_pr_iterations_args(target, number)?;
+        let iter_stdout = self.run(&iter_args)?;
+        let latest_id = parse_az_latest_iteration_id(&iter_stdout)?;
+        let changes_args = build_pr_iteration_changes_args(target, number, latest_id)?;
+        let changes_stdout = self.run(&changes_args)?;
+        parse_az_iteration_changes_to_diff(&changes_stdout)
     }
 
     fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError> {
@@ -140,16 +157,24 @@ impl ForgeAdapter for AzureDevOpsAdapter {
 
     fn checks(
         &self,
-        _target: &ForgeTarget,
-        _number: u64,
-        _required_only: bool,
+        target: &ForgeTarget,
+        number: u64,
+        required_only: bool,
     ) -> Result<Vec<CheckStatus>, CliError> {
-        require_capability(
-            ForgeKind::AzureDevOps,
-            self.capabilities().checks,
-            "pr checks",
-        )
-        .map(|()| Vec::new())
+        target.validate()?;
+        validate_pr_number(number)?;
+        let policy_args = build_policy_list_args(target, number)?;
+        let policy_stdout = self.run(&policy_args)?;
+        let mut items = parse_az_policy_checks_json(&policy_stdout)?;
+
+        let status_args = build_pr_statuses_args(target, number)?;
+        let status_stdout = self.run(&status_args)?;
+        items.extend(parse_az_pr_statuses_json(&status_stdout)?);
+
+        if required_only {
+            items.retain(|c| c.required != Some(false));
+        }
+        Ok(items)
     }
 
     fn create(
@@ -247,71 +272,160 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         &self,
         target: &ForgeTarget,
         request: &ReviewRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
-        if request.path.is_some() || request.line.is_some() {
-            require_capability(
-                ForgeKind::AzureDevOps,
-                self.capabilities().inline_comments,
-                "inline review comments",
-            )?;
+        if let Some(path) = request.path.as_deref() {
+            validate_review_path(path)?;
+        }
+        if let Some(line) = request.line {
+            validate_line_number(line)?;
+        }
+        if let Some(id) = request.reply_to.as_deref() {
+            validate_thread_id(id)?;
+        }
+        if let Some(id) = request.resolve.as_deref() {
+            validate_thread_id(id)?;
+        }
+        if let Some(id) = request.unresolve.as_deref() {
+            validate_thread_id(id)?;
         }
         if request.reply_to.is_some() || request.resolve.is_some() || request.unresolve.is_some() {
-            require_capability(
-                ForgeKind::AzureDevOps,
-                self.capabilities().thread_actions,
-                "review thread actions",
-            )?;
+            if let Some(id) = request.reply_to.as_deref() {
+                let reply_req = ThreadReplyRequest {
+                    number: request.number,
+                    thread_id: id.to_owned(),
+                    body: request.body.clone().unwrap_or_default(),
+                };
+                self.reply_thread(target, &reply_req, approval)?;
+            }
+            if let Some(id) = request.resolve.as_deref() {
+                let resolve_req = ResolveThreadRequest {
+                    number: request.number,
+                    thread_id: id.to_owned(),
+                    resolved: true,
+                };
+                self.set_thread_resolved(target, &resolve_req, approval)?;
+            }
+            if let Some(id) = request.unresolve.as_deref() {
+                let unresolve_req = ResolveThreadRequest {
+                    number: request.number,
+                    thread_id: id.to_owned(),
+                    resolved: false,
+                };
+                self.set_thread_resolved(target, &unresolve_req, approval)?;
+            }
+            return Ok(());
+        }
+        if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
+            let body = request.body.as_deref().unwrap_or_default();
+            let payload = TempPayloadFile::create(&inline_thread_payload(path, line, body))?;
+            let payload_path = payload.as_str();
+            let args = build_create_thread_args(target, request.number, Some(&payload_path))?;
+            let _ = self.run(&args)?;
+            if matches!(
+                request.action,
+                ReviewAction::Approve | ReviewAction::RequestChanges
+            ) {
+                let vote_args = build_review_args(target, request)?;
+                let _ = self.run(&vote_args)?;
+            }
+            return Ok(());
+        }
+        if request.action == ReviewAction::Comment
+            && let Some(body) = request.body.as_deref().filter(|b| !b.trim().is_empty())
+        {
+            let payload = TempPayloadFile::create(&top_level_thread_payload(body))?;
+            let payload_path = payload.as_str();
+            let args = build_create_thread_args(target, request.number, Some(&payload_path))?;
+            let _ = self.run(&args)?;
+            return Ok(());
         }
         let args = build_review_args(target, request)?;
         let _ = self.run(&args)?;
+        if matches!(
+            request.action,
+            ReviewAction::Approve | ReviewAction::RequestChanges
+        ) && let Some(body) = request.body.as_deref().filter(|b| !b.trim().is_empty())
+        {
+            let payload = TempPayloadFile::create(&top_level_thread_payload(body))?;
+            let payload_path = payload.as_str();
+            let comment_args =
+                build_create_thread_args(target, request.number, Some(&payload_path))?;
+            let _ = self.run(&comment_args)?;
+        }
         Ok(())
     }
 
-    fn reviews(&self, _target: &ForgeTarget, _number: u64) -> Result<ReviewFeedback, CliError> {
-        require_capability(
-            ForgeKind::AzureDevOps,
-            self.capabilities().reviews,
-            "pr comments",
-        )
-        .map(|()| ReviewFeedback::default())
+    fn reviews(&self, target: &ForgeTarget, number: u64) -> Result<ReviewFeedback, CliError> {
+        target.validate()?;
+        validate_pr_number(number)?;
+        let reviewer_args = build_reviewer_list_args(target, number)?;
+        let reviewers_stdout = self.run(&reviewer_args)?;
+        let threads_args = build_pr_threads_list_args(target, number)?;
+        let threads_stdout = self.run(&threads_args)?;
+        parse_az_reviews(&reviewers_stdout, &threads_stdout)
     }
 
     fn reply_thread(
         &self,
-        _target: &ForgeTarget,
-        _request: &ThreadReplyRequest,
+        target: &ForgeTarget,
+        request: &ThreadReplyRequest,
         _approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
-        require_capability(
-            ForgeKind::AzureDevOps,
-            self.capabilities().thread_actions,
-            "pr reply",
-        )
+        target.validate()?;
+        validate_pr_number(request.number)?;
+        validate_thread_id(&request.thread_id)?;
+        if request.body.trim().is_empty() {
+            return Err(CliError::Forge(
+                "reply requires a non-empty --body <TEXT>".to_owned(),
+            ));
+        }
+        let payload = TempPayloadFile::create(&reply_thread_payload(&request.body))?;
+        let payload_path = payload.as_str();
+        let args = build_reply_thread_args(target, request, Some(&payload_path))?;
+        let _ = self.run(&args)?;
+        Ok(())
     }
 
     fn set_thread_resolved(
         &self,
-        _target: &ForgeTarget,
-        _request: &ResolveThreadRequest,
+        target: &ForgeTarget,
+        request: &ResolveThreadRequest,
         _approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
-        require_capability(
-            ForgeKind::AzureDevOps,
-            self.capabilities().thread_actions,
-            "pr resolve-thread",
-        )
+        target.validate()?;
+        validate_pr_number(request.number)?;
+        validate_thread_id(&request.thread_id)?;
+        let payload = TempPayloadFile::create(&resolve_thread_payload(request.resolved))?;
+        let payload_path = payload.as_str();
+        let args = build_resolve_thread_args(target, request, Some(&payload_path))?;
+        let _ = self.run(&args)?;
+        Ok(())
     }
 
-    fn check_logs(&self, _target: &ForgeTarget, _check: &CheckStatus) -> Result<String, CliError> {
-        require_capability(
-            ForgeKind::AzureDevOps,
-            self.capabilities().checks,
-            "pr checks --failed-logs",
-        )
-        .map(|()| String::new())
+    fn check_logs(&self, target: &ForgeTarget, check: &CheckStatus) -> Result<String, CliError> {
+        target.validate()?;
+        let build_id = check
+            .run_id
+            .as_deref()
+            .or(check.job_id.as_deref())
+            .map(str::to_owned)
+            .or_else(|| extract_build_id_from_url(&check.url))
+            .ok_or_else(|| {
+                CliError::Forge(format!(
+                    "no Azure DevOps build id available for check '{}'",
+                    crate::display::escape(check.name.as_bytes())
+                ))
+            })?;
+        validate_numeric_id("build", &build_id)?;
+        let list_args = build_logs_list_args(target, &build_id)?;
+        let list_stdout = self.run(&list_args)?;
+        let log_id = parse_az_latest_build_log_id(&list_stdout)?;
+        let content_args = build_log_content_args(target, &build_id, log_id)?;
+        let content_stdout = self.run(&content_args)?;
+        parse_az_build_log_content(&content_stdout)
     }
 
     fn merge(
@@ -343,9 +457,9 @@ impl ForgeAdapter for AzureDevOpsAdapter {
             PlannedForgeOp::Close(req) => build_close_args(target, req),
             PlannedForgeOp::Reopen(req) => build_reopen_args(target, req),
             PlannedForgeOp::Ready(req) => build_ready_args(target, req),
-            PlannedForgeOp::Review(req) => build_review_args(target, req),
-            PlannedForgeOp::ReplyThread(req) => build_view_args(target, req.number),
-            PlannedForgeOp::ResolveThread(req) => build_view_args(target, req.number),
+            PlannedForgeOp::Review(req) => plan_review_args(target, req),
+            PlannedForgeOp::ReplyThread(req) => build_reply_thread_args(target, req, Some("-")),
+            PlannedForgeOp::ResolveThread(req) => build_resolve_thread_args(target, req, Some("-")),
             PlannedForgeOp::Merge(opts) => build_merge_args(target, opts),
         };
         if let Ok(extra) = planned {
@@ -559,6 +673,46 @@ fn build_ready_args(
     ])
 }
 
+fn plan_review_args(
+    target: &ForgeTarget,
+    request: &ReviewRequest,
+) -> Result<Vec<String>, CliError> {
+    if let Some(id) = request.reply_to.as_deref() {
+        let reply_req = ThreadReplyRequest {
+            number: request.number,
+            thread_id: id.to_owned(),
+            body: request.body.clone().unwrap_or_default(),
+        };
+        return build_reply_thread_args(target, &reply_req, Some("-"));
+    }
+    if let Some(id) = request.resolve.as_deref() {
+        let resolve_req = ResolveThreadRequest {
+            number: request.number,
+            thread_id: id.to_owned(),
+            resolved: true,
+        };
+        return build_resolve_thread_args(target, &resolve_req, Some("-"));
+    }
+    if let Some(id) = request.unresolve.as_deref() {
+        let unresolve_req = ResolveThreadRequest {
+            number: request.number,
+            thread_id: id.to_owned(),
+            resolved: false,
+        };
+        return build_resolve_thread_args(target, &unresolve_req, Some("-"));
+    }
+    if (request.path.is_some() && request.line.is_some())
+        || (request.action == ReviewAction::Comment
+            && request
+                .body
+                .as_deref()
+                .is_some_and(|b| !b.trim().is_empty()))
+    {
+        return build_create_thread_args(target, request.number, Some("-"));
+    }
+    build_review_args(target, request)
+}
+
 fn build_review_args(
     target: &ForgeTarget,
     request: &ReviewRequest,
@@ -616,156 +770,4 @@ fn build_merge_args(
         args.push("true".to_owned());
     }
     Ok(args)
-}
-
-fn strip_heads_prefix(raw: &str) -> String {
-    raw.strip_prefix("refs/heads/").unwrap_or(raw).to_owned()
-}
-
-fn normalize_az_status(raw: &str) -> String {
-    match raw.to_ascii_lowercase().as_str() {
-        "active" => "OPEN".to_owned(),
-        "completed" => "MERGED".to_owned(),
-        "abandoned" => "CLOSED".to_owned(),
-        other => other.to_ascii_uppercase(),
-    }
-}
-
-pub(super) fn parse_az_pr_list_json(stdout: &str) -> Result<Vec<ChangeRequestSummary>, CliError> {
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return Ok(Vec::new());
-    }
-    let value = parse_forge_json(trimmed)?;
-    let items = value
-        .as_array()
-        .ok_or_else(|| CliError::Forge("az repos pr list JSON was not an array".to_owned()))?;
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let obj = item
-            .as_object()
-            .ok_or_else(|| CliError::Forge("az repos pr list item was not an object".to_owned()))?;
-        let number = obj
-            .get("pullRequestId")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| {
-                CliError::Forge("az repos pr list item missing pullRequestId".to_owned())
-            })?;
-        let author = obj
-            .get("createdBy")
-            .and_then(Value::as_object)
-            .and_then(|u| u.get("uniqueName").or_else(|| u.get("displayName")))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let head_oid = obj
-            .get("lastMergeSourceCommit")
-            .and_then(Value::as_object)
-            .and_then(|c| c.get("commitId"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        out.push(ChangeRequestSummary {
-            number,
-            title: obj
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            state: normalize_az_status(
-                obj.get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or("active"),
-            ),
-            author,
-            base_ref: strip_heads_prefix(
-                obj.get("targetRefName")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ),
-            head_ref: strip_heads_prefix(
-                obj.get("sourceRefName")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ),
-            head_oid,
-            url: obj
-                .get("url")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            body: obj
-                .get("description")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        });
-    }
-    Ok(out)
-}
-
-fn parse_az_pr_view_json(stdout: &str) -> Result<ChangeRequestView, CliError> {
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return Err(CliError::Forge(
-            "az returned empty output for pull request view".to_owned(),
-        ));
-    }
-    let value = parse_forge_json(trimmed)?;
-    let obj = value
-        .as_object()
-        .ok_or_else(|| CliError::Forge("az repos pr show JSON was not an object".to_owned()))?;
-    let number = obj
-        .get("pullRequestId")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| CliError::Forge("az repos pr show JSON missing pullRequestId".to_owned()))?;
-    let author = obj
-        .get("createdBy")
-        .and_then(Value::as_object)
-        .and_then(|u| u.get("uniqueName").or_else(|| u.get("displayName")))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let head_oid = obj
-        .get("lastMergeSourceCommit")
-        .and_then(Value::as_object)
-        .and_then(|c| c.get("commitId"))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    Ok(ChangeRequestView {
-        number,
-        title: obj
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        state: normalize_az_status(
-            obj.get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("active"),
-        ),
-        author,
-        base_ref: strip_heads_prefix(
-            obj.get("targetRefName")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-        ),
-        head_ref: strip_heads_prefix(
-            obj.get("sourceRefName")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-        ),
-        head_oid,
-        url: obj
-            .get("url")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        body: obj
-            .get("description")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        is_draft: obj.get("isDraft").and_then(Value::as_bool).unwrap_or(false),
-    })
 }

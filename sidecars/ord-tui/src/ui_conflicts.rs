@@ -3,18 +3,19 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::sanitize::{sanitize_code_line, sanitize_display};
-use crate::ui::{format_list_title, pane_block};
+use crate::ui::{format_list_title, pane_block, record_split_panes, render_tab_list};
 
 pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let panes = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
         .split(area);
+    record_split_panes(app, panes[0], Some(panes[1]));
 
     let filtered = app.filtered_conflict_indices();
     let filter = app.filter_for(Tab::Conflicts);
@@ -79,24 +80,21 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
             .collect()
     };
 
-    let mut list_state = ListState::default();
-    if !filtered.is_empty() {
-        list_state.select(Some(app.conflict_selected));
-    }
     let title = format_list_title(
-        "Active Conflicts (t: Take Side, m: Mark Resolved)",
+        "Active Conflicts (h: Take Hunk, t: Take File, m: Mark Resolved, n/N: Hunk)",
         filter,
         filtered.len(),
         app.conflicts.conflicts.len(),
     );
-    let list = List::new(items)
-        .block(pane_block(title, app.focused_pane == PaneFocus::Left))
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        );
-    frame.render_stateful_widget(list, panes[0], &mut list_state);
+    render_tab_list(
+        frame,
+        app,
+        Tab::Conflicts,
+        panes[0],
+        items,
+        (!filtered.is_empty()).then_some(app.conflict_selected),
+        pane_block(title, app.focused_pane == PaneFocus::Left),
+    );
 
     let mut preview_lines = Vec::new();
     if let Some(entry) = &app.conflict_preview {
@@ -146,6 +144,38 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     sanitize_display(&s.role),
                     sanitize_display(&s.label),
                     sanitize_display(&s.display_summary())
+                )));
+            }
+        }
+        if !entry.hunks.is_empty() {
+            preview_lines.push(Line::from(""));
+            preview_lines.push(Line::from(Span::styled(
+                "Hunks (n/N to select, h to take selected hunk):",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            )));
+            let active_idx = app
+                .conflict_hunk_selected
+                .min(entry.hunks.len().saturating_sub(1));
+            for (idx, h) in entry.hunks.iter().enumerate() {
+                let marker = if idx == active_idx { ">" } else { " " };
+                let style = if idx == active_idx {
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                };
+                preview_lines.push(Line::from(Span::styled(
+                    format!(
+                        "  {marker} Hunk {} (lines {}-{}) [{}]",
+                        h.index,
+                        h.start_line,
+                        h.end_line,
+                        sanitize_display(&h.available_sides.join(", "))
+                    ),
+                    style,
                 )));
             }
         }

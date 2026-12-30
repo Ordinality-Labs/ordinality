@@ -71,7 +71,6 @@ use line_range::{
 };
 use template::LOG_AFTER_HELP;
 
-pub(crate) use format::read_workload;
 pub(super) use format::{
     classify_node, collect_conflicts, empty_format_output, render_export_format,
     render_git_operation, resolve_render_options, ExportInput, GitOperationInfo,
@@ -80,6 +79,7 @@ use format::{
     collect_html_export_files, collect_log_ref_maps, normalize_op_type, render_local_operation,
     ChangeStatus, LogRefMaps, ObservedIdentity,
 };
+pub(crate) use format::{read_delegation, read_workload};
 pub use format::{GraphStyleArg, LogFormat};
 
 pub(crate) use crate::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
@@ -460,8 +460,8 @@ pub(crate) fn print_paged(text: &str, ctx: &RunContext) -> Result<(), CliError> 
     ctx.print_paged(text)
 }
 
-struct OperationDetails {
-    delegation: Option<Vec<u8>>,
+pub(crate) struct OperationDetails {
+    pub(crate) delegation: Option<Vec<u8>>,
     outputs: Vec<ObjectId>,
 }
 
@@ -474,11 +474,11 @@ enum MappingReaderState {
 /// A repository opened for listing: the replayed Operation_Log, plus lazily
 /// loaded per-operation details (Delegation and outputs) fetched on demand.
 pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
-    repo: &'a Repo,
+    pub(crate) repo: &'a Repo,
     pub(crate) store: &'a S,
     pub(crate) idx: &'a OpIndex,
     /// This computer's Device_Key, when it has one.
-    you: Option<KeyId>,
+    pub(crate) you: Option<KeyId>,
     /// Merged user-global and repo-local signer labels and trust state.
     trust: TrustStore,
     /// Lazy per-operation cryptographic verifier used when `--show-signature` is enabled.
@@ -579,26 +579,26 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
     /// Loads and caches the Delegation Entry_ID and outputs for the operation
     /// at `position` on demand.
-    fn operation_details(&mut self, position: usize) -> Result<&OperationDetails, CliError> {
-        if !self.details.contains_key(&position) {
+    pub(crate) fn operation_details(&mut self, pos: usize) -> Result<&OperationDetails, CliError> {
+        if !self.details.contains_key(&pos) {
             let corrupt = || KernelError::Corrupt {
-                index: u64::try_from(position).unwrap_or(u64::MAX),
+                index: u64::try_from(pos).unwrap_or(u64::MAX),
             };
-            let record = self.idx.operation(position).map_err(|err| match err {
+            let record = self.idx.operation(pos).map_err(|err| match err {
                 KernelError::Io(source) => CliError::Kernel(KernelError::Io(source)),
                 _ => corrupt().into(),
             })?;
             self.details.insert(
-                position,
+                pos,
                 OperationDetails {
                     delegation: record.delegation,
                     outputs: record.outputs,
                 },
             );
         }
-        self.details.get(&position).ok_or_else(|| {
+        self.details.get(&pos).ok_or_else(|| {
             KernelError::Corrupt {
-                index: u64::try_from(position).unwrap_or(u64::MAX),
+                index: u64::try_from(pos).unwrap_or(u64::MAX),
             }
             .into()
         })

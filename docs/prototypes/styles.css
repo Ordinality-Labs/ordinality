@@ -1946,6 +1946,8 @@ textarea.hunk-card-editor:focus-visible {
 .meta-link {
   display: inline-flex;
   align-items: center;
+  min-width: var(--target-size-min);
+  min-height: var(--target-size-min);
   padding: 0;
   background: transparent;
   border: none;
@@ -1955,19 +1957,14 @@ textarea.hunk-card-editor:focus-visible {
   text-decoration: none;
 }
 
-.meta-link:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
+.meta-link:hover { text-decoration: underline; text-underline-offset: 2px; }
 
 .meta-link-secondary {
   font-size: 11px;
   color: var(--ink-muted);
 }
 
-.meta-link-secondary:hover {
-  color: var(--accent);
-}
+.meta-link-secondary:hover { color: var(--accent); }
 
 .meta-sep {
   color: var(--border-strong);
@@ -1977,9 +1974,11 @@ textarea.hunk-card-editor:focus-visible {
 .meta-value-btn {
   display: inline-flex;
   align-items: center;
+  min-width: var(--target-size-min);
+  min-height: var(--target-size-min);
   max-width: 100%;
   padding: 1px 4px;
-  margin: -1px -4px;
+  margin: 0;
   background: transparent;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);

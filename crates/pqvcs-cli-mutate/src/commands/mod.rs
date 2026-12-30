@@ -11,6 +11,7 @@ pub mod cherry_pick;
 pub mod clean;
 pub mod describe;
 pub mod duplicate;
+pub mod edit;
 pub mod fix;
 pub mod git;
 pub(crate) mod git_notices;

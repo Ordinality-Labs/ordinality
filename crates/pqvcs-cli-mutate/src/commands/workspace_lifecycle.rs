@@ -2,15 +2,17 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
 use pqvcs_cli_core::workspace_registry;
+use pqvcs_cli_engine::commands::workspace::{
+    primary_root, remove_workspace, RemoveWorkspaceOptions,
+};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Tree, View};
+use pqvcs_kernel::history::View;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -21,13 +23,9 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::binary::Git;
-use crate::git::colocate;
-use crate::helpers::remove_dir_tree_no_follow;
 use crate::json::{self, Json};
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
-use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::scan::scan_revision_with_store;
 
 /// Arguments of `ord workspace root`.
 #[derive(Debug, Args)]
@@ -263,91 +261,39 @@ pub(super) fn remove(args: &WorkspaceRemoveArgs, ctx: &RunContext) -> Result<(),
     let (report, mut bridge) = super::prepare_for_recovery(&repo, &mut idx, &signer, &signer, &[])?;
     print_snapshot_warnings(ctx, &report);
 
-    let view_id = idx
-        .current_view()
-        .cloned()
-        .ok_or(KernelError::InvalidParams(
-            "workspace remove requires the init operation first",
-        ))?;
-    let view = load_view(&repo, &view_id)?;
-    if view.workspace(args.name.as_bytes()).is_none() {
-        return Err(CliError::Workspace(format!(
-            "workspace '{}' does not exist",
-            args.name
-        )));
-    }
-
-    let mut corrupt_root_warning: Option<String> = None;
-    let recorded_root = match workspace_registry::read_workspace_root(repo.dir(), &args.name) {
-        Ok(root) => root,
-        Err(err @ CliError::CorruptLocalMetadata { .. }) if args.force => {
-            let escaped_name = escape(args.name.as_bytes());
-            corrupt_root_warning = Some(format!(
-                "workspace '{escaped_name}' root metadata is corrupt ({err}); removing workspace from view and deleting .ord/workspaces/{escaped_name}, but any working directory on disk was not removed and must be deleted manually"
-            ));
-            None
-        }
-        Err(err) => return Err(err),
-    };
-    if !args.force
-        && let Some(ref ws_root) = recorded_root
-        && ws_root.is_dir()
-    {
-        refuse_unsafe_workspace_remove(&args.name, ws_root)?;
-    }
-
-    let colocated = super::has_colocated_git(&repo);
-    let mut removed_directory = false;
-    let mut git_worktree_removed = false;
-
-    if let Some(ref ws_root) = recorded_root {
-        if colocated {
-            let p_root = primary_root(&repo)?;
-            if ws_root.exists() && is_linked_git_worktree_of(&p_root, ws_root) {
-                run_git_worktree_remove(&p_root, ws_root)?;
-                git_worktree_removed = true;
-                if !ws_root.exists() {
-                    removed_directory = true;
-                }
-            } else if !ws_root.exists() {
-                let _ = run_git_worktree_prune(&p_root);
-            }
-        }
-        if ws_root.exists() {
-            remove_dir_tree_no_follow(ws_root)?;
-            removed_directory = true;
-        }
-    }
-
-    let next_view = view.without_workspace(args.name.as_bytes())?;
-    let op = record(
+    let removed = remove_workspace(
         &repo,
         &mut idx,
-        signer.resolve()?,
-        op_type::WORKSPACE,
-        &next_view,
-        &[],
-        None,
+        &signer,
+        &args.name,
+        RemoveWorkspaceOptions {
+            force: args.force,
+            allow_unsaved_changes: false,
+        },
     )?;
+    let op = removed.op;
 
     let post = (|| -> Result<(), CliError> {
-        workspace_registry::remove_workspace_root(repo.dir(), &args.name)?;
-        if let Some(ref warning) = corrupt_root_warning
+        if let Some(ref warning) = removed.corrupt_root_warning
             && !ctx.is_json()
         {
             ctx.write_warning(warning);
         }
         let output = if ctx.is_json() {
-            let path_json = recorded_root
+            let path_json = removed
+                .path
                 .as_deref()
                 .map_or(Json::Null, |p| Json::text(p.display().to_string()));
             json::success(
                 "workspace remove",
                 Json::Object(vec![
-                    ("name", Json::text(args.name.clone())),
+                    ("name", Json::text(removed.name)),
                     ("path", path_json),
-                    ("removed_directory", Json::Bool(removed_directory)),
-                    ("git_worktree_removed", Json::Bool(git_worktree_removed)),
+                    ("removed_directory", Json::Bool(removed.removed_directory)),
+                    (
+                        "git_worktree_removed",
+                        Json::Bool(removed.git_worktree_removed),
+                    ),
                     ("operation", Json::text(format_object_id(&op))),
                 ]),
             )
@@ -356,7 +302,7 @@ pub(super) fn remove(args: &WorkspaceRemoveArgs, ctx: &RunContext) -> Result<(),
             format!(
                 "{} workspace {}\n",
                 style.ok("removed"),
-                style.branch_badge(&escape(args.name.as_bytes())),
+                style.branch_badge(&escape(removed.name.as_bytes())),
             )
         };
         if ctx.is_json() {
@@ -552,82 +498,6 @@ fn emit_prune_output(
         );
     }
     ctx.print_human(&out)
-}
-
-fn refuse_unsafe_workspace_remove(name: &str, ws_root: &Path) -> Result<(), CliError> {
-    let ws_ord = ws_root.join(".ord");
-    if ws_ord.join("bisect-state.json").exists() {
-        return Err(CliError::Workspace(format!(
-            "cannot remove workspace '{name}': bisect session is in progress; run 'ord bisect reset' in that workspace or pass '--force'"
-        )));
-    }
-    if ws_ord.join("rebase-state").exists() {
-        return Err(CliError::Workspace(format!(
-            "cannot remove workspace '{name}': interactive rebase is in progress; run 'ord rebase --abort' in that workspace or pass '--force'"
-        )));
-    }
-    if !ws_ord.is_dir() {
-        return Ok(());
-    }
-    let ws_repo = Repo::open(ws_root, LockMode::Read)?;
-    let ws_idx = super::open_index_read_only(&ws_repo)?;
-    let Some(view_id) = ws_idx.current_view() else {
-        return Ok(());
-    };
-    let overlay = ScanOverlayStore::new(ws_repo.store(), ws_repo.config().hash);
-    let scan = scan_revision_with_store(&ws_repo, &ws_idx, &[], &overlay)?;
-    let effective_view = match scan.changed {
-        Some((view, _)) => view,
-        None => View::decode(&overlay.get(view_id)?).map_err(KernelError::from)?,
-    };
-    let active_wc = ws_repo.workspace_working_copy(&effective_view)?;
-    let current = Change::decode(&overlay.get(active_wc)?).map_err(KernelError::from)?;
-    let parent_tree = match current.parents.first() {
-        Some(parent) => {
-            Change::decode(&overlay.get(parent)?)
-                .map_err(KernelError::from)?
-                .tree
-        }
-        None => ObjectId::of_encoded(ws_repo.config().hash, &Tree::empty().encode()?),
-    };
-    if current.tree != parent_tree {
-        return Err(CliError::Workspace(format!(
-            "cannot remove workspace '{name}': working copy has unsaved changes; save or discard them in that workspace or pass '--force'"
-        )));
-    }
-    Ok(())
-}
-
-fn primary_root(repo: &Repo) -> Result<PathBuf, CliError> {
-    repo.dir()
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| CliError::Workspace("cannot determine primary repository root".to_owned()))
-}
-
-fn is_linked_git_worktree_of(primary_root: &Path, ws_root: &Path) -> bool {
-    let Ok(primary_git) = colocate::resolve_git_dirs(primary_root) else {
-        return false;
-    };
-    let Ok(ws_git) = colocate::resolve_git_dirs(ws_root) else {
-        return false;
-    };
-    let primary_common =
-        fs::canonicalize(&primary_git.common_dir).unwrap_or(primary_git.common_dir);
-    let ws_common = fs::canonicalize(&ws_git.common_dir).unwrap_or(ws_git.common_dir);
-    ws_git.is_linked_worktree && ws_common == primary_common
-}
-
-fn run_git_worktree_remove(primary_root: &Path, ws_root: &Path) -> Result<(), CliError> {
-    let git = Git::find(primary_root).map_err(|unavail| {
-        CliError::Workspace(format!("git worktree remove failed: {}", unavail.0))
-    })?;
-    git.worktree_remove(ws_root).map_err(|err| match err {
-        CliError::Git { stderr, .. } => {
-            CliError::Workspace(format!("git worktree remove failed: {}", stderr.trim()))
-        }
-        other => other,
-    })
 }
 
 fn run_git_worktree_prune(primary_root: &Path) -> Result<(), CliError> {

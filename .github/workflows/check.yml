@@ -1177,47 +1177,6 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-  linux_refusals:
-    name: check (linux refusals)
-    needs: [scope, linux_build]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'
-    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
-    timeout-minutes: 15
-    env:
-      CARGO_INCREMENTAL: 0
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-      - name: Download Linux nextest archive
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: linux-nextest-archive
-          path: ${{ runner.temp }}
-      - name: Activate bundled cargo-nextest
-        run: |
-          mkdir -p "${RUNNER_TEMP}/ci-bin"
-          cp "${RUNNER_TEMP}/cargo-nextest" "${RUNNER_TEMP}/ci-bin/cargo-nextest"
-          chmod +x "${RUNNER_TEMP}/ci-bin/cargo-nextest"
-          echo "${RUNNER_TEMP}/ci-bin" >> "$GITHUB_PATH"
-          "${RUNNER_TEMP}/ci-bin/cargo-nextest" nextest --version
-      - name: Run scripts/check.sh (--ci-lane ProductionRefusals)
-        env:
-          PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN: ${{ runner.temp }}/pqvcs-feature-qualification-adapter
-        run: |
-          chmod +x "$PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN"
-          scripts/check.sh --ci-lane ProductionRefusals \
-            --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" \
-            --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" \
-            --evidence-dir "${RUNNER_TEMP}/qualification-evidence"
-      - name: Upload Linux qualification evidence (ProductionRefusals)
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux-qualification-evidence-ProductionRefusals
-          path: ${{ runner.temp }}/qualification-evidence
-          retention-days: 1
-          if-no-files-found: error
-
   linux_e5:
     name: check (linux E5)
     needs: [scope, linux_build]
@@ -2750,7 +2709,7 @@ jobs:
 
   linux:
     name: check (linux)
-    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_site, linux_appliance_container, linux_build, linux_static, linux_secondary, linux_shard, linux_refusals, linux_e5, linux_cli_smoke, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_sentry_sidecar, linux_ord_tui, linux_vscode_extension, prune_target_caches_dry_run]
+    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_site, linux_appliance_container, linux_build, linux_static, linux_secondary, linux_shard, linux_e5, linux_cli_smoke, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_sentry_sidecar, linux_ord_tui, linux_vscode_extension, prune_target_caches_dry_run]
     if: always() && !cancelled()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -2802,7 +2761,6 @@ jobs:
           LINUX_STATIC_RESULT: ${{ needs.linux_static.result }}
           LINUX_SECONDARY_RESULT: ${{ needs.linux_secondary.result }}
           LINUX_SHARD_RESULT: ${{ needs.linux_shard.result }}
-          LINUX_REFUSALS_RESULT: ${{ needs.linux_refusals.result }}
           LINUX_E5_RESULT: ${{ needs.linux_e5.result }}
           LINUX_CLI_SMOKE_RESULT: ${{ needs.linux_cli_smoke.result }}
           LINUX_SIGN_ACTION_RESULT: ${{ needs.linux_sign_action.result }}
@@ -2844,7 +2802,6 @@ jobs:
           echo "linux_static result: $LINUX_STATIC_RESULT"
           echo "linux_secondary result: $LINUX_SECONDARY_RESULT"
           echo "linux_shard result: $LINUX_SHARD_RESULT"
-          echo "linux_refusals result: $LINUX_REFUSALS_RESULT"
           echo "linux_e5 result: $LINUX_E5_RESULT"
           echo "linux_cli_smoke result: $LINUX_CLI_SMOKE_RESULT"
           echo "linux_sign_action result: $LINUX_SIGN_ACTION_RESULT"
@@ -3025,7 +2982,6 @@ jobs:
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
-                  ( "$LINUX_REFUSALS_RESULT" == "skipped" || "$LINUX_REFUSALS_RESULT" == "success" ) &&
                   ( "$LINUX_E5_RESULT" == "skipped" || "$LINUX_E5_RESULT" == "success" ) &&
                   ( "$LINUX_CLI_SMOKE_RESULT" == "skipped" || "$LINUX_CLI_SMOKE_RESULT" == "success" ) &&
                   ( "$LINUX_SIGN_ACTION_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_RESULT" == "success" ) &&
@@ -3123,7 +3079,6 @@ jobs:
                   "$linux_static_ok" == "true" &&
                   "$linux_secondary_ok" == "true" &&
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
-                  ( "$LINUX_REFUSALS_RESULT" == "skipped" || "$LINUX_REFUSALS_RESULT" == "success" ) &&
                   "$linux_e5_ok" == "true" &&
                   "$linux_cli_smoke_ok" == "true" &&
                   "$sign_action_ok" == "true" &&
@@ -3208,7 +3163,6 @@ jobs:
             "linux_build:$LINUX_BUILD_RESULT" \
             "linux_static:$LINUX_STATIC_RESULT" \
             "linux_shard:$LINUX_SHARD_RESULT" \
-            "linux_refusals:$LINUX_REFUSALS_RESULT" \
             "linux_cli_smoke:$LINUX_CLI_SMOKE_RESULT"; do
             job="${pair%%:*}"
             result="${pair#*:}"
@@ -3456,6 +3410,14 @@ jobs:
         with:
           name: windows-e5-test-adapter
           path: target/debug/pqvcs-e5-test-adapter.exe
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload Windows ord binary
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-ord-binary
+          path: target/debug/ord.exe
           retention-days: 1
           if-no-files-found: error
       - name: Prune stale target artifacts
@@ -4888,9 +4850,242 @@ jobs:
         shell: pwsh
         run: ./scripts/check.ps1 -CiPrCore -CiShard ${{ matrix.shard }} -CiShardCount 6 -ArchiveFile "$env:RUNNER_TEMP\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-pr-core-list.json"
 
+  windows_ord_tui:
+    name: check (windows ord-tui)
+    needs: [scope, windows_build]
+    if: "!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && needs.scope.outputs.ord_tui == 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped')"
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download Windows ord binary
+        if: needs.windows_build.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-ord-binary
+          path: target/debug
+      - name: Verify downloaded ord binary
+        if: needs.windows_build.result == 'success'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath "target/debug/ord.exe" -PathType Leaf)) {
+            Write-Error "Missing downloaded target/debug/ord.exe"
+            exit 1
+          }
+      - name: Restore ord binary cache (standalone)
+        id: ord_cache
+        if: needs.windows_build.result != 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/ord.exe
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**') }}
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
+      - name: Cache Cargo registry and tools
+        uses: ./actions/cargo-registry-cache
+      - name: Configure lld-link
+        uses: ./actions/configure-windows-lld-link
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: needs.windows_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+      - name: Restore target cache
+        id: target_cache
+        if: needs.windows_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: needs.windows_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        shell: pwsh
+        run: python scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Build ord CLI binary
+        if: needs.windows_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: cargo build --locked -p pqvcs-cli --bin ord
+      - name: Save ord binary cache (standalone)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target/debug/ord.exe
+          key: ${{ steps.ord_cache.outputs.cache-primary-key }}
+      - name: Restore ord-tui target cache
+        id: ord_tui_target_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: sidecars/ord-tui/target
+          key: ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('sidecars/ord-tui/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-
+      - name: Restore source mtimes from ord-tui target cache
+        if: steps.ord_tui_target_cache.outputs.cache-matched-key != ''
+        shell: pwsh
+        run: python scripts/prune-target-cache.py --restore-mtimes --target sidecars/ord-tui/target --repo .
+      - name: Prepare ord-tui target cache pruning
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: python scripts/prune-target-cache.py --prepare --target sidecars/ord-tui/target --marker "$env:RUNNER_TEMP\ord-tui-target-cache-marker.json"
+      - name: Validate ord-tui sidecar
+        shell: pwsh
+        run: |
+          cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo check --locked --manifest-path sidecars/ord-tui/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prune stale ord-tui target artifacts
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: python scripts/prune-target-cache.py --target sidecars/ord-tui/target --repo . --marker "$env:RUNNER_TEMP\ord-tui-target-cache-marker.json"
+      - name: Save ord-tui target cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: sidecars/ord-tui/target
+          key: ${{ steps.ord_tui_target_cache.outputs.cache-primary-key }}
+
+  windows_vscode_extension:
+    name: check (windows vscode extension)
+    needs: [scope, windows_build]
+    if: "!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && needs.scope.outputs.vscode_extension == 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped')"
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download Windows ord binary
+        if: needs.windows_build.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-ord-binary
+          path: target/debug
+      - name: Verify downloaded ord binary
+        if: needs.windows_build.result == 'success'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath "target/debug/ord.exe" -PathType Leaf)) {
+            Write-Error "Missing downloaded target/debug/ord.exe"
+            exit 1
+          }
+      - name: Restore ord binary cache (standalone)
+        id: ord_cache
+        if: needs.windows_build.result != 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/ord.exe
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**') }}
+      - name: Setup pinned Rust toolchain
+        if: needs.windows_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: ./actions/setup-rust-toolchain
+      - name: Setup CI tools
+        if: needs.windows_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: ./actions/setup-ci-tools
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Cache Cargo registry and tools
+        if: needs.windows_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: ./actions/cargo-registry-cache
+      - name: Configure lld-link
+        if: needs.windows_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: ./actions/configure-windows-lld-link
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: needs.windows_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+      - name: Restore target cache
+        id: target_cache
+        if: needs.windows_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: needs.windows_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        shell: pwsh
+        run: python scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Restore npm cache
+        id: npm_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/AppData/Local/npm-cache
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-vscode-npm-${{ hashFiles('editors/vscode/package-lock.json') }}
+          restore-keys: |
+            node-cache-${{ runner.os }}-${{ runner.arch }}-vscode-npm-
+      - name: Build ord CLI binary
+        if: needs.windows_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: cargo build --locked -p pqvcs-cli --bin ord
+      - name: Save ord binary cache (standalone)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target/debug/ord.exe
+          key: ${{ steps.ord_cache.outputs.cache-primary-key }}
+      - name: Test and package VS Code extension
+        working-directory: editors/vscode
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run compile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run package
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save npm cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.npm_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ~/AppData/Local/npm-cache
+          key: ${{ steps.npm_cache.outputs.cache-primary-key }}
+
   windows:
     name: check (windows)
-    needs: [scope, windows_build, windows_static, windows_e5, windows_pr_core_build, windows_pr_core_shard, windows_secondary_fault_build, windows_secondary_fault_shard, windows_secondary_no_default_build, windows_secondary_no_default_shard, windows_shard, windows_sentry_sidecar]
+    needs: [scope, windows_build, windows_static, windows_e5, windows_pr_core_build, windows_pr_core_shard, windows_secondary_fault_build, windows_secondary_fault_shard, windows_secondary_no_default_build, windows_secondary_no_default_shard, windows_shard, windows_sentry_sidecar, windows_ord_tui, windows_vscode_extension]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -4904,6 +5099,8 @@ jobs:
           SCOPE_BINARY_REPLAY: ${{ needs.scope.outputs.binary_replay }}
           SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}
           SCOPE_SENTRY_SIDECAR: ${{ needs.scope.outputs.sentry_sidecar }}
+          SCOPE_ORD_TUI: ${{ needs.scope.outputs.ord_tui }}
+          SCOPE_VSCODE_EXTENSION: ${{ needs.scope.outputs.vscode_extension }}
           SCOPE_TIER: ${{ needs.scope.outputs.tier }}
           EVENT_NAME: ${{ github.event_name }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
@@ -4926,6 +5123,8 @@ jobs:
           WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT: ${{ needs.windows_secondary_no_default_shard.result }}
           WINDOWS_SHARD_RESULT: ${{ needs.windows_shard.result }}
           WINDOWS_SENTRY_SIDECAR_RESULT: ${{ needs.windows_sentry_sidecar.result }}
+          WINDOWS_ORD_TUI_RESULT: ${{ needs.windows_ord_tui.result }}
+          WINDOWS_VSCODE_EXTENSION_RESULT: ${{ needs.windows_vscode_extension.result }}
         run: |
           if [[ -z "${SCOPE_WINDOWS_FAULT+x}" ]]; then
             [[ "$SCOPE_WINDOWS_RUST" == "true" ]] && SCOPE_WINDOWS_FAULT="$SCOPE_FAULT" || SCOPE_WINDOWS_FAULT="false"
@@ -4945,6 +5144,8 @@ jobs:
           echo "windows_secondary_no_default_shard result: $WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT"
           echo "windows_shard result: $WINDOWS_SHARD_RESULT"
           echo "windows_sentry_sidecar result: $WINDOWS_SENTRY_SIDECAR_RESULT"
+          echo "windows_ord_tui result: $WINDOWS_ORD_TUI_RESULT"
+          echo "windows_vscode_extension result: $WINDOWS_VSCODE_EXTENSION_RESULT"
           if [[ "$SCOPE_RESULT" != "success" ]]; then
             echo "Scope classification failed, was cancelled, or did not complete."
             exit 1
@@ -4963,6 +5164,34 @@ jobs:
               sentry_sidecar_ok=true
             fi
           fi
+          need_ord_tui=false
+          if [[ "${SCOPE_ORD_TUI:-}" == "true" ]]; then
+            need_ord_tui=true
+          fi
+          ord_tui_ok=false
+          if [[ "$need_ord_tui" == "true" ]]; then
+            if [[ "$WINDOWS_ORD_TUI_RESULT" == "success" ]]; then
+              ord_tui_ok=true
+            fi
+          else
+            if [[ "$WINDOWS_ORD_TUI_RESULT" == "skipped" || "$WINDOWS_ORD_TUI_RESULT" == "success" ]]; then
+              ord_tui_ok=true
+            fi
+          fi
+          need_vscode_extension=false
+          if [[ "${SCOPE_VSCODE_EXTENSION:-}" == "true" ]]; then
+            need_vscode_extension=true
+          fi
+          vscode_extension_ok=false
+          if [[ "$need_vscode_extension" == "true" ]]; then
+            if [[ "$WINDOWS_VSCODE_EXTENSION_RESULT" == "success" ]]; then
+              vscode_extension_ok=true
+            fi
+          else
+            if [[ "$WINDOWS_VSCODE_EXTENSION_RESULT" == "skipped" || "$WINDOWS_VSCODE_EXTENSION_RESULT" == "success" ]]; then
+              vscode_extension_ok=true
+            fi
+          fi
           if [[ "$SCOPE_SKIP" == "true" ]]; then
             if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
@@ -4974,7 +5203,9 @@ jobs:
                   ( "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT" == "success" ) &&
                   ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) &&
-                  ( "$WINDOWS_SENTRY_SIDECAR_RESULT" == "skipped" || "$WINDOWS_SENTRY_SIDECAR_RESULT" == "success" ) ]]; then
+                  ( "$WINDOWS_SENTRY_SIDECAR_RESULT" == "skipped" || "$WINDOWS_SENTRY_SIDECAR_RESULT" == "success" ) &&
+                  ( "$WINDOWS_ORD_TUI_RESULT" == "skipped" || "$WINDOWS_ORD_TUI_RESULT" == "success" ) &&
+                  ( "$WINDOWS_VSCODE_EXTENSION_RESULT" == "skipped" || "$WINDOWS_VSCODE_EXTENSION_RESULT" == "success" ) ]]; then
               echo "Windows checks were skipped for draft pull request."
               exit 0
             fi
@@ -5031,7 +5262,9 @@ jobs:
                   "$windows_secondary_fault_ok" == "true" &&
                   "$windows_secondary_no_default_ok" == "true" &&
                   ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) &&
-                  "$sentry_sidecar_ok" == "true" ]]; then
+                  "$sentry_sidecar_ok" == "true" &&
+                  "$ord_tui_ok" == "true" &&
+                  "$vscode_extension_ok" == "true" ]]; then
               echo "Windows Rust checks were skipped because this run did not require Windows Rust checks."
               exit 0
             fi
@@ -5184,6 +5417,14 @@ jobs:
           fi
           if [[ "$sentry_sidecar_ok" != "true" ]]; then
             echo "windows_sentry_sidecar failed, was cancelled, or did not complete (result=$WINDOWS_SENTRY_SIDECAR_RESULT, required=$need_sentry_sidecar)."
+            failed=1
+          fi
+          if [[ "$ord_tui_ok" != "true" ]]; then
+            echo "windows_ord_tui failed, was cancelled, or did not complete (result=$WINDOWS_ORD_TUI_RESULT, required=$need_ord_tui)."
+            failed=1
+          fi
+          if [[ "$vscode_extension_ok" != "true" ]]; then
+            echo "windows_vscode_extension failed, was cancelled, or did not complete (result=$WINDOWS_VSCODE_EXTENSION_RESULT, required=$need_vscode_extension)."
             failed=1
           fi
           exit "$failed"
@@ -5343,6 +5584,14 @@ jobs:
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
+      - name: Upload macOS ord binary
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-ord-binary
+          path: target/debug/ord
+          retention-days: 1
+          if-no-files-found: error
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
@@ -6049,9 +6298,225 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+  macos_ord_tui:
+    name: check (macos ord-tui)
+    needs: [scope, macos_build]
+    if: "!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && needs.scope.outputs.ord_tui == 'true' && (needs.macos_build.result == 'success' || needs.macos_build.result == 'skipped')"
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download macOS ord binary
+        if: needs.macos_build.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-ord-binary
+          path: target/debug
+      - name: Verify downloaded ord binary
+        if: needs.macos_build.result == 'success'
+        shell: bash
+        run: |
+          chmod +x target/debug/ord
+          test -x target/debug/ord
+      - name: Restore ord binary cache (standalone)
+        id: ord_cache
+        if: needs.macos_build.result != 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/ord
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**') }}
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
+      - name: Cache Cargo registry and tools
+        uses: ./actions/cargo-registry-cache
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: needs.macos_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+      - name: Restore target cache
+        id: target_cache
+        if: needs.macos_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: needs.macos_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Build ord CLI binary
+        if: needs.macos_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo build --locked -p pqvcs-cli --bin ord
+      - name: Save ord binary cache (standalone)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.macos_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target/debug/ord
+          key: ${{ steps.ord_cache.outputs.cache-primary-key }}
+      - name: Restore ord-tui target cache
+        id: ord_tui_target_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: sidecars/ord-tui/target
+          key: ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('sidecars/ord-tui/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-
+      - name: Restore source mtimes from ord-tui target cache
+        if: steps.ord_tui_target_cache.outputs.cache-matched-key != ''
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target sidecars/ord-tui/target --repo .
+      - name: Prepare ord-tui target cache pruning
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --prepare --target sidecars/ord-tui/target --marker "${RUNNER_TEMP}/ord-tui-target-cache-marker.json"
+      - name: Validate ord-tui sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
+          cargo check --locked --manifest-path sidecars/ord-tui/Cargo.toml
+          cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
+          cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
+      - name: Prune stale ord-tui target artifacts
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --target sidecars/ord-tui/target --repo . --marker "${RUNNER_TEMP}/ord-tui-target-cache-marker.json"
+      - name: Save ord-tui target cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: sidecars/ord-tui/target
+          key: ${{ steps.ord_tui_target_cache.outputs.cache-primary-key }}
+
+  macos_vscode_extension:
+    name: check (macos vscode extension)
+    needs: [scope, macos_build]
+    if: "!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && needs.scope.outputs.vscode_extension == 'true' && (needs.macos_build.result == 'success' || needs.macos_build.result == 'skipped')"
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download macOS ord binary
+        if: needs.macos_build.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-ord-binary
+          path: target/debug
+      - name: Verify downloaded ord binary
+        if: needs.macos_build.result == 'success'
+        shell: bash
+        run: |
+          chmod +x target/debug/ord
+          test -x target/debug/ord
+      - name: Restore ord binary cache (standalone)
+        id: ord_cache
+        if: needs.macos_build.result != 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/ord
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**') }}
+      - name: Setup pinned Rust toolchain
+        if: needs.macos_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: ./actions/setup-rust-toolchain
+      - name: Setup CI tools
+        if: needs.macos_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: ./actions/setup-ci-tools
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Cache Cargo registry and tools
+        if: needs.macos_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: ./actions/cargo-registry-cache
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: needs.macos_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+      - name: Restore target cache
+        id: target_cache
+        if: needs.macos_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: needs.macos_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Restore npm cache
+        id: npm_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-vscode-npm-${{ hashFiles('editors/vscode/package-lock.json') }}
+          restore-keys: |
+            node-cache-${{ runner.os }}-${{ runner.arch }}-vscode-npm-
+      - name: Build ord CLI binary
+        if: needs.macos_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo build --locked -p pqvcs-cli --bin ord
+      - name: Save ord binary cache (standalone)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.macos_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target/debug/ord
+          key: ${{ steps.ord_cache.outputs.cache-primary-key }}
+      - name: Test and package VS Code extension
+        working-directory: editors/vscode
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          npm test
+          npm run compile
+          npm run package
+      - name: Save npm cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.npm_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ~/.npm
+          key: ${{ steps.npm_cache.outputs.cache-primary-key }}
+
   macos:
     name: check (macos apple silicon)
-    needs: [scope, macos_build, macos_clippy, macos_pr_core_build, macos_pr_core_shard, macos_shard, macos_secondary]
+    needs: [scope, macos_build, macos_clippy, macos_pr_core_build, macos_pr_core_shard, macos_shard, macos_secondary, macos_ord_tui, macos_vscode_extension]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -6063,6 +6528,8 @@ jobs:
           SCOPE_SKIP: ${{ needs.scope.outputs.skip }}
           SCOPE_MACOS_RUST: ${{ needs.scope.outputs.macos_rust }}
           SCOPE_MACOS_SPECIFIC: ${{ needs.scope.outputs.macos_specific }}
+          SCOPE_ORD_TUI: ${{ needs.scope.outputs.ord_tui }}
+          SCOPE_VSCODE_EXTENSION: ${{ needs.scope.outputs.vscode_extension }}
           SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}
           SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
           SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
@@ -6077,6 +6544,8 @@ jobs:
           MACOS_PR_CORE_SHARD_RESULT: ${{ needs.macos_pr_core_shard.result }}
           MACOS_SHARD_RESULT: ${{ needs.macos_shard.result }}
           MACOS_SECONDARY_RESULT: ${{ needs.macos_secondary.result }}
+          MACOS_ORD_TUI_RESULT: ${{ needs.macos_ord_tui.result }}
+          MACOS_VSCODE_EXTENSION_RESULT: ${{ needs.macos_vscode_extension.result }}
         run: |
           if [[ -z "${SCOPE_MACOS_FAULT+x}" ]]; then
             [[ "$SCOPE_MACOS_RUST" == "true" ]] && SCOPE_MACOS_FAULT="$SCOPE_FAULT" || SCOPE_MACOS_FAULT="false"
@@ -6091,9 +6560,39 @@ jobs:
           echo "macos_pr_core_shard result: $MACOS_PR_CORE_SHARD_RESULT"
           echo "macos_shard result: $MACOS_SHARD_RESULT"
           echo "macos_secondary result: $MACOS_SECONDARY_RESULT"
+          echo "macos_ord_tui result: $MACOS_ORD_TUI_RESULT"
+          echo "macos_vscode_extension result: $MACOS_VSCODE_EXTENSION_RESULT"
           if [[ "$SCOPE_RESULT" != "success" ]]; then
             echo "Scope classification failed, was cancelled, or did not complete."
             exit 1
+          fi
+          need_ord_tui=false
+          if [[ "${SCOPE_ORD_TUI:-}" == "true" ]]; then
+            need_ord_tui=true
+          fi
+          ord_tui_ok=false
+          if [[ "$need_ord_tui" == "true" ]]; then
+            if [[ "$MACOS_ORD_TUI_RESULT" == "success" ]]; then
+              ord_tui_ok=true
+            fi
+          else
+            if [[ "$MACOS_ORD_TUI_RESULT" == "skipped" || "$MACOS_ORD_TUI_RESULT" == "success" ]]; then
+              ord_tui_ok=true
+            fi
+          fi
+          need_vscode_extension=false
+          if [[ "${SCOPE_VSCODE_EXTENSION:-}" == "true" ]]; then
+            need_vscode_extension=true
+          fi
+          vscode_extension_ok=false
+          if [[ "$need_vscode_extension" == "true" ]]; then
+            if [[ "$MACOS_VSCODE_EXTENSION_RESULT" == "success" ]]; then
+              vscode_extension_ok=true
+            fi
+          else
+            if [[ "$MACOS_VSCODE_EXTENSION_RESULT" == "skipped" || "$MACOS_VSCODE_EXTENSION_RESULT" == "success" ]]; then
+              vscode_extension_ok=true
+            fi
           fi
           if [[ "$SCOPE_SKIP" == "true" ]]; then
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
@@ -6101,7 +6600,9 @@ jobs:
                   ( "$MACOS_PR_CORE_BUILD_RESULT" == "skipped" || "$MACOS_PR_CORE_BUILD_RESULT" == "success" ) &&
                   ( "$MACOS_PR_CORE_SHARD_RESULT" == "skipped" || "$MACOS_PR_CORE_SHARD_RESULT" == "success" ) &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
-                  ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
+                  ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) &&
+                  ( "$MACOS_ORD_TUI_RESULT" == "skipped" || "$MACOS_ORD_TUI_RESULT" == "success" ) &&
+                  ( "$MACOS_VSCODE_EXTENSION_RESULT" == "skipped" || "$MACOS_VSCODE_EXTENSION_RESULT" == "success" ) ]]; then
               echo "macOS checks were skipped for draft pull request."
               exit 0
             fi
@@ -6133,11 +6634,13 @@ jobs:
                   ( "$MACOS_PR_CORE_BUILD_RESULT" == "skipped" || "$MACOS_PR_CORE_BUILD_RESULT" == "success" ) &&
                   ( "$MACOS_PR_CORE_SHARD_RESULT" == "skipped" || "$MACOS_PR_CORE_SHARD_RESULT" == "success" ) &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
-                  "$macos_secondary_ok" == "true" ]]; then
+                  "$macos_secondary_ok" == "true" &&
+                  "$ord_tui_ok" == "true" &&
+                  "$vscode_extension_ok" == "true" ]]; then
               echo "macOS Rust checks were skipped because this run did not require macOS Rust checks."
               exit 0
             fi
-            echo "macOS job had unexpected result when macOS Rust checks were not required (build=$MACOS_BUILD_RESULT, clippy=$MACOS_CLIPPY_RESULT, pr_core_build=$MACOS_PR_CORE_BUILD_RESULT, pr_core_shard=$MACOS_PR_CORE_SHARD_RESULT, shard=$MACOS_SHARD_RESULT, secondary=$MACOS_SECONDARY_RESULT, macos_fault=$SCOPE_MACOS_FAULT, macos_no_default=$SCOPE_MACOS_NO_DEFAULT)."
+            echo "macOS job had unexpected result when macOS Rust checks were not required (build=$MACOS_BUILD_RESULT, clippy=$MACOS_CLIPPY_RESULT, pr_core_build=$MACOS_PR_CORE_BUILD_RESULT, pr_core_shard=$MACOS_PR_CORE_SHARD_RESULT, shard=$MACOS_SHARD_RESULT, secondary=$MACOS_SECONDARY_RESULT, ord_tui=$MACOS_ORD_TUI_RESULT, vscode_extension=$MACOS_VSCODE_EXTENSION_RESULT, macos_fault=$SCOPE_MACOS_FAULT, macos_no_default=$SCOPE_MACOS_NO_DEFAULT)."
             exit 1
           fi
           if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_MACOS_SPECIFIC" != "true" ]]; then
@@ -6146,11 +6649,13 @@ jobs:
                   "$MACOS_PR_CORE_BUILD_RESULT" == "success" &&
                   "$MACOS_PR_CORE_SHARD_RESULT" == "success" &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
-                  ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
+                  ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) &&
+                  "$ord_tui_ok" == "true" &&
+                  "$vscode_extension_ok" == "true" ]]; then
               echo "macOS clippy and PR core build/shards passed; full build, shard, and secondary lanes skipped on standard pull request."
               exit 0
             fi
-            echo "Standard pull request had unexpected macOS job result (clippy=$MACOS_CLIPPY_RESULT, pr_core_build=$MACOS_PR_CORE_BUILD_RESULT, pr_core_shard=$MACOS_PR_CORE_SHARD_RESULT, build=$MACOS_BUILD_RESULT, shard=$MACOS_SHARD_RESULT, secondary=$MACOS_SECONDARY_RESULT)."
+            echo "Standard pull request had unexpected macOS job result (clippy=$MACOS_CLIPPY_RESULT, pr_core_build=$MACOS_PR_CORE_BUILD_RESULT, pr_core_shard=$MACOS_PR_CORE_SHARD_RESULT, build=$MACOS_BUILD_RESULT, shard=$MACOS_SHARD_RESULT, secondary=$MACOS_SECONDARY_RESULT, ord_tui=$MACOS_ORD_TUI_RESULT, vscode_extension=$MACOS_VSCODE_EXTENSION_RESULT)."
             exit 1
           fi
           for flag_pair in \
@@ -6198,11 +6703,19 @@ jobs:
               failed=1
             fi
           fi
+          if [[ "$ord_tui_ok" != "true" ]]; then
+            echo "macos_ord_tui failed, was cancelled, or did not complete (result=$MACOS_ORD_TUI_RESULT, required=$need_ord_tui)."
+            failed=1
+          fi
+          if [[ "$vscode_extension_ok" != "true" ]]; then
+            echo "macos_vscode_extension failed, was cancelled, or did not complete (result=$MACOS_VSCODE_EXTENSION_RESULT, required=$need_vscode_extension)."
+            failed=1
+          fi
           exit "$failed"
 
   prune_target_caches:
     name: prune target caches
-    needs: [linux_appliance_container, linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, linux_ord_tui, windows_build, windows_static, windows_e5, windows_secondary_fault_build, windows_secondary_no_default_build, macos_build, macos_clippy, macos_secondary]
+    needs: [linux_appliance_container, linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, linux_ord_tui, windows_build, windows_static, windows_e5, windows_secondary_fault_build, windows_secondary_no_default_build, windows_ord_tui, macos_build, macos_clippy, macos_secondary, macos_ord_tui]
     if: always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     concurrency:
       group: prune-target-caches-${{ github.ref }}

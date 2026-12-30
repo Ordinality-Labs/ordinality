@@ -27,7 +27,6 @@ pub(super) struct SiemMetrics {
     dead_letter_records: AtomicU64,
     byte_lag: AtomicU64,
     running: AtomicBool,
-    last_error: Mutex<Option<String>>,
 }
 
 impl SiemMetrics {
@@ -55,12 +54,6 @@ impl SiemMetrics {
         self.running.store(running, Ordering::SeqCst);
     }
 
-    pub(super) fn set_last_error(&self, err: Option<String>) {
-        if let Ok(mut guard) = self.last_error.lock() {
-            *guard = err;
-        }
-    }
-
     pub(super) fn delivered_records(&self) -> u64 {
         self.delivered_records.load(Ordering::Relaxed)
     }
@@ -79,10 +72,6 @@ impl SiemMetrics {
 
     pub(super) fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
-    }
-
-    pub(super) fn last_error(&self) -> Option<String> {
-        self.last_error.lock().ok().and_then(|g| g.clone())
     }
 }
 
@@ -303,17 +292,12 @@ impl ReadinessChecker {
         } else {
             "ok"
         };
-        let mut detail = json!({
+        let detail = json!({
             "status": status,
             "running": running,
             "byte_lag_bytes": byte_lag,
             "max_lag_bytes": self.siem_max_lag_bytes,
         });
-        if let Some(err) = metrics.last_error()
-            && let Some(obj) = detail.as_object_mut()
-        {
-            obj.insert("last_error".to_owned(), Value::String(err));
-        }
         (ok, detail)
     }
 }
@@ -322,7 +306,8 @@ fn check_license(appliance_dir: &Path) -> (bool, Value) {
     let tenant_id = match resolve_tenant_id(appliance_dir) {
         Ok(id) => id,
         Err(err) => {
-            return (false, json!({"status": "error", "error": err}));
+            eprintln!("readyz license check error: {err}");
+            return (false, json!({"status": "error"}));
         }
     };
     let now_ms = SystemTime::now()
@@ -331,7 +316,10 @@ fn check_license(appliance_dir: &Path) -> (bool, Value) {
         .as_millis() as u64;
     match load_and_authorize_appliance_license(appliance_dir, tenant_id, now_ms) {
         Ok(_) => (true, json!({"status": "ok"})),
-        Err(err) => (false, json!({"status": "error", "error": err.to_string()})),
+        Err(err) => {
+            eprintln!("readyz license check error: {err}");
+            (false, json!({"status": "error"}))
+        }
     }
 }
 
@@ -380,32 +368,29 @@ fn check_postgres(appliance_dir: &Path, override_url: Option<&str>) -> (bool, Va
     let (host, port) = match parse_postgres_host_port(&pg_url) {
         Ok(hp) => hp,
         Err(err) => {
-            return (false, json!({"status": "error", "error": err}));
+            eprintln!("readyz postgres config error: {err}");
+            return (false, json!({"status": "error"}));
         }
     };
 
-    let Ok(addrs) = format!("{host}:{port}").to_socket_addrs() else {
-        return (
-            false,
-            json!({"status": "unreachable", "error": "failed to resolve PostgreSQL host"}),
-        );
+    let addrs = match format!("{host}:{port}").to_socket_addrs() {
+        Ok(iter) => iter.collect::<Vec<_>>(),
+        Err(err) => {
+            eprintln!("readyz postgres resolve error for {host}:{port}: {err}");
+            return (false, json!({"status": "unreachable"}));
+        }
     };
-    let addrs: Vec<_> = addrs.collect();
     if addrs.is_empty() {
-        return (
-            false,
-            json!({"status": "unreachable", "error": "no address resolved for PostgreSQL host"}),
-        );
+        eprintln!("readyz postgres resolve error: no address resolved for {host}:{port}");
+        return (false, json!({"status": "unreachable"}));
     }
     for addr in &addrs {
         if TcpStream::connect_timeout(addr, POSTGRES_PROBE_TIMEOUT).is_ok() {
             return (true, json!({"status": "ok"}));
         }
     }
-    (
-        false,
-        json!({"status": "unreachable", "error": "PostgreSQL TCP connect failed"}),
-    )
+    eprintln!("readyz postgres connect failed for {host}:{port}");
+    (false, json!({"status": "unreachable"}))
 }
 
 fn parse_postgres_host_port(url: &str) -> Result<(String, u16), String> {

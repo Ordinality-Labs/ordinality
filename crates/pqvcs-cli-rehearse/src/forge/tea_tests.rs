@@ -1,7 +1,8 @@
-use super::tea::{parse_tea_pr_list_json, TeaAdapter};
+use super::tea::{build_reviews_args, parse_tea_pr_list_json, parse_tea_reviews_json, TeaAdapter};
 use super::{
-    CreateChangeRequest, ForgeAdapter, ForgeKind, ForgeTarget, MergeMethod, MergeRequestOptions,
-    PlannedForgeOp,
+    CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeCapabilities, ForgeKind,
+    ForgeTarget, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest,
+    ResolveThreadRequest, ReviewAction, ReviewRequest, ThreadReplyRequest,
 };
 
 #[test]
@@ -14,6 +15,20 @@ fn plans_tea_commands_and_enforces_capabilities() {
     let adapter = TeaAdapter {
         kind: ForgeKind::Forgejo,
     };
+    assert_eq!(
+        adapter.capabilities(),
+        ForgeCapabilities {
+            checks: false,
+            reviews: true,
+            inline_comments: false,
+            thread_actions: false,
+            merge_queue: false,
+            draft_toggle: false,
+            diff: false,
+            edit: false,
+        }
+    );
+
     let create = CreateChangeRequest {
         title: "Add feature".to_owned(),
         body: "Details".to_owned(),
@@ -74,6 +89,62 @@ fn plans_tea_commands_and_enforces_capabilities() {
         ]
     );
 
+    assert_eq!(
+        build_reviews_args(&target, 7),
+        vec![
+            "pulls",
+            "7",
+            "--comments",
+            "--output",
+            "json",
+            "--repo",
+            "acme/app",
+            "--login",
+            "forgejo.corp.example"
+        ]
+    );
+
+    // Unsupported mutation ops must not fall back to `tea pulls <n>` view args.
+    let edit_req = EditChangeRequest {
+        number: 7,
+        title: Some("New".to_owned()),
+        ..EditChangeRequest::default()
+    };
+    let edit_plan = adapter.plan_command(&target, PlannedForgeOp::Edit(&edit_req));
+    assert!(
+        edit_plan[0].contains("unsupported") && !edit_plan.contains(&"pulls".to_owned()),
+        "{edit_plan:?}"
+    );
+    let ready_req = ReadyChangeRequest {
+        number: 7,
+        undo: false,
+    };
+    let ready_plan = adapter.plan_command(&target, PlannedForgeOp::Ready(&ready_req));
+    assert!(
+        ready_plan[0].contains("unsupported") && !ready_plan.contains(&"pulls".to_owned()),
+        "{ready_plan:?}"
+    );
+    let reply_req = ThreadReplyRequest {
+        number: 7,
+        thread_id: "1".to_owned(),
+        body: "hi".to_owned(),
+    };
+    let reply_plan = adapter.plan_command(&target, PlannedForgeOp::ReplyThread(&reply_req));
+    assert!(
+        reply_plan[0].contains("unsupported") && !reply_plan.contains(&"pulls".to_owned()),
+        "{reply_plan:?}"
+    );
+    let resolve_req = ResolveThreadRequest {
+        number: 7,
+        thread_id: "1".to_owned(),
+        resolved: true,
+    };
+    let resolve_plan = adapter.plan_command(&target, PlannedForgeOp::ResolveThread(&resolve_req));
+    assert!(
+        resolve_plan[0].contains("unsupported") && !resolve_plan.contains(&"pulls".to_owned()),
+        "{resolve_plan:?}"
+    );
+
     let err = adapter.checks(&target, 7, false).unwrap_err();
     assert!(err.to_string().contains("not supported"), "{err}");
     let err = adapter.diff(&target, 7).unwrap_err();
@@ -92,11 +163,133 @@ fn plans_tea_commands_and_enforces_capabilities() {
 }
 
 #[test]
-fn parses_tea_pr_list_and_view_json() {
+fn parses_tea_pr_list_and_reviews_json() {
     let json = r#"[{"index":12,"title":"Fix parser","state":"open","user":{"login":"alice"},"base":{"ref":"main"},"head":{"ref":"fix/p","sha":"AABB"},"html_url":"https://codeberg.org/acme/app/pulls/12","body":"Body"}]"#;
     let items = parse_tea_pr_list_json(json).unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].number, 12);
     assert_eq!(items[0].head_ref, "fix/p");
     assert_eq!(items[0].head_oid, "aabb");
+
+    let reviews_json = r#"{
+        "index": 12,
+        "reviews": [
+            {"user": {"login": "bob"}, "state": "APPROVED", "body": "LGTM", "submitted_at": "2026-01-02T00:00:00Z"}
+        ],
+        "comments": [
+            {"poster": {"username": "carol"}, "body": "Nice work", "created_at": "2026-01-02T01:00:00Z"}
+        ]
+    }"#;
+    let feedback = parse_tea_reviews_json(reviews_json).unwrap();
+    assert_eq!(feedback.review_decision.as_deref(), Some("APPROVED"));
+    assert_eq!(feedback.reviews.len(), 1);
+    assert_eq!(feedback.reviews[0].author, "bob");
+    assert_eq!(feedback.comments.len(), 1);
+    assert_eq!(feedback.comments[0].author, "carol");
+    assert_eq!(feedback.comments[0].body, "Nice work");
+}
+
+#[test]
+fn review_args_terminate_options_before_positional_arguments() {
+    let target = ForgeTarget {
+        kind: ForgeKind::Gitea,
+        host: Some("gitea.corp.example".to_owned()),
+        repo: "owner/repo".to_owned(),
+    };
+    let adapter = TeaAdapter {
+        kind: ForgeKind::Gitea,
+    };
+    let make_request = |action, body: Option<&str>| ReviewRequest {
+        number: 42,
+        action,
+        body: body.map(str::to_owned),
+        path: None,
+        line: None,
+        reply_to: None,
+        resolve: None,
+        unresolve: None,
+    };
+
+    let approve = make_request(ReviewAction::Approve, Some("--repo=injected/target"));
+    assert_eq!(
+        adapter.plan_command(&target, PlannedForgeOp::Review(&approve)),
+        vec![
+            "tea",
+            "pulls",
+            "approve",
+            "--repo",
+            "owner/repo",
+            "--login",
+            "gitea.corp.example",
+            "--",
+            "42",
+            "--repo=injected/target",
+        ]
+    );
+
+    let reject = make_request(ReviewAction::RequestChanges, Some("--repo=injected/target"));
+    assert_eq!(
+        adapter.plan_command(&target, PlannedForgeOp::Review(&reject)),
+        vec![
+            "tea",
+            "pulls",
+            "reject",
+            "--repo",
+            "owner/repo",
+            "--login",
+            "gitea.corp.example",
+            "--",
+            "42",
+            "--repo=injected/target",
+        ]
+    );
+
+    let comment = make_request(ReviewAction::Comment, Some("--repo=injected/target"));
+    assert_eq!(
+        adapter.plan_command(&target, PlannedForgeOp::Review(&comment)),
+        vec![
+            "tea",
+            "comment",
+            "--repo",
+            "owner/repo",
+            "--login",
+            "gitea.corp.example",
+            "--",
+            "42",
+            "--repo=injected/target",
+        ]
+    );
+
+    // Empty and None bodies remain omitted after the PR number.
+    let target_no_host = ForgeTarget {
+        kind: ForgeKind::Gitea,
+        host: None,
+        repo: "owner/repo".to_owned(),
+    };
+    let no_body = make_request(ReviewAction::Approve, None);
+    assert_eq!(
+        adapter.plan_command(&target_no_host, PlannedForgeOp::Review(&no_body)),
+        vec![
+            "tea",
+            "pulls",
+            "approve",
+            "--repo",
+            "owner/repo",
+            "--",
+            "42"
+        ]
+    );
+    let empty_body = make_request(ReviewAction::Approve, Some(""));
+    assert_eq!(
+        adapter.plan_command(&target_no_host, PlannedForgeOp::Review(&empty_body)),
+        vec![
+            "tea",
+            "pulls",
+            "approve",
+            "--repo",
+            "owner/repo",
+            "--",
+            "42"
+        ]
+    );
 }

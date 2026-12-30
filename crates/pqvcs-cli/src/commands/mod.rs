@@ -15,14 +15,14 @@ pub use pqvcs_cli_engine::commands::{
     open_index_read_only, open_index_write, BridgeContext, RunContext,
 };
 pub(crate) use pqvcs_cli_hosted::hosted;
-pub(crate) use pqvcs_cli_inspect::commands::{bisect, evolog};
+pub(crate) use pqvcs_cli_inspect::commands::{bisect, context, evolog};
 pub use pqvcs_cli_inspect::commands::{
     bugreport, config, diff, doctor, file, gc, key, log, op, orphan, provenance, range_diff, show,
     status, tag, verify, version, who,
 };
 pub use pqvcs_cli_mutate::commands::{
-    abandon, apply, branch, bundle, clean, describe, duplicate, git, init, merge, rebase, resolve,
-    restore, shelve, sparse, split, squash, switch, workspace,
+    abandon, apply, branch, bundle, clean, describe, duplicate, edit, git, init, merge, rebase,
+    resolve, restore, shelve, sparse, split, squash, switch, workspace,
 };
 pub(crate) use pqvcs_cli_mutate::commands::{
     absorb,

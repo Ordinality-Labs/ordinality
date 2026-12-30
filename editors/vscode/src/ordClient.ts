@@ -3,6 +3,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
+import * as opsArgs from "./opsArgs";
+export { resolveExecInvocation } from "./opsArgs";
 import {
   buildGitFetchArgs,
   buildGitPushArgs,
@@ -32,17 +34,28 @@ import {
 } from "./payloadValidation";
 import {
   AbandonData,
+  AgentCheckpointCreateData,
+  AgentCheckpointListData,
   AgentListData,
+  AgentReviewDryRunData,
+  AgentRollbackData,
   BlameData,
   BranchCreateData,
   BranchDeleteData,
   BranchListData,
+  CleanData,
   CliEnvelope,
   DescribeData,
   ENVELOPE_SCHEMA,
   EnvelopeError,
   EvologData,
+  GitColocateData,
+  GitFetchData,
+  GitPullData,
+  GitPushData,
+  GitSyncData,
   LogData,
+  MergeData,
   OpLogData,
   OpRestoreData,
   OpShowData,
@@ -61,15 +74,14 @@ import {
   PullData,
   RebaseData,
   RedoData,
-  GitFetchData,
-  GitPushData,
-  GitSyncData,
   ResolveApplyData,
   ResolveExtractData,
   ResolveListData,
   RestoreData,
+  RevertData,
   SaveData,
   ShowData,
+  SplitData,
   SquashData,
   StashApplyData,
   StashDropData,
@@ -234,10 +246,11 @@ export class OrdClient {
       "--json",
       ...args,
     ];
+    const invocation = opsArgs.resolveExecInvocation(this.executablePath, fullArgs);
     try {
       const { stdout, stderr } = await execFileAsync(
-        this.executablePath,
-        fullArgs,
+        invocation.command,
+        invocation.args,
         {
           maxBuffer: 16 * 1024 * 1024,
           env: this.env ?? process.env,
@@ -312,8 +325,9 @@ export class OrdClient {
       "--",
       relPath,
     ];
+    const invocation = opsArgs.resolveExecInvocation(this.executablePath, fullArgs);
     try {
-      const { stdout } = await execFileAsync(this.executablePath, fullArgs, {
+      const { stdout } = await execFileAsync(invocation.command, invocation.args, {
         maxBuffer: 16 * 1024 * 1024,
         env: this.env ?? process.env,
       });
@@ -629,49 +643,28 @@ export class OrdClient {
   public resolveTake(
     side: string,
     paths: string[],
-    options?: { revision?: string; dryRun?: boolean }
+    options?: { revision?: string; hunk?: number; dryRun?: boolean }
   ): Promise<ResolveApplyData>;
   public resolveTake(
     paths: string[],
     side: string,
-    options?: { revision?: string; dryRun?: boolean }
+    options?: { revision?: string; hunk?: number; dryRun?: boolean }
   ): Promise<ResolveApplyData>;
   public resolveTake(
     first: string | string[],
     second: string[] | string,
-    options?: { revision?: string; dryRun?: boolean }
+    options?: { revision?: string; hunk?: number; dryRun?: boolean }
   ): Promise<ResolveApplyData> {
     const side = Array.isArray(first) ? (second as string) : first;
     const paths = Array.isArray(first) ? first : (second as string[]);
-    const args = ["resolve"];
-    if (options?.revision) {
-      args.push("-r", options.revision);
-    }
-    args.push("--take", side);
-    if (options?.dryRun) {
-      args.push("--dry-run");
-    }
-    args.push("--", ...paths);
-    return this.callJson<ResolveApplyData>(args);
+    return this.callJson<ResolveApplyData>(opsArgs.buildResolveTakeArgs(side, paths, options));
   }
 
   public resolveMarkResolved(
     paths: string[],
     options?: { revision?: string; dryRun?: boolean; allowMarkers?: boolean }
   ): Promise<ResolveApplyData> {
-    const args = ["resolve"];
-    if (options?.revision) {
-      args.push("-r", options.revision);
-    }
-    args.push("--mark-resolved");
-    if (options?.allowMarkers) {
-      args.push("--allow-markers");
-    }
-    if (options?.dryRun) {
-      args.push("--dry-run");
-    }
-    args.push("--", ...paths);
-    return this.callJson<ResolveApplyData>(args);
+    return this.callJson<ResolveApplyData>(opsArgs.buildResolveMarkResolvedArgs(paths, options));
   }
 
   public resolveExtract(
@@ -728,15 +721,7 @@ export class OrdClient {
     op: string,
     options?: { stat?: boolean; patch?: boolean }
   ): Promise<OpShowData> {
-    const args = ["op", "show"];
-    if (options?.stat) {
-      args.push("--stat");
-    }
-    if (options?.patch) {
-      args.push("--patch");
-    }
-    args.push("--", op);
-    return this.callJson<OpShowData>(args);
+    return this.callJson<OpShowData>(opsArgs.buildOpShowArgs(op, options));
   }
 
   public opRestore(
@@ -758,6 +743,14 @@ export class OrdClient {
     };
   }
 
+  public gitColocate(options?: CallJsonOptions): Promise<GitColocateData> {
+    return this.callJson<GitColocateData>(["git", "colocate"], this.remoteOptions(options));
+  }
+
+  public gitSync(options?: { allowUnavailable?: boolean } & CallJsonOptions): Promise<GitSyncData> {
+    return this.callJson<GitSyncData>(opsArgs.buildGitSyncArgs(options), this.remoteOptions(options));
+  }
+
   public gitFetch(options?: GitFetchOptions & CallJsonOptions): Promise<GitFetchData> {
     return this.callJson<GitFetchData>(buildGitFetchArgs(options), this.remoteOptions(options));
   }
@@ -766,61 +759,68 @@ export class OrdClient {
     return this.callJson<PullData>(buildPullArgs(options), this.remoteOptions(options));
   }
 
+  public gitPull(options?: opsArgs.GitPullOptions & CallJsonOptions): Promise<GitPullData> {
+    return this.callJson<GitPullData>(opsArgs.buildGitPullArgs(options), this.remoteOptions(options));
+  }
+
   public gitPush(options?: GitPushOptions & CallJsonOptions): Promise<GitPushData> {
     return this.callJson<GitPushData>(buildGitPushArgs(options), this.remoteOptions(options));
   }
 
-  public gitSync(options?: CallJsonOptions): Promise<GitSyncData> {
-    return this.callJson<GitSyncData>(["git", "sync"], this.remoteOptions(options));
+  public merge(revisions: string[], options?: opsArgs.MergeOptions): Promise<MergeData> {
+    return this.callJson<MergeData>(opsArgs.buildMergeArgs(revisions, options));
+  }
+
+  public split(options?: opsArgs.SplitOptions): Promise<SplitData> {
+    return this.callJson<SplitData>(opsArgs.buildSplitArgs(options));
+  }
+
+  public revert(revisions: string[], options?: opsArgs.RevertOptions): Promise<RevertData> {
+    return this.callJson<RevertData>(opsArgs.buildRevertArgs(revisions, options));
+  }
+
+  public clean(options?: opsArgs.CleanOptions): Promise<CleanData> {
+    return this.callJson<CleanData>(opsArgs.buildCleanArgs(options));
+  }
+
+  public agentReviewDryRun(runId: string, options?: opsArgs.AgentReviewDryRunOptions): Promise<AgentReviewDryRunData> {
+    return this.callJson<AgentReviewDryRunData>(opsArgs.buildAgentReviewDryRunArgs(runId, options));
+  }
+
+  public agentCheckpointCreate(name: string, options?: { message?: string }): Promise<AgentCheckpointCreateData> {
+    return this.callJson<AgentCheckpointCreateData>(opsArgs.buildAgentCheckpointCreateArgs(name, options));
+  }
+
+  public agentCheckpointList(runId?: string): Promise<AgentCheckpointListData> {
+    return this.callJson<AgentCheckpointListData>(opsArgs.buildAgentCheckpointListArgs(runId));
+  }
+
+  public agentRollback(options: opsArgs.AgentRollbackOptions): Promise<AgentRollbackData> {
+    return this.callJson<AgentRollbackData>(opsArgs.buildAgentRollbackArgs(options));
   }
 
   public prStatus(options?: CallJsonOptions): Promise<PrStatusData> {
     return this.callJson<PrStatusData>(["pr", "status"], this.remoteOptions(options));
   }
 
-  public prStackStatus(
-    options?: { base?: string } & CallJsonOptions
-  ): Promise<PrStackStatusData> {
-    return this.callJson<PrStackStatusData>(
-      buildPrStackStatusArgs(options?.base),
-      this.remoteOptions(options)
-    );
+  public prStackStatus(options?: { base?: string } & CallJsonOptions): Promise<PrStackStatusData> {
+    return this.callJson<PrStackStatusData>(buildPrStackStatusArgs(options?.base), this.remoteOptions(options));
   }
 
-  public prList(
-    options?: { state?: string; limit?: number } & CallJsonOptions
-  ): Promise<PrListData> {
-    return this.callJson<PrListData>(
-      buildPrListArgs(options?.state, options?.limit),
-      this.remoteOptions(options)
-    );
+  public prList(options?: { state?: string; limit?: number } & CallJsonOptions): Promise<PrListData> {
+    return this.callJson<PrListData>(buildPrListArgs(options?.state, options?.limit), this.remoteOptions(options));
   }
 
-  public prView(
-    number: number,
-    options?: PrViewOptions & CallJsonOptions
-  ): Promise<PrViewData> {
-    return this.callJson<PrViewData>(
-      buildPrViewArgs(number, options),
-      this.remoteOptions(options)
-    );
+  public prView(number: number, options?: PrViewOptions & CallJsonOptions): Promise<PrViewData> {
+    return this.callJson<PrViewData>(buildPrViewArgs(number, options), this.remoteOptions(options));
   }
 
   public prChecks(number: number, options?: CallJsonOptions): Promise<PrChecksData> {
-    return this.callJson<PrChecksData>(
-      ["pr", "checks", String(number)],
-      this.remoteOptions(options)
-    );
+    return this.callJson<PrChecksData>(["pr", "checks", String(number)], this.remoteOptions(options));
   }
 
-  public prComments(
-    number: number,
-    options?: { unresolved?: boolean } & CallJsonOptions
-  ): Promise<PrCommentsData> {
-    return this.callJson<PrCommentsData>(
-      buildPrCommentsArgs(number, options?.unresolved),
-      this.remoteOptions(options)
-    );
+  public prComments(number: number, options?: { unresolved?: boolean } & CallJsonOptions): Promise<PrCommentsData> {
+    return this.callJson<PrCommentsData>(buildPrCommentsArgs(number, options?.unresolved), this.remoteOptions(options));
   }
 
   public prCheck(options?: PrCheckOptions & CallJsonOptions): Promise<PrReadinessData> {
@@ -835,23 +835,11 @@ export class OrdClient {
     return this.callJson<PrSyncData>(buildPrSyncArgs(options), this.remoteOptions(options));
   }
 
-  public prCheckout(
-    number: number,
-    options?: { dryRun?: boolean } & CallJsonOptions
-  ): Promise<PrCheckoutData> {
-    return this.callJson<PrCheckoutData>(
-      buildPrCheckoutArgs(number, options?.dryRun),
-      this.remoteOptions(options)
-    );
+  public prCheckout(number: number, options?: { dryRun?: boolean } & CallJsonOptions): Promise<PrCheckoutData> {
+    return this.callJson<PrCheckoutData>(buildPrCheckoutArgs(number, options?.dryRun), this.remoteOptions(options));
   }
 
-  public prReady(
-    number: number,
-    options?: { undo?: boolean; dryRun?: boolean } & CallJsonOptions
-  ): Promise<PrReadyData> {
-    return this.callJson<PrReadyData>(
-      buildPrReadyArgs(number, options),
-      this.remoteOptions(options)
-    );
+  public prReady(number: number, options?: { undo?: boolean; dryRun?: boolean } & CallJsonOptions): Promise<PrReadyData> {
+    return this.callJson<PrReadyData>(buildPrReadyArgs(number, options), this.remoteOptions(options));
   }
 }

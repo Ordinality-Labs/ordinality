@@ -390,8 +390,8 @@
       "path": "docs/format-spec/01-encoding.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 15305,
-      "sha384": "sha384:6b419c57c8c7b91e8ab3c588c74c4ca57531d01bafd572ce35ee6ff7ecd25e26a1eab381be74f8bc5410702ab810c07e",
+      "bytes": 15503,
+      "sha384": "sha384:da8bddb6e2acf04c7cdd7101668d368f7d1d3861d152f5975262568b879429c0e9a06db95c89627ef966512583d6083f",
       "notes": "canonical encoding and domain-tag rules"
     },
     {
@@ -471,8 +471,8 @@
       "path": "docs/m3/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 59370,
-      "sha384": "sha384:e17c1f4d76a390ea9c965d6c8581182580a5f15d1f6eeb34a902c2cfd415d8f7b3805a3578e03856d1b75135cb72a592",
+      "bytes": 61693,
+      "sha384": "sha384:d213260f30cf69badfb1f25dd946af47297f03834513152e78415d8278733c523874ce55a5ae4f35957f232788b38bad",
       "notes": "M3 Git bridge formats"
     },
     {
@@ -2091,7 +2091,7 @@
       "enabled-contract-schema": 9,
       "enabled-core": 24,
       "enabled-legacy-replay": 15,
-      "enabled-local": 18,
+      "enabled-local": 19,
       "proposed-candidate-not-frozen": 8
     },
     "encodingRule": "NUL-terminated canonical wire records use the exact ASCII tag bytes followed by one 0x00 byte. JSON schema identifiers are marked nulTerminated=false and are not wire record tags.",
@@ -2888,6 +2888,18 @@
         "newAuthorityAdmission": "not-applicable-local-format",
         "source": "docs/m3/format.md",
         "notes": "M3 unsigned Git bridge object"
+      },
+      {
+        "id": "m3-gitpromisor/v1",
+        "wireTag": "pqvcs/gitpromisor/v1",
+        "nulTerminated": true,
+        "family": "m3-git-bridge-format",
+        "status": "enabled-local",
+        "activation": "M3 Git bridge object",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/m3/format.md",
+        "notes": "M3 deferred Git partial-clone promisor object reference"
       },
       {
         "id": "m5-change-proof/v1",

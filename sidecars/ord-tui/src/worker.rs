@@ -9,12 +9,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::client::{ClientError, OrdClient, ProcessHandle};
+use crate::client_ext::{GitPullOptions, GitPushOptions};
 use crate::model::{
     AbandonData, AgentListData, AgentShowData, BlameData, BranchCreateData, BranchDeleteData,
     BranchListData, DescribeData, DiffData, EvologData, FileListData, LogData, OpLogData,
     OpRestoreData, OpShowData, ProofShowData, RebaseData, RedoOpData, RehearsePlanData,
     ResolveApplyData, ResolveListData, ResolveShowData, RestoreData, SaveData, SquashData,
     StatusData, SwitchData, UndoOpData, UndoPlanData, VerifyData, WatchEvent, WorkspaceListData,
+};
+use crate::model_ext::{
+    GitColocateData, GitFetchData as GitFetchExtData, GitPullData, GitPushData as GitPushExtData,
+    GitSyncData as GitSyncExtData,
 };
 use crate::model_remote::{
     GitFetchData, GitPushData, GitSyncData, PrCheckoutData, PrChecksData, PrCommentsData,
@@ -50,6 +55,7 @@ pub enum CancelSlot {
     OpShow,
     UndoDryRun,
     UndoConfirm,
+    GitRemote,
     Workspaces,
     RemoteSync,
     PrStatus,
@@ -116,6 +122,18 @@ pub enum RequestKind {
     },
     UndoConfirm {
         run_id: String,
+    },
+    GitColocate,
+    GitSyncExt,
+    GitFetchExt {
+        remote: Option<String>,
+        prune: bool,
+    },
+    GitPull {
+        options: GitPullOptions,
+    },
+    GitPushOpts {
+        options: GitPushOptions,
     },
     Workspaces,
     GitFetch {
@@ -189,6 +207,7 @@ pub enum RequestKind {
     ResolveTakeDryRun {
         path: String,
         side: String,
+        hunk: Option<usize>,
     },
     UndoOpDryRun,
     RedoOpDryRun,
@@ -238,6 +257,7 @@ pub enum RequestKind {
     ResolveTake {
         path: String,
         side: String,
+        hunk: Option<usize>,
     },
     ResolveMarkResolved {
         path: String,
@@ -258,74 +278,6 @@ pub enum RequestKind {
     OpRestore {
         op_id: String,
     },
-}
-
-impl RequestKind {
-    /// Returns the cancellation slot for this request kind.
-    pub const fn cancel_slot(&self) -> CancelSlot {
-        match self {
-            Self::Status => CancelSlot::Status,
-            Self::Log { .. } => CancelSlot::Log,
-            Self::Diff { .. } => CancelSlot::Diff,
-            Self::Files => CancelSlot::Files,
-            Self::Blame { .. } => CancelSlot::Blame,
-            Self::Evolog { .. } => CancelSlot::Evolog,
-            Self::Conflicts => CancelSlot::Conflicts,
-            Self::ConflictShow { .. } => CancelSlot::ConflictShow,
-            Self::Agents => CancelSlot::Agents,
-            Self::AgentShow { .. } => CancelSlot::AgentShow,
-            Self::Verify => CancelSlot::Verify,
-            Self::ProofShow { .. } => CancelSlot::ProofShow,
-            Self::RehearsePlan => CancelSlot::RehearsePlan,
-            Self::OpLog { .. } => CancelSlot::OpLog,
-            Self::OpShow { .. } => CancelSlot::OpShow,
-            Self::UndoDryRun { .. } => CancelSlot::UndoDryRun,
-            Self::UndoConfirm { .. } => CancelSlot::UndoConfirm,
-            Self::Workspaces => CancelSlot::Workspaces,
-            Self::GitFetch { .. } | Self::Pull { .. } | Self::GitPush { .. } | Self::GitSync => {
-                CancelSlot::RemoteSync
-            }
-            Self::PrStatus => CancelSlot::PrStatus,
-            Self::PrStackStatus => CancelSlot::PrStackStatus,
-            Self::PrList { .. } => CancelSlot::PrList,
-            Self::PrView { .. } => CancelSlot::PrDetail,
-            Self::PrChecks { .. } => CancelSlot::PrChecks,
-            Self::PrComments { .. } => CancelSlot::PrComments,
-            Self::PrCheck { .. } => CancelSlot::PrCheck,
-            Self::PrCreate { .. }
-            | Self::PrSync { .. }
-            | Self::PrCheckout { .. }
-            | Self::PrReady { .. } => CancelSlot::PrAction,
-            Self::DescribePrefill
-            | Self::BranchList { .. }
-            | Self::LogRevsetFilter { .. }
-            | Self::SwitchStatusCheck { .. } => CancelSlot::ModalRead,
-            Self::RestoreDryRun { .. }
-            | Self::ResolveMarkResolvedDryRun { .. }
-            | Self::ResolveTakeDryRun { .. }
-            | Self::UndoOpDryRun
-            | Self::RedoOpDryRun
-            | Self::OpRestoreDryRun { .. }
-            | Self::SwitchDryRun { .. }
-            | Self::SquashDryRun { .. }
-            | Self::RebaseDryRun { .. }
-            | Self::AbandonDryRun { .. } => CancelSlot::ModalDryRun,
-            Self::Save { .. }
-            | Self::Describe { .. }
-            | Self::BranchCreate { .. }
-            | Self::BranchDelete { .. }
-            | Self::Switch { .. }
-            | Self::Restore { .. }
-            | Self::ResolveTake { .. }
-            | Self::ResolveMarkResolved { .. }
-            | Self::Squash { .. }
-            | Self::Rebase { .. }
-            | Self::Abandon { .. }
-            | Self::UndoOp
-            | Self::RedoOp
-            | Self::OpRestore { .. } => CancelSlot::WriteMutation,
-        }
-    }
 }
 
 /// Request sent from the UI thread to the background worker pool.
@@ -366,6 +318,17 @@ pub enum WorkerPayload {
     UndoConfirm {
         run_id: String,
         result: Result<UndoPlanData, ClientError>,
+    },
+    GitColocate(Result<GitColocateData, ClientError>),
+    GitSyncExt(Result<GitSyncExtData, ClientError>),
+    GitFetchExt(Result<GitFetchExtData, ClientError>),
+    GitPull {
+        options: GitPullOptions,
+        result: Result<GitPullData, ClientError>,
+    },
+    GitPushOpts {
+        options: GitPushOptions,
+        result: Result<GitPushExtData, ClientError>,
     },
     Workspaces(Result<WorkspaceListData, ClientError>),
     GitFetch(Result<GitFetchData, ClientError>),
@@ -434,6 +397,7 @@ pub enum WorkerPayload {
     ResolveTakeDryRun {
         path: String,
         side: String,
+        hunk: Option<usize>,
         result: Result<ResolveApplyData, ClientError>,
     },
     UndoOpDryRun(Result<UndoOpData, ClientError>),
@@ -478,6 +442,7 @@ pub enum WorkerPayload {
     ResolveTake {
         path: String,
         side: String,
+        hunk: Option<usize>,
         result: Result<ResolveApplyData, ClientError>,
     },
     ResolveMarkResolved {

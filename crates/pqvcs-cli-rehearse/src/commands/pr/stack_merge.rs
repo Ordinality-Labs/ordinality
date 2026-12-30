@@ -62,9 +62,40 @@ pub(super) fn resolve_upto_index(
     )))
 }
 
+/// Options governing fail-closed preflight validation during stack merge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PreflightOptions {
+    pub checks_supported: bool,
+    pub reviews_supported: bool,
+    pub skip_checks: bool,
+    pub skip_reviews: bool,
+}
+
+#[cfg(test)]
+impl PreflightOptions {
+    pub(super) const fn strict() -> Self {
+        Self {
+            checks_supported: true,
+            reviews_supported: true,
+            skip_checks: false,
+            skip_reviews: false,
+        }
+    }
+}
+
 /// Evaluates fail-closed preflight readiness for one targeted stack node.
 /// Returns a list of blocking reasons (empty means ready to merge).
+#[cfg(test)]
 pub(super) fn preflight_blockers(node: &StackMergeNode) -> Vec<String> {
+    preflight_blockers_with_options(node, PreflightOptions::strict())
+}
+
+/// Evaluates fail-closed preflight readiness for one targeted stack node,
+/// honoring adapter capabilities and explicit `--skip-checks` / `--skip-reviews` flags.
+pub(super) fn preflight_blockers_with_options(
+    node: &StackMergeNode,
+    opts: PreflightOptions,
+) -> Vec<String> {
     let mut reasons = Vec::new();
     let Some(view) = &node.pr else {
         reasons.push("no linked pull/merge request found".to_owned());
@@ -76,32 +107,52 @@ pub(super) fn preflight_blockers(node: &StackMergeNode) -> Vec<String> {
     if view.is_draft {
         reasons.push("marked as draft".to_owned());
     }
-    let decision = node
-        .reviews
-        .as_ref()
-        .and_then(|r| r.review_decision.as_deref());
-    if decision != Some("APPROVED") {
-        let label = decision.unwrap_or("NONE");
-        reasons.push(format!("review decision is {label} (expected APPROVED)"));
+    if !opts.skip_reviews {
+        if !opts.reviews_supported {
+            reasons.push(
+                "review approval verification is not supported by this forge adapter (pass --skip-reviews to proceed)"
+                    .to_owned(),
+            );
+        } else {
+            let decision = node
+                .reviews
+                .as_ref()
+                .and_then(|r| r.review_decision.as_deref());
+            if decision != Some("APPROVED") {
+                let label = decision.unwrap_or("NONE");
+                reasons.push(format!("review decision is {label} (expected APPROVED)"));
+            }
+        }
     }
-    let buckets = CheckBucketSummary::from_checks(&node.checks);
-    if buckets.fail > 0 || buckets.cancel > 0 {
-        let names: Vec<&str> = node
-            .checks
-            .iter()
-            .filter(|c| matches!(c.bucket.as_str(), "fail" | "cancel"))
-            .map(|c| c.name.as_str())
-            .collect();
-        reasons.push(format!("failing CI checks ({})", names.join(", ")));
-    }
-    if buckets.pending > 0 {
-        let names: Vec<&str> = node
-            .checks
-            .iter()
-            .filter(|c| !matches!(c.bucket.as_str(), "pass" | "fail" | "skipping" | "cancel"))
-            .map(|c| c.name.as_str())
-            .collect();
-        reasons.push(format!("pending CI checks ({})", names.join(", ")));
+    if !opts.skip_checks {
+        if !opts.checks_supported {
+            reasons.push(
+                "CI check verification is not supported by this forge adapter (pass --skip-checks to proceed)"
+                    .to_owned(),
+            );
+        } else {
+            let buckets = CheckBucketSummary::from_checks(&node.checks);
+            if buckets.fail > 0 || buckets.cancel > 0 {
+                let names: Vec<&str> = node
+                    .checks
+                    .iter()
+                    .filter(|c| matches!(c.bucket.as_str(), "fail" | "cancel"))
+                    .map(|c| c.name.as_str())
+                    .collect();
+                reasons.push(format!("failing CI checks ({})", names.join(", ")));
+            }
+            if buckets.pending > 0 {
+                let names: Vec<&str> = node
+                    .checks
+                    .iter()
+                    .filter(|c| {
+                        !matches!(c.bucket.as_str(), "pass" | "fail" | "skipping" | "cancel")
+                    })
+                    .map(|c| c.name.as_str())
+                    .collect();
+                reasons.push(format!("pending CI checks ({})", names.join(", ")));
+            }
+        }
     }
     reasons
 }
@@ -192,6 +243,7 @@ pub(super) fn merge_stack(
 
     // Phase 2: resolve linked PRs across the stack and slice `--upto`.
     let adapter = adapter_for(target.kind);
+    let caps = adapter.capabilities();
     let lookup_results = run_bounded_parallel(&stack, DEFAULT_FORGE_CONCURRENCY, |entry| {
         adapter.find_by_head(&target, &entry.head_ref, "all")
     })?;
@@ -220,13 +272,17 @@ pub(super) fn merge_stack(
             };
             let view = adapter.view(&target, number)?;
             if pos < target_count {
-                let checks = if args.skip_checks {
+                let checks = if args.skip_checks || !caps.checks {
                     Vec::new()
                 } else {
                     adapter.checks(&target, number, false)?
                 };
-                let reviews = adapter.reviews(&target, number)?;
-                Ok((Some(view), checks, Some(reviews)))
+                let reviews = if args.skip_reviews || !caps.reviews {
+                    None
+                } else {
+                    Some(adapter.reviews(&target, number)?)
+                };
+                Ok((Some(view), checks, reviews))
             } else {
                 Ok((Some(view), Vec::new(), None))
             }
@@ -246,9 +302,15 @@ pub(super) fn merge_stack(
         .collect();
 
     // Fail closed before executing any merge if any target PR fails preflight.
+    let preflight_opts = PreflightOptions {
+        checks_supported: caps.checks,
+        reviews_supported: caps.reviews,
+        skip_checks: args.skip_checks,
+        skip_reviews: args.skip_reviews,
+    };
     let mut preflight_errors = Vec::new();
     for node in nodes.iter().take(target_count) {
-        let blockers = preflight_blockers(node);
+        let blockers = preflight_blockers_with_options(node, preflight_opts);
         if !blockers.is_empty() {
             let pr_label = match &node.pr {
                 Some(v) => format!(
@@ -323,6 +385,8 @@ pub(super) fn merge_stack(
 
     if args.dry_run {
         let mut steps = Vec::new();
+        let mut warnings = Vec::new();
+        let label = target.kind.short_label();
         for pos in 0..target_count {
             let Some(node) = nodes.get(pos) else {
                 continue;
@@ -351,41 +415,59 @@ pub(super) fn merge_stack(
                 && let Some(child_view) = &child.pr
                 && child_view.base_ref != trunk
             {
-                let retarget_req = EditChangeRequest {
-                    number: child_view.number,
-                    base_ref: Some(trunk.clone()),
-                    ..EditChangeRequest::default()
-                };
-                steps.push(PlannedStep {
-                    kind: "retarget",
-                    number: child_view.number,
-                    head_ref: child.head_ref.clone(),
-                    base_ref: Some(trunk.clone()),
-                    command: adapter.plan_command(&target, PlannedForgeOp::Edit(&retarget_req)),
-                });
+                if caps.edit {
+                    let retarget_req = EditChangeRequest {
+                        number: child_view.number,
+                        base_ref: Some(trunk.clone()),
+                        ..EditChangeRequest::default()
+                    };
+                    steps.push(PlannedStep {
+                        kind: "retarget",
+                        number: child_view.number,
+                        head_ref: child.head_ref.clone(),
+                        base_ref: Some(trunk.clone()),
+                        command: adapter.plan_command(&target, PlannedForgeOp::Edit(&retarget_req)),
+                    });
+                } else {
+                    warnings.push(format!(
+                        "would skip retargeting {label} #{} ({}) -> {trunk}: pr edit is not supported by the {} adapter",
+                        child_view.number,
+                        child.head_ref,
+                        target.kind.as_str()
+                    ));
+                }
             }
         }
 
         for (rel_idx, node) in surviving_nodes.iter().enumerate() {
             if let Some(edit_req) = build_surviving_edit(rel_idx, node) {
-                let kind = if edit_req.base_ref.is_some() && edit_req.body.is_some() {
-                    "retarget-and-refresh"
-                } else if edit_req.base_ref.is_some() {
-                    "retarget"
+                if caps.edit {
+                    let kind = if edit_req.base_ref.is_some() && edit_req.body.is_some() {
+                        "retarget-and-refresh"
+                    } else if edit_req.base_ref.is_some() {
+                        "retarget"
+                    } else {
+                        "refresh-links"
+                    };
+                    steps.push(PlannedStep {
+                        kind,
+                        number: edit_req.number,
+                        head_ref: node.head_ref.clone(),
+                        base_ref: edit_req.base_ref.clone(),
+                        command: adapter.plan_command(&target, PlannedForgeOp::Edit(&edit_req)),
+                    });
                 } else {
-                    "refresh-links"
-                };
-                steps.push(PlannedStep {
-                    kind,
-                    number: edit_req.number,
-                    head_ref: node.head_ref.clone(),
-                    base_ref: edit_req.base_ref.clone(),
-                    command: adapter.plan_command(&target, PlannedForgeOp::Edit(&edit_req)),
-                });
+                    warnings.push(format!(
+                        "would skip updating {label} #{} ({}): pr edit is not supported by the {} adapter",
+                        edit_req.number,
+                        node.head_ref,
+                        target.kind.as_str()
+                    ));
+                }
             }
         }
 
-        return render_merge_stack_dry_run(ctx, &target, &trunk, args, method, &steps);
+        return render_merge_stack_dry_run(ctx, &target, &trunk, args, method, &steps, &warnings);
     }
 
     let Some(approval) = approval else {
@@ -397,6 +479,8 @@ pub(super) fn merge_stack(
     let mut merged: Vec<MergedRecord> = Vec::new();
     let mut retargeted = Vec::new();
     let mut refreshed = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let label = target.kind.short_label();
 
     for pos in 0..target_count {
         let Some(node) = nodes.get(pos) else {
@@ -413,7 +497,6 @@ pub(super) fn merge_stack(
             queue: args.queue,
         };
         if let Err(err) = adapter.merge(&target, &opts, &approval) {
-            let label = target.kind.short_label();
             let merged_summary = if merged.is_empty() {
                 "none".to_owned()
             } else {
@@ -450,38 +533,56 @@ pub(super) fn merge_stack(
             && let Some(child_view) = &child.pr
             && child_view.base_ref != trunk
         {
-            let retarget_req = EditChangeRequest {
-                number: child_view.number,
-                base_ref: Some(trunk.clone()),
-                ..EditChangeRequest::default()
-            };
-            let _ = adapter.edit(&target, &retarget_req, &approval)?;
-            retargeted.push(RetargetRecord {
-                number: child_view.number,
-                head_ref: child.head_ref.clone(),
-                base_ref: trunk.clone(),
-            });
+            if caps.edit {
+                let retarget_req = EditChangeRequest {
+                    number: child_view.number,
+                    base_ref: Some(trunk.clone()),
+                    ..EditChangeRequest::default()
+                };
+                let _ = adapter.edit(&target, &retarget_req, &approval)?;
+                retargeted.push(RetargetRecord {
+                    number: child_view.number,
+                    head_ref: child.head_ref.clone(),
+                    base_ref: trunk.clone(),
+                });
+            } else {
+                warnings.push(format!(
+                    "skipped retargeting {label} #{} ({}) -> {trunk}: pr edit is not supported by the {} adapter",
+                    child_view.number,
+                    child.head_ref,
+                    target.kind.as_str()
+                ));
+            }
         }
     }
 
     // Retarget first surviving PR (if any) and refresh surviving stack links.
     for (rel_idx, node) in surviving_nodes.iter().enumerate() {
         if let Some(edit_req) = build_surviving_edit(rel_idx, node) {
-            let did_retarget = edit_req.base_ref.is_some();
-            let did_refresh = edit_req.body.is_some();
-            let _ = adapter.edit(&target, &edit_req, &approval)?;
-            if did_retarget {
-                retargeted.push(RetargetRecord {
-                    number: edit_req.number,
-                    head_ref: node.head_ref.clone(),
-                    base_ref: trunk.clone(),
-                });
-            }
-            if did_refresh {
-                refreshed.push(MergedRecord {
-                    number: edit_req.number,
-                    head_ref: node.head_ref.clone(),
-                });
+            if caps.edit {
+                let did_retarget = edit_req.base_ref.is_some();
+                let did_refresh = edit_req.body.is_some();
+                let _ = adapter.edit(&target, &edit_req, &approval)?;
+                if did_retarget {
+                    retargeted.push(RetargetRecord {
+                        number: edit_req.number,
+                        head_ref: node.head_ref.clone(),
+                        base_ref: trunk.clone(),
+                    });
+                }
+                if did_refresh {
+                    refreshed.push(MergedRecord {
+                        number: edit_req.number,
+                        head_ref: node.head_ref.clone(),
+                    });
+                }
+            } else {
+                warnings.push(format!(
+                    "skipped updating {label} #{} ({}): pr edit is not supported by the {} adapter",
+                    edit_req.number,
+                    node.head_ref,
+                    target.kind.as_str()
+                ));
             }
         }
     }
@@ -528,10 +629,18 @@ pub(super) fn merge_stack(
             ("merged", Json::Array(merged_json)),
             ("retargeted", Json::Array(retargeted_json)),
             ("refreshed_descriptions", Json::Array(refreshed_json)),
+            (
+                "warnings",
+                Json::Array(warnings.iter().map(Json::text).collect()),
+            ),
         ]);
         ctx.print_stdout(&json::success("pr merge", data))
     } else {
-        let label = target.kind.short_label();
+        if !ctx.presentation().is_quiet() {
+            for warning in &warnings {
+                ctx.write_warning(warning);
+            }
+        }
         let mut out = String::new();
         let _ = writeln!(
             out,
@@ -567,6 +676,7 @@ fn render_merge_stack_dry_run(
     args: &PrMergeArgs,
     method: MergeMethod,
     steps: &[PlannedStep],
+    warnings: &[String],
 ) -> Result<(), CliError> {
     if ctx.is_json() {
         let steps_json: Vec<Json> = steps
@@ -598,9 +708,18 @@ fn render_merge_stack_dry_run(
             ("auto", Json::Bool(args.auto)),
             ("dry_run", Json::Bool(true)),
             ("steps", Json::Array(steps_json)),
+            (
+                "warnings",
+                Json::Array(warnings.iter().map(Json::text).collect()),
+            ),
         ]);
         ctx.print_stdout(&json::success("pr merge", data))
     } else {
+        if !ctx.presentation().is_quiet() {
+            for warning in warnings {
+                ctx.write_warning(warning);
+            }
+        }
         let label = target.kind.short_label();
         let mut out = String::new();
         let _ = writeln!(

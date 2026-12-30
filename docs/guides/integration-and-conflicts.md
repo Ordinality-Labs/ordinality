@@ -188,7 +188,7 @@ Committed resolutions from `--take`, `--mark-resolved`, and `--tool` are recorde
 
 Mode flags are optional (at most one mode flag may be passed):
 
-- **Interactive mode (default when no mode flag is passed on `@`)**: `ord resolve [<path>...]` launches an interactive conflict-resolution wizard showing bounded diff3 hunks and prompting to resolve each conflicted path (exclusive write lock). Passing `-r <rev>` without a mode flag lists conflicted paths in `<rev>` read-only. Passing `--all` without a mode flag launches the configured merge tool (`merge.tool`, `merge.tool_cmd`, or `$ORD_MERGETOOL`) when one is configured.
+- **Interactive mode (default when no mode flag is passed)**: `ord resolve [-r <rev>] [<path>...]` launches an interactive conflict-resolution wizard showing bounded diff3 hunks and prompting to resolve each conflicted path (exclusive write lock). When `-r <rev>` targets a non-`@` mutable revision, each accepted resolution rewrites `<rev>` and replays its descendants in one signed operation, and the on-disk `r=mark-resolved` action is hidden. Passing `--all` without a mode flag launches the configured merge tool (`merge.tool`, `merge.tool_cmd`, or `$ORD_MERGETOOL`) when one is configured.
 - `--list`: lists all conflicted paths along with their conflict kind, hunk counts, and sides. Runs under a shared read lock, modifies nothing, and cannot be combined with `--all` or `<path>...`.
 - `--show [--all | <path>...]`: shows bounded inline diff3 conflict hunks (or non-text summaries) for conflicted paths. Runs under a shared read lock.
 - `--extract <dest> --side <side> <path>`: writes one side of a single conflicted `<path>` to `<dest>` without changing repository state. Runs under a shared read lock, requires `--side`, and cannot be combined with `--all`.
@@ -242,6 +242,22 @@ ord resolve --cache-list
 ord resolve --cache-list --json
 ord resolve --cache-clear
 ```
+
+---
+
+### `ord edit <rev> [--carry | --discard] [--dry-run] [--force] [--json]`
+
+Positions the working copy `@` directly on an existing mutable `<rev>` without creating a child change, leaving local `.ord/head` (and colocated Git `HEAD`) detached. Subsequent working-copy snapshots rewrite `<rev>` in place (preserving its `Change_ID` and recording the prior revision in `predecessors`), automatically replay any strict descendants in topological order with conflict preservation, remap affected branch tips, and record the entire update as a single signed operation reversible with one `ord undo`.
+
+Flags:
+
+- `--carry`: keep uncommitted working-copy edits on disk when moving `@` onto `<rev>` (mutually exclusive with `--discard`).
+- `--discard`: discard uncommitted working-copy edits before positioning `@` on `<rev>` (mutually exclusive with `--carry`).
+- `-n` / `--dry-run`: preview the target revision without modifying the working copy or recording an operation.
+- `-f` / `--force`: allow editing an immutable/protected revision (`immutable()`) or proceeding during an in-progress colocated Git operation.
+- `--json`: emit machine-readable `ordinality.cli.v1` JSON output.
+
+You can also step through a stack in place with `ord next --edit` / `ord prev --edit`, or jump directly onto the next or previous conflicted revision with `ord next --conflict --edit` / `ord prev --conflict --edit`.
 
 ---
 

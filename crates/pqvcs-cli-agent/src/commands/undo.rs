@@ -23,6 +23,12 @@ use crate::commands::dry_run::{
 use crate::commands::{prepare_before_snapshot, prepare_before_snapshot_for_recovery, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
+use crate::git::colocate as git_colocate;
+use crate::git::config::{self as git_config, FoundGitConfig};
+use crate::git::remotes::{
+    lookup_tracking_transitions, read_branch_tracking_config, record_tracking_transitions,
+    restore_branch_tracking_config, BranchTrackingTransition,
+};
 use crate::head::HeadTransition;
 use crate::helpers::load_view;
 use crate::json;
@@ -303,6 +309,7 @@ pub fn apply_undo_operation(
 
     if as_json {
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| reconcile_git_tracking_after_undo(&repo, &target.op_id, &op))
             .and_then(|()| {
                 let (cmd, schema) = if is_redo {
                     ("redo", REDO_JSON_SCHEMA)
@@ -371,11 +378,50 @@ pub fn apply_undo_operation(
         }
         ctx.print_human(&text)
             .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
+            .and_then(|()| reconcile_git_tracking_after_undo(&repo, &target.op_id, &op))
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
                 source: Box::new(source),
             })
     }
+}
+
+/// Restores colocated `.git/config` branch tracking keys recorded for
+/// `target_op_id` and records the reverse transition under `undo_op_id` so
+/// `ord redo` replays the tracking change.
+///
+/// Skips gracefully when the repository is not colocated, when
+/// `.ord/git/tracking-history` is absent/truncated/lacks `target_op_id`, or
+/// when Git is unavailable.
+fn reconcile_git_tracking_after_undo(
+    repo: &Repo,
+    target_op_id: &ObjectId,
+    undo_op_id: &ObjectId,
+) -> Result<(), CliError> {
+    if !git_colocate::is_colocated(repo) {
+        return Ok(());
+    }
+    let Ok(Some(transitions)) = lookup_tracking_transitions(repo, target_op_id) else {
+        return Ok(());
+    };
+    let git = match git_config::find_and_read(repo) {
+        Ok(FoundGitConfig::Ready(git, _)) => git,
+        Ok(FoundGitConfig::Unavailable(_)) | Err(_) => return Ok(()),
+    };
+    let mut reverse = Vec::with_capacity(transitions.len());
+    for transition in transitions {
+        let current = read_branch_tracking_config(&git, &transition.branch)?;
+        restore_branch_tracking_config(&git, &transition.branch, &transition.before)?;
+        reverse.push(BranchTrackingTransition {
+            branch: transition.branch,
+            before: current,
+            after: transition.before,
+        });
+    }
+    if !reverse.is_empty() {
+        record_tracking_transitions(repo, undo_op_id, &reverse)?;
+    }
+    Ok(())
 }
 
 fn plan_head_after_undo(

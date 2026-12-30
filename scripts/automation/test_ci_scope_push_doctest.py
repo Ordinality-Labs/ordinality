@@ -413,7 +413,6 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
-                    "LINUX_REFUSALS_RESULT": "success",
                     "LINUX_E5_RESULT": "skipped",
                     "LINUX_CLI_SMOKE_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
@@ -469,6 +468,10 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
                     "WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                     "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped",
+                    "SCOPE_ORD_TUI": "false",
+                    "WINDOWS_ORD_TUI_RESULT": "skipped",
+                    "SCOPE_VSCODE_EXTENSION": "false",
+                    "WINDOWS_VSCODE_EXTENSION_RESULT": "skipped",
                 }
             )
             win_proc = subprocess.run(

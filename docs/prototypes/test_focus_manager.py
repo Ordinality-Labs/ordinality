@@ -10,8 +10,10 @@ from playwright.sync_api import sync_playwright
 
 try:
     from docs.prototypes.browser_test_harness import serve_prototypes
+    from docs.prototypes.focus_manager_workbench_cli_flows import verify_workbench_cli_controls
 except ModuleNotFoundError:
     from browser_test_harness import serve_prototypes
+    from focus_manager_workbench_cli_flows import verify_workbench_cli_controls
 
 
 def get_active_info(page) -> dict[str, object]:
@@ -796,11 +798,9 @@ def verify_list_renderer_focus(browser, port: int, screenshots_dir: Path | None)
     assert first_shelf_id, "Expected first .patch-shelf-name-btn to have data-shelf-id"
     info = activate_with_keyboard(page, first_shelf, "Enter")
     assert not info["isBody"], f"Patch Shelf expand dropped focus to BODY: {info}"
-    assert (
-        info["dataShelfId"] == first_shelf_id
-        and info["dataShelfControl"] == "toggle"
-        and info["ariaExpanded"] == "true"
-    ), f"Expected focus on expanded toggle {first_shelf_id}, got {info}"
+    assert info["dataShelfId"] == first_shelf_id and info["dataShelfControl"] == "toggle" and info["ariaExpanded"] == "true", (
+        f"Expected focus on expanded toggle {first_shelf_id}, got {info}"
+    )
     assert info["hasIndicator"], f"Missing visible focus indicator on .patch-shelf-name-btn: {info}"
 
     if screenshots_dir is not None:
@@ -824,8 +824,7 @@ def verify_list_renderer_focus(browser, port: int, screenshots_dir: Path | None)
     assert not info["isBody"], f"Patch Shelf collapse dropped focus to BODY: {info}"
     assert (
         info["dataShelfId"] == first_shelf_id
-        and info["dataShelfControl"] == "toggle"
-        and info["ariaExpanded"] == "false"
+        and info["dataShelfControl"] == "toggle" and info["ariaExpanded"] == "false"
     ), f"Expected focus on collapsed toggle {first_shelf_id}, got {info}"
 
     # Quick Pop removes first entry and moves focus to the next remaining .patch-shelf-name-btn
@@ -928,6 +927,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             verify_extended_views(browser, port, screenshots_dir)
             verify_more_views_menu_dismissal(browser, port, screenshots_dir)
             verify_list_renderer_focus(browser, port, screenshots_dir)
+            verify_workbench_cli_controls(browser, port, screenshots_dir)
             browser.close()
 
 
@@ -936,7 +936,7 @@ def main() -> int:
     parser.add_argument("--screenshots-dir", type=Path, default=None)
     args = parser.parse_args()
     run_verification(args.screenshots_dir)
-    print("PASS: all 21 keyboard focus-preservation, focus-handoff, menu-dismissal, and list-renderer flows succeeded.")
+    print("PASS: all 24 keyboard focus-preservation, focus-handoff, menu-dismissal, and workbench CLI flows succeeded.")
     return 0
 
 

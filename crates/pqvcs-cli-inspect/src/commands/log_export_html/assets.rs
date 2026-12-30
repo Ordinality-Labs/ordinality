@@ -16,6 +16,7 @@ pub(super) const CSS: &str = r#"
   --compare-accent: #0f766e; --compare-bg: #f0fdfa;
   --legend-bg: #ffffff;
   --card-bg: #ffffff; --card-selected-bg: #eff6ff; --card-link: #64748b;
+  --card-dimmed-bg: #f1f5f9; --card-dimmed-border: #64748b; --card-dimmed-text: #334155; --card-dimmed-muted: #475569;
   --card-border-regular: #64748b; --card-border-wc: #15803d;
   --card-border-conflict: #dc2626; --card-border-agent: #2151da;
   --ref-conflict: #b91c1c; --ref-default: #1a43b8;
@@ -54,6 +55,7 @@ pub(super) const CSS: &str = r#"
     --compare-accent: #5eead4; --compare-bg: #042f2e;
     --legend-bg: #111827;
     --card-bg: #1e293b; --card-selected-bg: #172554; --card-link: #94a3b8;
+    --card-dimmed-bg: #162032; --card-dimmed-border: #71829b; --card-dimmed-text: #cbd5e1; --card-dimmed-muted: #94a3b8;
     --card-border-regular: #94a3b8; --card-border-wc: #4ade80;
     --card-border-conflict: #f87171; --card-border-agent: #60a5fa;
     --ref-conflict: #fca5a5; --ref-default: #7dd3fc;
@@ -87,6 +89,7 @@ pub(super) const CSS: &str = r#"
   --compare-accent: #5eead4; --compare-bg: #042f2e;
   --legend-bg: #111827;
   --card-bg: #1e293b; --card-selected-bg: #172554; --card-link: #94a3b8;
+  --card-dimmed-bg: #162032; --card-dimmed-border: #71829b; --card-dimmed-text: #cbd5e1; --card-dimmed-muted: #94a3b8;
   --card-border-regular: #94a3b8; --card-border-wc: #4ade80;
   --card-border-conflict: #f87171; --card-border-agent: #60a5fa;
   --ref-conflict: #fca5a5; --ref-default: #7dd3fc;
@@ -107,11 +110,7 @@ pub(super) const CSS: &str = r#"
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); }
 body { display: flex; flex-direction: column; }
-.topbar {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  min-height: 52px; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--border);
-  flex-wrap: wrap; flex-shrink: 0;
-}
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--border); flex-wrap: wrap; flex-shrink: 0; }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .brand-title { margin: 0; font-size: inherit; font-weight: inherit; line-height: inherit; }
 .stats, .match-count {
@@ -119,20 +118,11 @@ body { display: flex; flex-direction: column; }
   border: 1px solid var(--border); padding: 3px 9px; border-radius: var(--radius-sm);
   max-width: 100%; overflow-wrap: anywhere;
 }
-.conflict-chip {
-  display: inline-flex; align-items: center; gap: 6px; min-height: var(--target-size-min); min-width: var(--target-size-min);
-  padding: 2px 10px; border-radius: var(--radius-sm); border: 1px solid var(--card-border-conflict);
-  background: var(--badge-conflict-bg); color: var(--badge-conflict-fg); font-size: 12px; font-weight: 600;
-  font-family: var(--sans); cursor: pointer; white-space: nowrap;
-}
+.conflict-chip { display: inline-flex; align-items: center; gap: 6px; min-height: var(--target-size-min); min-width: var(--target-size-min); padding: 2px 10px; border-radius: var(--radius-sm); border: 1px solid var(--card-border-conflict); background: var(--badge-conflict-bg); color: var(--badge-conflict-fg); font-size: 12px; font-weight: 600; font-family: var(--sans); cursor: pointer; white-space: nowrap; }
 .conflict-chip:hover { border-color: var(--text); }
 .conflict-chip[aria-pressed="true"] { border-width: 2px; border-color: var(--card-border-conflict); background: var(--badge-conflict-bg); color: var(--badge-conflict-fg); }
 .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 100%; }
-.controls select, .controls input, .controls button {
-  height: 30px; min-height: var(--target-size-min); min-width: var(--target-size-min); max-width: 100%;
-  border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--surface);
-  color: var(--text); font-size: 12.5px; padding: 0 10px; font-family: var(--sans);
-}
+.controls select, .controls input, .controls button { height: 30px; min-height: var(--target-size-min); min-width: var(--target-size-min); max-width: 100%; border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: 12.5px; padding: 0 10px; font-family: var(--sans); }
 .controls input { width: min(230px, 100%); max-width: 100%; }
 .controls button { cursor: pointer; font-weight: 600; }
 .controls button:hover, .controls select:hover { background: var(--surface-subtle); border-color: var(--control-border-hover); }
@@ -188,30 +178,27 @@ body { display: flex; flex-direction: column; }
 .dag-node.lineage-descendant .node-card { stroke: var(--lineage-descendant); stroke-width: 2; fill: var(--lineage-descendant-bg); }
 .dag-edge.lineage-ancestor { stroke: var(--lineage-ancestor); stroke-width: 3; }
 .dag-edge.lineage-descendant { stroke: var(--lineage-descendant); stroke-width: 3; }
-.dag-node.lineage-dimmed, .dag-edge.lineage-dimmed { opacity: 0.22; }
+.dag-edge.lineage-dimmed { opacity: 0.22; }
+.dag-node.lineage-dimmed .node-card, .dag-node.dimmed .node-card { fill: var(--card-dimmed-bg); stroke: var(--card-dimmed-border); }
+.dag-node.dimmed .node-card { stroke-dasharray: 4 3; }
+.dag-node.lineage-dimmed .card-change, .dag-node.dimmed .card-change, .dag-node.lineage-dimmed .glyph-text, .dag-node.dimmed .glyph-text { fill: var(--card-dimmed-text); }
+.dag-node.lineage-dimmed .card-rev, .dag-node.dimmed .card-rev, .dag-node.lineage-dimmed .card-desc, .dag-node.dimmed .card-desc, .dag-node.lineage-dimmed .card-desc-empty, .dag-node.dimmed .card-desc-empty, .dag-node.lineage-dimmed .card-refs, .dag-node.dimmed .card-refs { fill: var(--card-dimmed-muted); }
+.dag-node.lineage-dimmed .node-glyph, .dag-node.dimmed .node-glyph { fill: var(--card-dimmed-bg); stroke: var(--card-dimmed-border); }
+.dag-node.lineage-dimmed .glyph-dot, .dag-node.dimmed .glyph-dot { fill: var(--card-dimmed-border); }
+.dag-node.lineage-dimmed:hover .node-card, .dag-node.dimmed:hover .node-card { fill: var(--card-bg); stroke: var(--accent); stroke-width: 2; }
+.dag-node.lineage-dimmed:focus-visible .node-card, .dag-node.dimmed:focus-visible .node-card { fill: var(--card-bg); stroke: var(--focus-ring); stroke-width: 2.4; }
+.dag-node.lineage-dimmed:hover .card-change, .dag-node.dimmed:hover .card-change, .dag-node.lineage-dimmed:focus-visible .card-change, .dag-node.dimmed:focus-visible .card-change, .dag-node.lineage-dimmed:hover .glyph-text, .dag-node.dimmed:hover .glyph-text, .dag-node.lineage-dimmed:focus-visible .glyph-text, .dag-node.dimmed:focus-visible .glyph-text { fill: var(--text); }
+.dag-node.lineage-dimmed:hover .card-rev, .dag-node.dimmed:hover .card-rev, .dag-node.lineage-dimmed:focus-visible .card-rev, .dag-node.dimmed:focus-visible .card-rev, .dag-node.lineage-dimmed:hover .card-refs, .dag-node.dimmed:hover .card-refs, .dag-node.lineage-dimmed:focus-visible .card-refs, .dag-node.dimmed:focus-visible .card-refs { fill: var(--muted); }
+.dag-node.lineage-dimmed:hover .card-desc, .dag-node.dimmed:hover .card-desc, .dag-node.lineage-dimmed:focus-visible .card-desc, .dag-node.dimmed:focus-visible .card-desc { fill: var(--desc-text); }
+.dag-node.lineage-dimmed:hover .card-desc-empty, .dag-node.dimmed:hover .card-desc-empty, .dag-node.lineage-dimmed:focus-visible .card-desc-empty, .dag-node.dimmed:focus-visible .card-desc-empty { fill: var(--desc-empty); }
 .dag-node.compare .node-card { stroke: var(--compare-accent); stroke-width: 2.4; stroke-dasharray: 6 3; fill: var(--compare-bg); }
 .dag-node:focus-visible { outline: 2px solid transparent; }
 .dag-node:focus-visible .node-card { stroke: var(--focus-ring); stroke-width: 2.4; }
 .dag-node:focus-visible .node-focus-ring { stroke: var(--focus-ring); stroke-width: 2; }
-.controls select:focus-visible, .controls input:focus-visible, .controls button:focus-visible,
-.conflict-chip:focus-visible, .legend-btn:focus-visible, .filter-pill:focus-visible,
-.range-clear-btn:focus-visible, .copy-btn:focus-visible, .parent-btn:focus-visible,
-.file-btn:focus-visible, .badge.run:focus-visible, .cli-copy-btn:focus-visible {
-  outline: 2px solid var(--focus-ring); outline-offset: 2px;
-}
-.dag-node.dimmed, .dag-edge.dimmed, .run-cluster.dimmed { opacity: 0.14; }
-.legend {
-  position: absolute; left: 14px; bottom: 14px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
-  max-width: calc(100% - 28px);
-  background: var(--legend-bg); border: 1px solid var(--control-border); border-radius: var(--radius-md);
-  padding: 5px 8px; font-size: 11.5px; color: var(--text);
-}
-.legend-btn {
-  display: inline-flex; align-items: center; gap: 6px; min-height: var(--target-size-min); min-width: var(--target-size-min);
-  padding: 2px 8px; border-radius: var(--radius-sm); border: 1px solid var(--control-border);
-  background: var(--surface); color: var(--text); font-size: 11.5px; font-weight: 500;
-  font-family: var(--sans); cursor: pointer;
-}
+.controls select:focus-visible, .controls input:focus-visible, .controls button:focus-visible, .conflict-chip:focus-visible, .legend-btn:focus-visible, .filter-pill:focus-visible, .range-clear-btn:focus-visible, .compare-pick-btn:focus-visible, .copy-btn:focus-visible, .parent-btn:focus-visible, .file-btn:focus-visible, .badge.run:focus-visible, .cli-copy-btn:focus-visible, #detail-heading:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.dag-edge.dimmed, .run-cluster.dimmed { opacity: 0.14; }
+.legend { position: absolute; left: 14px; bottom: 14px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-width: calc(100% - 28px); background: var(--legend-bg); border: 1px solid var(--control-border); border-radius: var(--radius-md); padding: 5px 8px; font-size: 11.5px; color: var(--text); }
+.legend-btn { display: inline-flex; align-items: center; gap: 6px; min-height: var(--target-size-min); min-width: var(--target-size-min); padding: 2px 8px; border-radius: var(--radius-sm); border: 1px solid var(--control-border); background: var(--surface); color: var(--text); font-size: 11.5px; font-weight: 500; font-family: var(--sans); cursor: pointer; }
 .legend-btn:hover { background: var(--surface-subtle); border-color: var(--control-border-hover); }
 .legend-btn[aria-pressed="true"] { border-color: var(--accent); background: var(--card-selected-bg); color: var(--text); font-weight: 600; }
 .legend-btn[data-kind="conflicted"][aria-pressed="true"] { border-color: var(--card-border-conflict); background: var(--badge-conflict-bg); color: var(--badge-conflict-fg); }
@@ -220,22 +207,14 @@ body { display: flex; flex-direction: column; }
 .dot.agent { background: var(--glyph-agent-bg); border: 2px solid var(--glyph-agent-stroke); border-radius: var(--radius-sm); transform: rotate(45deg); }
 .dot.conflict { background: var(--glyph-conflict-bg); border: 2px solid var(--glyph-conflict-stroke); }
 .dot.regular { background: var(--card-bg); border: 2px solid var(--glyph-regular-stroke); }
-.sidebar {
-  background: var(--surface); border-left: 1px solid var(--border); padding: 16px;
-  overflow-y: auto; display: flex; flex-direction: column; gap: 14px;
-}
+.sidebar { background: var(--surface); border-left: 1px solid var(--border); padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
 .sidebar h2 { margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
 .detail-empty { color: var(--muted); font-size: 13px; line-height: 1.5; }
 .kv { display: flex; flex-direction: column; gap: 4px; }
 .kv-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; }
 .kv-val { font-family: var(--mono); font-size: 13px; color: var(--text); word-break: break-all; }
 .kv-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.copy-btn {
-  flex-shrink: 0; min-height: var(--target-size-min); min-width: var(--target-size-min);
-  border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--surface);
-  color: var(--text); font-size: 11.5px; font-weight: 600; padding: 2px 8px; cursor: pointer;
-  font-family: var(--sans);
-}
+.copy-btn { flex-shrink: 0; min-height: var(--target-size-min); min-width: var(--target-size-min); border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: 11.5px; font-weight: 600; padding: 2px 8px; cursor: pointer; font-family: var(--sans); }
 .copy-btn:hover { border-color: var(--accent); background: var(--card-selected-bg); }
 .copy-btn.copied { background: var(--copied-bg); color: var(--copied-fg); border-color: var(--copied-border); }
 .badges { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -247,45 +226,26 @@ body { display: flex; flex-direction: column; }
 .badge.branch { background: var(--badge-branch-bg); color: var(--badge-branch-fg); }
 .badge.tag { background: var(--badge-tag-bg); color: var(--badge-tag-fg); }
 .badge.remote { background: var(--badge-remote-bg); color: var(--badge-remote-fg); }
-.filter-pill {
-  display: inline-flex; align-items: center; gap: 6px; min-height: var(--target-size-min); min-width: var(--target-size-min);
-  padding: 3px 9px; border-radius: var(--radius-sm); border: 1px solid var(--control-border);
-  background: var(--surface); color: var(--text); font-family: var(--mono); font-size: 11.5px; font-weight: 600;
-  cursor: pointer; text-align: left; max-width: 100%; word-break: break-all;
-}
+.filter-pill { display: inline-flex; align-items: center; gap: 6px; min-height: var(--target-size-min); min-width: var(--target-size-min); padding: 3px 9px; border-radius: var(--radius-sm); border: 1px solid var(--control-border); background: var(--surface); color: var(--text); font-family: var(--mono); font-size: 11.5px; font-weight: 600; cursor: pointer; text-align: left; max-width: 100%; word-break: break-all; }
 .filter-pill:hover { border-color: var(--accent); background: var(--card-selected-bg); }
 .filter-pill[aria-pressed="true"] { border-color: var(--accent); border-width: 2px; }
 .badge.branch.filter-pill { background: var(--badge-branch-bg); color: var(--badge-branch-fg); border-color: var(--control-border); }
 .badge.tag.filter-pill { background: var(--badge-tag-bg); color: var(--badge-tag-fg); border-color: var(--control-border); }
 .badge.remote.filter-pill { background: var(--badge-remote-bg); color: var(--badge-remote-fg); border-color: var(--control-border); }
-.range-banner {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 6px 10px; border-radius: var(--radius-sm); border: 1px solid var(--compare-accent);
-  background: var(--compare-bg); color: var(--text); font-size: 12px;
-}
+.range-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: var(--radius-sm); border: 1px solid var(--compare-accent); background: var(--compare-bg); color: var(--text); font-size: 12px; }
 .range-banner-label { font-family: var(--mono); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.range-clear-btn {
-  flex-shrink: 0; min-height: var(--target-size-min); min-width: var(--target-size-min);
-  padding: 2px 8px; border-radius: var(--radius-sm); border: 1px solid var(--control-border);
-  background: var(--surface); color: var(--text); font-size: 11.5px; font-weight: 600; cursor: pointer;
-}
+.range-clear-btn { flex-shrink: 0; min-height: var(--target-size-min); min-width: var(--target-size-min); padding: 2px 8px; border-radius: var(--radius-sm); border: 1px solid var(--control-border); background: var(--surface); color: var(--text); font-size: 11.5px; font-weight: 600; cursor: pointer; }
 .range-clear-btn:hover { border-color: var(--accent); background: var(--card-selected-bg); }
-.badge.run {
-  min-height: var(--target-size-min); min-width: var(--target-size-min);
-  background: var(--surface); color: var(--badge-agent-fg); cursor: pointer;
-  border: 1px solid var(--control-border); padding: 4px 9px;
-}
+.compare-pick-row { display: flex; flex-direction: column; gap: 6px; }
+.compare-pick-btn { align-self: flex-start; min-height: var(--target-size-min); min-width: var(--target-size-min); padding: 3px 10px; border-radius: var(--radius-sm); border: 1px solid var(--control-border); background: var(--surface); color: var(--text); font-size: 12px; font-weight: 600; font-family: var(--sans); cursor: pointer; }
+.compare-pick-btn:hover { border-color: var(--compare-accent); background: var(--compare-bg); }
+.compare-pick-btn[aria-pressed="true"] { border-color: var(--compare-accent); border-width: 2px; background: var(--compare-bg); color: var(--text); }
+.compare-pick-hint { font-size: 12px; color: var(--muted); }
+.compare-pick-hint[hidden] { display: none; }
+.badge.run { min-height: var(--target-size-min); min-width: var(--target-size-min); background: var(--surface); color: var(--badge-agent-fg); cursor: pointer; border: 1px solid var(--control-border); padding: 4px 9px; }
 .badge.run:hover { border-color: var(--accent); background: var(--card-selected-bg); }
-.desc-box {
-  background: var(--surface-subtle); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px;
-  font-size: 13px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; margin: 0; color: var(--text);
-}
-.parent-btn {
-  display: inline-flex; align-items: center; gap: 6px; min-height: var(--target-size-min); min-width: var(--target-size-min);
-  padding: 4px 9px; border-radius: var(--radius-sm);
-  border: 1px solid var(--control-border); background: var(--surface); color: var(--text); cursor: pointer;
-  font-family: var(--mono); font-size: 12px;
-}
+.desc-box { background: var(--surface-subtle); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px; font-size: 13px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; margin: 0; color: var(--text); }
+.parent-btn { display: inline-flex; align-items: center; gap: 6px; min-height: var(--target-size-min); min-width: var(--target-size-min); padding: 4px 9px; border-radius: var(--radius-sm); border: 1px solid var(--control-border); background: var(--surface); color: var(--text); cursor: pointer; font-family: var(--mono); font-size: 12px; }
 .parent-btn:hover { border-color: var(--accent); background: var(--card-selected-bg); }
 .changed-files-list { display: flex; flex-direction: column; gap: 6px; }
 .file-row { display: flex; align-items: center; gap: 6px; background: var(--surface-subtle); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 3px 6px; }
@@ -304,6 +264,7 @@ body { display: flex; flex-direction: column; }
 .file-stat { font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
 .shortcut-guide {
   position: absolute; top: 14px; right: 14px; z-index: 10; width: 320px; max-width: calc(100% - 28px);
+  max-height: calc(100% - 28px); overflow-y: auto;
   background: var(--surface); border: 1px solid var(--control-border); border-radius: var(--radius-md);
   padding: 12px 14px; color: var(--text);
 }
@@ -314,35 +275,25 @@ body { display: flex; flex-direction: column; }
 .shortcut-list > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .shortcut-list dt, .shortcut-list dd { margin: 0; }
 .shortcut-list dd { color: var(--muted); text-align: right; }
-.shortcut-list kbd {
-  font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--text);
-  background: var(--surface-subtle); border: 1px solid var(--control-border); border-radius: var(--radius-sm); padding: 1px 5px;
-}
-.cli-actions {
-  border-top: 1px solid var(--border); padding-top: 14px; margin-top: 4px;
-  display: flex; flex-direction: column; gap: 8px;
-}
-.cli-actions-title {
-  margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;
-  color: var(--muted); font-weight: 600;
-}
+.shortcut-list kbd { font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--text); background: var(--surface-subtle); border: 1px solid var(--control-border); border-radius: var(--radius-sm); padding: 1px 5px; }
+.cli-actions { border-top: 1px solid var(--border); padding-top: 14px; margin-top: 4px; display: flex; flex-direction: column; gap: 8px; }
+.cli-actions-title { margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; }
 .cli-action-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  background: var(--surface-subtle); border: 1px solid var(--border);
-  border-radius: var(--radius-sm); padding: 5px 8px;
+  background: var(--surface-subtle); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 5px 8px;
 }
-.cli-cmd {
-  font-family: var(--mono); font-size: 11.5px; color: var(--text);
-  overflow-x: auto; white-space: nowrap; flex: 1; min-width: 0;
-}
+.cli-cmd { font-family: var(--mono); font-size: 11.5px; color: var(--text); overflow-x: auto; white-space: nowrap; flex: 1; min-width: 0; }
 .empty-state {
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  flex: 1; text-align: center; padding: 32px; color: var(--muted);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; flex: 1; text-align: center; padding: 32px; color: var(--muted);
 }
 .empty-state h2 { margin: 0 0 8px; color: var(--text); font-size: 18px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @media (max-width: 900px) {
-  .workspace { grid-template-columns: 1fr; grid-template-rows: 1fr 260px; }
-  .sidebar { border-left: none; border-top: 1px solid var(--border); }
+  html, body { height: auto; min-height: 100%; }
+  .workspace { grid-template-columns: 1fr; grid-template-rows: minmax(280px, auto) auto; height: auto; min-height: 100%; overflow: visible; }
+  .viewport { min-height: 280px; }
+  .sidebar { border-left: none; border-top: 1px solid var(--border); min-height: 220px; }
+  .shortcut-guide { position: fixed; top: 12px; right: 12px; left: 12px; width: auto; max-width: none; max-height: calc(100vh - 24px); }
 }
 "#;
 
@@ -367,7 +318,10 @@ pub(super) const JS: &str = r#"
   var helpToggle = document.getElementById('help-toggle');
   var helpClose = document.getElementById('help-close');
   var shortcutGuide = document.getElementById('shortcut-guide');
+  var detailPanel = document.getElementById('detail-panel');
+  var detailHeading = document.getElementById('detail-heading');
   var detailBody = document.getElementById('detail-body');
+  var statusEl = document.getElementById('dag-status'), statusTimer = null;
   if (!svg || !canvas || !viewport) return;
 
   var vb = svg.viewBox && svg.viewBox.baseVal;
@@ -376,10 +330,15 @@ pub(super) const JS: &str = r#"
   svg.removeAttribute('viewBox');
 
   var VIEW_PAD = 16, MAX_SCALE = 3, BASE_MIN_SCALE = 0.2, ABS_MIN_SCALE = 0.01;
-  var scale = 1, tx = 0, ty = 0, selectedIdx = nodes.length > 0 ? 0 : -1, compareIdx = -1;
+  var scale = 1, tx = 0, ty = 0, selectedIdx = nodes.length > 0 ? 0 : -1, compareIdx = -1, comparePicking = false;
   var activeKind = '', conflictOnly = false, matchedMap = {};
-  var themeModes = ['auto', 'light', 'dark'], themeIdx = 0;
+  var THEME_STORAGE_KEY = 'ord-dag-theme', themeModes = ['auto', 'light', 'dark'], themeIdx = 0;
   var themeLabels = { auto: 'Theme: Auto', light: 'Theme: Light', dark: 'Theme: Dark' };
+  try {
+    var savedTheme = window.localStorage && window.localStorage.getItem(THEME_STORAGE_KEY);
+    var savedThemeIdx = themeModes.indexOf(savedTheme);
+    if (savedThemeIdx !== -1) themeIdx = savedThemeIdx;
+  } catch (_err) {}
 
   function applyTheme(mode) {
     document.documentElement.setAttribute('data-theme', mode);
@@ -393,6 +352,7 @@ pub(super) const JS: &str = r#"
   if (themeToggle) themeToggle.addEventListener('click', function () {
     themeIdx = (themeIdx + 1) % themeModes.length;
     applyTheme(themeModes[themeIdx]);
+    try { if (window.localStorage) window.localStorage.setItem(THEME_STORAGE_KEY, themeModes[themeIdx]); } catch (_err) {}
   });
 
   var SHORTCUTS_STORAGE_KEY = 'ord-dag-shortcuts-enabled', shortcutsEnabled = true;
@@ -480,30 +440,25 @@ pub(super) const JS: &str = r#"
     applyTransform();
   }
 
-  var btnIn = document.getElementById('zoom-in');
-  var btnOut = document.getElementById('zoom-out');
-  var btnFit = document.getElementById('zoom-fit');
+  var btnIn = document.getElementById('zoom-in'), btnOut = document.getElementById('zoom-out'), btnFit = document.getElementById('zoom-fit'), btnJumpWc = document.getElementById('jump-wc');
   if (btnIn) btnIn.addEventListener('click', function () { zoomBy(1.2); });
   if (btnOut) btnOut.addEventListener('click', function () { zoomBy(1 / 1.2); });
   if (btnReset) btnReset.addEventListener('click', resetView);
   if (btnFit) btnFit.addEventListener('click', fitView);
-
+  if (btnJumpWc) btnJumpWc.addEventListener('click', jumpToWorkingCopy);
   viewport.addEventListener('wheel', function (e) {
     e.preventDefault();
     var rect = viewport.getBoundingClientRect();
     zoomAt(e.deltaY < 0 ? 1.1 : 1 / 1.1, e.clientX - rect.left, e.clientY - rect.top);
   }, { passive: false });
-
-  var dragging = false, startX = 0, startY = 0, startTx = 0, startTy = 0;
+  var dragging = false, startX = 0, startY = 0, startTx = 0, startTy = 0, lastPointerDown = 0;
   viewport.addEventListener('mousedown', function (e) {
-    if (e.button !== 0 || e.target.closest('.dag-node')) return;
-    dragging = true; startX = e.clientX; startY = e.clientY; startTx = tx; startTy = ty;
-    viewport.classList.add('dragging');
+    lastPointerDown = Date.now(); if (e.button !== 0 || e.target.closest('.dag-node')) return;
+    dragging = true; startX = e.clientX; startY = e.clientY; startTx = tx; startTy = ty; viewport.classList.add('dragging');
   });
   window.addEventListener('mousemove', function (e) {
     if (!dragging) return;
-    tx = startTx + (e.clientX - startX); ty = startTy + (e.clientY - startY);
-    applyTransform();
+    tx = startTx + (e.clientX - startX); ty = startTy + (e.clientY - startY); applyTransform();
   });
   window.addEventListener('mouseup', function () { dragging = false; viewport.classList.remove('dragging'); });
 
@@ -515,16 +470,33 @@ pub(super) const JS: &str = r#"
     wrap.appendChild(l); wrap.appendChild(valueNode); parent.appendChild(wrap);
   }
 
+  function announceStatus(msg) {
+    if (!statusEl) return;
+    if (statusTimer) clearTimeout(statusTimer);
+    statusEl.textContent = '';
+    statusTimer = setTimeout(function () {
+      statusEl.textContent = msg;
+      statusTimer = null;
+    }, 20);
+  }
+
+  var FILE_STATUS_LABELS = { A: 'Added', M: 'Modified', D: 'Deleted', C: 'Conflicted' };
+  function makeFileStatusBadge(status) {
+    var word = FILE_STATUS_LABELS[status] || status;
+    var badge = document.createElement('span');
+    badge.className = 'badge file-status file-status-' + status; badge.title = word;
+    var vis = document.createElement('span'); vis.setAttribute('aria-hidden', 'true'); vis.textContent = status;
+    var sr = document.createElement('span'); sr.className = 'sr-only'; sr.textContent = word;
+    badge.appendChild(vis); badge.appendChild(sr);
+    return badge;
+  }
   function showCopied(btn) {
     if (!btn) return;
     if (btn._copyTimer) clearTimeout(btn._copyTimer);
-    btn.textContent = 'Copied';
-    btn.classList.add('copied');
-    btn._copyTimer = setTimeout(function () {
-      btn.textContent = 'Copy';
-      btn.classList.remove('copied');
-      btn._copyTimer = null;
-    }, 1500);
+    btn.textContent = 'Copied'; btn.classList.add('copied');
+    var lbl = btn.getAttribute('aria-label');
+    announceStatus(lbl ? lbl.replace(/^Copy\s+/i, '') + ' copied to clipboard' : 'Copied to clipboard');
+    btn._copyTimer = setTimeout(function () { btn.textContent = 'Copy'; btn.classList.remove('copied'); btn._copyTimer = null; }, 1500);
   }
 
   function fallbackCopy(text) {
@@ -572,36 +544,23 @@ pub(super) const JS: &str = r#"
   if (helpClose) helpClose.addEventListener('click', function () { setGuideOpen(false); });
 
   function collectLineage(startIdx, field) {
-    var seen = {};
-    var queue = [startIdx];
+    var seen = {}, queue = [startIdx];
     while (queue.length) {
-      var cur = nodes[queue.shift()];
-      var list = (cur && cur[field]) || [];
+      var cur = nodes[queue.shift()], list = (cur && cur[field]) || [];
       for (var i = 0; i < list.length; i++) {
         var nextIdx = list[i].idx;
-        if (!seen[nextIdx]) {
-          seen[nextIdx] = true;
-          queue.push(nextIdx);
-        }
+        if (!seen[nextIdx]) { seen[nextIdx] = true; queue.push(nextIdx); }
       }
     }
     return seen;
   }
-
   function makeLinkButtons(items, emptyText) {
-    var wrap = document.createElement('div');
-    wrap.className = 'badges';
+    var wrap = document.createElement('div'); wrap.className = 'badges';
     if (!items || !items.length) {
-      var none = document.createElement('span');
-      none.className = 'detail-empty';
-      none.textContent = emptyText;
-      wrap.appendChild(none);
+      var none = document.createElement('span'); none.className = 'detail-empty'; none.textContent = emptyText; wrap.appendChild(none);
     } else {
       items.forEach(function (item) {
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'parent-btn';
-        btn.textContent = item.change + ' ' + item.rev;
+        var btn = document.createElement('button'); btn.type = 'button'; btn.className = 'parent-btn'; btn.textContent = item.change + ' ' + item.rev;
         btn.addEventListener('click', function () { selectNode(item.idx, false); centerNode(item.idx); });
         wrap.appendChild(btn);
       });
@@ -638,15 +597,25 @@ pub(super) const JS: &str = r#"
     return btn;
   }
 
+  function setComparePicking(active) {
+    var next = !!active && nodes.length > 1;
+    if (comparePicking === next) return;
+    comparePicking = next;
+    var pickBtn = document.getElementById('compare-pick-btn'), pickHint = document.getElementById('compare-pick-hint');
+    if (pickBtn) { pickBtn.setAttribute('aria-pressed', comparePicking ? 'true' : 'false'); pickBtn.textContent = comparePicking ? 'Cancel compare' : 'Compare with...'; }
+    if (pickHint) pickHint.hidden = !comparePicking;
+    announceStatus(comparePicking ? 'Compare mode active: select another revision node to compare' : 'Compare mode cancelled');
+  }
   function clearCompare() {
     if (compareIdx === -1) return;
-    compareIdx = -1;
+    compareIdx = -1; comparePicking = false;
     if (selectedIdx !== -1) selectNode(selectedIdx, false);
+    announceStatus('Range comparison cleared');
   }
 
   function selectNode(idx, keepCompare) {
     selectedIdx = idx;
-    if (!keepCompare || compareIdx === idx) compareIdx = -1;
+    if (!keepCompare || compareIdx === idx) { compareIdx = -1; comparePicking = false; }
     var ancestors = collectLineage(idx, 'parents');
     var descendants = collectLineage(idx, 'children');
     var allNodes = svg.querySelectorAll('.dag-node');
@@ -675,6 +644,7 @@ pub(super) const JS: &str = r#"
     }
     var node = nodes[idx];
     if (!node || !detailBody) return;
+    var restoreDetailFocus = !!(document.activeElement && detailBody.contains(document.activeElement));
     clearEl(detailBody);
 
     var compareNode = (compareIdx !== -1 && compareIdx !== idx) ? nodes[compareIdx] : null;
@@ -688,6 +658,15 @@ pub(super) const JS: &str = r#"
       clr.textContent = 'Clear'; clr.setAttribute('aria-label', 'Clear range comparison');
       clr.addEventListener('click', clearCompare);
       banner.appendChild(lbl); banner.appendChild(clr); detailBody.appendChild(banner);
+    }
+    if (nodes.length > 1) {
+      var pickRow = document.createElement('div'); pickRow.className = 'compare-pick-row';
+      var pickBtn = document.createElement('button'); pickBtn.id = 'compare-pick-btn'; pickBtn.type = 'button'; pickBtn.className = 'compare-pick-btn';
+      pickBtn.setAttribute('aria-pressed', comparePicking ? 'true' : 'false'); pickBtn.textContent = comparePicking ? 'Cancel compare' : 'Compare with...';
+      pickBtn.addEventListener('click', function () { setComparePicking(!comparePicking); });
+      var pickHint = document.createElement('div'); pickHint.id = 'compare-pick-hint'; pickHint.className = 'compare-pick-hint';
+      pickHint.textContent = 'Select another revision node in the graph to compare (Esc to cancel).'; pickHint.hidden = !comparePicking;
+      pickRow.appendChild(pickBtn); pickRow.appendChild(pickHint); detailBody.appendChild(pickRow);
     }
 
     var badges = document.createElement('div'); badges.className = 'badges';
@@ -743,7 +722,7 @@ pub(super) const JS: &str = r#"
     } else {
       nodeFiles.forEach(function (f) {
         var row = document.createElement('div'); row.className = 'file-row';
-        row.appendChild(makeBadge(f.status, 'file-status file-status-' + f.status));
+        row.appendChild(makeFileStatusBadge(f.status));
         var pathBtn = document.createElement('button');
         pathBtn.type = 'button'; pathBtn.className = 'file-btn';
         pathBtn.textContent = f.path; pathBtn.title = 'Filter revisions touching ' + f.path;
@@ -787,6 +766,7 @@ pub(super) const JS: &str = r#"
     }
     cliCommands.forEach(function (item) { cliSection.appendChild(makeCliActionRow(item.cmd, item.label)); });
     detailBody.appendChild(cliSection);
+    if (restoreDetailFocus && detailHeading) detailHeading.focus();
   }
 
   function applyFilters() {
@@ -858,25 +838,28 @@ pub(super) const JS: &str = r#"
     syncFilterPillStates();
   }
 
-  function stepSelection(delta) {
+  function focusNodeEl(idx) {
+    var targetEl = svg.querySelector('.dag-node[data-idx="' + idx + '"]');
+    if (!targetEl || typeof targetEl.focus !== 'function') return;
+    try { targetEl.focus({ preventScroll: true }); } catch (_err) { targetEl.focus(); }
+  }
+  function stepSelection(delta, skipFocus) {
     if (!nodes.length) return;
     var visible = [];
-    for (var i = 0; i < nodes.length; i++) {
-      if (matchedMap[nodes[i].idx] !== false) visible.push(nodes[i].idx);
-    }
-    if (!visible.length) {
-      for (var j = 0; j < nodes.length; j++) visible.push(nodes[j].idx);
-    }
+    for (var i = 0; i < nodes.length; i++) { if (matchedMap[nodes[i].idx] !== false) visible.push(nodes[i].idx); }
+    if (!visible.length) { for (var j = 0; j < nodes.length; j++) visible.push(nodes[j].idx); }
     var pos = visible.indexOf(selectedIdx);
-    var nextPos;
-    if (pos === -1) {
-      nextPos = delta > 0 ? 0 : visible.length - 1;
-    } else {
-      nextPos = Math.min(visible.length - 1, Math.max(0, pos + delta));
-    }
+    var nextPos = pos === -1 ? (delta > 0 ? 0 : visible.length - 1) : Math.min(visible.length - 1, Math.max(0, pos + delta));
     var targetIdx = visible[nextPos];
-    selectNode(targetIdx, false);
-    centerNode(targetIdx);
+    selectNode(targetIdx, false); centerNode(targetIdx); if (!skipFocus) focusNodeEl(targetIdx);
+  }
+  function jumpToWorkingCopy() {
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].kindClass === 'working-copy' || nodes[i].kind.indexOf('Working copy') === 0) {
+        selectNode(nodes[i].idx, false); centerNode(nodes[i].idx); focusNodeEl(nodes[i].idx);
+        announceStatus('Jumped to working copy ' + nodes[i].change); return;
+      }
+    }
   }
 
   document.addEventListener('keydown', function (e) {
@@ -887,10 +870,10 @@ pub(super) const JS: &str = r#"
 
     if (e.key === 'Escape') {
       if (shortcutGuide && !shortcutGuide.hidden) { e.preventDefault(); setGuideOpen(false); return; }
+      if (comparePicking) { e.preventDefault(); setComparePicking(false); return; }
       if (compareIdx !== -1) { clearCompare(); return; }
       if (target === searchInput) {
-        if (searchInput.value) { searchInput.value = ''; applyFilters(); }
-        searchInput.blur();
+        e.preventDefault(); searchInput.blur();
       } else if (inInput && target && typeof target.blur === 'function') {
         target.blur();
       } else if (searchInput && searchInput.value) {
@@ -901,16 +884,24 @@ pub(super) const JS: &str = r#"
       return;
     }
 
-    if (inInput) return;
+    if (target === searchInput) {
+      if (e.key === 'Enter') { e.preventDefault(); stepSelection(e.shiftKey ? -1 : 1, true); return; }
+      if (e.key === 'ArrowDown') { e.preventDefault(); stepSelection(1, true); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); stepSelection(-1, true); return; }
+      return;
+    }
 
-    if (e.key === 'ArrowDown') { e.preventDefault(); stepSelection(1); return; }
-    if (e.key === 'ArrowUp') { e.preventDefault(); stepSelection(-1); return; }
+    if (inInput) return;
+    var inDetailOrGuide = !!(target && ((detailPanel && detailPanel.contains(target)) || (shortcutGuide && shortcutGuide.contains(target))));
+    if (e.key === 'ArrowDown') { if (inDetailOrGuide) return; e.preventDefault(); stepSelection(1); return; }
+    if (e.key === 'ArrowUp') { if (inDetailOrGuide) return; e.preventDefault(); stepSelection(-1); return; }
 
     if (!shortcutsEnabled) return;
 
     if (e.key === '/') { e.preventDefault(); if (searchInput) { searchInput.focus(); searchInput.select(); } }
     else if (e.key === 'j') { e.preventDefault(); stepSelection(1); }
     else if (e.key === 'k') { e.preventDefault(); stepSelection(-1); }
+    else if (e.key === '@') { e.preventDefault(); jumpToWorkingCopy(); }
     else if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomBy(1.2); }
     else if (e.key === '-' || e.key === '_') { e.preventDefault(); zoomBy(1 / 1.2); }
     else if (e.key === '0') { e.preventDefault(); resetView(); }
@@ -919,24 +910,25 @@ pub(super) const JS: &str = r#"
   });
 
   function handleNodeActivate(idx, shiftKey) {
-    if (shiftKey && selectedIdx !== -1 && idx !== selectedIdx) {
-      compareIdx = (compareIdx === idx) ? -1 : idx;
+    if ((shiftKey || comparePicking) && selectedIdx !== -1 && idx !== selectedIdx) {
+      var clearing = !comparePicking && compareIdx === idx;
+      comparePicking = false;
+      compareIdx = clearing ? -1 : idx;
       selectNode(selectedIdx, true);
-    } else {
-      selectNode(idx, false);
-    }
+      announceStatus(clearing ? 'Range comparison cleared' : 'Range compare set: ' + nodes[selectedIdx].change + ' to ' + nodes[idx].change);
+    } else { comparePicking = false; selectNode(idx, false); }
   }
-
   var nodeEls = svg.querySelectorAll('.dag-node');
   for (var i = 0; i < nodeEls.length; i++) {
     (function (el) {
       var idx = Number(el.getAttribute('data-idx'));
       el.addEventListener('click', function (e) { handleNodeActivate(idx, e.shiftKey); });
       el.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          handleNodeActivate(idx, e.shiftKey);
-        }
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleNodeActivate(idx, e.shiftKey); }
+      });
+      el.addEventListener('focus', function () {
+        if (Date.now() - lastPointerDown < 200) return; var vRect = viewport.getBoundingClientRect(), nRect = el.getBoundingClientRect();
+        if (vRect.width && vRect.height && (nRect.left < vRect.left || nRect.right > vRect.right || nRect.top < vRect.top || nRect.bottom > vRect.bottom)) centerNode(idx);
       });
     })(nodeEls[i]);
   }

@@ -1,0 +1,179 @@
+"""WCAG 2.2 SC 1.4.11 non-text contrast audit for interactive control borders in workbench-extensions.css."""
+
+from __future__ import annotations
+
+import re
+
+_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_ROOT_BLOCK_RE = re.compile(r":root\s*\{([^}]*)\}", re.DOTALL)
+_CUSTOM_PROP_RE = re.compile(r"(--[a-zA-Z0-9-]+)\s*:\s*([^;]+);")
+_CSS_RULE_BLOCK_RE = re.compile(r"([^{}]+)\{([^{}]*)\}")
+_VAR_REF_RE = re.compile(r"var\(\s*(--[a-zA-Z0-9-]+)(?:\s*,\s*([^)]+))?\s*\)")
+_HEX_COLOR_RE = re.compile(r"#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})\b")
+
+REQUIRED_CONTROL_BORDER_SELECTORS: tuple[str, ...] = (
+    ".pr-comments-input",
+    ".wc-ref-input",
+    ".wc-history-popover",
+)
+LIGHT_SURFACE_TOKENS: tuple[str, ...] = ("--surface", "--panel", "--canvas")
+_INTERACTIVE_CONTROL_SELECTOR_RE = re.compile(
+    r"(?:^|[\s>+,])\.[a-z0-9_-]*(?:-input|-popover)(?::[a-z-]+)?$",
+    re.IGNORECASE,
+)
+
+
+def _parse_root_tokens(css_text: str) -> dict[str, str]:
+    cleaned = _CSS_COMMENT_RE.sub("", css_text)
+    tokens: dict[str, str] = {}
+    for block in _ROOT_BLOCK_RE.findall(cleaned):
+        for name, value in _CUSTOM_PROP_RE.findall(block):
+            tokens[name.strip()] = value.strip()
+    return tokens
+
+
+def _normalize_hex(raw: str) -> str | None:
+    match = _HEX_COLOR_RE.fullmatch(raw.strip())
+    if not match:
+        return None
+    digits = match.group(1)
+    if len(digits) == 3:
+        digits = "".join(ch * 2 for ch in digits)
+    return f"#{digits.upper()}"
+
+
+def _resolve_token_hex(
+    token_name: str,
+    tokens: dict[str, str],
+    _seen: set[str] | None = None,
+) -> str | None:
+    seen = set() if _seen is None else set(_seen)
+    if token_name in seen or token_name not in tokens:
+        return None
+    seen.add(token_name)
+    raw = tokens[token_name].strip()
+    var_match = _VAR_REF_RE.fullmatch(raw)
+    if var_match:
+        resolved = _resolve_token_hex(var_match.group(1), tokens, seen)
+        if resolved is not None:
+            return resolved
+        fallback = var_match.group(2)
+        return _normalize_hex(fallback) if fallback else None
+    return _normalize_hex(raw)
+
+
+def _relative_luminance(hex_color: str) -> float:
+    digits = hex_color.lstrip("#")
+    r, g, b = (int(digits[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+    def linearize(channel: float) -> float:
+        return channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+
+
+def _contrast_ratio(fg_hex: str, bg_hex: str) -> float:
+    l1 = _relative_luminance(fg_hex)
+    l2 = _relative_luminance(bg_hex)
+    lighter, darker = (l1, l2) if l1 >= l2 else (l2, l1)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def _extract_border_color_expr(decls: dict[str, str]) -> str | None:
+    raw = decls.get("border-color") or decls.get("border")
+    if not raw:
+        return None
+    lower = raw.strip().lower()
+    if lower in {"none", "0", "transparent"}:
+        return None
+    var_match = _VAR_REF_RE.search(raw)
+    if var_match:
+        return var_match.group(0)
+    hex_match = _HEX_COLOR_RE.search(raw)
+    if hex_match:
+        return hex_match.group(0)
+    return raw.strip()
+
+
+def _resolve_color_expr(expr: str, tokens: dict[str, str]) -> str | None:
+    var_match = _VAR_REF_RE.fullmatch(expr.strip())
+    if var_match:
+        resolved = _resolve_token_hex(var_match.group(1), tokens)
+        if resolved is not None:
+            return resolved
+        fallback = var_match.group(2)
+        return _normalize_hex(fallback) if fallback else None
+    return _normalize_hex(expr)
+
+
+def _parse_rules(css_text: str) -> dict[str, dict[str, str]]:
+    cleaned = _CSS_COMMENT_RE.sub("", css_text)
+    rules: dict[str, dict[str, str]] = {}
+    for selector_group, body in _CSS_RULE_BLOCK_RE.findall(cleaned):
+        decls: dict[str, str] = {}
+        for decl in body.split(";"):
+            if ":" not in decl:
+                continue
+            prop, val = decl.split(":", 1)
+            decls[prop.strip().lower()] = val.strip()
+        for raw_sel in selector_group.split(","):
+            sel = " ".join(raw_sel.strip().split())
+            if not sel:
+                continue
+            rules.setdefault(sel, {}).update(decls)
+    return rules
+
+
+def audit_control_border_contrast(
+    tokens_css_text: str,
+    extensions_css_text: str,
+    min_contrast: float = 3.0,
+) -> list[str]:
+    """Verify interactive input and popover borders in workbench-extensions.css meet WCAG 2.2 SC 1.4.11."""
+    errors: list[str] = []
+    tokens = _parse_root_tokens(tokens_css_text)
+
+    surface_hexes: list[tuple[str, str]] = []
+    for surface_token in LIGHT_SURFACE_TOKENS:
+        hex_val = _resolve_token_hex(surface_token, tokens)
+        if hex_val is None:
+            errors.append(f"tokens.css: missing or unresolved light surface token {surface_token}")
+        else:
+            surface_hexes.append((surface_token, hex_val))
+
+    rules = _parse_rules(extensions_css_text)
+    inspected: list[str] = list(REQUIRED_CONTROL_BORDER_SELECTORS)
+    for sel in rules:
+        if sel in inspected:
+            continue
+        if _INTERACTIVE_CONTROL_SELECTOR_RE.search(sel):
+            inspected.append(sel)
+
+    for sel in inspected:
+        decls = rules.get(sel)
+        if decls is None:
+            errors.append(f"workbench-extensions.css: missing required interactive control rule '{sel}'")
+            continue
+        border_expr = _extract_border_color_expr(decls)
+        if border_expr is None:
+            if sel in REQUIRED_CONTROL_BORDER_SELECTORS:
+                errors.append(
+                    f"workbench-extensions.css: '{sel}' must declare a visible border color "
+                    f"(>= {min_contrast:.1f}:1 non-text contrast)"
+                )
+            continue
+        border_hex = _resolve_color_expr(border_expr, tokens)
+        if border_hex is None:
+            errors.append(
+                f"workbench-extensions.css: '{sel}' border color {border_expr!r} could not be resolved to hex"
+            )
+            continue
+        for surface_token, surface_hex in surface_hexes:
+            ratio = _contrast_ratio(border_hex, surface_hex)
+            if ratio < min_contrast:
+                errors.append(
+                    f"workbench-extensions.css: '{sel}' border {border_expr} ({border_hex}) "
+                    f"has contrast {ratio:.2f}:1 < {min_contrast:.1f}:1 against {surface_token} ({surface_hex})"
+                )
+
+    return errors

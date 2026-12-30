@@ -1,11 +1,5 @@
-//! Pre-rendered top-level help fast path for `ord`, `ord -h`, `ord --help`,
-//! `ord help`, and `ord help --all`.
-//!
-//! Serves static plain or ANSI-styled help text in a single buffered write
-//! before alias expansion and `clap` construction. Automated parity tests in
-//! `crates/pqvcs-cli/src/cli/tests.rs` verify byte-for-byte equality with
-//! `build_cli_command()`.
-
+//! Pre-rendered top-level help fast path for `ord`, `-h`, `--help`, `help`, and `help --all`.
+//! Serves static plain/ANSI help before `clap` construction (parity tested in `cli/tests.rs`).
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
@@ -383,7 +377,7 @@ pub(in crate::cli) fn resolve_top_level_help(
 macro_rules! short_after_help {
     () => {
         "\
-Run `ord --help` for all 57 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 59 commands, or `ord help --all` for hidden commands and additional help topics.
 Interactive terminal UI: run the opt-in `ord-tui` companion binary."
     };
 }
@@ -391,7 +385,7 @@ Interactive terminal UI: run the opt-in `ord-tui` companion binary."
 macro_rules! short_after_help {
     () => {
         "\
-Run `ord --help` for all 58 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 60 commands, or `ord help --all` for hidden commands and additional help topics.
 Interactive terminal UI: run the opt-in `ord-tui` companion binary."
     };
 }
@@ -500,6 +494,7 @@ History editing and conflict resolution:
   cherry-pick  Replay revisions linearly onto the active branch or working copy [aliases: pick]
   revert       Create inverse commits that undo the changes of one or more revisions [aliases: backout]
   resolve      Inspect and resolve working-copy conflicts
+  edit         Position the working copy directly on a revision for in-place editing
   next         Step the working-copy parent forward to a child revision
   prev         Step the working-copy parent backward to a parent revision
 
@@ -515,6 +510,7 @@ Agent control, proofs, and verification:
             hosted_category_line!(),
             "
 Inspection and Git colocation:
+  context      Show a read-only, budget-capped repository orientation packet
   show         Show revision metadata, signer provenance, and diff output
   range-diff   Compare two revision ranges or a revision against its predecessor using Change_IDs
   log          List revisions or operations
@@ -692,6 +688,7 @@ macro_rules! long_categories_body_ansi {
   \x1b[1mcherry-pick\x1b[0m  Replay revisions linearly onto the active branch or working copy [aliases: pick]
   \x1b[1mrevert\x1b[0m       Create inverse commits that undo the changes of one or more revisions [aliases: backout]
   \x1b[1mresolve\x1b[0m      Inspect and resolve working-copy conflicts
+  \x1b[1medit\x1b[0m         Position the working copy directly on a revision for in-place editing
   \x1b[1mnext\x1b[0m         Step the working-copy parent forward to a child revision
   \x1b[1mprev\x1b[0m         Step the working-copy parent backward to a parent revision
 
@@ -707,6 +704,7 @@ macro_rules! long_categories_body_ansi {
             hosted_category_line_ansi!(),
             "
 \x1b[1m\x1b[4mInspection and Git colocation:\x1b[0m
+  \x1b[1mcontext\x1b[0m      Show a read-only, budget-capped repository orientation packet
   \x1b[1mshow\x1b[0m         Show revision metadata, signer provenance, and diff output
   \x1b[1mrange-diff\x1b[0m   Compare two revision ranges or a revision against its predecessor using Change_IDs
   \x1b[1mlog\x1b[0m          List revisions or operations
