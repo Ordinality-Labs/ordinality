@@ -168,7 +168,7 @@ classify_paths() {
                     linux_rust_static=true ;;
                 scripts/agent-workflows-doc-smoke.sh|scripts/tutorial-doc-smoke.sh|docs/guides/tutorial.md|examples/parallel-agents-demo/run.sh|scripts/site_try_smoke.py|site/try.html|site/docs.html)
                     cli_smoke=true ;;
-                docs/m7/wire-vectors/README.md) ;;
+                docs/m7/wire-vectors/README.md|docs/format-spec/README.md) ;;
                 docs/m4/operations-guide.md)
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
                 .cargo/linux-x86_64-linker.sh|scripts/check.sh)
@@ -224,7 +224,7 @@ classify_paths() {
             crates/pqvcs-cli/*|crates/pqvcs-cli-*/*) if [[ ! "$path" =~ ^crates/pqvcs-cli(-[^/]+)?/(tests|benches|examples)/ ]]; then ord_tui=true; vscode_extension=true; fi ;;
         esac
         case "$path" in infra/pulumi/*|.github/workflows/check.yml) pulumi=true ;; esac
-        case "$path" in site/*|.github/workflows/check.yml) site=true ;; esac
+        case "$path" in site/*|docs/prototypes/tokens.css|README.md|docs/format-spec/README.md|docs/index.md|docs/SUMMARY.md|docs/prototypes/prototype_audit.py|docs/prototypes/test_prototype_site_audit.py|.github/workflows/check.yml) site=true ;; esac
         case "$path" in deploy/appliance/*|deploy/helm/*|.dockerignore|rust-toolchain.toml|Cargo.toml|Cargo.lock|.cargo/*|.github/workflows/check.yml|scripts/build-appliance-binaries.sh|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;; esac
 
         local crate_names="" _crate
@@ -238,7 +238,7 @@ classify_paths() {
                 docs/m4/approved-wire-table.json|docs/m4/standalone-format/*.json|docs/m5/demo_contract.py|docs/harness_common.py|docs/m6/local_baseline.py) crate_names="pqvcs-server-sim" ;;
                 docs/m4/operations-guide.md) crate_names="pqvcs-server-hosted-lifecycle" ;;
                 docs/m7/wire-tables.json) crate_names="pqvcs-server-proofs" ;;
-                docs/m7/wire-vectors/README.md) ;;
+                docs/m7/wire-vectors/README.md|docs/format-spec/README.md) ;;
                 docs/m7/wire-vectors/*) crate_names="pqvcs-wire-proofs pqvcs-server-proofs-witness" ;;
                 docs/m7/roster-transition-vectors/*) crate_names="pqvcs-wire pqvcs-server-proofs-witness pqvcs-hosted-service" ;;
                 docs/m9/schemas/*) crate_names="pqvcs-cli" ;;
