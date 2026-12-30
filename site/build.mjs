@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
@@ -21,8 +22,8 @@ const pages = [
     "See what you and your coding agent changed, undo a single task and share a signed record of the work with a reviewer."],
   ['/how-it-works/', 'workflow', "How Ordinality works | From snapshot to signed history",
     "Follow a dashboard update through signed saves, an agent run and a selective undo. See how a reviewer checks a change from a single file."],
-  ['/try/', 'try', "Try Ordinality | Prebuilt binaries, Homebrew, container and source build",
-    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, or Windows via prebuilt binaries, Homebrew, installer scripts, the GHCR container, or a source build with Git-colocated ord init."],
+  ['/try/', 'try', "Try Ordinality | Prebuilt binaries, installers, container and source build",
+    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, or Windows via prebuilt binaries, installer scripts, the GHCR container, or a local Cargo source build with Git-colocated ord init."],
   ['/docs/', 'docs', "Ordinality documentation | Guides, Git colocation, proofs and tools",
     "Browse the repository documentation and built-in browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft file format specifications."],
   ['/status/', 'status', "Project status | Ordinality",
@@ -40,11 +41,55 @@ const repoDocEntries = [
   ['GitHub repository', repo, 'Source code, releases, ord-tui sidecar, and editors/vscode extension.']
 ];
 const layout = read('layout.html');
-const assets = {};
-function add(path, type, content) {
-  const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
-  assets[path] = [mime, gzipSync(content, { level: 9 }).toString('base64')];
+const blobs = {};
+const routes = {};
+const assetUrls = new Map();
+const workbenchAssetUrls = new Map();
+
+function storeBlob(content) {
+  const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
+  const hash = createHash('sha256').update(buf).digest('hex').slice(0, 16);
+  if (!Object.hasOwn(blobs, hash)) {
+    blobs[hash] = gzipSync(buf, { level: 9 }).toString('base64');
+  }
+  return { hash, length: buf.byteLength };
 }
+function add(path, type, content, immutable = false) {
+  const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
+  const { hash, length } = storeBlob(content);
+  routes[path] = [mime, hash, length, immutable ? 1 : 0];
+  return { mime, hash, length };
+}
+
+function fingerprintPath(path, hash) {
+  const dot = path.lastIndexOf('.');
+  return `${path.slice(0, dot)}.${hash}${path.slice(dot)}`;
+}
+
+function addStatic(path, type, content, urlMap) {
+  const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
+  const { hash, length } = storeBlob(content);
+  const fingerprinted = fingerprintPath(path, hash);
+  routes[fingerprinted] = [mime, hash, length, 1];
+  routes[path] = [mime, hash, length, 0];
+  urlMap.set(path, fingerprinted);
+  return fingerprinted;
+}
+
+addStatic('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'), assetUrls);
+addStatic('/assets/site.css', 'text/css', read('site.css'), assetUrls);
+addStatic('/assets/site.js', 'text/javascript', read('site.js'), assetUrls);
+addStatic('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
+addStatic('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')), assetUrls);
+
+function rewriteAssetRefs(html) {
+  let out = html;
+  for (const [unhashed, fingerprinted] of assetUrls) {
+    out = out.replaceAll(unhashed, fingerprinted);
+  }
+  return out;
+}
+
 function formatUtcDate(ms) {
   return new Date(ms).toISOString().slice(0, 10);
 }
@@ -278,7 +323,7 @@ function renderPage(path, id, title, description) {
     .replaceAll('{{walkthrough}}', walkthrough);
   const parts = { id: bodyClass, nav, title, description, path, origin, repo, docs, walkthrough,
     seoHead, main: mainHtml };
-  return layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]);
+  return rewriteAssetRefs(layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]));
 }
 const renderedPages = [];
 for (const [path, id, title, description] of pages) {
@@ -295,11 +340,6 @@ add('/404.html', 'text/html', renderPage(
 add('/robots.txt', 'text/plain', `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
 add('/llms.txt', 'text/plain', buildLlmsTxt());
 add('/llms-full.txt', 'text/plain', buildLlmsFullTxt(renderedPages));
-add('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'));
-add('/assets/site.css', 'text/css', read('site.css'));
-add('/assets/site.js', 'text/javascript', read('site.js'));
-add('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'));
-add('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')));
 
 // Package runtime workbench index.html, CSS, and JS assets under /workbench/, excluding legacy HTML stubs, Python scripts, and docs.
 const protoDir = new URL('../docs/prototypes/', import.meta.url);
@@ -313,18 +353,39 @@ const protoFiles = existsSync(protoDir)
       .filter(name => name === 'index.html' || /\.(css|js)$/.test(name))
       .sort()
   : [];
+const protoHtmlFiles = [];
 for (const name of protoFiles) {
   const ext = name.slice(name.lastIndexOf('.'));
+  if (ext === '.html') {
+    protoHtmlFiles.push(name);
+    continue;
+  }
   const mime = mimeByExt[ext];
+  const content = readFileSync(new URL(name, protoDir), 'utf8');
+  addStatic(`/workbench/${name}`, mime, content, workbenchAssetUrls);
+}
+
+function rewriteWorkbenchRefs(html) {
+  let out = rewriteAssetRefs(html);
+  for (const [unhashed, fingerprinted] of workbenchAssetUrls) {
+    const name = unhashed.slice('/workbench/'.length);
+    out = out
+      .replaceAll(`href="./${name}"`, `href="${fingerprinted}"`)
+      .replaceAll(`src="./${name}"`, `src="${fingerprinted}"`);
+  }
+  return out;
+}
+
+for (const name of protoHtmlFiles) {
   let content = readFileSync(new URL(name, protoDir), 'utf8');
   if (name === 'index.html') {
     content = content
       .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
       .replaceAll('href="TryIt.html"', 'href="/try/"');
-    add('/workbench/', mime, content);
+    add('/workbench/', mimeByExt['.html'], rewriteWorkbenchRefs(content));
   } else {
-    add(`/workbench/${name}`, mime, content);
+    add(`/workbench/${name}`, mimeByExt['.html'], rewriteWorkbenchRefs(content));
   }
 }
 
@@ -341,6 +402,6 @@ ${sitemapRoutes.map(([path, sources]) => `  <url><loc>${origin}${path}</loc><las
 mkdirSync(file('dist/'), { recursive: true });
 writeFileSync(
   file('dist/worker.mjs'),
-  `${read('handler.mjs')}\nconst data=${JSON.stringify(assets)};\nexport default createHandler(data);\n`
+  `${read('handler.mjs')}\nconst data=${JSON.stringify({ blobs, routes })};\nexport default createHandler(data);\n`
 );
-console.log('Packaged', Object.keys(assets).join(' '));
+console.log('Packaged', Object.keys(routes).join(' '));
