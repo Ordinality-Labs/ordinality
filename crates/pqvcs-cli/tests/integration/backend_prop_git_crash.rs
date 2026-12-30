@@ -20,8 +20,8 @@ use std::sync::OnceLock;
 
 mod helpers;
 use helpers::{
-    assert_staged_input_preserved, commit_interference_in_process, stage_rescue_input,
-    write_loose_object_unsynced, RepositoryPayloads,
+    assert_staged_input_preserved, build_cached_crash_template, commit_interference_in_process,
+    stage_rescue_input, write_loose_object_unsynced, CrashTemplate, RepositoryPayloads,
 };
 
 use pqvcs_cli::commands::save::record_save_commit;
@@ -39,11 +39,11 @@ use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_cli::wc::scan;
 use pqvcs_cli::BridgeContextGitExt;
-use pqvcs_cli_test_support::git::{git, git_ok, init_git_on_branch, ord_ok, RepoTemplate};
+use pqvcs_cli_test_support::git::{git, git_ok, init_git_on_branch, ord_ok};
 use pqvcs_cli_test_support::{self as common, OrdHarness};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, GitObjectType, ObjectFormat};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -761,34 +761,20 @@ fn run_case(
 
 const CRASH_SHARDS: usize = 8;
 
-struct CrashTemplate {
-    template: RepoTemplate,
-    git_config: GitConfig,
-}
-
-static SHARED_SIGNER: OnceLock<Signer> = OnceLock::new();
 static CRASH_TEMPLATE: OnceLock<CrashTemplate> = OnceLock::new();
-
-fn shared_signer() -> &'static Signer {
-    SHARED_SIGNER.get_or_init(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()))
-}
 
 fn shared_template() -> &'static CrashTemplate {
     CRASH_TEMPLATE.get_or_init(|| {
-        let signer = shared_signer();
-        let mut git_config = None;
-        let template = RepoTemplate::new("git-crash-template", |ord| {
+        build_cached_crash_template(|ord, signer| {
             init_git_on_branch(ord, "main");
             init_repo_in_process(ord, signer);
             let _env = isolate_process_environment(ord);
             let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
-            let (_, _, config) = colocate::colocate_with_preflight(&repo, None).unwrap();
-            git_config = config;
-        });
-        CrashTemplate {
-            template,
-            git_config: git_config.expect("template colocation should return GitConfig"),
-        }
+            colocate::colocate_with_preflight(&repo, None)
+                .unwrap()
+                .2
+                .expect("template colocation should return GitConfig")
+        })
     })
 }
 
@@ -802,7 +788,6 @@ fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {
     if cases.is_empty() {
         return;
     }
-    let signer = shared_signer();
     let smoke_case = (shard == 0).then(|| cases[0]);
     let strict_fsck_cases = select_strict_fsck_cases(&cases);
     let crash_template = shared_template();
@@ -813,7 +798,7 @@ fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {
             run_case(
                 case,
                 crash_template.template.instantiate("git-crash-property"),
-                signer,
+                &crash_template.signer,
                 &crash_template.git_config,
                 smoke_case == Some(case),
                 strict_fsck_cases.contains(&case),
