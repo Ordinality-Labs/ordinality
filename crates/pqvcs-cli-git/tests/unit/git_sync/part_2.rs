@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    assert_main_head_at, commit_on_ref_in, config, export, fault, fs, install_race_commits,
+    interrupt_export_at, load, make_marker_legacy, mapping, marker_path, parse_marker,
+    planned_main_commit, real_git, rescue_operations, rescued_file, restage_changing_file, undo,
+    Arc, BTreeMap, Change, CliError, Git, GitSyncRecord, HeadState, IndexRetryWaitGuard, Mutex,
+    ObjectFormat, OpIndex, PendingStage, ResetTarget, Scratch, Tree, View,
+};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::store::ObjectStore;
 
 #[test]
 fn recovery_uses_observed_values_for_refs_outside_the_transaction() {

@@ -292,6 +292,7 @@ fn remote_admin_cli_and_https_endpoints_end_to_end_with_mtls_and_tokens() {
             "aud": "ordinality-remote",
             "sub": "alice-sub-001",
             "email": "alice@example.com",
+            "email_verified": true,
             "groups": ["engineering"],
             "iat": now_secs,
             "exp": now_secs + 600,
@@ -478,6 +479,7 @@ fn scim_v2_lookup_patch_deactivation_and_delete_revoke_credentials_and_audit() {
             "aud": "ordinality-scim",
             "sub": "user-bob",
             "email": "bob@example.com",
+            "email_verified": true,
             "groups": ["engineering"],
             "iat": now_secs,
             "exp": now_secs + 600,
@@ -522,6 +524,7 @@ fn scim_v2_lookup_patch_deactivation_and_delete_revoke_credentials_and_audit() {
                 "aud": "ordinality-scim",
                 "sub": "alice",
                 "email": "alice@example.com",
+                "email_verified": true,
                 "groups": ["engineering"],
                 "iat": now_secs,
                 "exp": now_secs + 600,
@@ -846,6 +849,82 @@ fn audit_query_format_jsonl_reduces_payload_and_limit_stops_early_on_large_log()
         body_jsonl.len(),
         body_events.len(),
         body_limit.len(),
+    );
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn remote_admin_client_rejects_crlf_and_control_chars_before_connecting() {
+    let dir = std::env::temp_dir().join(format!(
+        "pqvcs-admin-crlf-{}",
+        hex::encode(random_bytes::<8>())
+    ));
+    let out = bootstrap_appliance(&BootstrapOptions {
+        output_dir: dir.clone(),
+        skip_db: true,
+        local_evaluation_pilot: true,
+        ..BootstrapOptions::default()
+    })
+    .expect("bootstrap");
+
+    let auth = AdminAuthConfig::default()
+        .with_admin_token("ops-cli", "admin-bearer-secret-42")
+        .expect("admin token");
+    let server = OidcExchangeServer::bind(dir.clone(), SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind")
+        .with_admin_auth(auth)
+        .spawn()
+        .expect("spawn");
+    let endpoint = format!("https://{}", server.addr());
+
+    // 1. Embedded CRLF in admin_token is rejected without echoing the secret.
+    let bad_token_client = RemoteAdminClientConfig {
+        admin_endpoint: endpoint.clone(),
+        ca_cert_file: Some(out.ca_cert_der.clone()),
+        operator_credentials_file: None,
+        admin_token: Some("admin-bearer-secret-42\r\nX-Injected-Token: marker-1".to_owned()),
+        server_name: Some("appliance.ordinality.local".to_owned()),
+    };
+    let err = remote_export_audit(&bad_token_client, None)
+        .expect_err("expected CRLF admin_token to be rejected");
+    assert!(!err.contains("admin-bearer-secret-42"));
+    assert!(!err.contains("marker-1"));
+
+    // 2. Embedded CRLF, NUL, or whitespace in admin_endpoint is rejected.
+    for bad_endpoint in [
+        format!("{endpoint}/base\r\nX-Injected-Path: marker-2"),
+        format!("{endpoint}/base\0nul"),
+        format!("{endpoint}/base path"),
+    ] {
+        let bad_endpoint_client = RemoteAdminClientConfig {
+            admin_endpoint: bad_endpoint,
+            ca_cert_file: Some(out.ca_cert_der.clone()),
+            operator_credentials_file: None,
+            admin_token: Some("admin-bearer-secret-42".to_owned()),
+            server_name: Some("appliance.ordinality.local".to_owned()),
+        };
+        assert!(remote_export_audit(&bad_endpoint_client, None).is_err());
+    }
+
+    // 3. Clean endpoint and token with trailing env-file newline still succeed.
+    let clean_client = RemoteAdminClientConfig {
+        admin_endpoint: format!("  {endpoint}/ \n"),
+        ca_cert_file: Some(out.ca_cert_der.clone()),
+        operator_credentials_file: None,
+        admin_token: Some("admin-bearer-secret-42\n".to_owned()),
+        server_name: Some("appliance.ordinality.local".to_owned()),
+    };
+    let _exported = remote_export_audit(&clean_client, None).expect("clean request should succeed");
+    let records = read_and_verify_audit_chain(&out.audit_jsonl_path);
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| r["action"].as_str() == Some("audit-export"))
+            .count(),
+        1,
+        "only the clean request should have reached the server"
     );
 
     server.shutdown();

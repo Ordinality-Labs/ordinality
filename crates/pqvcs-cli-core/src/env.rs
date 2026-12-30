@@ -206,7 +206,7 @@ pub use overlay::{apply_to_command, snapshot_overrides, var, var_os, EnvGuard, E
 mod tests {
     use std::ffi::OsString;
 
-    use super::*;
+    use super::{var, var_os, EnvGuard};
 
     #[test]
     fn nested_guards_restore_previous_overrides_and_isolate_threads() {

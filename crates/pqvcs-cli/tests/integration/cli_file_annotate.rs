@@ -212,23 +212,34 @@ fn blame_supports_ignore_all_space_ignore_rev_ignore_revs_file_and_config() {
     let r2_prefix = hex::encode(r2.digest())[..12].to_owned();
     let ord = b.finish();
 
-    // Without -w, lines 2 and 3 belong to bob.
+    // Without -w, lines 2 and 3 belong to bob (grouped under line 2).
     let plain = ord.run_in_process(["--color=never", "blame", "-r", &r2_prefix, "code.rs"]);
     assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
     let plain_text = stdout(&plain);
     let plain_lines: Vec<&str> = plain_text.lines().collect();
     assert!(plain_lines[1].contains("bob"), "{}", plain_lines[1]);
-    assert!(plain_lines[2].contains("bob"), "{}", plain_lines[2]);
+    let pos3 = plain_lines[2].find(" 3: ").expect("missing line 3");
+    assert!(
+        plain_lines[2][..pos3].chars().all(|c| c == ' '),
+        "line 3 should be a grouped continuation of bob's run: {}",
+        plain_lines[2]
+    );
 
-    // With -w, line 2 (whitespace-only) attributes back to alice, line 3 stays bob.
+    // With -w, line 2 (whitespace-only) attributes back to alice (grouped with line 1), line 3 stays bob.
     let ws = ord.run_in_process(["--color=never", "blame", "-r", &r2_prefix, "-w", "code.rs"]);
     assert_eq!(ws.status.code(), Some(0), "{}", stderr(&ws));
     let ws_text = stdout(&ws);
     let ws_lines: Vec<&str> = ws_text.lines().collect();
-    assert!(ws_lines[1].contains("alice"), "{}", ws_lines[1]);
+    assert!(ws_lines[0].contains("alice"), "{}", ws_lines[0]);
+    let ws_pos2 = ws_lines[1].find(" 2: ").expect("missing line 2");
+    assert!(
+        ws_lines[1][..ws_pos2].chars().all(|c| c == ' '),
+        "line 2 should be grouped under alice's run: {}",
+        ws_lines[1]
+    );
     assert!(ws_lines[2].contains("bob"), "{}", ws_lines[2]);
 
-    // With --ignore-rev <r2 rev id>, both line 2 and line 3 forward back to alice.
+    // With --ignore-rev <r2 rev id>, all lines belong to alice in a single grouped run.
     let r2_hex = hex::encode(r2.digest());
     let ign_rev = ord.run_in_process([
         "--color=never",
@@ -240,12 +251,21 @@ fn blame_supports_ignore_all_space_ignore_rev_ignore_revs_file_and_config() {
         "code.rs",
     ]);
     assert_eq!(ign_rev.status.code(), Some(0), "{}", stderr(&ign_rev));
-    for line in stdout(&ign_rev).lines() {
-        assert!(
-            line.contains("alice"),
-            "expected alice after --ignore-rev: {line}"
-        );
-    }
+    let assert_single_alice_run = |text: &str, label: &str| {
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4, "{label}:\n{text}");
+        assert!(lines[0].contains("alice"), "{label}: {}", lines[0]);
+        for (idx, line) in lines.iter().enumerate().skip(1) {
+            let marker = format!(" {}: ", idx + 1);
+            let pos = line.find(&marker).expect("missing line marker");
+            assert!(
+                line[..pos].chars().all(|c| c == ' '),
+                "{label}: expected grouped continuation on line {}: {line}",
+                idx + 1
+            );
+        }
+    };
+    assert_single_alice_run(&stdout(&ign_rev), "--ignore-rev");
 
     // Also works with change ID!
     let plain_json = ord.run_in_process(["blame", "-r", &r2_prefix, "--json", "code.rs"]);
@@ -270,12 +290,7 @@ fn blame_supports_ignore_all_space_ignore_rev_ignore_revs_file_and_config() {
         "code.rs",
     ]);
     assert_eq!(ign_cid.status.code(), Some(0), "{}", stderr(&ign_cid));
-    for line in stdout(&ign_cid).lines() {
-        assert!(
-            line.contains("alice"),
-            "expected alice via change id: {line}"
-        );
-    }
+    assert_single_alice_run(&stdout(&ign_cid), "--ignore-rev change id");
 
     // Write a `#`-commented ignore-revs file and pass via --ignore-revs-file.
     let ignore_file = ord.work().join(".git-blame-ignore-revs");
@@ -294,12 +309,7 @@ fn blame_supports_ignore_all_space_ignore_rev_ignore_revs_file_and_config() {
         "code.rs",
     ]);
     assert_eq!(ign_file.status.code(), Some(0), "{}", stderr(&ign_file));
-    for line in stdout(&ign_file).lines() {
-        assert!(
-            line.contains("alice"),
-            "expected alice via --ignore-revs-file: {line}"
-        );
-    }
+    assert_single_alice_run(&stdout(&ign_file), "--ignore-revs-file");
 
     // Configure blame.ignoreRevsFile; default blame should now auto-load it.
     let cfg = ord.run_in_process([
@@ -312,12 +322,7 @@ fn blame_supports_ignore_all_space_ignore_rev_ignore_revs_file_and_config() {
 
     let auto = ord.run_in_process(["--color=never", "blame", "-r", &r2_prefix, "code.rs"]);
     assert_eq!(auto.status.code(), Some(0), "{}", stderr(&auto));
-    for line in stdout(&auto).lines() {
-        assert!(
-            line.contains("alice"),
-            "expected alice via blame.ignoreRevsFile: {line}"
-        );
-    }
+    assert_single_alice_run(&stdout(&auto), "blame.ignoreRevsFile");
 
     // Passing --ignore-revs-file "" disables the configured file for this run.
     let disabled = ord.run_in_process([
@@ -333,8 +338,14 @@ fn blame_supports_ignore_all_space_ignore_rev_ignore_revs_file_and_config() {
     let dis_text = stdout(&disabled);
     let dis_lines: Vec<&str> = dis_text.lines().collect();
     assert!(
-        dis_lines[2].contains("bob"),
+        dis_lines[1].contains("bob"),
         "expected bob when disabled: {}",
+        dis_lines[1]
+    );
+    let dis_pos3 = dis_lines[2].find(" 3: ").expect("missing line 3");
+    assert!(
+        dis_lines[2][..dis_pos3].chars().all(|c| c == ' '),
+        "expected grouped continuation on line 3 when disabled: {}",
         dis_lines[2]
     );
 }

@@ -50,7 +50,7 @@ pub use pqvcs_cli_engine::revset;
 pub use pqvcs_cli_engine::wc;
 pub use pqvcs_cli_proof::proof;
 
-pub use cli::{run_binary, run_in_process, InProcessOutput};
+pub use cli::{run_binary, run_in_process, run_in_process_with_stdin, InProcessOutput};
 
 /// Registers the `pqvcs-cli-git` bridge provider and the `pqvcs-cli-agent`
 /// dead-run cleanup callback.

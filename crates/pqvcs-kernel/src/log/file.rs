@@ -53,8 +53,41 @@ use crate::encoding::Canonical;
 use crate::error::KernelError;
 use crate::regular_file;
 
-/// Default pre-zeroed extent size for [`FileLogStorage`] (8 MiB).
+/// Initial pre-zeroed extent size for progressive [`FileLogStorage`] growth (1 MiB).
+const INITIAL_EXTENT_SIZE: u64 = 1024 * 1024;
+
+/// Default maximum pre-zeroed extent size for [`FileLogStorage`] (8 MiB).
 pub const DEFAULT_EXTENT_SIZE: u64 = 8 * 1024 * 1024;
+
+/// Policy for sizing pre-zeroed extents when growing a [`FileLogStorage`] file.
+#[derive(Debug, Clone, Copy)]
+enum ExtentSizing {
+    /// Grow in fixed-size extents (used by [`FileLogStorage::open_with_extent_size`]).
+    Fixed(u64),
+    /// Start at `initial` and double as `allocated_len` grows, capped at `max`.
+    Progressive { initial: u64, max: u64 },
+}
+
+impl ExtentSizing {
+    const DEFAULT_PROGRESSIVE: Self = Self::Progressive {
+        initial: INITIAL_EXTENT_SIZE,
+        max: DEFAULT_EXTENT_SIZE,
+    };
+
+    fn chunk_size_for(self, allocated_len: u64) -> u64 {
+        match self {
+            Self::Fixed(size) => size.max(1),
+            Self::Progressive { initial, max } => {
+                let mut chunk = initial.max(1);
+                let cap = max.max(chunk);
+                while chunk < cap && allocated_len >= chunk {
+                    chunk = chunk.saturating_mul(2).min(cap);
+                }
+                chunk
+            }
+        }
+    }
+}
 
 fn frames_lock_poisoned() -> KernelError {
     KernelError::InvalidParams("file log storage frame lock poisoned")
@@ -149,7 +182,7 @@ impl<F: FnMut(&File) -> io::Result<()>> AppendIo for CustomSyncFile<'_, F> {
     }
 }
 
-/// A log in one append-only file grown in pre-zeroed fixed-size extents.
+/// A log in one append-only file grown in pre-zeroed extents.
 #[derive(Debug)]
 pub struct FileLogStorage {
     path: PathBuf,
@@ -160,14 +193,15 @@ pub struct FileLogStorage {
     pub end: u64,
     /// Current pre-allocated file length on disk (`allocated_len >= end`).
     allocated_len: u64,
-    /// Chunk size in bytes used when growing the file with pre-zeroed extents.
-    extent_size: u64,
+    /// Policy used when growing the file with pre-zeroed extents.
+    extent_sizing: ExtentSizing,
     append_state: AppendState,
 }
 
 impl FileLogStorage {
     /// Opens the log at `path`, creating an empty file if there is none,
-    /// using [`DEFAULT_EXTENT_SIZE`] for pre-zeroed extent growth.
+    /// using progressive pre-zeroed extent growth starting at 1 MiB and
+    /// doubling up to [`DEFAULT_EXTENT_SIZE`] (8 MiB).
     ///
     /// Trailing all-zero preallocated space is left intact with zero discarded
     /// bytes and no sidecar. A torn or damaged unacknowledged tail is copied
@@ -181,10 +215,10 @@ impl FileLogStorage {
     ///   or the sidecar can't be written. If the sidecar can't be written the
     ///   log file is left as it was.
     pub fn open(path: impl AsRef<Path>) -> Result<(Self, OpenReport), KernelError> {
-        Self::open_with_extent_size(path, DEFAULT_EXTENT_SIZE)
+        Self::open_with_sizing(path, ExtentSizing::DEFAULT_PROGRESSIVE)
     }
 
-    /// Opens the log at `path` with a custom pre-zeroed extent size in bytes.
+    /// Opens the log at `path` with a custom fixed pre-zeroed extent size in bytes.
     ///
     /// Returns [`KernelError::InvalidParams`] if `extent_size == 0`.
     pub fn open_with_extent_size(
@@ -194,6 +228,13 @@ impl FileLogStorage {
         if extent_size == 0 {
             return Err(KernelError::InvalidParams("extent size must be non-zero"));
         }
+        Self::open_with_sizing(path, ExtentSizing::Fixed(extent_size))
+    }
+
+    fn open_with_sizing(
+        path: impl AsRef<Path>,
+        extent_sizing: ExtentSizing,
+    ) -> Result<(Self, OpenReport), KernelError> {
         let path = path.as_ref().to_path_buf();
         let opened = frames::open_parallel(&path, TailRule::M1Preallocated, |body| {
             StoredEntry::decode_ref(body).ok().map(|_| ())
@@ -205,7 +246,7 @@ impl FileLogStorage {
                 frames: Arc::new(RwLock::new(opened.frames)),
                 end: opened.end,
                 allocated_len: opened.allocated_len,
-                extent_size,
+                extent_sizing,
                 append_state: AppendState::default(),
             },
             opened.report,
@@ -255,7 +296,7 @@ impl FileLogStorage {
                 frames: Arc::new(RwLock::new(opened.frames)),
                 end: opened.end,
                 allocated_len: opened.allocated_len,
-                extent_size: DEFAULT_EXTENT_SIZE,
+                extent_sizing: ExtentSizing::DEFAULT_PROGRESSIVE,
                 append_state: AppendState::default(),
             },
             opened.report,
@@ -290,7 +331,7 @@ impl FileLogStorage {
                 frames: Arc::new(RwLock::new(frames)),
                 end,
                 allocated_len,
-                extent_size: DEFAULT_EXTENT_SIZE,
+                extent_sizing: ExtentSizing::DEFAULT_PROGRESSIVE,
                 append_state: AppendState::default(),
             },
             report,
@@ -307,11 +348,12 @@ impl FileLogStorage {
         io: &mut impl AppendIo,
         entries: &[StoredEntry],
     ) -> Result<(), KernelError> {
+        let extent_size = self.extent_sizing.chunk_size_for(self.allocated_len);
         let (pending_frames, new_end) = frames::write_batch_preallocated_with(
             io,
             self.end,
             &mut self.allocated_len,
-            self.extent_size,
+            extent_size,
             &mut self.append_state,
             entries,
             StoredEntry::encoded_len_hint,

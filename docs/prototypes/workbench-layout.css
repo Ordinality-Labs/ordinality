@@ -63,7 +63,9 @@
 }
 
 main[tabindex="-1"]:focus,
-main[tabindex="-1"]:focus-visible {
+main[tabindex="-1"]:focus-visible,
+.view-panel[tabindex="-1"]:focus,
+.view-panel[tabindex="-1"]:focus-visible {
   outline-offset: -2px;
 }
 
@@ -651,19 +653,20 @@ body {
   }
 
   .left-rail,
-  .center-stream {
+  .center-stream,
+  #view-action-log .left-rail, #view-action-log .center-stream {
     border-right: none;
     border-bottom: 1px solid var(--hairline);
     overflow-y: visible;
   }
 
-  .right-inspector {
+  .right-inspector, #view-action-log .right-inspector {
     overflow-y: visible;
   }
 
   /* Technique C32: Collapse multi-column CSS grids to single column */
   .wb-grid,
-  .workbench-grid,
+  .workbench-grid, .al-workbench-grid,
   .bridge-grid,
   .proofs-grid,
   .log-grid,
@@ -679,7 +682,7 @@ body {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .workbench-grid {
+  .workbench-grid, .al-workbench-grid {
     min-height: auto;
     overflow: visible;
   }
@@ -696,7 +699,7 @@ body {
   /* Ensure cards and grid children cannot expand past viewport width */
   .card,
   .wb-grid > *,
-  .workbench-grid > *,
+  .workbench-grid > *, .al-workbench-grid > *,
   .bridge-grid > *,
   .proofs-grid > *,
   .log-grid > *,
@@ -792,9 +795,8 @@ body {
     max-width: 100%;
   }
 
-  .left-rail,
-  .center-stream,
-  .right-inspector {
+  .left-rail, .center-stream, .right-inspector,
+  #view-action-log .left-rail, #view-action-log .center-stream, #view-action-log .right-inspector {
     padding: 12px;
   }
 
@@ -866,8 +868,6 @@ body {
   .tree-ref,
   .ref-name,
   .dry-run-cmd,
-  .dry-run-out,
-  .command-output-pre,
   .save-feedback,
   .undo-feedback,
   .proof-run-status,
@@ -881,8 +881,7 @@ body {
   .checklist-row dt,
   .checklist-row dd,
   .affected-file-row,
-  .cli-entry-cmd,
-  .cli-entry-out {
+  .cli-entry-cmd {
     min-width: 0;
     max-width: 100%;
     overflow-wrap: anywhere;
@@ -892,6 +891,9 @@ body {
   .command-output-pre,
   .dry-run-out,
   .cli-entry-out {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
     white-space: pre-wrap;
   }
 

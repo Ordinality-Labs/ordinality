@@ -1,8 +1,13 @@
 use super::tests::{put_tree, CountingStore};
-use super::*;
+use super::{
+    build_tree, validate_ord_tree_budget_cached, BTreeMap, CachedObject, CliError, EmptyDirs,
+    Entry, EntryKind, KernelError, NameFolding, ObjectId, ObjectKind, TreeCache, MAX_DEPTH,
+};
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::TreeEntry;
 use pqvcs_kernel::store::MemoryStore;
+use pqvcs_kernel::store::ObjectStore;
 
 #[test]
 fn flatten_then_patch_tree_reuses_cached_stats_without_extra_reads() {
@@ -210,7 +215,7 @@ fn cached_stats_still_enforce_dag_bomb_limits() {
     assert!(
         matches!(
             err,
-            CliError::Kernel(KernelError::Decode(DecodeError::InvalidValue {
+            CliError::Kernel(KernelError::Decode(super::DecodeError::InvalidValue {
                 field: "working-copy tree entry limit",
             }))
         ),
@@ -276,7 +281,7 @@ fn cached_stats_still_enforce_dag_bomb_limits() {
     assert!(
         matches!(
             err,
-            CliError::Kernel(KernelError::Decode(DecodeError::InvalidValue {
+            CliError::Kernel(KernelError::Decode(super::DecodeError::InvalidValue {
                 field: "working-copy tree path byte limit",
             }))
         ),
@@ -328,7 +333,7 @@ fn cached_stats_still_enforce_dag_bomb_limits() {
     assert!(
         matches!(
             err,
-            CliError::Kernel(KernelError::Decode(DecodeError::InvalidValue {
+            CliError::Kernel(KernelError::Decode(super::DecodeError::InvalidValue {
                 field: "working-copy tree depth limit",
             }))
         ),
@@ -492,7 +497,7 @@ fn flatten_then_patch_tree_with_over_4096_dirs_skips_unchanged_dirs() {
         .unwrap();
     let reads_before_patch = counting.get_ids().len();
     assert!(
-        cache.stats.len() > DEFAULT_TREE_CACHE_CAPACITY,
+        cache.stats.len() > super::DEFAULT_TREE_CACHE_CAPACITY,
         "stats cache should retain all {} directory stats beyond 4,096",
         dir_count
     );

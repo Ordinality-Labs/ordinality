@@ -1,12 +1,15 @@
 //! Conflict extraction and platform-aware working-copy path validation for `ord resolve`.
 
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
-use pqvcs_cli_core::helpers::{classify_metadata, is_symlink_or_reparse, FsEntryKind};
+use pqvcs_cli_core::helpers::{
+    classify_metadata, is_symlink_or_reparse, os_str_from_bytes, FsEntryKind,
+};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::history::{check_entry_name, EntryKind, Tree};
 use pqvcs_kernel::store::ObjectStore;
@@ -464,7 +467,7 @@ pub(super) fn disk_path_for_platform(
             continue;
         }
         validate_disk_path_component(comp, platform)?;
-        let os = bytes_to_os(comp).ok_or_else(|| {
+        let os = os_str_from_bytes(comp).ok_or_else(|| {
             CliError::Resolve(format!(
                 "refusing unsafe path component {}: path is not valid Unicode on this platform",
                 escape(comp)
@@ -473,15 +476,4 @@ pub(super) fn disk_path_for_platform(
         out.push(os);
     }
     Ok(out)
-}
-
-#[cfg(unix)]
-fn bytes_to_os(bytes: &[u8]) -> Option<&OsStr> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(OsStr::from_bytes(bytes))
-}
-
-#[cfg(not(unix))]
-fn bytes_to_os(bytes: &[u8]) -> Option<&OsStr> {
-    std::str::from_utf8(bytes).ok().map(OsStr::new)
 }

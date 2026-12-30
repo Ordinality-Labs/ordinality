@@ -911,34 +911,6 @@ fn diff_and_show_emit_raw_when_piped_and_sanitize_for_color_tty_and_pager() {
     // Real PTY and pager invocations sanitize even with `--color=never`.
     #[cfg(unix)]
     {
-        let base = ord.command(["--version"]);
-        let bin = base.get_program().to_os_string();
-        let base_envs: Vec<_> = base
-            .get_envs()
-            .map(|(k, v)| (k.to_os_string(), v.map(std::ffi::OsStr::to_os_string)))
-            .collect();
-        let py = r#"
-import os, pty, select, subprocess, sys
-master, slave = pty.openpty()
-proc = subprocess.Popen(sys.argv[1:], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
-os.close(slave)
-buf = bytearray()
-while True:
-    r, _, _ = select.select([master], [], [], 5.0)
-    if not r:
-        break
-    try:
-        chunk = os.read(master, 4096)
-    except OSError:
-        break
-    if not chunk:
-        break
-    buf.extend(chunk)
-os.close(master)
-rc = proc.wait(timeout=10)
-sys.stdout.buffer.write(buf)
-sys.exit(rc)
-"#;
         for (pager_env, extra_args) in [
             (
                 None,
@@ -951,29 +923,14 @@ sys.exit(rc)
             ),
             (Some("cat"), vec!["--color=never", "show", &r2_prefix]),
         ] {
-            let mut cmd = std::process::Command::new("python3");
-            cmd.arg("-c").arg(py).arg(&bin).args(&extra_args);
-            cmd.current_dir(ord.work());
-            for (k, v) in &base_envs {
-                if let Some(val) = v {
-                    cmd.env(k, val);
-                } else {
-                    cmd.env_remove(k);
-                }
-            }
-            if let Some(p) = pager_env {
-                cmd.env("ORD_PAGER", p);
-            } else {
-                cmd.env_remove("ORD_PAGER");
-            }
-            let out = cmd.output().unwrap();
-            assert_eq!(
-                out.status.code(),
-                Some(0),
-                "pty run failed: {}",
-                String::from_utf8_lossy(&out.stdout)
+            let out = crate::unix_pty::run_ord_in_pty_with_env(
+                &ord,
+                &extra_args,
+                &[("ORD_PAGER", pager_env.map(std::ffi::OsStr::new))],
+                b"",
             );
-            let text = String::from_utf8_lossy(&out.stdout);
+            assert_eq!(out.status.code(), Some(0), "pty run failed: {}", out.text);
+            let text = &out.text;
             assert!(
                 !text.contains('\x1b'),
                 "raw ESC leaked on PTY/pager for {extra_args:?}: {text:?}"

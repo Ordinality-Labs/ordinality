@@ -108,6 +108,50 @@ class CliDocsDriftTests(unittest.TestCase):
                 f"expected stale docs/README.md count error, got: {result.errors}",
             )
 
+    def test_fails_when_docs_index_has_stale_command_count(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli_rs, guide, cmd_ref, docs_readme, readme = _write_minimal_fixture(
+                root,
+                docs_readme_text=(
+                    "# Docs\n\n"
+                    "- [CLI command reference](reference/cli-commands.md) — "
+                    "complete index of all 2 visible `ord` commands.\n"
+                ),
+                readme_text=(
+                    "# Repo\n\n"
+                    "## Command overview\n\n"
+                    "The `ord` CLI ships 2 visible commands.\n\n"
+                    "- [Ref](docs/reference/cli-commands.md)\n"
+                    "- [Guide](docs/m2/README.md)\n"
+                ),
+            )
+            docs_index = root / "docs" / "index.md"
+            docs_index.write_text(
+                "# Docs\n\n"
+                "- [CLI command reference](reference/cli-commands.md) — "
+                "complete index of all 52\n  visible `ord` commands.\n",
+                encoding="utf-8",
+            )
+            result = coverage.check_coverage_details(
+                main_rs=cli_rs,
+                guides=(guide,),
+                readme=readme,
+                root=root,
+                action_readmes=(),
+                command_reference=cmd_ref,
+                docs_readme=docs_readme,
+                docs_index=docs_index,
+                changed_files=["docs/index.md"],
+            )
+            self.assertTrue(
+                any("docs/index.md states 52 visible `ord` commands" in e for e in result.errors),
+                f"expected stale docs/index.md count error, got: {result.errors}",
+            )
+            scope = drift.plan_cli_docs_scope(["docs/index.md"])
+            self.assertTrue(scope.load_ord_top_level)
+            self.assertTrue(scope.check_docs_readme)
+
     def test_fails_when_readme_labels_visible_command_as_hidden(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -434,6 +478,227 @@ Preferences: `core.editor`, `ui.color`, `agent.profile.<name>.<name|ttl>`, `alia
             errs = parity.check_revsets_help_paths(help_rs, root)
             self.assertEqual(len(errs), 1)
             self.assertIn("crates/pqvcs-cli/src/revset.rs", errs[0])
+
+    def test_reverse_primary_flag_parity_for_doctor_merge_and_agent(self) -> None:
+        doctor_spec = parity.CommandFlagsSpec(
+            name="doctor",
+            hidden=False,
+            flags={"--strict": False, "--fix": False, "--dry-run": False, "--yes": False},
+            subcommands={},
+            primary_longs=("--strict", "--fix", "--dry-run", "--yes"),
+        )
+        merge_spec = parity.CommandFlagsSpec(
+            name="merge",
+            hidden=False,
+            flags={
+                "--from-rehearsal": True,
+                "--wave": True,
+                "--strict-all-candidates": False,
+                "--dry-run": False,
+            },
+            subcommands={},
+            primary_longs=("--from-rehearsal", "--wave", "--strict-all-candidates", "--dry-run"),
+        )
+        agent_spec = parity.CommandFlagsSpec(
+            name="agent",
+            hidden=False,
+            flags={
+                "--ttl": True,
+                "--timeout": True,
+                "--on-scope-violation": True,
+                "--allow-expired-exit": False,
+            },
+            subcommands={},
+            primary_longs=("--ttl", "--timeout", "--on-scope-violation", "--allow-expired-exit"),
+        )
+        commands = {"doctor": doctor_spec, "merge": merge_spec, "agent": agent_spec}
+        good_guide = (
+            "### `ord doctor [--strict] [--fix [--dry-run] [--yes]]`\n\n"
+            "Flags: `--strict`, `--fix`, `--dry-run`, `--yes`.\n\n"
+            "### `ord merge <rev>... | --from-rehearsal <PATH> --wave <N> [--strict-all-candidates] [--dry-run]`\n\n"
+            "Flags: `--from-rehearsal`, `--wave`, `--strict-all-candidates`, `--dry-run`.\n\n"
+            "### `ord agent [--ttl <d>] [--timeout <d>] [--on-scope-violation <m>] [--allow-expired-exit] -- <cmd>...`\n\n"
+            "Flags: `--ttl`, `--timeout`, `--on-scope-violation`, `--allow-expired-exit`.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            guide = root / "guide.md"
+            guide.write_text(good_guide, encoding="utf-8")
+
+            errs = parity.check_guide_subcommands_and_flags(
+                (guide,), root, {}, commands, {"doctor": [], "merge": [], "agent": []}
+            )
+            self.assertEqual(errs, [], errs)
+
+            for omitted in ("--fix", "--from-rehearsal", "--strict-all-candidates", "--allow-expired-exit"):
+                guide.write_text(good_guide.replace(omitted, ""), encoding="utf-8")
+                missing_errs = parity.check_guide_subcommands_and_flags(
+                    (guide,), root, {}, commands, {"doctor": [], "merge": [], "agent": []}
+                )
+                self.assertTrue(
+                    any(f"Primary flag `{omitted}`" in e for e in missing_errs),
+                    f"expected missing flag error for {omitted}, got: {missing_errs}",
+                )
+
+    def test_agent_exit_status_subcommands_catches_omitted_subcommand(self) -> None:
+        all_subs = {
+            "list", "show", "diff", "policy", "close",
+            "watch", "review", "checkpoint", "rollback",
+        }
+        good_m2 = (
+            "### Exit statuses\n\n"
+            "Before the child launches, and for "
+            "`ord agent <list|show|diff|policy|close|watch|review|checkpoint|rollback>`, "
+            "`ord agent` uses the standard `0`/`1`/`2` rules.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            m2 = Path(tmp) / "README.md"
+            m2.write_text(good_m2, encoding="utf-8")
+            self.assertEqual(drift.check_agent_exit_status_subcommands(m2, all_subs), [])
+
+            m2.write_text(good_m2.replace("|rollback", ""), encoding="utf-8")
+            errs = drift.check_agent_exit_status_subcommands(m2, all_subs)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("`rollback`", errs[0])
+
+    def test_agent_scope_violation_modes_catches_omitted_mode(self) -> None:
+        args_rs_body = (
+            "#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]\n"
+            "pub enum OnScopeViolation {\n"
+            "    Revert,\n"
+            "    Keep,\n"
+            "    Prompt,\n"
+            "}\n"
+        )
+        good_guide = (
+            "### Shipped `ord agent` flags\n\n"
+            "- `--on-scope-violation <mode>`: action when the run ends with out-of-scope\n"
+            "  edits (`revert`, `keep`, or `prompt`; defaults to `revert`).\n"
+            "- `--scope <glob>`: allowed glob.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args_rs = root / "args.rs"
+            guide = root / "agent-workflows.md"
+            args_rs.write_text(args_rs_body, encoding="utf-8")
+            guide.write_text(good_guide, encoding="utf-8")
+
+            self.assertEqual(drift.check_agent_scope_violation_modes(args_rs, guide), [])
+
+            guide.write_text(
+                good_guide.replace("`revert`, `keep`, or `prompt`", "`revert` or `keep`"),
+                encoding="utf-8",
+            )
+            errs = drift.check_agent_scope_violation_modes(args_rs, guide)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("`prompt`", errs[0])
+
+    def test_load_clap_cli_schema_lazy_fallback_resolves_non_clap_definitions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src_dir = Path(tmp) / "src"
+            src_dir.mkdir()
+            entry = src_dir / "cli.rs"
+            entry.write_text(
+                "enum Command { Run(RunArgs) }\n"
+                "struct RunArgs { #[command(flatten)] pub shared: SharedFlags }\n",
+                encoding="utf-8",
+            )
+            # Plain struct without clap/Args/Parser/Subcommand/#[derive markers:
+            (src_dir / "helper.rs").write_text(
+                "pub struct SharedFlags {\n    #[arg(long)]\n    pub dry_run: bool,\n}\n",
+                encoding="utf-8",
+            )
+            # Plain enum without any clap attributes referenced by subcommand:
+            (src_dir / "plain_sub.rs").write_text(
+                "pub enum PlainSub { Alpha, Beta }\n",
+                encoding="utf-8",
+            )
+            (src_dir / "sub_entry.rs").write_text(
+                "enum Command { #[command(subcommand)] Group(PlainSub) }\n",
+                encoding="utf-8",
+            )
+            _, cmds = parity.load_clap_cli_schema((entry,), (src_dir,))
+            self.assertIn("--dry-run", cmds["run"].flags)
+            _, sub_cmds = parity.load_clap_cli_schema((src_dir / "sub_entry.rs",), (src_dir,))
+            self.assertEqual(set(sub_cmds["group"].subcommands), {"alpha", "beta"})
+
+    def test_plan_cli_docs_scope_and_changed_files_drift_detection(self) -> None:
+        readme_scope = drift.plan_cli_docs_scope(["README.md"])
+        self.assertTrue(readme_scope.load_ord_top_level)
+        self.assertFalse(readme_scope.load_ord_full)
+        self.assertTrue(readme_scope.check_readme)
+        self.assertFalse(readme_scope.check_pqvcs_sign)
+        self.assertFalse(readme_scope.check_guides)
+
+        docs_scope = drift.plan_cli_docs_scope(["docs/README.md"])
+        self.assertTrue(docs_scope.load_ord_top_level)
+        self.assertFalse(docs_scope.load_ord_full)
+        self.assertTrue(docs_scope.check_docs_readme)
+        self.assertFalse(docs_scope.check_readme)
+
+        sign_scope = drift.plan_cli_docs_scope(["docs/onramp/README.md"])
+        self.assertFalse(sign_scope.load_ord_top_level)
+        self.assertFalse(sign_scope.load_ord_full)
+        self.assertTrue(sign_scope.check_pqvcs_sign)
+
+        full_scope = drift.plan_cli_docs_scope(["scripts/cli_docs_parity.py"])
+        self.assertTrue(full_scope.load_ord_full and full_scope.check_pqvcs_sign and full_scope.check_actions)
+
+        fail_open = drift.plan_cli_docs_scope(["CONTRIBUTING.md"])
+        self.assertTrue(fail_open.load_ord_full and fail_open.check_pqvcs_sign)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            cli_rs, guide, cmd_ref, docs_readme, readme = _write_minimal_fixture(
+                tmp_root,
+                docs_readme_text="Ships 99 visible `ord` commands.\n",
+                readme_text=(
+                    "# Ord\n\n## Command overview\n\nThe `ord` CLI ships 99 commands.\n\n"
+                    "- [Guide](docs/m2/README.md)\n- [CLI](docs/reference/cli-commands.md)\n"
+                ),
+            )
+            r1 = coverage.check_coverage_details(
+                main_rs=cli_rs, guides=(guide,), readme=readme, root=tmp_root,
+                command_reference=cmd_ref, docs_readme=docs_readme, changed_files=("README.md",),
+            )
+            self.assertTrue(any("99 commands" in e for e in r1.errors), r1.errors)
+            self.assertFalse(any("docs/README.md" in e for e in r1.errors), r1.errors)
+
+            r2 = coverage.check_coverage_details(
+                main_rs=cli_rs, guides=(guide,), readme=readme, root=tmp_root,
+                command_reference=cmd_ref, docs_readme=docs_readme, changed_files=("docs/README.md",),
+            )
+            self.assertTrue(any("docs/README.md states 99" in e for e in r2.errors), r2.errors)
+            self.assertFalse(any("README.md `## Command overview`" in e for e in r2.errors), r2.errors)
+            self.assertEqual(coverage.main(["--changed-files", "README.md"]), 0)
+            self.assertEqual(coverage.main(["--changed-files", "docs/README.md"]), 0)
+
+    def test_reverse_primary_flags_covers_rebase_next_prev_and_edit(self) -> None:
+        for cmd in ("rebase", "next", "prev", "edit"):
+            self.assertIn(cmd, drift.REVERSE_FLAG_PARITY_COMMANDS)
+
+        _, commands = parity.load_clap_cli_schema(
+            (ROOT / "crates" / "pqvcs-cli" / "src" / "cli.rs",),
+            coverage._resolve_command_source_dirs(ROOT / "crates" / "pqvcs-cli" / "src" / "commands"),
+        )
+        for cmd, sample_flag in (
+            ("rebase", "--interactive"),
+            ("rebase", "--insert-after"),
+            ("next", "--edit"),
+            ("prev", "--edit"),
+            ("edit", "--carry"),
+        ):
+            with self.subTest(cmd=cmd, sample_flag=sample_flag):
+                self.assertIn(sample_flag, commands[cmd].primary_longs)
+                errs = drift.check_reverse_primary_flags(
+                    {cmd: [f"### `ord {cmd}`\n\nNo flags documented here.\n"]},
+                    commands,
+                    checked_commands=(cmd,),
+                )
+                self.assertTrue(
+                    any(sample_flag in e for e in errs),
+                    f"Expected missing `{sample_flag}` error for `ord {cmd}`, got: {errs}",
+                )
 
 
 if __name__ == "__main__":

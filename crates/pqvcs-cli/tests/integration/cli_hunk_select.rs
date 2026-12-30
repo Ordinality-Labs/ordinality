@@ -37,7 +37,7 @@ fn save_patch_selects_individual_hunks_and_undo_restores() {
     let ctx = ord.run_context();
     let key_store = KeyStore::file(ord.key_dir());
     let args = SaveArgs {
-        message: Some("save first hunk only".to_owned()),
+        message: (Some("save first hunk only".to_owned())).into(),
         include: Vec::new(),
         allow_empty: false,
         no_verify: false,
@@ -107,7 +107,7 @@ fn save_patch_splits_compound_hunk_and_supports_whole_file_and_path_filter() {
 
     // 1. Filter to `compound.txt`, split (`s`) the compound hunk, accept first sub-hunk (`y`), skip second (`n`).
     let args = SaveArgs {
-        message: Some("first sub-hunk".to_owned()),
+        message: (Some("first sub-hunk".to_owned())).into(),
         include: Vec::new(),
         allow_empty: false,
         no_verify: false,
@@ -128,7 +128,7 @@ fn save_patch_splits_compound_hunk_and_supports_whole_file_and_path_filter() {
     // 2. Accept whole-file addition (`added.txt`) with `y`, skip `compound.txt` remaining hunk (`n`),
     //    and quit (`q`) before `remove_me.txt`.
     let args2 = SaveArgs {
-        message: Some("save added file only".to_owned()),
+        message: (Some("save added file only".to_owned())).into(),
         include: Vec::new(),
         allow_empty: false,
         no_verify: false,
@@ -246,7 +246,7 @@ fn squash_patch_moves_only_selected_hunks_and_undo_restores() {
         into: None,
         paths: Vec::new(),
         patch: true,
-        message: Some("destination + hunk 1".to_owned()),
+        message: (Some("destination + hunk 1".to_owned())).into(),
         dry_run: false,
         force: false,
     };
@@ -389,7 +389,7 @@ fn crlf_manual_hunk_edit_succeeds_across_all_five_patch_commands() {
         env.remove("VISUAL");
         env.remove("EDITOR");
         let save_args = SaveArgs {
-            message: Some("save crlf unchanged".to_owned()),
+            message: (Some("save crlf unchanged".to_owned())).into(),
             include: Vec::new(),
             allow_empty: false,
             no_verify: false,
@@ -420,7 +420,7 @@ fn crlf_manual_hunk_edit_succeeds_across_all_five_patch_commands() {
         env.remove("VISUAL");
         env.set("EDITOR", lf_editor.as_os_str());
         let save_args = SaveArgs {
-            message: Some("save crlf from lf editor".to_owned()),
+            message: (Some("save crlf from lf editor".to_owned())).into(),
             include: Vec::new(),
             allow_empty: false,
             no_verify: false,
@@ -505,7 +505,7 @@ fn crlf_manual_hunk_edit_succeeds_across_all_five_patch_commands() {
             revision: Some("@-".to_owned()),
             from: None,
             into: None,
-            message: Some("squashed crlf".to_owned()),
+            message: (Some("squashed crlf".to_owned())).into(),
             force: false,
             dry_run: false,
             patch: true,
@@ -619,7 +619,7 @@ fn patch_selection_honors_colocated_git_core_editor_and_defers_missing_editor() 
         env.remove("EDITOR");
         env.set("ORD_CONFIG_HOME", empty_cfg.path().as_os_str());
         let save_args = SaveArgs {
-            message: Some("saved via git core.editor".to_owned()),
+            message: (Some("saved via git core.editor".to_owned())).into(),
             include: Vec::new(),
             allow_empty: false,
             no_verify: false,

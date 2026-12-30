@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use pqvcs_cli_engine::commands::rebase_state::TodoStep;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::store::ObjectStore;
 
@@ -30,10 +30,11 @@ use super::super::integrate::{
 use super::super::save::print_snapshot_warnings;
 use super::super::undo::refuse_git_in_progress;
 use super::super::RunContext;
+use super::interactive_replay::replay_group;
 use super::todo::{edit_todo_file, parse_todo_plan, render_todo_template, StackItem};
 use super::{
     build_rebase_plan_with_fallbacks, emit_noop_rebase, record_and_emit_rebase_plan,
-    replay_revision, RebaseArgs, RebasePlan,
+    replay_revision_with_cache, RebaseArgs, RebasePlan,
 };
 use crate::error::CliError;
 use crate::keys::LazySigner;
@@ -43,7 +44,7 @@ use crate::revset;
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::TreeCache;
-use crate::wc::tree_merge;
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// One execution unit in a validated interactive rebase plan: a leading
 /// `pick`/`reword` revision plus zero or more folded `squash`/`fixup` revisions.
@@ -192,6 +193,7 @@ pub(in crate::commands) fn rebase_interactive_with_terminal(
             prepared.simulated_wc,
             steps,
             args.force,
+            args.no_reuse_resolutions,
             ctx,
         );
     }
@@ -231,7 +233,14 @@ pub(in crate::commands) fn rebase_interactive_with_terminal(
     let Some(plan) = (|| -> Result<Option<RebasePlan>, CliError> {
         let view = load_current_view(repo.store(), &idx)?;
         repo.with_store_batch(|batch| {
-            execute_interactive_plan(&repo, batch, &view, &prepared, &groups)
+            execute_interactive_plan(
+                &repo,
+                batch,
+                &view,
+                &prepared,
+                &groups,
+                args.no_reuse_resolutions,
+            )
         })
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
@@ -611,6 +620,7 @@ fn execute_interactive_plan(
     view: &View,
     prepared: &PreparedInteractive,
     groups: &[ExecutionGroup],
+    no_reuse_resolutions: bool,
 ) -> Result<Option<RebasePlan>, CliError> {
     let hash_alg = repo.config().hash;
     let active_wc = repo.workspace_working_copy(view)?.clone();
@@ -644,10 +654,12 @@ fn execute_interactive_plan(
 
     let mut cache = TreeCache::new(store);
     cache.load_local_stats(repo);
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), no_reuse_resolutions);
     let now = SystemClock.now();
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
     let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
+    let mut auto_resolved_paths: Vec<Vec<u8>> = Vec::new();
     let mut current_tip: Option<ObjectId> = prepared.target_base.clone();
 
     for group in groups {
@@ -659,7 +671,7 @@ fn execute_interactive_plan(
             .collect::<Result<Vec<_>, _>>()?;
         let new_parents: Vec<ObjectId> = current_tip.iter().cloned().collect();
 
-        let (new_id, conflicts) = replay_group(
+        let (new_id, conflicts, auto_resolved) = replay_group(
             &mut cache,
             hash_alg,
             &head_id,
@@ -667,6 +679,7 @@ fn execute_interactive_plan(
             new_parents,
             group.final_description.clone(),
             now,
+            res_cache.as_ref(),
         )?;
         rewritten.insert(head_id, new_id.clone());
         for fold_id in fold_ids {
@@ -676,6 +689,7 @@ fn execute_interactive_plan(
         if !conflicts.is_empty() {
             conflicted_revs.push((new_id.clone(), conflicts));
         }
+        auto_resolved_paths.extend(auto_resolved);
         current_tip = Some(new_id);
     }
 
@@ -695,13 +709,21 @@ fn execute_interactive_plan(
     if let Some(wc_id) = &trailing_wc {
         let wc_change = load_change(store, wc_id)?;
         let new_parents: Vec<ObjectId> = current_tip.iter().cloned().collect();
-        let (new_wc_id, conflicts) =
-            replay_revision(&mut cache, hash_alg, wc_id, &wc_change, new_parents, now)?;
+        let (new_wc_id, conflicts, auto_resolved) = replay_revision_with_cache(
+            &mut cache,
+            hash_alg,
+            wc_id,
+            &wc_change,
+            new_parents,
+            now,
+            res_cache.as_ref(),
+        )?;
         rewritten.insert(wc_id.clone(), new_wc_id.clone());
         created.push(new_wc_id.clone());
         if !conflicts.is_empty() {
             conflicted_revs.push((new_wc_id, conflicts));
         }
+        auto_resolved_paths.extend(auto_resolved);
     }
 
     // Replay any external descendants of stack revisions (e.g., side branches).
@@ -732,13 +754,21 @@ fn execute_interactive_plan(
                 }
             }
             let new_parents = dedup_preserving_order(new_parents);
-            let (new_id, conflicts) =
-                replay_revision(&mut cache, hash_alg, &rev_id, &change, new_parents, now)?;
+            let (new_id, conflicts, auto_resolved) = replay_revision_with_cache(
+                &mut cache,
+                hash_alg,
+                &rev_id,
+                &change,
+                new_parents,
+                now,
+                res_cache.as_ref(),
+            )?;
             rewritten.insert(rev_id, new_id.clone());
             created.push(new_id.clone());
             if !conflicts.is_empty() {
                 conflicted_revs.push((new_id, conflicts));
             }
+            auto_resolved_paths.extend(auto_resolved);
         }
         external.clear();
     }
@@ -784,6 +814,8 @@ fn execute_interactive_plan(
         wc_override = Some(kept_wc_id);
     }
 
+    auto_resolved_paths.sort();
+    auto_resolved_paths.dedup();
     cache.persist_local_stats(repo);
     build_rebase_plan_with_fallbacks(
         repo,
@@ -794,80 +826,6 @@ fn execute_interactive_plan(
         wc_override,
         created,
         conflicted_revs,
-        Vec::new(),
+        auto_resolved_paths,
     )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn replay_group(
-    cache: &mut TreeCache<'_>,
-    hash_alg: HashAlgorithm,
-    head_id: &ObjectId,
-    fold_ids: &[ObjectId],
-    new_parents: Vec<ObjectId>,
-    description: Vec<u8>,
-    now: u64,
-) -> Result<(ObjectId, Vec<Vec<u8>>), CliError> {
-    let head_change = load_change(cache.store(), head_id)?;
-    let head_old_parent_tree = parents_tree(
-        cache,
-        hash_alg,
-        &head_change.parents,
-        ConflictOrigin::Rebase,
-    )?
-    .tree;
-    let new_parent_res = parents_tree(cache, hash_alg, &new_parents, ConflictOrigin::Rebase)?;
-
-    let (mut running_tree, mut conflicts) = if head_old_parent_tree == new_parent_res.tree {
-        (head_change.tree.clone(), new_parent_res.conflicts)
-    } else {
-        let merged = tree_merge::merge_trees_with_cache(
-            cache,
-            hash_alg,
-            &head_old_parent_tree,
-            &new_parent_res.tree,
-            &head_change.tree,
-            ConflictOrigin::Rebase,
-        )?;
-        (merged.tree, merged.conflicts)
-    };
-
-    let mut predecessors = Vec::with_capacity(fold_ids.len().saturating_add(1));
-    predecessors.push(head_id.clone());
-
-    for fold_id in fold_ids {
-        let fold_change = load_change(cache.store(), fold_id)?;
-        let fold_old_parent_tree = parents_tree(
-            cache,
-            hash_alg,
-            &fold_change.parents,
-            ConflictOrigin::Rebase,
-        )?
-        .tree;
-        let merged = tree_merge::merge_trees_with_cache(
-            cache,
-            hash_alg,
-            &fold_old_parent_tree,
-            &running_tree,
-            &fold_change.tree,
-            ConflictOrigin::Rebase,
-        )?;
-        running_tree = merged.tree;
-        conflicts.extend(merged.conflicts);
-        predecessors.push(fold_id.clone());
-    }
-
-    conflicts.sort();
-    conflicts.dedup();
-
-    let new_change = Change {
-        id: head_change.id,
-        parents: new_parents,
-        predecessors,
-        tree: running_tree,
-        description,
-        time: now,
-    };
-    let new_id = cache.store().put(&new_change.encode()?)?;
-    Ok((new_id, conflicts))
 }

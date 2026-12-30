@@ -1,4 +1,11 @@
+import json
+import os
 import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,7 +56,7 @@ class CheckStaticWorkersContractMixin:
             'export ORD_WILDCARD_REEXPORTS_RC_PATH="$static_tmp/wildcard_reexports.rc"',
             'export ORD_PYTHON_IMPORTS_RECEIPT="$static_python_imports_receipt"',
             'export ORD_PYTHON_IMPORTS_RC_PATH="$static_tmp/python_imports.rc"',
-            'scripts/check-wildcard-reexports.py --receipt-path "$static_wildcard_receipt"',
+            'scripts/check-wildcard-reexports.py --check-slack --receipt-path "$static_wildcard_receipt"',
             'scripts/check-python-imports.py --receipt-path "$static_python_imports_receipt"',
         ):
             self.assertIn(token, ci_static_block)
@@ -148,9 +155,17 @@ class CheckStaticWorkersContractMixin:
 
         self.assertIn('$ciStaticClippyFault = ($ScopeFault -ne "false")', ci_static_block)
         self.assertIn('$ciStaticClippyNoDefault = ($ScopeNoDefault -ne "false")', ci_static_block)
+        self.assertIn('$ciStaticClippySignHttps = ($ScopeSignHttps -ne "false")', ci_static_block)
+        self.assertIn('$ciStaticClippyPkgArgs = @("--workspace")', ci_static_block)
+        self.assertIn("@ciStaticClippyPkgArgs", ci_static_block)
         self.assertIn('Record-CargoJsonUnits "cargo clippy"', ci_static_block)
         self.assertIn('Record-CargoJsonUnits "cargo clippy (fault-injection)"', ci_static_block)
         self.assertIn('Record-CargoJsonUnits "cargo clippy (no default features)"', ci_static_block)
+        self.assertIn('Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)"', ci_static_block)
+        self.assertIn("(skipped; outside sign_https closure)", ci_static_block)
+        self.assertIn('[string]$ScopeSignHttps = "true"', text)
+        self.assertIn('[string]$ScopeClippyPackages = "workspace"', text)
+        self.assertIn('-ScopeFault, -ScopeNoDefault, -ScopeSignHttps, and -ScopeClippyPackages require -CiStatic.', text)
 
     def test_check_scripts_omit_hosted_client_and_reuse_default_workspace_e5_evidence(self) -> None:
         sh_text = CHECK_SH.read_text(encoding="utf-8")
@@ -267,7 +282,7 @@ class CheckStaticWorkersContractMixin:
 
         for token in (
             'scripts/check-python-imports.py --receipt-path "$local_static_python_imports_receipt"',
-            'scripts/check-wildcard-reexports.py --receipt-path "$local_static_wildcard_receipt"',
+            'scripts/check-wildcard-reexports.py --check-slack --receipt-path "$local_static_wildcard_receipt"',
         ):
             self.assertIn(token, sh_pre_clippy)
 
@@ -297,7 +312,7 @@ class CheckStaticWorkersContractMixin:
             "    function Invoke-BinaryConformanceSuites {",
         )
         for token in (
-            '"scripts/check-wildcard-reexports.py", "--receipt-path", $localStaticWildcardReceiptPath',
+            '"scripts/check-wildcard-reexports.py", "--check-slack", "--receipt-path", $localStaticWildcardReceiptPath',
             '"scripts/check-python-imports.py", "--receipt-path", $localStaticPythonImportsReceiptPath',
             '"scripts/check-feature-parity.py", "--metadata-path", $localStaticMetadataPath',
         ):
@@ -419,3 +434,104 @@ class CheckStaticWorkersContractMixin:
                 conventions_text,
                 f"docs/agent-context/conventions.md must document static guard unit test `{test_script}`",
             )
+
+    @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
+    def test_check_sh_ci_shard_1_runs_production_refusals_with_extracted_archive_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_name:
+            tmp_root = Path(tmp_name)
+            repo = tmp_root / "repo"
+            (repo / "scripts").mkdir(parents=True)
+            (repo / ".config").mkdir(parents=True)
+            check_sh_copy = repo / "scripts" / "check.sh"
+            shutil.copy2(CHECK_SH, check_sh_copy)
+            check_sh_copy.chmod(0o755)
+            (repo / "scripts" / "cargo-env.sh").write_text("", encoding="utf-8")
+            (repo / ".config" / "linux-shard-weights.json").write_text("{}\n", encoding="utf-8")
+
+            bin_dir = tmp_root / "bin"
+            bin_dir.mkdir()
+            for stub_name in ("cargo-nextest", "cargo"):
+                stub = bin_dir / stub_name
+                stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                stub.chmod(0o755)
+
+            log_path = tmp_root / "adapter-calls.jsonl"
+            adapter_bin = tmp_root / "pqvcs-feature-qualification-adapter"
+            adapter_bin.write_text(
+                f"#!{sys.executable}\n"
+                "import json, os, sys\n"
+                "with open(os.environ['TEST_ADAPTER_LOG'], 'a', encoding='utf-8') as fh:\n"
+                "    fh.write(json.dumps(sys.argv[1:]) + '\\n')\n",
+                encoding="utf-8",
+            )
+            adapter_bin.chmod(0o755)
+
+            archive_file = tmp_root / "linux-nextest-archive.tar.zst"
+            archive_file.write_bytes(b"archive")
+            test_list_json = tmp_root / "linux-nextest-list.json"
+            test_list_json.write_text("{}\n", encoding="utf-8")
+            firewall_graph_json = tmp_root / "linux-firewall-graph.json"
+            firewall_graph_json.write_text("{}\n", encoding="utf-8")
+            evidence_dir = tmp_root / "evidence"
+            evidence_dir.mkdir()
+
+            def run_shard(extra_args: list[str]) -> list[list[str]]:
+                log_path.unlink(missing_ok=True)
+                env = os.environ.copy()
+                env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+                env["PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN"] = str(adapter_bin)
+                env["TEST_ADAPTER_LOG"] = str(log_path)
+                env.pop("EVIDENCE_GATE_ARTIFACTS", None)
+                proc = subprocess.run(
+                    ["bash", str(check_sh_copy), *extra_args],
+                    cwd=repo,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                return [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+            shard1_archive_calls = run_shard([
+                "--ci-shard", "1",
+                "--archive-file", str(archive_file),
+                "--test-list-json", str(test_list_json),
+                "--firewall-graph-json", str(firewall_graph_json),
+                "--evidence-dir", str(evidence_dir),
+            ])
+            self.assertEqual(len(shard1_archive_calls), 2, shard1_archive_calls)
+            dw_args, pr_args = shard1_archive_calls
+            self.assertEqual(dw_args[:2], ["--lane", "DefaultWorkspace"])
+            self.assertIn("--extract-to", dw_args)
+            extract_dir = dw_args[dw_args.index("--extract-to") + 1]
+            self.assertEqual(
+                pr_args,
+                [
+                    "--lane", "ProductionRefusals",
+                    "--extracted-archive-dir", extract_dir,
+                    "--test-list-json", str(test_list_json),
+                    "--write-evidence", str(evidence_dir),
+                ],
+            )
+
+            shard1_local_calls = run_shard([
+                "--ci-shard", "1",
+                "--evidence-dir", str(evidence_dir),
+            ])
+            self.assertEqual(len(shard1_local_calls), 2, shard1_local_calls)
+            self.assertEqual(
+                shard1_local_calls[1],
+                ["--lane", "ProductionRefusals", "--write-evidence", str(evidence_dir)],
+            )
+
+            shard2_calls = run_shard([
+                "--ci-shard", "2",
+                "--archive-file", str(archive_file),
+                "--test-list-json", str(test_list_json),
+                "--firewall-graph-json", str(firewall_graph_json),
+                "--evidence-dir", str(evidence_dir),
+            ])
+            self.assertEqual(len(shard2_calls), 1, shard2_calls)
+            self.assertEqual(shard2_calls[0][:2], ["--lane", "DefaultWorkspace"])
+            self.assertIn("weighted:2/4", shard2_calls[0])

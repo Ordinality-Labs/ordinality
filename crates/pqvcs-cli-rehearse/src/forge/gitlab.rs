@@ -7,17 +7,17 @@ use crate::forge::github::extract_trailing_number;
 use crate::forge::gitlab_parse::{parse_mr_checks_json, parse_mr_list_json, parse_mr_view_json};
 use crate::forge::gitlab_reviews::{
     build_approvals_api_args, build_discussion_reply_args, build_discussion_resolve_args,
-    build_discussions_api_args, build_job_trace_args, build_reply_thread_args,
+    build_discussions_api_args, build_job_trace_args, build_note_args, build_reply_thread_args,
     build_resolve_thread_args, parse_gitlab_reviews,
 };
 use crate::forge::{
-    validate_branch_name, validate_handle, validate_label_name, validate_line_number,
-    validate_list_state, validate_milestone, validate_numeric_id, validate_pr_number,
-    validate_review_path, validate_thread_id, ChangeRequestSummary, ChangeRequestView, CheckStatus,
-    CloseChangeRequest, CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeCapabilities,
-    ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeMethod, MergeRequestOptions,
-    PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest, ResolveThreadRequest, ReviewAction,
-    ReviewFeedback, ReviewRequest, ThreadReplyRequest,
+    require_planned_op_capability, validate_branch_name, validate_handle, validate_label_name,
+    validate_line_number, validate_list_state, validate_milestone, validate_numeric_id,
+    validate_pr_number, validate_review_path, validate_thread_id, ChangeRequestSummary,
+    ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
+    ForgeAdapter, ForgeCapabilities, ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters,
+    MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
+    ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest, ThreadReplyRequest,
 };
 
 /// Environment variable overriding the `glab` executable (used in tests and custom installs).
@@ -177,6 +177,7 @@ impl ForgeAdapter for GitLabAdapter {
         &self,
         target: &ForgeTarget,
         request: &CreateChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError> {
         target.validate()?;
         validate_branch_name(&request.base_ref)?;
@@ -233,6 +234,7 @@ impl ForgeAdapter for GitLabAdapter {
         &self,
         target: &ForgeTarget,
         request: &EditChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
@@ -289,7 +291,12 @@ impl ForgeAdapter for GitLabAdapter {
         })
     }
 
-    fn close(&self, target: &ForgeTarget, request: &CloseChangeRequest) -> Result<(), CliError> {
+    fn close(
+        &self,
+        target: &ForgeTarget,
+        request: &CloseChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
         if let Some(comment) = request.comment.as_deref().filter(|c| !c.is_empty()) {
@@ -301,7 +308,12 @@ impl ForgeAdapter for GitLabAdapter {
         Ok(())
     }
 
-    fn reopen(&self, target: &ForgeTarget, request: &ReopenChangeRequest) -> Result<(), CliError> {
+    fn reopen(
+        &self,
+        target: &ForgeTarget,
+        request: &ReopenChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
         let args = build_reopen_args(target, request);
@@ -313,7 +325,12 @@ impl ForgeAdapter for GitLabAdapter {
         Ok(())
     }
 
-    fn ready(&self, target: &ForgeTarget, request: &ReadyChangeRequest) -> Result<(), CliError> {
+    fn ready(
+        &self,
+        target: &ForgeTarget,
+        request: &ReadyChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
         let args = build_ready_args(target, request);
@@ -373,7 +390,12 @@ impl ForgeAdapter for GitLabAdapter {
         })
     }
 
-    fn review(&self, target: &ForgeTarget, request: &ReviewRequest) -> Result<(), CliError> {
+    fn review(
+        &self,
+        target: &ForgeTarget,
+        request: &ReviewRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
         if let Some(path) = request.path.as_deref() {
@@ -456,6 +478,7 @@ impl ForgeAdapter for GitLabAdapter {
         &self,
         target: &ForgeTarget,
         request: &ThreadReplyRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
@@ -473,6 +496,7 @@ impl ForgeAdapter for GitLabAdapter {
         &self,
         target: &ForgeTarget,
         request: &ResolveThreadRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
@@ -493,7 +517,12 @@ impl ForgeAdapter for GitLabAdapter {
         self.run(&build_job_trace_args(target, job_id))
     }
 
-    fn merge(&self, target: &ForgeTarget, options: &MergeRequestOptions) -> Result<(), CliError> {
+    fn merge(
+        &self,
+        target: &ForgeTarget,
+        options: &MergeRequestOptions,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(options.number)?;
         let args = build_merge_args(target, options);
@@ -501,23 +530,26 @@ impl ForgeAdapter for GitLabAdapter {
         Ok(())
     }
 
-    fn plan_command(&self, target: &ForgeTarget, op: PlannedForgeOp<'_>) -> Vec<String> {
+    fn plan_command(
+        &self,
+        target: &ForgeTarget,
+        op: PlannedForgeOp<'_>,
+    ) -> Result<Vec<String>, CliError> {
+        require_planned_op_capability(ForgeKind::GitLab, self.capabilities(), &op)?;
         let mut argv = vec!["glab".to_owned()];
-        match op {
-            PlannedForgeOp::Create(req) => argv.extend(build_create_args(target, req)),
-            PlannedForgeOp::Edit(req) => argv.extend(build_edit_args(target, req)),
-            PlannedForgeOp::Checkout { number } => argv.extend(build_checkout_args(target, number)),
-            PlannedForgeOp::Close(req) => argv.extend(build_close_args(target, req)),
-            PlannedForgeOp::Reopen(req) => argv.extend(build_reopen_args(target, req)),
-            PlannedForgeOp::Ready(req) => argv.extend(build_ready_args(target, req)),
-            PlannedForgeOp::Review(req) => argv.extend(build_review_args(target, req)),
-            PlannedForgeOp::ReplyThread(req) => argv.extend(build_reply_thread_args(target, req)),
-            PlannedForgeOp::ResolveThread(req) => {
-                argv.extend(build_resolve_thread_args(target, req))
-            }
-            PlannedForgeOp::Merge(opts) => argv.extend(build_merge_args(target, opts)),
-        }
-        argv
+        argv.extend(match op {
+            PlannedForgeOp::Create(req) => build_create_args(target, req),
+            PlannedForgeOp::Edit(req) => build_edit_args(target, req),
+            PlannedForgeOp::Checkout { number } => build_checkout_args(target, number),
+            PlannedForgeOp::Close(req) => build_close_args(target, req),
+            PlannedForgeOp::Reopen(req) => build_reopen_args(target, req),
+            PlannedForgeOp::Ready(req) => build_ready_args(target, req),
+            PlannedForgeOp::Review(req) => build_review_args(target, req),
+            PlannedForgeOp::ReplyThread(req) => build_reply_thread_args(target, req),
+            PlannedForgeOp::ResolveThread(req) => build_resolve_thread_args(target, req),
+            PlannedForgeOp::Merge(opts) => build_merge_args(target, opts),
+        });
+        Ok(argv)
     }
 }
 
@@ -789,8 +821,7 @@ fn build_review_args(target: &ForgeTarget, request: &ReviewRequest) -> Vec<Strin
         );
     }
     match request.action {
-        ReviewAction::Approve => build_review_action_args(target, request.number, request.action),
-        ReviewAction::RequestChanges => {
+        ReviewAction::Approve | ReviewAction::RequestChanges => {
             build_review_action_args(target, request.number, request.action)
         }
         ReviewAction::Comment => build_note_args(
@@ -799,18 +830,6 @@ fn build_review_args(target: &ForgeTarget, request: &ReviewRequest) -> Vec<Strin
             request.body.as_deref().unwrap_or_default(),
         ),
     }
-}
-
-fn build_note_args(target: &ForgeTarget, number: u64, body: &str) -> Vec<String> {
-    vec![
-        "mr".to_owned(),
-        "note".to_owned(),
-        number.to_string(),
-        "--repo".to_owned(),
-        target.repo_arg(),
-        "--message".to_owned(),
-        body.to_owned(),
-    ]
 }
 
 fn build_merge_args(target: &ForgeTarget, options: &MergeRequestOptions) -> Vec<String> {

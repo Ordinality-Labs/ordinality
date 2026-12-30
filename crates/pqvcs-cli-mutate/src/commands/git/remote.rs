@@ -220,24 +220,52 @@ fn show_remote(args: &RemoteShowArgs, ctx: &RunContext) -> Result<(), CliError> 
     super::super::save::write_stdout(ctx, &text)
 }
 
+fn run_approved_git_remote(
+    git: &Git,
+    args: &[&OsStr],
+    _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+) -> Result<Vec<u8>, CliError> {
+    git.run(args, b"")
+}
+
 fn run_mutating_remote(
     ctx: &RunContext,
     action_label: &str,
     approval_details: &str,
     git_args: &[&OsStr],
 ) -> Result<crate::git::import::ImportSummary, CliError> {
-    let (repo, mut idx, key_store) = open_write(ctx)?;
+    let (mut repo, mut idx, key_store) = open_write(ctx)?;
     let verified_key_store = ensure_key_store_outside_repo(repo.root(), &key_store)?;
-    let signer =
+    let mut signer =
         ctx.lazy_signer_from_verified(&repo, verified_key_store.clone(), SystemClock.now())?;
-    if ctx.in_agent_run() || signer.is_agent() {
-        pqvcs_cli_engine::commands::remote_gate::require_remote_action_approval(
-            ctx,
-            Some(repo.dir()),
+    let signer_is_agent = signer.is_agent();
+    let approval = if ctx.in_agent_run() || signer_is_agent {
+        let repo_dir = repo.dir().to_path_buf();
+        // Release the repository write lock before prompting an interactive
+        // operator so concurrent `ord` commands do not block waiting on locks.
+        drop(signer);
+        drop(idx);
+        drop(repo);
+        let token = ctx.authorize_remote_action_for_signer(
+            Some(&repo_dir),
+            signer_is_agent,
             action_label,
             approval_details,
         )?;
-    }
+        let (reopened_repo, reopened_idx, _) = open_write(ctx)?;
+        repo = reopened_repo;
+        idx = reopened_idx;
+        signer =
+            ctx.lazy_signer_from_verified(&repo, verified_key_store.clone(), SystemClock.now())?;
+        token
+    } else {
+        ctx.authorize_remote_action_for_signer(
+            Some(repo.dir()),
+            false,
+            action_label,
+            approval_details,
+        )?
+    };
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
@@ -248,7 +276,7 @@ fn run_mutating_remote(
     drop(signer);
     drop(idx);
     drop(repo);
-    let _ = git.run(git_args, b"")?;
+    let _ = run_approved_git_remote(&git, git_args, &approval)?;
 
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::super::open_index_write(&repo)?;

@@ -61,6 +61,28 @@
       return lines.join('\n');
     }
 
+    function formatManifestDiff(kt) {
+      var manifestFile = (kt.manifest && kt.manifest.file) || 'team-signers.manifest';
+      var lines = ['--- a/' + manifestFile, '+++ b/' + manifestFile];
+      kt.keys.forEach(function (k) {
+        if (k.revoked) {
+          lines.push('- ' + k.label + '  ' + k.short_id + '  trusted:' + k.scope);
+          lines.push('+ ' + k.label + '  ' + k.short_id + '  revoked');
+        } else if (k.archived) {
+          lines.push('- ' + k.label + '  ' + k.short_id + '  active');
+          lines.push('+ ' + k.label + '  ' + k.short_id + '  archived');
+        } else {
+          lines.push('  ' + k.label + '  ' + k.short_id + '  ' + (k.trusted ? 'trusted:' + k.scope : 'untrusted'));
+        }
+      });
+      if (kt.manifest && kt.manifest.pending_import && kt.manifest.pending_import.length) {
+        kt.manifest.pending_import.forEach(function (p) {
+          lines.push('+ ' + p.label + '  ' + p.short_id + '  trusted:local (pending import)');
+        });
+      }
+      return lines.join('\n');
+    }
+
     function rotateActiveKey(state, labelOverride) {
       var kt = state.data.keyTrustBlame;
       var active = kt.keys.find(function (k) {
@@ -262,8 +284,25 @@
           '</span>' +
           '</div>' +
           '<pre class="manifest-preview-pre" id="key-manifest-preview" tabindex="0" role="region" aria-label="Trust manifest preview">' +
-          escapeHtml(formatManifestText(kt, state.keyManifestDryRun)) +
+          escapeHtml(
+            state.keyManifestDiffMode
+              ? formatManifestDiff(kt)
+              : formatManifestText(kt, state.keyManifestDryRun)
+          ) +
           '</pre>' +
+          '<div class="manifest-meta-row">' +
+          '<div class="manifest-toolbar" role="group" aria-label="Key manifest controls">' +
+          '<button type="button" class="btn btn-xs" id="key-manifest-copy-btn">Copy Manifest</button>' +
+          '<button type="button" class="btn btn-xs" id="key-manifest-mode-btn" aria-pressed="' +
+          String(Boolean(state.keyManifestDiffMode)) +
+          '">' +
+          (state.keyManifestDiffMode ? 'Raw View' : 'Diff View') +
+          '</button>' +
+          '</div>' +
+          '<span class="mono manifest-status-text" id="key-manifest-status" aria-live="polite">' +
+          escapeHtml(state.keyManifestStatus || '') +
+          '</span>' +
+          '</div>' +
           '<div class="lifecycle-actions-row lifecycle-actions-end">' +
           '<button type="button" class="btn btn-sm" id="key-export-manifest-btn">Export Manifest</button>' +
           '<button type="button" class="btn btn-sm" id="key-import-dryrun-btn">Dry-Run Import</button>' +
@@ -314,10 +353,33 @@
           onRerender();
         });
 
+        document.getElementById('key-manifest-copy-btn').addEventListener('click', function () {
+          var manifestFile = manifest.file || 'team-signers.manifest';
+          var isDiff = Boolean(state.keyManifestDiffMode);
+          var text = isDiff
+            ? formatManifestDiff(kt)
+            : formatManifestText(kt, state.keyManifestDryRun);
+          Promise.resolve(
+            copyValueText('Team manifest (' + manifestFile + ')', text, document.getElementById('key-trust-feedback'))
+          ).then(function (ok) {
+            state.keyManifestStatus = ok ? 'Copied ' + (isDiff ? 'diff' : 'manifest') : 'Copy failed';
+            var statusEl = document.getElementById('key-manifest-status');
+            if (statusEl) statusEl.textContent = state.keyManifestStatus;
+          });
+        });
+
+        document.getElementById('key-manifest-mode-btn').addEventListener('click', function () {
+          state.keyManifestDiffMode = !state.keyManifestDiffMode;
+          state.keyManifestStatus = state.keyManifestDiffMode ? 'Showing manifest diff' : 'Showing raw manifest';
+          announceStatus(state.keyManifestStatus + '.');
+          onRerender();
+        });
+
         document.getElementById('key-export-manifest-btn').addEventListener('click', function () {
           var manifestFile = manifest.file || 'team-signers.manifest';
           var text = formatManifestText(kt, false);
           manifest.last_exported = '2026-12-27T17:46:00Z';
+          state.keyManifestStatus = 'Exported ' + manifestFile + ' (' + kt.keys.length + ' entries)';
           copyValueText('Team manifest (' + manifestFile + ')', text, document.getElementById('key-trust-feedback'));
           appendCliLog(
             '$ ord key export-manifest --all --output ' + manifestFile + ' --json',
@@ -600,7 +662,7 @@
           tls.last_sync = 'mTLS issued';
           appendCliLog(
             '$ ord hosted login --endpoint ' + tls.endpoint + ' --json',
-            cliEnvelope('hosted login', {
+            window.OrdCliEnvelope.buildHosted('login', {
               endpoint: tls.endpoint,
               credentials_file: tls.credentials_file,
               subject: tls.subject,
@@ -627,7 +689,7 @@
           tls.last_sync = 'policy v' + st.active_policy_version + ' pulled';
           appendCliLog(
             '$ ord hosted policy-pull --json',
-            cliEnvelope('hosted policy-pull', {
+            window.OrdCliEnvelope.buildHosted('policy-pull', {
               target: st.target,
               active_policy_version: st.active_policy_version,
               verified: true
@@ -647,7 +709,7 @@
           tls.last_sync = tls.pushed_proofs + ' proof(s) pushed';
           appendCliLog(
             '$ ord hosted proof-push ' + tls.proof_file + ' --json',
-            cliEnvelope('hosted proof-push', {
+            window.OrdCliEnvelope.buildHosted('proof-push', {
               proof: tls.proof_file,
               accepted: true,
               pushed_proofs: tls.pushed_proofs
@@ -662,7 +724,7 @@
           tls.last_sync = 'checked v' + st.active_policy_version + '/v' + tls.remote_policy_version;
           appendCliLog(
             '$ ord hosted sync-status --json',
-            cliEnvelope('hosted sync-status', {
+            window.OrdCliEnvelope.buildHosted('sync-status', {
               enrolled: st.enrolled,
               sync_enabled: st.sync_enabled,
               local_policy_version: st.active_policy_version,

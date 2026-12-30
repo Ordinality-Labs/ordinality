@@ -14,14 +14,14 @@ use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::ObjectStore;
 
-fn init_no_git(name: &str) -> OrdHarness {
-    let ord = OrdHarness::new(name);
+pub(crate) fn init_no_git(name: &str) -> OrdHarness {
+    let ord = OrdHarness::shared(name);
     let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
     ord
 }
 
-fn set_max_new_file_size(repo_root: &Path, bytes: u64) {
+pub(crate) fn set_max_new_file_size(repo_root: &Path, bytes: u64) {
     let cfg = repo_root.join(".ord/config");
     let text = fs::read_to_string(&cfg).expect("read .ord/config");
     let updated = text.replace(
@@ -206,8 +206,8 @@ fn clean_preserves_wc_state_unmaterialized_and_pending_paths() {
     assert!(ord.work().join("pending.log").exists());
 }
 
-fn init_colocated(name: &str) -> OrdHarness {
-    let ord = OrdHarness::new(name);
+pub(crate) fn init_colocated(name: &str) -> OrdHarness {
+    let ord = OrdHarness::shared(name);
     let init = ord.run_in_process(["init"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
     ord
@@ -481,7 +481,7 @@ fn clean_path_scoped_protects_tracked_files_with_synced_and_missing_wc_state() {
 
 #[test]
 fn clean_preserves_sparse_excluded_tracked_paths() {
-    let ord = OrdHarness::new("clean-sparse-excluded");
+    let ord = OrdHarness::shared("clean-sparse-excluded");
     init_git_on_branch(&ord, "main");
 
     fs::create_dir_all(ord.work().join("in")).unwrap();

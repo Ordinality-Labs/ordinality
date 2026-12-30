@@ -794,7 +794,6 @@ pub fn filter_wc_state(
 }
 
 pub use pqvcs_cli_bridge_api::ImportSummary;
-
 #[doc(hidden)]
 #[allow(missing_debug_implementations)]
 pub struct Prepared {
@@ -1213,13 +1212,16 @@ pub fn prepare_import(
     }
 
     ImportCaches::save_slot_best_effort(&mut caches, repo);
-    let view = View::new_with_workspaces(
-        old_view.default_working_copy().clone(),
-        branches.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
-        tags.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
-        old_view.workspaces().to_vec(),
-    )?
-    .with_workspace_revision(repo.workspace_name().as_bytes(), working_copy)?;
+    let view = super::tag::build_imported_view(
+        repo,
+        cfg.object_format,
+        &old_view,
+        branches,
+        tags,
+        working_copy,
+        state,
+        &mut |id| reader.get_mut()?.read(id),
+    )?;
     Ok(Prepared {
         view,
         commits,
@@ -1508,7 +1510,7 @@ pub fn import_with_summary(
 }
 
 use self::staged::import_impl;
-pub(crate) use self::staged::stage_import_with_context_and_policy;
+pub(crate) use self::staged::{import_with_baseline, stage_import_with_context_and_policy};
 
 /// Imports Git-side changes using the command's signer and the requested
 /// unavailability policy, populating `ctx` with any cached Git state.
@@ -1528,27 +1530,6 @@ pub fn import_with_context_and_policy(
         Some(ctx),
         policy,
     )?))
-}
-
-/// Imports against a transient recovery baseline; the baseline only decides
-/// which Git values count as drift while the recorded Sync_Point stays actual.
-pub(crate) fn import_with_baseline(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    baseline: Option<&GitSyncRecord>,
-    ctx: Option<&mut crate::bridge_context::BridgeContext>,
-) -> Result<(), CliError> {
-    import_impl(
-        repo,
-        idx,
-        signer,
-        baseline,
-        None,
-        ctx,
-        GitUnavailablePolicy::WarnAndContinue,
-    )?;
-    Ok(())
 }
 
 /// Imports one export-retry observation. `baseline` is the transient state

@@ -202,7 +202,7 @@ fn hosted_preview_and_status_style_output_preserve_full_digest_and_json_schema()
 
 #[test]
 fn absorb_human_output_styles_summaries_and_preserves_json_schema() {
-    let ord = OrdHarness::new("absorb-styling");
+    let ord = OrdHarness::shared("absorb-styling");
     assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("app.txt"), "alpha-1\nalpha-2\nalpha-3\n").unwrap();
     assert_ok(&ord.run_in_process(["save", "-m", "commit A"]), "save A");
@@ -274,7 +274,7 @@ fn absorb_human_output_styles_summaries_and_preserves_json_schema() {
 
 #[test]
 fn cherry_pick_human_output_styles_summaries_and_preserves_json_schema() {
-    let ord = OrdHarness::new("cherry-pick-styling");
+    let ord = OrdHarness::shared("cherry-pick-styling");
     assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("base.txt"), "base\n").unwrap();
     assert_ok(&ord.run_in_process(["save", "-m", "base"]), "save base");

@@ -2,9 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::process::Output;
 
 use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
@@ -15,15 +14,7 @@ use pqvcs_cli_test_support::{
 };
 
 fn run_stdin(ord: &OrdHarness, args: &[&str], input: &[u8]) -> Output {
-    let mut child = ord
-        .command(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(input).unwrap();
-    child.wait_with_output().unwrap()
+    ord.run_in_process_with_stdin(args, input)
 }
 
 fn snapshot_tree_bytes(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {

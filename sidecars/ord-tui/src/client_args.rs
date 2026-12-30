@@ -117,8 +117,17 @@ pub(crate) fn build_resolve_show_args(path: &str) -> Vec<String> {
     ]
 }
 
-pub(crate) fn build_resolve_take_args(path: &str, side: &str, dry_run: bool) -> Vec<String> {
+pub(crate) fn build_resolve_take_args(
+    path: &str,
+    side: &str,
+    hunk: Option<usize>,
+    dry_run: bool,
+) -> Vec<String> {
     let mut args = vec!["resolve".to_owned(), "--take".to_owned(), side.to_owned()];
+    if let Some(hunk_idx) = hunk {
+        args.push("--hunk".to_owned());
+        args.push(hunk_idx.to_string());
+    }
     if dry_run {
         args.push("--dry-run".to_owned());
     }
@@ -211,5 +220,33 @@ pub(crate) fn build_redo_args(dry_run: bool) -> Vec<String> {
     if dry_run {
         args.push("--dry-run".to_owned());
     }
+    args
+}
+
+pub(crate) fn build_op_log_args(limit: usize) -> Vec<String> {
+    vec![
+        "op".to_owned(),
+        "log".to_owned(),
+        "-n".to_owned(),
+        limit.to_string(),
+    ]
+}
+
+pub(crate) fn build_op_show_args(op: &str) -> Vec<String> {
+    vec![
+        "op".to_owned(),
+        "show".to_owned(),
+        "--".to_owned(),
+        op.to_owned(),
+    ]
+}
+
+pub(crate) fn build_op_restore_args(op: &str, dry_run: bool) -> Vec<String> {
+    let mut args = vec!["op".to_owned(), "restore".to_owned()];
+    if dry_run {
+        args.push("--dry-run".to_owned());
+    }
+    args.push("--".to_owned());
+    args.push(op.to_owned());
     args
 }

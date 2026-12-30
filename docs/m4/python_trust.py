@@ -421,15 +421,6 @@ def _invalid_report(object_type: str, check: str, detail: str, offset: int | Non
     )
 
 
-def _combine_status(results: Iterable[TrustReport]) -> str:
-    statuses = [r.status for r in results]
-    if STATUS_INVALID in statuses:
-        return STATUS_INVALID
-    if STATUS_UNVERIFIED in statuses:
-        return STATUS_UNVERIFIED
-    return STATUS_VERIFIED
-
-
 def _decode_len_prefixed(data: bytes, offset: int = 0) -> tuple[bytes, int]:
     if offset + 4 > len(data):
         raise ValueError(f"truncated length at byte {offset}")

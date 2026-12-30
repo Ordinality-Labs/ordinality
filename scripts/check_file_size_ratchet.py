@@ -9,7 +9,7 @@ Usage:
 
 Fails when:
   - any non-allowlisted production or test source file exceeds `--max-lines`
-    (default 1000),
+    (default 800),
   - any allowlisted file exceeds its recorded baseline line count,
   - any production Rust file contains inline `#[cfg(test)] mod <name> { ... }`
     lines exceeding its recorded `inline_test_allowlist` cap (default 0), or
@@ -19,19 +19,21 @@ Fails when:
 
 Tracked source files covered:
   - Production files:
-      * Rust files under `crates/*/src/**/*.rs` and `sidecars/*/src/**/*.rs`
-        excluding dedicated test files (`tests.rs`, `*_tests.rs`, or files
-        inside any `tests/` directory).
+      * Rust files under `crates/*/{src,examples,benches}/**/*.rs`,
+        `sidecars/*/{src,examples,benches}/**/*.rs`, and crate/sidecar-level
+        `{crates,sidecars}/*/build.rs` excluding dedicated test files
+        (`tests.rs`, `*_tests.rs`, or files inside any `tests/` directory).
       * Python files under `scripts/`, `docs/`, `.opencode/`, `editors/`,
         `infra/`, and `actions/` excluding unit test files (`test_*.py` or
         `*_test.py`).
       * Shell, PowerShell, JavaScript, TypeScript, CSS, and HTML files
-        (`.sh`, `.ps1`, `.js`, `.ts`, `.css`, `.html`) under `scripts/`,
-        `docs/`, `.opencode/`, `editors/`, `infra/`, and `actions/` excluding
-        test scripts/files.
+        (`.sh`, `.ps1`, `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.tsx`, `.css`,
+        `.html`) under `scripts/`, `docs/`, `.opencode/`, `editors/`, `infra/`,
+        and `actions/` excluding test scripts/files.
   - Test files:
       * Rust files under `crates/*/tests/**/*.rs` and `sidecars/*/tests/**/*.rs`,
-        plus `tests.rs`, `*_tests.rs`, and `{crates,sidecars}/*/src/**/tests/**/*.rs`.
+        plus `tests.rs`, `*_tests.rs`, and
+        `{crates,sidecars}/*/{src,examples,benches}/**/tests/**/*.rs`.
       * Python test files (`test_*.py` or `*_test.py`) under `scripts/`, `docs/`,
         `.opencode/`, `editors/`, `infra/`, and `actions/`.
       * Test scripts/files (e.g. `selftest.sh`, `*-test.*`, `*_test.*`,
@@ -62,12 +64,12 @@ except ModuleNotFoundError:
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BASELINE = ROOT / "scripts" / "file-size-ratchet-baseline.json"
-DEFAULT_MAX_LINES = 1000
+DEFAULT_MAX_LINES = 800
 DEFAULT_MAX_INLINE_TEST_LINES = 0
 RUST_ROOTS = ("crates", "sidecars")
 SCAN_ROOTS = ("crates", "sidecars", "editors", "infra", "actions", "scripts", "docs", ".opencode")
 SCRIPT_AND_WEB_ROOTS = ("scripts", "docs", ".opencode", "editors", "infra", "actions")
-SCRIPT_AND_WEB_EXTENSIONS = (".sh", ".ps1", ".js", ".ts", ".css", ".html")
+SCRIPT_AND_WEB_EXTENSIONS = (".sh", ".ps1", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".css", ".html")
 TRACKED_EXTENSIONS = (".rs", ".py", *SCRIPT_AND_WEB_EXTENSIONS)
 SKIP_DIRS = frozenset({".git", "target", "__pycache__", ".venv", "venv", "node_modules"})
 TEST_CFG_RE = re.compile(r"^cfg\s*\(\s*(?:test\s*\)\s*$|all\s*\((?:[^()]*,\s*)?test(?:\s*,|\s*\)))")
@@ -123,11 +125,13 @@ def classify_source(rel_posix: str) -> str | None:
     filename = parts[-1]
 
     if filename.endswith(".rs"):
-        if len(parts) < 4 or parts[0] not in RUST_ROOTS:
+        if len(parts) < 3 or parts[0] not in RUST_ROOTS:
             return None
+        if len(parts) == 3:
+            return "production" if filename == "build.rs" else None
         if parts[2] == "tests":
             return "test"
-        if parts[2] == "src":
+        if parts[2] in ("src", "examples", "benches"):
             if filename == "tests.rs" or filename.endswith("_tests.rs"):
                 return "test"
             if "tests" in parts[3:-1]:
@@ -152,19 +156,9 @@ def classify_source(rel_posix: str) -> str | None:
     return None
 
 
-def is_production_source(rel_posix: str) -> bool:
-    """Return True if the POSIX relative path is a tracked production source file."""
-    return classify_source(rel_posix) == "production"
-
-
 def is_test_source(rel_posix: str) -> bool:
     """Return True if the POSIX relative path is a tracked test source file."""
     return classify_source(rel_posix) == "test"
-
-
-def count_lines(path: Path) -> int:
-    """Count lines in a binary-safe way (handles CRLF and embedded NUL bytes)."""
-    return len(path.read_bytes().splitlines())
 
 
 def count_inline_test_lines(source: str) -> int:

@@ -4,19 +4,14 @@
 from __future__ import annotations
 
 import argparse
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-import threading
 
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parent
-
-
-class QuietHandler(SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: object) -> None:
-        return
+try:
+    from docs.prototypes.browser_test_harness import serve_prototypes
+except ModuleNotFoundError:
+    from browser_test_harness import serve_prototypes
 
 
 def _assert_no_overflow(page, label: str) -> None:
@@ -223,16 +218,10 @@ def _assert_bisect_node_label_in_name(page, selector: str) -> str:
 
 
 def run_verification(screenshots_dir: Path | None) -> None:
-    handler = partial(QuietHandler, directory=str(ROOT))
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
     console_errors: list[str] = []
     page_errors: list[str] = []
 
-    try:
+    with serve_prototypes() as port:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
             page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -348,7 +337,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             # 6. CLI drawer logs all five families & executes commands directly
             page.locator("#toggle-cli-btn").click()
             _assert_cli_logged(page, "ord bisect start")
-            _assert_cli_logged(page, "ord sparse set")
+            _assert_cli_logged(page, "ord git sparse set")
             _assert_cli_logged(page, "ord stash push")
             _assert_cli_logged(page, "ord shelve push")
             _assert_cli_logged(page, "ord workspace list")
@@ -398,9 +387,6 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 browser, port, 375, 812, screenshots_dir, console_errors, page_errors
             )
             browser.close()
-    finally:
-        server.shutdown()
-        server.server_close()
 
     assert not console_errors, f"Console errors: {console_errors}"
     assert not page_errors, f"Page errors: {page_errors}"

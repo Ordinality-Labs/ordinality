@@ -318,7 +318,7 @@ fn batch_round_trip_across_chunks_and_no_temp_files_left() {
 fn batch_get_reads_an_object_flushed_between_staged_lookup_and_read() {
     let dir = TestDir::new("fs-batch-get-flush");
     let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-    let batch = store.batch();
+    let batch = store.batch_with_pack_config(pqvcs_kernel_store::BatchPackConfig::DISABLED);
     let encoded = encoded_blob(b"flushed-before-read");
     let id = batch.put(&encoded).unwrap();
 
@@ -468,7 +468,7 @@ fn batch_finish_small_batches_use_targeted_sync_and_large_batches_use_syncfs() {
         synced::take();
         syncfs_hook::reset();
         sync_data_hook::reset();
-        let batch = store.batch();
+        let batch = store.batch_with_pack_config(pqvcs_kernel_store::BatchPackConfig::DISABLED);
         let mut ids = Vec::with_capacity(count);
         let mut expected_shards = HashSet::new();
         let mut expected_parents = HashSet::new();
@@ -573,7 +573,7 @@ fn batch_finish_small_batches_use_targeted_sync_and_large_batches_use_syncfs() {
         synced::take();
         syncfs_hook::reset();
         sync_data_hook::reset();
-        let batch = store.batch();
+        let batch = store.batch_with_pack_config(pqvcs_kernel_store::BatchPackConfig::DISABLED);
         let mut ids = Vec::with_capacity(count);
         for i in 0..count {
             let bytes = encoded_blob(format!("syncfs-count-{count}-{i}").as_bytes());
@@ -653,7 +653,7 @@ fn batch_finish_large_rename_failure_cleans_every_unrenamed_temp_file() {
         let id = batch.put(&encoded).unwrap();
         first.get_or_insert(id);
     }
-    fs::create_dir(store.object_path(first.as_ref().unwrap())).unwrap();
+    fs::create_dir_all(store.object_path(first.as_ref().unwrap())).unwrap();
 
     syncfs_hook::reset();
     let err = batch.finish().unwrap_err();
@@ -749,7 +749,7 @@ fn batch_finish_rename_failure_cleans_the_current_and_remaining_temp_files() {
             objects.push((id, encoded));
         }
 
-        fs::create_dir(store.object_path(&objects[failing].0)).unwrap();
+        fs::create_dir_all(store.object_path(&objects[failing].0)).unwrap();
         let err = batch.finish().unwrap_err();
         assert!(matches!(err, KernelError::Io(_)), "{err:?}");
         assert_no_temp_files(dir.path());
@@ -780,7 +780,7 @@ fn batch_finish_rename_failure_cleans_the_current_and_remaining_temp_files() {
 fn batch_put_chunk_flush_rename_failure_cleans_every_temp_file() {
     let dir = TestDir::new("fs-batch-put-flush-rename-failure");
     let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-    let batch = store.batch();
+    let batch = store.batch_with_pack_config(pqvcs_kernel_store::BatchPackConfig::DISABLED);
     let mut first = None;
     for i in 0..BATCH_CHUNK_SIZE - 1 {
         let encoded = encoded_blob(format!("chunk-failure-{i}").as_bytes());

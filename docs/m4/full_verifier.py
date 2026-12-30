@@ -113,10 +113,6 @@ class VerificationReport:
         }
 
 
-def _hex(data: bytes) -> str:
-    return data.hex()
-
-
 def _sha384(data: bytes) -> bytes:
     return hashlib.sha384(data).digest()
 

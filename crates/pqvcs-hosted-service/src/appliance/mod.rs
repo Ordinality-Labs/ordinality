@@ -3,7 +3,12 @@
 
 mod admin_api;
 mod admin_client;
+#[cfg(test)]
+mod admin_client_tests;
+mod admin_pool;
 mod bootstrap;
+mod http_keepalive;
+mod http_safety;
 mod iam;
 mod iam_helpers;
 mod iam_license;
@@ -11,6 +16,7 @@ mod iam_license;
 mod iam_license_tests;
 mod iam_types;
 mod jwks_cache;
+mod observability;
 mod oidc;
 mod oidc_server;
 #[cfg(test)]
@@ -18,6 +24,9 @@ mod oidc_server_tests;
 mod ops;
 mod saml;
 mod saml_cli;
+mod saml_request_id;
+#[cfg(test)]
+mod saml_tests;
 mod saml_xml;
 mod scim_api;
 mod scim_discovery;
@@ -36,9 +45,9 @@ pub use iam::{
     register_repository, revoke_user_credential, RegisterRepoOptions,
 };
 pub(crate) use iam_license::count_active_oidc_seats;
-pub use jwks_cache::DEFAULT_JWKS_REFRESH_SECS;
 #[doc(hidden)]
 pub use jwks_cache::{tls_root_store_load_count, tls_root_store_load_count_for_path};
+pub use jwks_cache::{with_allowed_private_jwks_hosts, DEFAULT_JWKS_REFRESH_SECS};
 pub use oidc::{
     generate_es256_signing_key, resolve_grants_for_groups, sign_es256_jwt, verify_oidc_jwt, JwkKey,
     OidcConfig, OidcGroupBinding,
@@ -47,7 +56,7 @@ pub use oidc_server::OidcExchangeServer;
 pub use ops::{export_evidence, publish_policy, record_witness};
 pub use saml::{sign_saml_response_ecdsa_p256, SamlConfig};
 pub use saml_cli::run_saml_configure_cli;
-pub use siem_forwarder::{SiemPushConfig, SiemPushForwarder};
+pub use siem_forwarder::{SiemPayloadFormat, SiemPushConfig, SiemPushForwarder};
 
 use std::fs;
 use std::net::SocketAddr;

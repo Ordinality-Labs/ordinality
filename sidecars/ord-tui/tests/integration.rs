@@ -546,6 +546,8 @@ fn tui_sanitizes_defense_in_depth_fields_across_all_panels() {
             revision: String::new(),
             timestamp: String::new(),
             signer: format!("bs_{payload}"),
+            provenance: None,
+            origin_path: None,
             content: format!("\t{payload}"),
         }],
     };
@@ -600,6 +602,7 @@ fn tui_sanitizes_defense_in_depth_fields_across_all_panels() {
         multi_sided: true,
         modified_on_disk: true,
         hunk_count: Some(2),
+        hunks: Vec::new(),
         sides: vec![ResolveSideSummary {
             role: format!("cr_{payload}"),
             label: format!("cl_{payload}"),

@@ -73,6 +73,47 @@ impl OverflowChoice {
     }
 }
 
+/// Whitespace-ignoring diff flags shared across `ord diff`, `ord show`,
+/// `ord log`, and `ord range-diff`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Args)]
+pub(crate) struct DiffWhitespaceArgs {
+    /// Ignore all whitespace when comparing lines.
+    #[arg(short = 'w', long = "ignore-all-space")]
+    pub(crate) ignore_all_space: bool,
+    /// Ignore changes in the amount of whitespace.
+    #[arg(short = 'b', long = "ignore-space-change")]
+    pub(crate) ignore_space_change: bool,
+    /// Ignore changes whose lines are all blank.
+    #[arg(long = "ignore-blank-lines")]
+    pub(crate) ignore_blank_lines: bool,
+}
+
+impl DiffWhitespaceArgs {
+    /// Resolves the effective [`WhitespaceMode`] (`-w` takes precedence over `-b`).
+    pub(crate) const fn whitespace_mode(self) -> WhitespaceMode {
+        if self.ignore_all_space {
+            WhitespaceMode::IgnoreAllSpace
+        } else if self.ignore_space_change {
+            WhitespaceMode::IgnoreSpaceChange
+        } else {
+            WhitespaceMode::Exact
+        }
+    }
+
+    /// Converts CLI flags into [`WhitespaceOptions`] for the diff engine.
+    pub(crate) const fn into_options(self) -> WhitespaceOptions {
+        WhitespaceOptions {
+            mode: self.whitespace_mode(),
+            ignore_blank_lines: self.ignore_blank_lines,
+        }
+    }
+
+    /// Returns `true` when any whitespace or blank-line ignoring flag is set.
+    pub(crate) const fn is_active(self) -> bool {
+        self.ignore_all_space || self.ignore_space_change || self.ignore_blank_lines
+    }
+}
+
 /// Arguments of `ord diff`.
 #[derive(Debug, Default, Args)]
 pub struct DiffArgs {
@@ -162,19 +203,21 @@ pub struct DiffArgs {
         conflicts_with_all = ["stat", "name_only", "name_status", "json", "word_diff"]
     )]
     pub tool: Option<String>,
+    /// Whitespace-ignoring diff flags.
+    #[command(flatten)]
+    pub(crate) whitespace: DiffWhitespaceArgs,
     /// Limit diff output to these file or directory paths.
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 
-#[cfg(test)]
-pub(crate) use pqvcs_cli_engine::commands::diff_core::DiffChangeKind;
 pub(crate) use pqvcs_cli_engine::commands::diff_core::{
     compute_tree_diffs, diff_path_entries, diff_planned_entry, is_regular_file, plan_tree_diffs,
     render_name_only, render_name_status_styled, render_patches_styled, render_patches_with_layout,
     render_stat_entries_styled, render_stat_summary_styled, write_diff_files, write_diff_summary,
-    write_diff_summary_counts, DiffDetail, DiffOptions, FileDiff, PatchLayout, PatchRenderMode,
-    SideBySideOverflow, DEFAULT_SIDE_BY_SIDE_WIDTH,
+    write_diff_summary_counts, DiffChangeKind, DiffDetail, DiffOptions, FileDiff, PatchLayout,
+    PatchRenderMode, PlannedDiffEntry, SideBySideOverflow, WhitespaceMode, WhitespaceOptions,
+    DEFAULT_SIDE_BY_SIDE_WIDTH,
 };
 
 /// Shows unified diffs or file stats for the working copy or between revisions
@@ -263,6 +306,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     if let Some((ref tool, ref env_tmpl)) = effective_tool {
         return launch_external_difftool(
+            &repo,
             &overlay,
             from_tree.as_ref(),
             &to_change.tree,
@@ -275,7 +319,8 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         );
     }
 
-    let detail = if !ctx.is_json() && (args.name_only || args.name_status) {
+    let ws = args.whitespace.into_options();
+    let detail = if !ctx.is_json() && !ws.is_active() && (args.name_only || args.name_status) {
         DiffDetail::MetadataOnly
     } else if args.stat || args.name_only || args.name_status {
         DiffDetail::StatsOnly
@@ -289,8 +334,10 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         word_diff: args.word_diff,
         find_renames: args.find_renames,
         find_copies: args.find_copies,
+        whitespace: ws.mode,
+        ignore_blank_lines: ws.ignore_blank_lines,
     };
-    let planned = plan_tree_diffs(
+    let mut planned = plan_tree_diffs(
         &overlay,
         from_tree.as_ref(),
         &to_change.tree,
@@ -299,6 +346,9 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         options.find_renames,
         options.find_copies,
     )?;
+    if detail != DiffDetail::MetadataOnly {
+        super::promisor_hydrate::hydrate_planned_diffs(&repo, &overlay, &mut planned)?;
+    }
 
     if ctx.is_json() {
         if include_patch {
@@ -314,6 +364,11 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
                         for item in &planned {
                             match diff_planned_entry(&overlay, item, options) {
                                 Ok(entry) => {
+                                    if options.ignores_whitespace()
+                                        && entry.is_empty_text_modification()
+                                    {
+                                        continue;
+                                    }
                                     total_files = total_files.saturating_add(1);
                                     if let Some(ins) = entry.insertions {
                                         total_ins = total_ins.saturating_add(ins);
@@ -342,7 +397,11 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         let mut diffs = Vec::with_capacity(planned.len());
         for item in &planned {
-            diffs.push(diff_planned_entry(&overlay, item, options)?);
+            let entry = diff_planned_entry(&overlay, item, options)?;
+            if options.ignores_whitespace() && entry.is_empty_text_modification() {
+                continue;
+            }
+            diffs.push(entry);
         }
         return json::print_success_stream(ctx, "diff", |w| {
             w.object(|obj| {
@@ -358,13 +417,17 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut writer = ctx.paged_writer();
     if args.stat {
         let mut out = String::new();
-        if planned.is_empty() {
+        let mut diffs = Vec::with_capacity(planned.len());
+        for item in &planned {
+            let entry = diff_planned_entry(&overlay, item, options)?;
+            if options.ignores_whitespace() && entry.is_empty_text_modification() {
+                continue;
+            }
+            diffs.push(entry);
+        }
+        if diffs.is_empty() {
             let _ = writeln!(out, "no changes");
         } else {
-            let mut diffs = Vec::with_capacity(planned.len());
-            for item in &planned {
-                diffs.push(diff_planned_entry(&overlay, item, options)?);
-            }
             render_stat_entries_styled(&mut out, &diffs, "", style);
             render_stat_summary_styled(&mut out, &diffs, style);
         }
@@ -399,6 +462,9 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
             break;
         }
         let entry = diff_planned_entry(&overlay, item, options)?;
+        if options.ignores_whitespace() && entry.is_empty_text_modification() {
+            continue;
+        }
         if args.name_only {
             buf.clear();
             render_name_only(&mut buf, std::slice::from_ref(&entry));
@@ -429,7 +495,8 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 #[allow(clippy::too_many_arguments)]
 fn launch_external_difftool(
-    store: &dyn ObjectStore,
+    repo: &Repo,
+    store: &ScanOverlayStore<'_>,
     from_tree: Option<&ObjectId>,
     to_tree: &ObjectId,
     include: &[Vec<u8>],
@@ -439,7 +506,7 @@ fn launch_external_difftool(
     tool: &str,
     env_template: Option<&str>,
 ) -> Result<(), CliError> {
-    let planned = plan_tree_diffs(
+    let mut planned = plan_tree_diffs(
         store,
         from_tree,
         to_tree,
@@ -448,6 +515,7 @@ fn launch_external_difftool(
         find_renames,
         find_copies,
     )?;
+    super::promisor_hydrate::hydrate_planned_diffs(repo, store, &mut planned)?;
     for item in &planned {
         let left_bytes = match &item.before {
             Some(entry) if is_regular_file(entry.kind) => read_file(store, &entry.target)?,

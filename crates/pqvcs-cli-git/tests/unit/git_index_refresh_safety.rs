@@ -121,6 +121,7 @@ fn make_cfg() -> GitConfig {
         name: None,
         email: None,
         editor: None,
+        commit_template: None,
         excludes_file: None,
         attributes_file: None,
         attributes_file_exists: false,
@@ -136,6 +137,7 @@ fn make_cfg() -> GitConfig {
         lfs_storage: None,
         hooks_path: None,
         partial_clone_remote: None,
+        partial_clone_filter: None,
         branch_remotes: std::collections::BTreeMap::new(),
         branch_merges: std::collections::BTreeMap::new(),
         remote_fetches: std::collections::BTreeMap::new(),
@@ -342,4 +344,256 @@ fn many_nested_directories_refresh_in_process_within_fd_cache_cap() {
     )
     .unwrap();
     assert!(status.is_empty(), "expected clean status, got: {status}");
+}
+
+#[test]
+fn ignorecase_scoped_collisions_absent_attributes_and_exact_case_verification() {
+    use pqvcs_cli_git::git::index::dirc::DircEntry;
+    use pqvcs_cli_git::git::index::refresh::refresh_dirc_entries;
+
+    let Some((scratch, git)) = init_scratch("ignorecase-scoped") else {
+        return;
+    };
+    git_ok(&scratch, &["config", "--local", "core.ignorecase", "true"]);
+    commit_bytes(&scratch, "base.txt", b"base\n");
+    let first = head_hex(&scratch);
+    commit_bytes(&scratch, "Sub/Item.txt", b"hello\n");
+    let second = head_hex(&scratch);
+
+    let mut cfg = make_cfg();
+    cfg.ignorecase = true;
+
+    // Exact ancestor directory with case-mismatched leaf file must be rejected.
+    fs::remove_file(scratch.work.join("Sub/Item.txt")).unwrap();
+    fs::write(scratch.work.join("Sub/item.txt"), b"hello\n").unwrap();
+    let mut buf = prepare_zeroed_index(&scratch, &first, &second);
+    let outcome = refresh_zeroed_entries(
+        &git,
+        &cfg,
+        &mut buf,
+        SystemTime::now() + Duration::from_secs(5),
+    );
+    assert_eq!(
+        outcome,
+        TargetedRefresh::Unchanged,
+        "core.ignorecase must reject case-mismatched leaf even when ancestor dir matches"
+    );
+    let parsed = dirc::parse_dirc(ObjectFormat::Sha1, &buf).unwrap();
+    let leaf_entry = parsed
+        .entries
+        .iter()
+        .find(|e| e.path.as_ref() == b"Sub/Item.txt")
+        .unwrap();
+    let item_oid = leaf_entry.oid.to_vec();
+    assert_eq!(leaf_entry.stat, StatFields::default());
+
+    // Exact-cased existing file with absent root and ancestor `.gitattributes`
+    // probes must refresh cleanly under core.ignorecase.
+    fs::remove_file(scratch.work.join("Sub/item.txt")).unwrap();
+    fs::write(scratch.work.join("Sub/Item.txt"), b"hello\n").unwrap();
+    assert!(!scratch.work.join(".gitattributes").exists());
+    assert!(!scratch.work.join("Sub/.gitattributes").exists());
+    let mut buf = prepare_zeroed_index(&scratch, &first, &second);
+    let outcome = refresh_zeroed_entries(
+        &git,
+        &cfg,
+        &mut buf,
+        SystemTime::now() + Duration::from_secs(5),
+    );
+    assert_eq!(
+        outcome,
+        TargetedRefresh::Updated,
+        "exact-cased file with absent .gitattributes probes must refresh cleanly"
+    );
+    let parsed = dirc::parse_dirc(ObjectFormat::Sha1, &buf).unwrap();
+    let refreshed_entry = parsed
+        .entries
+        .iter()
+        .find(|e| e.path.as_ref() == b"Sub/Item.txt")
+        .unwrap();
+    assert_ne!(refreshed_entry.stat, StatFields::default());
+
+    // Same-inode hard link whose sibling name differs only by ASCII case must
+    // still verify exact casing without false rejection on case-sensitive Unix
+    // filesystems. On case-insensitive Unix filesystems (such as default macOS
+    // APFS), creating the case-flipped sibling returns AlreadyExists; skip only
+    // this sub-check there so the remaining assertions still run.
+    #[cfg(unix)]
+    match fs::hard_link(
+        scratch.work.join("Sub/Item.txt"),
+        scratch.work.join("Sub/iTEM.TXT"),
+    ) {
+        Ok(()) => {
+            let mut buf = prepare_zeroed_index(&scratch, &first, &second);
+            let outcome = refresh_zeroed_entries(
+                &git,
+                &cfg,
+                &mut buf,
+                SystemTime::now() + Duration::from_secs(5),
+            );
+            assert_eq!(
+                outcome,
+                TargetedRefresh::Updated,
+                "same-inode case-flipped hard link must fall through to exact verification"
+            );
+            let parsed = dirc::parse_dirc(ObjectFormat::Sha1, &buf).unwrap();
+            let hardlink_entry = parsed
+                .entries
+                .iter()
+                .find(|e| e.path.as_ref() == b"Sub/Item.txt")
+                .unwrap();
+            assert_ne!(hardlink_entry.stat, StatFields::default());
+            fs::remove_file(scratch.work.join("Sub/iTEM.TXT")).unwrap();
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => panic!("unexpected hard_link error: {err}"),
+    }
+
+    let non_zero_stat = StatFields {
+        ctime_sec: 1,
+        mtime_sec: 1,
+        ..StatFields::default()
+    };
+
+    // Unchanged refresh (no zeroed entries) returns Unchanged immediately even
+    // when non-zeroed entries collide in case.
+    let mut unchanged_colliding = vec![
+        DircEntry {
+            stat: non_zero_stat,
+            mode: 0o100644,
+            oid: item_oid.clone(),
+            skip_worktree: false,
+            path: b"Case.txt".to_vec(),
+        },
+        DircEntry {
+            stat: non_zero_stat,
+            mode: 0o100644,
+            oid: item_oid.clone(),
+            skip_worktree: false,
+            path: b"case.txt".to_vec(),
+        },
+    ];
+    assert_eq!(
+        refresh_dirc_entries(
+            &git,
+            &cfg,
+            &mut unchanged_colliding,
+            SystemTime::now() + Duration::from_secs(5),
+            None,
+        ),
+        TargetedRefresh::Unchanged
+    );
+    let mut unchanged_buf = dirc::serialize_dirc(ObjectFormat::Sha1, &unchanged_colliding).unwrap();
+    assert_eq!(
+        refresh_zeroed_entries(
+            &git,
+            &cfg,
+            &mut unchanged_buf,
+            SystemTime::now() + Duration::from_secs(5),
+        ),
+        TargetedRefresh::Unchanged
+    );
+
+    // Case-colliding index entries under core.ignorecase must fall back to Git:
+    // non-zeroed vs zeroed ASCII, non-ASCII, and tracked .gitattributes collisions.
+    let collision_cases: Vec<(&str, Vec<DircEntry>)> = vec![
+        (
+            "non-zeroed vs zeroed ASCII",
+            vec![
+                DircEntry {
+                    stat: non_zero_stat,
+                    mode: 0o100644,
+                    oid: item_oid.clone(),
+                    skip_worktree: false,
+                    path: b"Case.txt".to_vec(),
+                },
+                DircEntry {
+                    stat: StatFields::default(),
+                    mode: 0o100644,
+                    oid: item_oid.clone(),
+                    skip_worktree: false,
+                    path: b"case.txt".to_vec(),
+                },
+            ],
+        ),
+        (
+            "non-zeroed vs zeroed non-ASCII",
+            vec![
+                DircEntry {
+                    stat: non_zero_stat,
+                    mode: 0o100644,
+                    oid: item_oid.clone(),
+                    skip_worktree: false,
+                    path: "Café.txt".as_bytes().to_vec(),
+                },
+                DircEntry {
+                    stat: StatFields::default(),
+                    mode: 0o100644,
+                    oid: item_oid.clone(),
+                    skip_worktree: false,
+                    path: "café.txt".as_bytes().to_vec(),
+                },
+            ],
+        ),
+        (
+            "tracked .gitattributes collision with unrelated zeroed entry",
+            vec![
+                DircEntry {
+                    stat: non_zero_stat,
+                    mode: 0o100644,
+                    oid: item_oid.clone(),
+                    skip_worktree: false,
+                    path: b".GITATTRIBUTES".to_vec(),
+                },
+                DircEntry {
+                    stat: non_zero_stat,
+                    mode: 0o100644,
+                    oid: item_oid.clone(),
+                    skip_worktree: false,
+                    path: b".gitattributes".to_vec(),
+                },
+                DircEntry {
+                    stat: StatFields::default(),
+                    mode: 0o100644,
+                    oid: item_oid,
+                    skip_worktree: false,
+                    path: b"Sub/Item.txt".to_vec(),
+                },
+            ],
+        ),
+    ];
+
+    for (label, mut entries) in collision_cases {
+        let initial_stats: Vec<StatFields> = entries.iter().map(|e| e.stat).collect();
+        let outcome_dirc = refresh_dirc_entries(
+            &git,
+            &cfg,
+            &mut entries,
+            SystemTime::now() + Duration::from_secs(5),
+            None,
+        );
+        assert_eq!(
+            outcome_dirc,
+            TargetedRefresh::FallbackToGit,
+            "refresh_dirc_entries must fall back for {label}"
+        );
+        assert_eq!(
+            entries.iter().map(|e| e.stat).collect::<Vec<_>>(),
+            initial_stats,
+            "refresh_dirc_entries must leave stats unmutated for {label}"
+        );
+
+        let mut serialized = dirc::serialize_dirc(ObjectFormat::Sha1, &entries).unwrap();
+        let outcome_buf = refresh_zeroed_entries(
+            &git,
+            &cfg,
+            &mut serialized,
+            SystemTime::now() + Duration::from_secs(5),
+        );
+        assert_eq!(
+            outcome_buf,
+            TargetedRefresh::FallbackToGit,
+            "refresh_zeroed_entries must fall back for {label}"
+        );
+    }
 }

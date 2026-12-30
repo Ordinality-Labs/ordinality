@@ -350,12 +350,13 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     test_case.assertEqual(
         shared_action_counts,
         {
-            ".github/workflows/check.yml": 15,
+            ".github/workflows/check.yml": 22,
             ".github/workflows/codeql.yml": 1,
             ".github/workflows/preview-release.yml": 4,
-            ".github/workflows/release.yml": 1,
+            ".github/workflows/release.yml": 2,
             ".github/workflows/nightly.yml": 2,
             ".github/workflows/bencher.yml": 1,
+            ".github/workflows/spannercg-scip-index.yml": 1,
             "actions/compare-repro-records/action.yml": 1,
         },
     )
@@ -363,6 +364,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     check_text = texts_by_rel[".github/workflows/check.yml"]
     save_producers = {"linux_static", "macos_build"}
     readonly_consumers = {
+        "linux_appliance_container",
         "linux_conformance_static",
         "linux_build",
         "linux_e5",
@@ -370,10 +372,10 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
         "linux_secondary",
         "linux_sign_action",
         "linux_verify_proof_action",
-        "linux_ord_tui",
-        "linux_vscode_extension",
-        "macos_clippy",
-        "macos_secondary",
+        "linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension",
+        "windows_ord_tui", "windows_vscode_extension",
+        "macos_clippy", "macos_pr_core_build", "macos_secondary",
+        "macos_ord_tui", "macos_vscode_extension",
     }
     for job_name in sorted(save_producers | readonly_consumers):
         with test_case.subTest(check_job=job_name):
@@ -820,7 +822,6 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             for token in (
                 "CARGO_INCREMENTAL: 0", "CARGO_PROFILE_DEV_DEBUG: 0", f"uses: {CARGO_REGISTRY_CACHE_ACTION}",
                 "uses: ./actions/setup-ci-tools",
-                "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
                 "uses: ./actions/export-gha-cache-env", "run: scripts/sccache-probe.sh", "run: sccache --show-stats",
                 "uses: ./actions/restore-aws-lc-prefix", 'build-from-source: "true"',
             ):
@@ -829,15 +830,17 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 "Swatinem/rust-cache", "cargo run ", "cargo build ", "$PWD/target/debug/ord",
                 "Restore target cache", "key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-",
                 "python3 scripts/prune-target-cache.py --restore-mtimes --target target",
+                "- name: Configure mold",
+                "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
             ):
                 self.assertNotIn(forbidden, body)
             if job_name == "linux_sign_action":
-                self.assertIn('cache: "true"', body)
+                for sign_tok in ('cache: "true"', "path: ${{ runner.temp }}/pqvcs-sign-target", "pqvcs-sign-target-${{ runner.os }}-${{ runner.arch }}-release-", "hashFiles('.cargo/config.toml')", "hashFiles('Cargo.toml')", '--restore-mtimes --target "${RUNNER_TEMP}/pqvcs-sign-target" --repo .', '--prepare --target "${RUNNER_TEMP}/pqvcs-sign-target" --marker "${RUNNER_TEMP}/pqvcs-sign-target-cache-marker.json"', 'cargo test --locked --target-dir "${RUNNER_TEMP}/pqvcs-sign-target" -p pqvcs-sign --features https-transport --lib --test integration', '--target "${RUNNER_TEMP}/pqvcs-sign-target" --repo . --marker "${RUNNER_TEMP}/pqvcs-sign-target-cache-marker.json"'): self.assertIn(sign_tok, body)
+                for sign_forbid in ("pqvcs-sign-test-target",): self.assertNotIn(sign_forbid, body)
                 next_step = "- name: Run actions/sign"
             else:
                 self.assertEqual(body.count('cache: "false"'), 3)
-                self.assertIn("needs.scope.outputs.cache_bucket", body)
-                self.assertNotIn("${{ github.sha }}", body)
+                self.assertIn("needs.scope.outputs.cache_bucket", body); self.assertNotIn("${{ github.sha }}", body)
                 for hook in ('--restore-mtimes --target "${RUNNER_TEMP}/ord-verify-proof-target" --repo .', '--prepare --target "${RUNNER_TEMP}/ord-verify-proof-target" --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"', '--target "${RUNNER_TEMP}/ord-verify-proof-target" --repo . --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"'):
                     self.assertIn(f"python3 scripts/prune-target-cache.py {hook}", body)
                 save_if = (
@@ -845,7 +848,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                     " && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_proof_target_cache.outputs.cache-hit != 'true'"
                 )
                 self.assertEqual(body.count(save_if), 3)
-                for step_name in ("Setup pinned Rust toolchain", "Setup CI tools", "Cache Cargo registry and tools", "Configure mold", "Export GitHub Actions cache env", "Configure sccache", "Restore AWS-LC static prefix", "Restore verify-proof target cache"):
+                for step_name in ("Setup pinned Rust toolchain", "Setup CI tools", "Cache Cargo registry and tools", "Export GitHub Actions cache env", "Configure sccache", "Restore AWS-LC static prefix", "Restore verify-proof target cache"):
                     m = re.search(rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)", body, flags=re.MULTILINE | re.DOTALL)
                     self.assertTrue(m is not None and "needs.scope.outputs.linux_rust != 'true'" in m.group(1), f"{step_name} must be gated on linux_rust != 'true'")
                 next_step = "- name: Prepare bootstrap placeholder for source-build"

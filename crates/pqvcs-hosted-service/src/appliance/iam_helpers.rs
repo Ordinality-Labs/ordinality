@@ -54,38 +54,80 @@ pub(super) fn append_login_audit_best_effort(
     }
 }
 
+pub(super) type RevokedCredentialsBatch = (Vec<String>, Vec<String>, Vec<String>);
+
 /// Revokes all active credentials in `state` matching any identifier in `targets`,
 /// updates `service-config.json` (`revokedLeafDigestsHex` and `tls.peers`), and
 /// returns `(revoked_identities, revoked_leaf_digests_hex, expired_secret_files)`.
+///
+/// Matching by `subject`, `peer_identity`, or `leaf_digest_hex` takes precedence
+/// over `email` matching. When falling back to `email`, if active credentials
+/// belonging to multiple distinct subjects match, returns an error without
+/// revoking any credentials to prevent cross-user revocation.
 pub(super) fn revoke_matching_credentials_in_state(
     state: &mut ApplianceIamState,
     svc_cfg: &mut Value,
     targets: &[&str],
     now_ms: u64,
-) -> (Vec<String>, Vec<String>, Vec<String>) {
-    let mut revoked_identities = Vec::new();
-    let mut revoked_leaf_digests_hex = Vec::new();
+) -> Result<RevokedCredentialsBatch, String> {
+    let direct_indices: Vec<usize> = state
+        .issued_credentials
+        .iter()
+        .enumerate()
+        .filter(|(_, cred)| {
+            !cred.revoked
+                && cred.expires_at_ms > now_ms
+                && targets.iter().any(|target| {
+                    !target.is_empty()
+                        && (cred.subject == *target
+                            || cred.peer_identity == *target
+                            || cred.leaf_digest_hex.eq_ignore_ascii_case(target))
+                })
+        })
+        .map(|(idx, _)| idx)
+        .collect();
 
-    for cred in &mut state.issued_credentials {
-        if cred.revoked || cred.expires_at_ms <= now_ms {
-            continue;
+    let matched_indices = if !direct_indices.is_empty() {
+        direct_indices
+    } else {
+        let email_indices: Vec<usize> = state
+            .issued_credentials
+            .iter()
+            .enumerate()
+            .filter(|(_, cred)| {
+                !cred.revoked
+                    && cred.expires_at_ms > now_ms
+                    && targets.iter().any(|target| {
+                        !target.is_empty()
+                            && cred
+                                .email
+                                .as_deref()
+                                .is_some_and(|e| e.eq_ignore_ascii_case(target))
+                    })
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+        let distinct_subjects: HashSet<&str> = email_indices
+            .iter()
+            .map(|&idx| state.issued_credentials[idx].subject.as_str())
+            .collect();
+        if distinct_subjects.len() > 1 {
+            return Err(
+                "ambiguous email matches multiple subjects; specify an exact subject, peer_identity, or leaf_digest_hex"
+                    .to_owned(),
+            );
         }
-        let matches = targets.iter().any(|target| {
-            !target.is_empty()
-                && (cred.subject == *target
-                    || cred
-                        .email
-                        .as_deref()
-                        .is_some_and(|e| e.eq_ignore_ascii_case(target))
-                    || cred.peer_identity == *target
-                    || cred.leaf_digest_hex.eq_ignore_ascii_case(target))
-        });
-        if matches {
-            cred.revoked = true;
-            cred.revoked_at_ms = Some(now_ms);
-            revoked_identities.push(cred.peer_identity.clone());
-            revoked_leaf_digests_hex.push(cred.leaf_digest_hex.clone());
-        }
+        email_indices
+    };
+
+    let mut revoked_identities = Vec::with_capacity(matched_indices.len());
+    let mut revoked_leaf_digests_hex = Vec::with_capacity(matched_indices.len());
+    for idx in matched_indices {
+        let cred = &mut state.issued_credentials[idx];
+        cred.revoked = true;
+        cred.revoked_at_ms = Some(now_ms);
+        revoked_identities.push(cred.peer_identity.clone());
+        revoked_leaf_digests_hex.push(cred.leaf_digest_hex.clone());
     }
 
     if !revoked_identities.is_empty()
@@ -112,11 +154,11 @@ pub(super) fn revoke_matching_credentials_in_state(
         }
     }
     let expired_secret_files = prune_expired_credentials(state, svc_cfg, now_ms);
-    (
+    Ok((
         revoked_identities,
         revoked_leaf_digests_hex,
         expired_secret_files,
-    )
+    ))
 }
 
 pub(super) fn filter_authorized_repos(
@@ -318,7 +360,7 @@ fn revoke_user_credential_locked(
             &mut svc_cfg,
             &[subject_or_identity],
             now_ms,
-        );
+        )?;
     if revoked_identities.is_empty() {
         return Err(format!(
             "no active credential found matching `{subject_or_identity}`"

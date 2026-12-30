@@ -135,11 +135,18 @@ fn warm_cache_hit_preserves_raw_tag_oids_for_annotated_tag_update_and_delete() {
             }
         })
         .collect();
-    let new_view = pqvcs_kernel::history::View::new_with_workspaces(
+    let updated_tag_objects: Vec<_> = old_view
+        .tag_objects()
+        .iter()
+        .filter(|(name, _)| name != b"v1.0")
+        .cloned()
+        .collect();
+    let new_view = pqvcs_kernel::history::View::new_with_tag_objects(
         old_view.working_copy.clone(),
         old_view.branches().to_vec(),
         updated_tags,
         old_view.workspaces().to_vec(),
+        updated_tag_objects,
     )
     .unwrap();
     pqvcs_cli_core::ops::record(

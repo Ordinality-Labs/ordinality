@@ -297,15 +297,37 @@ fn collect_scim_users_from_state(state: &ApplianceIamState, now_ms: u64) -> Vec<
     by_key.into_values().collect()
 }
 
-fn find_user_view<'a>(users: &'a [ScimUserView], id_or_email: &str) -> Option<&'a ScimUserView> {
-    users.iter().find(|u| {
-        u.id == id_or_email
-            || u.user_name.eq_ignore_ascii_case(id_or_email)
+enum ScimUserLookup<T> {
+    Found(T),
+    NotFound,
+    Ambiguous,
+}
+
+const AMBIGUOUS_USER_DETAIL: &str =
+    "multiple users match this identifier; specify an exact user id";
+
+fn find_user_view<'a>(
+    users: &'a [ScimUserView],
+    id_or_email: &str,
+) -> ScimUserLookup<&'a ScimUserView> {
+    if let Some(exact) = users.iter().find(|u| u.id == id_or_email) {
+        return ScimUserLookup::Found(exact);
+    }
+    let mut matches = users.iter().filter(|u| {
+        u.user_name.eq_ignore_ascii_case(id_or_email)
             || u.external_id.as_deref().is_some_and(|e| e == id_or_email)
             || u.email
                 .as_deref()
                 .is_some_and(|e| e.eq_ignore_ascii_case(id_or_email))
-    })
+    });
+    let Some(first) = matches.next() else {
+        return ScimUserLookup::NotFound;
+    };
+    if matches.next().is_some() {
+        ScimUserLookup::Ambiguous
+    } else {
+        ScimUserLookup::Found(first)
+    }
 }
 
 fn check_seat_quota_for_activation(
@@ -409,8 +431,10 @@ fn handle_get_user(
         Err(err) => return scim_error(500, "Internal Server Error", &err),
     };
     let users = collect_scim_users_from_state(&state, now_ms);
-    let Some(user) = find_user_view(&users, user_id) else {
-        return scim_error(404, "Not Found", "user not found");
+    let user = match find_user_view(&users, user_id) {
+        ScimUserLookup::Found(u) => u,
+        ScimUserLookup::NotFound => return scim_error(404, "Not Found", "user not found"),
+        ScimUserLookup::Ambiguous => return scim_conflict(AMBIGUOUS_USER_DETAIL),
     };
     let _ = append_appliance_governance_event(
         appliance_dir,
@@ -551,20 +575,31 @@ fn ensure_or_find_scim_user_index(
     state: &mut ApplianceIamState,
     user_id: &str,
     now_ms: u64,
-) -> Option<usize> {
-    if let Some(idx) = state.scim_users.iter().position(|u| {
-        u.id == user_id
-            || u.user_name.eq_ignore_ascii_case(user_id)
+) -> ScimUserLookup<usize> {
+    if let Some(idx) = state.scim_users.iter().position(|u| u.id == user_id) {
+        return ScimUserLookup::Found(idx);
+    }
+    let mut matches = state.scim_users.iter().enumerate().filter(|(_, u)| {
+        u.user_name.eq_ignore_ascii_case(user_id)
             || u.external_id.as_deref().is_some_and(|e| e == user_id)
             || u.email
                 .as_deref()
                 .is_some_and(|e| e.eq_ignore_ascii_case(user_id))
-    }) {
-        return Some(idx);
+    });
+    if let Some((first_idx, _)) = matches.next() {
+        return if matches.next().is_some() {
+            ScimUserLookup::Ambiguous
+        } else {
+            ScimUserLookup::Found(first_idx)
+        };
     }
     // Materialize a legacy credential-only user into `scim_users` so mutations persist.
     let views = collect_scim_users_from_state(state, now_ms);
-    let legacy = find_user_view(&views, user_id)?;
+    let legacy = match find_user_view(&views, user_id) {
+        ScimUserLookup::Found(u) => u,
+        ScimUserLookup::NotFound => return ScimUserLookup::NotFound,
+        ScimUserLookup::Ambiguous => return ScimUserLookup::Ambiguous,
+    };
     state.scim_users.push(ScimUserRecord {
         id: legacy.id.clone(),
         external_id: legacy.external_id.clone(),
@@ -575,7 +610,7 @@ fn ensure_or_find_scim_user_index(
         created_at_ms: now_ms,
         updated_at_ms: now_ms,
     });
-    Some(state.scim_users.len() - 1)
+    ScimUserLookup::Found(state.scim_users.len() - 1)
 }
 
 fn revoke_user_in_locked_state(
@@ -593,7 +628,7 @@ fn revoke_user_in_locked_state(
     }
     let mut svc_cfg = load_service_config_json(appliance_dir)?;
     let (revoked_ids, _, expired_secrets) =
-        revoke_matching_credentials_in_state(state, &mut svc_cfg, &targets, now_ms);
+        revoke_matching_credentials_in_state(state, &mut svc_cfg, &targets, now_ms)?;
     if !revoked_ids.is_empty() || !expired_secrets.is_empty() {
         save_service_config_json(appliance_dir, &svc_cfg)?;
     }
@@ -640,14 +675,17 @@ fn handle_replace_user(
     enum PutOutcome {
         Updated(ScimUserRecord, bool, Vec<String>),
         NotFound,
+        Ambiguous,
         Conflict,
         QuotaDenied(String),
     }
 
     let result = with_iam_state_lock(appliance_dir, || {
         let mut state = load_iam_state(appliance_dir)?;
-        let Some(idx) = ensure_or_find_scim_user_index(&mut state, user_id, now_ms) else {
-            return Ok(PutOutcome::NotFound);
+        let idx = match ensure_or_find_scim_user_index(&mut state, user_id, now_ms) {
+            ScimUserLookup::Found(idx) => idx,
+            ScimUserLookup::NotFound => return Ok(PutOutcome::NotFound),
+            ScimUserLookup::Ambiguous => return Ok(PutOutcome::Ambiguous),
         };
         let conflict = state
             .scim_users
@@ -707,6 +745,7 @@ fn handle_replace_user(
             HttpResponse::scim_json(200, "OK", &ScimUserView::from_record(&updated).to_json())
         }
         Ok(PutOutcome::NotFound) => scim_error(404, "Not Found", "user not found"),
+        Ok(PutOutcome::Ambiguous) => scim_conflict(AMBIGUOUS_USER_DETAIL),
         Ok(PutOutcome::Conflict) => scim_conflict("another user already uses this userName"),
         Ok(PutOutcome::QuotaDenied(err)) => scim_error(403, "Forbidden", &err),
         Err(err) => scim_error(500, "Internal Server Error", &err),
@@ -760,6 +799,7 @@ fn handle_patch_user(
     enum PatchOutcome {
         Updated(ScimUserRecord, bool, Vec<String>),
         NotFound,
+        Ambiguous,
         BadRequest(String),
         Conflict,
         QuotaDenied(String),
@@ -767,8 +807,10 @@ fn handle_patch_user(
 
     let result = with_iam_state_lock(appliance_dir, || {
         let mut state = load_iam_state(appliance_dir)?;
-        let Some(idx) = ensure_or_find_scim_user_index(&mut state, user_id, now_ms) else {
-            return Ok(PatchOutcome::NotFound);
+        let idx = match ensure_or_find_scim_user_index(&mut state, user_id, now_ms) {
+            ScimUserLookup::Found(idx) => idx,
+            ScimUserLookup::NotFound => return Ok(PatchOutcome::NotFound),
+            ScimUserLookup::Ambiguous => return Ok(PatchOutcome::Ambiguous),
         };
         let was_active = state.scim_users[idx].active;
         let mut candidate = state.scim_users[idx].clone();
@@ -845,6 +887,7 @@ fn handle_patch_user(
             HttpResponse::scim_json(200, "OK", &ScimUserView::from_record(&updated).to_json())
         }
         Ok(PatchOutcome::NotFound) => scim_error(404, "Not Found", "user not found"),
+        Ok(PatchOutcome::Ambiguous) => scim_conflict(AMBIGUOUS_USER_DETAIL),
         Ok(PatchOutcome::BadRequest(msg)) => scim_error(400, "Bad Request", &msg),
         Ok(PatchOutcome::Conflict) => scim_conflict("another user already uses this userName"),
         Ok(PatchOutcome::QuotaDenied(err)) => scim_error(403, "Forbidden", &err),
@@ -862,12 +905,15 @@ fn handle_delete_user(
     enum DeleteOutcome {
         Deleted(String, Vec<String>),
         NotFound,
+        Ambiguous,
     }
 
     let result = with_iam_state_lock(appliance_dir, || {
         let mut state = load_iam_state(appliance_dir)?;
-        let Some(idx) = ensure_or_find_scim_user_index(&mut state, user_id, now_ms) else {
-            return Ok(DeleteOutcome::NotFound);
+        let idx = match ensure_or_find_scim_user_index(&mut state, user_id, now_ms) {
+            ScimUserLookup::Found(idx) => idx,
+            ScimUserLookup::NotFound => return Ok(DeleteOutcome::NotFound),
+            ScimUserLookup::Ambiguous => return Ok(DeleteOutcome::Ambiguous),
         };
         let removed = state.scim_users.remove(idx);
         let expired_secrets =
@@ -903,6 +949,7 @@ fn handle_delete_user(
             HttpResponse::no_content()
         }
         Ok(DeleteOutcome::NotFound) => scim_error(404, "Not Found", "user not found"),
+        Ok(DeleteOutcome::Ambiguous) => scim_conflict(AMBIGUOUS_USER_DETAIL),
         Err(err) => scim_error(500, "Internal Server Error", &err),
     }
 }

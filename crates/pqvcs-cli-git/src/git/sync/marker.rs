@@ -7,17 +7,23 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
+#[cfg(target_os = "linux")]
+use std::io::Write;
 use std::path::PathBuf;
 
 use pqvcs_kernel::git::{GitId, HeadState, ObjectFormat};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
+#[cfg(target_os = "linux")]
+use super::super::atomic_write::rename_for_atomic_write;
 use super::super::atomic_write::{atomic_write_with_retry, WriteDurability};
 use super::super::index::ResetTarget;
 use super::super::MAX_EXPORT_MARKER_BYTES;
 use super::{render_head, PendingIndex, PendingStage};
 use pqvcs_cli_core::repo::{flush_dir, Repo};
+#[cfg(target_os = "linux")]
+use pqvcs_cli_core::temp_name;
 use pqvcs_cli_core::CliError;
 
 /// The marker's file name in `<workspace_dir>/git` (Requirement 13.2).
@@ -82,12 +88,7 @@ pub fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
     write_marker_with_durability(repo, marker, WriteDurability::FULL)
 }
 
-pub(super) fn write_marker_with_durability(
-    repo: &Repo,
-    marker: &Marker,
-    durability: WriteDurability,
-) -> Result<(), CliError> {
-    let path = marker_path(repo);
+fn format_marker(repo: &Repo, marker: &Marker) -> String {
     let workspace = marker.workspace.as_deref().unwrap_or(repo.workspace_name());
     let mut text = format!("workspace = {workspace}\n");
     text.push_str(&format!("sync = {}\n", marker.sync.render()));
@@ -144,8 +145,84 @@ pub(super) fn write_marker_with_durability(
             text.push_str(&format!("index-sparse = {}\n", hex::encode(path)));
         }
     }
+    text
+}
 
+pub(super) fn write_marker_with_durability(
+    repo: &Repo,
+    marker: &Marker,
+    durability: WriteDurability,
+) -> Result<(), CliError> {
+    let path = marker_path(repo);
+    let text = format_marker(repo, marker);
     atomic_write_with_retry(&path, text.as_bytes(), durability)
+}
+
+/// RAII guard for a staged `.ord/git/export-pending` temporary file on Linux.
+///
+/// Writes the marker payload to a unique sibling temporary file in `.ord/git`
+/// before Barrier 1 `syncfs(2)` so the payload is durable prior to rename. If
+/// dropped before publication (for example, on Barrier 1 error or `ENOSYS`/
+/// `EPERM` fallback), removes the temporary file.
+#[cfg(target_os = "linux")]
+pub(super) struct StagedExportMarker {
+    temp: PathBuf,
+    target: PathBuf,
+    published: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl StagedExportMarker {
+    pub(super) fn stage(repo: &Repo, marker: &Marker) -> Result<Self, CliError> {
+        let target = marker_path(repo);
+        let parent = target.parent().ok_or_else(|| {
+            CliError::io(
+                target.as_path(),
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "export marker target has no parent directory",
+                ),
+            )
+        })?;
+        fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
+        let text = format_marker(repo, marker);
+        let (temp, mut file) =
+            temp_name::create_temp_file(parent, |suffix| format!("{MARKER}.tmp-{suffix}"))
+                .map_err(|(err_path, source)| CliError::io(err_path, source))?;
+        let write_res = file.write_all(text.as_bytes());
+        drop(file);
+        if let Err(source) = write_res {
+            let _ = fs::remove_file(&temp);
+            return Err(CliError::io(temp.as_path(), source));
+        }
+        Ok(Self {
+            temp,
+            target,
+            published: false,
+        })
+    }
+
+    pub(super) fn publish_and_flush_dir(mut self) -> Result<(), CliError> {
+        if let Err(source) = rename_for_atomic_write(&self.temp, &self.target) {
+            let _ = fs::remove_file(&self.temp);
+            self.published = true;
+            return Err(CliError::io(self.target.as_path(), source));
+        }
+        self.published = true;
+        if let Some(parent) = self.target.parent() {
+            flush_dir(parent)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for StagedExportMarker {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = fs::remove_file(&self.temp);
+        }
+    }
 }
 
 pub(super) fn remove_marker(repo: &Repo) -> Result<(), CliError> {

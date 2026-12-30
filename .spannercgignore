@@ -45,21 +45,79 @@ scripts/file-size-ratchet-baseline.json
 scripts/wildcard-ratchet-baseline.json
 scripts/*-baseline.json
 
-# Historical milestone archives while keeping active generator/reader scripts searchable (mirrored from .ignore).
+# Historical milestone archives and archived milestone scripts (mirrored from .ignore).
 docs/m2/**
 docs/m3/**
 docs/m4/**
-!docs/m4/wire_table_data.py
-!docs/m4/gen_wire_table.py
 docs/m5/**
 docs/m6/**
 docs/m7/**
 docs/m8/**
-!docs/m8/independent_reader.py
 docs/m9/**
-!docs/m9/corpus_tool.py
+scripts/m5-*
+scripts/m6-*
+scripts/m7-*
+scripts/m8-*
+scripts/m7_*
+scripts/m8_*
+scripts/m8_lab/
+scripts/experiment-2/
+scripts/experiment-2.sh
+scripts/qualify_common.py
+scripts/onramp-action-test.sh
 
-# Static site binary media and icon assets while keeping HTML/CSS/JS sources searchable (mirrored from .ignore).
+# Non-default simulation, qualification, benchmark, adapter, and m8 crates omitted from Cargo.toml default-members (mirrored from .ignore).
+crates/pqvcs-server-sim/
+crates/pqvcs-server-sim-helper/
+crates/pqvcs-server-sim-test-support/
+crates/pqvcs-server-qualification/
+crates/pqvcs-bench/
+crates/pqvcs-e5-test-adapter/
+crates/pqvcs-feature-qualification-adapter/
+crates/pqvcs-evidence-gate-adapter/
+crates/pqvcs-nextest-adapter-common/
+crates/pqvcs-m8-production-adapter/
+crates/pqvcs-m8-production-service/
+crates/pqvcs-test-git-shim/
+
+# Test directories, test-support crates, and standalone test files (mirrored from .ignore).
+crates/*/tests/**
+tests/
+*_tests/
+editors/vscode/test/**
+crates/*-test-support/**
+*-test-support/
+**/tests.rs
+**/tests_*.rs
+**/test_*.rs
+**/*_test*.rs
+**/*_bench.rs
+**/*_harness.rs
+**/*_fixtures.rs
+**/*_fixture*.py
+**/*-test.sh
+**/test_*.py
+**/*_test.py
+**/*_test_support.py
+scripts/automation/workflow_cache_keys_support.py
+scripts/automation/workflow_linker_hash_support.py
+scripts/automation/harness_helpers.py
+docs/harness_common.py
+**/*.test.ts
+**/*.spec.ts
+**/tests_*.rs
+**/test_*.rs
+**/*_bench.rs
+**/*_harness.rs
+**/*_fixtures.rs
+**/*_oracle.rs
+**/*-test.sh
+**/*_fixtures.py
+docs/harness_common.py
+**/harness_helpers.py
+
+# Static site binary media, icon assets, and generated Worker bundles while keeping HTML/CSS/JS sources searchable (mirrored from .ignore).
+site/dist/**
 site/**/*.jpg
 site/**/*.jpeg
 site/**/*.png

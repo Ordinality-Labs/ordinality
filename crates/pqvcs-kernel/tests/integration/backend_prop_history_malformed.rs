@@ -11,7 +11,9 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, Change, Conflict, Tree, View};
 use pqvcs_kernel::DecodeError;
-use proptest::prelude::*;
+use proptest::prelude::{
+    any, prop, prop_assert, prop_assert_eq, prop_oneof, proptest, Just, ProptestConfig, Strategy,
+};
 use reference::encoding::{object_id, Field};
 use reference::history as spec;
 use strategies::{

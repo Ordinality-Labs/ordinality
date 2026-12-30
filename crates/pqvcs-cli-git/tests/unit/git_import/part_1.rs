@@ -1,4 +1,17 @@
-use super::*;
+use super::{
+    attribute_probe_tree, available_commit_tree, branch_revision, build_nested_git_tree,
+    build_shared_subtree_dag, change, checkout_tree_for_move, commit_empty, commit_tree, config,
+    fixture, flat, flatten_git_tree, flatten_tree, foreign_warning, fs, git, git_object_id,
+    git_stdin, import, import_now, latest_sync, mapped_git, object, parse_commit_body,
+    revision_reaches, root, start_repo, store, take_attribute_probe_tree_reads,
+    take_parsed_git_tree_misses, take_tree_budget_reads, text, validate_git_tree_budget, AttrReuse,
+    AttributeScratch, AttributesLoader, BTreeMap, CatFile, Change, ChangeId, CheckoutMove,
+    CliError, Conversion, EntryKind, Git, GitCommitRecord, GitId, GitLink, GitObjectType,
+    GitTreeShape, HashMap, KernelError, ObjectFormat, Origin, ParsedGitTreeCache, ProbeCache,
+    TargetTreeReuse, Tree, TreeBudgetCache, TreeEntry, IMPORT_LIMIT_ENV,
+};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::store::ObjectStore;
 
 #[test]
 fn import_limit_stops_at_boundary_commits() {

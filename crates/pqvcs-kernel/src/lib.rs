@@ -29,6 +29,7 @@ pub mod crypto;
 pub mod encoding;
 pub mod error;
 pub mod git;
+mod git_promisor;
 pub mod hash;
 pub mod history;
 mod history_workspace;
@@ -41,6 +42,7 @@ pub mod record;
 pub mod regular_file;
 pub mod root;
 pub mod store;
+pub mod tag;
 pub mod verify;
 
 pub use error::{ArtifactError, DecodeError, DelegationError, KernelError, ProofError, SigError};

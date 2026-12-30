@@ -136,17 +136,70 @@ def resolve_commit_sha_fast(repo_root: str) -> str | None:
     return None
 
 
+def _coerce_finite_number(val: Any) -> float | int | None:
+    import math
+
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+        return val
+    return None
+
+
+def _coerce_non_negative_int(val: Any) -> int | None:
+    if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+        return val
+    return None
+
+
+def _normalize_top_unresolved_refs(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    result: list[dict[str, Any]] = []
+    for item in raw:
+        if isinstance(item, dict):
+            name = item.get("name")
+            count = _coerce_non_negative_int(item.get("count"))
+            if isinstance(name, str) and name.strip() and count is not None:
+                result.append({"name": name.strip(), "count": count})
+        elif isinstance(item, str) and item.strip():
+            result.append({"name": item.strip(), "count": 1})
+    return result
+
+
 def extract_references_resolved_pct(spannercg: Mapping[str, Any]) -> float | int | None:
     if spannercg.get("references_resolved_pct") is not None:
-        val = spannercg.get("references_resolved_pct")
-        if isinstance(val, (int, float)) and not isinstance(val, bool):
+        val = _coerce_finite_number(spannercg.get("references_resolved_pct"))
+        if val is not None:
             return val
     stats = spannercg.get("stats")
     if isinstance(stats, dict):
-        val = stats.get("references_resolved_pct")
-        if isinstance(val, (int, float)) and not isinstance(val, bool):
+        val = _coerce_finite_number(stats.get("references_resolved_pct"))
+        if val is not None:
             return val
     return None
+
+
+def extract_spannercg_quality_metrics(spannercg: Mapping[str, Any]) -> dict[str, Any]:
+    """Extract optional SCIP quality diagnostics from a normalized or legacy SpannerCG block."""
+    stats = spannercg.get("stats") if isinstance(spannercg.get("stats"), dict) else {}
+    quality = spannercg.get("quality") if isinstance(spannercg.get("quality"), dict) else {}
+
+    def _pick(snake_key: str, camel_key: str) -> Any:
+        for src, key in (
+            (spannercg, snake_key),
+            (stats, snake_key),
+            (quality, camel_key),
+            (spannercg, camel_key),
+        ):
+            if src.get(key) is not None:
+                return src.get(key)
+        return None
+
+    return {
+        "compiler_verified_pct": _coerce_finite_number(_pick("compiler_verified_pct", "compilerVerifiedPct")),
+        "scip_coverage_pct": _coerce_finite_number(_pick("scip_coverage_pct", "scipCoveragePct")),
+        "unresolved_refs": _coerce_non_negative_int(_pick("unresolved_refs", "unresolvedRefs")),
+        "top_unresolved_refs": _normalize_top_unresolved_refs(_pick("top_unresolved_refs", "topUnresolvedRefs")),
+    }
 
 
 def write_telemetry_and_summary(
@@ -237,6 +290,32 @@ def validate_live_spannercg_env(
         )
 
 
+def validate_stitch_api_url(
+    stitch_url: str, *, hosts: frozenset[str], suffixes: tuple[str, ...], error_cls: type[Exception]
+) -> None:
+    """Validate that STITCH_API_URL is a non-empty, non-placeholder https:// endpoint."""
+    from urllib.parse import urlparse
+
+    cleaned = stitch_url.strip()
+    try:
+        parsed = urlparse(cleaned)
+    except ValueError:
+        parsed = None
+    if not cleaned:
+        reason = "missing STITCH_API_URL for --update publishing"
+    elif parsed is None or parsed.scheme.lower() != "https" or not parsed.hostname:
+        reason = "STITCH_API_URL must be a valid https:// URL with a hostname"
+    elif is_placeholder_url(cleaned, hosts=hosts, suffixes=suffixes):
+        reason = "STITCH_API_URL is still set to a placeholder host"
+    else:
+        return
+    raise error_cls(
+        f"{reason}; configure a verified https:// endpoint in Pulumi ESC "
+        "(infra/pulumi/esc/ordinality-dev.yaml) or GitHub Actions secrets/variables "
+        "(see infra/pulumi/README.md)."
+    )
+
+
 def is_pollable_spannercg_errors(errors: Sequence[str], spannercg: Any) -> bool:
     """Return True only when SpannerCG is non-ready/stale with no fatal validation errors."""
     if not errors or not isinstance(spannercg, dict) or not spannercg:
@@ -250,12 +329,14 @@ def is_pollable_spannercg_errors(errors: Sequence[str], spannercg: Any) -> bool:
         "spannercg.project must be a non-empty string",
         "spannercg.status must be a non-empty string",
         "spannercg.commit_sha must be a non-empty string",
+        "spannercg.indexed_commit_sha must be a non-empty string",
     )
     if any(err.startswith(fatal_prefixes) for err in errors):
         return False
     return any(
         err.startswith("spannercg.status reports non-ready indexing state")
         or err.startswith("spannercg.commit_sha mismatch")
+        or err.startswith("spannercg.indexed_commit_sha mismatch")
         for err in errors
     )
 
@@ -380,10 +461,30 @@ def publish_snapshot_to_stitch(
     )
 
 
+def _format_optional_pct(value: Any) -> str:
+    num = _coerce_finite_number(value)
+    return f"{num}%" if num is not None else "n/a"
+
+
+def _format_top_unresolved_refs(raw: Any, *, limit: int = 5) -> str:
+    items = _normalize_top_unresolved_refs(raw)
+    if not items:
+        return "`none`"
+    rendered = []
+    for entry in items[:limit]:
+        safe_name = str(entry["name"]).replace("`", "'").replace("|", "/")
+        rendered.append(f"`{safe_name}` ({entry['count']})")
+    if len(items) > limit:
+        rendered.append(f"+{len(items) - limit} more")
+    return ", ".join(rendered)
+
+
 def render_step_summary(telemetry: Mapping[str, Any]) -> str:
     """Render a concise Markdown summary suitable for `$GITHUB_STEP_SUMMARY`."""
     status = str(telemetry.get("status", "unknown"))
     badge = "PASS" if status == "ok" else "FAIL"
+    unresolved_refs = _coerce_non_negative_int(telemetry.get("unresolved_refs"))
+    unresolved_display = str(unresolved_refs) if unresolved_refs is not None else "n/a"
     lines = [
         f"## Stitch Loop Sync ({badge})",
         "",
@@ -391,10 +492,15 @@ def render_step_summary(telemetry: Mapping[str, Any]) -> str:
         "| --- | --- |",
         f"| Mode | `{telemetry.get('mode', 'unknown')}` |",
         f"| Commit SHA | `{telemetry.get('commit_sha', 'unknown')}` |",
+        f"| Indexed Commit SHA | `{telemetry.get('indexed_commit_sha') or 'n/a'}` |",
         f"| Published | `{telemetry.get('published', False)}` |",
         f"| SpannerCG Status | `{telemetry.get('spannercg_status', 'unknown')}` |",
         f"| SpannerCG Polling | `attempts={telemetry.get('spannercg_poll_attempts', 0)}, wait={telemetry.get('spannercg_wait_s', 0.0):.3f}s` |",
         f"| References Resolved | `{telemetry.get('references_resolved_pct', 'n/a')}%` |",
+        f"| Compiler Verified | `{_format_optional_pct(telemetry.get('compiler_verified_pct'))}` |",
+        f"| SCIP Coverage | `{_format_optional_pct(telemetry.get('scip_coverage_pct'))}` |",
+        f"| Unresolved References | `{unresolved_display}` |",
+        f"| Top Unresolved References | {_format_top_unresolved_refs(telemetry.get('top_unresolved_refs'))} |",
         f"| Snapshot Bytes | `{telemetry.get('payload_bytes', 0)}` |",
         f"| HTTP Retries | `{telemetry.get('http_retries', 0)}` |",
         f"| Total Turnaround | `{telemetry.get('total_turnaround_s', 0.0):.3f}s` |",
@@ -591,6 +697,38 @@ def load_spannercg_ignore_file(
     return rel_path, patterns
 
 
+def load_spannercg_project_config(
+    repo_root: str | os.PathLike[str],
+    *,
+    sync_error_cls: type[RuntimeError],
+) -> tuple[str, list[str]]:
+    """Validate and load root `spannercg.json` `exclude` patterns for CLI-mode sync."""
+    import json
+
+    resolved_root = os.path.realpath(os.fspath(repo_root))
+    config_path = os.path.join(resolved_root, "spannercg.json")
+    if not os.path.isfile(config_path):
+        raise sync_error_cls(f"root spannercg.json not found: {config_path}")
+    try:
+        with open(config_path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except json.JSONDecodeError as exc:
+        raise sync_error_cls(f"invalid JSON in spannercg.json: {exc.msg}") from None
+    if not isinstance(payload, dict):
+        raise sync_error_cls("spannercg.json must contain a JSON object")
+    exclude = payload.get("exclude")
+    if not isinstance(exclude, list) or not exclude:
+        raise sync_error_cls("spannercg.json must define a non-empty 'exclude' array of strings")
+    patterns: list[str] = []
+    for idx, entry in enumerate(exclude):
+        if not isinstance(entry, str) or not entry.strip():
+            raise sync_error_cls(
+                f"spannercg.json 'exclude'[{idx}] must be a non-empty pattern string"
+            )
+        patterns.append(entry.strip())
+    return "spannercg.json", patterns
+
+
 def normalize_spannercg_cli_status(
     data: Mapping[str, Any],
     *,
@@ -637,12 +775,25 @@ def normalize_spannercg_cli_status(
         val = scale.get(key)
         if isinstance(val, int) and not isinstance(val, bool):
             normalized[key] = val
-    ref_pct = quality.get("refResolutionPct")
-    if isinstance(ref_pct, (int, float)) and not isinstance(ref_pct, bool):
+    ref_pct = _coerce_finite_number(quality.get("refResolutionPct"))
+    if ref_pct is not None:
         normalized["references_resolved_pct"] = ref_pct
+    compiler_verified_pct = _coerce_finite_number(quality.get("compilerVerifiedPct"))
+    if compiler_verified_pct is not None:
+        normalized["compiler_verified_pct"] = compiler_verified_pct
+    scip_coverage_pct = _coerce_finite_number(quality.get("scipCoveragePct"))
+    if scip_coverage_pct is not None:
+        normalized["scip_coverage_pct"] = scip_coverage_pct
+    unresolved_refs = _coerce_non_negative_int(quality.get("unresolvedRefs"))
+    if unresolved_refs is not None:
+        normalized["unresolved_refs"] = unresolved_refs
+    if isinstance(quality.get("topUnresolvedRefs"), list):
+        normalized["top_unresolved_refs"] = _normalize_top_unresolved_refs(quality.get("topUnresolvedRefs"))
     head_sha = freshness.get("headShaFull")
-    if isinstance(head_sha, str) and head_sha.strip():
-        normalized["indexed_commit_sha"] = head_sha.strip()
+    if isinstance(head_sha, str):
+        cleaned_sha = head_sha.strip()
+        normalized["commit_sha"] = cleaned_sha
+        normalized["indexed_commit_sha"] = cleaned_sha
     graph_db = identity.get("graphDatabase")
     if isinstance(graph_db, str) and graph_db.strip():
         normalized["graph_database"] = graph_db.strip()

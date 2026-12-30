@@ -8,8 +8,10 @@
 //! agent proof warrants.
 
 use std::fmt::Write as _;
+use std::io::BufRead;
 
 use pqvcs_cli_engine::commands::integrate::{format_dry_run_conflicts, load_change};
+use pqvcs_cli_engine::commands::message;
 use pqvcs_cli_engine::commands::undo_helpers::warn_dry_run_preflight;
 use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -30,12 +32,19 @@ use crate::json;
 use crate::repo::LockMode;
 
 /// Executes `ord save --dry-run` under [`LockMode::Read`].
-pub(super) fn save_dry_run(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(super) fn save_dry_run(
+    args: &SaveArgs,
+    ctx: &RunContext,
+    input: &mut dyn BufRead,
+) -> Result<(), CliError> {
     if args.no_rebase && !args.amend {
         return Err(KernelError::InvalidParams("--no-rebase requires --amend").into());
     }
+    args.message.validate(args.patch, "ord save -p/--patch")?;
+    let explicit_message = message::read_message_source(&args.message, ctx, input)?;
     let repo = ctx.open_repo(LockMode::Read)?;
     super::super::bisect::refuse_bisect_in_progress(&repo)?;
+    let trailers = message::resolve_trailers(&args.message, &repo)?;
     let idx = super::super::open_index_read_only(&repo)?;
     if !ctx.is_json() {
         warn_dry_run_preflight(&repo, &idx, "ord save", ctx)?;
@@ -98,8 +107,12 @@ pub(super) fn save_dry_run(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliE
             &current.tree,
             &save_paths,
         )?;
-        let description = match &args.message {
-            Some(msg) => msg.as_bytes().to_vec(),
+        let description = match &explicit_message {
+            Some(msg) => message::compose_message(msg, &trailers).into_bytes(),
+            None if !trailers.is_empty() => {
+                let prev = String::from_utf8_lossy(&prev_change.description);
+                message::compose_message(&prev, &trailers).into_bytes()
+            }
             None => prev_change.description.clone(),
         };
         let unchanged = amended_tree == prev_change.tree && description == prev_change.description;
@@ -118,6 +131,8 @@ pub(super) fn save_dry_run(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliE
             &empty_tree,
         )?;
         let target_branch = branch_to_move(&view, Some(&prev_rev), &attached);
+        let res_cache =
+            pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled(repo.dir(), false);
         let staged = stage_amend_with_replay(
             &overlay,
             repo.config().hash,
@@ -132,6 +147,7 @@ pub(super) fn save_dry_run(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliE
             &attached,
             args.no_rebase,
             SystemClock.now(),
+            res_cache.as_ref(),
         )?;
         (
             "amend",
@@ -156,7 +172,11 @@ pub(super) fn save_dry_run(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliE
             return Err(CliError::NothingToSave);
         }
         let diff = diff_trees(&overlay, Some(base_tree), &saved_tree, &empty_tree)?;
-        let description = args.message.as_deref().unwrap_or("").as_bytes().to_vec();
+        let description = match &explicit_message {
+            Some(msg) => message::compose_message(msg, &trailers).into_bytes(),
+            None if !trailers.is_empty() => message::compose_message("", &trailers).into_bytes(),
+            None => Vec::new(),
+        };
         let target_branch = branch_to_move(&view, current.parents.first(), &attached);
         let moved_branches = target_branch.iter().cloned().collect();
         (

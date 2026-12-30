@@ -23,7 +23,7 @@ use proptest::prelude::*;
 use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
 use pqvcs_cli_test_support::git::{
     append_git_config, format_git_filter_command, git_executable, init_git, init_git_on_branch,
-    isolate_git, test_git_shim, RepoTemplate,
+    isolate_git, isolate_git_env, rebase_config_cache_paths_with, test_git_shim, RepoTemplate,
 };
 use pqvcs_cli_test_support::git::{
     init_default_in_process, ord_command, status_in_process, sync_records, AutoCrlfSpec, EolSpec,
@@ -702,10 +702,40 @@ fn check_child_import(
     Ok(())
 }
 
-fn copy_initialized_repo(template: &Path, ord: &OrdHarness) {
+fn copy_initialized_repo(
+    template: &RepoTemplate,
+    ord: &OrdHarness,
+    case: &Case,
+    filter_process: &str,
+) {
     let target = ord.work().join(".ord");
-    copy_dir_linking_objects(template, &target);
-    fs::remove_file(target.join("git/config-cache")).unwrap();
+    let template_work = template.work();
+    copy_dir_linking_objects(&template_work.join(".ord"), &target);
+    let uses_filter = case.base_attrs.uses_filter() || case.child_attrs.uses_filter();
+    let filter_needs_git_parse = uses_filter
+        && (filter_process.contains(['\\', '"', '#', ';', '\n', '\r'])
+            || filter_process != filter_process.trim());
+    if filter_needs_git_parse {
+        fs::remove_file(target.join("git/config-cache")).unwrap();
+    } else {
+        rebase_config_cache_paths_with(
+            &template_work,
+            &ord.work(),
+            template.dir(),
+            ord.dir(),
+            |config| {
+                config.autocrlf = case.autocrlf.convert();
+                config.eol = case.core_eol.convert();
+                if uses_filter {
+                    config.filters.insert(
+                        b"filter.proptest.process".to_vec(),
+                        filter_process.as_bytes().to_vec(),
+                    );
+                    config.filter_required.insert(b"proptest".to_vec());
+                }
+            },
+        );
+    }
     let exclude = ord.work().join(".git/info/exclude");
     fs::create_dir_all(exclude.parent().unwrap()).unwrap();
     let mut lines = fs::read(&exclude).unwrap_or_default();
@@ -719,7 +749,7 @@ fn copy_initialized_repo(template: &Path, ord: &OrdHarness) {
 fn run_case(
     case: &Case,
     git_template: &RepoTemplate,
-    ord_template: &Path,
+    ord_template: &RepoTemplate,
     filter_process: &str,
 ) -> Result<(), TestCaseError> {
     let ord = git_template.instantiate("git-smudge-prop");
@@ -731,7 +761,7 @@ fn run_case(
     let base_oracle_dir = read_tree_checkout(&ord, "oracle-base", &base_hex);
     let base_oracle = oracle_files(&base_oracle_dir, &base_entries);
 
-    copy_initialized_repo(ord_template, &ord);
+    copy_initialized_repo(ord_template, &ord, case, filter_process);
 
     write_tree(&ord, case.child_attrs, case, true);
     let child_hex = commit_tree(&ord, "child");
@@ -792,16 +822,16 @@ fn import_writes_what_git_checkout_writes_shard(shard: usize) {
         return;
     }
     let filter_process = format_git_filter_command(&test_git_shim("filter_process"));
-    let ord_template_repo = OrdHarness::new("git-smudge-template");
-    init_git(&ord_template_repo, "false");
-    init_default_in_process(&ord_template_repo);
-    let ord_template = ord_template_repo.work().join(".ord");
+    let ord_template_repo = RepoTemplate::cached("prop-git-smudge-ord", |ord| {
+        init_git(ord, "false");
+        init_default_in_process(ord);
+    });
     let git_template =
-        RepoTemplate::sharing_keys("git-smudge-git-template", &ord_template_repo, |ord| {
+        RepoTemplate::cached_sharing_keys("prop-git-smudge-git", &ord_template_repo, |ord| {
             init_git_on_branch(ord, "main");
         });
     common::run_property_shard(count, SMUDGE_SHARD_SEEDS[shard], case_input, |case| {
-        run_case(case, &git_template, &ord_template, &filter_process)
+        run_case(case, &git_template, &ord_template_repo, &filter_process)
     })
     .unwrap_or_else(|failure| panic!("{failure}"));
 }
@@ -885,4 +915,73 @@ fn cli_colocated_status_import_subprocess_smoke() {
         let actual = read_file(repo.store(), &entry.target).unwrap();
         assert_eq!(&actual, expected);
     }
+}
+
+#[test]
+fn copy_initialized_repo_patches_config_cache_with_uncached_parity() {
+    use pqvcs_cli::git::config::{read_cache_valid_at, read_uncached};
+
+    let filter_process = format_git_filter_command(&test_git_shim("filter_process"));
+    let ord_template_repo = RepoTemplate::cached("prop-git-smudge-ord", |ord| {
+        init_git(ord, "false");
+        init_default_in_process(ord);
+    });
+    let git_template =
+        RepoTemplate::cached_sharing_keys("prop-git-smudge-git", &ord_template_repo, |ord| {
+            init_git_on_branch(ord, "main");
+        });
+
+    for autocrlf in [AutoCrlfSpec::False, AutoCrlfSpec::True, AutoCrlfSpec::Input] {
+        for core_eol in [EolSpec::Native, EolSpec::Lf, EolSpec::Crlf] {
+            for (base_attrs, child_attrs) in [
+                (AttrKind::None, AttrKind::None),
+                (AttrKind::Filter, AttrKind::None),
+                (AttrKind::None, AttrKind::FilterAuto),
+            ] {
+                let case = Case {
+                    base_attrs,
+                    child_attrs,
+                    autocrlf,
+                    core_eol,
+                    files: Vec::new(),
+                    modify: Vec::new(),
+                };
+                let ord = git_template.instantiate("git-smudge-cache-parity");
+                configure_repo(&ord, &case, &filter_process);
+                copy_initialized_repo(&ord_template_repo, &ord, &case, &filter_process);
+
+                let _env = isolate_git_env(&ord);
+                let (git, cached) =
+                    read_cache_valid_at(&ord.work())
+                        .unwrap()
+                        .unwrap_or_else(|| {
+                            panic!("patched config-cache should hit warm cache for {case:?}")
+                        });
+                let uncached = read_uncached(&git).unwrap();
+                assert_eq!(
+                    format!("{cached:?}"),
+                    format!("{uncached:?}"),
+                    "patched config-cache drifted from read_uncached for {case:?}"
+                );
+            }
+        }
+    }
+
+    let escaped_case = Case {
+        base_attrs: AttrKind::Filter,
+        child_attrs: AttrKind::None,
+        autocrlf: AutoCrlfSpec::False,
+        core_eol: EolSpec::Native,
+        files: Vec::new(),
+        modify: Vec::new(),
+    };
+    let ord = git_template.instantiate("git-smudge-cache-escaped-filter");
+    let escaped_filter = r#"filter\\with\"escapes"#;
+    configure_repo(&ord, &escaped_case, escaped_filter);
+    copy_initialized_repo(&ord_template_repo, &ord, &escaped_case, escaped_filter);
+    let _env = isolate_git_env(&ord);
+    assert!(
+        read_cache_valid_at(&ord.work()).unwrap().is_none(),
+        "config-cache should be removed when filter_process needs Git unescaping"
+    );
 }

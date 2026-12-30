@@ -25,13 +25,10 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 
-use pqvcs_cli_test_support::fixture::{
-    copy_dir_linking_objects, disk_files as read_disk_files, DiskSkip,
-};
-use pqvcs_cli_test_support::git::{git, init_git};
+use pqvcs_cli_test_support::fixture::{disk_files as read_disk_files, DiskSkip};
+use pqvcs_cli_test_support::git::{git, init_git, RepoTemplate};
 use pqvcs_cli_test_support::git::{
-    git_ok, init_default_in_process, ord_ok, rebase_config_cache, save_message_in_process,
-    undo_in_process,
+    git_ok, init_default_in_process, ord_ok, save_message_in_process, undo_in_process,
 };
 use pqvcs_cli_test_support::reference::undo_model::{FileState, OpKind, UndoModel};
 use pqvcs_cli_test_support::{inspect_read_only_clean, join, load, write_work, OrdHarness, Rng};
@@ -170,32 +167,34 @@ fn setup_model() -> UndoModel {
 }
 
 struct Template {
-    ord: OrdHarness,
+    repo: RepoTemplate,
     op_count: usize,
 }
 
 fn build_template() -> Template {
-    let ord = OrdHarness::new("git-undo-template");
-    init_git(&ord, "false");
-    init_default_in_process(&ord);
-    save_message_in_process(&ord, "empty save point", true);
-    assert_eq!(
-        git_ok(&ord, &["symbolic-ref", "HEAD"]),
-        b"refs/heads/main\n"
+    let (repo, op_count) = RepoTemplate::cached_with_metadata(
+        "prop-git-undo",
+        |ord| {
+            init_git(ord, "false");
+            init_default_in_process(ord);
+            save_message_in_process(ord, "empty save point", true);
+            assert_eq!(git_ok(ord, &["symbolic-ref", "HEAD"]), b"refs/heads/main\n");
+            let model = setup_model();
+            inspect_read_only_clean(ord, |repo, idx| {
+                check_model_state_in_index(ord, repo, idx, &model, "template");
+                idx.ops().len()
+            })
+        },
+        |count| u64::try_from(*count).unwrap().to_le_bytes().to_vec(),
+        |bytes| usize::try_from(u64::from_le_bytes(bytes.try_into().unwrap())).unwrap(),
     );
-    let model = setup_model();
-    let op_count = inspect_read_only_clean(&ord, |repo, idx| {
-        check_model_state_in_index(&ord, repo, idx, &model, "template");
-        idx.ops().len()
-    });
-    Template { ord, op_count }
+    Template { repo, op_count }
 }
 
 fn clone_template(template: &Template, seed: u64) -> OrdHarness {
-    let ord = OrdHarness::sharing_keys(&format!("git-undo-case-{seed:016x}"), &template.ord);
-    copy_dir_linking_objects(&template.ord.work(), &ord.work());
-    rebase_config_cache(&template.ord, &ord);
-    ord
+    template
+        .repo
+        .instantiate(&format!("git-undo-case-{seed:016x}"))
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -3,7 +3,7 @@
 use crate::strategies;
 
 use pqvcs_kernel::record::LocalOperationRecord;
-use proptest::prelude::*;
+use proptest::prelude::{prop_assert, prop_assert_eq, proptest, ProptestConfig};
 use strategies::{history_record, stored_operation};
 
 proptest! {

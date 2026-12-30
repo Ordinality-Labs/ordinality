@@ -314,10 +314,10 @@ impl Canonical for Change {
 }
 
 /// The Repository's state after an Operation (`pqvcs/view/v1`,
-/// `pqvcs/view/v2`, or `pqvcs/view/v3`): the default workspace's
-/// Working_Copy_Change Revision, named branches, optional lightweight tags,
-/// and optional named secondary workspaces, each sorted by name with no
-/// repeats.
+/// `pqvcs/view/v2`, `pqvcs/view/v3`, or `pqvcs/view/v4`): the default
+/// workspace's Working_Copy_Change Revision, named branches, optional tags,
+/// optional named secondary workspaces, and optional annotated/signed [`Tag`](crate::tag::Tag)
+/// object references, each sorted by name with no repeats.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct View {
     /// The `default` workspace's Working_Copy_Change Revision.
@@ -325,6 +325,7 @@ pub struct View {
     pub(crate) branches: Vec<(Vec<u8>, ObjectId)>,
     pub(crate) tags: Vec<(Vec<u8>, ObjectId)>,
     pub(crate) workspaces: Vec<(Vec<u8>, ObjectId)>,
+    pub(crate) tag_objects: Vec<(Vec<u8>, ObjectId)>,
 }
 
 pub(crate) fn check_branches(branches: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
@@ -347,6 +348,28 @@ fn check_tags(tags: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
     }
 }
 
+fn check_tag_objects(
+    tags: &[(Vec<u8>, ObjectId)],
+    tag_objects: &[(Vec<u8>, ObjectId)],
+) -> Result<(), DecodeError> {
+    if !tag_objects
+        .iter()
+        .zip(tag_objects.iter().skip(1))
+        .all(|(a, b)| a.0 < b.0)
+    {
+        return Err(invalid("view tag object order"));
+    }
+    for (name, _) in tag_objects {
+        if tags
+            .binary_search_by(|(n, _)| n.as_slice().cmp(name.as_slice()))
+            .is_err()
+        {
+            return Err(invalid("view tag object missing target"));
+        }
+    }
+    Ok(())
+}
+
 use crate::history_workspace::check_workspaces;
 
 impl View {
@@ -361,7 +384,7 @@ impl View {
         working_copy: ObjectId,
         branches: Vec<(Vec<u8>, ObjectId)>,
     ) -> Result<Self, KernelError> {
-        Self::new_with_workspaces(working_copy, branches, Vec::new(), Vec::new())
+        Self::new_with_tag_objects(working_copy, branches, Vec::new(), Vec::new(), Vec::new())
     }
 
     /// A View with `branches`, `tags`, and secondary `workspaces` in any order.
@@ -370,9 +393,22 @@ impl View {
     /// [`DecodeError::InvalidValue`].
     pub fn new_with_workspaces(
         working_copy: ObjectId,
+        branches: Vec<(Vec<u8>, ObjectId)>,
+        tags: Vec<(Vec<u8>, ObjectId)>,
+        workspaces: Vec<(Vec<u8>, ObjectId)>,
+    ) -> Result<Self, KernelError> {
+        Self::new_with_tag_objects(working_copy, branches, tags, workspaces, Vec::new())
+    }
+
+    /// A View with `branches`, `tags`, secondary `workspaces`, and annotated
+    /// `tag_objects` in any order. All lists are sorted by name bytes; every
+    /// name in `tag_objects` must also appear in `tags`.
+    pub fn new_with_tag_objects(
+        working_copy: ObjectId,
         mut branches: Vec<(Vec<u8>, ObjectId)>,
         mut tags: Vec<(Vec<u8>, ObjectId)>,
         mut workspaces: Vec<(Vec<u8>, ObjectId)>,
+        mut tag_objects: Vec<(Vec<u8>, ObjectId)>,
     ) -> Result<Self, KernelError> {
         branches.sort_by(|a, b| a.0.cmp(&b.0));
         check_branches(&branches)?;
@@ -380,11 +416,14 @@ impl View {
         check_tags(&tags)?;
         workspaces.sort_by(|a, b| a.0.cmp(&b.0));
         check_workspaces(&workspaces)?;
+        tag_objects.sort_by(|a, b| a.0.cmp(&b.0));
+        check_tag_objects(&tags, &tag_objects)?;
         Ok(Self {
             working_copy,
             branches,
             tags,
             workspaces,
+            tag_objects,
         })
     }
 
@@ -402,17 +441,34 @@ impl View {
             .map(|(_, id)| id)
     }
 
-    /// The lightweight tags, sorted by name bytes.
+    /// All tags (lightweight and annotated) mapped to their target Revisions,
+    /// sorted by name bytes.
     pub fn tags(&self) -> &[(Vec<u8>, ObjectId)] {
         &self.tags
     }
 
-    /// The Revision the tag `name` points at, if it is set.
+    /// The target Revision the tag `name` points at, if it is set.
     pub fn tag(&self, name: &[u8]) -> Option<&ObjectId> {
         self.tags
             .binary_search_by(|(n, _)| n.as_slice().cmp(name))
             .ok()
             .and_then(|i| self.tags.get(i))
+            .map(|(_, id)| id)
+    }
+
+    /// The annotated/signed [`Tag`](crate::tag::Tag) object references, sorted
+    /// by tag name bytes.
+    pub fn tag_objects(&self) -> &[(Vec<u8>, ObjectId)] {
+        &self.tag_objects
+    }
+
+    /// The [`Tag`](crate::tag::Tag) object ID for annotated/signed tag `name`,
+    /// or `None` if `name` is lightweight or absent.
+    pub fn tag_object(&self, name: &[u8]) -> Option<&ObjectId> {
+        self.tag_objects
+            .binary_search_by(|(n, _)| n.as_slice().cmp(name))
+            .ok()
+            .and_then(|i| self.tag_objects.get(i))
             .map(|(_, id)| id)
     }
 }
@@ -421,7 +477,9 @@ impl Canonical for View {
     const TAG: DomainTag = DomainTag::VIEW;
 
     fn encode(&self) -> Result<Vec<u8>, KernelError> {
-        let tag = if !self.workspaces.is_empty() {
+        let tag = if !self.tag_objects.is_empty() {
+            DomainTag::VIEW_V4
+        } else if !self.workspaces.is_empty() {
             DomainTag::VIEW_V3
         } else if !self.tags.is_empty() {
             DomainTag::VIEW_V2
@@ -434,14 +492,23 @@ impl Canonical for View {
             e.bytes(name);
             id.encode_into(e);
         });
-        if tag == DomainTag::VIEW_V2 || tag == DomainTag::VIEW_V3 {
+        if matches!(
+            tag,
+            DomainTag::VIEW_V2 | DomainTag::VIEW_V3 | DomainTag::VIEW_V4
+        ) {
             e.list(&self.tags, |e, (name, id)| {
                 e.bytes(name);
                 id.encode_into(e);
             });
         }
-        if tag == DomainTag::VIEW_V3 {
+        if matches!(tag, DomainTag::VIEW_V3 | DomainTag::VIEW_V4) {
             e.list(&self.workspaces, |e, (name, id)| {
+                e.bytes(name);
+                id.encode_into(e);
+            });
+        }
+        if tag == DomainTag::VIEW_V4 {
+            e.list(&self.tag_objects, |e, (name, id)| {
                 e.bytes(name);
                 id.encode_into(e);
             });
@@ -449,18 +516,22 @@ impl Canonical for View {
         e.finish()
     }
 
-    /// Decodes `pqvcs/view/v1` (empty tags and workspaces), `pqvcs/view/v2`
-    /// (empty workspaces), and `pqvcs/view/v3` (non-empty secondary
-    /// workspaces). [`DecodeError::InvalidValue`] if branch, tag, or workspace
-    /// names aren't strictly ascending or if a secondary workspace is empty or
-    /// named `default`.
+    /// Decodes `pqvcs/view/v1` (empty tags, workspaces, and tag objects),
+    /// `pqvcs/view/v2` (empty workspaces and tag objects), `pqvcs/view/v3`
+    /// (non-empty secondary workspaces, empty tag objects), and
+    /// `pqvcs/view/v4` (non-empty annotated/signed tag objects).
+    /// [`DecodeError::InvalidValue`] if branch, tag, workspace, or tag-object
+    /// names aren't strictly ascending, if a secondary workspace is empty or
+    /// named `default`, or if a tag-object name is absent from `tags`.
     fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let has_tag = |tag: DomainTag| {
             bytes
                 .strip_prefix(tag.name().as_bytes())
                 .is_some_and(|rest| rest.first() == Some(&0))
         };
-        let tag = if has_tag(DomainTag::VIEW_V3) {
+        let tag = if has_tag(DomainTag::VIEW_V4) {
+            DomainTag::VIEW_V4
+        } else if has_tag(DomainTag::VIEW_V3) {
             DomainTag::VIEW_V3
         } else if has_tag(DomainTag::VIEW_V2) {
             DomainTag::VIEW_V2
@@ -473,21 +544,35 @@ impl Canonical for View {
         let branches = d.list(item_len, |d| {
             Ok((d.bytes()?.to_vec(), ObjectId::decode_from(d)?))
         })?;
-        let tags = if tag == DomainTag::VIEW_V2 || tag == DomainTag::VIEW_V3 {
+        let tags = if matches!(
+            tag,
+            DomainTag::VIEW_V2 | DomainTag::VIEW_V3 | DomainTag::VIEW_V4
+        ) {
             d.list(item_len, |d| {
                 Ok((d.bytes()?.to_vec(), ObjectId::decode_from(d)?))
             })?
         } else {
             Vec::new()
         };
-        let workspaces = if tag == DomainTag::VIEW_V3 {
+        let workspaces = if matches!(tag, DomainTag::VIEW_V3 | DomainTag::VIEW_V4) {
             let ws = d.list(item_len, |d| {
                 Ok((d.bytes()?.to_vec(), ObjectId::decode_from(d)?))
             })?;
-            if ws.is_empty() {
+            if tag == DomainTag::VIEW_V3 && ws.is_empty() {
                 return Err(invalid("view v3 empty workspaces"));
             }
             ws
+        } else {
+            Vec::new()
+        };
+        let tag_objects = if tag == DomainTag::VIEW_V4 {
+            let objs = d.list(item_len, |d| {
+                Ok((d.bytes()?.to_vec(), ObjectId::decode_from(d)?))
+            })?;
+            if objs.is_empty() {
+                return Err(invalid("view v4 empty tag objects"));
+            }
+            objs
         } else {
             Vec::new()
         };
@@ -495,11 +580,13 @@ impl Canonical for View {
         check_branches(&branches)?;
         check_tags(&tags)?;
         check_workspaces(&workspaces)?;
+        check_tag_objects(&tags, &tag_objects)?;
         Ok(Self {
             working_copy,
             branches,
             tags,
             workspaces,
+            tag_objects,
         })
     }
 }

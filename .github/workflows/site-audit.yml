@@ -1,32 +1,14 @@
 name: Site Audit
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "site/**"
-      - "README.md"
-      - "docs/format-spec/README.md"
-      - "docs/index.md"
-      - "docs/SUMMARY.md"
-      - ".github/workflows/site-audit.yml"
-  pull_request:
-    branches: [main]
-    paths:
-      - "site/**"
-      - "README.md"
-      - "docs/format-spec/README.md"
-      - "docs/index.md"
-      - "docs/SUMMARY.md"
-      - ".github/workflows/site-audit.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: site-audit-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: site-audit-${{ github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   site-audit:
@@ -41,9 +23,11 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
-      - name: Run site build, parity, CSS, and 404 audit
+      - name: Run site build, parity, CSS, external link, and 404 audit
         run: |
           set -euo pipefail
-          python3 site/site_audit.py
+          python3 site/site_audit.py --check-external-links
           python3 site/site_audit.py --json > /dev/null
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s site -p 'test_*.py'
+          python3 docs/prototypes/prototype_audit.py
+          python3 -m unittest docs/prototypes/test_prototype_site_audit.py

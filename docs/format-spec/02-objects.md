@@ -62,7 +62,7 @@ Example: SHA-384 Object_ID with digest `07 × 48` encodes as
 
 ## 2.3 Object kinds
 
-The kernel's object store accepts 11 `ObjectKind` values (`crates/pqvcs-kernel/src/object.rs`). A file is stored as either one `Blob` or one `File_Manifest` plus its `Chunk`s (Req. 4.4); its file ID is the Object_ID of the `Blob` or of the `File_Manifest` (Req. 4.5).
+The kernel's object store accepts 12 `ObjectKind` values (`crates/pqvcs-kernel/src/object.rs`). A file is stored as either one `Blob` or one `File_Manifest` plus its `Chunk`s (Req. 4.4); its file ID is the Object_ID of the `Blob` or of the `File_Manifest` (Req. 4.5).
 
 | Kind | Tag(s) | Milestone / purpose |
 | --- | --- | --- |
@@ -71,7 +71,8 @@ The kernel's object store accepts 11 `ObjectKind` values (`crates/pqvcs-kernel/s
 | `File_Manifest` (`FileManifest`) | `pqvcs/manifest/v1` | M1: the ordered list of a large file's chunks |
 | `Tree` | `pqvcs/tree/v1` | M2: directory tree object (defined in `docs/m2/format.md`) |
 | `Change` | `pqvcs/change/v1` | M2: revision/change object (defined in `docs/m2/format.md`) |
-| `View` | `pqvcs/view/v1`, `pqvcs/view/v2`, `pqvcs/view/v3` | M2: repository view object (defined in `docs/m2/format.md`) |
+| `View` | `pqvcs/view/v1`, `pqvcs/view/v2`, `pqvcs/view/v3`, `pqvcs/view/v4` | M2: repository view object (defined in `docs/m2/format.md`) |
+| `Tag` | `pqvcs/tag/v1` | M2: native annotated or signed tag object (defined in `docs/m2/format.md`) |
 | `Conflict` | `pqvcs/conflict/v1`, `pqvcs/conflict/v2` | M2: conflict object (defined in `docs/m2/format.md`) |
 | `GitCommit` | `pqvcs/gitcommit/v1` | M3: Git commit bridge record (defined in `docs/m3/format.md`) |
 | `GitSync` | `pqvcs/gitsync/v1`, `pqvcs/gitsync/v2` | M3: Git sync bridge record (defined in `docs/m3/format.md`) |

@@ -14,7 +14,16 @@ import {
 export type { MockUri } from "./vscodeTestHelpers";
 
 export type CommandHandler = (...args: unknown[]) => unknown;
-export type QuickPickSelector = (items: Array<Record<string, unknown>>) => unknown;
+export type QuickPickOptions = { placeHolder?: string; canPickMany?: boolean };
+export type QuickPickSelector = (
+  items: Array<Record<string, unknown>>,
+  options?: QuickPickOptions
+) => unknown;
+export type QuickPickResponse =
+  | QuickPickSelector
+  | Record<string, unknown>
+  | Array<Record<string, unknown>>
+  | undefined;
 
 export function createMockOrdScript(
   dir: string,
@@ -65,7 +74,9 @@ process.stdout.write(JSON.stringify({
 }) + "\\n");
 `;
   fs.writeFileSync(scriptPath, code, { mode: 0o755 });
-  fs.chmodSync(scriptPath, 0o755);
+  if (process.platform !== "win32") {
+    fs.chmodSync(scriptPath, 0o755);
+  }
   return scriptPath;
 }
 
@@ -98,6 +109,7 @@ export function createVscodeHarness({
   failMergeEditor = false,
   disableConfigUpdate = false,
   failConfigUpdate = false,
+  onExecuteCommand,
 }: {
   folders?: string[];
   executablePath?: string;
@@ -106,6 +118,7 @@ export function createVscodeHarness({
   failMergeEditor?: boolean;
   disableConfigUpdate?: boolean;
   failConfigUpdate?: boolean;
+  onExecuteCommand?: (command: string, args: unknown[]) => unknown;
 } = {}) {
   let inlineBlameSetting = inlineBlameEnabled;
   const configUpdates: Array<{
@@ -125,11 +138,19 @@ export function createVscodeHarness({
     actions: unknown[];
   }> = [];
   const infoMessages: string[] = [];
+  const infoPrompts: Array<{ msg: string; actions: unknown[] }> = [];
   const errorMessages: string[] = [];
   const nextWarningResponses: Array<string | undefined> = [];
+  const nextInfoResponses: Array<string | undefined> = [];
   const nextInputResponses: Array<string | undefined> = [];
-  const nextQuickPickResponses: Array<QuickPickSelector | unknown> = [];
+  const nextQuickPickResponses: QuickPickResponse[] = [];
+  const quickPickCalls: Array<{
+    items: Array<Record<string, unknown>>;
+    options?: QuickPickOptions;
+  }> = [];
+  const clipboardWrites: string[] = [];
   const activeEditorListeners: Array<(editor: unknown) => void> = [];
+  const visibleEditorsListeners: Array<(editors: unknown[]) => void> = [];
   const selectionListeners: Array<(event: { textEditor: unknown }) => void> = [];
   const saveListeners: Array<(doc: unknown) => void> = [];
   const closeListeners: Array<(doc: unknown) => void> = [];
@@ -153,8 +174,11 @@ export function createVscodeHarness({
 
   class MarkdownString {
     value: string;
-    constructor(value: string) {
+    supportThemeIcons?: boolean;
+    isTrusted?: boolean | { readonly enabledCommands: readonly string[] };
+    constructor(value: string, supportThemeIcons?: boolean) {
       this.value = value;
+      this.supportThemeIcons = supportThemeIcons;
     }
   }
 
@@ -289,6 +313,17 @@ export function createVscodeHarness({
         activeEditorListeners.push(listener);
         return { dispose() {} };
       },
+      onDidChangeVisibleTextEditors: (listener: (editors: unknown[]) => void) => {
+        visibleEditorsListeners.push(listener);
+        return {
+          dispose() {
+            const idx = visibleEditorsListeners.indexOf(listener);
+            if (idx >= 0) {
+              visibleEditorsListeners.splice(idx, 1);
+            }
+          },
+        };
+      },
       onDidChangeTextEditorSelection: (
         listener: (event: { textEditor: unknown }) => void
       ) => {
@@ -311,17 +346,36 @@ export function createVscodeHarness({
         errorMessages.push(msg);
         return Promise.resolve(undefined);
       },
-      showInformationMessage: (msg: string) => {
+      showInformationMessage: (msg: string, ...actions: unknown[]) => {
         infoMessages.push(msg);
-        return Promise.resolve(undefined);
+        infoPrompts.push({ msg, actions });
+        return Promise.resolve(nextInfoResponses.shift());
       },
       showInputBox: () => Promise.resolve(nextInputResponses.shift()),
-      showQuickPick: (items: Array<Record<string, unknown>>) => {
-        const selector = nextQuickPickResponses.shift();
-        if (typeof selector === "function") {
-          return Promise.resolve((selector as QuickPickSelector)(items));
+      showQuickPick: (
+        items: Array<Record<string, unknown>>,
+        options?: QuickPickOptions
+      ) => {
+        quickPickCalls.push({ items, options });
+        if (nextQuickPickResponses.length > 0) {
+          const selector = nextQuickPickResponses.shift();
+          if (typeof selector === "function") {
+            return Promise.resolve(
+              (selector as QuickPickSelector)(items, options)
+            );
+          }
+          return Promise.resolve(selector);
         }
-        return Promise.resolve(selector ?? items[0]);
+        return Promise.resolve(
+          options?.canPickMany ? (items.length > 0 ? [items[0]] : []) : items[0]
+        );
+      },
+    },
+    env: {
+      clipboard: {
+        writeText: async (text: string) => {
+          clipboardWrites.push(text);
+        },
       },
     },
     commands: {
@@ -334,6 +388,9 @@ export function createVscodeHarness({
           throw new Error("merge editor unavailable");
         }
         executedCommands.push({ command, args });
+        if (onExecuteCommand) {
+          return await onExecuteCommand(command, args);
+        }
         return undefined;
       },
     },
@@ -348,8 +405,11 @@ export function createVscodeHarness({
     hoverProviders,
     warningPrompts,
     infoMessages,
+    infoPrompts,
     errorMessages,
     configUpdates,
+    quickPickCalls,
+    clipboardWrites,
     setInlineBlameEnabled(value: boolean) {
       inlineBlameSetting = value;
     },
@@ -360,11 +420,20 @@ export function createVscodeHarness({
     queueWarnings(...vals: Array<string | undefined>) {
       nextWarningResponses.push(...vals);
     },
+    queueInfoResponses(...vals: Array<string | undefined>) {
+      nextInfoResponses.push(...vals);
+    },
     queueInputs(...vals: Array<string | undefined>) {
       nextInputResponses.push(...vals);
     },
-    queueQuickPicks(...vals: QuickPickSelector[]) {
+    queueQuickPicks(...vals: QuickPickResponse[]) {
       nextQuickPickResponses.push(...vals);
+    },
+    emitVisibleEditorsChange(editors: unknown[]) {
+      vscodeMock.window.visibleTextEditors = editors;
+      for (const l of [...visibleEditorsListeners]) {
+        l(editors);
+      }
     },
     emitSelectionChange(editor: unknown) {
       for (const l of selectionListeners) {

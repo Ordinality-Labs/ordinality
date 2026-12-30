@@ -112,7 +112,7 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop

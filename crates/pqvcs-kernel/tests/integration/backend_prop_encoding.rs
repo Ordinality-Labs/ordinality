@@ -8,7 +8,9 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::{ActionRecord, LocalOperationRecord, Payload};
 use pqvcs_kernel::{DecodeError, KernelError};
-use proptest::prelude::*;
+use proptest::prelude::{
+    any, prop, prop_assert, prop_assert_eq, prop_oneof, proptest, ProptestConfig, Strategy,
+};
 use reference::encoding::{self as spec, Field};
 use reference::keys as spec_keys;
 use strategies::{

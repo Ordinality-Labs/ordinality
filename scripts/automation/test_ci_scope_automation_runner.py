@@ -521,7 +521,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_check_archive_bin_allowlist",
                     "test_ci_scope_action_cold",
                     "test_ci_scope_push_doctest",
-                    "test_ci_scope_secondary_lanes",
+                    "test_ci_scope_secondary_lanes", "test_ci_scope_static_clippy",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_ci_scope_workflow_diff",
@@ -531,10 +531,12 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_gha_sccache_and_scoped_caches",
                     "test_preview_release",
                     "test_required_checks",
+                    "test_site_try_smoke",
                     "test_windows_pr_core_sharding",
                     "test_windows_secondary_sharding",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
+                    "test_workflow_defender_shell",
                 ],
             ),
             (
@@ -546,12 +548,14 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_storefront_audit",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
+                    "test_workflow_defender_shell",
                 ],
             ),
             (
                 [".github/workflows/bencher.yml"],
                 [
                     "test_aws_lc_prefix",
+                    "test_bencher_paths",
                     "test_ci_scope",
                     "test_ci_scope_workflow_contracts",
                     "test_gha_sccache_and_scoped_caches",
@@ -565,7 +569,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [
                     "test_aws_lc_prefix",
                     "test_ci_scope_action_cold",
-                    "test_ci_scope_workflows",
+                    "test_ci_scope_workflows", "test_gha_sccache_and_scoped_caches",
                     "test_workflow_cache_keys",
                 ],
             ),
@@ -577,6 +581,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_preview_release",
                     "test_release_distribution",
                     "test_workflow_cache_keys",
+                    "test_workflow_defender_shell",
                 ],
             ),
             (
@@ -603,7 +608,11 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (["scripts/install-ord.ps1"], ["test_file_size_ratchet", "test_install_ord", "test_release_distribution"]),
             (
                 [".github/workflows/sample.yml"],
-                ["test_ci_scope_workflow_contracts", "test_workflow_cache_keys"],
+                [
+                    "test_ci_scope_workflow_contracts",
+                    "test_workflow_cache_keys",
+                    "test_workflow_defender_shell",
+                ],
             ),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner", "test_file_size_ratchet"]),
             (
@@ -615,7 +624,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_automation_runner",
                     "test_ci_scope_gha_events",
                     "test_ci_scope_push_doctest",
-                    "test_ci_scope_secondary_lanes",
+                    "test_ci_scope_secondary_lanes", "test_ci_scope_static_clippy",
                     "test_ci_scope_treeless_fallback",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
@@ -633,7 +642,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [
                     "test_githooks_guards",
                     "test_githooks_launcher_env",
-                    "test_githooks_pre_commit",
+                    "test_githooks_pre_commit", "test_githooks_site",
                 ],
             ),
             (
@@ -642,7 +651,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_docs_static_scope",
                     "test_githooks_guards",
                     "test_githooks_launcher_env",
-                    "test_githooks_pre_push",
+                    "test_githooks_pre_push", "test_githooks_site",
                     "test_githooks_worker",
                     "test_githooks_zero_diff",
                     "test_naming_guard",
@@ -654,9 +663,9 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 ["scripts/check.sh"],
                 [
                     "test_check_archive_bin_allowlist",
-                    "test_check_debuginfo",
+                    "test_check_debuginfo", "test_check_scope_e5",
                     "test_check_static_workers",
-                    "test_ci_scope_push_doctest",
+                    "test_ci_scope_push_doctest", "test_ci_scope_static_clippy",
                     "test_file_size_ratchet",
                     "test_generate_firewall_graph",
                     "test_gha_sccache_and_scoped_caches",
@@ -671,7 +680,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [
                     "test_check_archive_bin_allowlist",
                     "test_check_debuginfo",
-                    "test_check_ps1",
+                    "test_check_ps1", "test_check_scope_e5",
                     "test_check_static_workers",
                     "test_file_size_ratchet",
                     "test_generate_firewall_graph",
@@ -708,7 +717,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (["scripts/prune-gha-target-caches.py"], ["test_file_size_ratchet", "test_gha_sccache_and_scoped_caches", "test_prune_gha_target_caches"]),
             (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary", "test_file_size_ratchet"]),
             (["scripts/automation/pr_brief.py"], ["test_file_size_ratchet", "test_preflight"]),
-            (["scripts/automation/path_maps.py"], ["test_ci_scope_automation_runner", "test_file_size_ratchet", "test_run_tests"]),
+            (["scripts/automation/path_maps.py"], ["test_ci_scope_automation_runner", "test_file_size_ratchet", "test_run_tests", "test_run_tests_selection"]),
             (["scripts/automation/review_check.py"], ["test_file_size_ratchet", "test_preflight"]),
             (["scripts/automation/repair_worker.py"], ["test_file_size_ratchet", "test_repair_worker"]),
             (["scripts/automation/installed_tool.py"], ["test_file_size_ratchet", "test_repair_worker"]),
@@ -736,12 +745,14 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 ["Cargo.toml"],
                 [
+                    "test_bencher_paths",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_enterprise_license_manifests",
                     "test_preview_release",
                     "test_release_distribution",
                     "test_repro_paths",
+                    "test_stitch_loop_sync_hardening",
                     "test_stitch_snapshot",
                     "test_windows_secondary_sharding",
                 ],
@@ -884,8 +895,8 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
     def test_automation_runner_parallel_execution_and_failure_exit(self) -> None:
         temp_suite = self.tmp_root / "runner_suite"
         temp_suite.mkdir()
-        shutil.copy2(ROOT / "scripts" / "automation" / "run_tests.py", temp_suite / "run_tests.py")
-        shutil.copy2(ROOT / "scripts" / "automation" / "path_maps.py", temp_suite / "path_maps.py")
+        for name in ("run_tests.py", "run_tests_batching.py", "path_maps.py"):
+            shutil.copy2(ROOT / "scripts" / "automation" / name, temp_suite / name)
         (temp_suite / "test_alpha.py").write_text(
             "import unittest\n\n\nclass AlphaTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
             encoding="utf-8",

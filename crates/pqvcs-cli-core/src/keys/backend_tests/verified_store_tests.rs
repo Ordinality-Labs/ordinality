@@ -1,4 +1,12 @@
-use super::*;
+use super::super::{
+    device_signer_verified, ensure_key_store_outside_repo, ensure_key_store_outside_repo_with,
+    existing_device_signer_verified, SignerProvider,
+};
+use super::{
+    fs, key_store_check_count, no_env, reset_key_store_check_count, safe_base_env, CliError,
+    HashAlgorithm, KeyStore, LazySigner, Path, Profile, Repo, TestDir, NOW,
+};
+use crate::keys::KeyStoreProvider;
 
 #[test]
 fn ensure_key_store_outside_repo_avoids_current_dir_when_paths_are_absolute() {

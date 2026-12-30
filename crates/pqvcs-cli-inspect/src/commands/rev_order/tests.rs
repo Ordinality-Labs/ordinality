@@ -4,7 +4,11 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel_test_support::CountingStore;
 
-use super::*;
+use super::{
+    ensure_change_cached, resolve_effective_parents_counted, Change, HashMap, HashSet, KernelError,
+    ObjectStore,
+};
+use pqvcs_kernel::encoding::Canonical;
 
 struct ReadOnlyMapStore {
     objects: HashMap<ObjectId, Vec<u8>>,

@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    blob, config, entry, export_with_config, load, mapping, plan_refs, tree, BTreeMap, Change,
+    EntryKind, ExportReport, GitId, GitState, HashMap, HeadState, RefStorage, Scratch, View,
+    FORMAT, MAIN_REF,
+};
 
 #[test]
 fn plan_refs_skips_case_colliding_branches_on_ignorecase_files_backend() {
@@ -52,8 +56,10 @@ fn plan_refs_skips_case_colliding_branches_on_ignorecase_files_backend() {
             head_commit: None,
             refs: BTreeMap::new(),
             raw_tag_oids: BTreeMap::new(),
+            skipped_non_commit_tags: Vec::new(),
         },
         updates: Vec::new(),
+        peeled_targets: BTreeMap::new(),
         head: None,
         head_commit: None,
         commits: Vec::new(),
@@ -117,8 +123,10 @@ fn plan_refs_skips_new_branch_colliding_with_existing_ref_on_ignorecase_files() 
             head_commit: None,
             refs: observed_refs,
             raw_tag_oids: BTreeMap::new(),
+            skipped_non_commit_tags: Vec::new(),
         },
         updates: Vec::new(),
+        peeled_targets: BTreeMap::new(),
         head: None,
         head_commit: None,
         commits: Vec::new(),

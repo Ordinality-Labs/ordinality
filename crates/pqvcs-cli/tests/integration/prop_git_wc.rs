@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use pqvcs_cli::git::{colocate, import};
@@ -34,7 +34,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
 use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
-use pqvcs_cli_test_support::git::{git_executable, rebase_config_cache_paths};
+use pqvcs_cli_test_support::git::{git_executable, rebase_config_cache_paths, RepoTemplate};
 use pqvcs_cli_test_support::{checked, load, TestDir};
 
 const CASES: u32 = 100;
@@ -417,9 +417,7 @@ fn child_commit(work: &Path, mode: DropMode) {
 /// cheap; building it once keeps the required 100 cases inside the lane's
 /// runtime budget without reducing the case count.
 struct FixtureTemplate {
-    _dir: TestDir,
-    work: PathBuf,
-    home: PathBuf,
+    repo: RepoTemplate,
     signer: Signer,
 }
 
@@ -433,43 +431,48 @@ fn probe_child_objects(clean: &Path, probe: &Path, home: &Path, signer: &Signer,
     copy_missing(&probe.join(".git/objects"), &clean.join(".git/objects"));
 }
 
-fn make_fixture(key_dir: &Path) -> FixtureTemplate {
-    let dir = TestDir::new("git-wc-fixture");
-    let home = dir.path().join("home");
-    let base = dir.path().join("base");
-    fs::create_dir_all(&home).unwrap();
-    let mut env = EnvGuard::new();
-    isolate_git_env(&mut env, &home);
+fn make_fixture() -> FixtureTemplate {
+    let repo = RepoTemplate::cached("prop-git-wc", |ord| {
+        let scratch = TestDir::new("git-wc-fixture");
+        let home = ord.dir();
+        let base = scratch.path().join("base");
+        let mut env = EnvGuard::new();
+        isolate_git_env(&mut env, home);
 
-    prepare_git_fixture(&base, &dir.path().join("link-scratch"));
-    let signer = {
-        let (repo, mut idx, signer) = init_ord(&base, key_dir);
-        scan(&repo, &mut idx, &signer);
-        let flat = current_flat(&repo, &idx);
-        seed_wc_state(&repo, &flat);
-        signer
-    };
+        prepare_git_fixture(&base, &scratch.path().join("link-scratch"));
+        let signer = {
+            let (repo, mut idx, signer) = init_ord(&base, &ord.key_dir());
+            scan(&repo, &mut idx, &signer);
+            let flat = current_flat(&repo, &idx);
+            seed_wc_state(&repo, &flat);
+            signer
+        };
 
-    let clean = dir.path().join("clean");
-    copy_dir_linking_objects(&base, &clean);
-    rebase_config_cache_paths(&base, &clean, &home, &home);
-    // Run both deterministic child shapes once in copies of the clean fixture.
-    // Their constructed ord and Git objects are then copied back into the clean
-    // object stores. The clean oplog and WC_State stay at the pre-import state,
-    // so every case still performs and checks its own real HEAD-moving import;
-    // existing content-addressed objects only remove repeated durable writes.
-    for (name, mode) in [
-        ("probe-remove", DropMode::Remove),
-        ("probe-change", DropMode::Change),
-    ] {
-        probe_child_objects(&clean, &dir.path().join(name), &home, &signer, mode);
-    }
+        let clean = ord.work();
+        copy_dir_linking_objects(&base, &clean);
+        rebase_config_cache_paths(&base, &clean, home, home);
+        // Run both deterministic child shapes once in copies of the clean fixture.
+        // Their constructed ord and Git objects are then copied back into the clean
+        // object stores. The clean oplog and WC_State stay at the pre-import state,
+        // so every case still performs and checks its own real HEAD-moving import;
+        // existing content-addressed objects only remove repeated durable writes.
+        for (name, mode) in [
+            ("probe-remove", DropMode::Remove),
+            ("probe-change", DropMode::Change),
+        ] {
+            probe_child_objects(&clean, &scratch.path().join(name), home, &signer, mode);
+        }
+    });
 
+    let (key, _) = KeyStore::file(repo.key_dir())
+        .load_or_create_key_pair(
+            pqvcs_keystore::device_entry_name(pqvcs_kernel::crypto::default_composite_algorithm()),
+            Profile::Default,
+        )
+        .unwrap();
     FixtureTemplate {
-        _dir: dir,
-        work: clean,
-        home,
-        signer,
+        repo,
+        signer: Signer::Device(key),
     }
 }
 
@@ -612,12 +615,10 @@ fn special_state_paths(state: &WcState) -> BTreeSet<Vec<u8>> {
 }
 
 fn run_case(template: &FixtureTemplate, case: &Case) -> Result<(), TestCaseError> {
-    let dir = TestDir::new("git-wc-prop");
-    let work = dir.path().join("work");
-    copy_dir_linking_objects(&template.work, &work);
-    rebase_config_cache_paths(&template.work, &work, &template.home, &template.home);
+    let ord = template.repo.instantiate("git-wc-prop");
+    let work = ord.work();
     let mut env = EnvGuard::new();
-    isolate_git_env(&mut env, &template.home);
+    isolate_git_env(&mut env, ord.dir());
 
     let (repo, mut idx) = open_ord(&work);
     let signer = &template.signer;
@@ -717,12 +718,10 @@ fn git_working_copy_states_are_never_recorded_as_changes_shard(shard: usize) {
     if cases == 0 {
         return;
     }
-    // The fixture is built once per shard, with the same environment lock and
+    // The fixture is built once per run scope, with the same environment lock and
     // scratch isolation as the cases. Every later Git operation still runs real
     // Git in the case's own copied scratch repository.
-    let key_root = TestDir::new("git-wc-keys");
-    let key_dir = key_root.path().join("device-keys");
-    let template = make_fixture(&key_dir);
+    let template = make_fixture();
     let mut runner = TestRunner::new(wc_config(shard, cases));
     runner
         .run(&case_input(), |case| run_case(&template, &case))

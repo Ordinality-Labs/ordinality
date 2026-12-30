@@ -4,41 +4,29 @@
 from __future__ import annotations
 
 import argparse
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-import threading
 from playwright.sync_api import sync_playwright
 
-PROTOTYPES_DIR = Path(__file__).resolve().parent
-
-
-class _QuietHandler(SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: object) -> None:
-        return
-
-
-def assert_no_overflow(page, label: str) -> None:
-    overflow = page.evaluate(
-        "document.documentElement.scrollWidth > document.documentElement.clientWidth"
+try:
+    from docs.prototypes.browser_test_harness import (
+        assert_no_horizontal_overflow,
+        serve_prototypes,
     )
-    assert not overflow, f"Horizontal overflow detected in {label}"
+except ModuleNotFoundError:
+    from browser_test_harness import (
+        assert_no_horizontal_overflow,
+        serve_prototypes,
+    )
 
 
 def run_verification(screenshots_dir: Path | None = None) -> None:
     if screenshots_dir is not None:
         screenshots_dir.mkdir(parents=True, exist_ok=True)
 
-    handler = partial(_QuietHandler, directory=str(PROTOTYPES_DIR))
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
     console_errors: list[str] = []
     page_errors: list[str] = []
 
-    try:
+    with serve_prototypes() as port:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
             page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -52,7 +40,7 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             page.goto(f"http://127.0.0.1:{port}/index.html#agent-guardrails", wait_until="load")
             assert page.locator("#view-agent-guardrails.is-active").is_visible()
             assert page.locator("#agent-mode-review-btn").is_visible()
-            assert_no_overflow(page, "#agent-guardrails (default)")
+            assert_no_horizontal_overflow(page, "#agent-guardrails (default)", max_overflow_px=0)
 
             # Switch to Review Hunks tab, triage hunk, and promote
             page.locator("#agent-mode-review-btn").click()
@@ -76,7 +64,7 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             assert page.locator(".agent-watch-stream").is_visible()
             page.locator("#agent-watch-toggle-btn").click()
             assert "watch" in (page.locator("#agent-action-feedback").text_content() or "").lower()
-            assert_no_overflow(page, "#agent-guardrails (watch)")
+            assert_no_horizontal_overflow(page, "#agent-guardrails (watch)", max_overflow_px=0)
 
             # 2. PR Workbench: inline comments viewer & composer (ord pr comments)
             page.goto(f"http://127.0.0.1:{port}/index.html#pr-workbench", wait_until="load")
@@ -88,7 +76,7 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             page.locator("#pr-comments-input").fill("Looks solid after verifying the digest check.")
             page.locator("#pr-comments-submit-btn").click()
             assert page.locator("#pr-comments-list .pr-comment-card").count() == before_comments + 1
-            assert_no_overflow(page, "#pr-workbench (comments)")
+            assert_no_horizontal_overflow(page, "#pr-workbench (comments)", max_overflow_px=0)
 
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / "pr-workbench-comments.png"))
@@ -99,7 +87,7 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             page.locator("#rehearsal-synthesize-plan-btn").click()
             assert page.locator("#rehearsal-plan-preview").is_visible()
             assert page.locator(".rehearsal-plan-steps li").count() >= 2
-            assert_no_overflow(page, "#rehearsal-matrix (plan)")
+            assert_no_horizontal_overflow(page, "#rehearsal-matrix (plan)", max_overflow_px=0)
 
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / "rehearsal-plan.png"))
@@ -117,6 +105,13 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             page.locator("#wc-tag-name-input").fill("v0.2.0-rc1")
             page.locator("#wc-tag-set-form button[type='submit']").click()
             assert "v0.2.0-rc1" in (page.locator("#wc-tag-list").text_content() or "")
+            page.locator('#wc-tag-list button[data-tag-show="v0.2.0-rc1"]').click()
+            tag_output = page.locator("#command-output-pre").text_content() or ""
+            assert "tag v0.2.0-rc1\ntype: lightweight\ntarget: " in tag_output
+            page.locator('#wc-tag-list button[data-tag-verify="v0.2.0-rc1"]').click()
+            assert 'Tag "v0.2.0-rc1" is lightweight and has no signature.' in (
+                page.locator("#command-output-pre").text_content() or ""
+            )
 
             page.locator("#wc-verify-btn").click()
             assert "Verified repository integrity" in (page.locator("#command-output-pre").text_content() or "")
@@ -128,7 +123,7 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
 
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / "working-copy-branches.png"))
-            assert_no_overflow(page, "#working-copy (branches & history)")
+            assert_no_horizontal_overflow(page, "#working-copy (branches & history)", max_overflow_px=0)
 
             # Repo Doctor ord verify button
             page.locator("#toggle-doctor-btn").click()
@@ -141,7 +136,7 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             page.locator("#toggle-settings-btn").click()
             assert page.locator("#settings-popover").is_visible()
             page.locator("#settings-who-btn").click()
-            assert "ML-DSA-87" in (page.locator("#settings-cli-output").text_content() or "")
+            assert "id-MLDSA87-ECDSA-P384-SHA512" in (page.locator("#settings-cli-output").text_content() or "")
             page.locator("#settings-version-btn").click()
             assert "0.1.0-preview" in (page.locator("#settings-cli-output").text_content() or "")
             page.locator("#settings-init-btn").click()
@@ -154,7 +149,7 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             for verb in ("cherry-pick", "revert", "abandon", "describe", "restore"):
                 page.locator(f'#opdiff-rev-actions-section button[data-opdiff-rev-cmd="{verb}"]').click()
                 assert verb in (page.locator("#opdiff-feedback").text_content() or "")
-            assert_no_overflow(page, "#op-diff-evolog")
+            assert_no_horizontal_overflow(page, "#op-diff-evolog", max_overflow_px=0)
 
             # 6. Offline Proofs: ord proof create
             page.goto(f"http://127.0.0.1:{port}/index.html#offline-proofs", wait_until="load")
@@ -163,14 +158,14 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             assert page.locator("#proof-create-form").is_visible()
             page.locator("#proof-create-submit-btn").click()
             assert "ord proof create" in (page.locator("#proof-verify-feedback").text_content() or "")
-            assert_no_overflow(page, "#offline-proofs")
+            assert_no_horizontal_overflow(page, "#offline-proofs", max_overflow_px=0)
 
             # 7. Git Bridge: ord git colocate
             page.goto(f"http://127.0.0.1:{port}/index.html#git-bridge", wait_until="load")
             assert page.locator("#view-git-bridge.is-active").is_visible()
             page.locator("#bridge-colocate-btn").click()
             assert "ord git colocate" in (page.locator("#sync-rail-feedback").text_content() or "")
-            assert_no_overflow(page, "#git-bridge")
+            assert_no_horizontal_overflow(page, "#git-bridge", max_overflow_px=0)
 
             # 8. CLI Command Log recorded entries
             page.locator("#toggle-cli-btn").click()
@@ -178,9 +173,6 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             assert page.locator("#cli-log-entries .cli-entry").count() >= 5
 
             browser.close()
-    finally:
-        server.shutdown()
-        server.server_close()
 
     assert not console_errors, f"Console errors: {console_errors}"
     assert not page_errors, f"Page errors: {page_errors}"

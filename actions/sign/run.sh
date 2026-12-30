@@ -123,6 +123,8 @@ build_profile="${INPUT_BUILD_PROFILE:-release}"
 verify_attestation="${INPUT_VERIFY_ATTESTATION:-true}"
 out_dir="${INPUT_OUTPUT_DIR-}"
 timestamp_url="${INPUT_TIMESTAMP_URL-}"
+tlog_url="${INPUT_TLOG_URL-}"
+bundle="${INPUT_BUNDLE:-false}"
 case "$profile" in default | strict) ;; *) fail "profile must be default or strict, not '$profile'" ;; esac
 case "$hash" in sha384 | sha512) ;; *) fail "hash must be sha384 or sha512, not '$hash'" ;; esac
 case "$upload" in auto | release | none) ;; *) fail "upload must be auto, release or none, not '$upload'" ;; esac
@@ -132,6 +134,13 @@ case "$cache_mode" in true | false) ;; *) fail "cache must be true or false, not
 case "$build_from_source" in true | false) ;; *) fail "build-from-source must be true or false, not '$build_from_source'" ;; esac
 case "$build_profile" in release | release-dist) ;; *) fail "build-profile must be release or release-dist, not '$build_profile'" ;; esac
 case "$verify_attestation" in true | false) ;; *) fail "verify-attestation must be true or false, not '$verify_attestation'" ;; esac
+case "$bundle" in true | false) ;; *) fail "bundle must be true or false, not '$bundle'" ;; esac
+if [ -n "$tlog_url" ]; then
+    case "$tlog_url" in
+    https://*) ;;
+    *) fail "tlog-url must start with https://, not '$tlog_url'" ;;
+    esac
+fi
 
 # Every gh call: no signing key or OIDC bearer token in its environment.
 run_gh() {
@@ -320,6 +329,12 @@ fi
 server="${GITHUB_SERVER_URL:-https://github.com}"
 repo="${GITHUB_REPOSITORY-}"
 args=(sign --json --hash "$hash")
+if [ "$bundle" = true ]; then
+    args+=(--bundle)
+fi
+if [ -n "$tlog_url" ]; then
+    args+=("--tlog-url=$tlog_url")
+fi
 if [ -n "$out_dir" ]; then
     mkdir -p -- "$out_dir"
     args+=("--out-dir=$out_dir")
@@ -330,19 +345,33 @@ fi
 if [ -n "$repo" ] && [ -n "${GITHUB_RUN_ID-}" ]; then
     args+=(--run "$server/$repo/actions/runs/$GITHUB_RUN_ID/attempts/${GITHUB_RUN_ATTEMPT:-1}")
 fi
+oidc_att=
+if [ "$auth_mode" = oidc ] && [ "$bundle" = true ]; then
+    oidc_att="$oidc_tmp/attestation.oidc.json"
+    att_args=(key attest-oidc --quiet --key-file "$ephemeral_key_file" --out "$oidc_att")
+    [ -n "$timestamp_file" ] && att_args+=(--timestamp-token "$timestamp_file")
+    PQVCS_OIDC_TOKEN="$oidc_jwt" "$bin" "${att_args[@]}" || fail "failed to create OIDC attestation"
+    unset oidc_jwt
+    args+=("--oidc-attestation=$oidc_att")
+    [ -n "$timestamp_file" ] && args+=("--timestamp-token=$timestamp_file")
+fi
 if [ "$auth_mode" = oidc ]; then
     args+=("--key-file=$ephemeral_key_file")
     sign_json="$("$bin" "${args[@]}" -- "${files[@]}")" || fail "signing failed"
+    if [ "$bundle" = true ]; then
+        rm -f -- "$ephemeral_key_file"
+    fi
 else
     sign_json="$(PQVCS_SIGNING_KEY="$key" "$bin" "${args[@]}" -- "${files[@]}")" || fail "signing failed"
     unset key
 fi
 
-# Parse key_id and signed file records in one jq invocation, then batch-verify
-# every signature against the key's own Key_ID (Requirement 12.9).
+# Parse key_id and signed file records in one jq invocation, then verify
+# every signature/bundle against the key's own Key_ID (Requirement 12.9).
 key_id=
 signed_files=()
 sigs=()
+bundles=()
 digests=()
 attestations=()
 {
@@ -350,13 +379,21 @@ attestations=()
     [ -n "$key_id" ] || fail "could not read the signing Key_ID"
     while IFS= read -r -d '' f && IFS= read -r -d '' sig && IFS= read -r -d '' digest; do
         signed_files+=("$f")
-        sigs+=("$sig")
+        if [ "$bundle" = true ]; then
+            bundles+=("$sig")
+        else
+            sigs+=("$sig")
+        fi
         digests+=("$digest  $f")
     done
-} < <(printf '%s\n' "$sign_json" | jq -rj '(.data.key_id // ""), "\u0000", (.data.files[]? | .file, "\u0000", .signature, "\u0000", .digest, "\u0000")')
-[ "${#sigs[@]}" -eq "${#files[@]}" ] || fail "could not parse signing output"
+} < <(printf '%s\n' "$sign_json" | jq -rj '(.data.key_id // ""), "\u0000", (.data.files[]? | .file, "\u0000", (.bundle // .signature), "\u0000", .digest, "\u0000")')
+if [ "$bundle" = true ]; then
+    [ "${#bundles[@]}" -eq "${#files[@]}" ] || fail "could not parse signing output"
+else
+    [ "${#sigs[@]}" -eq "${#files[@]}" ] || fail "could not parse signing output"
+fi
 
-if [ "$auth_mode" = oidc ]; then
+if [ "$auth_mode" = oidc ] && [ "$bundle" = false ]; then
     oidc_att="$oidc_tmp/attestation.oidc.json"
     att_args=(key attest-oidc --quiet --key-file "$ephemeral_key_file" --out "$oidc_att")
     [ -n "$timestamp_file" ] && att_args+=(--timestamp-token "$timestamp_file")
@@ -371,31 +408,50 @@ if [ "$auth_mode" = oidc ]; then
 fi
 
 # --opt=value, so a value starting with '-' isn't read as an option.
-verify=("$bin" verify --quiet --key "$key_id")
-[ -n "$out_dir" ] && verify+=("--sig-dir=$out_dir")
-[ -n "$tag" ] && verify+=("--tag=$tag")
-"${verify[@]}" -- "${signed_files[@]}" || fail "signature verification failed"
+if [ "$bundle" = true ]; then
+    for i in "${!signed_files[@]}"; do
+        verify=("$bin" verify --quiet --offline --key "$key_id" "--bundle=${bundles[$i]}")
+        [ -n "$tag" ] && verify+=("--tag=$tag")
+        "${verify[@]}" -- "${signed_files[$i]}" || fail "bundle verification failed"
+    done
+    if [ "$auth_mode" = oidc ] && [ -n "${PQVCS_OIDC_JWKS_FILE-}" ] && [ -f "${PQVCS_OIDC_JWKS_FILE}" ] && [ -n "$repo" ]; then
+        for i in "${!signed_files[@]}"; do
+            oidc_verify=("$bin" verify --quiet --offline "--bundle=${bundles[$i]}" --oidc-repo "$repo" --oidc-jwks "$PQVCS_OIDC_JWKS_FILE")
+            [ -n "${OIDC_ISSUER-}" ] && oidc_verify+=("--oidc-issuer=$OIDC_ISSUER")
+            [ -n "$tag" ] && oidc_verify+=("--tag=$tag")
+            "${oidc_verify[@]}" -- "${signed_files[$i]}" || fail "OIDC bundle verification failed"
+        done
+    fi
+else
+    verify=("$bin" verify --quiet --key "$key_id")
+    [ -n "$out_dir" ] && verify+=("--sig-dir=$out_dir")
+    [ -n "$tag" ] && verify+=("--tag=$tag")
+    "${verify[@]}" -- "${signed_files[@]}" || fail "signature verification failed"
 
-if [ "$auth_mode" = oidc ] && [ -n "${PQVCS_OIDC_JWKS_FILE-}" ] && [ -f "${PQVCS_OIDC_JWKS_FILE}" ] && [ -n "$repo" ]; then
-    oidc_verify=("$bin" verify --quiet --oidc-repo "$repo" --oidc-jwks "$PQVCS_OIDC_JWKS_FILE")
-    [ -n "${OIDC_ISSUER-}" ] && oidc_verify+=("--oidc-issuer=$OIDC_ISSUER")
-    [ -n "$out_dir" ] && oidc_verify+=("--sig-dir=$out_dir")
-    [ -n "$tag" ] && oidc_verify+=("--tag=$tag")
-    "${oidc_verify[@]}" -- "${signed_files[@]}" || fail "OIDC attestation verification failed"
+    if [ "$auth_mode" = oidc ] && [ -n "${PQVCS_OIDC_JWKS_FILE-}" ] && [ -f "${PQVCS_OIDC_JWKS_FILE}" ] && [ -n "$repo" ]; then
+        oidc_verify=("$bin" verify --quiet --oidc-repo "$repo" --oidc-jwks "$PQVCS_OIDC_JWKS_FILE")
+        [ -n "${OIDC_ISSUER-}" ] && oidc_verify+=("--oidc-issuer=$OIDC_ISSUER")
+        [ -n "$out_dir" ] && oidc_verify+=("--sig-dir=$out_dir")
+        [ -n "$tag" ] && oidc_verify+=("--tag=$tag")
+        "${oidc_verify[@]}" -- "${signed_files[@]}" || fail "OIDC attestation verification failed"
+    fi
 fi
 
 # Outputs, with random heredoc delimiters (Requirement 12.14).
 if [ -n "${GITHUB_OUTPUT-}" ]; then
-    rand_hex="$(od -An -N48 -tx1 /dev/urandom)"
+    rand_hex="$(od -An -N64 -tx1 /dev/urandom)"
     rand_hex="${rand_hex//[[:space:]]/}"
-    [ "${#rand_hex}" -eq 96 ] || fail "could not generate output delimiters"
+    [ "${#rand_hex}" -eq 128 ] || fail "could not generate output delimiters"
     d1="PQVCS_${rand_hex:0:32}"
     d2="PQVCS_${rand_hex:32:32}"
     d3="PQVCS_${rand_hex:64:32}"
+    d4="PQVCS_${rand_hex:96:32}"
     {
         echo "key-id=$key_id"
         printf 'signatures<<%s\n' "$d1"
-        printf '%s\n' "${sigs[@]}"
+        if [ "${#sigs[@]}" -gt 0 ]; then
+            printf '%s\n' "${sigs[@]}"
+        fi
         printf '%s\n' "$d1"
         printf 'digests<<%s\n' "$d2"
         printf '%s\n' "${digests[@]}"
@@ -405,6 +461,11 @@ if [ -n "${GITHUB_OUTPUT-}" ]; then
             printf '%s\n' "${attestations[@]}"
         fi
         printf '%s\n' "$d3"
+        printf 'bundles<<%s\n' "$d4"
+        if [ "${#bundles[@]}" -gt 0 ]; then
+            printf '%s\n' "${bundles[@]}"
+        fi
+        printf '%s\n' "$d4"
     } >> "$GITHUB_OUTPUT"
 fi
 echo "signed ${#files[@]} file(s) with key $key_id"
@@ -422,9 +483,13 @@ if [ "$dry_run" = false ] && [ "$attach" = check ]; then
     fi
 fi
 
-all_attach=("${sigs[@]}")
-if [ "${#attestations[@]}" -gt 0 ]; then
-    all_attach+=("${attestations[@]}")
+if [ "$bundle" = true ]; then
+    all_attach=("${bundles[@]}")
+else
+    all_attach=("${sigs[@]}")
+    if [ "${#attestations[@]}" -gt 0 ]; then
+        all_attach+=("${attestations[@]}")
+    fi
 fi
 
 declare -A direct_asset_names=()
@@ -466,6 +531,9 @@ for i in "${!all_attach[@]}"; do
     if [[ "$encoded_base" == *.pqsig.oidc.json ]]; then
         asset_stem="${encoded_base%.pqsig.oidc.json}"
         asset_ext=".pqsig.oidc.json"
+    elif [[ "$encoded_base" == *.pqbundle ]]; then
+        asset_stem="${encoded_base%.pqbundle}"
+        asset_ext=".pqbundle"
     else
         asset_stem="${encoded_base%.pqsig}"
         asset_ext=".pqsig"
@@ -525,4 +593,8 @@ fi
 if ! gh_err="$(run_gh "${upload_cmd[@]}" 2>&1)"; then
     fail "could not attach signatures to release $tag: create the release before this step, or use upload: none. gh said: $gh_err"
 fi
-echo "attached ${#sigs[@]} signature(s) to release $tag"
+if [ "$bundle" = true ]; then
+    echo "attached ${#bundles[@]} bundle(s) to release $tag"
+else
+    echo "attached ${#sigs[@]} signature(s) to release $tag"
+fi

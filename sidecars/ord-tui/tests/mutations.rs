@@ -660,4 +660,99 @@ fn modals_sanitize_control_and_bidi_sequences() {
     let help_screen = render_to_string(&app);
     assert!(help_screen.contains("ord save --non-interactive"));
     assert!(help_screen.contains("ord log -r"));
+    assert!(help_screen.contains("ord op restore"));
+}
+
+#[test]
+fn oplog_tab_filters_previews_and_restores_operation_with_dry_run_confirm_and_cancel() {
+    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (ord, base, repo, _key_dir) = setup_repo("mut-oplog-restore");
+    let client = OrdClient::new(ord, repo.clone(), "5s".to_owned());
+    let mut app = App::new(client, None);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
+
+    // Create a second commit so we can restore back to the first save operation.
+    fs::write(repo.join("file.txt"), "base line\nsecond version\n").expect("write v2");
+    app.client.save("second commit", false).expect("save v2");
+
+    // Open Tab::Oplog via key '-'
+    send_key(&mut app, KeyCode::Char('-'));
+    assert_eq!(app.active_tab, Tab::Oplog);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
+    assert!(
+        app.oplog.operations.len() >= 2,
+        "expected at least 2 operations, got {}",
+        app.oplog.operations.len()
+    );
+    assert!(app.oplog_detail.is_some());
+
+    // Render Tab::Oplog and confirm details pane renders cleanly
+    let oplog_screen = render_to_string(&app);
+    assert!(oplog_screen.contains("Operation Log"));
+    assert!(oplog_screen.contains("Operation Details"));
+
+    // Find the older 'save' operation (the initial commit before second commit)
+    let older_save_idx = app
+        .oplog
+        .operations
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| op.op_type == "save")
+        .nth(1)
+        .map(|(idx, _)| idx)
+        .expect("expected at least two save operations");
+    for _ in 0..older_save_idx {
+        send_key(&mut app, KeyCode::Char('j'));
+    }
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
+
+    // 1. Trigger dry-run restore via 'R', verify modal content, and cancel with Esc (no mutation).
+    send_key(&mut app, KeyCode::Char('R'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
+    assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
+    let dry_run_screen = render_to_string(&app);
+    assert!(dry_run_screen.contains("Confirm Operation Restore"));
+    assert!(dry_run_screen.contains("Dry-Run Preview: ord op restore"));
+    assert!(dry_run_screen.contains("file.txt"));
+    send_key(&mut app, KeyCode::Esc);
+    assert!(app.modal.is_none());
+    assert_eq!(
+        fs::read_to_string(repo.join("file.txt")).unwrap(),
+        "base line\nsecond version\n",
+        "canceling op restore modal must not modify working copy"
+    );
+
+    // 2. Trigger dry-run restore via Enter and confirm with 'y'.
+    send_key(&mut app, KeyCode::Enter);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
+    assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
+    send_key(&mut app, KeyCode::Char('y'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
+    assert!(app.modal.is_none());
+    assert_eq!(
+        fs::read_to_string(repo.join("file.txt")).unwrap(),
+        "base line\n",
+        "confirmed op restore must restore working copy to target operation"
+    );
+    let banner = app.banner.as_ref().expect("info banner after op restore");
+    assert!(!banner.is_error, "unexpected error banner: {banner:?}");
+    assert!(
+        banner.message.contains("restored operation"),
+        "expected restored operation banner, got: {}",
+        banner.message
+    );
+
+    // 3. Filtering to zero matches and pressing 'R' guards cleanly without opening a modal.
+    send_key(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "no-such-op-type-xyz");
+    send_key(&mut app, KeyCode::Enter);
+    assert!(app.filtered_oplog_indices().is_empty());
+    send_key(&mut app, KeyCode::Char('R'));
+    assert!(app.modal.is_none());
+    assert!(app
+        .banner
+        .as_ref()
+        .is_some_and(|b| !b.is_error && b.message.contains("no operation selected")));
+
+    let _ = fs::remove_dir_all(&base);
 }

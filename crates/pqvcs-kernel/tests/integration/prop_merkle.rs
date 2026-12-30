@@ -4,7 +4,9 @@ use crate::strategies;
 
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::merkle::{leaf_hash, verify_consistency, verify_inclusion, MerkleTree};
-use proptest::prelude::*;
+use proptest::prelude::{
+    any, prop, prop_assert, prop_assert_eq, prop_assert_ne, proptest, ProptestConfig, Strategy,
+};
 use strategies::hash_algorithm;
 
 /// Between 0 and 300 distinct leaves. Each starts with its own position, so

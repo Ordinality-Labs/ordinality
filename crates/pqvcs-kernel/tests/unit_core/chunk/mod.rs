@@ -1,4 +1,4 @@
-use std::io::{self, Read as _};
+use std::io;
 
 use fastcdc::v2020::FastCDC;
 

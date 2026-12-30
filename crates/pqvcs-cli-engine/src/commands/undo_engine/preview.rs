@@ -13,7 +13,7 @@ use crate::commands::diff_core::{
     diff_path_entries, render_patches_styled, render_stat_entries_styled,
     render_stat_summary_styled, DiffChangeKind, FileDiff, PatchRenderMode,
 };
-use crate::commands::file_diff::{diff_text_lines, DEFAULT_CONTEXT_LINES};
+use crate::commands::file_diff::{diff_text_lines, WhitespaceOptions, DEFAULT_CONTEXT_LINES};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::term::Style;
@@ -106,7 +106,12 @@ fn diff_merge_plan(
         None => Vec::new(),
     };
     let merged_bytes = plan.merged.as_deref().unwrap_or(&[]);
-    let text_diff = diff_text_lines(&current_bytes, merged_bytes, DEFAULT_CONTEXT_LINES);
+    let text_diff = diff_text_lines(
+        &current_bytes,
+        merged_bytes,
+        DEFAULT_CONTEXT_LINES,
+        WhitespaceOptions::default(),
+    );
     let kind = plan.current.as_ref().map(|entry| entry.kind);
     let patch = if include_patch {
         let escaped = escape(&plan.path);

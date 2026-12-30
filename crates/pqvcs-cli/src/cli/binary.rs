@@ -151,6 +151,7 @@ pub fn run_binary() -> ExitCode {
             &cli,
             None,
             None,
+            None,
             presentation,
             startup.ui_prefs.pager,
             startup.resolved_ctx,

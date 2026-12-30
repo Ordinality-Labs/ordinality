@@ -793,7 +793,11 @@ pub(crate) fn parse_sid(text: &str) -> io::Result<Sid> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        classify_dir_attributes, current_process_sid, io, ptr, validate_sid_len, DirPrecheck, Sid,
+        ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT, INVALID_FILE_ATTRIBUTES, SECURITY_MAX_SID_SIZE,
+    };
     use std::mem::{align_of, size_of};
 
     #[test]
@@ -838,14 +842,12 @@ mod tests {
         let user2 = current_process_sid().unwrap();
         assert!(ptr::eq(user1, user2));
         assert_eq!(user1, user2);
-
-        let admin1 = builtin_administrators_sid().unwrap();
-        let admin2 = builtin_administrators_sid().unwrap();
+        let admin1 = super::builtin_administrators_sid().unwrap();
+        let admin2 = super::builtin_administrators_sid().unwrap();
         assert!(ptr::eq(admin1, admin2));
         assert_eq!(admin1, admin2);
-
-        let member1 = current_token_is_admin_member().unwrap();
-        let member2 = current_token_is_admin_member().unwrap();
+        let member1 = super::current_token_is_admin_member().unwrap();
+        let member2 = super::current_token_is_admin_member().unwrap();
         assert_eq!(member1, member2);
     }
 
@@ -855,7 +857,6 @@ mod tests {
         assert_copy::<Sid>();
         assert!(align_of::<Sid>() >= align_of::<u32>());
         assert!(size_of::<Sid>() >= SECURITY_MAX_SID_SIZE as usize);
-
         assert_eq!(
             validate_sid_len(0).unwrap_err().kind(),
             io::ErrorKind::InvalidData
@@ -870,8 +871,7 @@ mod tests {
                 .kind(),
             io::ErrorKind::InvalidData
         );
-
-        let everyone = parse_sid("S-1-1-0").unwrap();
+        let everyone = super::parse_sid("S-1-1-0").unwrap();
         let copy = everyone;
         assert_eq!(everyone, copy);
         assert!(everyone.byte_len() > 0 && everyone.byte_len() <= SECURITY_MAX_SID_SIZE as usize);

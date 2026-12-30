@@ -3,7 +3,15 @@ use pqvcs_kernel::crypto::KeyPair;
 #[cfg(target_os = "linux")]
 use pqvcs_kernel::error::ArtifactError;
 
-use super::*;
+#[cfg(unix)]
+use super::File;
+use super::{
+    fs, io, name_bytes, open_regular_file, plan, sign_batch, sign_one, sign_with_env_and_mode,
+    verify_artifact, BatchOut, BufReader, HashArg, OsString, OutputMode, Path, PathBuf, Plan,
+    Profile, SignArgs, ToolError, SIGNATURE_SUFFIX,
+};
+#[cfg(target_os = "linux")]
+use super::{write_and_place, ArtifactDigest, Canonical, OpenOptions, SignatureFile};
 
 fn args(force: bool) -> SignArgs {
     SignArgs {
@@ -22,6 +30,10 @@ fn args(force: bool) -> SignArgs {
         tlog_url: None,
         ca_bundle: None,
         profile: None,
+        bundle: false,
+        oidc_attestation: None,
+        revocation_file: None,
+        timestamp_token: None,
     }
 }
 

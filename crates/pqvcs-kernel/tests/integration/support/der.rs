@@ -3,8 +3,6 @@
 //! `integration/backend_malleability.rs` and the on-ramp Statement_ID property
 //! through `integration/support/mod.rs`.
 
-#![allow(dead_code)]
-
 use pqvcs_kernel::crypto::{Signature, MLDSA87_SIGNATURE_LEN};
 
 /// The P-384 group order n (FIPS 186-5 / SEC 2), big-endian.

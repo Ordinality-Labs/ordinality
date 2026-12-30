@@ -302,46 +302,6 @@ impl App {
         );
     }
 
-    pub(crate) fn open_resolve_take_picker(&mut self) {
-        let Some(conflict) = self.selected_conflict() else {
-            self.set_info("no active conflict selected");
-            return;
-        };
-        let path = conflict.path.clone();
-        let side_detail = |labels: &[&str], fallback_idx: usize| -> String {
-            conflict
-                .sides
-                .iter()
-                .find(|s| labels.iter().any(|l| s.label.eq_ignore_ascii_case(l)))
-                .or_else(|| conflict.sides.get(fallback_idx))
-                .map_or_else(|| "-".to_owned(), |s| s.display_summary())
-        };
-        let items = vec![
-            PickerItem {
-                label: "current (ours)".to_owned(),
-                detail: side_detail(&["current", "ours"], 0),
-                value: "current".to_owned(),
-            },
-            PickerItem {
-                label: "after (base)".to_owned(),
-                detail: side_detail(&["after", "base"], 1),
-                value: "after".to_owned(),
-            },
-            PickerItem {
-                label: "before (theirs)".to_owned(),
-                detail: side_detail(&["before", "theirs"], 2),
-                value: "before".to_owned(),
-            },
-        ];
-        self.modal = Some(ActiveModal::Picker(PickerModal {
-            title: " Resolve Conflict (--take) ".to_owned(),
-            subtitle: format!("Choose conflict side to keep for `{path}`:"),
-            items,
-            selected: 0,
-            action: PickerAction::ResolveTakeSide { path },
-        }));
-    }
-
     pub(crate) fn preview_resolve_mark_resolved(&mut self) {
         let Some(conflict) = self.selected_conflict() else {
             self.set_info("no active conflict selected");
@@ -369,6 +329,21 @@ impl App {
             RequestKind::RedoOpDryRun,
             " Loading Redo Preview ",
             "Running `ord redo --dry-run`...",
+        );
+    }
+
+    pub(crate) fn preview_op_restore_selected(&mut self) {
+        let Some(entry) = self.selected_op_entry() else {
+            self.set_info("no operation selected to restore");
+            return;
+        };
+        let op_id = entry.op_id.clone();
+        let short = short_id(&op_id, 12);
+        let message = format!("Running `ord op restore --dry-run -- {short}`...");
+        self.dispatch_modal_read(
+            RequestKind::OpRestoreDryRun { op_id },
+            " Loading Op Restore Preview ",
+            message,
         );
     }
 
@@ -519,10 +494,11 @@ impl App {
             PromptAction::PrCreateTitle { stack, draft } => {
                 self.handle_pr_create_title_submit(trimmed, stack, draft);
             }
+            _ => self.submit_ops_prompt(prompt),
         }
     }
 
-    fn submit_picker(&mut self, picker: PickerModal) {
+    pub(crate) fn submit_picker(&mut self, picker: PickerModal) {
         let Some(item) = picker.selected_item().cloned() else {
             return;
         };
@@ -560,11 +536,16 @@ impl App {
                     action: ConfirmAction::BranchDelete { name },
                 }));
             }
-            PickerAction::ResolveTakeSide { path } => {
+            PickerAction::ResolveTakeSide { path, hunk } => {
                 let side = item.value;
-                let message = format!("Running `ord resolve --take {side} --dry-run -- {path}`...");
+                let message = match hunk {
+                    Some(n) => format!(
+                        "Running `ord resolve --take {side} --hunk {n} --dry-run -- {path}`..."
+                    ),
+                    None => format!("Running `ord resolve --take {side} --dry-run -- {path}`..."),
+                };
                 self.dispatch_modal_read(
-                    RequestKind::ResolveTakeDryRun { path, side },
+                    RequestKind::ResolveTakeDryRun { path, side, hunk },
                     " Loading Resolve Preview ",
                     message,
                 );
@@ -574,6 +555,7 @@ impl App {
             | PickerAction::PrCreateMode) => {
                 self.handle_remote_picker_submit(action, item.value);
             }
+            other => self.submit_ops_picker(other, item),
         }
     }
 
@@ -668,11 +650,28 @@ impl App {
                     "Running `ord redo`...",
                 );
             }
-            ConfirmAction::ResolveTake { path, side } => {
-                let message = format!("Running `ord resolve --take {side} -- {path}`...");
+            ConfirmAction::OpRestore { op_id } => {
+                let message = format!("Running `ord op restore -- {}`...", short_id(&op_id, 12));
                 self.dispatch_write_mutation(
-                    RequestKind::ResolveTake { path, side },
-                    " Resolving Conflict ",
+                    RequestKind::OpRestore { op_id },
+                    " Restoring Operation ",
+                    message,
+                );
+            }
+            ConfirmAction::ResolveTake { path, side, hunk } => {
+                let message = match hunk {
+                    Some(n) => {
+                        format!("Running `ord resolve --take {side} --hunk {n} -- {path}`...")
+                    }
+                    None => format!("Running `ord resolve --take {side} -- {path}`..."),
+                };
+                self.dispatch_write_mutation(
+                    RequestKind::ResolveTake { path, side, hunk },
+                    if hunk.is_some() {
+                        " Resolving Hunk "
+                    } else {
+                        " Resolving Conflict "
+                    },
                     message,
                 );
             }
@@ -692,6 +691,7 @@ impl App {
             | ConfirmAction::PrReady { .. }) => {
                 self.execute_remote_confirm(action);
             }
+            other => self.execute_ops_confirm(other),
         }
     }
 
@@ -712,5 +712,33 @@ impl App {
             " Loading Abandon Preview ",
             message,
         );
+    }
+
+    /// Triggers a read-only dry-run preview for `ord undo --run <selected>` in the background.
+    pub fn preview_undo_selected_run(&mut self) {
+        let Some(run) = self.selected_agent_run() else {
+            self.set_info("no agent run selected");
+            return;
+        };
+        let run_id = run.run_id.clone();
+        let id = self.dispatch_modal_read(
+            RequestKind::UndoDryRun {
+                run_id: run_id.clone(),
+            },
+            " Loading Agent Undo Preview ",
+            format!("Running `ord undo --run {run_id} --dry-run`..."),
+        );
+        self.latest_undo_dry_run_req = Some(id);
+    }
+
+    pub(crate) fn dispatch_undo_run_confirm(&mut self, run_id: String) {
+        let label = format!("Running `ord undo --run {run_id} --yes`...");
+        if let Some(id) = self.dispatch_write_mutation(
+            RequestKind::UndoConfirm { run_id },
+            " Undoing Agent Run ",
+            label,
+        ) {
+            self.latest_undo_confirm_req = Some(id);
+        }
     }
 }

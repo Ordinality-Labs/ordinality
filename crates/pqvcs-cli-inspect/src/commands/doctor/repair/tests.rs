@@ -1,4 +1,4 @@
-use super::*;
+use super::{confirm_fix_in, CliError, PathBuf, PlannedRepair, RunContext};
 use crate::env::EnvGuard;
 use crate::keys::{AgentCredentials, AGENT_KEY_VAR, AGENT_RUN_VAR};
 use crate::term::Presentation;

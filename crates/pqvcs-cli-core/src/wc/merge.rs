@@ -414,7 +414,7 @@ fn diff_hunks(base: &[&[u8]], side: &[&[u8]]) -> Vec<DiffHunk> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{is_utf8_text, is_utf8_text_prefix, merge_text, MergeOutcome};
 
     #[test]
     fn non_overlapping_edits_merge_cleanly() {
@@ -566,16 +566,16 @@ b\n";
 
     #[test]
     fn contains_conflict_markers_detects_markers_without_markdown_false_positive() {
-        assert!(contains_conflict_markers(
+        assert!(super::contains_conflict_markers(
             b"ok\n<<<<<<< current\na\n||||||| after agent run\nb\n=======\nc\n>>>>>>> before agent run\n"
         ));
-        assert!(contains_conflict_markers(
+        assert!(super::contains_conflict_markers(
             b"<<<<<<< HEAD\na\n=======\nb\n>>>>>>> branch\n"
         ));
-        assert!(!contains_conflict_markers(
+        assert!(!super::contains_conflict_markers(
             b"Heading\n=======\nNormal text\n"
         ));
-        assert!(!contains_conflict_markers(b"clean file\n"));
+        assert!(!super::contains_conflict_markers(b"clean file\n"));
     }
 
     #[test]
@@ -601,21 +601,21 @@ b\n";
 
     #[test]
     fn nul_past_detection_window_is_text_and_inside_is_binary() {
-        let mut late = vec![b'a'; BINARY_DETECTION_WINDOW];
+        let mut late = vec![b'a'; super::BINARY_DETECTION_WINDOW];
         late.push(0);
-        assert!(!looks_binary(&late));
+        assert!(!super::looks_binary(&late));
         assert!(is_utf8_text(&late));
         assert!(is_utf8_text_prefix(&late, true));
-        let mut edge = vec![b'a'; BINARY_DETECTION_WINDOW - 1];
+        let mut edge = vec![b'a'; super::BINARY_DETECTION_WINDOW - 1];
         edge.push(0);
-        assert!(looks_binary(&edge));
+        assert!(super::looks_binary(&edge));
         assert!(!is_utf8_text(&edge));
         assert!(!is_utf8_text_prefix(&edge, true));
     }
 
     #[test]
     fn late_nul_files_merge_cleanly() {
-        let pad = "x\n".repeat(BINARY_DETECTION_WINDOW);
+        let pad = "x\n".repeat(super::BINARY_DETECTION_WINDOW);
         let base = format!("a\n{pad}b\0\nc\n");
         let ours = base.replacen("a\n", "A\n", 1);
         let theirs = base.replacen("c\n", "C\n", 1);

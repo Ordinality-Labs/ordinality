@@ -15,6 +15,7 @@ compile_error!(
 
 pub mod fixture;
 mod fixture_built;
+mod fixture_snapshot;
 pub mod git;
 pub mod git_in_process;
 pub mod lib_fixture;
@@ -26,7 +27,7 @@ mod test_dir;
 
 pub use parallel::{panic_text, run_parallel, run_property_shard, workers, workers_from};
 pub use rng::Rng;
-pub use test_dir::TestDir;
+pub use test_dir::{write_backdated, TestDir};
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -132,6 +133,17 @@ impl OrdHarness {
             dir,
             keys: Some(keys),
         }
+    }
+
+    /// Wraps an existing directory (whose lifetime is managed externally) as an
+    /// isolated [`OrdHarness`], creating `device-keys`, `sign-keys`, and `work`.
+    pub(crate) fn in_existing_dir(path: PathBuf) -> Self {
+        Self::with_dir(TestDir::persistent(path))
+    }
+
+    /// A fresh environment that uses the given read-only key directories.
+    pub(crate) fn with_key_dirs(name: &str, key_dir: PathBuf, sign_key_dir: PathBuf) -> Self {
+        Self::with_shared_keys(TestDir::new(name), (key_dir, sign_key_dir))
     }
 
     /// A fresh environment with a Device_Key already created in it, for
@@ -286,6 +298,17 @@ impl OrdHarness {
         self.run_in_process_in(&self.work(), args)
     }
 
+    /// Runs `ord` in-process in the harness's working directory with isolated
+    /// thread-local environment, injected in-memory standard input, and
+    /// captured stdout/stderr.
+    pub fn run_in_process_with_stdin<I, S>(&self, args: I, stdin: &[u8]) -> Output
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.run_in_process_inner(&self.work(), args, &[], Some(stdin))
+    }
+
     /// Runs `ord` in-process in `cwd` with the harness's isolated thread-local
     /// environment plus per-call `(key, Some(val) | None)` overrides.
     pub fn run_in_process_with_env<I, S>(
@@ -293,6 +316,20 @@ impl OrdHarness {
         cwd: &Path,
         args: I,
         extra_env: &[(&str, Option<&OsStr>)],
+    ) -> Output
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.run_in_process_inner(cwd, args, extra_env, None)
+    }
+
+    fn run_in_process_inner<I, S>(
+        &self,
+        cwd: &Path,
+        args: I,
+        extra_env: &[(&str, Option<&OsStr>)],
+        stdin: Option<&[u8]>,
     ) -> Output
     where
         I: IntoIterator<Item = S>,
@@ -311,7 +348,10 @@ impl OrdHarness {
                 None => guard.remove(name),
             }
         }
-        let result = pqvcs_cli::run_in_process(cwd, args);
+        let result = match stdin {
+            Some(bytes) => pqvcs_cli::run_in_process_with_stdin(cwd, args, bytes),
+            None => pqvcs_cli::run_in_process(cwd, args),
+        };
         drop(guard);
         in_process_to_output(result)
     }

@@ -3,8 +3,6 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use pqvcs_kernel::git::ObjectFormat;
-
 use pqvcs_cli_git::git::attributes::take_disk_attribute_reads;
 use pqvcs_cli_git::git::binary::Git;
 use pqvcs_cli_git::git::config::{AutoCrlf, Eol, GitConfig, RefStorage};
@@ -12,6 +10,7 @@ use pqvcs_cli_git::git::index::refresh::{
     refresh_zeroed_entries, stat_fields_from_mtime, TargetedRefresh,
 };
 use pqvcs_cli_git::git::MAX_ATTRIBUTES_FILE_BYTES;
+use pqvcs_kernel::git::ObjectFormat;
 
 struct Scratch {
     root: PathBuf,
@@ -121,6 +120,7 @@ fn make_cfg(autocrlf: AutoCrlf) -> GitConfig {
         name: None,
         email: None,
         editor: None,
+        commit_template: None,
         excludes_file: None,
         attributes_file: None,
         attributes_file_exists: false,
@@ -136,6 +136,7 @@ fn make_cfg(autocrlf: AutoCrlf) -> GitConfig {
         lfs_storage: None,
         hooks_path: None,
         partial_clone_remote: None,
+        partial_clone_filter: None,
         branch_remotes: std::collections::BTreeMap::new(),
         branch_merges: std::collections::BTreeMap::new(),
         remote_fetches: std::collections::BTreeMap::new(),

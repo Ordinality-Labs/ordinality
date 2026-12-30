@@ -252,6 +252,32 @@ pub fn record_save_commit(
     Ok(RecordedSave { op, now })
 }
 
+/// Stages the next working-copy change and updated view advancing the resolved
+/// attached branch (or `main`) to an already-persisted revision inside an
+/// existing object-store batch.
+#[allow(clippy::too_many_arguments)]
+pub fn stage_saved_revision_in_batch(
+    repo: &Repo,
+    idx: &OpIndex,
+    store: &dyn ObjectStore,
+    view: &View,
+    saved_revision: &ObjectId,
+    saved_change: &Change,
+    now: u64,
+) -> Result<(ObjectId, View), CliError> {
+    let attached = attached_sync_point_branch(repo, idx)?;
+    stage_saved_revision_with_next_tree(
+        store,
+        repo.workspace_name().as_bytes(),
+        view,
+        saved_revision,
+        saved_change.parents.first(),
+        &saved_change.tree,
+        &attached,
+        now,
+    )
+}
+
 /// Advances the resolved attached branch (or `main`) to an already-persisted
 /// revision, creates the next working-copy change, and appends `op_type::SAVE`.
 pub fn record_saved_revision(
@@ -263,18 +289,8 @@ pub fn record_saved_revision(
     saved_change: &Change,
     now: u64,
 ) -> Result<RecordedSave, CliError> {
-    let attached = attached_sync_point_branch(repo, idx)?;
     let (next, next_view) = repo.with_store_batch(|batch| {
-        stage_saved_revision_with_next_tree(
-            batch,
-            repo.workspace_name().as_bytes(),
-            view,
-            saved_revision,
-            saved_change.parents.first(),
-            &saved_change.tree,
-            &attached,
-            now,
-        )
+        stage_saved_revision_in_batch(repo, idx, batch, view, saved_revision, saved_change, now)
     })?;
     let op = record(
         repo,
@@ -316,13 +332,17 @@ pub fn stage_saved_revision_with_next_tree(
         branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
         branches.push((branch, saved_revision.clone()));
     }
-    let next_view = View::new_with_workspaces(
+    let next_view = View::new_with_tag_objects(
         view.default_working_copy().clone(),
         branches,
         view.tags().to_vec(),
         view.workspaces().to_vec(),
+        view.tag_objects().to_vec(),
     )?
     .with_workspace_revision(workspace_name, next.clone())?;
     store.put(&next_view.encode()?)?;
     Ok((next, next_view))
 }
+
+#[cfg(test)]
+mod tests;

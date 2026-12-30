@@ -1,6 +1,27 @@
 use pqvcs_cli_runtime::term::strip_ansi;
 
 use super::*;
+use crate::commands::file_diff::{
+    diff_text_lines, diff_text_words, TextDiff, WhitespaceOptions, DEFAULT_CONTEXT_LINES,
+};
+
+fn diff_lines_exact(before: &[u8], after: &[u8]) -> TextDiff {
+    diff_text_lines(
+        before,
+        after,
+        DEFAULT_CONTEXT_LINES,
+        WhitespaceOptions::default(),
+    )
+}
+
+fn diff_words_exact(before: &[u8], after: &[u8]) -> TextDiff {
+    diff_text_words(
+        before,
+        after,
+        DEFAULT_CONTEXT_LINES,
+        WhitespaceOptions::default(),
+    )
+}
 
 fn text_file_diff(path: &[u8], patch: &str) -> FileDiff {
     FileDiff {
@@ -52,11 +73,7 @@ fn patch_render_mode_resolves_from_terminal_pager_and_color() {
 
 #[test]
 fn raw_mode_preserves_crlf_and_backslashes_verbatim() {
-    let text_diff = crate::commands::file_diff::diff_text_lines(
-        b"ctx\\dir\r\nold\\path\r\n",
-        b"ctx\\dir\r\nnew\\path\r\n",
-        crate::commands::file_diff::DEFAULT_CONTEXT_LINES,
-    );
+    let text_diff = diff_lines_exact(b"ctx\\dir\r\nold\\path\r\n", b"ctx\\dir\r\nnew\\path\r\n");
     let patch = format!(
         "diff --ord a/win.txt b/win.txt\n--- a/win.txt\n+++ b/win.txt\n{}",
         text_diff.hunks
@@ -75,11 +92,7 @@ fn raw_mode_preserves_crlf_and_backslashes_verbatim() {
 fn terminal_sanitized_mode_escapes_ansi_crlf_bidi_and_backslashes_without_double_escaping() {
     let before = b"\tctx\\dir\r\n\x1b[31mold\r\n";
     let after = "\tctx\\dir\r\n\t\u{202e}new\\val\r\n".as_bytes();
-    let text_diff = crate::commands::file_diff::diff_text_lines(
-        before,
-        after,
-        crate::commands::file_diff::DEFAULT_CONTEXT_LINES,
-    );
+    let text_diff = diff_lines_exact(before, after);
     let patch = format!(
         "diff --ord a/msg.txt b/msg.txt\n--- a/msg.txt\n+++ b/msg.txt\n{}",
         text_diff.hunks
@@ -161,11 +174,7 @@ diff --ord a/lib.rs b/lib.rs
 
 #[test]
 fn intraline_preserves_no_newline_markers_and_escapes_ansi() {
-    let text_diff = crate::commands::file_diff::diff_text_lines(
-        b"hello \x1b[31mold\x1b[0m",
-        b"hello \x1b[31mnew\x1b[0m",
-        crate::commands::file_diff::DEFAULT_CONTEXT_LINES,
-    );
+    let text_diff = diff_lines_exact(b"hello \x1b[31mold\x1b[0m", b"hello \x1b[31mnew\x1b[0m");
     let patch = format!(
         "diff --ord a/msg.txt b/msg.txt\n--- a/msg.txt\n+++ b/msg.txt\n{}",
         text_diff.hunks
@@ -590,11 +599,7 @@ diff --ord a/add.txt b/add.txt
 fn side_by_side_aligns_cjk_emoji_combining_and_tabs_and_escapes_controls() {
     let before = "\t日本語😀old\x1b[31m\r\n\te\u{0301}tail\n".as_bytes();
     let after = "\t日本語😀new\u{202e}rtl\r\n\te\u{0301}tail\n".as_bytes();
-    let text_diff = crate::commands::file_diff::diff_text_lines(
-        before,
-        after,
-        crate::commands::file_diff::DEFAULT_CONTEXT_LINES,
-    );
+    let text_diff = diff_lines_exact(before, after);
     let patch = format!(
         "diff --ord a/uni.txt b/uni.txt\n--- a/uni.txt\n+++ b/uni.txt\n{}",
         text_diff.hunks
@@ -776,11 +781,7 @@ Binary files a/old.bin and b/new.bin differ
 fn unified_terminal_sanitized_strips_single_trailing_cr_on_crlf_lines_only() {
     let before = b"ctx\r\nold\rinner\r\ndouble\r\r\n\x1b[31mctl\r\neof_old\r";
     let after = b"ctx\r\nnew\rinner\r\ndouble\r\r\n\x1b[32mctl\r\neof_new\r";
-    let text_diff = crate::commands::file_diff::diff_text_lines(
-        before,
-        after,
-        crate::commands::file_diff::DEFAULT_CONTEXT_LINES,
-    );
+    let text_diff = diff_lines_exact(before, after);
     let patch = format!(
         "diff --ord a/win.txt b/win.txt\n--- a/win.txt\n+++ b/win.txt\n{}",
         text_diff.hunks
@@ -828,11 +829,7 @@ fn unified_terminal_sanitized_strips_single_trailing_cr_on_crlf_lines_only() {
 fn word_diff_strips_single_trailing_cr_on_crlf_lines_only() {
     let before = b"ctx line\r\nalpha old\r\nremoved whole\r\nmid\rinner\r\ndouble\r\r\neof_old\r";
     let after = b"ctx line\r\nalpha new\r\nadded whole\r\nmid\rinner2\r\ndouble\r\r\neof_new\r";
-    let text_diff = crate::commands::file_diff::diff_text_words(
-        before,
-        after,
-        crate::commands::file_diff::DEFAULT_CONTEXT_LINES,
-    );
+    let text_diff = diff_words_exact(before, after);
     let patch = format!(
         "diff --ord a/win.txt b/win.txt\n--- a/win.txt\n+++ b/win.txt\n{}",
         text_diff.hunks
@@ -874,10 +871,9 @@ fn word_diff_strips_single_trailing_cr_on_crlf_lines_only() {
     assert!(!plain.contains("whole\\x0d"), "{plain}");
 
     // Purely added and purely deleted CRLF lines (whole-line spans) also render without \x0d.
-    let whole_diff = crate::commands::file_diff::diff_text_words(
+    let whole_diff = diff_words_exact(
         b"keep\r\nonly_old\r\n",
         b"keep\r\nonly_new_1\r\nonly_new_2\r\n",
-        crate::commands::file_diff::DEFAULT_CONTEXT_LINES,
     );
     let whole_patch = format!(
         "diff --ord a/whole.txt b/whole.txt\n--- a/whole.txt\n+++ b/whole.txt\n{}",
@@ -916,11 +912,7 @@ fn side_by_side_strips_single_trailing_cr_and_preserves_full_pane_width() {
     let full_new = format!("{}N", "b".repeat(32));
     let before = format!("{full_ctx}\r\n{full_old}\r\nmid\rinner\r\ndouble\r\r\neof_bare\r");
     let after = format!("{full_ctx}\r\n{full_new}\r\nmid\rinner2\r\ndouble\r\r\neof_bare\r");
-    let text_diff = crate::commands::file_diff::diff_text_lines(
-        before.as_bytes(),
-        after.as_bytes(),
-        crate::commands::file_diff::DEFAULT_CONTEXT_LINES,
-    );
+    let text_diff = diff_lines_exact(before.as_bytes(), after.as_bytes());
     let patch = format!(
         "diff --ord a/win.txt b/win.txt\n--- a/win.txt\n+++ b/win.txt\n{}",
         text_diff.hunks

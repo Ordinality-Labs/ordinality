@@ -167,7 +167,7 @@ pub fn format_span_diagnostic(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{closest_match, format_span_diagnostic, levenshtein_bounded};
 
     #[test]
     fn levenshtein_and_closest_match_cover_typos_and_bounds() {

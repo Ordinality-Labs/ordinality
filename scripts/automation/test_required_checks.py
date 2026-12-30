@@ -15,6 +15,8 @@ try:
     from scripts.automation import test_workflow_permissions as wf_permissions
     from scripts.automation.harness_helpers import strip_yaml_scalar
     from scripts.automation.required_checks_support import (
+        assert_ruleset_apply_preflight_behavior,
+        assert_ruleset_plan_preflight_behavior,
         extract_job_property,
         extract_mergify_check_names,
         extract_mergify_conditions,
@@ -25,12 +27,16 @@ try:
         extract_trigger_types,
         extract_workflow_job_block,
         extract_workflow_job_ids,
+        extract_workflow_step_script,
         has_path_filters,
+        sample_compliant_ruleset as _sample_compliant_ruleset,
     )
     from scripts.automation.ruleset_sync import EXPECTED_REQUIRED_CHECKS
 except ModuleNotFoundError:
     from harness_helpers import strip_yaml_scalar
     from required_checks_support import (
+        assert_ruleset_apply_preflight_behavior,
+        assert_ruleset_plan_preflight_behavior,
         extract_job_property,
         extract_mergify_check_names,
         extract_mergify_conditions,
@@ -41,7 +47,9 @@ except ModuleNotFoundError:
         extract_trigger_types,
         extract_workflow_job_block,
         extract_workflow_job_ids,
+        extract_workflow_step_script,
         has_path_filters,
+        sample_compliant_ruleset as _sample_compliant_ruleset,
     )
     import ruleset_sync
     from ruleset_sync import EXPECTED_REQUIRED_CHECKS
@@ -296,8 +304,6 @@ class RequiredChecksContractTest(unittest.TestCase):
             )
             if job_id.startswith("windows_"):
                 expected_linker_hash = "steps.windows_linker.outputs.rustflags_hash"
-            elif job_id.startswith("linux_"):
-                expected_linker_hash = "steps.linux_linker.outputs.rustflags_hash"
             else:
                 expected_linker_hash = None
             if expected_linker_hash is not None:
@@ -388,7 +394,7 @@ class RequiredChecksContractTest(unittest.TestCase):
         ]
         self.assertEqual(len(bench_keys), 1)
         self.assertIn(pruner_hash, bench_keys[0])
-        self.assertIn("steps.linux_linker.outputs.rustflags_hash", bench_keys[0])
+        self.assertNotIn("steps.linux_linker.outputs.rustflags_hash", bench_keys[0])
         bench_restores = [
             match.group("value")
             for line in bench_block
@@ -396,7 +402,7 @@ class RequiredChecksContractTest(unittest.TestCase):
         ]
         self.assertTrue(bench_restores)
         self.assertIn(pruner_hash, bench_restores[0])
-        self.assertIn("steps.linux_linker.outputs.rustflags_hash", bench_restores[0])
+        self.assertNotIn("steps.linux_linker.outputs.rustflags_hash", bench_restores[0])
 
     def test_parsers_detect_filters_and_branch_styles(self) -> None:
         block_list_workflow = (
@@ -422,52 +428,6 @@ class RequiredChecksContractTest(unittest.TestCase):
             extract_job_property(job_block, "if"),
             "github.event.pull_request.draft == false",
         )
-
-
-def _sample_compliant_ruleset() -> dict:
-    return {
-        "id": ruleset_sync.DEFAULT_RULESET_ID,
-        "node_id": "RRS_example",
-        "name": "main",
-        "target": "branch",
-        "source_type": "Repository",
-        "source": ruleset_sync.DEFAULT_REPO,
-        "enforcement": "active",
-        "bypass_actors": [
-            {
-                "actor_id": 5,
-                "actor_type": "RepositoryRole",
-                "bypass_mode": "always",
-            }
-        ],
-        "conditions": {
-            "ref_name": {
-                "include": ["~DEFAULT_BRANCH"],
-                "exclude": [],
-            }
-        },
-        "rules": [
-            {"type": "deletion"},
-            {"type": "non_fast_forward"},
-            {
-                "type": "required_status_checks",
-                "parameters": {
-                    "strict_required_status_checks_policy": False,
-                    "do_not_enforce_on_create": False,
-                    "required_status_checks": [
-                        {
-                            "context": name,
-                            "integration_id": ruleset_sync.GITHUB_ACTIONS_INTEGRATION_ID,
-                        }
-                        for name in EXPECTED_REQUIRED_CHECKS
-                    ],
-                },
-            },
-        ],
-        "_links": {"self": {"href": "https://api.github.com/repos/danielrwhitaker/ordinality/rulesets/29454572"}},
-        "created_at": "2026-01-01T00:00:00Z",
-        "updated_at": "2026-12-20T00:00:00Z",
-    }
 
 
 class RulesetSyncContractTest(unittest.TestCase):
@@ -813,6 +773,41 @@ class RulesetSyncContractTest(unittest.TestCase):
             apply_text.index("--verify"),
             "apply job must run --verify after --apply",
         )
+
+    def test_ruleset_sync_workflow_plan_preflight_checks_remediation_environment(
+        self,
+    ) -> None:
+        text = RULESET_SYNC_WORKFLOW.read_text(encoding="utf-8")
+        plan_text = "\n".join(extract_workflow_job_block(text, "plan"))
+        preflight_name = "Check ruleset-remediation environment prerequisite"
+        self.assertIn(preflight_name, plan_text)
+        self.assertLess(
+            plan_text.index(preflight_name),
+            plan_text.index("Generate dry-run ruleset sync plan"),
+            "plan preflight must run before dry-run payload generation",
+        )
+        step_header, script = extract_workflow_step_script(plan_text, preflight_name)
+        self.assertIn("RULESET_AUDIT_TOKEN: ${{ secrets.RULESET_AUDIT_TOKEN }}", step_header)
+        self.assertIn("GITHUB_TOKEN: ${{ github.token }}", step_header)
+        self.assertNotIn("RULESET_SYNC_TOKEN", step_header)
+        self.assertNotIn("RULESET_SYNC_TOKEN", script)
+        assert_ruleset_plan_preflight_behavior(self, script)
+
+    def test_ruleset_sync_workflow_apply_preflight_checks_missing_token_with_setup_guidance(
+        self,
+    ) -> None:
+        text = RULESET_SYNC_WORKFLOW.read_text(encoding="utf-8")
+        apply_text = "\n".join(extract_workflow_job_block(text, "apply"))
+        preflight_name = "Verify RULESET_SYNC_TOKEN is configured"
+        self.assertIn(preflight_name, apply_text)
+        self.assertLess(
+            apply_text.index(preflight_name),
+            apply_text.index("Apply ruleset 29454572 updates"),
+            "apply token preflight must run before applying ruleset updates",
+        )
+        step_header, script = extract_workflow_step_script(apply_text, preflight_name)
+        self.assertIn("RULESET_SYNC_TOKEN: ${{ secrets.RULESET_SYNC_TOKEN }}", step_header)
+        assert_ruleset_apply_preflight_behavior(self, script)
 
     def test_cli_apply_dry_run_missing_token_requests_read_permission(self) -> None:
         stderr = io.StringIO()

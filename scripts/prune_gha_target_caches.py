@@ -2,44 +2,16 @@
 """Prune superseded GitHub Actions cache entries on `main` and stale PR refs.
 
 Queries the GitHub Actions Caches API via `gh api`, groups managed entries on
-the target git ref (default: `refs/heads/main`) across managed cache families:
-  - `rust-target-<lane>-<os>-<arch>-*`
-  - `v0-rust-<prefix>-<os>[-<arch>]-*` (`cargo-registry`, `shard`, `codeql`, `bench`)
-  - `cargo-registry-packed-<os>-<arch>-*`
-  - `codeql-rust-target-<os>-<arch>-*`
-  - `action-build`: `ord-verify-proof-build-<os>-<arch>-*`,
-    `ord-verify-proof-target-<os>-<arch>-*`, `pqvcs-sign-build-<os>-<arch>-*`,
-    `pqvcs-sign-target-<os>-<arch>-*`, and `pqvcs-build-firewall-<os>-<arch>-*`
-  - `cargo-deny-advisory-db-<os>-<arch>-*`
-  - `sentry-sidecar`: `sentry-sidecar-target-<os>-<arch>-*` and
-    `sentry-sidecar-cargo-registry-<os>-<arch>-*`
-  - `ord-tui-target-<os>-<arch>-*`
-  - `aws-lc-prefix-[v<N>-]<os>-<arch>-<version>-*`
-  - `aws-lc-primitive-boundary-<os>-<arch>-*`
-  - `sccache-gha-<os>-<arch>-*` (age-only expiration + LRU cap)
-  - `index-<scope>-*` (`buildkit-index`: Docker Buildx GHA manifest index keys; deduplicated per scope by default, or purged when `--buildkit-max-mib 0`)
-  - `buildkit-*` / `sha256:<hex>` / `blob-*-sha256:<hex>` (`buildkit-gha`: Docker Buildx GHA layer/cache-mount blobs; age-only expiration + LRU cap [default: 1024 MiB], or purged when `--buildkit-max-mib 0`)
-
-Keeps the newest `--keep` entry/entries per lane or prefix (default: 1),
-deletes all older superseded entries, and expires retained managed entries on
-the target ref whose `last_accessed_at` (falling back to `created_at`) exceeds
-`--main-max-age-days` (default: 5; 0 to disable). Also prunes all cache keys
-(including tool/toolchain caches) on `refs/pull/*/merge` when their pull
-request is closed or exceeds the configurable inactivity threshold
-(`--pr-max-age-days`, default: 3), immediately purges PR-scoped `sccache/*`,
-`ord-verify-proof-build-*`, and `pqvcs-sign-build-*` entries, deduplicates
-active managed non-age-only cache families on open pull requests to the newest
-`--keep` entry/entries per `(pr_number, family, group_key)`, and enforces a
-configurable LRU cap (`--pr-max-mib`, default: 512; 0 to disable) across
-remaining open-PR caches.
-
-Pinned tool and toolchain caches (`ord-verify-proof-toolchain-*`,
-`rust-toolchain-*`, `playwright-chromium-*`, `sccache-*`, `mold-*`,
-`cargo-deny-<os>-<arch>-<version>`, `gitleaks-cache-*`, `cargo-nextest-*`)
-on `refs/heads/main` are never modified.
+the target git ref (default: `refs/heads/main`) across managed cache families
+(`rust-target-*`, `v0-rust-*`, `cargo-registry-packed-*`, `codeql-rust-target-*`,
+`action-build`, `cargo-deny-advisory-db-*`, `sentry-sidecar`, `ord-tui-target-*`,
+`ord-mcp-target-*`, `aws-lc-prefix-*`, `aws-lc-primitive-boundary-*`,
+`sccache-gha-*`, `buildkit-index`, `buildkit-gha` [purged by default when
+`--buildkit-max-mib 0`]), keeps `--keep` newest per group, expires aged entries,
+and prunes closed/stale PR caches without modifying pinned tool caches on main.
 
 Usage:
-    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 512] [--buildkit-max-mib 1024] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 2] [--delete-delay-ms 250] [--max-deletes 200] [--dry-run]
+    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 512] [--buildkit-max-mib 0] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 2] [--delete-delay-ms 250] [--max-deletes 200] [--dry-run]
 """
 
 from __future__ import annotations
@@ -118,6 +90,10 @@ ORD_TUI_TARGET_KEY_RE = re.compile(
     r"^(ord-tui-target-(?:Linux|Windows|macOS)-[^-]+)-",
     re.IGNORECASE,
 )
+ORD_MCP_TARGET_KEY_RE = re.compile(
+    r"^(ord-mcp-target-(?:Linux|Windows|macOS)-[^-]+)-",
+    re.IGNORECASE,
+)
 ORD_REPLAY_KEY_RE = re.compile(
     r"^(ord-replay-(?:Linux|Windows|macOS)-[^-]+)-",
     re.IGNORECASE,
@@ -131,7 +107,7 @@ AWS_LC_PRIMITIVE_BOUNDARY_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 SCCACHE_GHA_KEY_RE = re.compile(r"^(sccache-gha-[^-]+-[^-]+)-")
-DEFAULT_BUILDKIT_MAX_MIB = 1024
+DEFAULT_BUILDKIT_MAX_MIB = 0
 BUILDKIT_INDEX_KEY_RE = re.compile(r"^index-(.+?)-v?\d+(?:-[^-#]+(?:#\d+)?|#\d+)?$")
 BUILDKIT_INDEX_V2_KEY_RE = re.compile(r"^index-(.+?)(?:-[0-9a-f]{8,})?#\d+$|^index-(.+?)-[0-9a-f]{8,}$")
 BUILDKIT_INDEX_KNOWN_SCOPES = frozenset({"appliance-container", "buildkit"})
@@ -166,6 +142,7 @@ FAMILY_ORDER = (
     "cargo-deny-advisory-db",
     "sentry-sidecar",
     "ord-tui-target",
+    "ord-mcp-target",
     "ord-replay",
     "aws-lc-prefix",
     "aws-lc-primitive-boundary",
@@ -196,12 +173,6 @@ class PrunePlan:
     kept: list[dict[str, Any]]
     to_delete: list[PruneAction]
     family_stats: dict[str, FamilyStats]
-
-
-def extract_lane_key(cache_key: str) -> str | None:
-    """Extract `rust-target-<lane>-<os>-<arch>` from a full target cache key."""
-    match = LANE_KEY_RE.match(cache_key)
-    return match.group(1) if match else None
 
 
 def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
@@ -245,6 +216,9 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     if cache_key.startswith("ord-tui-target-"):
         match = ORD_TUI_TARGET_KEY_RE.match(cache_key)
         return ("ord-tui-target", match.group(1)) if match else None
+    if cache_key.startswith("ord-mcp-target-"):
+        match = ORD_MCP_TARGET_KEY_RE.match(cache_key)
+        return ("ord-mcp-target", match.group(1)) if match else None
     if cache_key.startswith("ord-replay-"):
         match = ORD_REPLAY_KEY_RE.match(cache_key)
         return ("ord-replay", match.group(1)) if match else None
@@ -572,37 +546,6 @@ def plan_cache_pruning(
         if vals[0] > 0 or vals[2] > 0
     }
     return PrunePlan(kept=kept, to_delete=to_delete, family_stats=family_stats)
-
-
-def select_superseded_caches(
-    caches: list[dict[str, Any]],
-    *,
-    target_ref: str = "refs/heads/main",
-    keep: int = 1,
-    main_max_age_days: int = 5,
-    sccache_max_mib: int = 512,
-    buildkit_max_mib: int = DEFAULT_BUILDKIT_MAX_MIB,
-    pr_states: dict[int, str | None] | None = None,
-    pr_max_age_days: int = 3,
-    pr_max_mib: int = 512,
-    prune_stale_prs: bool = True,
-    now: datetime | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Partition matching managed caches into `(kept, to_delete)`."""
-    plan = plan_cache_pruning(
-        caches,
-        target_ref=target_ref,
-        keep=keep,
-        main_max_age_days=main_max_age_days,
-        sccache_max_mib=sccache_max_mib,
-        buildkit_max_mib=buildkit_max_mib,
-        pr_states=pr_states,
-        pr_max_age_days=pr_max_age_days,
-        pr_max_mib=pr_max_mib,
-        prune_stale_prs=prune_stale_prs,
-        now=now,
-    )
-    return plan.kept, [action.entry for action in plan.to_delete]
 
 
 def list_caches(

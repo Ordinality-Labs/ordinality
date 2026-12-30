@@ -9,7 +9,7 @@ use pqvcs_cli_test_support::{set_case_insensitive, stderr, stdout, OrdHarness};
 use pqvcs_kernel::record::op_type;
 
 fn init_no_git(name: &str) -> OrdHarness {
-    let ord = OrdHarness::new(name);
+    let ord = OrdHarness::shared(name);
     let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
     ord
@@ -209,7 +209,7 @@ fn track_oversized_file_snapshots_into_at_and_clears_status_hint() {
 #[test]
 fn check_ignore_verbose_and_json_report_provenance_read_only() {
     // Colocated Git repo so `.git/info/exclude` is active.
-    let ord = OrdHarness::new("file-check-ignore");
+    let ord = OrdHarness::shared("file-check-ignore");
     let init = ord.run_in_process(["init"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 

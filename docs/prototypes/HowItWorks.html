@@ -6,6 +6,7 @@
   <title>Ordinality — How It Works</title>
   <link rel="stylesheet" href="./tokens.css">
   <link rel="stylesheet" href="./walkthrough-chrome.css">
+  <link rel="stylesheet" href="./interactive-readouts.css">
 </head>
 <body class="ord-page">
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -184,17 +185,25 @@
           </aside>
 
           <div class="ord-inspector-feed">
-            <article class="action-card ord-action-card" data-type="human">
+            <article class="action-card ord-action-card" data-type="human" data-action-id="4092">
               <div class="ord-row-between ord-mono" style="font-size:11px;">
                 <span class="ord-text-secondary">#4092 · Human · Signed</span>
                 <span class="ord-text-muted">2m ago</span>
               </div>
               <p class="ord-body"><span class="ord-mono ord-text-cobalt">dan</span> saved &#34;Fix session cookie expiry check&#34;</p>
+              <div class="ord-row-wrap">
+                <button class="ord-btn ord-btn-sm hiw-detail-toggle" id="hiw-detail-4092-btn" type="button" aria-expanded="false" aria-controls="hiw-detail-4092">Inspect details</button>
+              </div>
+              <div class="hiw-inline-detail hidden" id="hiw-detail-4092" role="region" aria-label="Details for action 4092">
+                <div class="hiw-detail-row"><span class="ord-text-muted">Change ID</span><code class="ord-code">ord-change-4b20</code></div>
+                <div class="hiw-detail-row"><span class="ord-text-muted">Modified file</span><code class="ord-code">src/auth/cookie.rs (+6 -2)</code></div>
+                <div class="hiw-detail-row"><span class="ord-text-muted">Receipt</span><code class="ord-code">sha384:4d19a7c2...e14f · Verified offline</code></div>
+              </div>
             </article>
 
-            <article class="action-card ord-action-card ord-action-card--agent" data-type="agent">
+            <article class="action-card ord-action-card ord-action-card--agent" data-type="agent" data-action-id="4091">
               <div class="ord-row-between ord-mono" style="font-size:11px;">
-                <span class="ord-text-cobalt">#4091 · AI Run #8f2a · Quarantined</span>
+                <span class="ord-text-cobalt" id="hiw-4091-status-label">#4091 · AI Run #8f2a · Quarantined</span>
                 <span class="ord-text-muted">Authorized by dan</span>
               </div>
               <p class="ord-body"><span class="ord-mono ord-text-cobalt">agent/claude</span> modified 4 files in <code class="ord-code">src/auth/</code></p>
@@ -203,6 +212,7 @@
                 <div class="ord-text-del">- auth.ts: bypass legacy token check</div>
               </div>
               <div class="ord-row-wrap">
+                <button class="ord-btn ord-btn-sm ord-btn-primary" id="hiw-dry-run-4091-btn" type="button" aria-expanded="false" aria-controls="hiw-dry-run-4091">Preview Dry-Run Undo</button>
                 <a class="ord-btn ord-btn-sm ord-text-cobalt" href="index.html#action-log">
                   <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
                     <path d="M5.5 6.5L2.5 4l3-2.5M3 4h6.5a3.5 3.5 0 1 1 0 7H6"></path>
@@ -211,14 +221,37 @@
                 </a>
                 <a class="ord-btn ord-btn-sm" href="index.html#action-log">Open Full Action Log Inspector</a>
               </div>
+              <div class="hiw-inline-detail hidden" id="hiw-dry-run-4091" role="region" aria-label="Inline dry-run undo preview for run 8f2a">
+                <div class="ord-row-between ord-mono" style="font-size:11px;">
+                  <strong id="hiw-dry-run-4091-heading">Dry-run ready · ord undo --run 8f2a</strong>
+                  <span class="ord-text-muted">2 files restored, #4092 preserved</span>
+                </div>
+                <ul class="hiw-dry-run-list">
+                  <li><span class="hiw-op-tag">revert</span><code class="ord-code">src/auth/token.rs</code></li>
+                  <li><span class="hiw-op-tag">revert</span><code class="ord-code">src/auth/session.rs</code></li>
+                  <li><span class="hiw-op-tag hiw-op-tag--keep">preserve</span><span>#4092 Human Checkpoint (untouched)</span></li>
+                </ul>
+                <div class="ord-row-wrap">
+                  <button class="ord-btn ord-btn-sm ord-text-cobalt" id="hiw-apply-undo-4091-btn" type="button" aria-pressed="false">Apply Simulated Undo</button>
+                  <span class="ord-mono ord-text-ok" id="hiw-undo-4091-feedback" aria-live="polite" style="font-size:11px;"></span>
+                </div>
+              </div>
             </article>
 
-            <article class="action-card ord-action-card" data-type="human">
+            <article class="action-card ord-action-card" data-type="human" data-action-id="4090">
               <div class="ord-row-between ord-mono" style="font-size:11px;">
                 <span class="ord-text-cobalt">#4090 · .git Bridge · Synced</span>
                 <span class="ord-text-muted">14m ago</span>
               </div>
               <p class="ord-body">Imported existing Git history alongside <code class="ord-code">.git</code> via <code class="ord-code">ord git sync</code></p>
+              <div class="ord-row-wrap">
+                <button class="ord-btn ord-btn-sm hiw-detail-toggle" id="hiw-detail-4090-btn" type="button" aria-expanded="false" aria-controls="hiw-detail-4090">Inspect details</button>
+              </div>
+              <div class="hiw-inline-detail hidden" id="hiw-detail-4090" role="region" aria-label="Details for action 4090">
+                <div class="hiw-detail-row"><span class="ord-text-muted">Bridge command</span><code class="ord-code">ord git sync</code></div>
+                <div class="hiw-detail-row"><span class="ord-text-muted">Co-existence</span><span>Imported refs to <code class="ord-code">refs/ord/heads/main</code> with 0 <code class="ord-code">.git</code> mutations</span></div>
+                <div class="hiw-detail-row"><span class="ord-text-muted">Receipt</span><code class="ord-code">sha384:1a7b3c90...4e82 · Verified offline</code></div>
+              </div>
             </article>
           </div>
         </div>
@@ -231,20 +264,41 @@
           <h2 class="ord-h2">Post-quantum signatures, verified offline.</h2>
           <p class="ord-body">Composite ML-DSA-87 + ECDSA P-384 signing with SHA-384 object IDs (optional <code class="ord-code">--sha512</code>) and draft proof bundles checked via <code class="ord-code">ord proof verify</code>.</p>
         </div>
-        <div class="ord-grid-2">
-          <div class="ord-card">
-            <div class="ord-stack-sm">
-              <div class="ord-mono ord-text-cobalt" style="font-size:11px;font-weight:600;">DEFAULT PROFILE</div>
-              <h3 class="ord-h3">Composite Hybrid</h3>
-              <p class="ord-body-sm">Automatic ML-DSA-87 + ECDSA P-384 signatures on every local operation.</p>
-            </div>
+        <div class="ord-stack-md">
+          <div class="ord-grid-2" role="group" aria-label="Signature profile selectors">
+            <button type="button" class="ord-card ord-sig-profile-card is-active" data-sig-profile="hybrid" aria-pressed="true">
+              <span class="ord-stack-sm hiw-sig-card-inner">
+                <span class="ord-row-between">
+                  <span class="ord-mono ord-text-cobalt" style="font-size:11px;font-weight:600;">DEFAULT PROFILE</span>
+                  <span class="ord-badge-chip sig-active-badge">Active</span>
+                </span>
+                <span class="ord-h3 hiw-sig-card-title">Composite Hybrid</span>
+                <span class="ord-body-sm hiw-sig-card-desc">Automatic ML-DSA-87 + ECDSA P-384 signatures on every local operation.</span>
+              </span>
+            </button>
+            <button type="button" class="ord-card ord-sig-profile-card" data-sig-profile="strict" aria-pressed="false">
+              <span class="ord-stack-sm hiw-sig-card-inner">
+                <span class="ord-row-between">
+                  <span class="ord-mono ord-text-secondary" style="font-size:11px;font-weight:600;">STRICT FLAG</span>
+                  <span class="ord-badge-chip sig-active-badge hidden">Active</span>
+                </span>
+                <span class="ord-h3 hiw-sig-card-title">ML-DSA-87 Strict</span>
+                <span class="ord-body-sm hiw-sig-card-desc">Opt-in strict post-quantum mode configured with <code class="ord-code">ord init --strict</code>.</span>
+              </span>
+            </button>
           </div>
-          <div class="ord-card">
-            <div class="ord-stack-sm">
-              <div class="ord-mono ord-text-secondary" style="font-size:11px;font-weight:600;">STRICT FLAG</div>
-              <h3 class="ord-h3">ML-DSA-87 Strict</h3>
-              <p class="ord-body-sm">Opt-in strict post-quantum mode configured with <code class="ord-code">ord init --strict</code>.</p>
+
+          <div class="ord-card hiw-sig-panel" id="sig-profile-panel" role="region" aria-label="Selected signature profile details">
+            <div class="ord-row-between">
+              <span class="ord-mono ord-text-cobalt" id="sig-profile-title" style="font-size:12px;font-weight:600;">Composite Hybrid (ML-DSA-87 + ECDSA P-384)</span>
+              <button type="button" class="ord-btn ord-btn-sm" id="sig-profile-verify-btn">Run Offline Verification</button>
             </div>
+            <div class="hiw-sig-grid">
+              <div class="hiw-sig-kv"><span class="ord-text-muted">Init command</span><code class="ord-code" id="sig-profile-cmd">ord init</code></div>
+              <div class="hiw-sig-kv"><span class="ord-text-muted">Verify command</span><code class="ord-code" id="sig-profile-verify-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json</code></div>
+              <div class="hiw-sig-kv"><span class="ord-text-muted">Key &amp; signature sizes</span><code class="ord-code" id="sig-profile-sizes">ML-DSA-87 (2,592 B pub / 4,627 B sig) + ECDSA P-384 (97 B pub / 96 B sig)</code></div>
+            </div>
+            <pre class="hiw-sig-output" id="sig-profile-output" aria-live="polite">{ "profile": "id-MLDSA87-ECDSA-P384-SHA512", "verdict": "accepted", "exitCode": 0, "networkCalls": 0 }</pre>
           </div>
         </div>
       </section>
@@ -276,6 +330,7 @@
     </div>
   </footer>
 
+  <script src="./cli-envelope.js"></script>
   <script src="./live-announcer.js"></script>
   <script src="./aria-state.js"></script>
   <script>
@@ -385,6 +440,169 @@
           } else {
             window.OrdLiveAnnouncer.announceStatus('Offline verification details hidden.');
           }
+        }
+      });
+    }
+
+    // Inline detail toggles for #4092 and #4090 Action Log preview cards
+    document.querySelectorAll('.hiw-detail-toggle').forEach(function (btn) {
+      var targetId = btn.getAttribute('aria-controls');
+      var panel = targetId ? document.getElementById(targetId) : null;
+      if (!panel) return;
+      if (ariaState) {
+        ariaState.syncDisclosure(btn, panel, false);
+      }
+      btn.addEventListener('click', function () {
+        var willExpand = panel.classList.contains('hidden');
+        if (ariaState) {
+          ariaState.syncDisclosure(btn, panel, willExpand);
+        } else {
+          panel.classList.toggle('hidden', !willExpand);
+          btn.setAttribute('aria-expanded', willExpand ? 'true' : 'false');
+        }
+        btn.textContent = willExpand ? 'Hide details' : 'Inspect details';
+        if (window.OrdLiveAnnouncer) {
+          var card = btn.closest('.action-card');
+          var actionId = card ? card.getAttribute('data-action-id') : '';
+          window.OrdLiveAnnouncer.announceStatus(
+            willExpand
+              ? 'Expanded details for action #' + actionId + '.'
+              : 'Collapsed details for action #' + actionId + '.'
+          );
+        }
+      });
+    });
+
+    // Inline dry-run and simulated undo toggle for #4091
+    var dryRun4091Btn = document.getElementById('hiw-dry-run-4091-btn');
+    var dryRun4091Panel = document.getElementById('hiw-dry-run-4091');
+    var applyUndo4091Btn = document.getElementById('hiw-apply-undo-4091-btn');
+    var undo4091Feedback = document.getElementById('hiw-undo-4091-feedback');
+    var status4091Label = document.getElementById('hiw-4091-status-label');
+    var dryRun4091Heading = document.getElementById('hiw-dry-run-4091-heading');
+    var hiw4091Reverted = false;
+    if (dryRun4091Btn && dryRun4091Panel) {
+      if (ariaState) {
+        ariaState.syncDisclosure(dryRun4091Btn, dryRun4091Panel, false);
+      }
+      dryRun4091Btn.addEventListener('click', function () {
+        var willExpand = dryRun4091Panel.classList.contains('hidden');
+        if (ariaState) {
+          ariaState.syncDisclosure(dryRun4091Btn, dryRun4091Panel, willExpand);
+        } else {
+          dryRun4091Panel.classList.toggle('hidden', !willExpand);
+          dryRun4091Btn.setAttribute('aria-expanded', willExpand ? 'true' : 'false');
+        }
+        dryRun4091Btn.textContent = willExpand ? 'Hide Dry-Run Undo' : 'Preview Dry-Run Undo';
+        if (window.OrdLiveAnnouncer) {
+          window.OrdLiveAnnouncer.announceStatus(
+            willExpand
+              ? 'Opened inline dry-run undo preview for run #8f2a: 2 files restored, #4092 preserved.'
+              : 'Closed inline dry-run undo preview for run #8f2a.'
+          );
+        }
+      });
+    }
+    if (applyUndo4091Btn) {
+      applyUndo4091Btn.addEventListener('click', function () {
+        hiw4091Reverted = !hiw4091Reverted;
+        applyUndo4091Btn.setAttribute('aria-pressed', hiw4091Reverted ? 'true' : 'false');
+        applyUndo4091Btn.textContent = hiw4091Reverted ? 'Reset Simulated Undo' : 'Apply Simulated Undo';
+        if (status4091Label) {
+          status4091Label.textContent = hiw4091Reverted
+            ? '#4091 · AI Run #8f2a · Reverted (Simulated)'
+            : '#4091 · AI Run #8f2a · Quarantined';
+        }
+        if (dryRun4091Heading) {
+          dryRun4091Heading.textContent = hiw4091Reverted
+            ? 'Simulated undo applied · ord undo --run 8f2a'
+            : 'Dry-run ready · ord undo --run 8f2a';
+        }
+        var msg = hiw4091Reverted
+          ? 'OK: Simulated ord undo --run 8f2a (2 files restored, #4092 preserved).'
+          : 'Restored preview state for run #8f2a.';
+        if (undo4091Feedback) undo4091Feedback.textContent = msg;
+        if (window.OrdLiveAnnouncer) window.OrdLiveAnnouncer.announceStatus(msg);
+      });
+    }
+
+    // Interactive Under the Hood signature profile selectors
+    var sigProfiles = {
+      hybrid: {
+        title: 'Composite Hybrid (ML-DSA-87 + ECDSA P-384)',
+        cmd: 'ord init',
+        verifyCmd: 'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json',
+        sizes: 'ML-DSA-87 (2,592 B pub / 4,627 B sig) + ECDSA P-384 (97 B pub / 96 B sig)',
+        alg: 'id-MLDSA87-ECDSA-P384-SHA512'
+      },
+      strict: {
+        title: 'ML-DSA-87 Strict (Post-Quantum Only)',
+        cmd: 'ord init --strict',
+        verifyCmd: 'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json',
+        sizes: 'ML-DSA-87 only (2,592 B pub / 4,627 B sig · classical ECDSA disabled)',
+        alg: 'ML-DSA-87'
+      }
+    };
+    var activeSigProfile = 'hybrid';
+    var sigVerifyCount = 0;
+    var sigProfileCards = document.querySelectorAll('.ord-sig-profile-card');
+    function renderSigProfile(verified) {
+      var cfg = sigProfiles[activeSigProfile] || sigProfiles.hybrid;
+      var titleEl = document.getElementById('sig-profile-title');
+      var cmdEl = document.getElementById('sig-profile-cmd');
+      var verifyCmdEl = document.getElementById('sig-profile-verify-cmd');
+      var sizesEl = document.getElementById('sig-profile-sizes');
+      var outEl = document.getElementById('sig-profile-output');
+      if (titleEl) titleEl.textContent = cfg.title;
+      if (cmdEl) cmdEl.textContent = cfg.cmd;
+      if (verifyCmdEl) verifyCmdEl.textContent = cfg.verifyCmd;
+      if (sizesEl) sizesEl.textContent = cfg.sizes;
+      if (outEl) {
+        var verifyInput = {
+          accepted: true,
+          status: 'accepted',
+          code: 'OK',
+          profile: cfg.alg,
+          resource_budget: { max_envelope_bytes: 1048576, network_calls: 0 },
+          input: { version: 'v1', profile: cfg.alg, verified_checks: verified ? sigVerifyCount : 0 }
+        };
+        outEl.textContent = window.OrdCliEnvelope
+          ? window.OrdCliEnvelope.buildProofVerify(verifyInput)
+          : JSON.stringify({ schema: 'ordinality.cli.v1', command: 'proof verify', ok: true, data: verifyInput });
+      }
+    }
+    sigProfileCards.forEach(function (card) {
+      card.addEventListener('click', function () {
+        activeSigProfile = card.getAttribute('data-sig-profile') || 'hybrid';
+        if (ariaState) {
+          ariaState.syncPressedGroup(sigProfileCards, card, { activeClass: 'is-active' });
+        } else {
+          sigProfileCards.forEach(function (c) {
+            c.classList.toggle('is-active', c === card);
+            c.setAttribute('aria-pressed', c === card ? 'true' : 'false');
+          });
+        }
+        sigProfileCards.forEach(function (c) {
+          var badge = c.querySelector('.sig-active-badge');
+          if (badge) badge.classList.toggle('hidden', c !== card);
+        });
+        renderSigProfile(false);
+        if (window.OrdLiveAnnouncer) {
+          var cfg = sigProfiles[activeSigProfile] || sigProfiles.hybrid;
+          window.OrdLiveAnnouncer.announceStatus('Selected ' + cfg.title + ' signature profile.');
+        }
+      });
+    });
+    var sigVerifyBtn = document.getElementById('sig-profile-verify-btn');
+    if (sigVerifyBtn) {
+      sigVerifyBtn.addEventListener('click', function () {
+        sigVerifyCount += 1;
+        renderSigProfile(true);
+        if (window.OrdLiveAnnouncer) {
+          var cfg = sigProfiles[activeSigProfile] || sigProfiles.hybrid;
+          window.OrdLiveAnnouncer.announceStatus(
+            'Verified ' + cfg.title + ' offline (exitCode 0, 0 network calls).'
+          );
         }
       });
     }

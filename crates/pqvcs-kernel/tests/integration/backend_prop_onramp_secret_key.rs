@@ -4,7 +4,9 @@ use crate::strategies;
 
 use pqvcs_kernel::crypto::{verify_signature, SecretKey};
 use pqvcs_kernel::KernelError;
-use proptest::prelude::*;
+use proptest::prelude::{
+    any, prop, prop_assert, prop_assert_eq, prop_oneof, proptest, ProptestConfig, Strategy,
+};
 use proptest::sample::Index;
 use strategies::{exportable_key, secret_key_alg};
 

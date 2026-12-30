@@ -1,5 +1,7 @@
 //! Drift-checked wave landing for `ord merge --from-rehearsal <PATH> --wave <N>`.
 
+use std::io::{self, BufRead};
+
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -16,6 +18,7 @@ use super::integrate::{
 use super::merge::{
     apply_merge_plan_locked, render_merge_dry_run, resolve_active_base, MergeArgs, MergeOutcomePlan,
 };
+use super::message;
 use super::save::{attached_sync_point_branch, branch_to_move, print_snapshot_warnings};
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
@@ -57,11 +60,20 @@ pub fn merge_rehearsal_wave<F>(
 where
     F: Fn(&Repo, &OpIndex) -> Result<RehearsalWaveMerge, CliError>,
 {
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
     if args.dry_run {
-        return merge_rehearsal_wave_dry_run(args, ctx, verify);
+        return merge_rehearsal_wave_dry_run(args, ctx, &mut input, verify);
     }
     let key_store = crate::keys::device_key_store()?;
-    merge_rehearsal_wave_with_terminal(args, ctx, &key_store, ctx.stdin_is_interactive(), verify)
+    merge_rehearsal_wave_with_terminal_and_input(
+        args,
+        ctx,
+        &key_store,
+        ctx.stdin_is_interactive(),
+        &mut input,
+        verify,
+    )
 }
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY
@@ -78,19 +90,33 @@ pub fn merge_rehearsal_wave_with_terminal_for_test<F>(
 where
     F: Fn(&Repo, &OpIndex) -> Result<RehearsalWaveMerge, CliError>,
 {
-    merge_rehearsal_wave_with_terminal(args, ctx, key_store, is_terminal, verify)
+    let mut empty: &[u8] = &[];
+    merge_rehearsal_wave_with_terminal_and_input(
+        args,
+        ctx,
+        key_store,
+        is_terminal,
+        &mut empty,
+        verify,
+    )
 }
 
 fn merge_rehearsal_wave_dry_run<F>(
     args: &MergeArgs,
     ctx: &RunContext,
+    input: &mut dyn BufRead,
     verify: F,
 ) -> Result<(), CliError>
 where
     F: Fn(&Repo, &OpIndex) -> Result<RehearsalWaveMerge, CliError>,
 {
+    args.message.validate(false, "")?;
+    let explicit_message = message::read_message_source(&args.message, ctx, input)?;
     run_dry_run(ctx, args.force, "ord merge", |state| {
         let wave = verify(state.repo, state.idx)?;
+        let trailers = message::resolve_trailers(&args.message, state.repo)?;
+        let composed =
+            message::compose_message(explicit_message.as_deref().unwrap_or(""), &trailers);
         let view = state.effective_view()?;
         let plan = compute_wave_merge(
             state.repo,
@@ -98,32 +124,37 @@ where
             state.idx,
             &view,
             &wave,
-            args.message.as_deref(),
+            (!composed.is_empty()).then_some(composed.as_str()),
             true,
         )?;
         render_merge_dry_run(ctx, state.overlay, plan)
     })
 }
 
-fn merge_rehearsal_wave_with_terminal<F>(
+fn merge_rehearsal_wave_with_terminal_and_input<F>(
     args: &MergeArgs,
     ctx: &RunContext,
     key_store: &KeyStore,
     is_terminal: bool,
+    input: &mut dyn BufRead,
     verify: F,
 ) -> Result<(), CliError>
 where
     F: Fn(&Repo, &OpIndex) -> Result<RehearsalWaveMerge, CliError>,
 {
+    args.message.validate(false, "")?;
     if args.dry_run {
-        return merge_rehearsal_wave_dry_run(args, ctx, verify);
+        return merge_rehearsal_wave_dry_run(args, ctx, input, verify);
     }
 
-    let message = if args.message.is_none() && ctx.is_interactive(is_terminal) && !ctx.is_json() {
+    let explicit_message = message::read_message_source(&args.message, ctx, input)?;
+    let message = if explicit_message.is_none() && ctx.is_interactive(is_terminal) && !ctx.is_json()
+    {
         let (editor_spec, template) = {
             let repo = ctx.open_repo(LockMode::Read)?;
             super::bisect::refuse_bisect_in_progress(&repo)?;
             refuse_git_in_progress(&repo, args.force)?;
+            let _ = message::resolve_trailers(&args.message, &repo)?;
             let idx = super::open_index_read_only(&repo)?;
             let wave = verify(&repo, &idx)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
@@ -134,7 +165,7 @@ where
         // `repo` and its read lock are dropped before spawning the editor.
         Some(editor::prompt_message_with(&editor_spec, &template)?)
     } else {
-        args.message.clone()
+        explicit_message
     };
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -159,9 +190,19 @@ where
 
     let plan = (|| -> Result<MergeOutcomePlan, CliError> {
         let wave = verify(&repo, &idx)?;
+        let trailers = message::resolve_trailers(&args.message, &repo)?;
+        let composed = message::compose_message(message.as_deref().unwrap_or(""), &trailers);
         let view = load_current_view(repo.store(), &idx)?;
         repo.with_store_batch(|batch| {
-            compute_wave_merge(&repo, batch, &idx, &view, &wave, message.as_deref(), false)
+            compute_wave_merge(
+                &repo,
+                batch,
+                &idx,
+                &view,
+                &wave,
+                (!composed.is_empty()).then_some(composed.as_str()),
+                false,
+            )
         })
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
@@ -301,7 +342,7 @@ fn compute_wave_merge(
     for member_rev in &wave.member_revs {
         let mb = merge_base_tree(&mut cache, hash_alg, &wave.base_rev, member_rev)?;
         let member_tree = load_change(store, member_rev)?.tree;
-        let integrated = tree_merge::merge_trees_with_cache(
+        let integrated = tree_merge::merge_trees_deterministic(
             &mut cache,
             hash_alg,
             &mb,
@@ -320,7 +361,7 @@ fn compute_wave_merge(
         acc_tree = Some(match acc_tree {
             None => integrated.tree,
             Some(prev) => {
-                let merged = tree_merge::merge_trees_with_cache(
+                let merged = tree_merge::merge_trees_deterministic(
                     &mut cache,
                     hash_alg,
                     &wave.base_tree,
@@ -411,5 +452,6 @@ fn compute_wave_merge(
         created: vec![merge_id, next_wc_id],
         summary,
         conflicted_revs: Vec::new(),
+        auto_resolved_paths: Vec::new(),
     })
 }

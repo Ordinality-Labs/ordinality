@@ -62,7 +62,7 @@ pub(super) struct ResolvedStatusSnapshot<'a> {
     pub(super) current_entries: LazyCurrentEntries,
 }
 
-pub(super) fn scan_read_only(
+pub(crate) fn scan_read_only(
     repo: &Repo,
     idx: &OpIndex,
     overlay: &dyn ObjectStore,
@@ -193,6 +193,9 @@ pub(super) fn rescue_items(
     idx: &OpIndex,
     cache: &mut TreeCache<'_>,
 ) -> Result<Vec<RescueItem>, CliError> {
+    if !idx.has_rescue_ops() {
+        return Ok(Vec::new());
+    }
     let mut out = Vec::new();
     for op in idx.ops().iter().filter(|op| op.op_type == op_type::RESCUE) {
         for revision in &op.created {

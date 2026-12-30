@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::rc::Rc;
 
-use super::*;
+use super::{fs, read_marked, write_last_index_state, write_marked, GitId, ObjectFormat};
 use pqvcs_cli_git::git::atomic_write::TestRenameHookGuard;
 use pqvcs_cli_git::git::binary::test_support::TestDir;
 

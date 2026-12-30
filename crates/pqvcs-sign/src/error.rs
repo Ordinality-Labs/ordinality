@@ -175,6 +175,12 @@ pub enum ToolError {
     /// A Git signing or verification operation failed.
     #[error("git-signer: {0}")]
     GitSigner(String),
+    /// A `.pqbundle` file is unreadable, oversized, malformed, or incompatible.
+    #[error("bundle error: {0}")]
+    Bundle(String),
+    /// DSSE or in-toto attestation creation or verification failed.
+    #[error("attestation verification failed: {0}")]
+    Attestation(String),
 }
 
 impl ToolError {
@@ -209,6 +215,8 @@ impl ToolError {
             Self::TlogVerification(_) => "tlog_verification_failed",
             Self::SignerBackend(_) => "signer_backend_error",
             Self::GitSigner(_) => "git_signer_error",
+            Self::Bundle(_) => "bundle_error",
+            Self::Attestation(_) => "attestation_error",
         }
     }
 

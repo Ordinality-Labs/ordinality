@@ -144,3 +144,27 @@ pub(super) fn resolve_signer_kind_with_cached<'a>(
     };
     Ok((kind, verified))
 }
+pub(super) fn run_post_save_hooks(
+    ctx: &RunContext,
+    repo_root: &std::path::Path,
+    config: &crate::repo::Config,
+    signer_kind: crate::hooks::SignerKind,
+) {
+    match crate::hooks::has_post_save_hooks(repo_root, config) {
+        Ok(true) => {
+            if let Err(err) = crate::hooks::run_post_save(repo_root, config, signer_kind) {
+                ctx.write_warning(&err.to_string());
+            }
+        }
+        Ok(false) => {
+            crate::hooks::warn_skipped_tracked_hook(
+                repo_root,
+                config,
+                crate::hooks::HookStage::PostSave,
+            );
+        }
+        Err(err) => {
+            ctx.write_warning(&err.to_string());
+        }
+    }
+}

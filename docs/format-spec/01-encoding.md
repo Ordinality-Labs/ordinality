@@ -82,7 +82,7 @@ Every hashed or signed record starts with a tag of the form
 Tags are ASCII, contain no `0x00` before the terminator, and are permanent:
 a new layout gets a new version number, never a reused tag.
 
-The kernel defines 37 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encoding.rs`):
+The kernel defines 42 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encoding.rs`):
 
 | Tag (then `0x00`) | Hex of tag bytes, terminator included | Used for |
 | --- | --- | --- |
@@ -107,6 +107,9 @@ The kernel defines 37 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encodin
 | `pqvcs/view/v1` | `70717663732f766965772f763100` | [View](../m2/format.md) without lightweight tags (M2) |
 | `pqvcs/view/v2` | `70717663732f766965772f763200` | View with lightweight tags (`crates/pqvcs-kernel/src/history.rs`) |
 | `pqvcs/view/v3` | `70717663732f766965772f763300` | [View](../m2/format.md) with named secondary workspaces (`crates/pqvcs-kernel/src/history.rs`) |
+| `pqvcs/view/v4` | `70717663732f766965772f763400` | [View](../m2/format.md#pqvcsviewv4) with annotated/signed Tag object references (`crates/pqvcs-kernel/src/history.rs`) |
+| `pqvcs/tag/v1` | `70717663732f7461672f763100` | [Tag](../m2/format.md) native annotated or signed tag object (`crates/pqvcs-kernel/src/tag.rs`) |
+| `pqvcs/tag-sig/v1` | `70717663732f7461672d7369672f763100` | [Tag signature payload](../m2/format.md) canonical signing payload for native Tag signatures (`crates/pqvcs-kernel/src/tag.rs`) |
 | `pqvcs/conflict/v1` | `70717663732f636f6e666c6963742f763100` | [Conflict](../m2/format.md) (M2) |
 | `pqvcs/conflict/v2` | `70717663732f636f6e666c6963742f763200` | Multi-sided conflict (`crates/pqvcs-kernel/src/history.rs`) |
 | `pqvcs/storedrecord/v1` | `70717663732f73746f7265647265636f72642f763100` | [Stored_Record](../m2/format.md) container (M2) |
@@ -116,6 +119,7 @@ The kernel defines 37 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encodin
 | `pqvcs/gitsync/v1` | `70717663732f67697473796e632f763100` | [Git_Sync_Record](../m3/format.md) (M3) |
 | `pqvcs/gitsync/v2` | `70717663732f67697473796e632f763200` | [Git_Sync_Record](../m3/format.md) with per-workspace secondary `HEAD` states (`crates/pqvcs-kernel/src/git.rs`) |
 | `pqvcs/gitlink/v1` | `70717663732f6769746c696e6b2f763100` | [Git_Link](../m3/format.md) (M3) |
+| `pqvcs/gitpromisor/v1` | `70717663732f67697470726f6d69736f722f763100` | [Git_Promisor_Ref](../m3/format.md) deferred Git partial-clone promisor blob reference (`crates/pqvcs-kernel/src/git.rs`) |
 | `pqvcs/agent-change-warrant/v1` | `70717663732f6167656e742d6368616e67652d77617272616e742f763100` | [Agent change warrant](04-signed-records.md#410-agent-change-warrant) (M5) |
 | `pqvcs/hosted-policy-release/v2` | `70717663732f686f737465642d706f6c6963792d72656c656173652f763200` | [Hosted policy release](04-signed-records.md#411-hosted-policy-release) (M5) |
 | `pqvcs/hosted-policy-decision/v1` | `70717663732f686f737465642d706f6c6963792d6465636973696f6e2f763100` | [Hosted policy decision](04-signed-records.md#412-hosted-policy-decision) (M5) |
@@ -123,6 +127,7 @@ The kernel defines 37 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encodin
 | `pqvcs/tlog-checkpoint/v1` | `70717663732f746c6f672d636865636b706f696e742f763100` | [Transparency log checkpoint](../onramp/format.md#72-transparency-log-checkpoint-payload-pqvcstlog-checkpointv1) (on-ramp signed payload, raw without `SignedHeader`) |
 | `pqvcs/oidc-attestation/v1` | `70717663732f6f6964632d6174746573746174696f6e2f763100` | [OIDC ephemeral-key binding](../onramp/format.md#81-oidc-binding-payload-pqvcsoidc-attestationv1) (on-ramp signed payload, raw without `SignedHeader`) |
 | `pqvcs/revocation/v1` | `70717663732f7265766f636174696f6e2f763100` | [Revocation/rotation entry](../onramp/format.md#91-revocation-signing-payload-pqvcsrevocationv1) (on-ramp signed payload, raw without `SignedHeader`) |
+| `pqvcs/rekor-key-id/v1` | `70717663732f72656b6f722d6b65792d69642f763100` | [Rekor checkpoint key ID derivation](../onramp/format.md#731-rekor-leaf-hash-spki-log_id-and-key_id-derivation-pqvcsrekor-key-idv1) (on-ramp) |
 
 Because every hash input starts with a distinct tag, an encoding of one record
 type can never be read as, or collide by construction with, another record
@@ -199,7 +204,8 @@ The vector files under `crates/pqvcs-kernel/vectors/` share one text format:
 | `onramp/*.txt` | Artifact_Statements, Signature_Files, Secret_Key containers, and on-ramp tlog/OIDC/revocation payloads |
 | `history/tree.txt`, `history/change.txt`, `history/conflict.txt` | M2 Tree, Change and Conflict encodings |
 | `history/conflict-v2.txt` | MultiConflict v2 encodings (`pqvcs/conflict/v2`) |
-| `history/view.txt`, `history/view-v2.txt`, `history/view-v3.txt` | View v1, tagged View v2, and workspace View v3 encodings |
+| `history/view.txt`, `history/view-v2.txt`, `history/view-v3.txt`, `history/view-v4.txt` | View v1, tagged View v2, workspace View v3, and tag-object View v4 encodings |
+| `history/tag.txt` | Native Tag object (`pqvcs/tag/v1`) and Tag signing payload (`pqvcs/tag-sig/v1`) encodings |
 | `history/stored-record.txt`, `history/public-key.txt`, `history/operations.txt` | M2 Stored_Record, Public_Key_File and local operation chains |
 | `history/wc-state.txt` | WC_State local working-copy cache encodings (`pqvcs/wcstate/v1`) and optional on-disk Zstd framing (`\0ORDWC\x01`) |
 | `pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt` | Draft M2 packfile v1, packfile v2, Zstd packfile v3 (`ORDPACK\x03`), and LEB128 delta frames |

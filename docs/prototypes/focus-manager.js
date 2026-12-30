@@ -33,6 +33,16 @@
     'data-shelf-control',
     'data-workspace-name',
     'data-workspace-action',
+    'data-cap-step',
+    'data-ttl-step',
+    'data-hosted-ret-step',
+    'data-hosted-exp-step',
+    'data-branch-switch',
+    'data-branch-set',
+    'data-branch-del',
+    'data-tag-show',
+    'data-tag-verify',
+    'data-tag-del',
   ];
 
   var SINGLE_ATTR_PRIORITY = [
@@ -56,6 +66,16 @@
     'data-pr-number',
     'data-shelf-id',
     'data-workspace-name',
+    'data-cap-step',
+    'data-ttl-step',
+    'data-hosted-ret-step',
+    'data-hosted-exp-step',
+    'data-branch-switch',
+    'data-branch-set',
+    'data-branch-del',
+    'data-tag-show',
+    'data-tag-verify',
+    'data-tag-del',
   ];
 
   function escapeAttrValue(value) {
@@ -316,26 +336,46 @@
     };
   }
 
-  function findBestMatch(container, selector, snapshot) {
+  var FOCUSABLE_SELECTOR =
+    'a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
+
+  function findFirstFocusable(container) {
+    if (!container || typeof container.querySelectorAll !== 'function') {
+      return null;
+    }
+    var candidates = container.querySelectorAll(FOCUSABLE_SELECTOR);
+    for (var i = 0; i < candidates.length; i += 1) {
+      if (isFocusable(candidates[i])) {
+        return candidates[i];
+      }
+    }
+    return null;
+  }
+
+  function isMatchEligible(el, requireFocusable) {
+    return requireFocusable ? isFocusable(el) : isVisible(el);
+  }
+
+  function findBestMatch(container, selector, snapshot, requireFocusable) {
     var matches = container.querySelectorAll(selector);
-    var firstFocusable = null;
+    var firstEligible = null;
     for (var i = 0; i < matches.length; i += 1) {
       var candidate = matches[i];
-      if (!isFocusable(candidate)) {
+      if (!isMatchEligible(candidate, requireFocusable)) {
         continue;
       }
       if (snapshot.tagName && candidate.tagName === snapshot.tagName) {
         return candidate;
       }
-      if (!firstFocusable) {
-        firstFocusable = candidate;
+      if (!firstEligible) {
+        firstEligible = candidate;
       }
     }
-    return firstFocusable;
+    return firstEligible;
   }
 
-  function findReplacement(container, snapshot, options) {
-    if (options && typeof options.resolveTarget === 'function') {
+  function findMatch(container, snapshot, options, requireFocusable) {
+    if (requireFocusable && options && typeof options.resolveTarget === 'function') {
       var customTarget = options.resolveTarget(container, snapshot);
       if (customTarget && isFocusable(customTarget)) {
         return customTarget;
@@ -345,7 +385,7 @@
     if (options && typeof options.getKey === 'function' && snapshot.key !== null && snapshot.key !== undefined) {
       var allEls = container.querySelectorAll('*');
       for (var k = 0; k < allEls.length; k += 1) {
-        if (options.getKey(allEls[k], container) === snapshot.key && isFocusable(allEls[k])) {
+        if (options.getKey(allEls[k], container) === snapshot.key && isMatchEligible(allEls[k], requireFocusable)) {
           return allEls[k];
         }
       }
@@ -361,13 +401,13 @@
         '"][data-row-action="' +
         escapeAttrValue(attrs['data-row-action']) +
         '"]';
-      var rowActionMatch = findBestMatch(container, selector, snapshot);
+      var rowActionMatch = findBestMatch(container, selector, snapshot, requireFocusable);
       if (rowActionMatch) {
         return rowActionMatch;
       }
     } else if (attrs['data-change-id'] !== undefined) {
       selector = '[data-change-id="' + escapeAttrValue(attrs['data-change-id']) + '"]';
-      var changeMatch = findBestMatch(container, selector, snapshot);
+      var changeMatch = findBestMatch(container, selector, snapshot, requireFocusable);
       if (changeMatch) {
         return changeMatch;
       }
@@ -380,7 +420,7 @@
         '"] [data-hunk-action="' +
         escapeAttrValue(attrs['data-hunk-action']) +
         '"]';
-      var hunkActionMatch = findBestMatch(container, selector, snapshot);
+      var hunkActionMatch = findBestMatch(container, selector, snapshot, requireFocusable);
       if (hunkActionMatch) {
         return hunkActionMatch;
       }
@@ -393,7 +433,7 @@
         '"][data-cli-action="' +
         escapeAttrValue(attrs['data-cli-action']) +
         '"]';
-      var cliActionMatch = findBestMatch(container, selector, snapshot);
+      var cliActionMatch = findBestMatch(container, selector, snapshot, requireFocusable);
       if (cliActionMatch) {
         return cliActionMatch;
       }
@@ -406,7 +446,7 @@
         '"][data-shelf-control="' +
         escapeAttrValue(attrs['data-shelf-control']) +
         '"]';
-      var shelfControlMatch = findBestMatch(container, selector, snapshot);
+      var shelfControlMatch = findBestMatch(container, selector, snapshot, requireFocusable);
       if (shelfControlMatch) {
         return shelfControlMatch;
       }
@@ -419,7 +459,7 @@
         '"][data-workspace-action="' +
         escapeAttrValue(attrs['data-workspace-action']) +
         '"]';
-      var workspaceActionMatch = findBestMatch(container, selector, snapshot);
+      var workspaceActionMatch = findBestMatch(container, selector, snapshot, requireFocusable);
       if (workspaceActionMatch) {
         return workspaceActionMatch;
       }
@@ -429,7 +469,7 @@
       var attrName = SINGLE_ATTR_PRIORITY[i];
       if (attrs[attrName] !== undefined) {
         selector = '[' + attrName + '="' + escapeAttrValue(attrs[attrName]) + '"]';
-        var attrMatch = findBestMatch(container, selector, snapshot);
+        var attrMatch = findBestMatch(container, selector, snapshot, requireFocusable);
         if (attrMatch) {
           return attrMatch;
         }
@@ -438,12 +478,64 @@
 
     if (snapshot.id) {
       var byId = global.document ? global.document.getElementById(snapshot.id) : null;
-      if (byId && container.contains(byId) && isFocusable(byId)) {
+      if (byId && container.contains(byId) && isMatchEligible(byId, requireFocusable)) {
         return byId;
       }
     }
 
     return null;
+  }
+
+  function findReplacement(container, snapshot, options) {
+    return findMatch(container, snapshot, options, true);
+  }
+
+  function findNearestFocusableInGroup(group, referenceEl) {
+    if (!group || typeof group.querySelectorAll !== 'function') {
+      return null;
+    }
+    var nodes = group.querySelectorAll('*');
+    var refIdx = -1;
+    for (var i = 0; i < nodes.length; i += 1) {
+      if (nodes[i] === referenceEl) {
+        refIdx = i;
+        break;
+      }
+    }
+    var best = null;
+    var bestDist = Infinity;
+    for (var j = 0; j < nodes.length; j += 1) {
+      var candidate = nodes[j];
+      if (candidate === referenceEl || !isFocusable(candidate)) {
+        continue;
+      }
+      var dist = refIdx === -1 ? j : Math.abs(j - refIdx);
+      if (dist < bestDist) {
+        best = candidate;
+        bestDist = dist;
+      }
+    }
+    return best;
+  }
+
+  function findDisabledControlFallback(container, snapshot, options) {
+    var matchedEl = findMatch(container, snapshot, options, false);
+    if (matchedEl) {
+      var stepperGroup = typeof matchedEl.closest === 'function' ? matchedEl.closest('.inline-stepper') : null;
+      var group =
+        stepperGroup && container.contains(stepperGroup)
+          ? stepperGroup
+          : matchedEl.parentElement && container.contains(matchedEl.parentElement)
+            ? matchedEl.parentElement
+            : null;
+      if (group) {
+        var nearestSibling = findNearestFocusableInGroup(group, matchedEl);
+        if (nearestSibling) {
+          return nearestSibling;
+        }
+      }
+    }
+    return findFirstFocusable(container);
   }
 
   function resolveCandidateList(candidates) {
@@ -501,6 +593,28 @@
     return null;
   }
 
+  function focusContainer(container, options) {
+    if (!container) {
+      return null;
+    }
+    var opts = options || {};
+    return moveFocusSafely(
+      [
+        opts.focusTarget,
+        function () {
+          return findFirstFocusable(container);
+        },
+        function () {
+          if (!container.hasAttribute('tabindex')) {
+            container.setAttribute('tabindex', '-1');
+          }
+          return container;
+        },
+      ],
+      opts
+    );
+  }
+
   function preserveFocus(container, renderFn, options) {
     if (typeof renderFn !== 'function') {
       return null;
@@ -544,12 +658,19 @@
       }
     }
 
+    var builtInFallback = findDisabledControlFallback(container, snapshot, options);
+    if (builtInFallback && focusElement(builtInFallback, options)) {
+      return builtInFallback;
+    }
+
     return null;
   }
 
   global.OrdFocusManager = {
     preserveFocus: preserveFocus,
     moveFocusSafely: moveFocusSafely,
+    focusContainer: focusContainer,
+    findFirstFocusable: findFirstFocusable,
     isFocusable: isFocusable,
   };
 })(window);

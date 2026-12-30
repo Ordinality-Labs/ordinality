@@ -91,12 +91,16 @@ fn follow_query<'a>(
         stat: false,
         name_status: false,
         patch: false,
+        no_patch: false,
         patch_mode: PatchRenderMode::Raw,
+        whitespace: pqvcs_cli_engine::commands::diff_core::WhitespaceOptions::default(),
         reverse,
         follow: true,
         find_renames: None,
+        show_signature: false,
         json,
         paths,
+        line_ranges: &[],
     }
 }
 
@@ -177,38 +181,50 @@ fn log_follow_tracks_three_step_chained_renames_in_lazy_and_eager_modes() {
     let paths = vec![vec![b"d.rs".to_vec()]];
     let mut listing = Listing::open(&f.repo, &f.idx, |_| None).unwrap();
 
-    // 1. Lazy streaming mode (default forward text).
+    // 1. Lazy streaming mode (default forward text) shows commits plus rename transitions.
     let lazy_out = listing
         .revisions(&follow_query(&paths, None, false, false))
         .unwrap();
     let lazy_lines: Vec<&str> = lazy_out.lines().collect();
-    assert_eq!(lazy_lines.len(), 6, "output:\n{lazy_out}");
+    assert_eq!(lazy_lines.len(), 9, "output:\n{lazy_out}");
     assert!(lazy_lines[0].contains("c7 edit d.rs"));
     assert!(lazy_lines[1].contains("c6 exact rename c->d"));
-    assert!(lazy_lines[2].contains("c5 fuzzy rename b->c"));
-    assert!(lazy_lines[3].contains("c3 exact rename a->b"));
-    assert!(lazy_lines[4].contains("c2 edit a.rs"));
-    assert!(lazy_lines[5].contains("c1 create a.rs"));
+    assert_eq!(lazy_lines[2], "  R c.rs -> d.rs");
+    assert!(lazy_lines[3].contains("c5 fuzzy rename b->c"));
+    assert_eq!(lazy_lines[4], "  R b.rs -> c.rs");
+    assert!(lazy_lines[5].contains("c3 exact rename a->b"));
+    assert_eq!(lazy_lines[6], "  R a.rs -> b.rs");
+    assert!(lazy_lines[7].contains("c2 edit a.rs"));
+    assert!(lazy_lines[8].contains("c1 create a.rs"));
     assert!(!lazy_out.contains("c4 unrelated"));
 
-    // 2. Bounded `-n 3` in lazy mode stops after 3 matching commits.
+    // 2. Bounded `-n 3` in lazy mode stops after 3 matching commits (with 2 rename detail lines).
     let mut bounded_q = follow_query(&paths, None, false, false);
     bounded_q.limit = 3;
     let bounded_out = listing.revisions(&bounded_q).unwrap();
     let bounded_lines: Vec<&str> = bounded_out.lines().collect();
-    assert_eq!(bounded_lines.len(), 3, "output:\n{bounded_out}");
+    assert_eq!(bounded_lines.len(), 5, "output:\n{bounded_out}");
     assert!(bounded_lines[0].contains("c7 edit d.rs"));
     assert!(bounded_lines[1].contains("c6 exact rename c->d"));
-    assert!(bounded_lines[2].contains("c5 fuzzy rename b->c"));
+    assert_eq!(bounded_lines[2], "  R c.rs -> d.rs");
+    assert!(bounded_lines[3].contains("c5 fuzzy rename b->c"));
+    assert_eq!(bounded_lines[4], "  R b.rs -> c.rs");
 
-    // 3. Eager mode via `--reverse`.
+    // 3. Eager mode via `--reverse` shows commits oldest-first with rename detail lines.
     let rev_out = listing
         .revisions(&follow_query(&paths, Some("all()"), true, false))
         .unwrap();
     let rev_lines: Vec<&str> = rev_out.lines().collect();
-    assert_eq!(rev_lines.len(), 6, "output:\n{rev_out}");
+    assert_eq!(rev_lines.len(), 9, "output:\n{rev_out}");
     assert!(rev_lines[0].contains("c1 create a.rs"));
-    assert!(rev_lines[5].contains("c7 edit d.rs"));
+    assert!(rev_lines[1].contains("c2 edit a.rs"));
+    assert!(rev_lines[2].contains("c3 exact rename a->b"));
+    assert_eq!(rev_lines[3], "  R a.rs -> b.rs");
+    assert!(rev_lines[4].contains("c5 fuzzy rename b->c"));
+    assert_eq!(rev_lines[5], "  R b.rs -> c.rs");
+    assert!(rev_lines[6].contains("c6 exact rename c->d"));
+    assert_eq!(rev_lines[7], "  R c.rs -> d.rs");
+    assert!(rev_lines[8].contains("c7 edit d.rs"));
 
     // 4. Eager mode via `--json --name-status`.
     let mut json_q = follow_query(&paths, None, false, true);
@@ -240,13 +256,15 @@ fn log_follow_tracks_three_step_chained_renames_in_lazy_and_eager_modes() {
     assert_eq!(c6_file0["old_path"].as_str(), Some("c.rs"));
 
     // 5. High threshold `-M 99` stops at fuzzy rename c5 (cannot cross b.rs -> c.rs).
+    // Only c6 (exact rename c.rs -> d.rs) emits a rename detail line.
     let mut strict_q = follow_query(&paths, None, false, false);
     strict_q.find_renames = Some(99);
     let strict_out = listing.revisions(&strict_q).unwrap();
     let strict_lines: Vec<&str> = strict_out.lines().collect();
-    assert_eq!(strict_lines.len(), 3, "output:\n{strict_out}");
+    assert_eq!(strict_lines.len(), 4, "output:\n{strict_out}");
     assert!(strict_out.contains("c7 edit d.rs"));
     assert!(strict_out.contains("c6 exact rename c->d"));
+    assert!(strict_out.contains("  R c.rs -> d.rs"));
     assert!(strict_out.contains("c5 fuzzy rename b->c"));
     assert!(!strict_out.contains("c3 exact rename a->b"));
 }
@@ -319,9 +337,13 @@ fn log_follow_rejects_zero_paths_multiple_paths_and_ops() {
         stat: false,
         name_status: false,
         patch: false,
+        whitespace: crate::commands::diff::DiffWhitespaceArgs::default(),
+        no_patch: false,
+        line_ranges: vec![],
         reverse: false,
         follow: true,
         find_renames: None,
+        show_signature: false,
         paths: vec![],
     };
 
@@ -351,4 +373,132 @@ fn log_follow_rejects_zero_paths_multiple_paths_and_ops() {
     };
     let err_ops = log(&ops, &ctx).unwrap_err();
     assert!(matches!(err_ops, CliError::InvalidUsage(_)), "{err_ops:?}");
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && bytes.get(i + 1) == Some(&b'[') {
+            i += 2;
+            while i < bytes.len() && !bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+        } else {
+            let ch = s[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+#[test]
+fn log_follow_shows_rename_lines_in_graph_mode_and_omits_them_for_custom_template() {
+    use crate::prefs::LogTemplate;
+
+    let (f, _revs) = build_chained_rename_fixture();
+    let paths = vec![vec![b"d.rs".to_vec()]];
+    let mut listing = Listing::open(&f.repo, &f.idx, |_| None).unwrap();
+
+    // 1. Streaming graph mode (`no_graph = false`).
+    let mut stream_graph = follow_query(&paths, None, false, false);
+    stream_graph.no_graph = false;
+    let sg_out = listing.revisions(&stream_graph).unwrap();
+    assert!(sg_out.contains("R c.rs -> d.rs"), "output:\n{sg_out}");
+    assert!(sg_out.contains("R b.rs -> c.rs"), "output:\n{sg_out}");
+    assert!(sg_out.contains("R a.rs -> b.rs"), "output:\n{sg_out}");
+
+    // 2. Eager graph mode (`--reverse`, `no_graph = false`).
+    let mut eager_graph = follow_query(&paths, Some("all()"), true, false);
+    eager_graph.no_graph = false;
+    let eg_out = listing.revisions(&eager_graph).unwrap();
+    assert!(eg_out.contains("R a.rs -> b.rs"), "output:\n{eg_out}");
+    assert!(eg_out.contains("R b.rs -> c.rs"), "output:\n{eg_out}");
+    assert!(eg_out.contains("R c.rs -> d.rs"), "output:\n{eg_out}");
+
+    // 3. Custom `--template` must NOT inject default rename detail lines (both streaming & eager).
+    let tpl = LogTemplate::parse("{description}").unwrap();
+    let mut stream_tpl = follow_query(&paths, None, false, false);
+    stream_tpl.template = Some(&tpl);
+    let st_out = listing.revisions(&stream_tpl).unwrap();
+    assert_eq!(st_out.lines().count(), 6, "output:\n{st_out}");
+    assert!(!st_out.contains("R c.rs -> d.rs"), "output:\n{st_out}");
+
+    let mut eager_tpl = follow_query(&paths, Some("all()"), true, false);
+    eager_tpl.template = Some(&tpl);
+    let et_out = listing.revisions(&eager_tpl).unwrap();
+    assert_eq!(et_out.lines().count(), 6, "output:\n{et_out}");
+    assert!(!et_out.contains("R c.rs -> d.rs"), "output:\n{et_out}");
+
+    // 4. `--name-status` must not emit duplicate rename lines.
+    let mut ns_q = follow_query(&paths, None, false, false);
+    ns_q.name_status = true;
+    let ns_out = listing.revisions(&ns_q).unwrap();
+    assert_eq!(
+        ns_out.matches("R c.rs -> d.rs").count(),
+        1,
+        "output:\n{ns_out}"
+    );
+}
+
+#[test]
+fn log_follow_rename_lines_escape_control_bytes_and_preserve_ansi_parity() {
+    use crate::display::escape;
+
+    let mut f = fixture();
+    let root = init(&mut f);
+    let b1 = put_blob(f.repo.store(), b"l1\nl2\nl3\nl4\n");
+    let old_name = b"old\x1b[31m\xff.rs".to_vec();
+    let new_name = b"new\x07.rs".to_vec();
+    let t1 = put_tree(f.repo.store(), &[(&old_name, EntryKind::File, &b1)]);
+    let r1 = commit(&mut f, &root, &t1, "create weird", 1_000, 1);
+
+    let t2 = put_tree(f.repo.store(), &[(&new_name, EntryKind::File, &b1)]);
+    let _r2 = commit(&mut f, &r1, &t2, "rename weird", 2_000, 2);
+
+    let paths = vec![vec![new_name.clone()]];
+    let expected_rename = format!("  R {} -> {}", escape(&old_name), escape(&new_name));
+
+    let mut plain_listing = Listing::open(&f.repo, &f.idx, |_| None).unwrap();
+    let colored_pres = Presentation {
+        color: true,
+        ..Presentation::plain()
+    };
+    let mut colored_listing =
+        Listing::open_with_presentation(&f.repo, &f.idx, |_| None, colored_pres).unwrap();
+
+    // Streaming mode parity.
+    let plain_stream = plain_listing
+        .revisions(&follow_query(&paths, None, false, false))
+        .unwrap();
+    let colored_stream = colored_listing
+        .revisions(&follow_query(&paths, None, false, false))
+        .unwrap();
+    assert!(!plain_stream.contains('\x1b'), "output:\n{plain_stream}");
+    assert!(
+        plain_stream.contains(&expected_rename),
+        "missing escaped rename `{expected_rename}`:\n{plain_stream}"
+    );
+    assert!(colored_stream.contains('\x1b'));
+    assert_eq!(strip_ansi(&colored_stream), plain_stream);
+
+    // Eager mode (`--reverse`) parity.
+    let plain_eager = plain_listing
+        .revisions(&follow_query(&paths, Some("all()"), true, false))
+        .unwrap();
+    let colored_eager = colored_listing
+        .revisions(&follow_query(&paths, Some("all()"), true, false))
+        .unwrap();
+    assert!(!plain_eager.contains('\x1b'), "output:\n{plain_eager}");
+    assert!(
+        plain_eager.contains(&expected_rename),
+        "missing escaped rename `{expected_rename}`:\n{plain_eager}"
+    );
+    assert!(colored_eager.contains('\x1b'));
+    assert_eq!(strip_ansi(&colored_eager), plain_eager);
 }

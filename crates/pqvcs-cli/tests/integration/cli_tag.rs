@@ -272,11 +272,15 @@ fn colocated_git_sync_exports_imports_and_preserves_annotated_tags() {
         "expected tag deleted: {check_deleted}"
     );
 
-    // Undoing the tag delete restores the tag in ord and exports it to Git.
+    // Undoing the tag delete restores the exact original annotated tag object in Git.
     pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["undo"]);
     assert_eq!(
         git_stdout(&ord, &["rev-parse", "refs/tags/v2.0.0-ann"]),
-        commit_two
+        ann_tag_oid
+    );
+    assert_eq!(
+        git_stdout(&ord, &["cat-file", "-t", "refs/tags/v2.0.0-ann"]),
+        "tag"
     );
 
     // Full offline repository verification passes.

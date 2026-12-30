@@ -665,12 +665,12 @@ impl<'a> Scan<'a> {
             );
         }
 
-        self.apply_dir_result(root_result)
+        self.apply_dir_result_with_size_hint(root_result)
     }
 
     /// Replays a `DirResult` tree iteratively in exact depth-first
     /// lexicographic order on the coordinator thread.
-    fn apply_dir_result(&mut self, root: DirResult) -> Result<(), CliError> {
+    pub(super) fn apply_dir_result(&mut self, root: DirResult) -> Result<(), CliError> {
         #[cfg(any(test, debug_assertions))]
         super::helpers::add_file_open_count(root.file_opens);
         #[cfg(test)]

@@ -3,32 +3,18 @@
 # and .githooks/pre-commit so both use identical linker and sccache settings and
 # preserve Cargo build fingerprints across commits and full checks.
 
-# Use mold when installed on x86-64 Linux without breaking hosts that lack it.
-# Probe a link through the effective linker driver first: older compilers (for
-# example unpatched GCC 11) reject -fuse-ld=mold, so keep the default linker
-# when the probe fails.
-_cargo_env_mold_link_works() (
-    driver="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER:-cc}"
-    dir="$(mktemp -d)" || exit 1
-    rc=0
-    printf 'int main(void) { return 0; }\n' >"$dir/probe.c"
-    "$driver" -fuse-ld=mold "$dir/probe.c" -o "$dir/probe" >/dev/null 2>&1 || rc=$?
-    rm -rf "$dir"
-    exit "$rc"
-)
-
-_cargo_env_os="$(uname -s 2>/dev/null || printf '%s' "${OS:-}")"
-_cargo_env_arch="$(uname -m 2>/dev/null || true)"
+if [ -n "${hook_host_uname_s:-}" ]; then
+    _cargo_env_os="$hook_host_uname_s"
+elif [ "${hook_host_uname_s+set}" = "set" ]; then
+    _cargo_env_os="${OS:-}"
+else
+    _cargo_env_os="$(uname -s 2>/dev/null || true)"
+    if [ -z "$_cargo_env_os" ]; then
+        _cargo_env_os="${OS:-}"
+    fi
+fi
 
 case "$_cargo_env_os" in
-    Linux)
-        if [ "$_cargo_env_arch" = "x86_64" ] \
-            && [ -z "${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}" ] \
-            && command -v mold >/dev/null 2>&1 \
-            && _cargo_env_mold_link_works; then
-            export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
-        fi
-        ;;
     MINGW*|MSYS*|CYGWIN*|Windows_NT)
         if [ -z "${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER:-}" ]; then
             if command -v lld-link >/dev/null 2>&1; then
@@ -196,7 +182,7 @@ if { [ -z "${CC+x}" ] || [ -z "${AWS_LC_SYS_CC+x}" ]; } && [ "${SCCACHE_GHA_ENAB
     fi
 fi
 
-unset _cargo_env_os _cargo_env_arch _cargo_env_sysroot _cargo_env_cr _cargo_env_sysroot_bin \
+unset _cargo_env_os _cargo_env_sysroot _cargo_env_cr _cargo_env_sysroot_bin \
     _cargo_env_msvc_rustflags _cargo_env_msvc_extra_flags _cargo_env_sccache_opt_out \
     _cargo_env_sccache _cargo_env_default_cc _cargo_env_cc_first
-unset -f _cargo_env_mold_link_works _cargo_env_sccache_live
+unset -f _cargo_env_sccache_live

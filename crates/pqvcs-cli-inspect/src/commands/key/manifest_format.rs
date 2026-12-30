@@ -462,7 +462,8 @@ fn sanitize_manifest_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{KeyId, ManifestEntry, ManifestPublicKey, ManifestStatus, Path, TrustManifest};
+    use pqvcs_kernel::encoding::Canonical;
 
     fn key_id(byte: u8) -> KeyId {
         KeyId([byte; 48])
@@ -473,14 +474,13 @@ mod tests {
         let pair_a =
             pqvcs_kernel::crypto::KeyPair::generate(pqvcs_kernel::crypto::Profile::Default)
                 .unwrap();
-        let pub_a = PublicKeyFile {
+        let pub_a = super::PublicKeyFile {
             key: pair_a.public().clone(),
         }
         .encode()
         .unwrap();
         let id_a = pair_a.key_id();
         let id_b = key_id(0xbb);
-
         let mut manifest = TrustManifest::default();
         manifest
             .upsert(ManifestEntry {

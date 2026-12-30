@@ -559,10 +559,10 @@ exit 1
         );
         assert!(cfg.status.success(), "{}", stderr(&cfg));
 
-        let env_pairs: Vec<(&str, &OsStr)> = vec![
-            ("ORD_GH", gh.as_os_str()),
-            ("ORD_CONFIG_HOME", config_home.as_os_str()),
-            ("TERM", OsStr::new("xterm-256color")),
+        let env_pairs: Vec<(&str, Option<&OsStr>)> = vec![
+            ("ORD_GH", Some(gh.as_os_str())),
+            ("ORD_CONFIG_HOME", Some(config_home.as_os_str())),
+            ("TERM", Some(OsStr::new("xterm-256color"))),
         ];
 
         for args in [

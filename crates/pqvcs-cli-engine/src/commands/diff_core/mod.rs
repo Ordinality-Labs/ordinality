@@ -2,6 +2,7 @@
 //! `ord show`, `ord range-diff`, `ord log -p`, and `ord agent diff`.
 
 pub mod plan;
+mod read;
 pub mod rename;
 pub mod render;
 pub(crate) mod syntax;
@@ -9,21 +10,21 @@ pub(crate) mod syntax;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use pqvcs_kernel::chunk::{open_file, read_file, read_file_prefix};
-use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::chunk::{read_file, read_file_prefix};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
-use pqvcs_kernel::object::{decode_content_slice, has_tag, Blob, Chunk, FileManifest};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
 
 use crate::commands::file_diff::{diff_text_lines, diff_text_words, DEFAULT_CONTEXT_LINES};
+pub use crate::commands::file_diff::{WhitespaceMode, WhitespaceOptions};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::wc::merge::{is_utf8_text, is_utf8_text_prefix, MERGE_BINARY_SNIFF_LEN};
 use crate::wc::state::Entry;
 
 pub use self::plan::{plan_tree_diffs, PlannedDiffEntry};
+pub use self::read::read_file_compact;
+pub(crate) use self::read::read_file_if_within_limit;
 pub use self::rename::{resolve_rename_source, RenameMatch, DEFAULT_RENAME_THRESHOLD};
 #[cfg(test)]
 pub(crate) use self::render::render_patches;
@@ -104,6 +105,21 @@ pub struct FileDiff {
     pub patch: Option<String>,
 }
 
+impl FileDiff {
+    /// Returns `true` when this entry is a text modification with zero
+    /// effective line changes and no mode, rename, copy, add, or delete
+    /// metadata change (for example, a pure-whitespace edit suppressed by
+    /// `-w`, `-b`, or `--ignore-blank-lines`).
+    pub fn is_empty_text_modification(&self) -> bool {
+        !self.binary
+            && self.change == DiffChangeKind::Modified
+            && self.before_kind.is_some()
+            && self.before_kind == self.after_kind
+            && self.insertions == Some(0)
+            && self.deletions == Some(0)
+    }
+}
+
 /// Controls how much per-file detail [`compute_tree_diffs`] computes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffDetail {
@@ -131,6 +147,25 @@ pub struct DiffOptions {
     pub find_renames: Option<u8>,
     /// Optional copy detection similarity threshold (0..=100).
     pub find_copies: Option<u8>,
+    /// How whitespace differences are compared between text lines.
+    pub whitespace: WhitespaceMode,
+    /// Whether to suppress hunks whose deleted and added lines are all blank.
+    pub ignore_blank_lines: bool,
+}
+
+impl DiffOptions {
+    /// Returns the combined whitespace and blank-line options.
+    pub const fn whitespace_options(self) -> WhitespaceOptions {
+        WhitespaceOptions {
+            mode: self.whitespace,
+            ignore_blank_lines: self.ignore_blank_lines,
+        }
+    }
+
+    /// Returns `true` when any whitespace or blank-line ignoring mode is active.
+    pub const fn ignores_whitespace(self) -> bool {
+        self.whitespace_options().is_active()
+    }
 }
 
 impl Default for DiffOptions {
@@ -141,6 +176,8 @@ impl Default for DiffOptions {
             word_diff: false,
             find_renames: None,
             find_copies: None,
+            whitespace: WhitespaceMode::Exact,
+            ignore_blank_lines: false,
         }
     }
 }
@@ -167,7 +204,11 @@ pub fn compute_tree_diffs(
 
     let mut diffs = Vec::with_capacity(planned.len());
     for item in &planned {
-        diffs.push(diff_planned_entry(store, item, options)?);
+        let entry = diff_planned_entry(store, item, options)?;
+        if options.ignores_whitespace() && entry.is_empty_text_modification() {
+            continue;
+        }
+        diffs.push(entry);
     }
     Ok(diffs)
 }
@@ -253,78 +294,10 @@ pub fn diff_path_entries(
             word_diff: false,
             find_renames: None,
             find_copies: None,
+            whitespace: WhitespaceMode::Exact,
+            ignore_blank_lines: false,
         },
     )
-}
-
-/// Reads a stored file's verified bytes if its declared length is at most
-/// `max_bytes`, returning `Ok(None)` immediately without fetching any content
-/// chunks for oversized [`FileManifest`] objects.
-pub(crate) fn read_file_if_within_limit(
-    store: &dyn ObjectStore,
-    id: &ObjectId,
-    max_bytes: usize,
-) -> Result<Option<Vec<u8>>, CliError> {
-    let mut reader = open_file(store, id)?;
-    let max_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
-    if reader.total_length() > max_u64 {
-        return Ok(None);
-    }
-    let total_len = usize::try_from(reader.total_length())
-        .map_err(|_| KernelError::InvalidParams("file cannot fit in memory"))?;
-    let mut out = Vec::new();
-    out.try_reserve_exact(total_len)
-        .map_err(|_| KernelError::InvalidParams("file cannot fit in memory"))?;
-    while let Some(chunk) = reader.next_chunk()? {
-        if out.len().saturating_add(chunk.len()) > total_len {
-            return Err(KernelError::Integrity(id.clone()).into());
-        }
-        out.extend_from_slice(chunk);
-    }
-    if out.len() != total_len {
-        return Err(KernelError::Integrity(id.clone()).into());
-    }
-    Ok(Some(out))
-}
-
-/// Reads a stored file into an exact-capacity buffer, streaming chunked
-/// manifests one chunk at a time to avoid parallel batch-window spikes and
-/// vector doubling on large files.
-pub fn read_file_compact(store: &dyn ObjectStore, id: &ObjectId) -> Result<Vec<u8>, CliError> {
-    let encoded = store.get(id)?;
-    if has_tag(&encoded, Blob::TAG) {
-        return Ok(Blob::decode(&encoded).map_err(KernelError::from)?.content);
-    }
-    if has_tag(&encoded, FileManifest::TAG) {
-        let reader = open_file(store, id)?;
-        let total_len = usize::try_from(reader.total_length())
-            .map_err(|_| KernelError::InvalidParams("file cannot fit in memory"))?;
-        drop(reader);
-        let manifest = FileManifest::decode(&encoded).map_err(KernelError::from)?;
-        let bad = || KernelError::Integrity(id.clone());
-        let mut out = Vec::new();
-        out.try_reserve_exact(total_len)
-            .map_err(|_| KernelError::InvalidParams("file cannot fit in memory"))?;
-        let mut total: u64 = 0;
-        for (chunk_id, expected_len) in &manifest.chunks {
-            let chunk_encoded = store.get(chunk_id)?;
-            let content =
-                decode_content_slice(&chunk_encoded, Chunk::TAG).map_err(KernelError::from)?;
-            if u64::try_from(content.len()).ok() != Some(*expected_len) {
-                return Err(bad().into());
-            }
-            total = total.checked_add(*expected_len).ok_or_else(bad)?;
-            if total > manifest.total_length {
-                return Err(bad().into());
-            }
-            out.extend_from_slice(content);
-        }
-        if total != manifest.total_length {
-            return Err(bad().into());
-        }
-        return Ok(out);
-    }
-    Ok(read_file(store, id)?)
 }
 
 /// Computes diff metadata and an optional unified patch for one [`PlannedDiffEntry`].
@@ -410,12 +383,20 @@ pub fn diff_planned_entry(
             if is_text {
                 let old_slice = before_bytes.as_deref().unwrap_or(&[]);
                 let new_slice = after_bytes.as_deref().unwrap_or(&[]);
+                let ws = options.whitespace_options();
                 let text_diff = if options.word_diff {
-                    diff_text_words(old_slice, new_slice, options.context)
+                    diff_text_words(old_slice, new_slice, options.context, ws)
                 } else {
-                    diff_text_lines(old_slice, new_slice, options.context)
+                    diff_text_lines(old_slice, new_slice, options.context, ws)
                 };
-                let patch = if include_patch {
+                let has_hunks = !text_diff.hunks.is_empty();
+                let mode_changed = before_kind != after_kind;
+                let is_add_or_delete = before.is_none() || after.is_none();
+                let is_rename_or_copy =
+                    matches!(change, DiffChangeKind::Renamed | DiffChangeKind::Copied);
+                let is_pure_whitespace_noop =
+                    !has_hunks && !mode_changed && !is_add_or_delete && !is_rename_or_copy;
+                let patch = if include_patch && !is_pure_whitespace_noop {
                     let mut text = String::new();
                     let _ = writeln!(text, "diff --ord a/{escaped_old} b/{escaped_new}");
                     write_rename_copy_headers(
@@ -426,10 +407,7 @@ pub fn diff_planned_entry(
                         &escaped_new,
                     );
                     write_mode_headers(&mut text, before_kind, after_kind);
-                    if old_slice != new_slice
-                        || (before.is_none() || after.is_none())
-                            && !matches!(change, DiffChangeKind::Renamed | DiffChangeKind::Copied)
-                    {
+                    if has_hunks || (is_add_or_delete && !is_rename_or_copy) {
                         if before.is_none() {
                             let _ = writeln!(text, "--- /dev/null");
                         } else {

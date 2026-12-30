@@ -390,8 +390,8 @@
       "path": "docs/format-spec/01-encoding.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 14413,
-      "sha384": "sha384:e520519a80af90aac30c4c718fd6fd49abfb923b07dfc5d31000791a34dc443a506bb2e4f867520a7a401f831842ec55",
+      "bytes": 15503,
+      "sha384": "sha384:da8bddb6e2acf04c7cdd7101668d368f7d1d3861d152f5975262568b879429c0e9a06db95c89627ef966512583d6083f",
       "notes": "canonical encoding and domain-tag rules"
     },
     {
@@ -399,8 +399,8 @@
       "path": "docs/format-spec/02-objects.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 17703,
-      "sha384": "sha384:98d90d2027ac4de059467122d15f62d65674abeadb044a8f16d9171bd345ec7cafe406a1b3434684fb144f6c9d187f76",
+      "bytes": 17824,
+      "sha384": "sha384:535d3ccb9b859e8240458df90682f51acf7c531c3a0b4a1d235fa8e185fa5efb441c62cc278e5a568403f6bdcfdec503",
       "notes": "object formats and chunker contract"
     },
     {
@@ -453,8 +453,8 @@
       "path": "docs/m2/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 87231,
-      "sha384": "sha384:e68c3cca027f1f2e4d87c9c3aaf908269ef2c9d97b786549ec8b4f73fb0788cee30c8e1e9f7dc7e0bfc318ea0462ec67",
+      "bytes": 90561,
+      "sha384": "sha384:ec265f39d7ab8b21ebdbd0716d016693897af434d7ce8edf4d83fc7dc093613795e882b5d48e6531c3f9bf59360b2d6d",
       "notes": "M2 local daily-driver formats"
     },
     {
@@ -462,8 +462,8 @@
       "path": "docs/onramp/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 50771,
-      "sha384": "sha384:fd545c8abbd325bd85f56553bc775a57310b70b95f5bbde3e5f98a1e08fa4c6f510751bf7552140075d09259edb58338",
+      "bytes": 51207,
+      "sha384": "sha384:75867a284e5d5857cae875495f33f2297a4d0a4b859437d01219711aa736c6aa13e3530206229dad95dfa3c393a77595",
       "notes": "signing on-ramp formats"
     },
     {
@@ -471,8 +471,8 @@
       "path": "docs/m3/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 59370,
-      "sha384": "sha384:e17c1f4d76a390ea9c965d6c8581182580a5f15d1f6eeb34a902c2cfd415d8f7b3805a3578e03856d1b75135cb72a592",
+      "bytes": 61693,
+      "sha384": "sha384:d213260f30cf69badfb1f25dd946af47297f03834513152e78415d8278733c523874ce55a5ae4f35957f232788b38bad",
       "notes": "M3 Git bridge formats"
     },
     {
@@ -932,8 +932,8 @@
       "path": "docs/m4/python_trust.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 42895,
-      "sha384": "sha384:765c262b6de8f9bc9a0a85a34fba4e262c93e31bf5a22272296cc2c69f814da287e4a43e51ca43b6d1becdf7c8c82b2a",
+      "bytes": 42627,
+      "sha384": "sha384:1d35c2b98097d4c9a33666d1a79906a7d36c7005150e11309a2fd5f48a9849c5293ffd11114e0065f438c6a294900c07",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -950,8 +950,8 @@
       "path": "docs/m4/full_verifier.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 33542,
-      "sha384": "sha384:19710b3341d8458ae461b820b232fcb2eaba6ad9d81048a99ad497f287945fae02199efb49883292f17e444b6bb68e0f",
+      "bytes": 33484,
+      "sha384": "sha384:a6fe2d405a81d93282a37b00cdc7b05b51a6541c489bf0a5006acb1c7264fe5ca473a9a66c66cf01fe79770f4ab0a648",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1040,8 +1040,8 @@
       "path": "docs/m5/demo_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 55066,
-      "sha384": "sha384:c27201daccacee252cbc227e71811a024c9d8c2d6415e83d5d5210e87a8783dccfe99e07f26c790b61c780113b583a30",
+      "bytes": 54910,
+      "sha384": "sha384:99a7902c7776c9ad6393b4707e83488590ced86d92c1b09b385d9d0853e9f0cf3f2dc2d2c40aadaaaef02384c0a1b0fc",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1112,8 +1112,8 @@
       "path": "docs/m7/m7_wire.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 45172,
-      "sha384": "sha384:2057c268a8d5dd101ea30d9bae152329d1f900527e4fea2e96c0a1b9c3382eae9c12f40afa5ba1e0cd3417acdf5d0f64",
+      "bytes": 45020,
+      "sha384": "sha384:3dd924b2348c217f1967e4339c537b00d67a2161fd8fafa7e4147935a89d0f6f61af74b4109d14c6a80e701d5de11eba",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1175,8 +1175,8 @@
       "path": "docs/m7/roster_transition_reader.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 29959,
-      "sha384": "sha384:54bf4c8ad9829709b856b7c44e60ca39a38e101ffdbba62509dfe92214f2a5adcd32359d179f2d35c7aa0395e01e48b6",
+      "bytes": 29576,
+      "sha384": "sha384:37eb9e8f982b5490efacbfc4c790bcc5a9c6863b0a1298cedd3340e998ac49d93772cfd3afb04603f35dca187c7d8b5a",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1184,8 +1184,8 @@
       "path": "docs/m7/generate_roster_transition_vectors.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 18392,
-      "sha384": "sha384:c02d82797ef47b2e0bce3de5285214472e2730ef01ab62401d9b2dfd56e3e35c0a0a3bafc677cdc14fdaa0d5bedffd01",
+      "bytes": 18190,
+      "sha384": "sha384:52e51c43fc13ded9597ceab43b395f4098ab7a8487c47be02d1a376083de2401afad90ea01fa8ee3cfcd0449e0af9d21",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -2091,7 +2091,7 @@
       "enabled-contract-schema": 9,
       "enabled-core": 24,
       "enabled-legacy-replay": 15,
-      "enabled-local": 17,
+      "enabled-local": 19,
       "proposed-candidate-not-frozen": 8
     },
     "encodingRule": "NUL-terminated canonical wire records use the exact ASCII tag bytes followed by one 0x00 byte. JSON schema identifiers are marked nulTerminated=false and are not wire record tags.",
@@ -2842,6 +2842,18 @@
         "notes": "signed key revocation/rotation entry payload (raw tagged bytes signed directly without SignedHeader)"
       },
       {
+        "id": "onramp-rekor-key-id/v1",
+        "wireTag": "pqvcs/rekor-key-id/v1",
+        "nulTerminated": true,
+        "family": "signing-onramp-format",
+        "status": "enabled-local",
+        "activation": "signing on-ramp",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/onramp/format.md",
+        "notes": "Rekor checkpoint key ID derivation input (hashed with SHA-384 to derive --tlog-key)"
+      },
+      {
         "id": "m3-gitcommit/v1",
         "wireTag": "pqvcs/gitcommit/v1",
         "nulTerminated": true,
@@ -2876,6 +2888,18 @@
         "newAuthorityAdmission": "not-applicable-local-format",
         "source": "docs/m3/format.md",
         "notes": "M3 unsigned Git bridge object"
+      },
+      {
+        "id": "m3-gitpromisor/v1",
+        "wireTag": "pqvcs/gitpromisor/v1",
+        "nulTerminated": true,
+        "family": "m3-git-bridge-format",
+        "status": "enabled-local",
+        "activation": "M3 Git bridge object",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/m3/format.md",
+        "notes": "M3 deferred Git partial-clone promisor object reference"
       },
       {
         "id": "m5-change-proof/v1",

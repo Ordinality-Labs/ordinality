@@ -5,12 +5,11 @@ use pqvcs_kernel::history::ChangeId;
 use std::io::{BufRead, Cursor};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::wc::state::WcRecord;
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::{Conflict, ConflictOrigin, ConflictSide};
 use pqvcs_keystore::KeyStore;
-
-use crate::wc::state::WcRecord;
 
 fn temp_repo(label: &str) -> (PathBuf, Repo) {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -987,6 +986,7 @@ fn wizard_tty_handles_base_theirs_mark_resolved_and_quit() {
 
 mod format_and_cache;
 mod hfs_alias;
+mod hunk_resolution;
 mod multi_and_mode;
 mod unicode_folding;
 mod wizard;

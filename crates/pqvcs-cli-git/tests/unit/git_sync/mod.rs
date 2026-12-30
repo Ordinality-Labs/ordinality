@@ -9,12 +9,10 @@ use pqvcs_cli_git::git::refs::{GitState, RefUpdate};
 use pqvcs_cli_git::git::sync::retry::{index_retry_delay_ms, INDEX_RETRY_WAIT_HOOK};
 use pqvcs_cli_git::git::sync::state::logical_sync_state;
 use pqvcs_cli_git::git::MAX_EXPORT_MARKER_BYTES;
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
 use rescue::ensure_rescue;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -562,3 +560,5 @@ mod part_4;
 mod pending_export_tests;
 mod recovery_baseline_tests;
 mod rescue_reuse_tests;
+#[cfg(target_os = "linux")]
+mod two_barrier_export_tests;

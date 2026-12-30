@@ -1,7 +1,10 @@
 use std::ops::ControlFlow;
 
 use super::super::file_search::PatternMatcher;
-use super::*;
+use super::{
+    highlight_search_line, matches_any_filter, parse_line_range, search_file_streaming,
+    split_lines, stream_text_lines, Style,
+};
 
 #[test]
 fn split_lines_handles_empty_lf_crlf_and_no_trailing_newline() {
@@ -166,7 +169,13 @@ mod dag_tests {
     use pqvcs_kernel::history::{ChangeId, TreeEntry as KernelTreeEntry};
     use pqvcs_kernel::store::MemoryStore;
 
-    use super::*;
+    use super::super::{
+        blame_dag, blame_dag_runs, blame_dag_runs_with_options, count_blame_lines,
+        iter_blame_lines, BlameOptions, BlamePath, BlobCache, Change, EntryKind, HashMap,
+        KernelError, ObjectId, ObjectStore, Tree, TreeCache, BLAME_BLOB_CACHE_BUDGET_BYTES,
+    };
+    use super::split_lines;
+    use pqvcs_kernel::encoding::Canonical;
 
     struct PerObjectCountingStore {
         inner: MemoryStore,
@@ -855,3 +864,5 @@ mod dag_tests {
 
     mod options;
 }
+
+mod human_blame;

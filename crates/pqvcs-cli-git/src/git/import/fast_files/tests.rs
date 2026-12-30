@@ -48,6 +48,7 @@ fn resolve_fast_state_rejects_mismatched_ignorecase_and_reuses_matching() {
         head_commit: None,
         refs: BTreeMap::new(),
         raw_tag_oids: BTreeMap::new(),
+        skipped_non_commit_tags: Vec::new(),
     };
 
     // Mismatched ignorecase must reject fast_state and fall back to authoritative read.
@@ -123,6 +124,7 @@ fn state_is_ignorecase_invariant_detects_collisions_and_folded_head() {
         head_commit: None,
         refs: BTreeMap::new(),
         raw_tag_oids: BTreeMap::new(),
+        skipped_non_commit_tags: Vec::new(),
     };
     assert!(state_is_ignorecase_invariant(&empty));
 
@@ -134,6 +136,7 @@ fn state_is_ignorecase_invariant_detects_collisions_and_folded_head() {
             (b"refs/heads/other".to_vec(), oid.clone()),
         ]),
         raw_tag_oids: BTreeMap::new(),
+        skipped_non_commit_tags: Vec::new(),
     };
     assert!(state_is_ignorecase_invariant(&distinct));
 
@@ -145,6 +148,7 @@ fn state_is_ignorecase_invariant_detects_collisions_and_folded_head() {
             (b"refs/heads/Main".to_vec(), oid.clone()),
         ]),
         raw_tag_oids: BTreeMap::new(),
+        skipped_non_commit_tags: Vec::new(),
     };
     assert!(!state_is_ignorecase_invariant(&colliding_refs));
 
@@ -153,6 +157,7 @@ fn state_is_ignorecase_invariant_detects_collisions_and_folded_head() {
         head_commit: None,
         refs: BTreeMap::from([(b"refs/heads/main".to_vec(), oid)]),
         raw_tag_oids: BTreeMap::new(),
+        skipped_non_commit_tags: Vec::new(),
     };
     assert!(!state_is_ignorecase_invariant(&folded_unborn_head));
 }

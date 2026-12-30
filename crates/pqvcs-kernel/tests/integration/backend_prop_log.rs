@@ -27,7 +27,10 @@ use pqvcs_kernel::record::{
     Signable, SignedRecord,
 };
 use pqvcs_kernel::{DelegationError, KernelError};
-use proptest::prelude::*;
+use proptest::prelude::{
+    any, prop, prop_assert, prop_assert_eq, prop_oneof, proptest, Just, ProptestConfig, Strategy,
+    TestCaseError,
+};
 use reference::encoding::{encode_record, envelope_fields};
 use reference::hash::digest_by_name;
 use reference::merkle;

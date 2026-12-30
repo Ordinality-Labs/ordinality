@@ -4,14 +4,20 @@
 from __future__ import annotations
 
 import argparse
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-import threading
 
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parent
+try:
+    from docs.prototypes.browser_test_harness import (
+        assert_no_horizontal_overflow,
+        serve_prototypes,
+    )
+except ModuleNotFoundError:
+    from browser_test_harness import (
+        assert_no_horizontal_overflow,
+        serve_prototypes,
+    )
 
 MORE_VIEWS: tuple[tuple[str, str], ...] = (
     ("rehearsal-matrix", "#view-rehearsal-matrix"),
@@ -22,28 +28,8 @@ MORE_VIEWS: tuple[tuple[str, str], ...] = (
 )
 
 
-class QuietHandler(SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: object) -> None:
-        return
-
-
 def _get_cli_commands(page) -> list[str]:
     return [c.strip() for c in page.locator("#cli-log-entries .cli-entry-cmd").all_text_contents()]
-
-
-def _assert_no_horizontal_overflow(page, label: str) -> None:
-    metrics = page.evaluate(
-        """() => {
-            const doc = document.documentElement;
-            return {
-                scrollWidth: doc.scrollWidth,
-                clientWidth: doc.clientWidth,
-            };
-        }"""
-    )
-    assert metrics["scrollWidth"] <= metrics["clientWidth"], (
-        f"Horizontal overflow at 1280x800 in {label}: {metrics}"
-    )
 
 
 def _assert_fits_desktop_viewport(page, label: str) -> None:
@@ -114,7 +100,7 @@ def _navigate_via_more_views_menu(page, view_name: str) -> None:
     assert current_hash.startswith(f"#{view_name}"), (
         f"Expected URL hash to start with #{view_name}, got {current_hash!r}"
     )
-    _assert_no_horizontal_overflow(page, f"menu navigation -> {view_name}")
+    assert_no_horizontal_overflow(page, f"menu navigation -> {view_name}", max_overflow_px=0)
 
 
 def _verify_hash_navigation_and_passive_rows(page, port: int) -> None:
@@ -128,7 +114,7 @@ def _verify_hash_navigation_and_passive_rows(page, port: int) -> None:
         assert "has-active" in (menu.get_attribute("class") or ""), (
             f"Direct hash navigation #{view_name} did not mark #more-views-menu.has-active"
         )
-        _assert_no_horizontal_overflow(page, f"hash navigation #{view_name}")
+        assert_no_horizontal_overflow(page, f"hash navigation #{view_name}", max_overflow_px=0)
         counts = _count_passive_rows(page, panel_sel)
         assert counts["passiveKv"] == 0, f"{view_name} still has passive kv-row: {counts}"
         assert counts["passiveFile"] == 0, (
@@ -188,7 +174,7 @@ def _verify_rehearsal_matrix_menu_flow(page, screenshots_dir: Path | None) -> No
     page.locator("#rehearsal-candidate-list input[data-rehearse-candidate]:not([disabled])").first.check()
     assert page.locator("#rehearsal-matrix-dims").inner_text() == initial_dims
 
-    _assert_no_horizontal_overflow(page, "rehearsal-matrix interactions")
+    assert_no_horizontal_overflow(page, "rehearsal-matrix interactions", max_overflow_px=0)
     if screenshots_dir is not None:
         page.screenshot(path=str(screenshots_dir / "more-views-rehearsal-matrix.png"), full_page=False)
 
@@ -278,7 +264,7 @@ def _verify_agent_guardrails_menu_flow(page, screenshots_dir: Path | None) -> No
     assert agent_signs_missing_aria_hidden == 0, (
         f"Expected all #agent-pane-body .udiff-sign elements to have aria-hidden='true', missing on {agent_signs_missing_aria_hidden}"
     )
-    _assert_no_horizontal_overflow(page, "agent-guardrails unified diff labels")
+    assert_no_horizontal_overflow(page, "agent-guardrails unified diff labels", max_overflow_px=0)
 
     # 3. Switch guardrail profile
     page.locator("#agent-profile-select").select_option("strict-auth")
@@ -303,7 +289,7 @@ def _verify_agent_guardrails_menu_flow(page, screenshots_dir: Path | None) -> No
         f"Expected ord agent close {dead_prefix} command in CLI drawer, got {cmds}"
     )
 
-    _assert_no_horizontal_overflow(page, "agent-guardrails interactions")
+    assert_no_horizontal_overflow(page, "agent-guardrails interactions", max_overflow_px=0)
     if screenshots_dir is not None:
         page.screenshot(path=str(screenshots_dir / "more-views-agent-guardrails.png"), full_page=False)
 
@@ -342,7 +328,7 @@ def _verify_op_diff_evolog_menu_flow(page, screenshots_dir: Path | None) -> None
         f"Expected ord redo command in CLI drawer, got {cmds}"
     )
 
-    _assert_no_horizontal_overflow(page, "op-diff-evolog interactions")
+    assert_no_horizontal_overflow(page, "op-diff-evolog interactions", max_overflow_px=0)
     if screenshots_dir is not None:
         page.screenshot(path=str(screenshots_dir / "more-views-op-diff-evolog.png"), full_page=False)
 
@@ -641,8 +627,8 @@ def _verify_inline_controls_and_json_inspector(page, port: int, screenshots_dir:
 
     # Copy JSON button feedback
     page.locator("#rehearsal-copy-json-btn").click()
-    assert "Copied formatted rehearsal JSON payload." in (
-        page.locator("#rehearsal-feedback").text_content() or ""
+    page.wait_for_function(
+        "() => (document.getElementById('rehearsal-feedback')?.textContent || '').includes('Copied formatted rehearsal JSON payload.')"
     )
 
     # Overlay cap stepper (64 -> 128 MiB)
@@ -801,19 +787,13 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
     if screenshots_dir is not None:
         screenshots_dir.mkdir(parents=True, exist_ok=True)
 
-    handler = partial(QuietHandler, directory=str(ROOT))
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
     console_errors: list[str] = []
     page_errors: list[str] = []
 
-    try:
+    with serve_prototypes() as port:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
-            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page = browser.new_page(viewport={"width": 1280, "height": 800}, permissions=["clipboard-read", "clipboard-write"])
             page.on(
                 "console",
                 lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
@@ -825,7 +805,7 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
 
             # 2. Load default unified shell and exercise all 5 More Views via #more-views-menu & CLI drawer
             page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
-            _assert_no_horizontal_overflow(page, "index.html initial load")
+            assert_no_horizontal_overflow(page, "index.html initial load", max_overflow_px=0)
             _verify_rehearsal_matrix_menu_flow(page, screenshots_dir)
             _verify_agent_guardrails_menu_flow(page, screenshots_dir)
             _verify_op_diff_evolog_menu_flow(page, screenshots_dir)
@@ -836,7 +816,7 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             # Use a fresh page so in-memory state mutations from phase 2 (e.g. profile/base selections)
             # do not leak across hash-only navigations.
             page.close()
-            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page = browser.new_page(viewport={"width": 1280, "height": 800}, permissions=["clipboard-read", "clipboard-write"])
             page.on(
                 "console",
                 lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
@@ -848,9 +828,6 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             assert not page_errors, f"More Views page errors: {page_errors}"
             page.close()
             browser.close()
-    finally:
-        server.shutdown()
-        server.server_close()
 
 
 def main(argv: list[str] | None = None) -> int:

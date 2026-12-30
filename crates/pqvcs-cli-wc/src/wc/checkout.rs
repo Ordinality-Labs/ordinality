@@ -69,7 +69,7 @@ use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
 use crate::wc::tree::{build_tree, flatten};
 use crate::wc::tree::{join, CachedTrees, EmptyDirs, TreeCache, TreePatch};
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::helpers::FsEntryKind;
+use pqvcs_cli_core::helpers::{os_bytes, FsEntryKind};
 use pqvcs_cli_core::keys::{Signer, SignerProvider};
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::{flush_dir, Repo};
@@ -911,18 +911,6 @@ pub(crate) fn abs_path(root: &Path, rel: &[u8]) -> Option<PathBuf> {
         p.push(os_name(c)?);
     }
     Some(p)
-}
-
-/// A name as Tree bytes, or `None` where the platform's name isn't Unicode.
-#[cfg(unix)]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(s.as_bytes().to_vec())
-}
-
-#[cfg(not(unix))]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    s.to_str().map(|s| s.as_bytes().to_vec())
 }
 
 /// Indices of names that lose a case or Unicode-normalization clash in a

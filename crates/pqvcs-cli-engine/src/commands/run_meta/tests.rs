@@ -1,0 +1,124 @@
+use super::{
+    decode_run_metadata, encode_run_metadata, RunMetadata, MAX_METADATA_FILE_BYTES,
+    METADATA_MAGIC_V1, METADATA_MAGIC_V2, METADATA_MAGIC_V3, METADATA_MAGIC_V4, METADATA_MAGIC_V5,
+};
+
+#[test]
+fn round_trip_v1_v2_v3_v4_v5_and_workspace_name() {
+    let v1 = RunMetadata {
+        description: Some("v1".to_owned()),
+        command: Some(vec!["echo".to_owned()]),
+        exit_code: Some(0),
+        timed_out: false,
+        timeout_ms: None,
+        workspace_name: None,
+        discarded: false,
+        ephemeral_workspace: false,
+    };
+    let enc_v1 = encode_run_metadata(&v1);
+    assert!(enc_v1.starts_with(METADATA_MAGIC_V1));
+    assert_eq!(decode_run_metadata(&enc_v1), Some(v1));
+
+    let v2 = RunMetadata {
+        description: Some("v2".to_owned()),
+        command: Some(vec!["sleep".to_owned()]),
+        exit_code: Some(143),
+        timed_out: true,
+        timeout_ms: Some(2_000),
+        workspace_name: None,
+        discarded: false,
+        ephemeral_workspace: false,
+    };
+    let enc_v2 = encode_run_metadata(&v2);
+    assert!(enc_v2.starts_with(METADATA_MAGIC_V2));
+    assert_eq!(decode_run_metadata(&enc_v2), Some(v2));
+
+    let v3 = RunMetadata {
+        description: Some("v3".to_owned()),
+        command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
+        exit_code: Some(0),
+        timed_out: false,
+        timeout_ms: None,
+        workspace_name: Some("worker-a".to_owned()),
+        discarded: false,
+        ephemeral_workspace: false,
+    };
+    let enc_v3 = encode_run_metadata(&v3);
+    assert!(enc_v3.starts_with(METADATA_MAGIC_V3));
+    assert_eq!(decode_run_metadata(&enc_v3), Some(v3));
+
+    let v4 = RunMetadata {
+        description: Some("v4".to_owned()),
+        command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
+        exit_code: Some(0),
+        timed_out: false,
+        timeout_ms: None,
+        workspace_name: Some("worker-b".to_owned()),
+        discarded: true,
+        ephemeral_workspace: false,
+    };
+    let enc_v4 = encode_run_metadata(&v4);
+    assert!(enc_v4.starts_with(METADATA_MAGIC_V4));
+    let dec_v4 = decode_run_metadata(&enc_v4).expect("v4 must decode");
+    assert_eq!(dec_v4, v4);
+    assert!(!dec_v4.ephemeral_workspace);
+
+    let v5 = RunMetadata {
+        description: Some("v5".to_owned()),
+        command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
+        exit_code: Some(0),
+        timed_out: false,
+        timeout_ms: None,
+        workspace_name: Some("agent-deadbeef".to_owned()),
+        discarded: false,
+        ephemeral_workspace: true,
+    };
+    let enc_v5 = encode_run_metadata(&v5);
+    assert!(enc_v5.starts_with(METADATA_MAGIC_V5));
+    assert_eq!(decode_run_metadata(&enc_v5), Some(v5));
+
+    let mut invalid_v5 = enc_v5.clone();
+    *invalid_v5.last_mut().unwrap() = 2;
+    assert_eq!(decode_run_metadata(&invalid_v5), None);
+}
+
+#[test]
+fn encode_v3_and_v5_bound_oversized_args_and_preserve_trailing_fields() {
+    let huge = "a".repeat(MAX_METADATA_FILE_BYTES * 2);
+    let meta = RunMetadata {
+        description: Some("big cmd".to_owned()),
+        command: Some(vec!["sh".to_owned(), "-c".to_owned(), huge.clone()]),
+        exit_code: Some(2),
+        timed_out: false,
+        timeout_ms: None,
+        workspace_name: Some("linked-ws".to_owned()),
+        discarded: false,
+        ephemeral_workspace: false,
+    };
+    let encoded = encode_run_metadata(&meta);
+    assert!(encoded.starts_with(METADATA_MAGIC_V3));
+    assert!(encoded.len() <= MAX_METADATA_FILE_BYTES);
+    let decoded = decode_run_metadata(&encoded).expect("bounded v3 metadata must decode");
+    assert_eq!(decoded.workspace_name.as_deref(), Some("linked-ws"));
+    assert_eq!(decoded.exit_code, Some(2));
+    assert!(!decoded.ephemeral_workspace);
+
+    let meta_v5 = RunMetadata {
+        description: Some("big v5 cmd".to_owned()),
+        command: Some(vec!["sh".to_owned(), "-c".to_owned(), huge]),
+        exit_code: Some(7),
+        timed_out: false,
+        timeout_ms: None,
+        workspace_name: Some("agent-12345678".to_owned()),
+        discarded: true,
+        ephemeral_workspace: true,
+    };
+    let encoded_v5 = encode_run_metadata(&meta_v5);
+    assert!(encoded_v5.starts_with(METADATA_MAGIC_V5));
+    assert!(encoded_v5.len() <= MAX_METADATA_FILE_BYTES);
+    let decoded_v5 = decode_run_metadata(&encoded_v5).expect("bounded v5 metadata must decode");
+    assert_eq!(decoded_v5.workspace_name.as_deref(), Some("agent-12345678"));
+    assert_eq!(decoded_v5.exit_code, Some(7));
+    assert!(decoded_v5.discarded);
+    assert!(decoded_v5.ephemeral_workspace);
+}

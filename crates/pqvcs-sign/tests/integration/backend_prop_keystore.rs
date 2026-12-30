@@ -16,7 +16,9 @@ use pqvcs_kernel::crypto::Profile;
 use pqvcs_sign::keys::{select_key_with_env, KeySource, ProfileArg, SelectedKey};
 use pqvcs_sign::sign::{sign_with_env, HashArg, SignArgs};
 use pqvcs_sign::ToolError;
-use proptest::prelude::*;
+use proptest::prelude::{
+    any, prop_assert, prop_assert_eq, prop_oneof, proptest, Just, ProptestConfig, Strategy,
+};
 
 #[derive(Debug, Clone, Copy)]
 enum Run {
@@ -77,6 +79,10 @@ fn go(
                 tlog_url: None,
                 ca_bundle: None,
                 profile,
+                bundle: false,
+                oidc_attestation: None,
+                revocation_file: None,
+                timestamp_token: None,
             };
             sign_with_env(&args, env)
         }

@@ -6,8 +6,9 @@
 > opt-in self-hosted single-tenant governance appliance is packaged separately
 > in [`deploy/appliance/README.md`](../deploy/appliance/README.md) for use with
 > `--features hosted-client` builds. File formats are drafts and are not frozen,
-> Git author and committer identities are unverified claims, and no FIPS
-> validation, CNSA 2.0 compliance, hardware-backed keys, or cryptographic
+> Git author and committer identities are unverified claims, neither the default
+> composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0
+> compliant, and no FIPS validation, hardware-backed keys, or cryptographic
 > certification is offered.
 
 This hub organizes Ordinality's public user guides, draft format specifications,
@@ -29,7 +30,7 @@ quickstart commands, and preview limitations.
 - [Migrating from Jujutsu (`jj`)](guides/jj-migration.md) — `jj`-to-`ord`
   command equivalence table, signed operation logs, and portable `.ocp` proof
   bundles.
-- [CLI command reference](reference/cli-commands.md) — complete index of all 55
+- [CLI command reference](reference/cli-commands.md) — complete index of all 59
   visible `ord` commands and their subcommands.
 - [Parallel agents sandbox demo](../examples/parallel-agents-demo/README.md) —
   self-contained runnable sample exercising `ord workspace`,
@@ -64,6 +65,10 @@ quickstart commands, and preview limitations.
   source-available composite GitHub Action for verifying `.ocp` proof bundles
   offline with `ord proof verify` (starter workflow:
   [`examples/ci/verify-proofs.yml`](../examples/ci/verify-proofs.yml)).
+- [GitHub Action: `verify-provenance`](../actions/verify-provenance/README.md) —
+  source-available composite GitHub Action for verifying signed-history
+  provenance offline with `ord provenance` (starter workflow:
+  [`examples/ci/verify-provenance.yml`](../examples/ci/verify-provenance.yml)).
 - [Five-minute proof demo guide](guides/five-minute-demo.md) —
   automated demo walkthrough, offline verification steps, and archive options.
 - [Interactive TUI (`ord-tui`)](../sidecars/ord-tui/README.md) —

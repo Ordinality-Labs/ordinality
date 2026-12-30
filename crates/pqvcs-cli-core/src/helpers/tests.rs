@@ -1,4 +1,13 @@
-use super::*;
+#[cfg(not(windows))]
+use super::classify_metadata;
+#[cfg(windows)]
+use super::{classify_metadata_at, strip_windows_verbatim_prefix, PathBuf};
+use super::{
+    classify_path, dir_usage_no_follow, format_error_line, fs, io, is_real_dir_metadata,
+    is_symlink_or_reparse, prefix_eq, read_bounded, remove_dir_tree_no_follow,
+    remove_empty_dir_no_follow, remove_non_dir_no_follow, strip_repo_prefix,
+    strip_windows_verbatim_wide, FsEntryKind, NameFolding, OsStr, Path, Prefix,
+};
 use crate::wc::portable::Normalization;
 
 const STRICT: NameFolding = NameFolding {

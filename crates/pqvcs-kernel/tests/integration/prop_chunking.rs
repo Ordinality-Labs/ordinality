@@ -10,7 +10,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::object::{Chunk, FileManifest};
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 use pqvcs_kernel::KernelError;
-use proptest::prelude::*;
+use proptest::prelude::{any, prop, prop_assert, prop_assert_eq, proptest, ProptestConfig};
 use strategies::{hash_algorithm, large_file, valid_chunker_params};
 
 proptest! {

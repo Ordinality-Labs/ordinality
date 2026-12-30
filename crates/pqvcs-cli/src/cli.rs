@@ -1,6 +1,7 @@
 //! Argument parsing and top-level command dispatch shared by the `ord` and
 //! `ord-fault` binaries.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,6 +18,8 @@ mod command_name;
 mod complete;
 #[cfg(test)]
 mod complete_coverage_tests;
+#[cfg(test)]
+mod complete_resolve_fix_pr_tests;
 #[cfg(test)]
 mod complete_tests;
 mod dispatch;
@@ -45,7 +48,7 @@ mod version_tests;
 
 pub use binary::run_binary;
 use in_process::finish_exit_code;
-pub use in_process::{run_in_process, InProcessOutput};
+pub use in_process::{run_in_process, run_in_process_with_stdin, InProcessOutput};
 
 use alias::expand_cli_aliases_with_state;
 #[cfg(test)]
@@ -67,10 +70,12 @@ use crate::commands::bundle::{self, BundleCommand};
 use crate::commands::clean::{self, CleanArgs};
 use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand};
+use crate::commands::context;
 use crate::commands::describe::{self, DescribeArgs};
 use crate::commands::diff::{self, DiffArgs};
 use crate::commands::doctor::{self, DoctorArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
+use crate::commands::edit::{self, EditArgs};
 use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
 use crate::commands::fix::{self, FixArgs};
@@ -85,6 +90,7 @@ use crate::commands::merge_rehearsal;
 use crate::commands::op::{self, OpCommand};
 use crate::commands::pr::{self, PrCommand};
 use crate::commands::pr_check;
+use crate::commands::pr_provenance;
 use crate::commands::proof_show::{self, ProofCommand};
 use crate::commands::provenance::{self, ProvenanceArgs, ProvenanceFormat};
 use crate::commands::range_diff::{self, RangeDiffArgs};
@@ -100,6 +106,7 @@ use crate::commands::split::{self, SplitArgs};
 use crate::commands::squash::{self, SquashArgs};
 use crate::commands::stash::{self, StashArgs};
 use crate::commands::status::{self, StatusArgs};
+use crate::commands::step::{self, StepArgs};
 use crate::commands::switch::{self, SwitchArgs};
 use crate::commands::tag::{self, TagCommand};
 use crate::commands::undo::{self, UndoArgs};
@@ -111,6 +118,7 @@ use crate::commands::{cherry_pick, revert, CherryPickArgs, RevertArgs};
 use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext};
 use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
+use pqvcs_cli_inspect::commands::context::ContextArgs;
 use pqvcs_cli_mutate::commands::sparse::{self, SparseCommand};
 
 #[cfg(test)]
@@ -230,6 +238,8 @@ enum Command {
     Push(PushArgs),
     /// Show what changed in the working copy.
     Status(StatusArgs),
+    /// Show a read-only, budget-capped repository orientation packet.
+    Context(ContextArgs),
     /// Show line-level changes in the working copy or between revisions.
     Diff(DiffArgs),
     /// Show revision metadata, signer provenance, and diff output.
@@ -245,6 +255,12 @@ enum Command {
     /// Switch the working copy onto a branch or revision.
     #[command(visible_alias = "checkout")]
     Switch(SwitchArgs),
+    /// Position the working copy directly on a revision for in-place editing.
+    Edit(EditArgs),
+    /// Step the working-copy parent forward to a child revision.
+    Next(StepArgs),
+    /// Step the working-copy parent backward to a parent revision.
+    Prev(StepArgs),
     /// Stash, list, pop, or drop uncommitted working-copy edits.
     Stash(StashArgs),
     /// Update the description of a revision.
@@ -408,6 +424,7 @@ fn run_with_sinks(
     cli: &Cli,
     caller_cwd: Option<&Path>,
     sinks: Option<(OutputBuffer, OutputBuffer)>,
+    stdin: Option<Vec<u8>>,
     presentation: Presentation,
     pager_cmd: Option<String>,
     preloaded_ctx: Option<RunContext>,
@@ -497,6 +514,10 @@ fn run_with_sinks(
     let ctx = match sinks {
         Some((stdout, stderr)) => resolved.with_output_buffers(stdout, stderr),
         None => resolved,
+    };
+    let ctx = match stdin {
+        Some(bytes) => ctx.with_stdin_bytes(bytes),
+        None => ctx,
     }
     .with_presentation(presentation)
     .with_non_interactive(cli.global.non_interactive)
@@ -514,12 +535,16 @@ fn run_with_sinks(
         Command::Pull(a) => git::pull_top(a, &ctx),
         Command::Push(a) => git::push_top(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
+        Command::Context(a) => context::context(a, &ctx),
         Command::Diff(a) => diff::diff(a, &ctx),
         Command::Show(a) => show::show(a, &ctx),
         Command::RangeDiff(a) => range_diff::range_diff(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
         Command::Branch(a) => branch::branch(a, &ctx),
         Command::Switch(a) => switch::switch(a, &ctx),
+        Command::Edit(a) => edit::edit(a, &ctx),
+        Command::Next(a) => step::next(a, &ctx),
+        Command::Prev(a) => step::prev(a, &ctx),
         Command::Stash(a) => stash::stash(a, &ctx),
         Command::Describe(a) => describe::describe(a, &ctx),
         Command::Squash(a) => squash::squash(a, &ctx),
@@ -562,10 +587,15 @@ fn run_with_sinks(
         Command::Sparse(command) => sparse::sparse(command, &ctx),
         Command::Pr(command) => match command {
             PrCommand::Check(args) => pr_check::pr_check(args, &ctx),
-            PrCommand::Create(args) if args.check => {
-                pr_check::preflight_for_create(args, &ctx)?;
-                pr::pr(command, &ctx)
+            PrCommand::Create(args) => {
+                let preflight_reports = if args.check {
+                    pr_check::preflight_for_create(args, &ctx)?
+                } else {
+                    BTreeMap::new()
+                };
+                pr_provenance::run_create(args, &ctx, preflight_reports)
             }
+            PrCommand::Sync(args) => pr_provenance::run_sync(args, &ctx),
             _ => pr::pr(command, &ctx),
         },
         Command::File(command) => file::file(command, &ctx),

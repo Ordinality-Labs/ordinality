@@ -8,11 +8,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pqvcs_cli::prefs::{AGENT_FINALIZATION_RESERVE_ENV, AGENT_MIN_DURATION_ENV};
+use pqvcs_cli_engine::commands::run_meta::decode_run_metadata;
 use pqvcs_cli_test_support::{binary, OrdHarness};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{op_type, DelegationRecord, StoredRecord};
 
 use crate::backend_agent::{indexed_ops, init_repository, ord_with_private_key_dir};
+use crate::backend_agent_scope::agent_list_statuses;
 
 fn child_command(ord: &OrdHarness, mode: &str, extra_args: &[&str]) -> Command {
     let test_exe = std::env::current_exe().unwrap();
@@ -140,21 +142,26 @@ fn agent_timeout_terminates_child_records_run_end_persists_metadata_and_verifies
     let list = ord.run(["agent", "list"]);
     assert_eq!(list.status.code(), Some(0));
     let list_stdout = String::from_utf8_lossy(&list.stdout);
-    assert!(!list_stdout.contains("dead"), "{list_stdout}");
-    assert!(!list_stdout.contains("running"), "{list_stdout}");
+    let statuses = agent_list_statuses(&list_stdout);
+    assert!(!statuses.is_empty(), "{list_stdout}");
+    assert!(
+        statuses.iter().all(|status| {
+            !status.starts_with("dead") && *status != "active" && *status != "running"
+        }),
+        "unexpected run statuses {statuses:?}:\n{list_stdout}"
+    );
 
-    // Verify local unsigned run metadata recorded v2 timeout status (`timed_out=1`, `timeout_ms=200`).
+    // Verify local unsigned run metadata recorded v3 timeout status (`timed_out=true`, `timeout_ms=200`, `workspace_name="default"`).
     let raw_meta = read_single_run_metadata(&ord.work());
     assert!(
-        raw_meta.starts_with(b"ord/run-meta/v2\0"),
-        "expected v2 metadata magic, got {:?}",
+        raw_meta.starts_with(b"ord/run-meta/v3\0"),
+        "expected v3 metadata magic, got {:?}",
         &raw_meta[..raw_meta.len().min(20)]
     );
-    let tail = &raw_meta[raw_meta.len() - 10..];
-    assert_eq!(tail[0], 1, "expected timed_out = true");
-    assert_eq!(tail[1], 1, "expected timeout_ms = Some(_)");
-    let recorded_ms = u64::from_be_bytes(tail[2..10].try_into().unwrap());
-    assert_eq!(recorded_ms, 200);
+    let meta = decode_run_metadata(&raw_meta).expect("decode v3 run metadata");
+    assert!(meta.timed_out, "expected timed_out = true");
+    assert_eq!(meta.timeout_ms, Some(200));
+    assert_eq!(meta.workspace_name.as_deref(), Some("default"));
 
     let verify = ord.run(["verify"]);
     assert_eq!(
@@ -235,8 +242,14 @@ fn agent_ttl_short_budget_terminates_before_delegation_expiry_and_records_run_en
     let list = ord.run(["agent", "list"]);
     assert_eq!(list.status.code(), Some(0));
     let list_stdout = String::from_utf8_lossy(&list.stdout);
-    assert!(!list_stdout.contains("dead"), "{list_stdout}");
-    assert!(!list_stdout.contains("running"), "{list_stdout}");
+    let statuses = agent_list_statuses(&list_stdout);
+    assert!(!statuses.is_empty(), "{list_stdout}");
+    assert!(
+        statuses.iter().all(|status| {
+            !status.starts_with("dead") && *status != "active" && *status != "running"
+        }),
+        "unexpected run statuses {statuses:?}:\n{list_stdout}"
+    );
 
     let verify = ord.run(["verify"]);
     assert_eq!(

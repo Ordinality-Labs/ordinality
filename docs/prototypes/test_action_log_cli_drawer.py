@@ -4,44 +4,27 @@
 from __future__ import annotations
 
 import argparse
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-import threading
 
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parent
-
-
-class QuietHandler(SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: object) -> None:
-        return
-
-
-def _assert_no_horizontal_overflow(page, label: str) -> None:
-    metrics = page.evaluate(
-        """() => {
-            const doc = document.documentElement;
-            return {
-                docOverflow: doc.scrollWidth - doc.clientWidth,
-            };
-        }"""
+try:
+    from docs.prototypes.browser_test_harness import (
+        assert_no_horizontal_overflow,
+        serve_prototypes,
     )
-    assert metrics["docOverflow"] <= 1, f"{label}: document horizontal overflow: {metrics}"
+except ModuleNotFoundError:
+    from browser_test_harness import (
+        assert_no_horizontal_overflow,
+        serve_prototypes,
+    )
 
 
 def run_verification(screenshots_dir: Path | None) -> None:
-    handler = partial(QuietHandler, directory=str(ROOT))
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
     console_errors: list[str] = []
     page_errors: list[str] = []
 
-    try:
+    with serve_prototypes() as port:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
             page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -50,7 +33,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
 
             page.goto(f"http://127.0.0.1:{port}/index.html#action-log", wait_until="load")
             assert page.locator("#view-action-log").is_visible(), "Expected #view-action-log to be visible"
-            _assert_no_horizontal_overflow(page, "action-log-initial")
+            assert_no_horizontal_overflow(page, "action-log-initial", max_overflow_px=1)
 
             # 1. Canonical 3-column Action Log workbench: cards, file switcher, 3-tab inspector
             assert page.locator("#action-cards .action-card").count() == 3
@@ -73,7 +56,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
 
             page.locator("#preview-undo-btn").click()
             assert page.locator("#dry-run-panel").is_visible()
-            _assert_no_horizontal_overflow(page, "action-log-dry-run-cli")
+            assert_no_horizontal_overflow(page, "action-log-dry-run-cli", max_overflow_px=1)
 
             if screenshots_dir is not None:
                 screenshots_dir.mkdir(parents=True, exist_ok=True)
@@ -140,8 +123,6 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert not console_errors, f"Console errors: {console_errors}"
             assert not page_errors, f"Page errors: {page_errors}"
             browser.close()
-    finally:
-        server.shutdown()
 
 
 def main() -> int:

@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    build_tree, flatten, flatten_at, join, validate, validate_ord_tree_budget_cached, BTreeMap,
+    BTreeSet, CachedObject, CliError, DecodeError, EmptyDirs, Entry, EntryKind, KernelError,
+    ObjectId, ObjectKind, ObjectStore, Tree, TreeBudget, TreeCache, TreeDiffEntry, TreePatch,
+    MAX_DEPTH,
+};
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::TreeEntry;
 use pqvcs_kernel::store::MemoryStore;
@@ -74,7 +80,6 @@ fn tree_budget_enter_raw_enforces_depth_entries_and_path_bytes() {
             }
         )))
     ));
-
     let mut budget = TreeBudget {
         entries: 2,
         ..TreeBudget::default()
@@ -87,7 +92,6 @@ fn tree_budget_enter_raw_enforces_depth_entries_and_path_bytes() {
             }
         )))
     ));
-
     let mut budget = TreeBudget {
         path_bytes: 5,
         ..TreeBudget::default()
@@ -128,13 +132,11 @@ fn build_tree_round_trips_through_flatten() {
             target: ObjectId::of_encoded(HashAlgorithm::Sha384, b"c"),
         },
     );
-
     let root_id = build_tree(&store, &expected).unwrap();
     let root = Tree::decode(&store.get(&root_id).unwrap()).unwrap();
     let mut actual = BTreeMap::new();
     flatten(&store, &root, &mut actual, None, EmptyDirs::Omit).unwrap();
     assert_eq!(actual, expected);
-
     let empty_id = build_tree(&store, &BTreeMap::new()).unwrap();
     let empty = Tree::decode(&store.get(&empty_id).unwrap()).unwrap();
     assert!(empty.entries().is_empty());
@@ -179,10 +181,8 @@ fn diff_trees_matches_flatten_oracle_across_entry_kinds_and_shapes() {
         };
         store.put(&obj.encode().unwrap()).unwrap()
     };
-
     let empty_dir = put_tree(&store, Vec::new());
     let non_tree_blob = blob(b"not a tree");
-
     let sub_old_dir = put_tree(
         &store,
         vec![

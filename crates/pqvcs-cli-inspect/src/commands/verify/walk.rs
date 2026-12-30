@@ -8,6 +8,7 @@ use pqvcs_kernel::history::Change;
 use pqvcs_kernel::object::{inspect_object, ChildExpect, InspectedObject, ObjectKind};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::{BatchWorkerPool, ObjectStore};
+use pqvcs_kernel::tag::Tag;
 use pqvcs_kernel::{DecodeError, KernelError};
 use pqvcs_kernel_store::FsStore;
 
@@ -23,6 +24,7 @@ pub(super) enum Expect {
     Change,
     Tree,
     Chunk { len: u64 },
+    Tag,
     GitSync,
     GitCommit,
     Any,
@@ -35,6 +37,7 @@ impl Expect {
             Self::Change => kind == Some(ObjectKind::Change),
             Self::Tree => kind == Some(ObjectKind::Tree),
             Self::Chunk { .. } => kind == Some(ObjectKind::Chunk),
+            Self::Tag => kind == Some(ObjectKind::Tag),
             Self::GitSync => kind == Some(ObjectKind::GitSync),
             Self::GitCommit => kind == Some(ObjectKind::GitCommit),
             Self::Any => true,
@@ -47,6 +50,7 @@ impl Expect {
             Self::Change => "a revision",
             Self::Tree => "a tree",
             Self::Chunk { .. } => "a chunk",
+            Self::Tag => "a tag",
             Self::GitSync => "a git sync record",
             Self::GitCommit => "a git commit record",
             Self::Any => "an object",
@@ -67,12 +71,16 @@ impl From<ChildExpect> for Expect {
             ChildExpect::Change => Self::Change,
             ChildExpect::Tree => Self::Tree,
             ChildExpect::Chunk { len } => Self::Chunk { len },
+            ChildExpect::Tag => Self::Tag,
             ChildExpect::GitCommit => Self::GitCommit,
             ChildExpect::Any => Self::Any,
         }
     }
 }
 
+/// Minimum number of operations before `Walk::new_for_ops` allocates a
+/// [`BatchWorkerPool`] instead of running object verification inline.
+const PARALLEL_WALK_OP_THRESHOLD: usize = 16;
 /// Minimum number of unseen objects in a frontier batch before dispatching
 /// to the walk's reusable worker pool.
 const PARALLEL_OBJECT_THRESHOLD: usize = 4;
@@ -91,11 +99,15 @@ pub(super) struct SeenObject {
     has_children: bool,
 }
 
+pub(super) type ViewTagCheck = (Vec<u8>, ObjectId, ObjectId);
+
 enum RetainedObject {
     GitSync(GitSyncRecord),
     GitCommit(GitCommitRecord),
     GitLink(GitLink),
     Change(Change),
+    Tag(Tag),
+    ViewTags(Vec<ViewTagCheck>),
 }
 
 struct InspectedEntry {
@@ -112,17 +124,21 @@ type FetchOutcome = Result<Result<InspectedEntry, String>, CliError>;
 /// records/changes so `check_bridge` needs no extra disk reads.
 pub(super) struct Walk<'a> {
     repo: &'a Repo,
-    pool: BatchWorkerPool,
+    pool: Option<BatchWorkerPool>,
     pub(super) seen: HashMap<ObjectId, SeenObject>,
     pub(super) not_decoded: u64,
     pub(super) git_commits: Vec<(usize, ObjectId)>,
     pub(super) git_links: Vec<(usize, ObjectId)>,
+    pub(super) tags: Vec<(usize, ObjectId)>,
+    pub(super) view_tag_checks: Vec<(usize, Vec<ViewTagCheck>)>,
     git_commit_first_pos: HashMap<ObjectId, (usize, usize)>,
     git_link_first_pos: HashMap<ObjectId, (usize, usize)>,
+    tag_first_pos: HashMap<ObjectId, (usize, usize)>,
     pub(super) git_syncs: HashMap<ObjectId, GitSyncRecord>,
     pub(super) git_commit_records: HashMap<ObjectId, GitCommitRecord>,
     pub(super) git_link_records: HashMap<ObjectId, GitLink>,
     pub(super) changes: HashMap<ObjectId, Change>,
+    pub(super) tag_records: HashMap<ObjectId, Tag>,
     #[cfg(test)]
     pub(super) parallel_batches_dispatched: usize,
     #[cfg(test)]
@@ -130,16 +146,30 @@ pub(super) struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
+    #[cfg(test)]
     pub(super) fn new(repo: &'a Repo) -> Self {
-        Self::from_pool(repo, BatchWorkerPool::new(MAX_OBJECT_VERIFY_WORKERS))
+        let workers = pqvcs_kernel::store::worker_budget(MAX_OBJECT_VERIFY_WORKERS);
+        let pool = (workers > 1).then(|| BatchWorkerPool::with_exact_workers(workers));
+        Self::from_pool(repo, pool)
+    }
+
+    pub(super) fn new_for_ops(repo: &'a Repo, op_count: usize) -> Self {
+        let pool = if op_count < PARALLEL_WALK_OP_THRESHOLD {
+            None
+        } else {
+            let workers = pqvcs_kernel::store::worker_budget(MAX_OBJECT_VERIFY_WORKERS);
+            (workers > 1).then(|| BatchWorkerPool::with_exact_workers(workers))
+        };
+        Self::from_pool(repo, pool)
     }
 
     #[cfg(test)]
     pub(super) fn with_workers(repo: &'a Repo, max_workers: usize) -> Self {
-        Self::from_pool(repo, BatchWorkerPool::with_exact_workers(max_workers))
+        let pool = (max_workers > 1).then(|| BatchWorkerPool::with_exact_workers(max_workers));
+        Self::from_pool(repo, pool)
     }
 
-    fn from_pool(repo: &'a Repo, pool: BatchWorkerPool) -> Self {
+    fn from_pool(repo: &'a Repo, pool: Option<BatchWorkerPool>) -> Self {
         Self {
             repo,
             pool,
@@ -147,12 +177,16 @@ impl<'a> Walk<'a> {
             not_decoded: 0,
             git_commits: Vec::new(),
             git_links: Vec::new(),
+            tags: Vec::new(),
+            view_tag_checks: Vec::new(),
             git_commit_first_pos: HashMap::new(),
             git_link_first_pos: HashMap::new(),
+            tag_first_pos: HashMap::new(),
             git_syncs: HashMap::new(),
             git_commit_records: HashMap::new(),
             git_link_records: HashMap::new(),
             changes: HashMap::new(),
+            tag_records: HashMap::new(),
             #[cfg(test)]
             parallel_batches_dispatched: 0,
             #[cfg(test)]
@@ -188,6 +222,21 @@ impl<'a> Walk<'a> {
             let idx = self.git_links.len();
             self.git_links.push((position, id.clone()));
             self.git_link_first_pos.insert(id.clone(), (position, idx));
+        }
+    }
+
+    fn record_tag(&mut self, id: &ObjectId, position: usize) {
+        if let Some((min_pos, idx)) = self.tag_first_pos.get_mut(id) {
+            if position < *min_pos {
+                *min_pos = position;
+                if let Some(entry) = self.tags.get_mut(*idx) {
+                    entry.0 = position;
+                }
+            }
+        } else {
+            let idx = self.tags.len();
+            self.tags.push((position, id.clone()));
+            self.tag_first_pos.insert(id.clone(), (position, idx));
         }
     }
 
@@ -308,14 +357,19 @@ impl<'a> Walk<'a> {
             #[cfg(test)]
             {
                 self.max_batch_size = self.max_batch_size.max(batch_len);
-                if batch_len >= PARALLEL_OBJECT_THRESHOLD && self.pool.max_workers() > 1 {
+                if batch_len >= PARALLEL_OBJECT_THRESHOLD
+                    && self
+                        .pool
+                        .as_ref()
+                        .is_some_and(|pool| pool.max_workers() > 1)
+                {
                     self.parallel_batches_dispatched += 1;
                 }
             }
             let _ = batch_len;
 
             let mut fetched: Vec<Option<FetchOutcome>> =
-                fetch_and_inspect_batch(&self.pool, store, std::mem::take(&mut to_fetch))?
+                fetch_and_inspect_batch(self.pool.as_ref(), store, std::mem::take(&mut to_fetch))?
                     .into_iter()
                     .map(Some)
                     .collect();
@@ -393,6 +447,8 @@ impl<'a> Walk<'a> {
                         self.record_git_commit(&id, pos);
                     } else if seen.kind == Some(ObjectKind::GitLink) {
                         self.record_git_link(&id, pos);
+                    } else if seen.kind == Some(ObjectKind::Tag) {
+                        self.record_tag(&id, pos);
                     }
                     frontier.entry(pos).or_default().extend(children);
                     continue;
@@ -446,6 +502,9 @@ impl<'a> Walk<'a> {
                 if entry.kind == Some(ObjectKind::GitLink) {
                     self.record_git_link(&id, pos);
                 }
+                if entry.kind == Some(ObjectKind::Tag) {
+                    self.record_tag(&id, pos);
+                }
                 if let Some(retained) = entry.retained {
                     match retained {
                         RetainedObject::GitSync(sync) => {
@@ -459,6 +518,12 @@ impl<'a> Walk<'a> {
                         }
                         RetainedObject::Change(change) => {
                             self.changes.insert(id.clone(), change);
+                        }
+                        RetainedObject::Tag(tag) => {
+                            self.tag_records.insert(id.clone(), tag);
+                        }
+                        RetainedObject::ViewTags(checks) => {
+                            self.view_tag_checks.push((pos, checks));
                         }
                     }
                 }
@@ -487,7 +552,7 @@ impl<'a> Verify<'a> {
     /// across operations while preserving earliest-operation attribution so a
     /// bad object fails at the first Operation that reaches it (Req 16.5).
     pub(super) fn check_objects(&mut self, ops: &[Op]) -> Result<Walk<'a>, CliError> {
-        self.check_objects_with_walk(ops, Walk::new(self.repo))
+        self.check_objects_with_walk(ops, Walk::new_for_ops(self.repo, ops.len()))
     }
 
     /// Test helper that runs [`Self::check_objects`] with an explicit worker
@@ -500,6 +565,70 @@ impl<'a> Verify<'a> {
         max_workers: usize,
     ) -> Result<Walk<'a>, CliError> {
         self.check_objects_with_walk(ops, Walk::with_workers(self.repo, max_workers))
+    }
+
+    pub(super) fn check_tags(&mut self, walk: &Walk<'_>, keys: &super::SignerKeys) {
+        let limit = self.limit(usize::MAX);
+        for &(pos, ref tag_id) in &walk.tags {
+            if pos >= limit {
+                continue;
+            }
+            let Some(tag) = walk.tag_records.get(tag_id) else {
+                continue;
+            };
+            let Some(sig) = &tag.signature else {
+                continue;
+            };
+            if let Some(reason) = keys.rejected.get(&sig.signer) {
+                self.fail(
+                    pos,
+                    format!(
+                        "tag {} signed by rejected key {}: {reason}",
+                        tag_id.render(),
+                        hex::encode(sig.signer.as_bytes())
+                    ),
+                );
+                continue;
+            }
+            let Some(pk) = keys.keys.get(&sig.signer) else {
+                self.fail(
+                    pos,
+                    format!(
+                        "tag {} signed by unknown key {}",
+                        tag_id.render(),
+                        hex::encode(sig.signer.as_bytes())
+                    ),
+                );
+                continue;
+            };
+            if let Err(err) = tag.verify_signature(pk) {
+                self.fail(
+                    pos,
+                    format!("tag {} has invalid signature: {err}", tag_id.render()),
+                );
+            }
+        }
+        for (pos, checks) in &walk.view_tag_checks {
+            if *pos >= limit {
+                continue;
+            }
+            for (name, expected_target, tag_id) in checks {
+                let Some(tag) = walk.tag_records.get(tag_id) else {
+                    continue;
+                };
+                if tag.target != *expected_target {
+                    self.fail(
+                        *pos,
+                        format!(
+                            "tag {} target {} does not match view target {}",
+                            crate::display::escape(name),
+                            tag.target.render(),
+                            expected_target.render()
+                        ),
+                    );
+                }
+            }
+        }
     }
 
     fn check_objects_with_walk(
@@ -576,20 +705,22 @@ fn inspect_stored_object(store: &FsStore, id: &ObjectId) -> FetchOutcome {
 }
 
 fn fetch_and_inspect_batch(
-    pool: &BatchWorkerPool,
+    pool: Option<&BatchWorkerPool>,
     store: &FsStore,
     ids: Vec<ObjectId>,
 ) -> Result<Vec<FetchOutcome>, CliError> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    if ids.len() < PARALLEL_OBJECT_THRESHOLD || pool.max_workers() <= 1 {
+    let Some(pool) =
+        pool.filter(|pool| ids.len() >= PARALLEL_OBJECT_THRESHOLD && pool.max_workers() > 1)
+    else {
         let mut results = Vec::with_capacity(ids.len());
         for id in &ids {
             results.push(inspect_stored_object(store, id));
         }
         return Ok(results);
-    }
+    };
     let store = store.clone();
     pool.map_owned(ids, move |id| inspect_stored_object(&store, id))
         .map_err(CliError::from)
@@ -627,9 +758,25 @@ fn extract_inspected(inspected: InspectedObject) -> InspectedEntry {
         InspectedObject::Change(change) => (None, Some(RetainedObject::Change(change))),
         InspectedObject::GitSync(sync) => (None, Some(RetainedObject::GitSync(sync))),
         InspectedObject::GitCommit(commit) => (None, Some(RetainedObject::GitCommit(commit))),
+        InspectedObject::Tag(tag) => (None, Some(RetainedObject::Tag(tag))),
+        InspectedObject::View(view) => {
+            if view.tag_objects().is_empty() {
+                (None, None)
+            } else {
+                let checks = view
+                    .tag_objects()
+                    .iter()
+                    .filter_map(|(name, tag_id)| {
+                        view.tag(name)
+                            .map(|target| (name.clone(), target.clone(), tag_id.clone()))
+                    })
+                    .collect();
+                (None, Some(RetainedObject::ViewTags(checks)))
+            }
+        }
         InspectedObject::Blob { .. }
+        | InspectedObject::GitPromisorRef(_)
         | InspectedObject::AgentChangeWarrant(_)
-        | InspectedObject::View(_)
         | InspectedObject::Tree(_)
         | InspectedObject::Conflict(_)
         | InspectedObject::MultiConflict(_)

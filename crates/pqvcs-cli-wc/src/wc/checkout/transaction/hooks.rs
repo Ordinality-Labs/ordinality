@@ -71,8 +71,9 @@ pub trait CheckoutTxHooks {
     }
 
     /// Invoked in Step 5 (`finalize_coalesced`) after working-copy checkout,
-    /// `.ord/wc-state`, `.ord/head`, and `.ord/checkout-pending` removal,
-    /// immediately before Barrier 3's `syncfs(&ws_dir)` on Linux same-mount.
+    /// immediately before Barrier 3's `syncfs(&ws_dir)` on Linux same-mount
+    /// (and before `.ord/wc-state`, `.ord/head`, and `.ord/checkout-pending`
+    /// finalization).
     #[cfg(target_os = "linux")]
     fn before_final_syncfs(
         &mut self,

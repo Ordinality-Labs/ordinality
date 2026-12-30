@@ -1,4 +1,4 @@
-"""Offline unit tests for scripts/stitch_loop_sync.py and .github/workflows/stitch-loop-sync.yml."""
+"""Offline unit tests for scripts/stitch_loop_sync.py."""
 
 from __future__ import annotations
 
@@ -16,17 +16,10 @@ from email.message import Message
 from pathlib import Path
 from unittest import mock
 
+from scripts import stitch_loop_sync as SYNC
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = ROOT / "scripts" / "stitch_loop_sync.py"
-WORKFLOW_PATH = ROOT / ".github" / "workflows" / "stitch-loop-sync.yml"
-
-try:
-    from scripts.automation import test_workflow_concurrency as wf_concurrency
-except ModuleNotFoundError:
-    import test_workflow_concurrency as wf_concurrency
-
-
-from scripts import stitch_loop_sync as SYNC
 
 
 def _load_sync_module():
@@ -54,6 +47,7 @@ def _init_mini_git_repo(base: Path) -> Path:
     )
     (base / "crates" / "pqvcs-kernel").mkdir(parents=True, exist_ok=True)
     (base / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
+    (base / "spannercg.json").write_text('{"exclude": ["Cargo.lock"]}\n', encoding="utf-8")
     ctx_dir = base / "docs" / "agent-context"
     ctx_dir.mkdir(parents=True, exist_ok=True)
     (ctx_dir / "architecture.md").write_text(
@@ -152,6 +146,10 @@ class StitchLoopSyncTest(unittest.TestCase):
             self.assertEqual(telemetry["mode"], "dry-run")
             self.assertFalse(telemetry["published"])
             self.assertEqual(telemetry["references_resolved_pct"], 99.2)
+            self.assertIsNone(telemetry["compiler_verified_pct"])
+            self.assertIsNone(telemetry["scip_coverage_pct"])
+            self.assertIsNone(telemetry["unresolved_refs"])
+            self.assertEqual(telemetry["top_unresolved_refs"], [])
             self.assertGreater(telemetry["payload_bytes"], 0)
             self.assertEqual(telemetry["stitch_upload_s"], 0.0)
             self.assertGreaterEqual(telemetry["total_turnaround_s"], 0.0)
@@ -174,6 +172,8 @@ class StitchLoopSyncTest(unittest.TestCase):
             self.assertIn("Stitch Loop Sync (PASS)", summary_md)
             self.assertIn(telemetry["commit_sha"], summary_md)
             self.assertIn("99.2%", summary_md)
+            self.assertIn("| Compiler Verified | `n/a` |", summary_md)
+            self.assertIn("| SCIP Coverage | `n/a` |", summary_md)
             self.assertIn(str(telemetry["payload_bytes"]), summary_md)
 
     def test_update_mode_queries_spannercg_publishes_to_stitch_and_redacts_secrets(self) -> None:
@@ -559,59 +559,6 @@ class StitchLoopSyncTest(unittest.TestCase):
             self.assertNotIn(secret_key, combined)
             self.assertIn("[REDACTED]", combined)
 
-    def test_workflow_triggers_permissions_and_concurrency_contract(self) -> None:
-        self.assertTrue(WORKFLOW_PATH.is_file(), "missing .github/workflows/stitch-loop-sync.yml")
-        text = WORKFLOW_PATH.read_text(encoding="utf-8")
-
-        triggers = wf_concurrency.extract_on_triggers(text)
-        self.assertIn("push", triggers)
-        self.assertTrue(wf_concurrency.trigger_targets_main(triggers["push"]))
-        self.assertIn("schedule", triggers)
-        self.assertIn("workflow_dispatch", triggers)
-        self.assertNotIn("pull_request", triggers)
-
-        # Must pass repository main-push concurrency safety contract.
-        self.assertEqual(
-            wf_concurrency.check_workflow_main_push_safety(WORKFLOW_PATH.name, text),
-            [],
-        )
-
-        # Single consolidated job with one checkout (fetch-depth: 5) and offline preflight before live sync.
-        self.assertEqual(text.count("uses: actions/checkout@"), 1)
-        self.assertIn("fetch-depth: 5", text)
-        self.assertIn("--skip-doc-drift-check", text)
-        self.assertIn("--wait-for-index-seconds", text)
-        self.assertIn("--poll-interval-seconds", text)
-        preflight_pos = text.find("python3 scripts/automation/stitch_snapshot.py check")
-        live_sync_pos = text.find("python3 scripts/stitch_loop_sync.py")
-        self.assertNotEqual(preflight_pos, -1, "expected offline stitch_snapshot.py check step")
-        self.assertNotEqual(live_sync_pos, -1, "expected live stitch_loop_sync.py step")
-        self.assertLess(preflight_pos, live_sync_pos)
-
-        # Job-level concurrency coalesces idempotent main updates with cancel-in-progress: true.
-        configs = wf_concurrency.extract_concurrency_configs(text)
-        job_configs = [c for c in configs if c.scope.startswith("job:")]
-        self.assertEqual(len(job_configs), 1, "expected single job-level concurrency block")
-        self.assertEqual(job_configs[0].cancel_in_progress, "true")
-        self.assertEqual(job_configs[0].group, "stitch-loop-sync-${{ github.ref }}")
-
-        # Top-level least-privilege permission, job-level OIDC permission, and fork gate.
-        self.assertIn("permissions:\n  contents: read\n", text)
-        self.assertIn("id-token: write", text)
-        self.assertIn("github.repository == 'Ordinality-Labs/ordinality'", text)
-        self.assertIn("scripts/stitch_loop_sync.py", text)
-        self.assertEqual(
-            text.count("SPANNERCG_IGNORE_FILE: ${{ vars.SPANNERCG_IGNORE_FILE || '.spannercgignore' }}"),
-            1,
-            "live sync job must forward SPANNERCG_IGNORE_FILE",
-        )
-
-        # Unified SPANNERCG_API_URL lookup (secrets || vars) and explicit skip diagnostics.
-        self.assertIn("secrets.SPANNERCG_API_URL != '' || vars.SPANNERCG_API_URL != ''", text)
-        self.assertIn("secrets.SPANNERCG_API_URL || vars.SPANNERCG_API_URL", text)
-        self.assertIn("::warning::", text)
-        self.assertIn("$GITHUB_STEP_SUMMARY", text)
-
     def test_pulumi_esc_dev_env_satisfies_dry_run_required_env(self) -> None:
         esc_path = ROOT / "infra" / "pulumi" / "esc" / "ordinality-dev.yaml"
         self.assertTrue(esc_path.is_file(), "missing infra/pulumi/esc/ordinality-dev.yaml")
@@ -631,11 +578,14 @@ class StitchLoopSyncTest(unittest.TestCase):
                 env_vars[key.strip()] = raw_val.strip().strip('"').strip("'")
 
         self.assertTrue(env_vars.get("SPANNERCG_API_URL"), "ordinality-dev.yaml must define SPANNERCG_API_URL")
+        self.assertTrue(env_vars.get("STITCH_API_URL"), "ordinality-dev.yaml must define STITCH_API_URL")
         with self.assertRaisesRegex(SYNC.SyncError, "placeholder"):
             SYNC.validate_required_env(env_vars, dry_run=True, using_spannercg_file=False)
         live_env = {**env_vars, "SPANNERCG_API_URL": "https://spannercg.ordinality.test/v1/status", "SPANNERCG_ACCESS_TOKEN": "test-token"}
         config = SYNC.validate_required_env(live_env, dry_run=True, using_spannercg_file=False)
         self.assertEqual((config["SPANNERCG_PROJECT"], config["SPANNERCG_INSTANCE"], config["SPANNERCG_REPO_ID"]), ("ordinality-spannercg", "spannercg-free", "Ordinality-Labs/ordinality"))
+        with self.assertRaisesRegex(SYNC.SyncError, "STITCH_API_URL.*placeholder"):
+            SYNC.validate_required_env({**live_env, "STITCH_API_KEY": "real-key"}, dry_run=False, using_spannercg_file=False)
 
     def test_run_sync_overlaps_spannercg_fetch_and_local_build_then_merges(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

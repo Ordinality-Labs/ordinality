@@ -9,7 +9,10 @@ use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::record::op_type;
 
-use super::*;
+use super::{
+    collect_status, collect_status_with_store, load_change, scan, BridgeContext, Entry, EntryKind,
+    GitObservation, ObjectId, ObjectStore, Repo, TreeCache, WcState,
+};
 use crate::helpers::load_view;
 use crate::ops::test_support::{fixture, init, Fixture};
 use crate::wc::tree::build_tree;

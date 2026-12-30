@@ -1,5 +1,7 @@
 //! Subprocess client for invoking `ord --json` and parsing `ordinality.cli.v1` envelopes.
 
+mod watch;
+
 use std::fmt;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -12,16 +14,18 @@ use serde::de::DeserializeOwned;
 
 use crate::client_args::{
     build_abandon_args, build_branch_create_args, build_branch_delete_args, build_describe_args,
-    build_log_args, build_rebase_args, build_redo_args, build_resolve_mark_resolved_args,
-    build_resolve_show_args, build_resolve_take_args, build_restore_args, build_save_args,
-    build_squash_args, build_switch_args, build_undo_args,
+    build_log_args, build_op_log_args, build_op_restore_args, build_op_show_args,
+    build_rebase_args, build_redo_args, build_resolve_mark_resolved_args, build_resolve_show_args,
+    build_resolve_take_args, build_restore_args, build_save_args, build_squash_args,
+    build_switch_args, build_undo_args,
 };
 use crate::model::{
     AbandonData, AgentListData, AgentShowData, BlameData, BranchCreateData, BranchDeleteData,
     BranchListData, CliEnvelope, DescribeData, DiffData, EnvelopeError, EvologData, FileListData,
-    LogData, ProofShowData, RebaseData, RedoOpData, RehearsePlanData, ResolveApplyData,
-    ResolveListData, ResolveShowData, RestoreData, SaveData, SquashData, StatusData, SwitchData,
-    UndoOpData, UndoPlanData, VerifyData, ENVELOPE_SCHEMA,
+    LogData, OpLogData, OpRestoreData, OpShowData, ProofShowData, RebaseData, RedoOpData,
+    RehearsePlanData, ResolveApplyData, ResolveListData, ResolveShowData, RestoreData, SaveData,
+    SquashData, StatusData, SwitchData, UndoOpData, UndoPlanData, VerifyData, WorkspaceListData,
+    ENVELOPE_SCHEMA,
 };
 
 /// Upper bound on bytes read from a single `ord --json` stdout pipe (32 MiB).
@@ -426,6 +430,13 @@ impl OrdClient {
         self.call_json_cancellable(&["rehearse", "plan"], handle)
     }
 
+    pub(crate) fn workspace_list_status_cancellable(
+        &self,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<WorkspaceListData, ClientError> {
+        self.call_json_cancellable(&["workspace", "list", "--status"], handle)
+    }
+
     pub(crate) fn save_cancellable(
         &self,
         message: &str,
@@ -498,10 +509,11 @@ impl OrdClient {
         &self,
         path: &str,
         side: &str,
+        hunk: Option<usize>,
         dry_run: bool,
         handle: &Arc<ProcessHandle>,
     ) -> Result<ResolveApplyData, ClientError> {
-        let args = build_resolve_take_args(path, side, dry_run);
+        let args = build_resolve_take_args(path, side, hunk, dry_run);
         self.call_json_owned_cancellable(&args, handle)
     }
 
@@ -564,6 +576,34 @@ impl OrdClient {
         handle: &Arc<ProcessHandle>,
     ) -> Result<RedoOpData, ClientError> {
         let args = build_redo_args(dry_run);
+        self.call_json_owned_cancellable(&args, handle)
+    }
+
+    pub(crate) fn op_log_cancellable(
+        &self,
+        limit: usize,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<OpLogData, ClientError> {
+        let args = build_op_log_args(limit);
+        self.call_json_owned_cancellable(&args, handle)
+    }
+
+    pub(crate) fn op_show_cancellable(
+        &self,
+        op: &str,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<OpShowData, ClientError> {
+        let args = build_op_show_args(op);
+        self.call_json_owned_cancellable(&args, handle)
+    }
+
+    pub(crate) fn op_restore_cancellable(
+        &self,
+        op: &str,
+        dry_run: bool,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<OpRestoreData, ClientError> {
+        let args = build_op_restore_args(op, dry_run);
         self.call_json_owned_cancellable(&args, handle)
     }
 
@@ -660,10 +700,9 @@ impl OrdClient {
         side: &str,
         dry_run: bool,
     ) -> Result<ResolveApplyData, ClientError> {
-        let args = build_resolve_take_args(path, side, dry_run);
+        let args = build_resolve_take_args(path, side, None, dry_run);
         self.call_json_owned(&args)
     }
-
     /// Mark a conflicted path resolved using its on-disk state (`ord resolve --mark-resolved [--dry-run] -- <path> --json`).
     pub fn resolve_mark_resolved(
         &self,
@@ -713,6 +752,24 @@ impl OrdClient {
     /// Redo the latest undone operation (`ord redo [--dry-run] --json`).
     pub fn redo(&self, dry_run: bool) -> Result<RedoOpData, ClientError> {
         let args = build_redo_args(dry_run);
+        self.call_json_owned(&args)
+    }
+
+    /// Operation log (`ord op log -n <limit> --json`).
+    pub fn op_log(&self, limit: usize) -> Result<OpLogData, ClientError> {
+        let args = build_op_log_args(limit);
+        self.call_json_owned(&args)
+    }
+
+    /// Detailed summary of one operation (`ord op show -- <op> --json`).
+    pub fn op_show(&self, op: &str) -> Result<OpShowData, ClientError> {
+        let args = build_op_show_args(op);
+        self.call_json_owned(&args)
+    }
+
+    /// Restore repository to a past operation (`ord op restore [--dry-run] -- <op> --json`).
+    pub fn op_restore(&self, op: &str, dry_run: bool) -> Result<OpRestoreData, ClientError> {
+        let args = build_op_restore_args(op, dry_run);
         self.call_json_owned(&args)
     }
 

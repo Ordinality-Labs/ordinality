@@ -8,7 +8,8 @@ ROOT = Path(__file__).resolve().parents[2]
 def assert_target_cache_encodes_linker_rustflags_hash(
     test_case: unittest.TestCase,
 ) -> None:
-    """Verify every Windows and Linux rust-target-* job (plus windows_sentry_sidecar) encodes linker rustflags_hash."""
+    """Verify Windows rust-target-* jobs (and windows_sentry_sidecar) encode windows_linker rustflags_hash,
+    and Linux target-cache jobs omit linux_linker (Linux selects mold via .cargo/linux-x86_64-linker.sh)."""
     pruner_expr = "${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}"
     check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
     jobs_section = check_text.split("\njobs:\n", 1)[1]
@@ -24,12 +25,15 @@ def assert_target_cache_encodes_linker_rustflags_hash(
         "windows_secondary_fault_build",
         "windows_secondary_no_default_build",
         "windows_pr_core_build",
+        "windows_ord_tui",
+        "windows_vscode_extension",
     }
     linux_target_jobs = {
         "linux_build",
         "linux_static",
         "linux_secondary",
         "linux_ord_tui",
+        "linux_ord_mcp",
         "linux_vscode_extension",
     }
     found_windows: set[str] = set()
@@ -45,7 +49,10 @@ def assert_target_cache_encodes_linker_rustflags_hash(
             linker_id = "windows_linker"
         elif job_id in linux_target_jobs:
             found_linux.add(job_id)
-            linker_id = "linux_linker"
+            with test_case.subTest(workflow="check.yml", job=job_id):
+                test_case.assertNotIn("id: linux_linker", body)
+                test_case.assertNotIn("steps.linux_linker.outputs.rustflags_hash", body)
+            continue
         else:
             continue
 
@@ -61,8 +68,6 @@ def assert_target_cache_encodes_linker_rustflags_hash(
                 restore_pos,
                 f"{job_id} must run {linker_id} step before Restore target cache",
             )
-            if linker_id == "linux_linker":
-                test_case.assertIn('echo "rustflags_hash=${rustflags_hash}" >> "$GITHUB_OUTPUT"', body)
 
             restore_match = re.search(
                 r"^      - name: Restore target cache\n(.*?)(?=^      - |\Z)",
@@ -148,11 +153,10 @@ def assert_target_cache_encodes_linker_rustflags_hash(
     for rk in (sidecar_rks[1], sidecar_rks[2], sidecar_rks[4], sidecar_rks[5]):
         test_case.assertNotIn("rustflags_hash", rk)
 
-    # Also verify nightly.yml (tier4_rust) and bencher.yml (bench) mirror linux_linker rustflags_hash.
-    linux_seg = f"{pruner_expr}-${{{{ steps.linux_linker.outputs.rustflags_hash }}}}-"
-    for rel_path, job_id, pruner_scoped_count in (
-        (".github/workflows/nightly.yml", "tier4_rust", 2),
-        (".github/workflows/bencher.yml", "bench", 1),
+    # Verify nightly.yml (tier4_rust) and bencher.yml (bench) omit linux_linker rustflags_hash.
+    for rel_path, job_id in (
+        (".github/workflows/nightly.yml", "tier4_rust"),
+        (".github/workflows/bencher.yml", "bench"),
     ):
         with test_case.subTest(workflow=rel_path, job=job_id):
             wf_text = (ROOT / rel_path).read_text(encoding="utf-8")
@@ -165,28 +169,5 @@ def assert_target_cache_encodes_linker_rustflags_hash(
             test_case.assertIsNotNone(wf_match, f"{rel_path} missing job {job_id}")
             assert wf_match is not None
             wf_body = wf_match.group(1)
-            test_case.assertIn("id: linux_linker", wf_body)
-            test_case.assertIn('echo "rustflags_hash=${rustflags_hash}" >> "$GITHUB_OUTPUT"', wf_body)
-            test_case.assertLess(
-                wf_body.index("id: linux_linker"),
-                wf_body.index("- name: Restore target cache"),
-            )
-            wf_restore = re.search(
-                r"^      - name: Restore target cache\n(.*?)(?=^      - |\Z)",
-                wf_body,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            test_case.assertIsNotNone(wf_restore)
-            assert wf_restore is not None
-            wf_key = re.search(r"^\s+key:\s*(rust-target-.+?)\s*$", wf_restore.group(1), flags=re.MULTILINE)
-            test_case.assertIsNotNone(wf_key)
-            assert wf_key is not None
-            test_case.assertIn(linux_seg, wf_key.group(1))
-            wf_rks = re.findall(r"^\s{12}(rust-target-.+?)\s*$", wf_restore.group(1), flags=re.MULTILINE)
-            half = len(wf_rks) // 2
-            for group in (wf_rks[:half], wf_rks[half:]):
-                for idx, rk in enumerate(group):
-                    if idx < pruner_scoped_count:
-                        test_case.assertIn(linux_seg, rk)
-                    else:
-                        test_case.assertNotIn("rustflags_hash", rk)
+            test_case.assertNotIn("id: linux_linker", wf_body)
+            test_case.assertNotIn("steps.linux_linker.outputs.rustflags_hash", wf_body)

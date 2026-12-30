@@ -29,6 +29,7 @@ pub(super) fn command_name(command: &Command) -> &'static str {
         Command::Pull(_) => "pull",
         Command::Push(_) => "push",
         Command::Status(_) => "status",
+        Command::Context(_) => "context",
         Command::Diff(_) => "diff",
         Command::Show(_) => "show",
         Command::RangeDiff(_) => "range-diff",
@@ -88,6 +89,7 @@ pub(super) fn command_name(command: &Command) -> &'static str {
         Command::Bundle(cmd) => match cmd {
             BundleCommand::Create(_) => "bundle create",
             BundleCommand::Verify(_) => "bundle verify",
+            BundleCommand::ListRefs(_) => "bundle list-refs",
             BundleCommand::Import(_) => "bundle import",
         },
         Command::Version(_) => "version",
@@ -106,6 +108,8 @@ pub(super) fn command_name(command: &Command) -> &'static str {
                 None => "agent checkpoint",
             },
             Some(AgentCommand::Rollback(_)) => "agent rollback",
+            Some(AgentCommand::Compare(_)) => "agent compare",
+            Some(AgentCommand::Promote(_)) => "agent promote",
             None => "agent",
         },
         Command::Hosted(cmd) => match &**cmd {
@@ -201,6 +205,9 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             Some(BranchCommand::Delete(_)) => "branch delete",
         },
         Command::Switch(_) => "switch",
+        Command::Edit(_) => "edit",
+        Command::Next(_) => "next",
+        Command::Prev(_) => "prev",
         Command::Stash(args) => match &args.subcommand {
             None | Some(StashCommand::List(_)) => "stash list",
             Some(StashCommand::Push(_)) => "stash push",
@@ -213,6 +220,8 @@ pub(super) fn command_name(command: &Command) -> &'static str {
         Command::Tag(cmd) => match cmd {
             TagCommand::List(_) => "tag list",
             TagCommand::Set(_) => "tag set",
+            TagCommand::Show { .. } => "tag show",
+            TagCommand::Verify { .. } => "tag verify",
             TagCommand::Delete(_) => "tag delete",
         },
         Command::Key(cmd) => match cmd {

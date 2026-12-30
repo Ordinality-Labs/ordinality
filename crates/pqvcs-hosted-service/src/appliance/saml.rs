@@ -3,15 +3,17 @@
 //! assertion-ID replay protection.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, OnceLock};
 
 use aws_lc_rs::digest::{digest, SHA256};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use serde_json::{json, Value};
 
+use super::http_safety::{validate_saml_entity_id, validate_saml_http_url};
 use super::oidc::{parse_hosted_grant, OidcGroupBinding};
-use super::random_bytes;
+use super::saml_request_id::{
+    issue_authn_request_id, record_replay_entries_or_reject, verify_authn_request_id,
+};
 use super::saml_xml::{
     base64_decode_standard, base64_encode_standard, canonicalize_element,
     extract_x509_spki_key_bytes, parse_xml_strict, verify_saml_xml_signature, XmlElement, DS_NS,
@@ -21,9 +23,6 @@ const DEFAULT_SAML_GROUPS_ATTR: &str = "groups";
 const DEFAULT_SAML_EMAIL_ATTR: &str = "email";
 const DEFAULT_SAML_CLOCK_SKEW_SECS: u64 = 60;
 const SAML_STATUS_SUCCESS: &str = "urn:oasis:names:tc:SAML:2.0:status:Success";
-const MAX_REPLAY_CACHE_ENTRIES: usize = 10_000;
-const MAX_PENDING_AUTHN_REQUESTS: usize = 4_096;
-const PENDING_AUTHN_REQUEST_TTL_SECS: u64 = 600;
 
 /// Appliance SAML 2.0 Service Provider (SP) configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,18 +54,10 @@ pub struct SamlConfig {
 impl SamlConfig {
     /// Validates the SAML 2.0 configuration fail-closed.
     pub fn validate(&self) -> Result<(), String> {
-        if self.sp_entity_id.trim().is_empty() {
-            return Err("SAML sp_entity_id must not be empty".to_owned());
-        }
-        if !self.acs_url.starts_with("https://") && !self.acs_url.starts_with("http://") {
-            return Err("SAML acs_url must be an http(s):// URL".to_owned());
-        }
-        if self.idp_entity_id.trim().is_empty() {
-            return Err("SAML idp_entity_id must not be empty".to_owned());
-        }
-        if !self.idp_sso_url.starts_with("https://") && !self.idp_sso_url.starts_with("http://") {
-            return Err("SAML idp_sso_url must be an http(s):// URL".to_owned());
-        }
+        validate_saml_entity_id("sp_entity_id", &self.sp_entity_id)?;
+        validate_saml_http_url("acs_url", &self.acs_url)?;
+        validate_saml_entity_id("idp_entity_id", &self.idp_entity_id)?;
+        validate_saml_http_url("idp_sso_url", &self.idp_sso_url)?;
         if self.idp_signing_certs_der.is_empty() {
             return Err(
                 "SAML config requires at least one IdP X.509 signing certificate".to_owned(),
@@ -144,12 +135,18 @@ impl SamlConfig {
             .as_object()
             .ok_or_else(|| "SAML config must be a JSON object".to_owned())?;
         let req_str = |k: &str| -> Result<String, String> {
-            obj.get(k)
+            let raw = obj
+                .get(k)
                 .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-                .ok_or_else(|| format!("SAML config missing {k}"))
+                .ok_or_else(|| format!("SAML config missing {k}"))?;
+            if raw.chars().any(char::is_control) {
+                return Err(format!("SAML {k} must not contain control characters"));
+            }
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(format!("SAML config missing {k}"));
+            }
+            Ok(trimmed.to_owned())
         };
 
         let mut certs_der = Vec::new();
@@ -266,13 +263,14 @@ pub(super) fn render_sp_metadata_xml(config: &SamlConfig) -> String {
 }
 
 /// Builds a SAML 2.0 SP-initiated AuthnRequest redirect URL (HTTP-Redirect binding)
-/// and registers the request ID in the bounded pending-request cache.
+/// with a stateless HMAC-authenticated request ID.
 pub(super) fn build_sp_login_redirect(
     config: &SamlConfig,
     relay_state: Option<&str>,
     now_secs: u64,
 ) -> Result<(String, String), String> {
-    let req_id = format!("_ord{}", hex::encode(random_bytes::<16>()?));
+    validate_saml_http_url("idp_sso_url", &config.idp_sso_url)?;
+    let req_id = issue_authn_request_id(now_secs)?;
     let issue_instant = format_unix_iso8601(now_secs);
     let authn_request_xml = format!(
         "<samlp:AuthnRequest xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\" \
@@ -286,7 +284,6 @@ pub(super) fn build_sp_login_redirect(
         xml_escape_attr(&config.acs_url),
         xml_escape_attr(&config.sp_entity_id),
     );
-    record_pending_authn_request(&req_id, now_secs)?;
 
     let deflated = deflate_raw_stored(authn_request_xml.as_bytes());
     let encoded = percent_encode_query(&base64_encode_standard(&deflated));
@@ -431,13 +428,10 @@ pub(super) fn verify_saml_response(
             None
         }
     });
-    match in_response_to {
+    let verified_in_response_to = match in_response_to {
         Some(req_id) => {
-            if !consume_pending_authn_request(req_id, now_secs)? {
-                return Err(format!(
-                    "SAML InResponseTo `{req_id}` does not match an active SP AuthnRequest"
-                ));
-            }
+            let expires_at_secs = verify_authn_request_id(req_id, skew, now_secs)?;
+            Some((req_id, expires_at_secs))
         }
         None => {
             if !config.allow_idp_initiated {
@@ -445,8 +439,9 @@ pub(super) fn verify_saml_response(
                     "IdP-initiated SAML assertions are disabled (missing InResponseTo)".to_owned(),
                 );
             }
+            None
         }
-    }
+    };
 
     // Extract email & groups from <AttributeStatement>.
     let groups_attr_name = if config.groups_attribute.is_empty() {
@@ -464,10 +459,12 @@ pub(super) fn verify_saml_response(
         email = Some(name_id.clone());
     }
 
-    // Enforce bounded assertion-ID replay cache AFTER all other checks pass.
-    record_assertion_id_or_reject(
+    // Enforce bounded assertion-ID and single-use InResponseTo replay cache
+    // AFTER XML-DSig and all assertion checks pass.
+    record_replay_entries_or_reject(
         &assertion_id,
         not_on_or_after_secs.saturating_add(skew),
+        verified_in_response_to,
         now_secs,
     )?;
 
@@ -512,70 +509,6 @@ fn extract_saml_attributes(
         }
     }
     (email, groups)
-}
-
-fn replay_cache() -> &'static Mutex<BTreeMap<String, u64>> {
-    static CACHE: OnceLock<Mutex<BTreeMap<String, u64>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-fn record_assertion_id_or_reject(
-    assertion_id: &str,
-    expires_at_secs: u64,
-    now_secs: u64,
-) -> Result<(), String> {
-    let mut guard = replay_cache()
-        .lock()
-        .map_err(|_| "SAML replay cache poisoned".to_owned())?;
-    guard.retain(|_, exp| *exp > now_secs);
-    if guard.contains_key(assertion_id) {
-        return Err(format!(
-            "SAML assertion replay detected for `{assertion_id}`"
-        ));
-    }
-    if guard.len() >= MAX_REPLAY_CACHE_ENTRIES
-        && let Some(oldest_key) = guard
-            .iter()
-            .min_by_key(|(_, exp)| **exp)
-            .map(|(k, _)| k.clone())
-    {
-        guard.remove(&oldest_key);
-    }
-    guard.insert(assertion_id.to_owned(), expires_at_secs);
-    Ok(())
-}
-
-fn pending_authn_requests() -> &'static Mutex<BTreeMap<String, u64>> {
-    static PENDING: OnceLock<Mutex<BTreeMap<String, u64>>> = OnceLock::new();
-    PENDING.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-fn record_pending_authn_request(req_id: &str, now_secs: u64) -> Result<(), String> {
-    let mut guard = pending_authn_requests()
-        .lock()
-        .map_err(|_| "SAML pending request cache poisoned".to_owned())?;
-    guard.retain(|_, exp| *exp > now_secs);
-    if guard.len() >= MAX_PENDING_AUTHN_REQUESTS
-        && let Some(oldest_key) = guard
-            .iter()
-            .min_by_key(|(_, exp)| **exp)
-            .map(|(k, _)| k.clone())
-    {
-        guard.remove(&oldest_key);
-    }
-    guard.insert(
-        req_id.to_owned(),
-        now_secs.saturating_add(PENDING_AUTHN_REQUEST_TTL_SECS),
-    );
-    Ok(())
-}
-
-fn consume_pending_authn_request(req_id: &str, now_secs: u64) -> Result<bool, String> {
-    let mut guard = pending_authn_requests()
-        .lock()
-        .map_err(|_| "SAML pending request cache poisoned".to_owned())?;
-    guard.retain(|_, exp| *exp > now_secs);
-    Ok(guard.remove(req_id).is_some())
 }
 
 /// Signs a SAML 2.0 XML `<Response>` or `<Assertion>` (enveloped XML-DSig with

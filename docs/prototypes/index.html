@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="./workbench-views.css">
   <link rel="stylesheet" href="./workbench-layout.css">
   <link rel="stylesheet" href="./walkthrough-chrome.css">
-  <link rel="stylesheet" href="./pr-workbench.css"><link rel="stylesheet" href="./workbench-controls.css"><link rel="stylesheet" href="./workbench-extensions.css">
+  <link rel="stylesheet" href="./pr-workbench.css"><link rel="stylesheet" href="./workbench-controls.css"><link rel="stylesheet" href="./workbench-extensions.css"><link rel="stylesheet" href="./interactive-readouts.css">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -29,8 +29,8 @@
               <option selected value="my-team/app-repo@main">my-team/app-repo @ main</option>
               <option value="my-team/app-repo@feat/auth-v2">my-team/app-repo @ feat/auth-v2</option>
               <option value="my-team/core-sdk@main">my-team/core-sdk @ main</option>
-            </select>
-            <div class="workspace-selector-wrap" data-purpose="workspace-selector"><button type="button" class="workspace-selector-btn" id="workspace-selector" aria-expanded="false" aria-controls="workspace-popover"><span id="workspace-selector-label">ws: default</span><span aria-hidden="true">&#9662;</span></button><div class="workspace-popover" id="workspace-popover" role="region" aria-label="Workspace manager" hidden></div></div>
+            </select><span class="dirty-badge dirty-badge-repo" id="repo-dirty-badge" data-purpose="repo-dirty-badge" hidden></span>
+            <div class="workspace-selector-wrap" data-purpose="workspace-selector"><button type="button" class="workspace-selector-btn" id="workspace-selector" aria-expanded="false" aria-controls="workspace-popover"><span id="workspace-selector-label">ws: default</span><span class="dirty-badge dirty-badge-ws" id="workspace-dirty-badge" data-purpose="workspace-dirty-badge" hidden></span><span aria-hidden="true">&#9662;</span></button><div class="workspace-popover" id="workspace-popover" role="region" aria-label="Workspace manager" hidden></div></div><button type="button" class="reset-repo-btn" id="reset-repo-fixtures-btn" data-purpose="reset-repo-fixtures-btn" title="Reset cached edits for the active repository only">Reset Repo Fixtures</button>
           </div>
           <form class="command-palette" data-purpose="command-palette" id="command-palette-form">
             <div class="command-palette-wrap">
@@ -81,7 +81,7 @@
               </div>
             </details>
           </nav>
-          <div class="header-doc-links">
+          <div class="header-doc-links"><span class="synced-ws-tag" id="synced-workspace-tag" data-purpose="synced-revision-tag">Synced: ws default (#4091)</span>
             <a href="HowItWorks.html">How It Works</a>
             <a href="TryIt.html">Try It</a>
           </div>
@@ -175,7 +175,7 @@
                   <button type="button" class="btn-patch-cmd" data-patch-cmd="ord save -p">ord save -p</button>
                   <button type="button" class="btn-patch-cmd" data-patch-cmd="ord split -p">ord split -p</button>
                   <button type="button" class="btn-patch-cmd" data-patch-cmd="ord squash -p">ord squash -p</button><button type="button" class="btn-patch-cmd btn-patch-cmd-primary" id="btn-absorb-dry-run" data-patch-cmd="ord absorb --dry-run" aria-label="Preview ord absorb --dry-run target routing for selected hunks">ord absorb --dry-run</button><button type="button" class="btn-patch-cmd" data-patch-cmd="ord stash push">ord stash push</button><button type="button" class="btn-patch-cmd" data-patch-cmd="ord shelve push wip-hunks">ord shelve push</button>
-                </div>
+                </div><button type="button" class="btn-patch-cmd btn-patch-undo" id="btn-undo-patch" data-patch-cmd="ord undo" hidden>Undo patch</button>
               </div>
               <!-- Inline Unified Diff View -->
               <div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" tabindex="0" role="region" aria-label="File diff code"></div>
@@ -185,7 +185,7 @@
                   <span>COMMAND OUTPUT</span>
                   <span class="cmd-status-code" id="cmd-status-code">exit 0</span>
                 </div>
-                <pre class="command-output-pre" id="command-output-pre"></pre>
+                <pre class="command-output-pre" id="command-output-pre" tabindex="0" role="region" aria-label="Command output"></pre>
               </div>
             </section>
           </div>
@@ -575,13 +575,13 @@
               </div>
               <div class="card-section">
                 <div class="diagnostic-banner" id="proof-diagnostic-banner">
-                  <span class="mono">diagnosticOnly: true</span>
+                  <span class="mono">diagnostic_only: true</span>
                   <span>Unverified until <code class="mono">ord proof verify</code> runs</span>
                 </div>
                 <div class="json-viewer" id="proof-json-viewer" role="region" aria-label="Diagnostic JSON projection" tabindex="0"></div>
               </div>
               <div class="card-footer">
-                <span>Draft schema (not frozen)</span>
+                <span>pqvcs/change-proof/v1</span>
                 <span class="mono">airgapped / offline</span>
               </div>
             </aside>
@@ -691,9 +691,9 @@
                       <span class="dry-run-impact">2 files restored, #4092 preserved</span>
                     </div>
                     <ul class="dry-run-files" aria-label="Planned file operations">
-                      <li><span class="dry-run-op">revert</span><span>src/auth/token.rs</span></li>
-                      <li><span class="dry-run-op">revert</span><span>src/auth/session.rs</span></li>
-                      <li><span class="dry-run-op dry-run-op-keep">preserve</span><span>#4092 Human Checkpoint (untouched)</span></li>
+                      <li class="dry-run-file-row is-active"><button type="button" class="dry-run-file-btn is-active" data-dry-run-action="diff" data-file-path="src/auth/token.rs" aria-pressed="true"><span class="dry-run-file-main"><span class="dry-run-op">revert</span><span class="dry-run-file-label">src/auth/token.rs</span><span class="dry-run-active-tag">· Viewing diff</span></span></button><button type="button" class="dry-run-jump-btn" data-dry-run-jump="working-copy" data-file-path="src/auth/token.rs">Working Copy</button></li>
+                      <li class="dry-run-file-row"><button type="button" class="dry-run-file-btn" data-dry-run-action="diff" data-file-path="src/auth/session.rs" aria-pressed="false"><span class="dry-run-file-main"><span class="dry-run-op">revert</span><span class="dry-run-file-label">src/auth/session.rs</span></span><span class="dry-run-row-hint">Inspect diff</span></button></li>
+                      <li class="dry-run-file-row"><button type="button" class="dry-run-file-btn" data-dry-run-action="checkpoint" data-checkpoint-id="4092" aria-pressed="false"><span class="dry-run-file-main"><span class="dry-run-op dry-run-op-keep">preserve</span><span class="dry-run-file-label">#4092 Human Checkpoint (untouched)</span></span><span class="dry-run-row-hint">View #4092</span></button></li>
                     </ul>
                     <div class="dry-run-controls">
                       <button class="btn-confirm" id="confirm-undo-btn" type="button">
@@ -791,14 +791,14 @@
               <div class="diff-card">
                 <div class="diff-card-header">
                   <span class="diff-filename" id="diff-filename">src/auth/token.rs</span>
-                  <span class="diff-stats tabular-nums" id="diff-stats">+3 -2</span>
+                  <div class="diff-card-tools"><span class="diff-stats tabular-nums" id="diff-stats">+3 -2</span><div class="diff-toolbar" role="group" aria-label="Diff utilities"><button type="button" class="diff-tool-btn" id="al-diff-changed-only-btn" aria-pressed="false">Changed only</button><button type="button" class="diff-tool-btn" id="al-diff-copy-btn">Copy diff</button><button type="button" class="diff-tool-btn" id="al-diff-export-btn">Export patch</button></div></div>
                 </div>
                 <div class="diff-scroll wb-2d-scroll" id="diff-lines" tabindex="0" role="region" aria-label="File diff code"></div>
               </div>
 
               <!-- Compact Offline Verification Checklist Summary -->
               <div class="checklist-card">
-                <h3 class="section-label">Offline Verification Checklist</h3>
+                <div class="checklist-card-head"><h3 class="section-label">Offline Verification Checklist</h3><button type="button" class="diff-tool-btn" id="al-inspect-sig-btn">Inspect signature</button></div>
                 <dl class="checklist-dl">
                   <div class="checklist-row">
                     <dt>PCC Receipt Hash</dt>
@@ -812,7 +812,7 @@
                     <dt>Local-Only Verification</dt>
                     <dd class="tabular-nums" id="summary-verified-at">2025-05-12T14:22:09Z</dd>
                   </div>
-                </dl>
+                </dl><div class="checklist-verified-bar" id="al-checklist-verified-bar"><svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3.2 8.4l3.1 3.1 6.5-6.6"></path></svg><span id="al-checklist-verified-text">Composite ML-DSA-87 + ECDSA P-384 verified offline</span></div>
               </div>
             </div>
 
@@ -1282,7 +1282,7 @@
           <section class="card hosted-lower-bar" id="hosted-sync-bar" aria-label="Hosted Enrollment and Opt-in TLS Sync"></section>
         </div>
       </section>
-      <!-- VIEW 11: Dedicated Pull Requests Workbench (ord pr / ord rehearse pr) -->
+      <!-- VIEW 11: Dedicated Pull Requests Workbench (ord pr / ord pr view) -->
       <section class="view-panel" id="view-pr-workbench" data-view-panel="pr-workbench" aria-label="Pull Requests Workbench">
         <h1 class="sr-only">Pull Requests Workbench</h1>
         <div class="workbench-container" id="pr-workbench-root"></div>
@@ -1307,16 +1307,16 @@
       </div>
     </footer>
   </div>
-  <script src="./live-announcer.js"></script><script src="./focus-manager.js"></script><script src="./aria-state.js"></script>
+  <script src="./cli-envelope.js"></script><script src="./live-announcer.js"></script><script src="./focus-manager.js"></script><script src="./aria-state.js"></script>
   <script src="./keyboard-widgets.js"></script>
   <script src="./home-fixtures.js"></script>
-  <script src="./hunk-selection.js"></script><script src="./repo-doctor.js"></script><script src="./workbench-branches-history.js"></script><script src="./workbench-controls-cmds.js"></script><script src="./workbench-controls.js"></script>
+  <script src="./hunk-patch-engine.js"></script><script src="./hunk-selection.js"></script><script src="./repo-doctor.js"></script><script src="./workbench-branches-history.js"></script><script src="./workbench-controls-cmds.js"></script><script src="./workbench-controls.js"></script>
   <script src="./home-workbench.js"></script>
   <script src="./pr-fixtures.js"></script>
   <script src="./fixtures.js"></script>
-  <script src="./repo-fixtures.js"></script><script src="./repo-fixtures-auth-v2.js"></script><script src="./repo-fixtures-core-sdk.js"></script><script src="./shell-bus.js"></script>
+  <script src="./repo-fixtures.js"></script><script src="./repo-fixtures-auth-v2.js"></script><script src="./repo-fixtures-core-sdk.js"></script><script src="./shell-bus.js"></script><script src="./shell-state-cache.js"></script>
   <script src="./view-agent-controls.js"></script><script src="./view-agent-ops.js"></script><script src="./view-trust-hosted-controls.js"></script><script src="./view-trust-hosted.js"></script>
-  <script src="./cli-drawer.js"></script><script src="./resolver-receipt.js"></script><script src="./app.js"></script>
+  <script src="./cli-drawer.js"></script><script src="./resolver-receipt.js"></script><script src="./action-log-controls.js"></script><script src="./app.js"></script>
   <script src="./pr-workbench-comments.js"></script><script src="./pr-workbench-cli.js"></script><script src="./pr-workbench.js"></script><script src="./workbench-extensions.js"></script>
 </body>
 </html>

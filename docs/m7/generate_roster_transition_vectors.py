@@ -208,14 +208,6 @@ def hexify(value: Any) -> Any:
     return value
 
 
-def unhex_policy(value: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "policyId": r.h(value["policyId"]),
-        "digest": r.h(value["digest"]),
-        "epoch": int(value["epoch"]),
-    }
-
-
 def validate_with_facts(package: bytes, state: dict[str, Any], pins: dict[str, Any], facts: dict[str, Any]):
     return r.verify_transition(package, state, pins, facts)
 

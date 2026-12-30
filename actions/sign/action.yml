@@ -76,8 +76,14 @@ inputs:
     description: "Opt-in caching of the compiled `pqvcs-sign` binary and Cargo `target/` dependencies (`deps`, `build`, `.fingerprint`) via SHA-pinned `actions/cache`, applied whenever a source build runs (either `build-from-source: true` or after a prebuilt download fallback via `--allow-fallback`). Defaults to false for clean uncached builds."
     default: "false"
   timestamp-url:
-    description: Optional RFC 3161 TSA URL for binding a timestamp token to OIDC attestations.
+    description: "Optional RFC 3161 TSA URL for binding a timestamp token to OIDC attestations in keyless OIDC mode (unused when `key` is set). Requires `openssl` on `PATH` in keyless OIDC mode and fails closed if `openssl` query creation, the TSA request, or the TSA response fails or is empty."
     default: ""
+  tlog-url:
+    description: Optional HTTPS transparency log URL (Rekor or Ordinality tlog) for recording signatures and embedding inclusion proofs.
+    default: ""
+  bundle:
+    description: "true emits one self-contained .pqbundle per artifact (embedding .pqsig plus any OIDC attestation, tlog proof, and timestamp token) instead of sidecar .pqsig files."
+    default: "false"
   binary-version:
     description: Optional pinned release tag for downloading a SHA-384 verified prebuilt `pqvcs-sign` binary instead of building from source.
     default: ""
@@ -101,6 +107,9 @@ outputs:
   attestations:
     description: The .oidc.json OIDC attestation paths, one per line (populated in keyless OIDC mode).
     value: ${{ steps.sign.outputs.attestations }}
+  bundles:
+    description: The .pqbundle paths, one per line (populated when bundle is true).
+    value: ${{ steps.sign.outputs.bundles }}
 
 runs:
   using: composite
@@ -119,6 +128,8 @@ runs:
         INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
         INPUT_CACHE: ${{ inputs.cache }}
         INPUT_TIMESTAMP_URL: ${{ inputs.timestamp-url }}
+        INPUT_TLOG_URL: ${{ inputs.tlog-url }}
+        INPUT_BUNDLE: ${{ inputs.bundle }}
         INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
         INPUT_BUILD_PROFILE: ${{ inputs.build-profile }}
         INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
@@ -197,6 +208,24 @@ runs:
         action_repo="$(cd "$GITHUB_ACTION_PATH/../.." && pwd)"
         toolchain_hash="$(sha256sum "$action_repo/rust-toolchain.toml" | awk '{print $1}')"
         cargo_lock_hash="$(sha256sum "$action_repo/Cargo.lock" | awk '{print $1}')"
+        cargo_toml_hash="$(sha256sum "$action_repo/Cargo.toml" | awk '{print $1}')"
+        cargo_config_hash=""
+        if [[ -f "$action_repo/.cargo/config.toml" ]]; then
+          cargo_config_hash="$(sha256sum "$action_repo/.cargo/config.toml" | awk '{print $1}')"
+        fi
+        deps_env_hash="$(
+          {
+            printf 'RUSTFLAGS=%s\n' "${RUSTFLAGS-}"
+            printf 'CARGO_ENCODED_RUSTFLAGS=%s\n' "${CARGO_ENCODED_RUSTFLAGS-}"
+            printf 'RUSTC_WRAPPER=%s\n' "${RUSTC_WRAPPER-}"
+            printf 'CARGO_BUILD_RUSTC_WRAPPER=%s\n' "${CARGO_BUILD_RUSTC_WRAPPER-}"
+            while IFS= read -r var_name; do
+              printf '%s=%s\n' "$var_name" "${!var_name-}"
+            done < <((compgen -e || true) | LC_ALL=C grep -E '^(CARGO_TARGET_.*_RUSTFLAGS|AWS_LC_SYS_.*)$' | LC_ALL=C sort || true)
+            printf 'Cargo.toml=%s\n' "$cargo_toml_hash"
+            printf '.cargo/config.toml=%s\n' "$cargo_config_hash"
+          } | sha256sum | awk '{print $1}'
+        )"
         source_hash="$(
           cd "$action_repo"
           LC_ALL=C find Cargo.toml \
@@ -231,6 +260,7 @@ runs:
           echo "bin-name=$bin_name"
           echo "build-profile=$build_profile"
           echo "toolchain-hash=$toolchain_hash"
+          echo "deps-env-hash=$deps_env_hash"
           echo "cargo-lock-hash=$cargo_lock_hash"
           echo "source-hash=$source_hash"
           echo "build-stamp=$build_stamp"
@@ -260,10 +290,9 @@ runs:
           ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/deps
           ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/build
           ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/.fingerprint
-        key: pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}
+        key: pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.deps-env-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}
         restore-keys: |
-          pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}
-          pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-
+          pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.deps-env-hash }}-
 
     - name: Build pqvcs-sign (from source)
       id: build
@@ -369,6 +398,8 @@ runs:
         INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
         INPUT_CACHE: ${{ inputs.cache }}
         INPUT_TIMESTAMP_URL: ${{ inputs.timestamp-url }}
+        INPUT_TLOG_URL: ${{ inputs.tlog-url }}
+        INPUT_BUNDLE: ${{ inputs.bundle }}
         INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
         INPUT_BUILD_PROFILE: ${{ inputs.build-profile }}
         INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}

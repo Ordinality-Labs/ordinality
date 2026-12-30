@@ -1,6 +1,6 @@
 //! Output types produced when planning a Git export.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use pqvcs_cli_core::wc::tree::TreeStats;
 use pqvcs_cli_core::CliError;
@@ -140,6 +140,27 @@ pub struct ParentDir {
     pub(super) git: GitId,
 }
 
+impl ParentDir {
+    /// Creates a parent directory reference for tree-builder reuse.
+    #[doc(hidden)]
+    pub fn new(ord: Option<ObjectId>, git: GitId) -> Self {
+        Self { ord, git }
+    }
+}
+
+pub(super) fn export_passthrough_or_promisor(
+    writer: &super::LooseWriter,
+    store: &dyn pqvcs_kernel::store::ObjectStore,
+    target: &ObjectId,
+    fmt: pqvcs_kernel::git::ObjectFormat,
+) -> Result<GitId, CliError> {
+    let encoded = store.get(target)?;
+    match super::super::promisor::try_decode_promisor_id(&encoded, fmt)? {
+        Some(id) => Ok(id),
+        None => super::write_blob_from_encoded(writer, store, target, &encoded),
+    }
+}
+
 pub(super) fn parent_dir(ord: Option<&TreeEntry>, git: Option<&GitTreeEntry>) -> Option<ParentDir> {
     let git = git.filter(|entry| entry.mode & 0o170000 == mode(EntryKind::Directory))?;
     Some(ParentDir {
@@ -206,6 +227,10 @@ pub struct ExportReport {
     pub observed: GitState,
     /// Changed branch and parked refs, before Git-side drift filtering.
     pub updates: Vec<RefUpdate>,
+    /// Peeled commit IDs for annotated tag ref updates whose `RefUpdate::new`
+    /// points to a Git tag object ID rather than a commit ID.
+    #[doc(hidden)]
+    pub peeled_targets: BTreeMap<Vec<u8>, GitId>,
     /// The target HEAD, or `None` to leave HEAD alone.
     pub head: Option<HeadState>,
     /// The commit `HEAD` is intended to resolve to, or `None` when unborn or
@@ -221,4 +246,67 @@ pub struct ExportReport {
     /// exported bytes.
     #[doc(hidden)]
     pub verified_stats: Option<ExportStatHints>,
+}
+
+pub(super) fn push_desired_ref_updates(
+    desired_refs: &BTreeMap<Vec<u8>, Option<GitId>>,
+    tag_git_oids: &BTreeMap<Vec<u8>, GitId>,
+    report: &mut ExportReport,
+    updates: &mut Vec<RefUpdate>,
+) {
+    for (name, target) in desired_refs {
+        let Some(git) = target else {
+            continue;
+        };
+        if let Some(tag_git) = tag_git_oids.get(name) {
+            if report.observed.raw_ref_oid(name) != Some(tag_git) {
+                let old = report.observed.raw_ref_oid(name).cloned();
+                updates.push(RefUpdate {
+                    name: name.clone(),
+                    old,
+                    new: Some(tag_git.clone()),
+                });
+                report.peeled_targets.insert(name.clone(), git.clone());
+            }
+        } else {
+            let observed_commit = report.observed.refs.get(name);
+            let demoted_annotated = report.observed.raw_tag_oids.contains_key(name);
+            if observed_commit != Some(git) || demoted_annotated {
+                let old = report.observed.raw_ref_oid(name).cloned();
+                updates.push(RefUpdate {
+                    name: name.clone(),
+                    old,
+                    new: Some(git.clone()),
+                });
+            }
+        }
+    }
+}
+
+/// Computes the ref and HEAD updates needed to match `view`.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn plan_refs(
+    repo: &pqvcs_cli_core::repo::Repo,
+    idx: &pqvcs_cli_core::ops::OpIndex,
+    mapping: &super::super::mapping::Mapping,
+    cfg: &super::super::config::GitConfig,
+    view: &pqvcs_kernel::history::View,
+    head_parent: Option<&pqvcs_kernel::hash::ObjectId>,
+    resolved: &std::collections::HashMap<pqvcs_kernel::hash::ObjectId, Result<GitId, String>>,
+    desired_head: Option<&super::DesiredHead>,
+    report: &mut ExportReport,
+) -> Result<(), pqvcs_cli_core::error::CliError> {
+    super::plan_refs_with_tags(
+        repo,
+        idx,
+        mapping,
+        cfg,
+        view,
+        head_parent,
+        resolved,
+        &BTreeMap::new(),
+        desired_head,
+        report,
+    )
 }

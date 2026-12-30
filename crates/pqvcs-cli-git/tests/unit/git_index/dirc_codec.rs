@@ -11,7 +11,15 @@ use pqvcs_kernel::git::ObjectFormat;
 #[cfg(unix)]
 use pqvcs_kernel::git::{git_index_checksum, GitObjectType};
 
-use super::*;
+#[cfg(unix)]
+use super::{
+    capture_staged_with, empty_tree, init_scratch, isolate, logging_git, CaptureOutcome, Command,
+    Git, GitId, FAST,
+};
+use super::{
+    find_git, git_ok, head_id, head_tree, output_text, reset_with, run_git, snapshot_index,
+    test_config, write_tree, GitConfig, ResetOutcome, ResetPlan, ResetTarget, Scratch,
+};
 #[cfg(unix)]
 use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, EnvGuard};
 use pqvcs_cli_git::git::index::dirc;

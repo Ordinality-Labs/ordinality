@@ -8,10 +8,10 @@
 //! whitespace, and removes the temporary directory on drop.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 
+use pqvcs_cli_core::private_fs;
 use pqvcs_cli_runtime::RunContext;
 use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::history::ChangeId;
@@ -48,7 +48,7 @@ impl TempEditorDir {
             let nonce = ChangeId::random()?.render();
             let dir_name = format!("ord-edit-{}-{nonce}", std::process::id());
             let candidate = base_tmp.join(dir_name);
-            match create_private_dir(&candidate) {
+            match private_fs::create_private_dir(&candidate) {
                 Ok(()) => return Ok(Self { path: candidate }),
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(source) => {
@@ -75,46 +75,8 @@ impl Drop for TempEditorDir {
     }
 }
 
-#[cfg(unix)]
-fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new().mode(0o700).create(path)
-}
-
-#[cfg(not(unix))]
-fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    fs::create_dir(path)
-}
-
-#[cfg(unix)]
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|source| CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    file.write_all(bytes).map_err(|source| CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
-}
-
-#[cfg(not(unix))]
-fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|source| CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    file.write_all(bytes).map_err(|source| CliError::Io {
+    private_fs::write_private_file(path, bytes).map_err(|source| CliError::Io {
         path: path.to_path_buf(),
         source,
     })

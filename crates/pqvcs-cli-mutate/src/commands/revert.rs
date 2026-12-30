@@ -31,6 +31,7 @@ use crate::term::Style;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
+use pqvcs_cli_wc::wc::resolution_cache::{open_resolution_cache_if_enabled, ResolutionCache};
 
 /// Stable schema tag for `ord revert --json` payloads.
 pub(crate) const REVERT_JSON_SCHEMA: &str = "pqvcs/revert/v1";
@@ -53,6 +54,9 @@ pub struct RevertArgs {
     /// Show what revert would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
+    /// Disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/`.
+    #[arg(long = "no-reuse-resolutions")]
+    pub no_reuse_resolutions: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +122,7 @@ struct RevertPlan {
     created: Vec<ObjectId>,
     summary_entries: Vec<RevertSummaryEntry>,
     conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
+    auto_resolved_paths: Vec<Vec<u8>>,
 }
 
 /// Formats the default commit description for an inverse revert commit.
@@ -223,6 +228,11 @@ pub fn revert(args: &RevertArgs, ctx: &RunContext) -> Result<(), CliError> {
                         });
                     }
                 });
+                obj.field_array("auto_resolved", |arr| {
+                    for p in &plan.auto_resolved_paths {
+                        arr.str(&String::from_utf8_lossy(p));
+                    }
+                });
             });
         });
         return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
@@ -239,6 +249,11 @@ pub fn revert(args: &RevertArgs, ctx: &RunContext) -> Result<(), CliError> {
         out.push_str(&entry.render(style));
         out.push('\n');
     }
+    out.push_str(&super::rebase::format_auto_resolved_summary(
+        &plan.auto_resolved_paths,
+        false,
+        style,
+    ));
     if !plan.conflicted_revs.is_empty() {
         out.push_str(&format_conflict_summary(
             &plan.conflicted_revs,
@@ -288,6 +303,11 @@ fn revert_dry_run(args: &RevertArgs, ctx: &RunContext) -> Result<(), CliError> {
                             });
                         }
                     });
+                    obj.field_array("auto_resolved", |arr| {
+                        for p in &plan.auto_resolved_paths {
+                            arr.str(&String::from_utf8_lossy(p));
+                        }
+                    });
                     write_wc_diff_fields(obj, &wc_diff);
                 });
             });
@@ -300,6 +320,11 @@ fn revert_dry_run(args: &RevertArgs, ctx: &RunContext) -> Result<(), CliError> {
             out.push_str(&entry.render(style));
             out.push('\n');
         }
+        out.push_str(&super::rebase::format_auto_resolved_summary(
+            &plan.auto_resolved_paths,
+            true,
+            style,
+        ));
         out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs, style));
         out.push_str(&render_wc_diff(
             state.overlay,
@@ -311,6 +336,7 @@ fn revert_dry_run(args: &RevertArgs, ctx: &RunContext) -> Result<(), CliError> {
     })
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn compute_inverse_tree(
     store: &dyn ObjectStore,
     cache: &mut TreeCache<'_>,
@@ -319,7 +345,8 @@ fn compute_inverse_tree(
     target_change: &Change,
     current_tree: &ObjectId,
     parent: Option<usize>,
-) -> Result<(ObjectId, Vec<Vec<u8>>), CliError> {
+    resolution_cache: Option<&ResolutionCache>,
+) -> Result<(ObjectId, Vec<Vec<u8>>, Vec<Vec<u8>>), CliError> {
     let rev_hex = rev_prefix(rev_id);
     let before_tree = select_before_tree(
         store,
@@ -336,17 +363,18 @@ fn compute_inverse_tree(
         } else {
             before_tree
         };
-        return Ok((tree, Vec::new()));
+        return Ok((tree, Vec::new(), Vec::new()));
     }
-    let merged = tree_merge::merge_trees_with_cache(
+    let merged = tree_merge::merge_trees_with_resolution_cache(
         cache,
         hash_alg,
         &target_change.tree,
         current_tree,
         &before_tree,
         ConflictOrigin::Rebase,
+        resolution_cache,
     )?;
-    Ok((merged.tree, merged.conflicts))
+    Ok((merged.tree, merged.conflicts, merged.auto_resolved))
 }
 
 fn compute_revert(
@@ -377,6 +405,7 @@ fn compute_revert(
     }
 
     let now = SystemClock.now();
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), args.no_reuse_resolutions);
 
     if args.no_commit {
         ensure_no_existing_conflicts(
@@ -390,10 +419,11 @@ fn compute_revert(
         let mut current_tree = wc_change.tree.clone();
         let mut summary_entries = Vec::with_capacity(targets.len());
         let mut all_conflicts: Vec<Vec<u8>> = Vec::new();
+        let mut auto_resolved_paths: Vec<Vec<u8>> = Vec::new();
 
         for rev_id in &targets {
             let target_change = load_change(store, rev_id)?;
-            let (new_tree, conflicts) = compute_inverse_tree(
+            let (new_tree, conflicts, auto_resolved) = compute_inverse_tree(
                 store,
                 &mut cache,
                 hash_alg,
@@ -401,9 +431,11 @@ fn compute_revert(
                 &target_change,
                 &current_tree,
                 args.parent,
+                res_cache.as_ref(),
             )?;
             current_tree = new_tree;
             all_conflicts.extend(conflicts);
+            auto_resolved_paths.extend(auto_resolved);
             summary_entries.push(RevertSummaryEntry::AppliedToWorkingCopy {
                 dry_run,
                 source_rev_prefix: rev_prefix(rev_id),
@@ -412,6 +444,8 @@ fn compute_revert(
 
         all_conflicts.sort();
         all_conflicts.dedup();
+        auto_resolved_paths.sort();
+        auto_resolved_paths.dedup();
 
         let updated_wc = Change {
             id: wc_change.id,
@@ -444,6 +478,7 @@ fn compute_revert(
             created: vec![updated_wc_id],
             summary_entries,
             conflicted_revs,
+            auto_resolved_paths,
         });
     }
 
@@ -463,10 +498,11 @@ fn compute_revert(
     let mut created: Vec<ObjectId> = Vec::with_capacity(targets.len().saturating_add(1));
     let mut summary_entries: Vec<RevertSummaryEntry> = Vec::with_capacity(targets.len());
     let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
+    let mut auto_resolved_paths: Vec<Vec<u8>> = Vec::new();
 
     for rev_id in &targets {
         let target_change = load_change(store, rev_id)?;
-        let (new_tree, conflicts) = compute_inverse_tree(
+        let (new_tree, conflicts, auto_resolved) = compute_inverse_tree(
             store,
             &mut cache,
             hash_alg,
@@ -474,7 +510,9 @@ fn compute_revert(
             &target_change,
             &current_base_tree,
             args.parent,
+            res_cache.as_ref(),
         )?;
+        auto_resolved_paths.extend(auto_resolved);
 
         let new_change_id = ChangeId::random()?;
         let new_change = Change {
@@ -530,6 +568,8 @@ fn compute_revert(
         cache.persist_local_stats(repo);
     }
 
+    auto_resolved_paths.sort();
+    auto_resolved_paths.dedup();
     Ok(RevertPlan {
         old_wc_tree: wc_change.tree,
         new_wc_tree: current_base_tree,
@@ -540,6 +580,7 @@ fn compute_revert(
         created,
         summary_entries,
         conflicted_revs,
+        auto_resolved_paths,
     })
 }
 

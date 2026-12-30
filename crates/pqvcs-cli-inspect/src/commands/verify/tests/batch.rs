@@ -1,4 +1,10 @@
-use super::*;
+use super::super::{diagnose_repo_with_len, RepairDiagnosis};
+use super::{
+    fs, init_test_repo, op_type, operation, verify_repo, CliError, GitCommitRecord, GitSyncRecord,
+    KeyPair, ObjectId, OpLogFile, Profile, StoredRecord, Verify, View,
+};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::store::ObjectStore;
 
 #[test]
 fn multi_root_check_objects_dispatches_parallel_batches_across_operations() {
@@ -553,4 +559,123 @@ fn overlapped_phases_merge_earliest_failure_and_match_diagnose_repo() {
         }
         _ => panic!("expected Unrepairable at position 2"),
     }
+}
+
+#[test]
+fn sequential_and_overlapped_checks_report_identical_failure_positions_and_reasons() {
+    use crate::keys::Signer;
+    use crate::ops::{record, OpIndex};
+    use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry};
+    use pqvcs_kernel::object::Blob;
+
+    let (_dir, repo) = init_test_repo("seq-vs-overlapped");
+    let signer = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    let (mut idx, _) = OpIndex::open(&repo).unwrap();
+
+    let mut blobs = Vec::new();
+    for i in 0u8..4 {
+        let blob_bytes = Blob {
+            content: vec![i + 20; 32],
+        }
+        .encode()
+        .unwrap();
+        let blob_id = repo.store().put(&blob_bytes).unwrap();
+        blobs.push((blob_id.clone(), blob_bytes));
+        let tree = repo
+            .store()
+            .put(
+                &Tree::new(vec![TreeEntry {
+                    name: format!("g{i}").into_bytes(),
+                    kind: EntryKind::File,
+                    target: blob_id,
+                }])
+                .unwrap()
+                .encode()
+                .unwrap(),
+            )
+            .unwrap();
+        let change = repo
+            .store()
+            .put(
+                &Change {
+                    id: ChangeId::random().unwrap(),
+                    parents: vec![],
+                    predecessors: vec![],
+                    tree,
+                    description: format!("op-{i}").into_bytes(),
+                    time: u64::from(i),
+                }
+                .encode()
+                .unwrap(),
+            )
+            .unwrap();
+        let view = View::new(change.clone(), vec![]).unwrap();
+        let t = if i == 0 {
+            op_type::INIT
+        } else {
+            op_type::SNAPSHOT
+        };
+        record(&repo, &mut idx, &signer, t, &view, &[change], None).unwrap();
+    }
+
+    let original_records = idx.read_all_records().unwrap();
+    drop(idx);
+
+    let oplog_path = repo.dir().join("oplog");
+    let rewrite = |recs: &[StoredRecord]| {
+        fs::remove_file(&oplog_path).unwrap();
+        let (mut log, _) = OpLogFile::open(&oplog_path).unwrap();
+        log.append_batch(recs).unwrap();
+    };
+    let corrupt_sig = |recs: &mut [StoredRecord], idx: usize| {
+        let mut sig_bytes = recs[idx].signature.bytes().to_vec();
+        sig_bytes[0] ^= 0xFF;
+        recs[idx].signature =
+            pqvcs_kernel::crypto::Signature::new(recs[idx].signature.alg(), sig_bytes);
+    };
+    let assert_paths_match = |expected_pos: Option<usize>| {
+        let mut seq_v = Verify::new(&repo);
+        let (ops, _, corrupted) = seq_v.open_log().unwrap();
+        let keys = seq_v.load_signers(&ops, corrupted).unwrap();
+        let mut ovl_v = Verify::with_first(&repo, seq_v.first.clone());
+
+        let (seq_signers, _, seq_walk) = seq_v.run_checks_sequential(&ops, &keys).unwrap();
+        let (ovl_signers, _, ovl_walk) = ovl_v.run_checks_overlapped(&ops, &keys).unwrap();
+
+        assert_eq!(seq_v.first, ovl_v.first);
+        assert_eq!(seq_v.first.as_ref().map(|(pos, _)| *pos), expected_pos);
+        if expected_pos.is_none() {
+            assert_eq!(seq_signers, ovl_signers);
+            assert_eq!(seq_walk.seen.len(), ovl_walk.seen.len());
+        }
+    };
+
+    // Clean repository.
+    assert_paths_match(None);
+
+    // Missing object at op 1 + bad signature at op 3 -> position 1 (object) wins.
+    let mut recs = original_records.clone();
+    corrupt_sig(&mut recs, 3);
+    rewrite(&recs);
+    let blob1_path = repo.store().object_path(&blobs[1].0);
+    fs::remove_file(&blob1_path).unwrap();
+    assert_paths_match(Some(1));
+    fs::write(&blob1_path, &blobs[1].1).unwrap();
+
+    // Bad signature at op 1 + missing object at op 3 -> position 1 (signature) wins.
+    let mut recs = original_records.clone();
+    corrupt_sig(&mut recs, 1);
+    rewrite(&recs);
+    let blob3_path = repo.store().object_path(&blobs[3].0);
+    fs::remove_file(&blob3_path).unwrap();
+    assert_paths_match(Some(1));
+    fs::write(&blob3_path, &blobs[3].1).unwrap();
+
+    // Tie on op 2 (bad signature AND missing object at op 2) -> signature reason wins.
+    let mut recs = original_records;
+    corrupt_sig(&mut recs, 2);
+    rewrite(&recs);
+    let blob2_path = repo.store().object_path(&blobs[2].0);
+    fs::remove_file(&blob2_path).unwrap();
+    assert_paths_match(Some(2));
 }

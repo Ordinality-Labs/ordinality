@@ -10,12 +10,14 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Tree;
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 use pqvcs_kernel::{DecodeError, KernelError};
-use proptest::prelude::*;
+use proptest::prelude::{
+    any, prop, prop_assert, prop_assert_eq, prop_oneof, proptest, Just, ProptestConfig, Strategy,
+};
 use strategies::{change_for, conflict_for, hash_algorithm, tree_for, view_for};
 
 /// The tags of the object kinds a store accepts (M1 Requirement 4.4, M2
 /// Requirement 2.11, M3 Requirement 2.9 and M5 R17/R18), from the spec.
-const OBJECT_TAGS: [&str; 15] = [
+const OBJECT_TAGS: [&str; 18] = [
     "pqvcs/blob/v1",
     "pqvcs/chunk/v1",
     "pqvcs/manifest/v1",
@@ -24,12 +26,15 @@ const OBJECT_TAGS: [&str; 15] = [
     "pqvcs/view/v1",
     "pqvcs/view/v2",
     "pqvcs/view/v3",
+    "pqvcs/view/v4",
+    "pqvcs/tag/v1",
     "pqvcs/conflict/v1",
     "pqvcs/conflict/v2",
     "pqvcs/gitcommit/v1",
     "pqvcs/gitsync/v1",
     "pqvcs/gitsync/v2",
     "pqvcs/gitlink/v1",
+    "pqvcs/gitpromisor/v1",
     "pqvcs/agent-change-warrant/v1",
 ];
 

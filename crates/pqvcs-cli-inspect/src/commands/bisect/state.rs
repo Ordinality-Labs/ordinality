@@ -457,7 +457,7 @@ mod tests {
     use pqvcs_kernel::object::Blob;
     use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 
-    use super::*;
+    use super::{fs, BisectState, BisectStep, CliError, ObjectId, Repo, StepVerdict};
 
     fn oid(seed: u8) -> ObjectId {
         let store = MemoryStore::new(HashAlgorithm::Sha384);
@@ -540,7 +540,7 @@ mod tests {
         ));
 
         // Oversized (>4 MiB).
-        fs::write(&path, vec![b' '; (MAX_STATE_BYTES as usize) + 1]).unwrap();
+        fs::write(&path, vec![b' '; (super::MAX_STATE_BYTES as usize) + 1]).unwrap();
         assert!(matches!(
             BisectState::load(&repo).unwrap_err(),
             CliError::CorruptLocalMetadata { .. }

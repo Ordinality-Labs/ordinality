@@ -1,6 +1,6 @@
 use pqvcs_kernel::clock::{Clock, FixedClock};
 use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, Signature};
-use pqvcs_kernel::encoding::{Canonical, DomainTag};
+use pqvcs_kernel::encoding::DomainTag;
 use pqvcs_kernel::error::{DecodeError, DelegationError, KernelError, SigError};
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::identity::{KeyState, KeyStateModel, RecoveryPolicy, MAX_DELEGATION_MS};

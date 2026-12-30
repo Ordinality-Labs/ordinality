@@ -16,8 +16,15 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 
+use crate::checkpoint_common::{
+    find_prerequisite, normalize_error_lists, validate_mutants, validate_platform_pair,
+    MutantErrorSink, PlatformPairDigests,
+};
+pub use crate::checkpoint_common::{
+    CheckpointArchiveBinding as ClosureArchiveBinding,
+    CheckpointMutantEvidence as ClosureMutantEvidence,
+};
 use crate::measurement_checkpoint::MeasurementOutcome;
-use pqvcs_server_governance::evidence_operations_checkpoint::EvidenceCoordinateKind;
 use pqvcs_server_ops::checkpoint_validation::{
     push_sha, valid_bounded_text, valid_object_id, valid_selector,
 };
@@ -58,47 +65,6 @@ fn valid_identity(value: &str) -> bool {
         && value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':' | b'@' | b'/')
         })
-}
-
-/// Immutable archive coordinate and exact hash binding for one closure row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClosureArchiveBinding<'a> {
-    /// SHA-256 of the complete immutable evidence artifact.
-    pub artifact_sha256: &'a str,
-    /// SHA-256 of the exact validated upstream report or checker output.
-    pub report_sha256: &'a str,
-    /// Evidence-coordinate provenance kind. Closure accepts only immutable-object
-    /// or immutable repository commit/path coordinates.
-    pub coordinate_kind: EvidenceCoordinateKind,
-    /// Externally verified immutable-archive fact.
-    pub immutable_coordinate_verified: bool,
-    /// Whether provenance was inferred from content equality. This must be false.
-    pub provenance_inferred_from_content: bool,
-}
-
-impl ClosureArchiveBinding<'_> {
-    fn validate(&self, prefix: &str, errors: &mut Vec<String>) {
-        push_sha(errors, format!("{prefix}.artifact"), self.artifact_sha256);
-        push_sha(errors, format!("{prefix}.report"), self.report_sha256);
-        if !matches!(
-            self.coordinate_kind,
-            EvidenceCoordinateKind::ImmutableObject | EvidenceCoordinateKind::RepositoryCommitPath
-        ) {
-            errors.push(format!(
-                "{prefix}.coordinate-kind: expected immutable-object or repository-commit-path"
-            ));
-        }
-        if !self.immutable_coordinate_verified {
-            errors.push(format!(
-                "{prefix}.immutable-coordinate: archive coordinate was not externally verified"
-            ));
-        }
-        if self.provenance_inferred_from_content {
-            errors.push(format!(
-                "{prefix}.provenance: content equality must not establish closure provenance"
-            ));
-        }
-    }
 }
 
 /// Exact-hash independent review evidence for one closure row.
@@ -521,31 +487,6 @@ pub struct ClosurePositiveEvidence<'a> {
     pub details: ClosureOutcomeDetails,
 }
 
-/// Archived intended-mutant outcome for a closure case.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClosureMutantEvidence<'a> {
-    /// Canonical mutant case identifier.
-    pub mutant_id: &'a str,
-    /// Nonempty exact mutant selector.
-    pub selector: &'a str,
-    /// Whether the mutant was detected.
-    pub detected: bool,
-    /// Expected exact error text.
-    pub expected_error: &'a str,
-    /// Actual exact error text.
-    pub actual_error: &'a str,
-    /// Expected logical error position.
-    pub expected_position: u64,
-    /// Actual logical error position.
-    pub actual_position: u64,
-    /// Durable state digest before refusal.
-    pub durable_state_before_sha256: &'a str,
-    /// Durable state digest after refusal.
-    pub durable_state_after_sha256: &'a str,
-    /// SHA-256 of the immutable mutant transcript.
-    pub artifact_sha256: &'a str,
-}
-
 /// Positive and mutant evidence for one canonical closure case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosureCaseEvidence<'a> {
@@ -658,8 +599,22 @@ impl ClosureCheckpointIncomplete {
             .saturating_add(self.invalid_inventory_rows.len())
     }
 
+    fn mutant_error_sink(&mut self) -> MutantErrorSink<'_> {
+        MutantErrorSink {
+            unknown_mutant_cases: &mut self.unknown_mutant_cases,
+            duplicate_mutant_cases: &mut self.duplicate_mutant_cases,
+            invalid_text_fields: &mut self.invalid_text_fields,
+            undetected_mutants: &mut self.undetected_mutants,
+            inexact_error_mutants: &mut self.inexact_error_mutants,
+            inexact_position_mutants: &mut self.inexact_position_mutants,
+            changed_refusal_state_mutants: &mut self.changed_refusal_state_mutants,
+            invalid_archive_digests: &mut self.invalid_archive_digests,
+            missing_mutant_cases: &mut self.missing_mutant_cases,
+        }
+    }
+
     fn normalize(&mut self) {
-        for values in [
+        normalize_error_lists([
             &mut self.invalid_freeze_ids,
             &mut self.invalid_archive_digests,
             &mut self.invalid_text_fields,
@@ -683,10 +638,7 @@ impl ClosureCheckpointIncomplete {
             &mut self.non_independent_platform_pairs,
             &mut self.cross_binding_failures,
             &mut self.invalid_inventory_rows,
-        ] {
-            values.sort();
-            values.dedup();
-        }
+        ]);
     }
 }
 
@@ -890,13 +842,6 @@ fn validate_prerequisites(
                 .push(format!("prerequisites[{required}]: missing"));
         }
     }
-}
-
-fn prerequisite<'a>(
-    packet: &'a ClosureCheckpointPacket<'_>,
-    task: &str,
-) -> Option<&'a ClosurePrerequisiteEvidence<'a>> {
-    packet.prerequisites.iter().find(|row| row.task == task)
 }
 
 fn validate_facts(
@@ -1260,6 +1205,7 @@ fn validate_positive(
     }
     positive.archive.validate(
         &format!("{prefix}.archive"),
+        "closure",
         &mut incomplete.invalid_archive_digests,
     );
     positive.review.validate(
@@ -1279,111 +1225,13 @@ fn validate_positive(
     }
     validate_facts(&prefix, &positive.facts, incomplete);
     validate_details(spec, &positive.details, &prefix, incomplete);
-    if let Some(task) = prerequisite(packet, spec.owning_task)
+    if let Some(task) = find_prerequisite(&packet.prerequisites, spec.owning_task, |row| row.task)
         && (task.artifact_sha256 != positive.owning_task_bundle_sha256
             || task.report_sha256 != positive.owning_task_report_sha256)
     {
         incomplete.cross_binding_failures.push(format!(
             "{prefix}.owning-task-binding: artifact/report does not match task {}",
             spec.owning_task
-        ));
-    }
-}
-
-fn validate_mutants(
-    incomplete: &mut ClosureCheckpointIncomplete,
-    index: usize,
-    spec: &ClosureCaseSpec,
-    mutants: &[ClosureMutantEvidence<'_>],
-) {
-    let prefix = format!("cases[{index}]");
-    let mut seen = BTreeSet::new();
-    for (mutant_index, mutant) in mutants.iter().enumerate() {
-        let field = format!("{prefix}.mutants[{mutant_index}]");
-        if !spec.mutant_cases.contains(&mutant.mutant_id) {
-            incomplete.unknown_mutant_cases.push(format!(
-                "{field}.mutant-id: unknown mutant {}",
-                mutant.mutant_id
-            ));
-        }
-        if !seen.insert(mutant.mutant_id) {
-            incomplete.duplicate_mutant_cases.push(format!(
-                "{field}.mutant-id: duplicate mutant {}",
-                mutant.mutant_id
-            ));
-        }
-        if !valid_selector(mutant.selector, MAX_TEXT_LEN)
-            || !valid_bounded_text(mutant.expected_error, MAX_TEXT_LEN)
-            || !valid_bounded_text(mutant.actual_error, MAX_TEXT_LEN)
-        {
-            incomplete
-                .invalid_text_fields
-                .push(format!("{field}: invalid selector or bounded error text"));
-        }
-        if !mutant.detected {
-            incomplete.undetected_mutants.push(field.clone());
-        }
-        if mutant.actual_error != mutant.expected_error {
-            incomplete.inexact_error_mutants.push(format!(
-                "{field}: expected exact error {}, got {}",
-                mutant.expected_error, mutant.actual_error
-            ));
-        }
-        if mutant.actual_position != mutant.expected_position {
-            incomplete.inexact_position_mutants.push(format!(
-                "{field}: expected position {}, got {}",
-                mutant.expected_position, mutant.actual_position
-            ));
-        }
-        if mutant.durable_state_before_sha256 != mutant.durable_state_after_sha256 {
-            incomplete.changed_refusal_state_mutants.push(field.clone());
-        }
-        for (name, value) in [
-            ("state-before", mutant.durable_state_before_sha256),
-            ("state-after", mutant.durable_state_after_sha256),
-            ("artifact", mutant.artifact_sha256),
-        ] {
-            push_sha(
-                &mut incomplete.invalid_archive_digests,
-                format!("{field}.{name}"),
-                value,
-            );
-        }
-    }
-    for required in spec.mutant_cases {
-        if !seen.contains(required) {
-            incomplete
-                .missing_mutant_cases
-                .push(format!("{prefix}.mutants[{required}]: missing"));
-        }
-    }
-}
-
-fn validate_platform_pair(
-    incomplete: &mut ClosureCheckpointIncomplete,
-    packet: &ClosureCheckpointPacket<'_>,
-    left_id: &'static str,
-    right_id: &'static str,
-) {
-    let Some(left) = packet
-        .cases
-        .iter()
-        .find(|case| case.positive.case_id == left_id)
-    else {
-        return;
-    };
-    let Some(right) = packet
-        .cases
-        .iter()
-        .find(|case| case.positive.case_id == right_id)
-    else {
-        return;
-    };
-    if left.positive.archive.artifact_sha256 == right.positive.archive.artifact_sha256
-        || left.positive.archive.report_sha256 == right.positive.archive.report_sha256
-    {
-        incomplete.non_independent_platform_pairs.push(format!(
-            "{left_id}/{right_id}: paired platform artifacts must be independently produced"
         ));
     }
 }
@@ -1438,7 +1286,13 @@ pub fn evaluate_closure_checkpoint(
                 .push(format!("cases[{index}]: {case_id}"));
         }
         validate_positive(packet, &mut incomplete, index, spec, &case.positive);
-        validate_mutants(&mut incomplete, index, spec, &case.mutants);
+        validate_mutants(
+            &mut incomplete.mutant_error_sink(),
+            index,
+            spec.mutant_cases,
+            &case.mutants,
+            MAX_TEXT_LEN,
+        );
     }
     for spec in CLOSURE_CASES {
         if !seen_cases.contains(spec.case_id) {
@@ -1449,7 +1303,14 @@ pub fn evaluate_closure_checkpoint(
         if let Some(pair) = spec.paired_case
             && spec.case_id < pair
         {
-            validate_platform_pair(&mut incomplete, packet, spec.case_id, pair);
+            validate_platform_pair(
+                &mut incomplete.non_independent_platform_pairs,
+                &packet.cases,
+                spec.case_id,
+                pair,
+                |case| case.positive.case_id,
+                |case| PlatformPairDigests::new(&case.positive.archive, None),
+            );
         }
     }
 

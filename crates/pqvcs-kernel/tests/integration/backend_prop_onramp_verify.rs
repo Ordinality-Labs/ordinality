@@ -11,7 +11,9 @@ use pqvcs_kernel::crypto::{KeyId, KeyPair};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::ArtifactError;
-use proptest::prelude::*;
+use proptest::prelude::{
+    any, prop, prop_assert, prop_assert_eq, prop_assume, proptest, ProptestConfig, Strategy,
+};
 use reference::hash::digest_by_name;
 use strategies::{artifact_bytes, claims, exportable_key, hash_algorithm, secret_key_alg};
 

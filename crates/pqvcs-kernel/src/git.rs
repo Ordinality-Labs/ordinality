@@ -27,10 +27,7 @@ pub enum ObjectFormat {
 impl ObjectFormat {
     /// The format's number in a canonical encoding.
     pub fn code(self) -> u64 {
-        match self {
-            Self::Sha1 => 1,
-            Self::Sha256 => 2,
-        }
+        self as u64
     }
 
     /// The format with this number, if it is defined.
@@ -784,6 +781,8 @@ impl Canonical for GitLink {
         Ok(Self { id })
     }
 }
+
+pub use crate::git_promisor::GitPromisorRef;
 
 /// The useful fields of a Git commit object's body.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -206,6 +206,11 @@ impl OidcConfig {
                 "OIDC config requires at least one JWK public key or a jwks_uri".to_owned(),
             );
         }
+        if let Some(ca_file) = self.jwks_ca_cert_file.as_deref()
+            && ca_file.contains('\0')
+        {
+            return Err("OIDC jwks_ca_cert_file must not contain NUL bytes".to_owned());
+        }
         if self.group_bindings.is_empty() {
             return Err("OIDC config requires at least one group_bindings mapping".to_owned());
         }
@@ -352,7 +357,7 @@ pub struct VerifiedOidcClaims {
     pub issuer: String,
     /// Verified `sub` claim (principal subject).
     pub subject: String,
-    /// Optional `email` claim.
+    /// Optional `email` claim (populated only when `email_verified` is `true`).
     pub email: Option<String>,
     /// Verified group memberships from `groups_claim`.
     pub groups: Vec<String>,
@@ -497,6 +502,17 @@ pub fn verify_oidc_jwt(
     config: &OidcConfig,
     now_secs: u64,
 ) -> Result<VerifiedOidcClaims, String> {
+    verify_oidc_jwt_with_ca_root(token, config, now_secs, None)
+}
+
+/// Verifies an OIDC JWT (`ES256` or `RS256`) against `config` at `now_secs`,
+/// confining any configured `jwks_ca_cert_file` under `trusted_ca_root` when provided.
+pub(super) fn verify_oidc_jwt_with_ca_root(
+    token: &str,
+    config: &OidcConfig,
+    now_secs: u64,
+    trusted_ca_root: Option<&std::path::Path>,
+) -> Result<VerifiedOidcClaims, String> {
     let parts: Vec<&str> = token.trim().split('.').collect();
     if parts.len() != 3 {
         return Err("malformed JWT: expected 3 dot-separated segments".to_owned());
@@ -535,12 +551,18 @@ pub fn verify_oidc_jwt(
     let mut verified = verify_against(&config.jwks);
     if !verified && let Some(jwks_uri) = config.jwks_uri.as_deref() {
         let ca_file = config.jwks_ca_cert_file.as_deref();
-        let (cached_keys, fetched_now) =
-            get_or_fetch_jwks(jwks_uri, ca_file, config.jwks_refresh_secs, now_secs)?;
+        let (cached_keys, fetched_now) = get_or_fetch_jwks(
+            jwks_uri,
+            ca_file,
+            trusted_ca_root,
+            config.jwks_refresh_secs,
+            now_secs,
+        )?;
         verified = verify_against(&cached_keys);
         if !verified
             && !fetched_now
-            && let Some(refreshed) = refresh_jwks_on_kid_miss(jwks_uri, ca_file, now_secs)?
+            && let Some(refreshed) =
+                refresh_jwks_on_kid_miss(jwks_uri, ca_file, trusted_ca_root, now_secs)?
         {
             verified = verify_against(&refreshed);
         }
@@ -612,10 +634,15 @@ pub fn verify_oidc_jwt(
         Some(Value::String(single)) => vec![single.clone()],
         _ => Vec::new(),
     };
-    let email = obj
-        .get("email")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
+    let email = if obj.get("email_verified").and_then(Value::as_bool) == Some(true) {
+        obj.get("email")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    } else {
+        None
+    };
     let issued_at_secs = obj.get("iat").and_then(Value::as_u64);
 
     Ok(VerifiedOidcClaims {

@@ -13,7 +13,8 @@ Verifies that:
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -661,6 +662,123 @@ def check_revsets_help_paths(help_rs: Path, root: Path) -> list[str]:
     return errors
 
 
+REVERSE_FLAG_PARITY_COMMANDS: tuple[str, ...] = ("doctor", "merge", "agent", "rebase", "next", "prev", "edit")
+_EXIT_STATUSES_HEADING_RE = re.compile(r"^###\s+Exit statuses\s*$", re.MULTILINE)
+_AGENT_EXIT_SUBS_RE = re.compile(r"`ord\s+agent\s+<([^>`]+)>`")
+_ON_SCOPE_VIOLATION_ENUM_RE = re.compile(r"\benum\s+OnScopeViolation\s*\{")
+_ON_SCOPE_VIOLATION_BULLET_RE = re.compile(
+    r"^-\s+`--on-scope-violation\b[^\n]*(?:\n(?:  |\t)[^\n]*)*",
+    re.MULTILINE,
+)
+
+
+def check_reverse_primary_flags(
+    cmd_sections: Mapping[str, list[str]],
+    commands: Mapping[str, Any],
+    *,
+    checked_commands: tuple[str, ...] = REVERSE_FLAG_PARITY_COMMANDS,
+) -> list[str]:
+    """Verify every primary long flag in `checked_commands` appears in its guide section."""
+    errors: list[str] = []
+    for cmd in checked_commands:
+        spec = commands.get(cmd)
+        if spec is None or cmd not in cmd_sections:
+            continue
+        section_blob = "\n".join(cmd_sections[cmd])
+        for flag in getattr(spec, "primary_longs", ()):
+            if not re.search(rf"(?<![a-z0-9-]){re.escape(flag)}(?![a-z0-9-])", section_blob):
+                errors.append(
+                    f"Primary flag `{flag}` for `ord {cmd}` is missing from the `ord {cmd}` user guide documentation."
+                )
+    return errors
+
+
+def _parse_on_scope_violation_modes(args_text: str) -> list[str]:
+    """Parse `OnScopeViolation` clap ValueEnum variants as lowercase kebab-case modes."""
+    stripped = _strip_comments(args_text)
+    enum_m = _ON_SCOPE_VIOLATION_ENUM_RE.search(stripped)
+    if not enum_m:
+        raise ValueError("could not locate `enum OnScopeViolation` in agent/args.rs")
+    body = _extract_balanced(stripped, enum_m.end() - 1)
+    # Strip attributes like #[value(...)] before reading variant identifiers.
+    no_attrs = re.sub(r"#\[[^\]]*\]", "", body)
+    modes: list[str] = []
+    for raw_part in no_attrs.split(","):
+        part = raw_part.strip()
+        if not part:
+            continue
+        vm = re.match(r"^([A-Z][A-Za-z0-9_]*)\b", part)
+        if not vm:
+            continue
+        ident = vm.group(1)
+        s1 = re.sub(r"(.)([A-Z][a-z]+)", r"\1-\2", ident)
+        kebab = re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", s1).lower()
+        modes.append(kebab)
+    return modes
+
+
+def check_agent_exit_status_subcommands(
+    m2_readme: Path,
+    visible_agent_subcommands: set[str],
+) -> list[str]:
+    """Verify `docs/m2/README.md` `### Exit statuses` lists all visible `ord agent` subcommands."""
+    if not visible_agent_subcommands:
+        return []
+    if not m2_readme.is_file():
+        return [f"M2 user guide not found: {m2_readme.as_posix()}"]
+
+    section = _extract_section(m2_readme.read_text(encoding="utf-8"), _EXIT_STATUSES_HEADING_RE)
+    if section is None:
+        return ["docs/m2/README.md is missing the `### Exit statuses` section."]
+
+    match = _AGENT_EXIT_SUBS_RE.search(section)
+    if not match:
+        return [
+            "docs/m2/README.md `### Exit statuses` is missing the `ord agent <...>` subcommand list."
+        ]
+
+    documented = {
+        tok.strip()
+        for tok in match.group(1).split("|")
+        if tok.strip()
+    }
+    errors: list[str] = []
+    for sub in sorted(visible_agent_subcommands):
+        if sub not in documented:
+            errors.append(
+                f"docs/m2/README.md `### Exit statuses` omits visible `ord agent` subcommand `{sub}`."
+            )
+    return errors
+
+
+def check_agent_scope_violation_modes(
+    args_rs: Path,
+    agent_workflows_md: Path,
+) -> list[str]:
+    """Verify every `OnScopeViolation` enum value appears in `docs/guides/agent-workflows.md`."""
+    if not args_rs.is_file():
+        return [f"Agent CLI args source not found: {args_rs.as_posix()}"]
+    if not agent_workflows_md.is_file():
+        return [f"Agent workflows guide not found: {agent_workflows_md.as_posix()}"]
+
+    modes = _parse_on_scope_violation_modes(args_rs.read_text(encoding="utf-8"))
+    guide_text = agent_workflows_md.read_text(encoding="utf-8")
+    bullet_m = _ON_SCOPE_VIOLATION_BULLET_RE.search(guide_text)
+    if not bullet_m:
+        return [
+            "docs/guides/agent-workflows.md is missing the `--on-scope-violation` flag description."
+        ]
+
+    bullet_text = bullet_m.group(0)
+    errors: list[str] = []
+    for mode in modes:
+        if not re.search(rf"(?<![a-z0-9-]){re.escape(mode)}(?![a-z0-9-])", bullet_text):
+            errors.append(
+                f"docs/guides/agent-workflows.md `--on-scope-violation` omits `OnScopeViolation` mode `{mode}`."
+            )
+    return errors
+
+
 def check_guide_detail_parity(
     root: Path,
     *,
@@ -669,12 +787,177 @@ def check_guide_detail_parity(
     """Run detailed guide and built-in help parity checks against CLI Rust sources."""
     errors: list[str] = []
     m2_readme = root / "docs" / "m2" / "README.md"
+    agent_workflows_md = root / "docs" / "guides" / "agent-workflows.md"
     metadata_rs = root / "crates" / "pqvcs-cli" / "src" / "cli" / "metadata.rs"
     config_rs = root / "crates" / "pqvcs-cli-inspect" / "src" / "commands" / "config.rs"
     prefs_rs = root / "crates" / "pqvcs-cli-core" / "src" / "prefs.rs"
     help_rs = root / "crates" / "pqvcs-cli" / "src" / "cli" / "help.rs"
+    agent_args_rs = root / "crates" / "pqvcs-cli-agent" / "src" / "commands" / "agent" / "args.rs"
 
     errors.extend(check_json_exclusions_parity(metadata_rs, m2_readme, commands=commands))
     errors.extend(check_config_and_pref_keys_parity(config_rs, prefs_rs, m2_readme))
     errors.extend(check_revsets_help_paths(help_rs, root))
+    if commands is not None:
+        errors.extend(
+            check_agent_exit_status_subcommands(
+                m2_readme, _visible_subcommands_for(commands, "agent")
+            )
+        )
+    errors.extend(check_agent_scope_violation_modes(agent_args_rs, agent_workflows_md))
     return errors
+
+
+_USER_GUIDE_REL_PATHS: frozenset[str] = frozenset({
+    "docs/m2/README.md",
+    "docs/m3/README.md",
+    "docs/guides/agent-workflows.md",
+    "docs/guides/integration-and-conflicts.md",
+    "docs/guides/proofs-and-hosted.md",
+})
+_EXTRA_CLI_DOC_REL_PATHS: frozenset[str] = frozenset({
+    "AGENTS.md",
+    "deploy/appliance/README.md",
+})
+_FULL_SCOPE_SCRIPTS: frozenset[str] = frozenset({
+    "scripts/check-cli-docs-coverage.py",
+    "scripts/check_cli_docs_coverage.py",
+    "scripts/cli_docs_parity.py",
+    "scripts/cli_docs_drift.py",
+})
+
+
+@dataclass(frozen=True)
+class CliDocsCheckScope:
+    load_ord_full: bool = True
+    load_ord_top_level: bool = True
+    check_guides: bool = True
+    check_extra_docs: tuple[str, ...] | None = None
+    check_readme: bool = True
+    check_cmd_ref: bool = True
+    check_docs_readme: bool = True
+    check_pqvcs_sign: bool = True
+    check_actions: bool = True
+    check_guide_detail: bool = True
+
+
+def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScope:
+    """Compute minimal CLI-docs validation scope for a set of changed repo-relative paths."""
+    if not changed_files:
+        return CliDocsCheckScope()
+
+    load_ord_full = False
+    load_ord_top_level = False
+    check_guides = False
+    check_all_extra_docs = False
+    extra_docs_set: set[str] = set()
+    check_readme = False
+    check_cmd_ref = False
+    check_docs_readme = False
+    check_pqvcs_sign = False
+    check_actions = False
+    check_guide_detail = False
+    matched_any = False
+
+    for raw in changed_files:
+        p = raw.strip().replace("\\", "/")
+        while p.startswith("./"):
+            p = p[2:]
+        if not p:
+            continue
+        if p in _FULL_SCOPE_SCRIPTS or p.startswith(".github/workflows/"):
+            return CliDocsCheckScope()
+        if (p.startswith("crates/pqvcs-cli/src/") or (p.startswith("crates/pqvcs-cli-") and "/src/" in p)):
+            matched_any = True
+            load_ord_full = load_ord_top_level = True
+            check_guides = check_all_extra_docs = check_readme = check_cmd_ref = True
+            check_docs_readme = check_guide_detail = True
+        elif p.startswith("crates/pqvcs-sign/src/") or p == "docs/onramp/README.md":
+            matched_any = True
+            check_pqvcs_sign = True
+        elif p.startswith("actions/") and p.endswith(("/README.md", "/action.yml", "/action.yaml")):
+            matched_any = True
+            check_actions = True
+            if p.endswith("/README.md"):
+                load_ord_top_level = True
+                check_readme = True
+        elif p == "README.md":
+            matched_any = True
+            load_ord_top_level = True
+            check_readme = True
+        elif p in ("docs/README.md", "docs/index.md"):
+            matched_any = True
+            load_ord_top_level = True
+            check_docs_readme = True
+        elif p == "docs/reference/cli-commands.md":
+            matched_any = True
+            load_ord_full = load_ord_top_level = True
+            check_cmd_ref = True
+        elif p in _USER_GUIDE_REL_PATHS:
+            matched_any = True
+            load_ord_full = load_ord_top_level = True
+            check_guides = check_guide_detail = True
+        elif p in _EXTRA_CLI_DOC_REL_PATHS:
+            matched_any = True
+            load_ord_full = load_ord_top_level = True
+            extra_docs_set.add(p)
+
+    if not matched_any:
+        return CliDocsCheckScope()
+
+    extra_docs: tuple[str, ...] | None = None if check_all_extra_docs else tuple(sorted(extra_docs_set))
+    return CliDocsCheckScope(
+        load_ord_full=load_ord_full,
+        load_ord_top_level=load_ord_top_level,
+        check_guides=check_guides,
+        check_extra_docs=extra_docs,
+        check_readme=check_readme,
+        check_cmd_ref=check_cmd_ref,
+        check_docs_readme=check_docs_readme,
+        check_pqvcs_sign=check_pqvcs_sign,
+        check_actions=check_actions,
+        check_guide_detail=check_guide_detail,
+    )
+
+
+ACTION_TABLE_ROW_RE = re.compile(r"^\|\s*`([a-z][a-z0-9-]*)`\s*\|", re.MULTILINE)
+YAML_SECTION_RE = re.compile(r"^([A-Za-z0-9_-]+):\s*(?:#.*)?$")
+YAML_ITEM_RE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$")
+ACTION_PARITY_NAMES: tuple[str, ...] = ("sign", "verify-proof", "verify-provenance")
+
+
+def extract_markdown_section_by_heading(
+    text: str, heading_re: re.Pattern[str], level: int
+) -> str | None:
+    match = heading_re.search(text)
+    if not match:
+        return None
+    after = text[match.end() :]
+    stop = re.compile(rf"^#{{1,{level}}}\s+", re.MULTILINE).search(after)
+    return after[: stop.start()] if stop else after
+
+
+def extract_action_yaml_io(action_yml_text: str) -> tuple[list[str], list[str]]:
+    """Extract top-level input and output names from a GitHub Action action.yml."""
+    inputs: list[str] = []
+    outputs: list[str] = []
+    section: str | None = None
+    for line in action_yml_text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        top_match = YAML_SECTION_RE.match(line)
+        if top_match:
+            key = top_match.group(1)
+            section = key if key in ("inputs", "outputs") else None
+            continue
+        if section is not None:
+            item_match = YAML_ITEM_RE.match(line)
+            if item_match:
+                (inputs if section == "inputs" else outputs).append(item_match.group(1))
+    return inputs, outputs
+
+
+def extract_action_readme_io(readme_text: str) -> tuple[list[str], list[str]]:
+    """Extract documented input and output names from an Action README.md."""
+    inputs_section = extract_markdown_section_by_heading(readme_text, re.compile(r"^##\s+Inputs\s*$", re.MULTILINE), level=2) or ""
+    outputs_section = extract_markdown_section_by_heading(readme_text, re.compile(r"^##\s+Outputs\s*$", re.MULTILINE), level=2) or ""
+    return ACTION_TABLE_ROW_RE.findall(inputs_section), ACTION_TABLE_ROW_RE.findall(outputs_section)

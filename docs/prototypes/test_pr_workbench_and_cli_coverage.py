@@ -3,12 +3,9 @@
 
 from __future__ import annotations
 
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import tempfile
-import threading
 import unittest
 
 from docs.prototypes.prototype_audit import audit
@@ -20,12 +17,12 @@ from docs.prototypes.prototype_cli_coverage import (
 )
 from docs.prototypes.prototype_content_audit import CLI_COMMAND_DIRS, CLI_RS
 
+try:
+    from docs.prototypes.browser_test_harness import serve_prototypes
+except ModuleNotFoundError:
+    from browser_test_harness import serve_prototypes
+
 PROTOTYPES_DIR = Path(__file__).resolve().parent
-
-
-class _QuietHandler(SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: object) -> None:
-        return
 
 
 class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
@@ -39,14 +36,14 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         self.assertEqual(cov["stale_exclusions"], [])
         self.assertGreaterEqual(cov["total_commands"], 55)
         self.assertGreaterEqual(cov["total_families"], 18)
-        self.assertEqual(cov["family_covered_count"], 15)
+        self.assertEqual(cov["family_covered_count"], 14)
         self.assertGreaterEqual(cov["single_verb_total"], 37)
         self.assertIn("pr", cov["covered"])
         self.assertIn("rehearse", cov["covered"])
         self.assertIn("git", cov["covered"])
         self.assertIn("stash", cov["covered"])
         self.assertIn("shelve", cov["covered"])
-        self.assertIn("sparse", cov["covered"])
+        self.assertNotIn("sparse", cov["covered"])
         self.assertIn("bisect", cov["covered"])
         self.assertIn("workspace", cov["covered"])
         self.assertIn("branch", cov["covered"])
@@ -72,17 +69,18 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         self.assertIn("checkpoint", cov["subcommand_covered"]["agent"])
         self.assertIn("rollback", cov["subcommand_covered"]["agent"])
         self.assertIn("watch", cov["subcommand_covered"]["agent"])
-        self.assertIn("comments", cov["subcommand_covered"]["pr"])
+        self.assertTrue({"comments", "reply", "resolve-thread"}.issubset(cov["subcommand_covered"]["pr"]))
         self.assertIn("plan", cov["subcommand_covered"]["rehearse"])
         self.assertIn("create", cov["subcommand_covered"]["proof"])
         self.assertIn("colocate", cov["subcommand_covered"]["git"])
+        self.assertIn("sparse", cov["subcommand_covered"]["git"])
         self.assertEqual(
             set(cov["subcommand_covered"]["branch"]),
             {"create", "delete", "list", "set"},
         )
         self.assertEqual(
             set(cov["subcommand_covered"]["tag"]),
-            {"delete", "list", "set"},
+            {"delete", "list", "set", "show", "verify"},
         )
         self.assertEqual(
             set(cov["subcommand_covered"]["key"]),
@@ -190,6 +188,33 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         self.assertFalse(cov["passed"])
         self.assertIn("key rotate", cov["stale_subcommand_exclusions"])
 
+    def test_cli_coverage_rejects_doc_only_and_fixture_matches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            # Only static docs and fixtures mention `pr`, `key rotate`, and `init`.
+            (tmp / "README.md").write_text("`ord pr list` and `ord key rotate`\n", encoding="utf-8")
+            (tmp / "TryIt.html").write_text("<code>ord init</code><code>ord git colocate</code>\n", encoding="utf-8")
+            (tmp / "HowItWorks.html").write_text("<code>ord pr create</code>\n", encoding="utf-8")
+            (tmp / "pr-fixtures.js").write_text("const cmd = 'ord pr view 1';\n", encoding="utf-8")
+            # Interactive workbench mentions only `ord key list` and `ord git status`.
+            (tmp / "index.html").write_text(
+                "<button>ord key list</button><button>ord git status</button>\n",
+                encoding="utf-8",
+            )
+            cov = audit_cli_family_prototype_coverage(tmp, CLI_RS, CLI_COMMAND_DIRS)
+            self.assertFalse(cov["passed"])
+            self.assertNotIn("pr", cov["covered"])
+            self.assertIn("pr", cov["uncategorized"])
+            self.assertIn("pr", cov["doc_only_commands"])
+            self.assertIn("README.md", cov["doc_only_sources"]["pr"])
+            self.assertIn("pr-fixtures.js", cov["doc_only_sources"]["pr"])
+            self.assertIn("init", cov["doc_only_commands"])
+            self.assertNotIn("rotate", cov["subcommand_covered"].get("key", []))
+            self.assertIn("key rotate", cov["subcommand_uncategorized"])
+            self.assertIn("key rotate", cov["doc_only_subcommands"])
+            self.assertIn("README.md", cov["doc_only_subcommand_sources"]["key rotate"])
+            self.assertIn("git colocate", cov["doc_only_subcommands"])
+
     def test_cli_coverage_rejects_static_docs_and_fixture_only_commands(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -215,15 +240,10 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         except ImportError:
             self.skipTest("playwright not installed")
 
-        handler = partial(_QuietHandler, directory=str(PROTOTYPES_DIR))
-        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
         console_errors: list[str] = []
         page_errors: list[str] = []
 
-        try:
+        with serve_prototypes(PROTOTYPES_DIR) as port:
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
                 page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -244,7 +264,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 # Default GitHub PR #1786
                 self.assertIn("PR #1786", page.locator("#pr-detail-title").text_content() or "")
                 self.assertIn(
-                    "ord rehearse pr 1786",
+                    "ord pr view 1786",
                     page.locator("#pr-rehearsal-text").text_content() or "",
                 )
                 self.assertIn(
@@ -314,7 +334,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
 
                 # Re-run rehearsal
                 page.locator("#pr-rehearse-btn").click()
-                self.assertIn("ord rehearse pr 1786", page.locator("#pr-cli-output-cmd").text_content() or "")
+                self.assertIn("ord pr view 1786", page.locator("#pr-cli-output-cmd").text_content() or "")
 
                 # Keyboard focus visibility on forge toggle buttons (WCAG 2.2 SC 2.4.7)
                 page.locator("#pr-forge-github-btn").focus()
@@ -352,13 +372,22 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                     if nav_key is not None:
                         page.keyboard.press(nav_key)
 
-                # Switch forge to GitLab (glab)
-                page.locator("#pr-forge-gitlab-btn").click()
-                self.assertEqual(
-                    page.locator("#pr-forge-gitlab-btn").get_attribute("aria-pressed"), "true"
-                )
-                self.assertIn("MR !412", page.locator("#pr-detail-title").text_content() or "")
-                self.assertIn("ord pr list --forge gitlab", page.locator("#pr-cli-output-cmd").text_content() or "")
+                try:
+                    from docs.prototypes.pr_workbench_focus_gitlab_checks import (
+                        assert_gitlab_parity_and_comments_focus,
+                        assert_inline_comment_focus_flows,
+                        assert_repo_switch_inline_and_title_edit_focus,
+                        assert_title_edit_focus_flows,
+                    )
+                except ModuleNotFoundError:
+                    from pr_workbench_focus_gitlab_checks import (
+                        assert_gitlab_parity_and_comments_focus,
+                        assert_inline_comment_focus_flows,
+                        assert_repo_switch_inline_and_title_edit_focus,
+                        assert_title_edit_focus_flows,
+                    )
+
+                assert_gitlab_parity_and_comments_focus(self, page)
 
                 # Select MR !411 and preview merge (must remain read-only, not marked merged)
                 page.locator('.pr-list-item[data-pr-number="411"]').click()
@@ -372,7 +401,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 )
 
                 # Switch shell repository to my-team/core-sdk@main and verify PR store updates
-                page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+                assert_repo_switch_inline_and_title_edit_focus(self, page)
                 self.assertIn("PR #204", page.locator("#pr-detail-title").text_content() or "")
                 self.assertIn("src/stream/parser.rs", page.locator("#pr-diff-file").text_content() or "")
                 self.assertIn("parse_proof_stream", page.locator("#pr-diff-hunk").text_content() or "")
@@ -385,11 +414,9 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 self.assertIn("src/auth/pkce.rs", page.locator("#pr-diff-file").text_content() or "")
                 self.assertIn("1 failed", page.locator("#pr-checks-btn").text_content() or "")
 
-                # Switch back to my-team/core-sdk@main and exercise inline diff comment composer
+                # Switch back to my-team/core-sdk@main and exercise inline diff comment composer focus restoration
                 page.locator("#repo-selector").select_option("my-team/core-sdk@main")
-                page.locator('#pr-diff-lines .pr-line-comment-btn[data-comment-idx="3"]').click()
-                page.locator("#pr-inline-input-3").fill("Verify slice bounds on empty chunk")
-                page.locator(".pr-inline-submit-btn").click()
+                assert_inline_comment_focus_flows(self, page)
                 self.assertIn(
                     "Verify slice bounds on empty chunk",
                     page.locator("#pr-diff-lines .pr-inline-thread").text_content() or "",
@@ -408,9 +435,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 self.assertIn("ord pr sync --dry-run", page.locator("#pr-cli-output-pre").text_content() or "")
                 page.locator("#pr-checkout-btn").click()
                 self.assertIn("ord pr checkout 204", page.locator("#pr-cli-output-pre").text_content() or "")
-                page.locator("#pr-edit-btn").click()
-                page.locator("#pr-edit-title-input").fill("Zero-copy proof stream parser v2")
-                page.locator("#pr-edit-save-btn").click()
+                assert_title_edit_focus_flows(self, page)
                 self.assertIn("Zero-copy proof stream parser v2", page.locator("#pr-detail-title").text_content() or "")
                 self.assertIn("ord pr edit 204", page.locator("#pr-cli-output-pre").text_content() or "")
                 page.locator("#pr-close-reopen-btn").click()
@@ -434,9 +459,6 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 self.assertFalse(overflow_after, "PR workbench has horizontal overflow after interactions")
 
                 browser.close()
-        finally:
-            server.shutdown()
-            server.server_close()
 
         self.assertEqual(console_errors, [])
         self.assertEqual(page_errors, [])
@@ -447,15 +469,10 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         except ImportError:
             self.skipTest("playwright not installed")
 
-        handler = partial(_QuietHandler, directory=str(PROTOTYPES_DIR))
-        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
         console_errors: list[str] = []
         page_errors: list[str] = []
 
-        try:
+        with serve_prototypes(PROTOTYPES_DIR) as port:
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
                 for width, height in ((1280, 800), (320, 640)):
@@ -567,9 +584,6 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
 
                     page.close()
                 browser.close()
-        finally:
-            server.shutdown()
-            server.server_close()
 
         self.assertEqual(console_errors, [])
         self.assertEqual(page_errors, [])
@@ -580,15 +594,10 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         except ImportError:
             self.skipTest("playwright not installed")
 
-        handler = partial(_QuietHandler, directory=str(PROTOTYPES_DIR))
-        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
         console_errors: list[str] = []
         page_errors: list[str] = []
 
-        try:
+        with serve_prototypes(PROTOTYPES_DIR) as port:
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
                 page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -666,9 +675,6 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 )
 
                 browser.close()
-        finally:
-            server.shutdown()
-            server.server_close()
 
         self.assertEqual(console_errors, [])
         self.assertEqual(page_errors, [])
@@ -679,15 +685,10 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         except ImportError:
             self.skipTest("playwright not installed")
 
-        handler = partial(_QuietHandler, directory=str(PROTOTYPES_DIR))
-        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
         console_errors: list[str] = []
         page_errors: list[str] = []
 
-        try:
+        with serve_prototypes(PROTOTYPES_DIR) as port:
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
                 page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -743,7 +744,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
 
                 for cmd_str, expected_out in [
                     ("ord pr merge 204 --dry-run", '"action": "merge_dry_run"'),
-                    ("ord rehearse pr 204", '"read_only": true'),
+                    ("ord pr view 204", '"rehearsal":'),
                     (
                         "ord clone https://github.com/my-team/core-sdk.git",
                         "Planned colocated clone: https://github.com/my-team/core-sdk.git -> ./core-sdk",
@@ -763,34 +764,31 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                     self.assertIn(expected_out, latest_out)
                     self.assertNotIn("Local prototype commands:", latest_out)
 
-                # 5. Unknown PR number returns clean local error without throwing
-                page.locator("#cli-command-input").fill("ord pr view 9999")
-                page.locator("#cli-run-btn").click()
+                # 5. Inline thread Reply + Resolve/Reopen and CLI drawer replay
+                from docs.prototypes.pr_workbench_focus_gitlab_checks import assert_thread_reply_and_resolve_cli_flows
+                assert_thread_reply_and_resolve_cli_flows(self, page)
+
+                # 6. Unknown PR number returns clean local error without throwing
+                page.locator("#cli-command-input").fill("ord pr view 9999"); page.locator("#cli-run-btn").click()
                 err_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
                 self.assertIn("error: no PR #9999 found", err_out)
-
-                # 6. Fallback help includes active repo proof path and all supported command families
-                page.locator("#cli-command-input").fill("ord help")
-                page.locator("#cli-run-btn").click()
+                page.locator("#cli-command-input").fill("ord help"); page.locator("#cli-run-btn").click()
                 help_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
                 self.assertIn(".ord/proofs/pcc_2203c9e1.ocp", help_out)
                 for token in [
                     "ord stash",
                     "ord shelve",
-                    "ord sparse",
+                    "ord git sparse",
                     "ord bisect",
                     "ord workspace",
                     "ord pr",
-                    "ord rehearse",
+                    "ord pr view 1786",
                     "ord clone https://github.com/my-team/core-sdk.git",
                     "ord pull --dry-run",
                 ]:
                     self.assertIn(token, help_out)
 
                 browser.close()
-        finally:
-            server.shutdown()
-            server.server_close()
 
         self.assertEqual(console_errors, [])
         self.assertEqual(page_errors, [])

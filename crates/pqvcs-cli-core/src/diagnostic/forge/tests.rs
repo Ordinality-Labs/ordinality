@@ -1,4 +1,4 @@
-use super::*;
+use super::{format_forge_diagnostic, FALLBACK_HINT};
 
 #[test]
 fn classifies_missing_binary() {

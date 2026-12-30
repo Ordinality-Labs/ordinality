@@ -187,17 +187,17 @@ def parse_workspace_sidecars(repo_root: str | os.PathLike[str]) -> list[str]:
     return sorted(sidecars)
 
 
-def parse_architecture_doc_crates(arch_doc: str | os.PathLike[str]) -> list[str]:
+def parse_architecture_doc_crates(arch_doc: str | os.PathLike[str], *, text: str | None = None) -> list[str]:
     """Extract crate names listed under `## Crates` in `docs/agent-context/architecture.md`."""
-    return _import_support().parse_architecture_doc_crates(arch_doc, rx_fn=_rx)
+    return _import_support().parse_architecture_doc_crates(arch_doc, rx_fn=_rx, text=text)
 
 
-def parse_architecture_doc_sidecars(arch_doc: str | os.PathLike[str]) -> list[str]:
+def parse_architecture_doc_sidecars(arch_doc: str | os.PathLike[str], *, text: str | None = None) -> list[str]:
     """Extract sidecar directory names listed under `## Sidecars` in `docs/agent-context/architecture.md`."""
-    return _import_support().parse_architecture_doc_sidecars(arch_doc, rx_fn=_rx)
+    return _import_support().parse_architecture_doc_sidecars(arch_doc, rx_fn=_rx, text=text)
 
 
-def collect_doc_hashes(repo_root: str | os.PathLike[str]) -> dict[str, dict[str, Any]]:
+def collect_doc_hashes(repo_root: str | os.PathLike[str], *, doc_texts_out: dict[str, str] | None = None) -> dict[str, dict[str, Any]]:
     """Compute byte sizes and SHA-256 digests for `AGENTS.md` and `docs/agent-context/*`."""
     import hashlib
 
@@ -215,17 +215,23 @@ def collect_doc_hashes(repo_root: str | os.PathLike[str]) -> dict[str, dict[str,
         with open(full_path, "rb") as fh:
             raw = fh.read()
         hashes[rel] = {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+        if doc_texts_out is not None and rel.endswith(".md"):
+            try:
+                doc_texts_out[rel] = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                pass
     return hashes
 
 
 def check_context_doc_drift(
     repo_root: str | os.PathLike[str], expected_hashes: dict[str, dict[str, Any]] | None = None, *,
     workspace_crates: list[str] | None = None, actual_hashes: dict[str, dict[str, Any]] | None = None,
+    doc_texts: dict[str, str] | None = None,
 ) -> list[str]:
     """Verify `docs/agent-context/architecture.md` crate coverage, doc links/paths, and hashes."""
     return _import_support().check_context_doc_drift(
         repo_root, expected_hashes=expected_hashes, workspace_crates=workspace_crates, actual_hashes=actual_hashes,
-        parse_crates_fn=parse_workspace_crates, parse_sidecars_fn=parse_workspace_sidecars,
+        doc_texts=doc_texts, parse_crates_fn=parse_workspace_crates, parse_sidecars_fn=parse_workspace_sidecars,
         collect_doc_hashes_fn=collect_doc_hashes, rx_fn=_rx, repo_path_roots=REPO_PATH_ROOTS,
     )
 
@@ -505,7 +511,7 @@ def resolve_ord_binary(repo_root: str | os.PathLike[str], ord_bin: str | None = 
     if ord_bin:
         return ord_bin
     root = os.fspath(repo_root)
-    for rel in ("target/debug/ord", "target/debug/ord.exe", "target/release/ord", "target/release/ord.exe"):
+    for rel in ("target/release/ord", "target/release/ord.exe", "target/debug/ord", "target/debug/ord.exe"):
         candidate = os.path.join(root, rel)
         if os.path.isfile(candidate):
             return candidate
@@ -514,6 +520,9 @@ def resolve_ord_binary(repo_root: str | os.PathLike[str], ord_bin: str | None = 
 
 def collect_ord_cli(repo_root: str | os.PathLike[str], ord_bin: str | None = None) -> dict[str, Any]:
     return _import_support().collect_ord_cli(repo_root, ord_bin, resolve_ord_fn=resolve_ord_binary, cleanup_procs_fn=_cleanup_procs)
+
+
+_DEFAULT_COLLECT_ORD_CLI = collect_ord_cli
 
 
 def validate_snapshot(
@@ -564,16 +573,15 @@ def build_snapshot(
     compact: bool = False, recent_commits: int | None = None, check_doc_drift: bool = True,
 ) -> dict[str, Any]:
     """Assemble and validate an `ordinality.stitch.snapshot.v1` payload."""
-    if recent_commits is None:
-        commit_limit = COMPACT_RECENT_COMMITS if compact else DEFAULT_RECENT_COMMITS
-    elif recent_commits < 0:
+    commit_limit = (COMPACT_RECENT_COMMITS if compact else DEFAULT_RECENT_COMMITS) if recent_commits is None else recent_commits
+    if commit_limit < 0:
         raise ValueError("recent_commits must be a non-negative integer")
-    else:
-        commit_limit = recent_commits
     root = os.fspath(repo_root)
     index_rel_dirs = tuple(rel_dir for _, rel_dir in SNAPSHOT_INDEX_DIRS)
     log_args, ls_args = ("log", "-n", str(commit_limit), "--oneline"), ("ls-files", "-z", "--", *index_rel_dirs)
-    status_proc = log_proc = ls_proc = None
+    status_proc = log_proc = ls_proc = ord_version_proc = ord_status_proc = None
+    ord_binary: str | None = None
+    ord_started = False
     try:
         if collect_git_state is _DEFAULT_COLLECT_GIT_STATE:
             status_proc = _start_git(root, "status", "--porcelain=v2", "--branch")
@@ -584,15 +592,24 @@ def build_snapshot(
                 ls_proc = _start_git(root, *ls_args)
             except OSError:
                 ls_proc = None
+        if collect_ord_cli is _DEFAULT_COLLECT_ORD_CLI:
+            ord_binary, ord_version_proc, ord_status_proc = _import_support().start_ord_cli(
+                root, ord_bin, resolve_ord_fn=resolve_ord_binary, cleanup_procs_fn=_cleanup_procs
+            )
+            ord_started = True
         crates = parse_workspace_crates(root)
-        doc_hashes = collect_doc_hashes(root)
+        doc_texts: dict[str, str] | None = {} if check_doc_drift else None
+        doc_hashes = collect_doc_hashes(root, doc_texts_out=doc_texts)
         top_docs = _collect_top_docs(root)
         doc_drift_errors = (
-            check_context_doc_drift(root, expected_hashes=doc_hashes, workspace_crates=crates, actual_hashes=doc_hashes)
-            if check_doc_drift
-            else []
+            check_context_doc_drift(root, expected_hashes=doc_hashes, workspace_crates=crates, actual_hashes=doc_hashes, doc_texts=doc_texts)
+            if check_doc_drift else []
         )
-        ord_cli = collect_ord_cli(root, ord_bin=ord_bin)
+        ord_cli = (
+            _import_support().finish_ord_cli(root, ord_binary, ord_version_proc, ord_status_proc, cleanup_procs_fn=_cleanup_procs)
+            if ord_started
+            else collect_ord_cli(root, ord_bin=ord_bin)
+        )
         import datetime
         import json
 
@@ -625,7 +642,7 @@ def build_snapshot(
         if dir_indexes is None:
             dir_indexes = _index_directories(root, index_rel_dirs, include_sample=not compact)
     finally:
-        _cleanup_procs(status_proc, log_proc, ls_proc)
+        _cleanup_procs(status_proc, log_proc, ls_proc, ord_version_proc, ord_status_proc)
 
     payload: dict[str, Any] = {
         "schema": SNAPSHOT_SCHEMA, "collectedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -668,10 +685,6 @@ def _import_support() -> Any:
             import stitch_snapshot_support as mod
     _SUPPORT_MODULE = mod
     return mod
-
-
-def _parse_yaml_scalar(raw: str) -> str:
-    return _import_support().parse_yaml_scalar(raw)
 
 
 def check_pulumi_esc_spannercg_repo(

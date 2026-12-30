@@ -303,7 +303,7 @@ fn render_json(out: &BisectOutput) -> String {
 #[cfg(test)]
 mod tests {
     use super::super::{CandidateSummary, CulpritReport};
-    use super::*;
+    use super::{render_text, BisectOutput, Style};
     use crate::term::strip_ansi;
 
     fn base_output(state_label: &'static str, action: &'static str) -> BisectOutput {

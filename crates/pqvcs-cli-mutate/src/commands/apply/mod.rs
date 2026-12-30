@@ -11,7 +11,6 @@ mod tests;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -474,7 +473,7 @@ fn apply_dry_run(
 
 fn read_patch_inputs(args: &ApplyArgs, ctx: &RunContext) -> Result<Vec<Vec<u8>>, CliError> {
     if args.patches.is_empty() {
-        return Ok(vec![read_stdin_bytes()?]);
+        return Ok(vec![ctx.read_stdin_bytes()?]);
     }
     let mut inputs = Vec::with_capacity(args.patches.len());
     let mut stdin_read = false;
@@ -486,7 +485,7 @@ fn read_patch_inputs(args: &ApplyArgs, ctx: &RunContext) -> Result<Vec<Vec<u8>>,
                 ));
             }
             stdin_read = true;
-            inputs.push(read_stdin_bytes()?);
+            inputs.push(ctx.read_stdin_bytes()?);
         } else {
             let resolved = ctx.resolve_external(raw_path);
             let bytes = fs::read(&resolved).map_err(|source| CliError::Io {
@@ -497,17 +496,6 @@ fn read_patch_inputs(args: &ApplyArgs, ctx: &RunContext) -> Result<Vec<Vec<u8>>,
         }
     }
     Ok(inputs)
-}
-
-fn read_stdin_bytes() -> Result<Vec<u8>, CliError> {
-    let mut buf = Vec::new();
-    io::stdin()
-        .read_to_end(&mut buf)
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<stdin>"),
-            source,
-        })?;
-    Ok(buf)
 }
 
 fn parse_all_patches(

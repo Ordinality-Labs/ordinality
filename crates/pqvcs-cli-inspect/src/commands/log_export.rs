@@ -13,6 +13,30 @@ use pqvcs_kernel::hash::ObjectId;
 use super::log_export_html;
 use super::log_graph::NodeKind;
 
+/// Maximum number of changed files embedded per revision in HTML DAG export.
+pub(crate) const MAX_EXPORT_FILES_PER_REV: usize = 50;
+
+/// One changed file entry serialized into the HTML DAG viewer payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExportFile {
+    /// Already-escaped relative file path.
+    pub path: String,
+    /// Single-letter status code (`A`, `M`, `D`, `C`).
+    pub status: String,
+    /// Optional diffstat summary (e.g. `+4 -1` or `Bin`) when `--stat` is set.
+    pub stat: Option<String>,
+}
+
+/// Rendering mode for DAG exports (`ord log` vs `ord evolog`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ExportMode {
+    /// Standard revision DAG (`ord log`).
+    #[default]
+    Log,
+    /// Predecessor evolution DAG (`ord evolog`).
+    Evolog,
+}
+
 /// One revision node to serialize into DOT, Mermaid, or HTML DAG output.
 #[derive(Debug, Clone)]
 pub(crate) struct ExportNode {
@@ -42,6 +66,14 @@ pub(crate) struct ExportNode {
     pub kind: NodeKind,
     /// Whether this revision's tree contains unresolved conflicts.
     pub has_conflict: bool,
+    /// Bounded changed files list for HTML DAG export.
+    pub files: Vec<ExportFile>,
+    /// Number of additional changed files omitted by [`MAX_EXPORT_FILES_PER_REV`].
+    pub files_overflow: usize,
+    /// Operation type name that created this revision (populated in `Evolog` mode).
+    pub op_type: Option<String>,
+    /// Operation tag label such as `"rescue"` or `"run closed"` (populated in `Evolog` mode).
+    pub op_tag: Option<String>,
 }
 
 /// Deterministic grouping of revisions sharing an agent `run_id`.
@@ -306,104 +338,110 @@ pub(crate) fn render_mermaid(nodes: &[ExportNode]) -> String {
 
 /// Renders `nodes` (in topological order, children before parents) as a
 /// self-contained offline HTML + inline SVG DAG viewer.
+#[cfg(test)]
 pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
-    log_export_html::render_html(nodes)
+    log_export_html::render_html_with_mode(nodes, ExportMode::Log)
+}
+
+/// Renders `nodes` as an offline HTML + inline SVG DAG viewer using the given [`ExportMode`].
+pub(crate) fn render_html_with_mode(nodes: &[ExportNode], mode: ExportMode) -> String {
+    log_export_html::render_html_with_mode(nodes, mode)
 }
 
 #[cfg(test)]
 mod tests {
-    use pqvcs_kernel::hash::HashAlgorithm;
-
-    use super::*;
+    use super::{render_dot, render_html, render_mermaid, ExportNode, NodeKind, ObjectId};
     use crate::display::escape;
+    use pqvcs_kernel::hash::HashAlgorithm;
 
     fn id(name: &[u8]) -> ObjectId {
         ObjectId::of_encoded(HashAlgorithm::Sha384, name)
     }
 
+    fn mk_node(
+        id: ObjectId,
+        parents: Vec<ObjectId>,
+        ids: (&str, &str),
+        description: String,
+        signer: &str,
+        kind: NodeKind,
+    ) -> ExportNode {
+        ExportNode {
+            id,
+            parents,
+            change_prefix: ids.0.to_owned(),
+            rev_prefix: ids.1.to_owned(),
+            description,
+            signer: signer.to_owned(),
+            timestamp: "2025-06-15T12:00:00Z".to_owned(),
+            branches: Vec::new(),
+            tags: Vec::new(),
+            remotes: Vec::new(),
+            run_id: None,
+            kind,
+            has_conflict: kind == NodeKind::Conflicted,
+            files: Vec::new(),
+            files_overflow: 0,
+            op_type: None,
+            op_tag: None,
+        }
+    }
+
     fn sample_nodes() -> Vec<ExportNode> {
-        let r0 = id(b"r0");
-        let a1 = id(b"a1");
-        let a2 = id(b"a2");
-        let c1 = id(b"c1");
-        let wc = id(b"wc");
-        vec![
-            ExportNode {
-                id: wc,
-                parents: vec![a2.clone(), c1.clone()],
-                change_prefix: "kkkkkkkk".to_owned(),
-                rev_prefix: "aaaaaaaaaaaa".to_owned(),
-                description: escape(b"merge \"quoted\" & <script>\\n"),
-                signer: "you 1234567890ab".to_owned(),
-                timestamp: "2025-06-15T12:00:00Z".to_owned(),
-                branches: vec![escape(b"main")],
-                tags: vec![escape(b"v1.0")],
-                remotes: vec![escape(b"origin/main")],
-                run_id: None,
-                kind: NodeKind::WorkingCopy,
-                has_conflict: false,
-            },
-            ExportNode {
-                id: a2,
-                parents: vec![a1.clone()],
-                change_prefix: "jjjjjjjj".to_owned(),
-                rev_prefix: "eeeeeeeeeeee".to_owned(),
-                description: escape(b"agent followup"),
-                signer: "agent deadbeef local:agent".to_owned(),
-                timestamp: "2025-06-15T11:55:00Z".to_owned(),
-                branches: vec![],
-                tags: vec![],
-                remotes: vec![],
-                run_id: Some("deadbeef".to_owned()),
-                kind: NodeKind::Agent,
-                has_conflict: false,
-            },
-            ExportNode {
-                id: a1,
-                parents: vec![r0.clone()],
-                change_prefix: "llllllll".to_owned(),
-                rev_prefix: "bbbbbbbbbbbb".to_owned(),
-                description: escape(b"agent fix"),
-                signer: "agent deadbeef local:agent".to_owned(),
-                timestamp: "2025-06-15T11:50:00Z".to_owned(),
-                branches: vec![],
-                tags: vec![],
-                remotes: vec![],
-                run_id: Some("deadbeef".to_owned()),
-                kind: NodeKind::Agent,
-                has_conflict: false,
-            },
-            ExportNode {
-                id: c1,
-                parents: vec![r0.clone()],
-                change_prefix: "mmmmmmmm".to_owned(),
-                rev_prefix: "cccccccccccc".to_owned(),
-                description: escape(b"conflicted edit"),
-                signer: "other device fedcba987654".to_owned(),
-                timestamp: "2025-06-15T11:45:00Z".to_owned(),
-                branches: vec![escape(b"side\"branch")],
-                tags: vec![escape(b"tag<1>&")],
-                remotes: vec![escape(b"origin/side\"1")],
-                run_id: None,
-                kind: NodeKind::Conflicted,
-                has_conflict: true,
-            },
-            ExportNode {
-                id: r0,
-                parents: vec![],
-                change_prefix: "nnnnnnnn".to_owned(),
-                rev_prefix: "dddddddddddd".to_owned(),
-                description: String::new(),
-                signer: "you 1234567890ab".to_owned(),
-                timestamp: "2025-06-15T11:00:00Z".to_owned(),
-                branches: vec![],
-                tags: vec![],
-                remotes: vec![],
-                run_id: None,
-                kind: NodeKind::Regular,
-                has_conflict: false,
-            },
-        ]
+        let (r0, a1, a2, c1, wc) = (id(b"r0"), id(b"a1"), id(b"a2"), id(b"c1"), id(b"wc"));
+        let mut n_wc = mk_node(
+            wc,
+            vec![a2.clone(), c1.clone()],
+            ("kkkkkkkk", "aaaaaaaaaaaa"),
+            escape(b"merge \"quoted\" & <script>\\n"),
+            "you 1234567890ab",
+            NodeKind::WorkingCopy,
+        );
+        (n_wc.branches, n_wc.tags, n_wc.remotes) = (
+            vec![escape(b"main")],
+            vec![escape(b"v1.0")],
+            vec![escape(b"origin/main")],
+        );
+        let mut n_a2 = mk_node(
+            a2,
+            vec![a1.clone()],
+            ("jjjjjjjj", "eeeeeeeeeeee"),
+            escape(b"agent followup"),
+            "agent deadbeef local:agent",
+            NodeKind::Agent,
+        );
+        n_a2.run_id = Some("deadbeef".to_owned());
+        let mut n_a1 = mk_node(
+            a1,
+            vec![r0.clone()],
+            ("llllllll", "bbbbbbbbbbbb"),
+            escape(b"agent fix"),
+            "agent deadbeef local:agent",
+            NodeKind::Agent,
+        );
+        n_a1.run_id = Some("deadbeef".to_owned());
+        let mut n_c1 = mk_node(
+            c1,
+            vec![r0.clone()],
+            ("mmmmmmmm", "cccccccccccc"),
+            escape(b"conflicted edit"),
+            "other device fedcba987654",
+            NodeKind::Conflicted,
+        );
+        (n_c1.branches, n_c1.tags, n_c1.remotes) = (
+            vec![escape(b"side\"branch")],
+            vec![escape(b"tag<1>&")],
+            vec![escape(b"origin/side\"1")],
+        );
+        let n_r0 = mk_node(
+            r0,
+            vec![],
+            ("nnnnnnnn", "dddddddddddd"),
+            String::new(),
+            "you 1234567890ab",
+            NodeKind::Regular,
+        );
+        vec![n_wc, n_a2, n_a1, n_c1, n_r0]
     }
 
     #[test]
@@ -489,26 +527,20 @@ mod tests {
 
     #[test]
     fn single_revision_agent_run_emits_cluster_in_dot_and_mermaid() {
-        let nodes = vec![ExportNode {
-            id: id(b"solo"),
-            parents: vec![],
-            change_prefix: "aaaaaaaa".to_owned(),
-            rev_prefix: "111111111111".to_owned(),
-            description: escape(b"solo agent change"),
-            signer: "agent cafe1234 local:agent".to_owned(),
-            timestamp: "2025-06-15T12:05:00Z".to_owned(),
-            branches: vec![],
-            tags: vec![],
-            remotes: vec![],
-            run_id: Some("cafe1234".to_owned()),
-            kind: NodeKind::Agent,
-            has_conflict: false,
-        }];
+        let mut solo = mk_node(
+            id(b"solo"),
+            vec![],
+            ("aaaaaaaa", "111111111111"),
+            escape(b"solo agent change"),
+            "agent cafe1234 local:agent",
+            NodeKind::Agent,
+        );
+        solo.run_id = Some("cafe1234".to_owned());
+        let nodes = vec![solo];
         let dot = render_dot(&nodes);
         assert!(dot.contains("  subgraph cluster_run_cafe1234 {\n"), "{dot}");
         assert!(dot.contains("    label=\"Agent run cafe1234\";\n"), "{dot}");
         assert!(dot.contains("    r_111111111111 ["), "{dot}");
-
         let mermaid = render_mermaid(&nodes);
         assert!(
             mermaid.contains("  subgraph run_cafe1234 [\"Agent run cafe1234\"]\n"),

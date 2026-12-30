@@ -118,6 +118,33 @@ pub(super) fn same_state_for_sync(
     if !same_state(repo, state, sync) {
         return Ok(false);
     }
+    if !state.raw_tag_oids.is_empty()
+        && let Some(view_id) = idx.current_view()
+        && let Ok(view) = super::load::<pqvcs_kernel::history::View>(repo.store(), view_id)
+    {
+        for (ref_name, raw_git_id) in &state.raw_tag_oids {
+            let Some(tag_name) = ref_name.strip_prefix(b"refs/tags/") else {
+                continue;
+            };
+            let Some(tag_obj_id) = view.tag_object(tag_name) else {
+                return Ok(false);
+            };
+            let Ok(tag_obj) = super::load::<pqvcs_kernel::tag::Tag>(repo.store(), tag_obj_id)
+            else {
+                return Ok(false);
+            };
+            let matches_raw = tag_obj.git_tag_body.as_deref().is_some_and(|body| {
+                pqvcs_kernel::git::git_object_id(
+                    raw_git_id.format(),
+                    pqvcs_kernel::git::GitObjectType::Tag,
+                    body,
+                ) == *raw_git_id
+            });
+            if !matches_raw {
+                return Ok(false);
+            }
+        }
+    }
     if state.head_commit.is_some() {
         let loaded;
         let mapping = match mapping {

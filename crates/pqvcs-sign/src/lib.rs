@@ -23,9 +23,11 @@
 #[macro_use]
 pub(crate) mod output;
 pub(crate) mod base64;
+pub(crate) mod bundle;
 pub(crate) mod cli;
 pub(crate) mod cloud_kms;
 pub mod display;
+pub(crate) mod dsse;
 pub(crate) mod error;
 pub(crate) mod git_signer;
 pub(crate) mod https;

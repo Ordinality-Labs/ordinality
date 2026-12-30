@@ -1,13 +1,31 @@
-"""YAML parsing helpers shared by scripts/automation/test_required_checks.py."""
+"""YAML parsing and test helpers shared by scripts/automation/test_required_checks.py."""
 
 from __future__ import annotations
 
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
 import re
+import subprocess
+import sys
+import tempfile
+from typing import Any
 
 try:
-    from scripts.automation.harness_helpers import extract_indented_block, strip_yaml_scalar
+    from scripts.automation import ruleset_sync
+    from scripts.automation.harness_helpers import (
+        extract_indented_block,
+        serve_http_server,
+        strip_yaml_scalar,
+    )
 except ModuleNotFoundError:
-    from harness_helpers import extract_indented_block, strip_yaml_scalar
+    from harness_helpers import (
+        extract_indented_block,
+        serve_http_server,
+        strip_yaml_scalar,
+    )
+    import ruleset_sync
 
 
 def extract_mergify_conditions(text: str, section_name: str) -> list[str]:
@@ -197,3 +215,207 @@ def has_path_filters(pr_block: list[str]) -> bool:
         if re.match(r"^\s+paths(?:-ignore)?:\s*", line):
             return True
     return False
+
+
+def sample_compliant_ruleset() -> dict[str, Any]:
+    return {
+        "id": ruleset_sync.DEFAULT_RULESET_ID,
+        "node_id": "RRS_example",
+        "name": "main",
+        "target": "branch",
+        "source_type": "Repository",
+        "source": ruleset_sync.DEFAULT_REPO,
+        "enforcement": "active",
+        "bypass_actors": [
+            {
+                "actor_id": 5,
+                "actor_type": "RepositoryRole",
+                "bypass_mode": "always",
+            }
+        ],
+        "conditions": {
+            "ref_name": {
+                "include": ["~DEFAULT_BRANCH"],
+                "exclude": [],
+            }
+        },
+        "rules": [
+            {"type": "deletion"},
+            {"type": "non_fast_forward"},
+            {
+                "type": "required_status_checks",
+                "parameters": {
+                    "strict_required_status_checks_policy": False,
+                    "do_not_enforce_on_create": False,
+                    "required_status_checks": [
+                        {
+                            "context": name,
+                            "integration_id": ruleset_sync.GITHUB_ACTIONS_INTEGRATION_ID,
+                        }
+                        for name in ruleset_sync.EXPECTED_REQUIRED_CHECKS
+                    ],
+                },
+            },
+        ],
+        "_links": {"self": {"href": "https://api.github.com/repos/danielrwhitaker/ordinality/rulesets/29454572"}},
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-12-20T00:00:00Z",
+    }
+
+
+def extract_workflow_step_script(job_text: str, step_name: str) -> tuple[str, str]:
+    match = re.search(
+        rf"^      - name: {re.escape(step_name)}\n"
+        r"(.*?)"
+        r"^        run: \|\n"
+        r"(.*?)"
+        r"(?=^      - (?:name|uses): |\Z)",
+        job_text,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    if match is None:
+        raise AssertionError(f"could not extract run script for step {step_name!r}")
+    step_header, run_block = match.group(1), match.group(2)
+    script_lines = [
+        line[10:] if line.startswith(" " * 10) else line
+        for line in run_block.splitlines()
+    ]
+    return step_header, "\n".join(script_lines) + "\n"
+
+
+def run_bash_script_with_mock_api(
+    script: str,
+    *,
+    status_code: int,
+    env_overrides: dict[str, str],
+) -> tuple[subprocess.CompletedProcess[str], str, list[tuple[str, str | None]]]:
+    requests_seen: list[tuple[str, str | None]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            requests_seen.append((self.path, self.headers.get("Authorization")))
+            raw = json.dumps({"status": status_code}).encode("utf-8")
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    with (
+        serve_http_server(HTTPServer(("127.0.0.1", 0), Handler)) as server,
+        tempfile.TemporaryDirectory() as tmpdir,
+    ):
+        summary_file = Path(tmpdir) / "step-summary.md"
+        env = {
+            **os.environ,
+            "GITHUB_API_URL": f"http://127.0.0.1:{server.server_port}",
+            "GITHUB_REPOSITORY": ruleset_sync.DEFAULT_REPO,
+            "GITHUB_STEP_SUMMARY": str(summary_file),
+            "PYTHON": sys.executable,
+            **env_overrides,
+        }
+        proc = subprocess.run(
+            ["bash", "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        summary_text = (
+            summary_file.read_text(encoding="utf-8")
+            if summary_file.exists()
+            else ""
+        )
+        return proc, summary_text, requests_seen
+
+
+def assert_ruleset_plan_preflight_behavior(test_case: Any, script: str) -> None:
+    env_path = "/repos/Ordinality-Labs/ordinality/environments/ruleset-remediation"
+    audit_tok = "audit-read-only-secret"
+    proc_ok, summary_ok, reqs_ok = run_bash_script_with_mock_api(
+        script,
+        status_code=200,
+        env_overrides={"RULESET_AUDIT_TOKEN": audit_tok, "GITHUB_TOKEN": ""},
+    )
+    test_case.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
+    test_case.assertEqual(reqs_ok, [(env_path, f"Bearer {audit_tok}")])
+    test_case.assertIn("ruleset-remediation", summary_ok)
+    test_case.assertNotIn(audit_tok, proc_ok.stdout + proc_ok.stderr + summary_ok)
+
+    proc_404, summary_404, _ = run_bash_script_with_mock_api(
+        script,
+        status_code=404,
+        env_overrides={"RULESET_AUDIT_TOKEN": audit_tok, "GITHUB_TOKEN": ""},
+    )
+    test_case.assertEqual(proc_404.returncode, 0, proc_404.stderr)
+    test_case.assertIn("::warning::", proc_404.stderr)
+    for expected in (
+        "ruleset-remediation",
+        "Settings -> Environments",
+        "Required reviewers",
+        "docs/github-storefront-and-branch-hygiene.md",
+        "ruleset_sync.py --apply --dry-run",
+    ):
+        test_case.assertIn(expected, summary_404)
+    test_case.assertNotIn(audit_tok, proc_404.stdout + proc_404.stderr + summary_404)
+
+    gh_tok = "fallback-github-token"
+    proc_403, summary_403, reqs_403 = run_bash_script_with_mock_api(
+        script,
+        status_code=403,
+        env_overrides={"RULESET_AUDIT_TOKEN": "  ", "GITHUB_TOKEN": gh_tok},
+    )
+    test_case.assertEqual(proc_403.returncode, 0, proc_403.stderr)
+    test_case.assertEqual(reqs_403, [(env_path, f"Bearer {gh_tok}")])
+    test_case.assertIn("::warning::", proc_403.stderr)
+    test_case.assertIn("HTTP 403", summary_403)
+    test_case.assertIn("docs/github-storefront-and-branch-hygiene.md", summary_403)
+
+
+def assert_ruleset_apply_preflight_behavior(test_case: Any, script: str) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        for label, token_val in (("empty", ""), ("whitespace", "   \t  ")):
+            with test_case.subTest(case=label):
+                summary_file = Path(tmp) / f"summary-{label}.md"
+                proc = subprocess.run(
+                    ["bash", "-c", script],
+                    env={
+                        **os.environ,
+                        "RULESET_SYNC_TOKEN": token_val,
+                        "GITHUB_STEP_SUMMARY": str(summary_file),
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                test_case.assertNotEqual(proc.returncode, 0)
+                test_case.assertIn("::error::", proc.stderr)
+                summary_text = summary_file.read_text(encoding="utf-8")
+                for expected in (
+                    "RULESET_SYNC_TOKEN",
+                    "ruleset-remediation",
+                    "Required reviewers",
+                    "docs/github-storefront-and-branch-hygiene.md",
+                ):
+                    test_case.assertIn(expected, proc.stderr)
+                    test_case.assertIn(expected, summary_text)
+
+        summary_ok = Path(tmp) / "summary-ok.md"
+        secret_value = "test-ruleset-sync-token-value"
+        proc_ok = subprocess.run(
+            ["bash", "-c", script],
+            env={
+                **os.environ,
+                "RULESET_SYNC_TOKEN": secret_value,
+                "GITHUB_STEP_SUMMARY": str(summary_ok),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        test_case.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
+        test_case.assertNotIn(secret_value, proc_ok.stdout + proc_ok.stderr)
+        test_case.assertFalse(summary_ok.exists())

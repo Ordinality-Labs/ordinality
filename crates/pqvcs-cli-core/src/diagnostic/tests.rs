@@ -11,7 +11,7 @@ use pqvcs_kernel::identity::KeyState;
 use pqvcs_kernel::log::ServerEnvelope;
 use pqvcs_keystore::KeyStoreError;
 
-use super::*;
+use super::{CliDiagnostic, CliError, InvalidPathReason};
 use crate::error::ScopeViolationDisposition;
 
 pub(super) fn assert_plain_user_diagnostic(label: &str, diag: &CliDiagnostic, require_hint: bool) {

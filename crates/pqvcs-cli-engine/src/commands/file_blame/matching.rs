@@ -1,5 +1,6 @@
 //! Line-matching and ignored-revision hunk-range pass-through helpers for [`super`].
 
+use crate::commands::file_diff::strip_all_space;
 use crate::wc::myers::collect_matches;
 
 use super::{split_blame_lines, PendingLines};
@@ -147,13 +148,6 @@ pub(super) fn match_blame_runs(
     }
 
     runs
-}
-
-fn strip_all_space(line: &[u8]) -> Vec<u8> {
-    line.iter()
-        .copied()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect()
 }
 
 fn match_blame_runs_ignore_space(

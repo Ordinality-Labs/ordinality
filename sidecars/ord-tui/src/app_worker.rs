@@ -2,11 +2,12 @@
 
 use std::time::{Duration, Instant};
 
-use crate::app::{App, Tab, TabLoadState};
+use crate::app::{App, Tab, TabLoadState, MAX_WATCH_EVENTS};
 use crate::graph::render_graph_prefixes;
 use crate::modal::{ActiveModal, ConfirmAction, ConfirmModal};
 use crate::worker::{
-    CancelSlot, RequestId, RequestKind, WorkerPayload, WorkerRequest, WorkerResponse,
+    CancelSlot, RequestId, RequestKind, WatchStreamMessage, WorkerPayload, WorkerRequest,
+    WorkerResponse,
 };
 
 impl App {
@@ -85,6 +86,20 @@ impl App {
                 // Strictly opt-in: switching to Tab::PullRequests never triggers forge network
                 // calls automatically. Users press `r` to fetch from forge or `K` for offline check.
                 self.tab_states[Tab::PullRequests.index()] = TabLoadState::Loaded;
+            }
+            Tab::Workspaces => {
+                let id = self.dispatch(RequestKind::Workspaces);
+                self.latest_tab_req[Tab::Workspaces.index()] = Some(id);
+                if !self.watch_active {
+                    self.start_watch();
+                }
+            }
+            Tab::Oplog => {
+                self.pending_oplog_debounce = None;
+                self.latest_oplog_detail_req = None;
+                self.worker.cancel_slot(CancelSlot::OpShow);
+                let id = self.dispatch(RequestKind::OpLog { limit: 100 });
+                self.latest_tab_req[Tab::Oplog.index()] = Some(id);
             }
         }
     }
@@ -195,6 +210,38 @@ impl App {
             Some((run.run_id.clone(), Instant::now() + self.selection_debounce));
     }
 
+    /// Dispatches a background `ord op show` request for the currently selected operation.
+    pub fn request_selected_oplog_detail(&mut self) {
+        self.pending_oplog_debounce = None;
+        let Some(op) = self.selected_op_entry() else {
+            self.oplog_detail = None;
+            self.latest_oplog_detail_req = None;
+            self.worker.cancel_slot(CancelSlot::OpShow);
+            return;
+        };
+        let op_id = op.op_id.clone();
+        self.request_oplog_detail(op_id);
+    }
+
+    fn request_oplog_detail(&mut self, op_id: String) {
+        let id = self.dispatch(RequestKind::OpShow { op_id });
+        self.latest_oplog_detail_req = Some(id);
+    }
+
+    /// Schedules a debounced `ord op show` fetch for the selected operation, cancelling any
+    /// superseded in-flight op detail subprocess.
+    pub(crate) fn schedule_oplog_detail_debounce(&mut self) {
+        self.latest_oplog_detail_req = None;
+        self.worker.cancel_slot(CancelSlot::OpShow);
+        let Some(op) = self.selected_op_entry() else {
+            self.pending_oplog_debounce = None;
+            self.oplog_detail = None;
+            return;
+        };
+        self.pending_oplog_debounce =
+            Some((op.op_id.clone(), Instant::now() + self.selection_debounce));
+    }
+
     fn flush_due_debounces(&mut self, now: Instant) -> bool {
         let mut dispatched = false;
         if self
@@ -224,6 +271,15 @@ impl App {
             self.request_agent_detail(run_id);
             dispatched = true;
         }
+        if self
+            .pending_oplog_debounce
+            .as_ref()
+            .is_some_and(|(_, due)| now >= *due)
+            && let Some((op_id, _)) = self.pending_oplog_debounce.take()
+        {
+            self.request_oplog_detail(op_id);
+            dispatched = true;
+        }
         dispatched
     }
 
@@ -242,11 +298,15 @@ impl App {
             self.request_agent_detail(run_id);
             dispatched = true;
         }
+        if let Some((op_id, _)) = self.pending_oplog_debounce.take() {
+            self.request_oplog_detail(op_id);
+            dispatched = true;
+        }
         dispatched
     }
 
-    /// Non-blocking drain of due debounce timers and completed worker responses.
-    /// Returns `true` if at least one timer fired or response was processed.
+    /// Non-blocking drain of due debounce timers, completed worker responses,
+    /// and live watch stream messages. Returns `true` if at least one item was processed.
     pub fn poll_worker(&mut self) -> bool {
         self.spinner_tick = self.spinner_tick.wrapping_add(1);
         let mut processed = self.flush_due_debounces(Instant::now());
@@ -254,7 +314,36 @@ impl App {
             self.apply_worker_response(resp);
             processed = true;
         }
+        while let Ok(msg) = self.worker.try_recv_watch() {
+            self.apply_watch_message(msg);
+            processed = true;
+        }
         processed
+    }
+
+    fn apply_watch_message(&mut self, msg: WatchStreamMessage) {
+        match msg {
+            WatchStreamMessage::Event(ev) => {
+                let ended = ev.event == "ended";
+                self.watch_error = None;
+                if self.watch_events.len() >= MAX_WATCH_EVENTS {
+                    self.watch_events.pop_front();
+                }
+                self.watch_events.push_back(ev);
+                if ended && self.active_tab == Tab::Workspaces {
+                    let id = self.dispatch(RequestKind::Workspaces);
+                    self.latest_tab_req[Tab::Workspaces.index()] = Some(id);
+                }
+            }
+            WatchStreamMessage::Ended => {
+                self.watch_active = false;
+            }
+            WatchStreamMessage::Error(err) => {
+                self.watch_active = false;
+                self.watch_error = Some(err.to_string());
+                self.set_error(Tab::Workspaces, &err);
+            }
+        }
     }
 
     /// Flushes any pending debounced fetches and blocks until all in-flight background
@@ -341,6 +430,7 @@ impl App {
                         self.diff = data;
                         self.diff_selected = 0;
                         self.diff_scroll = 0;
+                        self.diff_hscroll = 0;
                         self.diff_target_label = label;
                     }
                     Err(err) => self.set_error(Tab::Diff, &err),
@@ -383,6 +473,7 @@ impl App {
                     Ok(data) => {
                         self.blame = data;
                         self.blame_scroll = 0;
+                        self.blame_hscroll = 0;
                     }
                     Err(err) => self.set_error(Tab::Blame, &err),
                 }
@@ -428,6 +519,12 @@ impl App {
                             .and_then(|p| data.conflicts.iter().find(|entry| entry.path == p))
                             .cloned()
                             .or_else(|| data.conflicts.into_iter().next());
+                        let max_hunk = matched
+                            .as_ref()
+                            .map_or(0, |e| e.hunks.len().saturating_sub(1));
+                        if self.conflict_hunk_selected > max_hunk {
+                            self.conflict_hunk_selected = max_hunk;
+                        }
                         self.conflict_preview = matched;
                         self.conflict_scroll = 0;
                     }
@@ -459,6 +556,33 @@ impl App {
                         self.agent_scroll = 0;
                     }
                     Err(err) => self.set_error(Tab::Agents, &err),
+                }
+            }
+            WorkerPayload::OpLog(result) => {
+                if self.latest_tab_req[Tab::Oplog.index()] != Some(id) {
+                    return;
+                }
+                self.tab_states[Tab::Oplog.index()] = TabLoadState::Loaded;
+                match result {
+                    Ok(data) => {
+                        self.pane_error_counts[Tab::Oplog.index()] = 0;
+                        self.oplog = data;
+                        self.clamp_selection(Tab::Oplog);
+                        self.request_selected_oplog_detail();
+                    }
+                    Err(err) => self.set_error(Tab::Oplog, &err),
+                }
+            }
+            WorkerPayload::OpShow(result) => {
+                if self.latest_oplog_detail_req != Some(id) {
+                    return;
+                }
+                match result {
+                    Ok(detail) => {
+                        self.oplog_detail = Some(detail);
+                        self.oplog_scroll = 0;
+                    }
+                    Err(err) => self.set_error(Tab::Oplog, &err),
                 }
             }
             WorkerPayload::Verify(result) => {
@@ -557,6 +681,23 @@ impl App {
                     Err(err) => self.set_error(Tab::Agents, &err),
                 }
             }
+            WorkerPayload::Workspaces(result) => {
+                if self.latest_tab_req[Tab::Workspaces.index()] != Some(id) {
+                    return;
+                }
+                self.tab_states[Tab::Workspaces.index()] = TabLoadState::Loaded;
+                match result {
+                    Ok(data) => {
+                        self.pane_error_counts[Tab::Workspaces.index()] = 0;
+                        self.workspaces = data;
+                        self.clamp_selection(Tab::Workspaces);
+                    }
+                    Err(err) => self.set_error(Tab::Workspaces, &err),
+                }
+            }
+            WorkerPayload::GitColocate(result) => {
+                self.apply_git_colocate_payload(id, result);
+            }
             payload @ (WorkerPayload::GitFetch(_)
             | WorkerPayload::Pull { .. }
             | WorkerPayload::GitPush { .. }
@@ -572,7 +713,33 @@ impl App {
             | WorkerPayload::PrSync { .. }
             | WorkerPayload::PrCheckout { .. }
             | WorkerPayload::PrReady { .. }) => self.apply_remote_worker_payload(id, payload),
+            payload @ (WorkerPayload::StashList { .. }
+            | WorkerPayload::MergeDryRun { .. }
+            | WorkerPayload::SplitDryRun { .. }
+            | WorkerPayload::RevertDryRun { .. }
+            | WorkerPayload::CleanDryRun { .. }
+            | WorkerPayload::StashPopDryRun { .. }
+            | WorkerPayload::StashApplyDryRun { .. }
+            | WorkerPayload::StashDropDryRun { .. }
+            | WorkerPayload::Merge { .. }
+            | WorkerPayload::Split(_)
+            | WorkerPayload::Revert { .. }
+            | WorkerPayload::Clean(_)
+            | WorkerPayload::StashPush(_)
+            | WorkerPayload::StashPop(_)
+            | WorkerPayload::StashApply(_)
+            | WorkerPayload::StashDrop(_)) => self.apply_local_ops_modal_payload(id, payload),
             other => self.apply_modal_worker_payload(id, other),
+        }
+    }
+
+    pub(crate) fn toggle_watch(&mut self) {
+        if self.watch_active {
+            self.stop_watch();
+            self.set_info("stopped live agent watch stream");
+        } else {
+            self.start_watch();
+            self.set_info("started live agent watch stream (`ord agent watch --all`)");
         }
     }
 

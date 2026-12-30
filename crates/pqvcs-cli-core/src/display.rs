@@ -260,7 +260,7 @@ pub fn shell_quote(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{escape, escape_ascii, escape_cow, pad_right_display_width, shell_quote, Cow};
 
     #[test]
     fn escape_examples() {
@@ -296,26 +296,25 @@ mod tests {
     #[test]
     fn escape_preserving_tabs_examples() {
         assert_eq!(
-            escape_preserving_tabs(b"\tindented\tline"),
+            super::escape_preserving_tabs(b"\tindented\tline"),
             "\tindented\tline"
         );
         assert_eq!(
-            escape_preserving_tabs(b"\t\x1b[31mred\x1b[0m\r\n\\x\xff"),
+            super::escape_preserving_tabs(b"\t\x1b[31mred\x1b[0m\r\n\\x\xff"),
             "\t\\x1b[31mred\\x1b[0m\\x0d\\x0a\\\\x\\xff"
         );
         assert_eq!(
-            escape_preserving_tabs("café\t日本語\u{202e}rtl".as_bytes()),
+            super::escape_preserving_tabs("café\t日本語\u{202e}rtl".as_bytes()),
             "café\t日本語\\xe2\\x80\\xaertl"
         );
     }
 
     #[test]
     fn display_width_and_padding_handle_multibyte_combining_and_cjk() {
-        assert_eq!(display_width("abc"), 3);
-        assert_eq!(display_width("café"), 4);
-        assert_eq!(display_width("e\u{0301}"), 1);
-        assert_eq!(display_width("日本語"), 6);
-
+        assert_eq!(super::display_width("abc"), 3);
+        assert_eq!(super::display_width("café"), 4);
+        assert_eq!(super::display_width("e\u{0301}"), 1);
+        assert_eq!(super::display_width("日本語"), 6);
         assert_eq!(pad_right_display_width("abc", 6), "abc   ");
         assert_eq!(pad_right_display_width("café", 6), "café  ");
         assert_eq!(pad_right_display_width("e\u{0301}", 4), "e\u{0301}   ");
@@ -335,7 +334,6 @@ mod tests {
             escape_cow("café 日本語 😀".as_bytes()),
             Cow::Borrowed("café 日本語 😀")
         ));
-
         for sample in [
             b"a\\b".as_slice(),
             b"\x1b[31m\n\x7f\xff ",
@@ -366,6 +364,7 @@ mod tests {
 
     #[test]
     fn utf8_or_escape_examples() {
+        use super::utf8_or_escape;
         assert_eq!(utf8_or_escape("café résumé".as_bytes()), "café résumé");
         assert_eq!(utf8_or_escape(b"bad\xffcaf\xc3\xa9"), "bad\\xffcafé");
     }

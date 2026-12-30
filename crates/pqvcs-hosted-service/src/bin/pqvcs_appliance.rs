@@ -20,7 +20,8 @@ use pqvcs_hosted_service::appliance::{
     record_witness, register_repository, remote_configure_oidc, remote_export_audit,
     remote_register_repository, remote_revoke_user, revoke_user_credential, run_saml_configure_cli,
     AdminAuthConfig, BootstrapOptions, BootstrapOutput, JwkKey, OidcConfig, OidcExchangeServer,
-    OidcGroupBinding, RegisterRepoOptions, RemoteAdminClientConfig, SiemPushConfig,
+    OidcGroupBinding, RegisterRepoOptions, RemoteAdminClientConfig, SiemPayloadFormat,
+    SiemPushConfig,
 };
 use pqvcs_hosted_service::license::{
     current_time_ms, inspect_license_file_with_usage, DeploymentMode,
@@ -679,19 +680,24 @@ fn run_oidc_configure(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|s| !s.trim().is_empty())
+}
+
 fn run_oidc_serve(args: &[String]) -> Result<(), String> {
     let mut appliance_dir: Option<PathBuf> = None;
     let mut bind: SocketAddr = SocketAddr::from(([0, 0, 0, 0], 8448));
     let mut admin_token_env: Option<String> = None;
     let mut scim_token_env: Option<String> = None;
-    let mut siem_webhook_url: Option<String> = std::env::var("PQVCS_SIEM_WEBHOOK_URL")
-        .ok()
-        .filter(|s| !s.trim().is_empty());
+    let mut siem_webhook_url: Option<String> = non_empty_env("PQVCS_SIEM_WEBHOOK_URL");
     let mut siem_auth_header_env: Option<String> = None;
-    let mut siem_ca_cert: Option<String> = std::env::var("PQVCS_SIEM_CA_CERT")
-        .ok()
-        .filter(|s| !s.trim().is_empty());
+    let mut siem_ca_cert: Option<String> = non_empty_env("PQVCS_SIEM_CA_CERT");
     let mut siem_state_file: Option<PathBuf> = None;
+    let mut siem_format: Option<String> = non_empty_env("PQVCS_SIEM_FORMAT");
+    let mut siem_dead_letter_file: Option<PathBuf> =
+        non_empty_env("PQVCS_SIEM_DEAD_LETTER_FILE").map(PathBuf::from);
+    let mut siem_max_retries: Option<String> = non_empty_env("PQVCS_SIEM_MAX_RETRIES");
+    let mut allowed_private_jwks_hosts: Vec<String> = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -700,7 +706,10 @@ fn run_oidc_serve(args: &[String]) -> Result<(), String> {
                 println!(
                     "pqvcs-appliance oidc-serve --appliance-dir <DIR> [--bind <ADDR>]\n\
                      [--admin-token-env <ENV>] [--scim-token-env <ENV>]\n\
-                     [--siem-webhook-url <URL>] [--siem-auth-header-env <ENV>] [--siem-ca-cert <PATH>] [--siem-state-file <PATH>]"
+                     [--jwks-allow-private-host <HOST>]...\n\
+                     [--siem-webhook-url <URL>] [--siem-auth-header-env <ENV>] [--siem-ca-cert <PATH>]\n\
+                     [--siem-state-file <PATH>] [--siem-format <raw|splunk_hec|datadog>]\n\
+                     [--siem-dead-letter-file <PATH>] [--siem-max-retries <N>]"
                 );
                 return Ok(());
             }
@@ -730,6 +739,26 @@ fn run_oidc_serve(args: &[String]) -> Result<(), String> {
             }
             "--siem-state-file" => {
                 siem_state_file = Some(PathBuf::from(next_arg(args, &mut i, "--siem-state-file")?));
+            }
+            "--siem-format" => {
+                siem_format = Some(next_arg(args, &mut i, "--siem-format")?);
+            }
+            "--siem-dead-letter-file" => {
+                siem_dead_letter_file = Some(PathBuf::from(next_arg(
+                    args,
+                    &mut i,
+                    "--siem-dead-letter-file",
+                )?));
+            }
+            "--siem-max-retries" => {
+                siem_max_retries = Some(next_arg(args, &mut i, "--siem-max-retries")?);
+            }
+            "--jwks-allow-private-host" => {
+                allowed_private_jwks_hosts.push(next_arg(
+                    args,
+                    &mut i,
+                    "--jwks-allow-private-host",
+                )?);
             }
             other => return Err(format!("unknown oidc-serve flag `{other}`")),
         }
@@ -770,7 +799,9 @@ fn run_oidc_serve(args: &[String]) -> Result<(), String> {
         auth = auth.with_scim_token("idp-scim", &tok)?;
     }
 
-    let mut server = OidcExchangeServer::bind(dir.clone(), bind)?.with_admin_auth(auth);
+    let mut server = OidcExchangeServer::bind(dir.clone(), bind)?
+        .with_admin_auth(auth)
+        .with_allowed_private_jwks_hosts(allowed_private_jwks_hosts);
     if let Some(sink_url) = siem_webhook_url {
         let auth_header = if let Some(env_name) = siem_auth_header_env {
             Some(
@@ -778,9 +809,7 @@ fn run_oidc_serve(args: &[String]) -> Result<(), String> {
                     .map_err(|_| format!("environment variable `{env_name}` is not set"))?,
             )
         } else {
-            std::env::var("PQVCS_SIEM_AUTH_HEADER")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
+            non_empty_env("PQVCS_SIEM_AUTH_HEADER")
         };
         let state_file =
             siem_state_file.unwrap_or_else(|| dir.join("data/audit/siem-forwarder-offset.json"));
@@ -788,13 +817,23 @@ fn run_oidc_serve(args: &[String]) -> Result<(), String> {
             SiemPushConfig::new(dir.join("data/audit/events.jsonl"), state_file, sink_url);
         siem_cfg.auth_header = auth_header;
         siem_cfg.ca_cert_file = siem_ca_cert;
+        if let Some(fmt_raw) = siem_format {
+            siem_cfg.payload_format = Some(SiemPayloadFormat::parse(&fmt_raw)?);
+        }
+        siem_cfg.dead_letter_path = siem_dead_letter_file;
+        if let Some(retries_raw) = siem_max_retries {
+            siem_cfg.max_retries = retries_raw
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| format!("invalid --siem-max-retries `{retries_raw}`"))?;
+        }
         siem_cfg.validate()?;
         server = server.with_siem_push(siem_cfg);
     }
     let addr = server.local_addr()?;
-    println!("Appliance TLS 1.3 HTTPS server listening on https://{addr} (/v1/oidc/exchange, /v1/saml/*, /v1/admin/*, /scim/v2/*)");
+    println!("Appliance TLS 1.3 HTTPS server listening on https://{addr} (/v1/oidc/exchange, /v1/saml/*, /v1/admin/*, /scim/v2/*, /healthz, /readyz, /metrics)");
     let stop = AtomicBool::new(false);
-    server.serve_loop(&stop);
+    server.try_serve_loop(&stop)?;
     Ok(())
 }
 

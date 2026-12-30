@@ -487,6 +487,7 @@ fn test_git_config() -> GitConfig {
         name: None,
         email: None,
         editor: None,
+        commit_template: None,
         excludes_file: None,
         attributes_file: None,
         attributes_file_exists: false,
@@ -502,12 +503,12 @@ fn test_git_config() -> GitConfig {
         lfs_storage: None,
         hooks_path: None,
         partial_clone_remote: None,
+        partial_clone_filter: None,
         branch_remotes: std::collections::BTreeMap::new(),
         branch_merges: std::collections::BTreeMap::new(),
         remote_fetches: std::collections::BTreeMap::new(),
     }
 }
-
 fn target_attributes(seed: u64, template: &Template) {
     let ord = instantiate(template, seed);
     let valid = b"#root\n* text=auto eol=crlf\n[attr]binary -diff -merge -text\n".as_slice();

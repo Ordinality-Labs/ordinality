@@ -1,4 +1,9 @@
-use super::*;
+use super::super::BoundedLruMap;
+use super::{
+    put_tree, CliError, CountingStore, DecodeError, EntryKind, HashAlgorithm, KernelError,
+    MemoryStore, ObjectId, ObjectStore, Tree, TreeBudget, TreeCache, TreeEntry, MAX_DEPTH,
+};
+use pqvcs_kernel::encoding::Canonical;
 
 #[test]
 fn has_conflict_matches_unmemoized_oracle_for_clean_conflicted_nested_and_opaque_dirs() {

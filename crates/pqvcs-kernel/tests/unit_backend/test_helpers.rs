@@ -1,7 +1,5 @@
 //! Shared unit-test builders for `pqvcs-kernel`.
 
-#![allow(dead_code)]
-
 use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, SigAlgorithm};
 use pqvcs_kernel::record::{
     ApprovalRecord, ApproverRole, IdentityChange, IdentityRecord, SignedHeader,

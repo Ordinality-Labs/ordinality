@@ -2,8 +2,11 @@
 //! with lock-free `$EDITOR` / subprocess execution and signed operation-log
 //! recording so `ord undo` and `ord verify` work cleanly.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+mod output;
+use output::{collect_live_conflicts, format_finished_rebase_json};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -14,7 +17,10 @@ use pqvcs_kernel::store::ObjectStore;
 
 use super::editor::{prompt_message_with, resolve_interactive_editor_for_repo};
 use super::integrate::{after_snapshot, load_change, load_current_view, parents_tree, rev_prefix};
-use super::rebase::{replay_revision, RebaseArgs, REBASE_JSON_SCHEMA};
+use super::rebase::{
+    format_auto_resolved_summary, format_rebase_summary, replay_revision_with_cache, RebaseArgs,
+    REBASE_JSON_SCHEMA,
+};
 use super::rebase_state::{
     load_state, refuse_rebase_in_progress, remove_state, remove_state_force, save_state,
     RebaseState, TodoStep,
@@ -31,6 +37,7 @@ use crate::repo::LockMode;
 use crate::wc::checkout;
 use crate::wc::tree::{CachedTrees, TreeCache};
 use crate::wc::tree_merge;
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 const REBASE_INTERACTIVE_HINT: &str = "run 'ord rebase' without '-i'/'--interactive', or re-run in an interactive terminal without '--non-interactive'";
 
@@ -50,6 +57,7 @@ pub(crate) fn start_stateful_plan(
     simulated_wc: Option<(ObjectId, ObjectId)>,
     steps: Vec<TodoStep>,
     force: bool,
+    no_reuse_resolutions: bool,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
     let state = {
@@ -128,6 +136,7 @@ pub(crate) fn start_stateful_plan(
             rewritten: HashMap::new(),
             created: Vec::new(),
             remaining: remapped_steps.into(),
+            no_reuse_resolutions,
         }
     };
     // Write lock is released before running any `$EDITOR` or `--exec` subprocess.
@@ -139,6 +148,9 @@ fn continue_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> 
         let repo = ctx.open_repo(LockMode::Write)?;
         refuse_git_in_progress(&repo, args.force)?;
         let mut state = load_state(&repo)?;
+        if args.no_reuse_resolutions {
+            state.no_reuse_resolutions = true;
+        }
         let mut idx = super::open_index_write(&repo)?;
         let key_store = crate::keys::device_key_store()?;
         let signer =
@@ -308,9 +320,11 @@ fn execute_non_interactive_batch(
     state: &mut RebaseState,
     ctx: &RunContext,
     cached_trees: &mut Option<CachedTrees>,
+    auto_resolved_paths: &mut Vec<Vec<u8>>,
 ) -> Result<Option<BatchConflict>, CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     let hash_alg = repo.config().hash;
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), state.no_reuse_resolutions);
     let incoming = cached_trees.take();
     let (conflict, exported) = repo.with_store_batch(|batch| {
         let mut cache = match incoming {
@@ -333,14 +347,16 @@ fn execute_non_interactive_batch(
                 TodoStep::Pick(oid) => {
                     let old_change = load_change(batch, &oid)?;
                     let now = SystemClock.now();
-                    let (new_id, conflicts) = replay_revision(
+                    let (new_id, conflicts, auto_resolved) = replay_revision_with_cache(
                         &mut cache,
                         hash_alg,
                         &oid,
                         &old_change,
                         vec![state.current_head.clone()],
                         now,
+                        res_cache.as_ref(),
                     )?;
+                    auto_resolved_paths.extend(auto_resolved);
                     state.current_head = new_id.clone();
                     state.had_commit_step = true;
                     state.rewritten.insert(oid, new_id.clone());
@@ -369,14 +385,16 @@ fn execute_non_interactive_batch(
                     let (merged_tree, conflicts) = if src_parent_tree == prev_change.tree {
                         (src_change.tree.clone(), Vec::new())
                     } else {
-                        let merged = tree_merge::merge_trees_with_cache(
+                        let merged = tree_merge::merge_trees_with_resolution_cache(
                             &mut cache,
                             hash_alg,
                             &src_parent_tree,
                             &prev_change.tree,
                             &src_change.tree,
                             ConflictOrigin::Rebase,
+                            res_cache.as_ref(),
                         )?;
+                        auto_resolved_paths.extend(merged.auto_resolved);
                         (merged.tree, merged.conflicts)
                     };
                     let folded = Change {
@@ -419,11 +437,15 @@ fn execute_todo_state(
     mut cached_trees: Option<CachedTrees>,
 ) -> Result<(), CliError> {
     let mut disk_tree: Option<ObjectId> = None;
+    let mut auto_resolved_paths: Vec<Vec<u8>> = Vec::new();
     while let Some(next) = state.remaining.front() {
         if is_non_interactive_step(next) {
-            if let Some(conflict) =
-                execute_non_interactive_batch(&mut state, ctx, &mut cached_trees)?
-            {
+            if let Some(conflict) = execute_non_interactive_batch(
+                &mut state,
+                ctx,
+                &mut cached_trees,
+                &mut auto_resolved_paths,
+            )? {
                 pause_rebase(&state, disk_tree, force, ctx)?;
                 return Err(match conflict {
                     BatchConflict::Pick(final_id) => CliError::Integrate(format!(
@@ -451,29 +473,34 @@ fn execute_todo_state(
                 let (replayed_id, replayed_change, conflicts, editor_spec) = {
                     let repo = ctx.open_repo(LockMode::Write)?;
                     let hash_alg = repo.config().hash;
+                    let res_cache =
+                        open_resolution_cache_if_enabled(repo.dir(), state.no_reuse_resolutions);
                     let old_change = load_change(repo.store(), &oid)?;
                     let now = SystemClock.now();
                     let incoming = cached_trees.take();
-                    let (new_id, conflicts, exported) = repo.with_store_batch(|batch| {
-                        let mut cache = match incoming {
-                            Some(cached) => TreeCache::with_cached_trees(batch, cached),
-                            None => {
-                                let mut c = TreeCache::new(batch);
-                                c.load_local_stats(&repo);
-                                c
-                            }
-                        };
-                        let (new_id, conflicts) = replay_revision(
-                            &mut cache,
-                            hash_alg,
-                            &oid,
-                            &old_change,
-                            vec![state.current_head.clone()],
-                            now,
-                        )?;
-                        cache.persist_local_stats(&repo);
-                        Ok((new_id, conflicts, cache.into_cached_trees()))
-                    })?;
+                    let (new_id, conflicts, auto_resolved, exported) =
+                        repo.with_store_batch(|batch| {
+                            let mut cache = match incoming {
+                                Some(cached) => TreeCache::with_cached_trees(batch, cached),
+                                None => {
+                                    let mut c = TreeCache::new(batch);
+                                    c.load_local_stats(&repo);
+                                    c
+                                }
+                            };
+                            let (new_id, conflicts, auto_resolved) = replay_revision_with_cache(
+                                &mut cache,
+                                hash_alg,
+                                &oid,
+                                &old_change,
+                                vec![state.current_head.clone()],
+                                now,
+                                res_cache.as_ref(),
+                            )?;
+                            cache.persist_local_stats(&repo);
+                            Ok((new_id, conflicts, auto_resolved, cache.into_cached_trees()))
+                        })?;
+                    auto_resolved_paths.extend(auto_resolved);
                     cached_trees = Some(exported);
                     let new_change = load_change(repo.store(), &new_id)?;
                     let spec = if is_reword {
@@ -518,6 +545,8 @@ fn execute_todo_state(
                 }
                 if is_edit {
                     let op = pause_rebase(&state, disk_tree, force, ctx)?;
+                    auto_resolved_paths.sort();
+                    auto_resolved_paths.dedup();
                     if ctx.is_json() {
                         let out = json::success_stream("rebase", 384, |w| {
                             w.object(|obj| {
@@ -536,17 +565,25 @@ fn execute_todo_state(
                                     }
                                 });
                                 obj.field_array("conflicts", |_| {});
+                                obj.field_array("auto_resolved", |arr| {
+                                    for p in &auto_resolved_paths {
+                                        arr.str(&String::from_utf8_lossy(p));
+                                    }
+                                });
                             });
                         });
                         return write_stdout(ctx, &out);
                     }
-                    return write_stdout(
-                        ctx,
-                        &format!(
-                            "stopped at {} for editing; run 'ord rebase --continue' or 'ord rebase --abort'\n",
-                            rev_prefix(&final_id)
-                        ),
+                    let mut out = format_auto_resolved_summary(
+                        &auto_resolved_paths,
+                        false,
+                        ctx.presentation().style(),
                     );
+                    out.push_str(&format!(
+                        "stopped at {} for editing; run 'ord rebase --continue' or 'ord rebase --abort'\n",
+                        rev_prefix(&final_id)
+                    ));
+                    return write_stdout(ctx, &out);
                 }
             }
             TodoStep::Squash(oid) => {
@@ -559,41 +596,52 @@ fn execute_todo_state(
                 let (prev_change, merged_tree, conflicts, combined_template, editor_spec) = {
                     let repo = ctx.open_repo(LockMode::Write)?;
                     let hash_alg = repo.config().hash;
+                    let res_cache =
+                        open_resolution_cache_if_enabled(repo.dir(), state.no_reuse_resolutions);
                     let prev_change = load_change(repo.store(), &state.current_head)?;
                     let src_change = load_change(repo.store(), &oid)?;
                     let incoming = cached_trees.take();
-                    let (merged_tree, conflicts, exported) = repo.with_store_batch(|batch| {
-                        let mut cache = match incoming {
-                            Some(cached) => TreeCache::with_cached_trees(batch, cached),
-                            None => {
-                                let mut c = TreeCache::new(batch);
-                                c.load_local_stats(&repo);
-                                c
-                            }
-                        };
-                        let src_parent_tree = parents_tree(
-                            &mut cache,
-                            hash_alg,
-                            &src_change.parents,
-                            ConflictOrigin::Rebase,
-                        )?
-                        .tree;
-                        let (merged_tree, conflicts) = if src_parent_tree == prev_change.tree {
-                            (src_change.tree.clone(), Vec::new())
-                        } else {
-                            let merged = tree_merge::merge_trees_with_cache(
+                    let (merged_tree, conflicts, auto_resolved, exported) =
+                        repo.with_store_batch(|batch| {
+                            let mut cache = match incoming {
+                                Some(cached) => TreeCache::with_cached_trees(batch, cached),
+                                None => {
+                                    let mut c = TreeCache::new(batch);
+                                    c.load_local_stats(&repo);
+                                    c
+                                }
+                            };
+                            let src_parent_tree = parents_tree(
                                 &mut cache,
                                 hash_alg,
-                                &src_parent_tree,
-                                &prev_change.tree,
-                                &src_change.tree,
+                                &src_change.parents,
                                 ConflictOrigin::Rebase,
-                            )?;
-                            (merged.tree, merged.conflicts)
-                        };
-                        cache.persist_local_stats(&repo);
-                        Ok((merged_tree, conflicts, cache.into_cached_trees()))
-                    })?;
+                            )?
+                            .tree;
+                            let (merged_tree, conflicts, auto_resolved) =
+                                if src_parent_tree == prev_change.tree {
+                                    (src_change.tree.clone(), Vec::new(), Vec::new())
+                                } else {
+                                    let merged = tree_merge::merge_trees_with_resolution_cache(
+                                        &mut cache,
+                                        hash_alg,
+                                        &src_parent_tree,
+                                        &prev_change.tree,
+                                        &src_change.tree,
+                                        ConflictOrigin::Rebase,
+                                        res_cache.as_ref(),
+                                    )?;
+                                    (merged.tree, merged.conflicts, merged.auto_resolved)
+                                };
+                            cache.persist_local_stats(&repo);
+                            Ok((
+                                merged_tree,
+                                conflicts,
+                                auto_resolved,
+                                cache.into_cached_trees(),
+                            ))
+                        })?;
+                    auto_resolved_paths.extend(auto_resolved);
                     cached_trees = Some(exported);
                     let prev_msg = String::from_utf8_lossy(&prev_change.description).into_owned();
                     let src_msg = String::from_utf8_lossy(&src_change.description).into_owned();
@@ -668,7 +716,9 @@ fn execute_todo_state(
         }
     }
 
-    finish_interactive_rebase(state, disk_tree, force, ctx)
+    auto_resolved_paths.sort();
+    auto_resolved_paths.dedup();
+    finish_interactive_rebase(state, disk_tree, force, &auto_resolved_paths, ctx)
 }
 
 fn materialize_tree_for_exec(
@@ -767,6 +817,7 @@ fn finish_interactive_rebase(
     mut state: RebaseState,
     disk_tree: Option<ObjectId>,
     force: bool,
+    auto_resolved_paths: &[Vec<u8>],
     ctx: &RunContext,
 ) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -853,34 +904,14 @@ fn finish_interactive_rebase(
                     source: Box::new(source),
                 }
             })?;
-        let out = json::success_stream("rebase", 384, |w| {
-            w.object(|obj| {
-                obj.field_str("schema", REBASE_JSON_SCHEMA);
-                obj.field_bool("dry_run", false);
-                obj.field_bool("noop", false);
-                obj.field_str("op_id", &op.render());
-                obj.field_u64("rebased_count", rebased_count as u64);
-                obj.field_str("working_copy", &next_wc.render());
-                obj.field_array("created_revisions", |arr| {
-                    for rev in &state.created {
-                        arr.str(&rev.render());
-                    }
-                });
-                obj.field_array("conflicts", |arr| {
-                    for (rev, paths) in &conflicted_revs {
-                        arr.object(|c| {
-                            c.field_str("revision", &rev.render());
-                            c.field_bool("is_working_copy", rev == next_wc);
-                            c.field_array("paths", |p_arr| {
-                                for p in paths {
-                                    p_arr.str(&String::from_utf8_lossy(p));
-                                }
-                            });
-                        });
-                    }
-                });
-            });
-        });
+        let out = format_finished_rebase_json(
+            &op,
+            rebased_count,
+            next_wc,
+            &state.created,
+            &conflicted_revs,
+            auto_resolved_paths,
+        );
         return super::finish_with_context(&repo, &mut idx, &signer, None)
             .and_then(|()| write_stdout(ctx, &out))
             .map_err(|source| CliError::RecordedThenFailed {
@@ -889,14 +920,10 @@ fn finish_interactive_rebase(
             });
     }
 
-    let out = format!(
-        "rebased {} {}\n",
+    let out = format_rebase_summary(
         rebased_count,
-        if rebased_count == 1 {
-            "revision"
-        } else {
-            "revisions"
-        }
+        auto_resolved_paths,
+        ctx.presentation().style(),
     );
     write_stdout(ctx, &out)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, None))
@@ -904,37 +931,6 @@ fn finish_interactive_rebase(
             op: id_prefix(&op),
             source: Box::new(source),
         })
-}
-
-type RevisionConflicts = (ObjectId, Vec<Vec<u8>>);
-
-/// Checks each live revision created during the interactive rebase (excluding
-/// intermediate revisions superseded by `--continue`, `squash`, or `fixup`) for
-/// unresolved conflicts in its tree.
-fn collect_live_conflicts(
-    store: &dyn ObjectStore,
-    state: &RebaseState,
-    final_wc_rev: &ObjectId,
-) -> Result<Vec<RevisionConflicts>, CliError> {
-    let live_targets: HashSet<&ObjectId> = state
-        .rewritten
-        .values()
-        .chain(std::iter::once(&state.current_head))
-        .chain(std::iter::once(final_wc_rev))
-        .collect();
-    let mut seen: HashSet<&ObjectId> = HashSet::new();
-    let mut conflicted_revs = Vec::new();
-    for rev in &state.created {
-        if !live_targets.contains(rev) || !seen.insert(rev) {
-            continue;
-        }
-        let change = load_change(store, rev)?;
-        let paths = tree_merge::conflict_paths(store, &change.tree)?;
-        if !paths.is_empty() {
-            conflicted_revs.push((rev.clone(), paths));
-        }
-    }
-    Ok(conflicted_revs)
 }
 
 #[cfg(test)]

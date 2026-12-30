@@ -10,7 +10,7 @@ use crate::error::KernelError;
 use crate::regular_file;
 
 use super::frames::{
-    all_zero_from_file, frame_index, frame_size, read_report, recover_tail, scan_checked_from,
+    all_zero_from_buffered, frame_index, frame_size, read_report, recover_tail, scan_checked_from,
     scan_checked_from_parallel, scan_checked_from_raw, strict_tail_ok, Frame, Opened, OpenedFrames,
     ReadOnly, Scan, TailRule, PREFIX_LEN, SCAN_READ_BUF_CAPACITY,
 };
@@ -18,7 +18,7 @@ use super::frames::{
 /// Minimum read size in bytes before fanning out Unix `pread` calls across
 /// scoped worker threads.
 #[cfg(unix)]
-const PARALLEL_READ_MIN_BYTES: usize = 256 * 1024;
+pub(super) const PARALLEL_READ_MIN_BYTES: usize = 256 * 1024;
 
 /// Minimum frames in one batch before running CRC32C and `process_body` across
 /// scoped worker threads.
@@ -258,17 +258,31 @@ fn fold_outcome<T>(
             Ok(FoldControl::Continue)
         }
         BatchOutcome::BadCrc => {
+            let raw_start = span.body_start.saturating_sub(4);
+            let crc_end = span.body_end.saturating_add(4);
             if span.frame_end == file_len {
                 Ok(FoldControl::StopTail {
                     known_all_zero: false,
                     tail_limit: file_len,
                 })
-            } else if rule.is_preallocated() && all_zero_from_file(file, span.frame_end)? {
+            } else if rule.is_preallocated()
+                && all_zero_from_buffered(
+                    file,
+                    file_len,
+                    span.frame_end,
+                    buf.get(crc_end..).unwrap_or(&[]),
+                )?
+            {
                 Ok(FoldControl::StopTail {
                     known_all_zero: false,
                     tail_limit: span.frame_end,
                 })
-            } else if all_zero_from_file(file, span.offset)? {
+            } else if all_zero_from_buffered(
+                file,
+                file_len,
+                span.offset,
+                buf.get(raw_start..).unwrap_or(&[]),
+            )? {
                 Ok(FoldControl::StopTail {
                     known_all_zero: true,
                     tail_limit: file_len,
@@ -278,7 +292,13 @@ fn fold_outcome<T>(
             }
         }
         BatchOutcome::BadDecode => {
-            if all_zero_from_file(file, span.offset)? {
+            let raw_start = span.body_start.saturating_sub(4);
+            if all_zero_from_buffered(
+                file,
+                file_len,
+                span.offset,
+                buf.get(raw_start..).unwrap_or(&[]),
+            )? {
                 Ok(FoldControl::StopTail {
                     known_all_zero: true,
                     tail_limit: file_len,
@@ -450,10 +470,11 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
             crate::store::worker_budget(raw_batch.len())
         };
 
+        let active_buf = buf.get(..buf_len).unwrap_or(&[]);
         if batch_workers <= 1 {
             for (i, &span) in raw_batch.iter().enumerate() {
                 let index = base_index.saturating_add(u64::try_from(i).unwrap_or(0));
-                let outcome = eval_frame(&buf, span, index, &process_body);
+                let outcome = eval_frame(active_buf, span, index, &process_body);
                 if let FoldControl::StopTail {
                     known_all_zero,
                     tail_limit: limit,
@@ -461,7 +482,7 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
                     &file,
                     file_len,
                     rule,
-                    &buf,
+                    active_buf,
                     span,
                     index,
                     outcome,
@@ -475,8 +496,13 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
                 }
             }
         } else {
-            let slots =
-                eval_batch_parallel(&buf, &raw_batch, base_index, batch_workers, &process_body);
+            let slots = eval_batch_parallel(
+                active_buf,
+                &raw_batch,
+                base_index,
+                batch_workers,
+                &process_body,
+            );
             for (i, (&span, slot)) in raw_batch.iter().zip(slots).enumerate() {
                 let index = base_index.saturating_add(u64::try_from(i).unwrap_or(0));
                 let outcome = slot.into_inner().ok_or(KernelError::Corrupt { index })?;
@@ -487,7 +513,7 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
                     &file,
                     file_len,
                     rule,
-                    &buf,
+                    active_buf,
                     span,
                     index,
                     outcome,
@@ -564,7 +590,7 @@ pub(crate) fn open_verified_raw<T>(
     let (file, metadata) = regular_file::open_with_metadata(path, true)?;
     verify_file(&file, &metadata)?;
     let file_len = metadata.len();
-    let scanned = scan_checked_from_raw(&file, file_len, rule, 0, Vec::new(), &mut decode)?;
+    let scanned = scan_checked_from_raw(&file, file_len, rule, 0, 0, Vec::new(), &mut decode)?;
     finish_open(file, path, rule, file_len, scanned)
 }
 
@@ -631,7 +657,7 @@ pub(crate) fn read_verified<T>(
     let (file, metadata) = regular_file::open_with_metadata(path, false)?;
     verify_file(&file, &metadata)?;
     let file_len = metadata.len();
-    let scan = scan_checked_from(&file, file_len, rule, 0, Vec::new(), &mut decode)?;
+    let scan = scan_checked_from(&file, file_len, rule, 0, 0, Vec::new(), &mut decode)?;
     if let Some(index) = scan.corruption {
         return Err(KernelError::Corrupt { index });
     }
@@ -677,6 +703,7 @@ pub(crate) fn open_from<T>(
         file_len,
         rule,
         start_offset,
+        0,
         prefix_frames,
         &mut decode,
     )?;
@@ -726,6 +753,7 @@ pub(crate) fn refresh_from<T>(
         file_len,
         rule,
         start_offset,
+        0,
         prefix_frames,
         &mut decode,
     )?;
@@ -772,6 +800,7 @@ pub(crate) fn read_from<T>(
         file_len,
         rule,
         start_offset,
+        0,
         prefix_frames,
         &mut decode,
     )?;
@@ -784,4 +813,64 @@ pub(crate) fn read_from<T>(
         bodies: scan.bodies,
         report: read_report(scan.end, file_len, None),
     }))
+}
+
+/// Like [`read_from`], but avoids requiring a preloaded `prefix_frames` vector.
+/// Returns only the trailing frames at or after `start_offset`, preserving
+/// exact corruption indices starting at `prefix_len`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn read_from_boundary<T>(
+    path: &Path,
+    rule: TailRule,
+    start_offset: u64,
+    prefix_len: usize,
+    verify_file: impl FnOnce(&File, &Metadata) -> io::Result<()>,
+    verify_boundary: impl FnOnce(&File, u64) -> Result<bool, KernelError>,
+    mut decode: impl FnMut(&[u8]) -> Option<T>,
+) -> Result<Option<ReadOnly<T>>, KernelError> {
+    let (file, metadata) = regular_file::open_with_metadata(path, false)?;
+    verify_file(&file, &metadata)?;
+    let file_len = metadata.len();
+    if file_len < start_offset || !verify_boundary(&file, file_len)? {
+        return Ok(None);
+    }
+    let base_index = u64::try_from(prefix_len).unwrap_or(u64::MAX);
+    let scan = scan_checked_from(
+        &file,
+        file_len,
+        rule,
+        start_offset,
+        base_index,
+        Vec::new(),
+        &mut decode,
+    )?;
+    if let Some(index) = scan.corruption {
+        return Err(KernelError::Corrupt { index });
+    }
+    Ok(Some(ReadOnly {
+        file,
+        frames: scan.frames,
+        bodies: scan.bodies,
+        report: read_report(scan.end, file_len, None),
+    }))
+}
+
+/// Scans an already-opened read-only `file` from byte 0 without reopening its
+/// path.
+pub(crate) fn read_from_open_file<T>(
+    file: File,
+    rule: TailRule,
+    mut decode: impl FnMut(&[u8]) -> Option<T>,
+) -> Result<ReadOnly<T>, KernelError> {
+    let file_len = file.metadata()?.len();
+    let scan = scan_checked_from(&file, file_len, rule, 0, 0, Vec::new(), &mut decode)?;
+    if let Some(index) = scan.corruption {
+        return Err(KernelError::Corrupt { index });
+    }
+    Ok(ReadOnly {
+        file,
+        frames: scan.frames,
+        bodies: scan.bodies,
+        report: read_report(scan.end, file_len, None),
+    })
 }

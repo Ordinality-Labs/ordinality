@@ -172,7 +172,7 @@ fn resolve_executable_root_with(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{disk_tmp_disabled, resolve_executable_root_with, OsStr};
 
     #[test]
     fn disk_tmp_disabled_parses_opt_out_values() {
@@ -189,8 +189,8 @@ mod tests {
 
     #[test]
     fn resolve_executable_root_falls_back_when_probe_fails_or_opted_out() {
-        let candidate = PathBuf::from("/simulated/shm");
-        let fallback = PathBuf::from("/simulated/disk");
+        let candidate = super::PathBuf::from("/simulated/shm");
+        let fallback = super::PathBuf::from("/simulated/disk");
 
         assert_eq!(
             resolve_executable_root_with(&candidate, None, fallback.clone(), |_| true),
@@ -223,8 +223,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn is_executable_dir_probes_execution_cleans_up_and_rejects_unwritable_dirs() {
+        use super::is_executable_dir;
         use std::os::unix::fs::PermissionsExt;
-
         let base = std::env::temp_dir().join(format!("ord-test-exec-probe-{}", std::process::id()));
         let candidate = base.join("exec-sim");
         let missing = base.join("does-not-exist");
@@ -282,11 +282,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn executable_root_uses_dev_shm_when_executable_and_enabled() {
-        let root = executable_root();
-        if disk_tmp_requested() {
+        let root = super::executable_root();
+        if super::disk_tmp_requested() {
             assert_eq!(root, std::env::temp_dir());
-        } else if is_executable_dir(Path::new(DEV_SHM)) {
-            assert_eq!(root, Path::new(DEV_SHM));
+        } else if super::is_executable_dir(super::Path::new(super::DEV_SHM)) {
+            assert_eq!(root, super::Path::new(super::DEV_SHM));
         } else {
             assert_eq!(root, std::env::temp_dir());
         }
@@ -295,7 +295,7 @@ mod tests {
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn executable_root_uses_std_temp_dir_on_non_linux() {
-        assert_eq!(executable_root(), std::env::temp_dir());
+        assert_eq!(super::executable_root(), std::env::temp_dir());
     }
 
     #[test]
@@ -308,19 +308,19 @@ mod tests {
         std::fs::create_dir_all(&fallback).unwrap();
 
         assert_eq!(
-            resolve_temp_root_in(&candidate, None, fallback.clone()),
+            super::resolve_temp_root_in(&candidate, None, fallback.clone()),
             candidate
         );
         assert_eq!(
-            resolve_temp_root_in(&candidate, Some(OsStr::new("0")), fallback.clone()),
+            super::resolve_temp_root_in(&candidate, Some(OsStr::new("0")), fallback.clone()),
             candidate
         );
         assert_eq!(
-            resolve_temp_root_in(&candidate, Some(OsStr::new("1")), fallback.clone()),
+            super::resolve_temp_root_in(&candidate, Some(OsStr::new("1")), fallback.clone()),
             fallback
         );
         assert_eq!(
-            resolve_temp_root_in(&candidate, Some(OsStr::new("true")), fallback.clone()),
+            super::resolve_temp_root_in(&candidate, Some(OsStr::new("true")), fallback.clone()),
             fallback
         );
 
@@ -339,11 +339,11 @@ mod tests {
         std::fs::write(&file_path, b"file").unwrap();
 
         assert_eq!(
-            resolve_temp_root_in(&missing, None, fallback.clone()),
+            super::resolve_temp_root_in(&missing, None, fallback.clone()),
             fallback
         );
         assert_eq!(
-            resolve_temp_root_in(&file_path, None, fallback.clone()),
+            super::resolve_temp_root_in(&file_path, None, fallback.clone()),
             fallback
         );
 
@@ -361,7 +361,7 @@ mod tests {
             let _ = std::fs::remove_dir(&probe);
             if write_denied {
                 assert_eq!(
-                    resolve_temp_root_in(&readonly, None, fallback.clone()),
+                    super::resolve_temp_root_in(&readonly, None, fallback.clone()),
                     fallback
                 );
             }
@@ -375,11 +375,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn temp_root_uses_dev_shm_when_available_and_enabled() {
-        let root = temp_root();
-        if disk_tmp_requested() {
+        let root = super::temp_root();
+        if super::disk_tmp_requested() {
             assert_eq!(root, std::env::temp_dir());
-        } else if is_writable_dir(Path::new(DEV_SHM)) {
-            assert_eq!(root, Path::new(DEV_SHM));
+        } else if super::is_writable_dir(super::Path::new(super::DEV_SHM)) {
+            assert_eq!(root, super::Path::new(super::DEV_SHM));
         } else {
             assert_eq!(root, std::env::temp_dir());
         }
@@ -388,6 +388,6 @@ mod tests {
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn temp_root_uses_std_temp_dir_on_non_linux() {
-        assert_eq!(temp_root(), std::env::temp_dir());
+        assert_eq!(super::temp_root(), std::env::temp_dir());
     }
 }

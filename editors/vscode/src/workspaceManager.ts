@@ -3,6 +3,7 @@ import * as path from "node:path";
 import type * as vscode from "vscode";
 import { OrdClient } from "./ordClient";
 import { OrdinalityScmProvider } from "./scmProvider";
+import { StatusData } from "./types";
 
 export interface ManagedOrdRepo {
   readonly root: string;
@@ -10,11 +11,23 @@ export interface ManagedOrdRepo {
   readonly scm?: OrdinalityScmProvider;
 }
 
+export interface RepoOwnedItem {
+  readonly repoRoot?: string;
+}
+
+export type RepoTargetHint =
+  | string
+  | vscode.SourceControl
+  | vscode.Uri
+  | RepoOwnedItem;
+
 export interface WorkspaceRefreshCallbacks {
   onWorkingCopyChanged?: (repoRoot: string) => void;
   onRepoStateChanged?: (repoRoot: string) => void;
   onActiveRepoChanged?: (repoRoot: string | undefined) => void;
   onWorkspaceFoldersChanged?: () => void;
+  onStatusUpdated?: (repoRoot: string, status: StatusData | undefined) => void;
+  onRepoRemoved?: (repoRoot: string) => void;
 }
 
 export function findOrdRepoRoot(startDir: string): string | undefined {
@@ -103,6 +116,7 @@ export class WorkspaceManager implements vscode.Disposable {
       if (!discovered.has(root)) {
         managed.scm?.dispose();
         this.repos.delete(root);
+        this.refreshCallbacks.onRepoRemoved?.(root);
       }
     }
 
@@ -127,6 +141,9 @@ export class WorkspaceManager implements vscode.Disposable {
                 } else {
                   this.refreshCallbacks.onWorkingCopyChanged?.(changedRoot);
                 }
+              },
+              (statusRoot, status) => {
+                this.refreshCallbacks.onStatusUpdated?.(statusRoot, status);
               }
             )
           : undefined;
@@ -206,13 +223,21 @@ export class WorkspaceManager implements vscode.Disposable {
   }
 
   public async resolveTargetRepoRoot(
-    hint?: string | vscode.SourceControl | vscode.Uri
+    hint?: RepoTargetHint
   ): Promise<string | undefined> {
     if (typeof hint === "string" && hint.trim().length > 0) {
       const resolved = path.resolve(hint);
       return this.repos.has(resolved) ? resolved : hint;
     }
     if (hint && typeof hint === "object") {
+      if (
+        "repoRoot" in hint &&
+        typeof hint.repoRoot === "string" &&
+        hint.repoRoot.trim().length > 0
+      ) {
+        const resolved = path.resolve(hint.repoRoot);
+        return this.repos.has(resolved) ? resolved : hint.repoRoot;
+      }
       if ("rootUri" in hint && hint.rootUri?.fsPath) {
         return path.resolve(hint.rootUri.fsPath);
       }

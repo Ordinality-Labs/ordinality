@@ -313,13 +313,88 @@ fn shard_templates() -> &'static ShardTemplates {
     SHARD_TEMPLATES.get_or_init(ShardTemplates::new)
 }
 
+fn encode_head_and_tree(value: &(String, TreeEntries)) -> Vec<u8> {
+    let mut out = Vec::new();
+    let head_bytes = value.0.as_bytes();
+    out.extend_from_slice(&u32::try_from(head_bytes.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(head_bytes);
+    out.extend_from_slice(&u32::try_from(value.1.len()).unwrap().to_le_bytes());
+    for (path, (mode, oid)) in &value.1 {
+        let path_bytes = path.as_bytes();
+        out.extend_from_slice(&u32::try_from(path_bytes.len()).unwrap().to_le_bytes());
+        out.extend_from_slice(path_bytes);
+        out.extend_from_slice(&mode.to_le_bytes());
+        out.extend_from_slice(oid);
+    }
+    out
+}
+
+fn decode_head_and_tree(mut bytes: &[u8]) -> (String, TreeEntries) {
+    let read_u32 = |buf: &mut &[u8]| -> u32 {
+        let (head, rest) = buf.split_at(4);
+        *buf = rest;
+        u32::from_le_bytes(head.try_into().unwrap())
+    };
+    let head_len = usize::try_from(read_u32(&mut bytes)).unwrap();
+    let (head_raw, rest) = bytes.split_at(head_len);
+    bytes = rest;
+    let head = String::from_utf8(head_raw.to_vec()).unwrap();
+    let count = usize::try_from(read_u32(&mut bytes)).unwrap();
+    let mut entries = TreeEntries::new();
+    for _ in 0..count {
+        let path_len = usize::try_from(read_u32(&mut bytes)).unwrap();
+        let (path_raw, rest) = bytes.split_at(path_len);
+        bytes = rest;
+        let path = String::from_utf8(path_raw.to_vec()).unwrap();
+        let mode = read_u32(&mut bytes);
+        let (oid_raw, rest) = bytes.split_at(20);
+        bytes = rest;
+        let oid: [u8; 20] = oid_raw.try_into().unwrap();
+        entries.insert(path, (mode, oid));
+    }
+    assert!(
+        bytes.is_empty(),
+        "trailing bytes in prop_git_index metadata"
+    );
+    (head, entries)
+}
+
+fn encode_sparse_paths(paths: &BTreeSet<String>) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&u32::try_from(paths.len()).unwrap().to_le_bytes());
+    for path in paths {
+        let raw = path.as_bytes();
+        out.extend_from_slice(&u32::try_from(raw.len()).unwrap().to_le_bytes());
+        out.extend_from_slice(raw);
+    }
+    out
+}
+
+fn decode_sparse_paths(mut bytes: &[u8]) -> BTreeSet<String> {
+    let read_u32 = |buf: &mut &[u8]| -> u32 {
+        let (head, rest) = buf.split_at(4);
+        *buf = rest;
+        u32::from_le_bytes(head.try_into().unwrap())
+    };
+    let count = usize::try_from(read_u32(&mut bytes)).unwrap();
+    let mut out = BTreeSet::new();
+    for _ in 0..count {
+        let len = usize::try_from(read_u32(&mut bytes)).unwrap();
+        let (raw, rest) = bytes.split_at(len);
+        bytes = rest;
+        out.insert(String::from_utf8(raw.to_vec()).unwrap());
+    }
+    assert!(bytes.is_empty(), "trailing bytes in sparse path metadata");
+    out
+}
+
 impl ShardTemplates {
     fn new() -> Self {
         let base_files = base_files();
 
-        let mut head_tree = None;
-        let full_template =
-            RepoTemplate::sharing_keys("git-index-template", common::shared_keys(), |ord| {
+        let (full_template, (old_head, old_tree_entries)) = RepoTemplate::cached_with_metadata(
+            "prop-git-index-full",
+            |ord| {
                 colocated(ord);
                 for (path, bytes) in &base_files {
                     write(ord, path, bytes);
@@ -327,22 +402,20 @@ impl ShardTemplates {
                 git_ok(ord, &["add", "--", "."]);
                 ok_ord_in_process(ord, &["save", "-m", "base"]);
                 let (head, _tree, entries) = head_and_tree_entries(ord);
-                head_tree = Some((head, entries));
-            });
-        let (old_head, old_tree_entries) = head_tree.expect("base template recorded HEAD and tree");
+                (head, entries)
+            },
+            encode_head_and_tree,
+            decode_head_and_tree,
+        );
 
         let make_sparse = |cone: &'static str| {
-            let mut sparse = None;
-            let template = RepoTemplate::sharing_keys(
-                &format!("git-index-template-{cone}"),
-                common::shared_keys(),
+            let (template, sparse) = RepoTemplate::cached_with_metadata_sharing_keys(
+                &format!("prop-git-index-{cone}"),
+                &full_template,
                 |ord| {
-                    common::fixture::copy_dir_linking_objects(
-                        &full_template.ord().work(),
-                        &ord.work(),
-                    );
+                    common::fixture::copy_dir_linking_objects(&full_template.work(), &ord.work());
                     git_ok(ord, &["update-index", "-q", "--refresh"]);
-                    sparse = Some(set_sparse_checkout(ord, Some(cone)));
+                    let skip = set_sparse_checkout(ord, Some(cone));
                     let _env = isolate_git_env(ord);
                     let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
                     let found = pqvcs_cli::git::config::find_and_read(&repo).unwrap();
@@ -350,12 +423,12 @@ impl ShardTemplates {
                         matches!(found, pqvcs_cli::git::config::FoundGitConfig::Ready(..)),
                         "failed to warm config-cache for sparse template {cone}"
                     );
+                    skip
                 },
+                encode_sparse_paths,
+                decode_sparse_paths,
             );
-            IndexTemplate {
-                template,
-                sparse: sparse.expect("sparse template recorded skip_paths"),
-            }
+            IndexTemplate { template, sparse }
         };
         let docs = make_sparse("docs");
         let src = make_sparse("src");
@@ -551,7 +624,7 @@ fn rescue_order_child() {
     let ctx = RunContext::current().unwrap();
     let result = save(
         &SaveArgs {
-            message: Some(SAVE_ADVANCE[2].to_owned()),
+            message: (Some(SAVE_ADVANCE[2].to_owned())).into(),
             include: vec![],
             allow_empty: false,
             no_verify: false,

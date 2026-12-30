@@ -1,5 +1,8 @@
 use std::path::Path;
 
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::history::Tree;
+
 use super::template::draft_recovery_hint;
 use super::*;
 use crate::helpers::strip_repo_prefix;
@@ -256,6 +259,7 @@ fn save_editor_template_prefills_description_and_renders_branch_and_parent_heade
     let rendered = save_editor_template(&SaveTemplateContext {
         diff: &diff,
         existing_description: b"existing draft \xff\n",
+        commit_template: Some("Ticket: ABC-123\n"),
         target_branch: TargetBranchDisplay::Branch(b"feature/test"),
         parent: Some(parent),
         verbose_diff: None,
@@ -289,6 +293,7 @@ fn save_editor_template_handles_root_parent_detached_branch_and_verbose_diff() {
     let rendered = save_editor_template(&SaveTemplateContext {
         diff: &empty_diff,
         existing_description: b"",
+        commit_template: None,
         target_branch: TargetBranchDisplay::Detached,
         parent: None,
         verbose_diff: Some("diff --git a/a.txt b/a.txt\n+hello\n"),
@@ -310,6 +315,7 @@ fn save_editor_template_handles_root_parent_detached_branch_and_verbose_diff() {
     let no_branch = save_editor_template(&SaveTemplateContext {
         diff: &empty_diff,
         existing_description: b"",
+        commit_template: Some("feat: \n\nRefs: #"),
         target_branch: TargetBranchDisplay::None,
         parent: Some(ParentDisplay {
             short_id: "12345678".to_owned(),
@@ -317,6 +323,10 @@ fn save_editor_template_handles_root_parent_detached_branch_and_verbose_diff() {
         }),
         verbose_diff: None,
     });
+    assert!(
+        no_branch.starts_with("feat: \n\nRefs: #\n\n# Please enter"),
+        "{no_branch}"
+    );
     assert!(
         no_branch.contains("# Target branch: (none)\n"),
         "{no_branch}"
@@ -373,7 +383,7 @@ fn build_verbose_diff_renders_text_patch_and_hides_binary_bytes() {
 fn draft_recovery_hint_mentions_last_editmsg_path() {
     let hint = draft_recovery_hint(Path::new("/tmp/repo/.ord/LAST_EDITMSG"));
     assert!(hint.contains("/tmp/repo/.ord/LAST_EDITMSG"), "{hint}");
-    assert!(hint.contains("ord save -m"), "{hint}");
+    assert!(hint.contains("ord save -F"), "{hint}");
 }
 
 #[test]

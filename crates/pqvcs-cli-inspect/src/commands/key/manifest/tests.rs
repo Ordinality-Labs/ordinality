@@ -1,4 +1,4 @@
-use super::*;
+use super::{confirm_key_import_in, CliError, RunContext};
 use crate::env::EnvGuard;
 use crate::keys::{AgentCredentials, AGENT_KEY_VAR, AGENT_RUN_VAR};
 use crate::term::Presentation;

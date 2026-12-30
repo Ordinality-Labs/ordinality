@@ -1,4 +1,4 @@
-use super::*;
+use super::{thread, AtomicUsize, Ordering, WorkerJob, WorkerOutput, WorkerPool};
 
 #[test]
 fn first_call_runs_inline_without_spawning_worker_and_subsequent_calls_reuse_worker() {

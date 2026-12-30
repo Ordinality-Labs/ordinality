@@ -15,7 +15,7 @@ use pqvcs_kernel::record::op_type;
 
 use super::complete::{
     build_completion_command, classify_completion_scope, complete_checkpoints_in_dir,
-    complete_ops_in_dir, complete_runs_in_dir,
+    complete_op_types, complete_ops_in_dir, complete_runs_in_dir,
 };
 use super::{build_cli_command, Cli};
 use crate::run_in_process;
@@ -122,13 +122,18 @@ fn all_expanded_completers_are_attached_in_full_and_scoped_trees() {
     let full = build_cli_command();
     let expected: &[(&[&str], &str)] = &[
         (&["undo"], "op"),
+        (&["log"], "op_type"),
+        (&["op", "log"], "op_type"),
         (&["op", "show"], "op"),
         (&["op", "diff"], "from"),
         (&["op", "diff"], "to"),
         (&["op", "restore"], "op"),
-        (&["agent", "watch"], "run"),
+        (&["agent", "watch"], "runs"),
         (&["agent", "review"], "run"),
         (&["agent", "close"], "run"),
+        (&["agent", "compare"], "runs"),
+        (&["agent", "promote"], "run"),
+        (&["agent", "promote"], "discard"),
         (&["agent", "rollback"], "run"),
         (&["agent", "rollback"], "name"),
         (&["agent", "checkpoint", "list"], "run"),
@@ -141,6 +146,28 @@ fn all_expanded_completers_are_attached_in_full_and_scoped_trees() {
         (&["file", "search"], "revision"),
         (&["restore"], "from"),
         (&["resolve"], "revision"),
+        (&["resolve"], "paths"),
+        (&["fix"], "source"),
+        (&["fix"], "revset"),
+        (&["fix"], "tool"),
+        (&["tag", "show"], "name"),
+        (&["tag", "verify"], "name"),
+        (&["branch", "track"], "branch"),
+        (&["branch", "untrack"], "branch"),
+        (&["pr", "check"], "head"),
+        (&["pr", "check"], "base"),
+        (&["pr", "check"], "against"),
+        (&["pr", "check"], "compare"),
+        (&["pr", "list"], "head"),
+        (&["pr", "list"], "base"),
+        (&["pr", "create"], "head"),
+        (&["pr", "create"], "base"),
+        (&["pr", "merge"], "base"),
+        (&["pr", "merge"], "upto"),
+        (&["pr", "checks"], "base"),
+        (&["pr", "edit"], "base"),
+        (&["pr", "status"], "base"),
+        (&["pr", "sync"], "base"),
         (&["range-diff"], "revision"),
         (&["range-diff"], "specs"),
         (&["bisect", "start"], "bad"),
@@ -171,7 +198,42 @@ fn all_expanded_completers_are_attached_in_full_and_scoped_trees() {
         let scoped = build_completion_command(scope);
         assert_has_completer(&scoped, path, arg_id);
     }
+    assert_has_completer(&full, &["op", "log"], "op_type");
     full.debug_assert();
+}
+
+#[test]
+fn op_type_completer_offers_canonical_types_for_op_log_and_log() {
+    let dir = TempDir::new("complete-op-types");
+
+    // Direct completer works outside a repository and normalizes separators.
+    let all: Vec<String> = complete_op_types(OsStr::new(""))
+        .into_iter()
+        .map(|c| c.get_value().to_string_lossy().into_owned())
+        .collect();
+    assert!(all.contains(&"save".to_owned()), "{all:?}");
+    assert!(all.contains(&"rebase".to_owned()), "{all:?}");
+    assert!(all.contains(&"op restore".to_owned()), "{all:?}");
+    assert!(all.contains(&"run start".to_owned()), "{all:?}");
+
+    let filtered: Vec<String> = complete_op_types(OsStr::new("op-"))
+        .into_iter()
+        .map(|c| c.get_value().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(filtered, vec!["op restore".to_owned()]);
+
+    // In-process fish completion for `ord op log --op-type` and `ord log --ops --op-type`.
+    let op_log_cands =
+        complete_fish_in_process(dir.path(), &["ord", "op", "log", "--op-type", "re"]);
+    let op_log_vals: Vec<&str> = op_log_cands.iter().map(|(v, _)| v.as_str()).collect();
+    assert!(op_log_vals.contains(&"rebase"), "{op_log_vals:?}");
+    assert!(op_log_vals.contains(&"restore"), "{op_log_vals:?}");
+    assert!(op_log_vals.contains(&"rescue"), "{op_log_vals:?}");
+
+    let log_cands =
+        complete_fish_in_process(dir.path(), &["ord", "log", "--ops", "--op-type", "sa"]);
+    let log_vals: Vec<&str> = log_cands.iter().map(|(v, _)| v.as_str()).collect();
+    assert!(log_vals.contains(&"save"), "{log_vals:?}");
 }
 
 #[test]
@@ -436,14 +498,15 @@ fn ops_and_checkpoints_completers_respect_lock_contention_and_outside_repo() {
 }
 
 /// Explicit allowlist of CLI arguments with domain value names (`REV`, `REVSET`,
-/// `OP`, `OP1`, `OP2`, or `--run` `PREFIX`) that intentionally do not have an
-/// `ArgValueCompleter` attached yet.
+/// `OLD_REVSET`, `BRANCH`, `OP`, `OP1`, `OP2`, or `--run` `PREFIX`) that
+/// intentionally do not have an `ArgValueCompleter` attached yet.
 const UNWIRED_DOMAIN_ARG_ALLOWLIST: &[(&str, &str)] = &[
     ("bundle create", "revset"),
     ("bundle import", "revision"),
-    ("fix", "revset"),
-    ("fix", "source"),
-    ("pr check", "against"),
+    ("clone", "branch"),
+    ("git clone", "branch"),
+    ("git pull", "branch"),
+    ("pull", "branch"),
     ("rehearse inventory", "candidates"),
     ("rehearse package", "base"),
     ("rehearse pairs", "base"),
@@ -456,10 +519,15 @@ fn is_audited_domain_arg(arg: &clap::Arg) -> Option<&'static str> {
     let value_names = arg.get_value_names()?;
     for name in value_names {
         let label = name.as_str();
-        if matches!(label, "REV" | "REVSET" | "OP" | "OP1" | "OP2") {
+        if matches!(
+            label,
+            "REV" | "REVSET" | "OLD_REVSET" | "BRANCH" | "OP" | "OP1" | "OP2"
+        ) {
             return match label {
                 "REV" => Some("REV"),
                 "REVSET" => Some("REVSET"),
+                "OLD_REVSET" => Some("OLD_REVSET"),
+                "BRANCH" => Some("BRANCH"),
                 "OP" => Some("OP"),
                 "OP1" => Some("OP1"),
                 "OP2" => Some("OP2"),

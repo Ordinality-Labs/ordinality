@@ -40,6 +40,7 @@ mod commit;
 mod helpers;
 mod meta;
 mod old_tree;
+mod replay;
 mod verify;
 pub use api::{
     record_scan, record_scan_returning_state, scan_revision, scan_revision_with_rules,
@@ -272,11 +273,11 @@ fn scan_revision_with_store_and_rules_configured(
                 flat.apply_entry_delta(&entry_delta);
             }
             if retain_snapshot_tree
-                && let Some((_, _, _, ref change)) = changed_parts
-                && change.tree != old_rev.tree
+                && let Some(ref stored) = changed_parts
+                && stored.change.tree != old_rev.tree
                 && let Ok(summary) = TreeAttrSummary::from_flat_entries(&flat)
             {
-                attr_summaries.push((change.tree.clone(), summary));
+                attr_summaries.push((stored.change.tree.clone(), summary));
             }
             if check_portability && !added_paths.is_empty() {
                 let added_slices: Vec<&[u8]> = added_paths.iter().map(Vec::as_slice).collect();
@@ -295,41 +296,33 @@ fn scan_revision_with_store_and_rules_configured(
         };
         let effective_tree = changed_parts
             .as_ref()
-            .map_or_else(|| old_rev.tree.clone(), |(_, _, _, c)| c.tree.clone());
+            .map_or_else(|| old_rev.tree.clone(), |s| s.change.tree.clone());
         let effective_tree_stats = tree_cache.cached_root_stats(&effective_tree).or_else(|| {
             (effective_tree == old_rev.tree)
                 .then_some(old_state.base_tree_stats)
                 .flatten()
         });
         let pending_tree_stats = tree_cache.take_dirty_stats();
-        let (changed, snapshot_tree) = match changed_parts {
-            Some((new_view_id, new_view, rev, change)) => (
-                Some((new_view.clone(), rev)),
-                materialized
-                    .filter(|_| retain_snapshot_tree)
-                    .map(|entries| SnapshotTreeState {
-                        view_id: new_view_id,
-                        view: new_view,
-                        working_copy: change,
-                        entries,
-                        cached_trees: tree_cache.into_cached_trees(),
-                        attr_summaries,
-                    }),
+        let (changed, created, snap_view_id, snap_view, snap_wc) = match changed_parts {
+            Some(s) => (
+                Some((s.view.clone(), s.rev)),
+                s.created,
+                s.view_id,
+                s.view,
+                s.change,
             ),
-            None => (
-                None,
-                materialized
-                    .filter(|_| retain_snapshot_tree)
-                    .map(|entries| SnapshotTreeState {
-                        view_id,
-                        view,
-                        working_copy: old_rev,
-                        entries,
-                        cached_trees: tree_cache.into_cached_trees(),
-                        attr_summaries,
-                    }),
-            ),
+            None => (None, Vec::new(), view_id, view, old_rev),
         };
+        let snapshot_tree = materialized
+            .filter(|_| retain_snapshot_tree)
+            .map(|entries| SnapshotTreeState {
+                view_id: snap_view_id,
+                view: snap_view,
+                working_copy: snap_wc,
+                entries,
+                cached_trees: tree_cache.into_cached_trees(),
+                attr_summaries,
+            });
         let (save_state, state_delta) = helpers::finalize_state_delta(
             &mut old_state,
             &visited_records,
@@ -344,6 +337,7 @@ fn scan_revision_with_store_and_rules_configured(
         );
         return Ok(RevisionScan {
             changed,
+            created,
             state: old_state,
             save_state,
             state_delta,
@@ -474,7 +468,7 @@ fn scan_revision_with_store_and_rules_configured(
     });
     let effective_tree = changed_parts
         .as_ref()
-        .map_or_else(|| base_tree_id.clone(), |(_, _, _, c)| c.tree.clone());
+        .map_or_else(|| base_tree_id.clone(), |s| s.change.tree.clone());
     let new_base_tree = (!kept_missing_record
         && (normalized_scope.is_empty() || old_state_was_synced))
         .then_some(effective_tree);
@@ -497,13 +491,14 @@ fn scan_revision_with_store_and_rules_configured(
             });
         }
     }
-    let (changed, snapshot_tree) = match changed_parts {
-        Some((new_view_id, new_view, rev, change)) => (
-            Some((new_view.clone(), rev)),
+    let (changed, created, snapshot_tree) = match changed_parts {
+        Some(stored) => (
+            Some((stored.view.clone(), stored.rev)),
+            stored.created,
             retain_snapshot_tree.then(|| SnapshotTreeState {
-                view_id: new_view_id,
-                view: new_view,
-                working_copy: change,
+                view_id: stored.view_id,
+                view: stored.view,
+                working_copy: stored.change,
                 entries: old,
                 cached_trees: tree_cache.into_cached_trees(),
                 attr_summaries: Vec::new(),
@@ -511,6 +506,7 @@ fn scan_revision_with_store_and_rules_configured(
         ),
         None => (
             None,
+            Vec::new(),
             retain_snapshot_tree.then(|| SnapshotTreeState {
                 view_id,
                 view,
@@ -535,6 +531,7 @@ fn scan_revision_with_store_and_rules_configured(
     );
     Ok(RevisionScan {
         changed,
+        created,
         state: old_state,
         save_state,
         state_delta,
@@ -556,8 +553,7 @@ use batch::PendingSmallFile;
 use batch::SMALL_BATCH_MAX_FILES;
 use input::{ScanInput, ScopeMatch};
 use paths::{
-    ancestors, folded_path_key, has_key_under, keys_under, os_bytes, resolve_include_path,
-    shown_path,
+    ancestors, folded_path_key, has_key_under, keys_under, resolve_include_path, shown_path,
 };
 #[cfg(test)]
 use paths::{iter_under, under};

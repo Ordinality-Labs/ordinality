@@ -322,7 +322,7 @@ pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError>
         #[cfg(feature = "hosted-client")]
         HostedCommand::PolicyPull(args) => super::hosted_online::policy_pull(&repo, args, ctx),
         #[cfg(feature = "hosted-client")]
-        HostedCommand::ProofPush(args) => super::hosted_online::proof_push(&repo, args, ctx),
+        HostedCommand::ProofPush(args) => super::hosted_online::proof_push(repo, args, ctx),
         #[cfg(feature = "hosted-client")]
         HostedCommand::SyncStatus(args) => super::hosted_online::sync_status(&repo, args, ctx),
     }

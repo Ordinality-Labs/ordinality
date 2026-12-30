@@ -21,9 +21,10 @@ impl TestDir {
         p
     }
 
-    /// Wraps an existing persistent directory (such as a cross-process template
-    /// cache entry) without deleting it when dropped.
+    /// Wraps an existing persistent or externally managed directory (such as a
+    /// cross-process template cache entry) without deleting it when dropped.
     pub(crate) fn persistent(path: PathBuf) -> Self {
+        pqvcs_cli::register_runtime_hooks();
         Self {
             path,
             remove_on_drop: false,
@@ -82,4 +83,16 @@ impl Drop for TestDir {
             let _ = std::fs::remove_dir_all(&self.path);
         }
     }
+}
+
+/// Writes `path` with an mtime far enough in the past that `wc-state` trusts it
+/// at once, so no later scan rewrites the stat cache.
+pub fn write_backdated(path: &Path, contents: &[u8]) {
+    std::fs::write(path, contents).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+        .unwrap();
 }

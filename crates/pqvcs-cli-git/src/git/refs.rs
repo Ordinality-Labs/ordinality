@@ -14,6 +14,7 @@ use pqvcs_kernel::regular_file::{open_read_only, read_bounded, BoundedFile};
 use super::binary::Git;
 use super::config::{GitConfig, RefStorage};
 use super::mapping::Mapping;
+use pqvcs_cli_core::helpers::{os_bytes, os_str_from_bytes};
 use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::CliError;
 
@@ -58,6 +59,9 @@ pub struct GitState {
     /// Raw tag object IDs for peeled annotated tags, keyed by full ref name.
     /// Used as the expected `old` value in compare-and-swap ref updates.
     pub raw_tag_oids: BTreeMap<Vec<u8>, GitId>,
+    /// Full ref names of Git tags skipped because they do not point to commits.
+    #[doc(hidden)]
+    pub skipped_non_commit_tags: Vec<Vec<u8>>,
 }
 
 impl GitState {
@@ -279,28 +283,6 @@ pub fn packed_refs(data: &[u8], format: ObjectFormat) -> Result<RefMaps, ()> {
     Ok((refs, raw_tag_oids))
 }
 
-#[cfg(unix)]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(s.as_bytes().to_vec())
-}
-
-#[cfg(not(unix))]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    s.to_str().map(|s| s.as_bytes().to_vec())
-}
-
-#[cfg(unix)]
-fn os_name(c: &[u8]) -> Option<&OsStr> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(OsStr::from_bytes(c))
-}
-
-#[cfg(not(unix))]
-fn os_name(c: &[u8]) -> Option<&OsStr> {
-    std::str::from_utf8(c).ok().map(OsStr::new)
-}
-
 #[doc(hidden)]
 pub const MAX_REF_FILE_BYTES: u64 = 8 << 10;
 #[doc(hidden)]
@@ -397,64 +379,8 @@ pub fn read_files_state_with_limits(
 
 #[doc(hidden)]
 pub fn parse_for_each_ref(data: &[u8], format: ObjectFormat) -> Result<RefMaps, CliError> {
-    let mut refs = BTreeMap::new();
-    let mut raw_tag_oids = BTreeMap::new();
-    for line in byte_lines(data) {
-        if line.is_empty() {
-            return Err(CliError::GitData("malformed Git ref output"));
-        }
-        let mut fields = line.split(|&b| b == b' ');
-        let name = fields
-            .next()
-            .ok_or(CliError::GitData("malformed Git ref output"))?;
-        let hex = fields
-            .next()
-            .ok_or(CliError::GitData("malformed Git ref output"))?;
-        let obj_type = fields.next();
-        let peeled_hex = fields.next();
-        let peeled_type = fields.next();
-        if fields.next().is_some() {
-            return Err(CliError::GitData("malformed Git ref output"));
-        }
-        if name.is_empty() || hex.is_empty() || !valid_ref_name(name) {
-            return Err(CliError::GitData("invalid Git ref name"));
-        }
-        let id = parse_git_id(format, hex).ok_or(CliError::GitData("invalid Git object id"))?;
-        if !is_managed_ref_name(name) {
-            continue;
-        }
-        let is_tag_ref = name.starts_with(b"refs/tags/");
-        if is_tag_ref {
-            match obj_type {
-                Some(b"tag") => {
-                    let Some(p_hex) = peeled_hex.filter(|s| !s.is_empty()) else {
-                        continue;
-                    };
-                    if peeled_type != Some(b"commit") {
-                        // Annotated tag pointing to a non-commit (e.g. blob/tree): skip.
-                        continue;
-                    }
-                    let peeled_id = parse_git_id(format, p_hex)
-                        .ok_or(CliError::GitData("invalid Git object id"))?;
-                    if refs.insert(name.to_vec(), peeled_id).is_some() {
-                        return Err(CliError::GitData("repeated Git ref output"));
-                    }
-                    raw_tag_oids.insert(name.to_vec(), id);
-                }
-                Some(b"commit") | None => {
-                    if refs.insert(name.to_vec(), id).is_some() {
-                        return Err(CliError::GitData("repeated Git ref output"));
-                    }
-                }
-                Some(_) => {
-                    // Lightweight tag pointing to a non-commit (e.g. blob/tree): skip.
-                }
-            }
-        } else if refs.insert(name.to_vec(), id).is_some() {
-            return Err(CliError::GitData("repeated Git ref output"));
-        }
-    }
-    Ok((refs, raw_tag_oids))
+    let (maps, _) = head::parse_for_each_ref_detailed(data, format)?;
+    Ok(maps)
 }
 
 fn cli_git_status(error: &CliError) -> Option<i32> {
@@ -467,7 +393,7 @@ fn cli_git_status(error: &CliError) -> Option<i32> {
 
 #[doc(hidden)]
 pub fn head_ref_exists(git: &Git, name: &[u8]) -> Result<bool, CliError> {
-    let Some(name_os) = os_name(name) else {
+    let Some(name_os) = os_str_from_bytes(name) else {
         return Err(CliError::GitData("Git ref name is not representable"));
     };
     let command = OsStr::new("for-each-ref");
@@ -482,7 +408,7 @@ fn read_single_ref(
     format: ObjectFormat,
     name: &[u8],
 ) -> Result<Option<GitId>, CliError> {
-    let Some(name_os) = os_name(name) else {
+    let Some(name_os) = os_str_from_bytes(name) else {
         return Err(CliError::GitData("Git ref name is not representable"));
     };
     let command = OsStr::new("for-each-ref");
@@ -584,13 +510,15 @@ pub fn read_state_fallback(
         ],
         &[],
     )?;
-    let (refs, raw_tag_oids) = parse_for_each_ref(&out, cfg.object_format)?;
+    let ((refs, raw_tag_oids), skipped_non_commit_tags) =
+        head::parse_for_each_ref_detailed(&out, cfg.object_format)?;
     let (head, head_commit) = read_head_fallback(git_dir, cfg, git, &refs)?;
     Ok(GitState {
         head,
         head_commit,
         refs,
         raw_tag_oids,
+        skipped_non_commit_tags,
     })
 }
 
@@ -668,7 +596,7 @@ fn valid_update_name(name: &[u8]) -> bool {
 fn loose_ref_path(git_dir: &Path, name: &[u8]) -> Result<PathBuf, CliError> {
     let mut path = git_dir.to_path_buf();
     for component in name.split(|&b| b == b'/') {
-        let Some(component) = os_name(component) else {
+        let Some(component) = os_str_from_bytes(component) else {
             return Err(CliError::GitData("Git ref name is not representable"));
         };
         path.push(component);
@@ -705,7 +633,7 @@ fn exact_loose_ref_spelling(git_dir: &Path, name: &[u8]) -> Result<bool, CliErro
         if !found {
             return Ok(false);
         }
-        let Some(os) = os_name(component) else {
+        let Some(os) = os_str_from_bytes(component) else {
             return Err(CliError::GitData("Git ref name is not representable"));
         };
         dir.push(os);
@@ -748,7 +676,7 @@ pub fn files_ref_present(
 // Reftable needs Git 2.45 or later, so `--no-recurse` (Git 2.39) is always
 // there. A direct ref is left to `update-ref`'s own existence check.
 fn reftable_symbolic_ref_present(git: &Git, name: &[u8]) -> Result<bool, CliError> {
-    let Some(name_os) = os_name(name) else {
+    let Some(name_os) = os_str_from_bytes(name) else {
         return Err(CliError::GitData("Git ref name is not representable"));
     };
     let command = OsStr::new("symbolic-ref");

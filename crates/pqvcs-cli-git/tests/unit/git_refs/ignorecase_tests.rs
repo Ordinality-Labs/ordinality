@@ -1,6 +1,9 @@
 use pqvcs_cli_git::git::binary::test_support::{EnvGuard, TestDir};
 
-use super::*;
+use super::{
+    commit_file, find_git, fs, init_scratch, logging_git_wrapper, read_head_and_commit, read_state,
+    test_config, CliError, Git, HeadState, ObjectFormat, RefStorage, MAX_REF_FILE_BYTES,
+};
 
 #[test]
 fn ignorecase_read_head_and_commit_resolves_loose_ref_with_read_state_parity() {
@@ -173,6 +176,7 @@ fn ignorecase_exact_loose_ref_probes_directly_without_scanning_heads_dir() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        use std::path::PathBuf;
 
         struct RestoreDirMode {
             dir: PathBuf,

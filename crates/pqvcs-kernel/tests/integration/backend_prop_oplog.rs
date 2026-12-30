@@ -16,7 +16,9 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::log::{OpLogFile, MAX_OP_RECORD};
 use pqvcs_kernel::record::StoredRecord;
 use pqvcs_kernel::KernelError;
-use proptest::prelude::*;
+use proptest::prelude::{
+    any, prop, prop_assert, prop_assert_eq, prop_oneof, proptest, Just, ProptestConfig, Strategy,
+};
 use reference::history as spec;
 use strategies::stored_operation;
 use test_dir::TestDir;

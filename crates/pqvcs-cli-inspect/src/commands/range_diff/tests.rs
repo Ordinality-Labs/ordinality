@@ -1,4 +1,6 @@
-use super::*;
+use super::{
+    normalize_revision_patch, pair_revisions, render, ChangeId, FileDiff, MatchMethod, RawPair,
+};
 
 fn cid(byte: u8) -> ChangeId {
     ChangeId([byte; ChangeId::LEN])
@@ -117,7 +119,11 @@ fn pair_revisions_prefers_change_id_then_similarity_fallback() {
         ),
     ];
 
-    let pairs = pair_revisions(&left, &right);
+    let pairs = pair_revisions(
+        &left,
+        &right,
+        pqvcs_cli_engine::commands::diff_core::WhitespaceOptions::default(),
+    );
     assert_eq!(
         pairs,
         vec![

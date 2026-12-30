@@ -18,12 +18,14 @@ use crate::repo::{LockMode, Repo};
 use crate::CliError;
 
 mod clone_pull;
+pub(crate) mod monorepo_sync;
 mod pull_stack;
 mod remote;
 mod setup_signing;
 use clone_pull::validate_git_arg;
 pub use clone_pull::{CloneArgs, PullArgs};
 use format::{format_fetch_summary, format_push_dry_run, format_push_summary, format_sync_summary};
+pub use monorepo_sync::{GitPassthroughArgs, LfsArgs, LfsCommand, SubmoduleArgs, SubmoduleCommand};
 pub use remote::{RemoteArgs, RemoteCommand};
 pub use setup_signing::SetupSigningArgs;
 
@@ -121,60 +123,6 @@ pub struct PushArgs {
     pub refspecs: Vec<String>,
 }
 
-/// Arguments of `ord git lfs`.
-#[derive(Debug, Args)]
-pub struct LfsArgs {
-    /// Git LFS subcommand to run.
-    #[command(subcommand)]
-    pub command: LfsCommand,
-}
-
-/// Subcommands of `ord git lfs`.
-#[derive(Debug, Subcommand)]
-pub enum LfsCommand {
-    /// Download and check out Git LFS objects, then sync Ordinality.
-    Pull(GitPassthroughArgs),
-    /// Download Git LFS objects without modifying the working tree.
-    Fetch(GitPassthroughArgs),
-    /// Upload Git LFS objects to a Git remote.
-    Push(GitPassthroughArgs),
-    /// Populate working-tree files from local Git LFS storage, then sync Ordinality.
-    Checkout(GitPassthroughArgs),
-    /// Show Git LFS status for the working tree.
-    Status(GitPassthroughArgs),
-}
-
-/// Arguments of `ord git submodule`.
-#[derive(Debug, Args)]
-pub struct SubmoduleArgs {
-    /// Git submodule subcommand to run.
-    #[command(subcommand)]
-    pub command: SubmoduleCommand,
-}
-
-/// Subcommands of `ord git submodule`.
-#[derive(Debug, Subcommand)]
-pub enum SubmoduleCommand {
-    /// Initialize recorded submodules, then sync Ordinality.
-    Init(GitPassthroughArgs),
-    /// Update registered submodules to match recorded commits, then sync Ordinality.
-    Update(GitPassthroughArgs),
-    /// Synchronize submodules' remote URL configuration, then sync Ordinality.
-    Sync(GitPassthroughArgs),
-    /// Show the status of submodules.
-    Status(GitPassthroughArgs),
-    /// Add a new Git submodule, then sync Ordinality.
-    Add(GitPassthroughArgs),
-}
-
-/// Trailing arguments forwarded directly to a delegated Git subcommand.
-#[derive(Debug, Args)]
-pub struct GitPassthroughArgs {
-    /// Additional arguments forwarded directly to Git.
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-    pub args: Vec<String>,
-}
-
 /// Arguments of `ord git sparse`.
 #[derive(Debug, Args)]
 pub struct SparseArgs {
@@ -195,7 +143,13 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
         GitCommand::Sync(args) => sync(args, ctx),
         GitCommand::Clone(args) => clone_pull::clone_repo(args, ctx, "git clone"),
         GitCommand::Fetch(args) => fetch(args, ctx, "git fetch"),
-        GitCommand::Pull(args) => clone_pull::pull(args, ctx, "git pull"),
+        GitCommand::Pull(args) => {
+            clone_pull::pull(args, ctx, "git pull")?;
+            if !args.dry_run {
+                monorepo_sync::maybe_auto_sync_for_ctx(ctx)?;
+            }
+            Ok(())
+        }
         GitCommand::Push(args) => push(args, ctx, "git push"),
         GitCommand::Remote(args) => remote::remote(args, ctx),
         GitCommand::Lfs(args) => git_lfs(args, ctx),
@@ -221,7 +175,11 @@ pub fn fetch_top(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
 /// Top-level `ord pull` entrypoint.
 pub fn pull_top(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
-    clone_pull::pull(args, ctx, "pull")
+    clone_pull::pull(args, ctx, "pull")?;
+    if !args.dry_run {
+        monorepo_sync::maybe_auto_sync_for_ctx(ctx)?;
+    }
+    Ok(())
 }
 
 /// Top-level `ord push` entrypoint.
@@ -575,6 +533,32 @@ fn push_dry_run(args: &PushArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
     super::save::write_stdout(ctx, &output)
 }
 
+fn run_approved_git_push(
+    git: &Git,
+    args: &[&OsStr],
+    _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+) -> Result<Vec<u8>, CliError> {
+    git.run(args, b"")
+}
+
+fn run_approved_git_push_with_hooks(
+    git: &Git,
+    args: &[&OsStr],
+    _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+) -> Result<Vec<u8>, CliError> {
+    git.run_with_hooks(args, b"")
+}
+
+fn run_approved_git_push_interactive(
+    ctx: &RunContext,
+    git: &Git,
+    args: &[&OsStr],
+    run_hooks: bool,
+    _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+) -> Result<(), CliError> {
+    run_git_interactive(ctx, git, args, run_hooks)
+}
+
 fn push(args: &PushArgs, ctx: &RunContext, json_cmd: &str) -> Result<(), CliError> {
     if let Some(remote) = &args.remote {
         validate_git_arg(
@@ -594,14 +578,16 @@ fn push(args: &PushArgs, ctx: &RunContext, json_cmd: &str) -> Result<(), CliErro
     if args.dry_run {
         return push_dry_run(args, ctx, json_cmd);
     }
-    let (repo, mut idx, key_store) = open_write(ctx)?;
+    let (mut repo, mut idx, key_store) = open_write(ctx)?;
     let verified_key_store = ensure_key_store_outside_repo(repo.root(), &key_store)?;
-    let signer =
+    let mut signer =
         ctx.lazy_signer_from_verified(&repo, verified_key_store.clone(), SystemClock.now())?;
-    if args.no_verify && signer.is_agent() {
+    let signer_is_agent = signer.is_agent();
+    if args.no_verify && signer_is_agent {
         return Err(CliError::AgentNoVerify);
     }
-    if ctx.in_agent_run() || signer.is_agent() {
+    let approval = if ctx.in_agent_run() || signer_is_agent {
+        let repo_dir = repo.dir().to_path_buf();
         let mut details = format!("remote: {}", args.remote.as_deref().unwrap_or("<default>"));
         if args.stack {
             details.push_str(", stack: true");
@@ -616,13 +602,31 @@ fn push(args: &PushArgs, ctx: &RunContext, json_cmd: &str) -> Result<(), CliErro
             details.push_str(&format!(", refspecs: {}", args.refspecs.join(", ")));
         }
         let action_label = format!("ord {json_cmd}");
-        pqvcs_cli_engine::commands::remote_gate::require_remote_action_approval(
-            ctx,
-            Some(repo.dir()),
+        // Release the repository write lock before prompting an interactive
+        // operator so concurrent `ord` commands do not block waiting on locks.
+        drop(signer);
+        drop(idx);
+        drop(repo);
+        let token = ctx.authorize_remote_action_for_signer(
+            Some(&repo_dir),
+            signer_is_agent,
             &action_label,
             &details,
         )?;
-    }
+        let (reopened_repo, reopened_idx, _) = open_write(ctx)?;
+        repo = reopened_repo;
+        idx = reopened_idx;
+        signer =
+            ctx.lazy_signer_from_verified(&repo, verified_key_store.clone(), SystemClock.now())?;
+        token
+    } else {
+        ctx.authorize_remote_action_for_signer(
+            Some(repo.dir()),
+            false,
+            "ord git push",
+            "non-agent push",
+        )?
+    };
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
@@ -717,12 +721,12 @@ fn push(args: &PushArgs, ctx: &RunContext, json_cmd: &str) -> Result<(), CliErro
     }
     if ctx.is_json() {
         if run_push_hooks {
-            let _ = git.run_with_hooks(&git_args, b"")?;
+            let _ = run_approved_git_push_with_hooks(&git, &git_args, &approval)?;
         } else {
-            let _ = git.run(&git_args, b"")?;
+            let _ = run_approved_git_push(&git, &git_args, &approval)?;
         }
     } else {
-        run_git_interactive(ctx, &git, &git_args, run_push_hooks)?;
+        run_approved_git_push_interactive(ctx, &git, &git_args, run_push_hooks, &approval)?;
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -788,6 +792,11 @@ fn git_lfs(args: &LfsArgs, ctx: &RunContext) -> Result<(), CliError> {
         LfsCommand::Push(extra) => ("push", extra, false),
         LfsCommand::Checkout(extra) => ("checkout", extra, true),
         LfsCommand::Status(extra) => ("status", extra, false),
+        LfsCommand::Track(extra) => ("track", extra, true),
+        LfsCommand::Untrack(extra) => ("untrack", extra, true),
+        LfsCommand::LsFiles(extra) => ("ls-files", extra, false),
+        LfsCommand::Migrate(extra) => ("migrate", extra, true),
+        LfsCommand::Prune(extra) => ("prune", extra, false),
     };
     run_delegated_git_subcommand("lfs", subcmd, &passthrough.args, mutating, ctx)
 }
@@ -799,6 +808,9 @@ fn git_submodule(args: &SubmoduleArgs, ctx: &RunContext) -> Result<(), CliError>
         SubmoduleCommand::Sync(extra) => ("sync", extra, true),
         SubmoduleCommand::Status(extra) => ("status", extra, false),
         SubmoduleCommand::Add(extra) => ("add", extra, true),
+        SubmoduleCommand::Deinit(extra) => ("deinit", extra, true),
+        SubmoduleCommand::Foreach(extra) => ("foreach", extra, true),
+        SubmoduleCommand::SetUrl(extra) => ("set-url", extra, true),
     };
     run_delegated_git_subcommand("submodule", subcmd, &passthrough.args, mutating, ctx)
 }
@@ -828,10 +840,22 @@ fn run_delegated_git_subcommand(
         git_args.push(OsStr::new(arg.as_str()));
     }
 
-    // Release the repository lock during Git execution / network I/O so
-    // concurrent `ord` commands do not block until `LOCK_WAIT`.
+    let repo_dir = repo.dir().to_path_buf();
+    // Release the repository lock during approval prompting and Git execution /
+    // network I/O so concurrent `ord` commands do not block until `LOCK_WAIT`.
     drop(repo);
-    run_git_interactive(ctx, &git, &git_args, false)?;
+    if group == "lfs" && subcmd == "push" {
+        let details = if extra_args.is_empty() {
+            "args: <default>".to_owned()
+        } else {
+            format!("args: {}", extra_args.join(" "))
+        };
+        let approval =
+            ctx.authorize_remote_action(Some(&repo_dir), "ord git lfs push", &details)?;
+        run_approved_git_push_interactive(ctx, &git, &git_args, false, &approval)?;
+    } else {
+        run_git_interactive(ctx, &git, &git_args, false)?;
+    }
 
     if mutating {
         let (repo, mut idx, key_store) = open_write(ctx)?;

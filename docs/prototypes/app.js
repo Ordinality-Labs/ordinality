@@ -122,21 +122,11 @@
   let state = createInitialState();
 
   function cliEnvelope(command, data) {
-    return JSON.stringify({
-      schema: 'ordinality.cli.v1',
-      command: command,
-      ok: true,
-      data: data
-    });
+    return window.OrdCliEnvelope.cliEnvelope(command, data);
   }
 
   function formatCliJson(raw) {
-    if (!raw) return '';
-    try {
-      return JSON.stringify(JSON.parse(raw), null, 2);
-    } catch (_err) {
-      return String(raw);
-    }
+    return window.OrdCliEnvelope.prettyEnvelope(raw);
   }
 
   function globMatchesPath(pattern, filePath) {
@@ -210,19 +200,20 @@
     return (hex + hex).slice(0, 64);
   }
 
-  function copyValueText(label, text, feedbackEl) {
-    var done = function () {
+  function copyValueText(label, text, feedbackEl, triggerBtn) {
+    var helpers = window.OrdCliDrawer;
+    var write = helpers && helpers.writeClipboardText ? helpers.writeClipboardText(text) : Promise.reject(new Error('Clipboard API unavailable'));
+    return write.then(function () {
       var msg = 'Copied ' + label + ': ' + text;
-      if (feedbackEl) {
-        feedbackEl.textContent = msg;
-      }
-      announceStatus(msg);
-    };
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      navigator.clipboard.writeText(text).then(done, done);
-    } else {
-      done();
-    }
+      if (feedbackEl) feedbackEl.textContent = msg;
+      if (triggerBtn && helpers && helpers.flashCopyButton) helpers.flashCopyButton(triggerBtn, 'Copied', 1200);
+      announceStatus(msg); return true;
+    }, function () {
+      var errMsg = 'Clipboard unavailable. Unable to copy ' + label + '.';
+      if (feedbackEl) feedbackEl.textContent = errMsg;
+      if (triggerBtn && helpers && helpers.flashCopyButton) helpers.flashCopyButton(triggerBtn, 'Copy failed', 2000);
+      announceAlert(errMsg); return false;
+    });
   }
 
   function escapeHtml(str) {
@@ -452,49 +443,51 @@
     var opts = options || {};
     var byRepo = window.ORD_FIXTURES_BY_REPO || {};
     var resolvedRepoId = byRepo[repoId] ? repoId : 'my-team/app-repo@main';
+    if (!opts.skipSave && state && state.repoId && shellBus.saveStateSnapshot) {
+      shellBus.saveStateSnapshot(state.repoId, state.activeWorkspaceName || 'default', state);
+    }
+    var targetWs = opts.workspaceName || (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.getActiveWorkspaceName === 'function' ? window.OrdWorkingCopy.getActiveWorkspaceName(resolvedRepoId) : '') || (shellBus.getRepoWorkspace ? shellBus.getRepoWorkspace(resolvedRepoId) : 'default');
     state.repoId = resolvedRepoId;
-    var nextData = cloneRepoFixtures(resolvedRepoId);
-    Object.assign(state, buildRepoSelections(nextData));
-    var targetRev = opts.revId || nextData.defaultRevId;
-    if (targetRev) {
-      syncSharedRevisionContext(targetRev, {
-        fromWorkingCopy: true,
-        revIndex: opts.revIndex
-      });
+    var cached = !opts.forceFresh && shellBus.getStateSnapshot ? shellBus.getStateSnapshot(resolvedRepoId, targetWs) : null;
+    if (cached) {
+      Object.assign(state, cached.slice);
+      state.activeWorkspaceName = targetWs;
+      if (shellBus.restoreBanners) shellBus.restoreBanners(cached.banners);
+    } else {
+      var nextData = cloneRepoFixtures(resolvedRepoId);
+      Object.assign(state, buildRepoSelections(nextData));
+      state.activeWorkspaceName = targetWs;
+      if (shellBus.clearAllBanners) shellBus.clearAllBanners();
+      var targetRev = opts.revId || nextData.defaultRevId;
+      if (targetRev) syncSharedRevisionContext(targetRev, { fromWorkingCopy: true, revIndex: opts.revIndex });
     }
-    var proofRunStatus = document.getElementById('proof-run-status');
-    if (proofRunStatus) { proofRunStatus.textContent = ''; proofRunStatus.classList.add('is-hidden'); }
+    if (shellBus.setRepoWorkspace) shellBus.setRepoWorkspace(resolvedRepoId, targetWs);
     if (shellBus.store) shellBus.store.reset(state, { reason: 'repo-switch', repoId: resolvedRepoId });
-    if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.setRepository === 'function') window.OrdPrWorkbench.setRepository(resolvedRepoId, { silent: true });
-    renderAll();
-    if (!opts.silent) {
-      announceStatus(
-        'Switched repository to ' +
-          state.data.repo.name +
-          ' on ' +
-          state.data.repo.branch +
-          ' in ' +
-          (VIEW_LABELS[state.activeView] || state.activeView) +
-          '.'
-      );
+    if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.setRepository === 'function') {
+      window.OrdPrWorkbench.setRepository(resolvedRepoId, { silent: true, workspaceName: targetWs, force: Boolean(opts.forceFresh) });
     }
+    renderAll();
+    if (!cached && shellBus.registerAppBaseline) { shellBus.registerAppBaseline(resolvedRepoId, targetWs, state); if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); }
+    if (!opts.silent) announceStatus('Switched repository to ' + state.data.repo.name + ' on ' + state.data.repo.branch + ' in ' + (VIEW_LABELS[state.activeView] || state.activeView) + '.');
   }
 
   function switchView(viewName, updateHash, options) {
     var opts = options || {};
-    if (ALL_VIEWS.indexOf(viewName) === -1) {
-      viewName = 'working-copy';
-    }
+    if (ALL_VIEWS.indexOf(viewName) === -1) viewName = 'working-copy';
     var prevView = state.activeView;
+    var activeEl = document.activeElement;
+    var outgoingPanel = activeEl && activeEl.closest ? activeEl.closest('.view-panel') : null;
+    var moreMenu = document.getElementById('more-views-menu');
+    var morePopover = moreMenu ? moreMenu.querySelector('.more-views-popover') : null;
+    var shouldRelocateFocus = Boolean(
+      (outgoingPanel && outgoingPanel.getAttribute('data-view-panel') !== viewName) ||
+        (moreMenu && moreMenu.open && morePopover && morePopover.contains(activeEl))
+    );
     state.activeView = viewName;
     document.querySelectorAll('.nav-tab').forEach(function (tab) {
-      if (tab.getAttribute('data-view') === viewName) {
-        tab.setAttribute('aria-current', 'page');
-      } else {
-        tab.removeAttribute('aria-current');
-      }
+      if (tab.getAttribute('data-view') === viewName) tab.setAttribute('aria-current', 'page');
+      else tab.removeAttribute('aria-current');
     });
-    var moreMenu = document.getElementById('more-views-menu');
     if (moreMenu) {
       var isMoreActive = MORE_VIEWS.indexOf(viewName) !== -1;
       moreMenu.open = false;
@@ -502,8 +495,11 @@
       var moreSummary = moreMenu.querySelector('.more-views-summary');
       if (moreSummary) moreSummary.textContent = isMoreActive ? 'More Views: ' + (VIEW_LABELS[viewName] || viewName) : 'More Views';
     }
+    var incomingPanel = null;
     document.querySelectorAll('.view-panel').forEach(function (panel) {
-      panel.classList.toggle('is-active', panel.getAttribute('data-view-panel') === viewName);
+      var isTarget = panel.getAttribute('data-view-panel') === viewName;
+      panel.classList.toggle('is-active', isTarget);
+      if (isTarget) incomingPanel = panel;
     });
     if (shellBus.store) {
       shellBus.store.clearViewImpact(viewName);
@@ -514,15 +510,10 @@
     else if (viewName === 'action-log') renderActionLog();
     else if (viewName === 'offline-proofs') renderOfflineProofs();
     else if (viewName === 'git-bridge') renderGitBridge();
-    if (VIEW_TITLES[viewName]) {
-      document.title = VIEW_TITLES[viewName];
-    }
-    if (updateHash !== false) {
-      window.history.replaceState(null, '', serializeHashRoute(viewName));
-    }
-    if (prevView !== viewName && !opts.silent && MORE_VIEWS.indexOf(viewName) !== -1) {
-      announceStatus('Switched view to ' + (VIEW_LABELS[viewName] || viewName) + '.');
-    }
+    if (VIEW_TITLES[viewName]) document.title = VIEW_TITLES[viewName];
+    if (updateHash !== false) window.history.replaceState(null, '', serializeHashRoute(viewName));
+    if (shouldRelocateFocus && incomingPanel && window.OrdFocusManager && window.OrdFocusManager.focusContainer) window.OrdFocusManager.focusContainer(incomingPanel, { focusTarget: opts.focusTarget });
+    if (prevView !== viewName && !opts.silent && MORE_VIEWS.indexOf(viewName) !== -1) announceStatus('Switched view to ' + (VIEW_LABELS[viewName] || viewName) + '.');
   }
 
   function applyHashRoute(rawHash) {
@@ -1107,11 +1098,7 @@
       .map(function (r) {
         return { git: r.gitSha, revision: r.changeId, ref: r.ordRef };
       });
-    return JSON.stringify({
-      ok: true,
-      command: 'git mapping',
-      data: { entries: entries }
-    });
+    return window.OrdCliEnvelope.buildGitMapping({ entries: entries });
   }
 
   function statusBadgeClass(status) {
@@ -1920,110 +1907,70 @@
 
   function buildDiagnosticProjectionEntries(bundle, verification, isDirty) {
     var scopePatterns = bundle.warrantScopePaths || [bundle.warrantScope];
+    var baseShow = bundle.showJson || {};
+    var proofData = window.OrdCliEnvelope.buildProofShowData({
+      ids: Object.assign(
+        {
+          bundle_id: bundle.bundleId,
+          proof_digest: verification.evaluatedTreeHash || bundle.treeDigest,
+          change_id: bundle.changeId,
+          proposal_digest: bundle.treeDigest,
+          warrant_id: bundle.acwId === 'human-direct-sign' ? null : bundle.acwId
+        },
+        baseShow.ids || {}
+      ),
+      producer_status_claim: isDirty ? 'unverified' : verification.verdict,
+      warrant_paths: scopePatterns,
+      publication: Object.assign({}, baseShow.publication || {}, {
+        git_tree: verification.evaluatedTreeHash || bundle.treeDigest,
+        ordinal_head: bundle.parentObjectId || bundle.parent
+      }),
+      first_refusal: isDirty ? null : verification.firstRefusal
+    });
     var entries = [
-      { key: 'schema', checkKey: 'envelope', value: 'ord/proof-show/v1-draft' },
-      { key: 'diagnosticOnly', checkKey: 'envelope', value: true },
-      { key: 'bundleId', checkKey: 'envelope', value: bundle.bundleId },
-      { key: 'changeId', checkKey: 'envelope', value: bundle.changeId },
-      { key: 'signerDevice', checkKey: 'signature', value: bundle.signer },
-      { key: 'verificationMode', checkKey: 'envelope', value: 'local_offline' },
-      {
-        key: 'evidenceStatuses',
-        checkKey: 'envelope',
-        value: {
-          envelope: 'present_unverified',
-          signature: 'present_unverified',
-          treeHash: 'present_unverified',
-          warrant: 'present_unverified',
-          parentChain: 'present_unverified'
-        }
-      },
-      {
-        key: 'warrantScope',
-        checkKey: 'warrantScope',
-        value: {
-          present: true,
-          paths: scopePatterns
-        }
-      },
-      {
-        key: 'treeHash',
-        checkKey: 'treeHash',
-        value: verification.evaluatedTreeHash || bundle.treeDigest
-      },
-      {
-        key: 'signatureAlgorithm',
-        checkKey: 'signature',
-        value: (bundle.showJson && bundle.showJson.signatureAlgorithm) || 'id-MLDSA87-ECDSA-P384-SHA512'
-      },
-      {
-        key: 'parentObject',
-        checkKey: 'parentChain',
-        value: bundle.parentObjectId || bundle.parent
-      },
-      {
-        key: 'firstRefusal',
-        checkKey: verification.failingKey || 'warrantScope',
-        value: isDirty ? null : verification.firstRefusal
-      }
+      { key: 'diagnostic_only', checkKey: 'envelope', value: proofData.diagnostic_only },
+      { key: 'schema', checkKey: 'envelope', value: proofData.schema },
+      { key: 'ids', checkKey: 'signature', value: proofData.ids },
+      { key: 'evidence_statuses', checkKey: 'envelope', value: proofData.evidence_statuses },
+      { key: 'producer_status_claim', checkKey: verification.failingKey || 'envelope', value: proofData.producer_status_claim },
+      { key: 'warrant_scope', checkKey: 'warrantScope', value: proofData.warrant_scope },
+      { key: 'publication', checkKey: 'treeHash', value: proofData.publication },
+      { key: 'first_refusal', checkKey: verification.failingKey || 'warrantScope', value: proofData.first_refusal }
     ];
-
     if (!isDirty && verification.missingObjects && verification.missingObjects.length > 0) {
-      entries.push({
-        key: 'missingObjects',
-        checkKey: 'parentChain',
-        value: verification.missingObjects
-      });
+      entries.push({ key: 'missing_dependencies', checkKey: 'parentChain', value: verification.missingObjects });
     }
-
-    entries.push({
-      key: 'offlineVerdict',
-      checkKey: verification.failingKey || 'envelope',
-      value: isDirty ? 'unverified' : verification.verdict
-    });
-    entries.push({
-      key: 'exitCode',
-      checkKey: verification.failingKey || 'envelope',
-      value: isDirty ? null : verification.exitCode
-    });
-
     return entries;
   }
 
   function formatJsonEntry(key, value, isLast) {
-    var serialized = JSON.stringify(value, null, 2);
-    var indented = serialized
-      .split('\n')
-      .map(function (line, idx) {
-        return idx === 0 ? line : '  ' + line;
-      })
-      .join('\n');
-    return '  ' + JSON.stringify(key) + ': ' + indented + (isLast ? '' : ',');
+    var serialized = JSON.stringify(value);
+    return '    ' + JSON.stringify(key) + ': ' + serialized + (isLast ? '' : ',');
   }
 
   function isJsonFieldHighlighted(entry, highlightKey, verification) {
     if (!highlightKey) return false;
     if (highlightKey === entry.key) return true;
-    if (highlightKey === 'envelope' && (entry.key === 'evidenceStatuses' || entry.key === 'bundleId')) {
+    if (highlightKey === 'envelope' && (entry.key === 'evidence_statuses' || entry.key === 'diagnostic_only')) {
       return true;
     }
-    if (highlightKey === 'signature' && entry.key === 'signerDevice') {
+    if (highlightKey === 'signature' && entry.key === 'ids') {
       return true;
     }
-    if (highlightKey === 'treeHash' && entry.key === 'treeHash') {
+    if (highlightKey === 'treeHash' && entry.key === 'publication') {
       return true;
     }
-    if (highlightKey === 'warrantScope' && entry.key === 'warrantScope') {
+    if (highlightKey === 'warrantScope' && entry.key === 'warrant_scope') {
       return true;
     }
     if (
       highlightKey === 'parentChain' &&
-      (entry.key === 'parentObject' || entry.key === 'missingObjects')
+      (entry.key === 'publication' || entry.key === 'missing_dependencies')
     ) {
       return true;
     }
     if (
-      entry.key === 'firstRefusal' &&
+      entry.key === 'first_refusal' &&
       verification.firstRefusal &&
       highlightKey === verification.failingKey
     ) {
@@ -2142,16 +2089,17 @@
     if (banner) {
       if (isDirty) {
         banner.innerHTML =
-          '<span class="mono">diagnosticOnly: true</span>' +
+          '<span class="mono">diagnostic_only: true</span>' +
           '<span>Pending re-verification — run <code class="mono">ord proof verify</code></span>';
       } else {
         banner.innerHTML =
-          '<span class="mono">diagnosticOnly: true</span>' +
+          '<span class="mono">diagnostic_only: true</span>' +
           '<span>Evidence stays <code class="mono">present_unverified</code> in <code class="mono">proof show</code></span>';
       }
     }
 
-    var html = '<span class="json-brace">{</span>';
+    var html =
+      '<span class="json-brace">{\n  "schema": "ordinality.cli.v1",\n  "command": "proof show",\n  "ok": true,\n  "data": {</span>';
     html += entries
       .map(function (entry, idx) {
         var isLast = idx === entries.length - 1;
@@ -2161,7 +2109,7 @@
           if (
             !isDirty &&
             verification.verdict === 'refused' &&
-            (entry.key === 'firstRefusal' || entry.checkKey === verification.failingKey)
+            (entry.key === 'first_refusal' || entry.checkKey === verification.failingKey)
           ) {
             cls += ' is-highlighted-refused';
           } else if (
@@ -2189,7 +2137,7 @@
         );
       })
       .join('');
-    html += '<span class="json-brace">}</span>';
+    html += '<span class="json-brace">  }\n}</span>';
 
     preserveFocus(viewer, function () {
       viewer.innerHTML = html;
@@ -2640,19 +2588,13 @@
               '</span>' +
               '</div>' +
               '<ul class="dry-run-files" aria-label="Planned file operations">' +
-              undoCfg.files
-                .map(function (f) {
-                  return (
-                    '<li><span class="dry-run-op' +
-                    (f.keep ? ' dry-run-op-keep' : '') +
-                    '">' +
-                    escapeHtml(f.op) +
-                    '</span><span>' +
-                    escapeHtml(f.label) +
-                    '</span></li>'
-                  );
-                })
-                .join('') +
+              (window.OrdActionLogControls
+                ? window.OrdActionLogControls.renderDryRunFilesHtml({
+                    undoCfg: undoCfg, state: state, escapeHtml: escapeHtml, activeAction: getSelectedActionLogEntry()
+                  })
+                : undoCfg.files.map(function (f) {
+                    return '<li><span class="dry-run-op' + (f.keep ? ' dry-run-op-keep' : '') + '">' + escapeHtml(f.op) + '</span><span>' + escapeHtml(f.label) + '</span></li>';
+                  }).join('')) +
               '</ul>' +
               '<div class="dry-run-controls">' +
               '<button class="btn-confirm" id="confirm-undo-btn" type="button"' +
@@ -2812,6 +2754,7 @@
           btn.setAttribute('aria-pressed', String(idx === state.actionLogFileIndex));
           btn.addEventListener('click', function () {
             state.actionLogFileIndex = idx;
+            renderActionLogStream();
             renderActionLogInspector();
           });
           diffFileSwitcher.appendChild(btn);
@@ -2823,12 +2766,14 @@
     var diffFilename = panel.querySelector('#diff-filename');
     var diffStats = panel.querySelector('#diff-stats');
     var diffLines = panel.querySelector('#diff-lines');
+    var changedBtn = document.getElementById('al-diff-changed-only-btn');
+    if (changedBtn) { changedBtn.setAttribute('aria-pressed', String(Boolean(state.actionLogChangedOnly))); changedBtn.classList.toggle('is-active', Boolean(state.actionLogChangedOnly)); }
     if (diffFilename && activeFile) diffFilename.textContent = activeFile.path;
     if (diffStats && activeFile) diffStats.textContent = activeFile.stats;
     if (diffLines && activeFile) {
       diffLines.setAttribute('aria-label', 'File diff code for ' + activeFile.path);
       diffLines.innerHTML = '';
-      activeFile.lines.forEach(function (line) {
+      (state.actionLogChangedOnly ? activeFile.lines.filter(function (l) { return l.kind !== 'ctx'; }) : activeFile.lines).forEach(function (line) {
         var row = document.createElement('div');
         row.className = 'diff-line diff-line-' + line.kind;
 
@@ -2892,6 +2837,7 @@
     setText('summary-pcc-hash', pccHashText);
     applySigStatusStyle('summary-sig-status');
     setText('summary-verified-at', action.proof.verifiedAt);
+    if (window.OrdActionLogControls) window.OrdActionLogControls.syncVerifiedBanner(sigVerdict, sigStatusText);
     setText('proof-title', 'Cryptographic Receipt (#' + action.id + ')');
     setText('proof-pcc-hash', pccHashText);
     applySigStatusStyle('proof-sig-status');
@@ -2965,15 +2911,10 @@
         });
       }
     }
-    return {
-      schema: 'pqvcs/rehearsal/v1',
-      stage: 'pairs',
+    return window.OrdCliEnvelope.buildRehearsePairsData({
       base: Object.assign({ name: reh.base }, reh.bases[reh.base] || reh.bases.main),
       complete: true,
-      overlay_cap_mib: reh.overlayCapMib,
-      overlay_used_mib: active.reduce(function (acc, c) {
-        return acc + c.overlayMib;
-      }, 0),
+      overlay_cap_bytes: Math.round((Number(reh.overlayCapMib) || 64) * 1024 * 1024),
       candidates: active.map(function (c, idx) {
         return {
           index: idx,
@@ -2985,7 +2926,7 @@
         };
       }),
       pairs: pairs
-    };
+    });
   }
 
   function buildRehearsalInventoryPayload() {
@@ -3523,24 +3464,36 @@
       var detail = e.detail || {};
       var repoChanged = Boolean(detail.repoId && (detail.repoId !== state.repoId || detail.source === 'repo'));
       if (repoChanged) {
-        applyRepositoryState(detail.repoId, {
-          revId: detail.revId,
-          revIndex: detail.revIndex,
-          silent: detail.source === 'init' || state.activeView === 'working-copy'
-        });
+        applyRepositoryState(detail.repoId, { revId: detail.revId, revIndex: detail.revIndex, workspaceName: detail.workspaceName, silent: detail.source === 'init' || state.activeView === 'working-copy' });
       } else if (detail.revId) {
-        syncSharedRevisionContext(detail.revId, {
-          fromWorkingCopy: true,
-          revIndex: detail.revIndex
-        });
-        renderConflictResolver();
-        renderGitBridge();
-        renderOfflineProofs();
-        renderActionLog();
+        syncSharedRevisionContext(detail.revId, { fromWorkingCopy: true, revIndex: detail.revIndex });
+        renderAll();
       }
-      if (detail.source !== 'init') {
-        window.history.replaceState(null, '', serializeHashRoute(state.activeView));
+      if (detail.source !== 'init') window.history.replaceState(null, '', serializeHashRoute(state.activeView));
+    });
+
+    document.addEventListener('ord:workspace-changed', function (e) {
+      var detail = (e && e.detail) || {};
+      var repoId = detail.repoId || state.repoId;
+      var nextWs = detail.workspaceName || 'default';
+      var prevWs = detail.prevWorkspaceName || state.activeWorkspaceName || 'default';
+      if (shellBus.saveStateSnapshot && prevWs !== nextWs) shellBus.saveStateSnapshot(repoId, prevWs, state);
+      var cached = shellBus.getStateSnapshot ? shellBus.getStateSnapshot(repoId, nextWs) : null;
+      if (cached) {
+        Object.assign(state, cached.slice);
+        state.activeWorkspaceName = nextWs;
+        if (shellBus.restoreBanners) shellBus.restoreBanners(cached.banners);
+      } else {
+        var freshData = cloneRepoFixtures(repoId);
+        Object.assign(state, buildRepoSelections(freshData));
+        state.activeWorkspaceName = nextWs;
+        if (shellBus.clearAllBanners) shellBus.clearAllBanners();
       }
+      if (detail.revId) syncSharedRevisionContext(detail.revId, { fromWorkingCopy: true, revIndex: detail.revIndex });
+      if (shellBus.setRepoWorkspace) shellBus.setRepoWorkspace(repoId, nextWs);
+      renderAll();
+      if (!cached && shellBus.registerAppBaseline) { shellBus.registerAppBaseline(repoId, nextWs, state); shellBus.updateHeaderIndicators(state); }
+      window.history.replaceState(null, '', serializeHashRoute(state.activeView));
     });
 
     document.addEventListener('ord:working-copy-command', function (e) {
@@ -3736,19 +3689,11 @@
       var savedMsg = 'Saved ' + file.path + ' via ord save (' + opId + ').';
       feedback.textContent = savedMsg;
       announceStatus(savedMsg);
-      var resolvedDiffLines = [];
-      var lineCursor = 1;
+      var resolvedDiffLines = [], lineCursor = 1;
       (file.hunks || []).forEach(function (h) {
-        String(h.resolvedText || '')
-          .split('\n')
-          .forEach(function (ln) {
-            resolvedDiffLines.push({
-              kind: 'add',
-              oldNo: '',
-              newNo: String(lineCursor++),
-              code: '+ ' + ln
-            });
-          });
+        String(h.resolvedText || '').split('\n').forEach(function (ln) {
+          resolvedDiffLines.push({ kind: 'add', oldNo: '', newNo: String(lineCursor++), code: '+ ' + ln });
+        });
       });
       recordActionLogEntry({
         opId: opId,
@@ -3757,25 +3702,33 @@
         node: 'human:dan',
         changeId: 'ord-change-4093',
         conflictId: file.id,
-        proofId: file.proof.bundleId,
-        paths: [file.path],
-        summaryHtml:
-          '<span class="actor-human">dan</span> resolved and saved <span class="summary-mono-ink">' +
-          escapeHtml(file.path) +
-          '</span>',
+        proofId: file.proof.bundleId, paths: [file.path],
+        summaryHtml: '<span class="actor-human">dan</span> resolved and saved <span class="summary-mono-ink">' + escapeHtml(file.path) + '</span>',
         summary: 'Resolved all hunks in ' + file.path + ' and saved signed snapshot to .ord/objects.',
-        files: [
-          {
-            path: file.path,
-            stats: '+' + resolvedDiffLines.length + ' -0',
-            lines: resolvedDiffLines
-          }
-        ]
+        files: [{ path: file.path, stats: '+' + resolvedDiffLines.length + ' -0', lines: resolvedDiffLines }]
       });
-      appendCliLog(
-        '$ ord resolve --mark-resolved ' + file.path + ' && ord save',
-        'Marked ' + file.path + ' resolved and recorded signed operation ' + opId
-      );
+      var clearedPairs = [];
+      var pairMatrix = state.data && state.data.rehearsal && state.data.rehearsal.pairMatrix;
+      if (pairMatrix) {
+        Object.keys(pairMatrix).forEach(function (pk) {
+          var entry = pairMatrix[pk];
+          if (!entry || !Array.isArray(entry.conflicts)) return;
+          var beforeLen = entry.conflicts.length;
+          entry.conflicts = entry.conflicts.filter(function (c) { return c.path !== file.path; });
+          if (entry.conflicts.length !== beforeLen) {
+            if (entry.conflicts.length === 0 && entry.class === 'conflict') {
+              entry.class = entry.shared_paths && entry.shared_paths.length > 0 ? 'clean_overlap' : 'clean_disjoint';
+            }
+            clearedPairs.push(pk);
+          }
+        });
+        if (clearedPairs.length > 0) renderRehearsalMatrix();
+      }
+      if (shellBus.store) {
+        if (clearedPairs.length > 0) shellBus.store.markViewImpact('rehearsal-matrix', 'info');
+        shellBus.store.emit('conflict:resolved', { fileId: file.id, path: file.path, opId: opId, clearedPairs: clearedPairs });
+      }
+      appendCliLog('$ ord resolve --mark-resolved ' + file.path + ' && ord save', 'Marked ' + file.path + ' resolved and recorded signed operation ' + opId);
       renderConflictResolver();
     });
 
@@ -4068,6 +4021,7 @@
       if (actionCardsEl) {
         actionCardsEl.addEventListener('click', function (event) {
           var target = event.target;
+          if (window.OrdActionLogControls && window.OrdActionLogControls.handleDryRunClick(target, { state: state, getActionLogUndo: getActionLogUndo, getSelectedActionLogEntry: getSelectedActionLogEntry, findActionLogEntryById: findActionLogEntryById, syncSharedRevisionContext: syncSharedRevisionContext, renderActionLog: renderActionLog, renderConflictResolver: renderConflictResolver, renderAll: function () { renderActionLog(); renderConflictResolver(); renderGitBridge(); renderOfflineProofs(); }, switchView: switchView, announceStatus: announceStatus })) return;
           if (target.closest('#preview-undo-btn')) {
             var undoCfg = getActionLogUndo();
             if (undoCfg) syncSharedRevisionContext(undoCfg.targetRevId, {});
@@ -4138,6 +4092,7 @@
         });
       }
 
+      if (window.OrdActionLogControls) window.OrdActionLogControls.bindInspectorUtilities({ state: state, getSelectedActionLogEntry: getSelectedActionLogEntry, renderActionLogInspector: renderActionLogInspector, copyValueText: copyValueText, appendCliLog: appendCliLog, announceStatus: announceStatus });
       var reverifyProofBtn = document.getElementById('reverify-proof-btn');
       if (reverifyProofBtn) {
         reverifyProofBtn.addEventListener('click', function () {
@@ -4276,14 +4231,13 @@
       switchView('conflict-resolver');
     });
 
-    document.getElementById('rehearsal-copy-cmd-btn').addEventListener('click', function () {
+    var rehearsalCopyCmdBtn = document.getElementById('rehearsal-copy-cmd-btn');
+    rehearsalCopyCmdBtn.addEventListener('click', function () {
       var cmd = '$ ord rehearse pairs --base ' + state.data.rehearsal.base + ' --json';
+      var rawCmd = cmd.replace(/^\$\s*/, '');
       var jsonOut = cliEnvelope('rehearse pairs', buildRehearsalPairsPayload());
-      state.rehearsalLastCmd = cmd;
-      state.rehearsalLastJson = jsonOut;
-      var copyMsg = 'Logged command: ' + cmd;
-      document.getElementById('rehearsal-feedback').textContent = copyMsg;
-      announceStatus(copyMsg);
+      state.rehearsalLastCmd = cmd; state.rehearsalLastJson = jsonOut;
+      copyValueText('command', rawCmd, document.getElementById('rehearsal-feedback'), rehearsalCopyCmdBtn);
       appendCliLog(cmd, jsonOut);
       renderRehearsalMatrix();
     });
@@ -4291,13 +4245,13 @@
     var rehearsalCopyJsonBtn = document.getElementById('rehearsal-copy-json-btn');
     if (rehearsalCopyJsonBtn) {
       rehearsalCopyJsonBtn.addEventListener('click', function () {
-        var formatted = formatCliJson(
-          state.rehearsalLastJson || cliEnvelope('rehearse pairs', buildRehearsalPairsPayload())
-        );
-        copyCliText(formatted, rehearsalCopyJsonBtn);
-        var copyJsonMsg = 'Copied formatted rehearsal JSON payload.';
-        document.getElementById('rehearsal-feedback').textContent = copyJsonMsg;
-        announceStatus(copyJsonMsg);
+        var formatted = formatCliJson(state.rehearsalLastJson || cliEnvelope('rehearse pairs', buildRehearsalPairsPayload()));
+        copyCliText(formatted, rehearsalCopyJsonBtn).then(function (ok) {
+          var fb = document.getElementById('rehearsal-feedback');
+          var msg = ok ? 'Copied formatted rehearsal JSON payload.' : 'Clipboard unavailable. Unable to copy formatted rehearsal JSON payload.';
+          if (fb) fb.textContent = msg;
+          if (ok) announceStatus(msg);
+        });
       });
     }
 
@@ -4542,7 +4496,7 @@
         : 'Local transfer gate disabled; proofs and active policy unchanged.';
       document.getElementById('hosted-sync-feedback').textContent = syncMsg;
       announceStatus(syncMsg);
-      appendCliLog(syncCmd, cliEnvelope('hosted status', st));
+      appendCliLog(syncCmd, window.OrdCliEnvelope.buildHosted('status', st));
       renderHostedPolicy();
     });
 
@@ -4552,7 +4506,7 @@
       if (preset) {
         appendCliLog(
           '$ ord hosted preview --target ' + preset.target + ' --json',
-          cliEnvelope('hosted preview', preset)
+          window.OrdCliEnvelope.buildHosted('preview', preset)
         );
         announceStatus(
           'Loaded enrollment preview for ' +
@@ -4596,7 +4550,7 @@
       announceStatus(dryRunMsg);
       appendCliLog(
         '$ ord hosted policy-import ' + rel.id + ' --dry-run --json',
-        cliEnvelope('hosted policy-import', Object.assign({ dry_run: true }, rel))
+        window.OrdCliEnvelope.buildHosted('policy-import', Object.assign({ dry_run: true }, rel))
       );
     });
 
@@ -4612,7 +4566,7 @@
       announceStatus(activateMsg);
       appendCliLog(
         '$ ord hosted policy-import ' + rel.id + ' --json',
-        cliEnvelope('hosted policy-import', Object.assign({ dry_run: false }, rel))
+        window.OrdCliEnvelope.buildHosted('policy-import', Object.assign({ dry_run: false }, rel))
       );
       renderHostedPolicy();
     });
@@ -4782,67 +4736,55 @@
       if (settingsPopover.classList.contains('is-open')) closeSettingsPopover(); else openSettingsPopover();
     });
     closeSettingsBtn.addEventListener('click', closeSettingsPopover);
+    var resetRepoBtn = document.getElementById('reset-repo-fixtures-btn');
+    if (resetRepoBtn) {
+      resetRepoBtn.addEventListener('click', function () {
+        var activeRepo = state.repoId;
+        if (shellBus.clearRepoCache) shellBus.clearRepoCache(activeRepo);
+        if (shellBus.clearAllBanners) shellBus.clearAllBanners();
+        if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.resetRepo === 'function') window.OrdWorkingCopy.resetRepo(activeRepo);
+        if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.resetRepo === 'function') window.OrdPrWorkbench.resetRepo(activeRepo);
+        applyRepositoryState(activeRepo, { skipSave: true, forceFresh: true, workspaceName: 'default', silent: true });
+        announceStatus('Reset fixtures for ' + state.data.repo.name + ' on ' + state.data.repo.branch + '.');
+      });
+    }
     resetFixturesBtn.addEventListener('click', function () {
       var currentView = state.activeView;
+      if (shellBus.clearAllCaches) shellBus.clearAllCaches();
+      if (shellBus.clearAllBanners) shellBus.clearAllBanners();
       state = createInitialState();
       state.activeView = currentView;
       if (shellBus.store) shellBus.store.reset(state, { reason: 'reset', repoId: state.repoId });
       if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.reset === 'function') window.OrdWorkingCopy.reset();
       if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.reset === 'function') window.OrdPrWorkbench.reset();
-      [
-        'resolver-save-feedback',
-        'proof-verify-feedback',
-        'rehearsal-feedback',
-        'agent-action-feedback',
-        'opdiff-feedback',
-        'key-trust-feedback',
-        'hosted-sync-feedback',
-        'hosted-policy-feedback'
-      ].forEach(function (id) {
-        var el = document.getElementById(id);
-        if (el) el.textContent = '';
-      });
-      var proofRunStatus = document.getElementById('proof-run-status');
-      if (proofRunStatus) {
-        proofRunStatus.textContent = '';
-        proofRunStatus.classList.add('is-hidden');
-      }
       moveFocusSafely([toggleSettingsBtn]);
       renderAll();
+      if (shellBus.registerAppBaseline) { shellBus.registerAppBaseline(state.repoId, state.activeWorkspaceName || 'default', state); shellBus.updateHeaderIndicators(state); }
       closeSettingsPopover();
       announceStatus('Prototype fixtures reset to initial state.');
     });
 
-    window.addEventListener('hashchange', function () {
-      if (window.location.hash) {
-        applyHashRoute(window.location.hash);
-      }
-    });
+    window.addEventListener('hashchange', function () { if (window.location.hash) applyHashRoute(window.location.hash); });
   }
 
   function renderViewByName(viewName) {
-    if (viewName === 'conflict-resolver') renderConflictResolver();
-    else if (viewName === 'git-bridge') renderGitBridge();
-    else if (viewName === 'offline-proofs') renderOfflineProofs();
-    else if (viewName === 'action-log') renderActionLog();
-    else if (viewName === 'rehearsal-matrix') renderRehearsalMatrix();
-    else if (viewName === 'agent-guardrails') renderAgentGuardrails();
-    else if (viewName === 'op-diff-evolog') renderOpDiffEvolog();
-    else if (viewName === 'key-trust-blame') renderKeyTrustBlame();
-    else if (viewName === 'hosted-policy-gates') renderHostedPolicy();
+    var map = { 'conflict-resolver': renderConflictResolver, 'git-bridge': renderGitBridge, 'offline-proofs': renderOfflineProofs, 'action-log': renderActionLog, 'pr-workbench': function () { if (window.OrdPrWorkbench && window.OrdPrWorkbench.render) window.OrdPrWorkbench.render(); }, 'rehearsal-matrix': renderRehearsalMatrix, 'agent-guardrails': renderAgentGuardrails, 'op-diff-evolog': renderOpDiffEvolog, 'key-trust-blame': renderKeyTrustBlame, 'hosted-policy-gates': renderHostedPolicy };
+    if (map[viewName]) map[viewName]();
   }
   function renderAll() {
     renderConflictResolver(); renderGitBridge(); renderOfflineProofs(); renderActionLog();
-    renderRehearsalMatrix(); renderAgentGuardrails(); renderOpDiffEvolog();
-    renderKeyTrustBlame(); renderHostedPolicy(); renderCliDrawer();
+    renderRehearsalMatrix(); renderAgentGuardrails(); renderOpDiffEvolog(); renderKeyTrustBlame(); renderHostedPolicy(); renderCliDrawer();
+    if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state);
   }
   if (shellBus.store) shellBus.store.init(state, { recordActionLogEntry: recordActionLogEntry, renderView: renderViewByName });
-  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, getRepoId: function () { return state.repoId; }, getState: function () { return state; }, cliEnvelope: cliEnvelope, renderRehearsalMatrix: renderRehearsalMatrix, renderOfflineProofs: renderOfflineProofs, renderGitBridge: renderGitBridge };
-  wireEvents();
-  renderAll();
-  if (window.location.hash) {
-    applyHashRoute(window.location.hash);
-  } else if (VIEW_TITLES[state.activeView]) {
-    document.title = VIEW_TITLES[state.activeView];
+  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, getRepoId: function () { return state.repoId; }, getState: function () { return state; }, cliEnvelope: cliEnvelope, renderRehearsalMatrix: renderRehearsalMatrix, renderOfflineProofs: renderOfflineProofs, renderGitBridge: renderGitBridge, refreshIndicators: function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } };
+  var mainEl = document.getElementById('main-content');
+  if (mainEl) {
+    var syncAfterUi = function () { Promise.resolve().then(function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); }); };
+    mainEl.addEventListener('click', syncAfterUi); mainEl.addEventListener('change', syncAfterUi);
   }
+  wireEvents(); renderAll();
+  if (shellBus.registerAppBaseline) { shellBus.registerAppBaseline(state.repoId, state.activeWorkspaceName || 'default', state); shellBus.updateHeaderIndicators(state); }
+  if (window.location.hash) applyHashRoute(window.location.hash);
+  else if (VIEW_TITLES[state.activeView]) document.title = VIEW_TITLES[state.activeView];
 })();

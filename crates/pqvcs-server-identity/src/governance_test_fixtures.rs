@@ -16,7 +16,6 @@ use crate::identity_v2::{self, PRINCIPAL_SERVICE};
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::id::AuthorityDomainId;
 use pqvcs_wire::policy::Voter;
-#[allow(dead_code)]
 mod e {
     use pqvcs_wire::wire::{ALG_STRICT, PROFILE_STRICT_ID};
 

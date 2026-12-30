@@ -3,8 +3,15 @@
 pub mod client;
 #[cfg(test)]
 mod client_tests;
+pub mod prompts;
+#[cfg(test)]
+mod prompts_tests;
 pub mod protocol;
+pub mod resources;
+#[cfg(test)]
+mod resources_tests;
 pub mod server;
 pub mod tools;
+mod tools_context;
 #[cfg(test)]
 mod tools_tests;

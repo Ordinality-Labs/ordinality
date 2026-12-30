@@ -2,7 +2,10 @@ use std::cell::Cell;
 use std::io;
 use std::rc::Rc;
 
-use super::*;
+use super::{
+    empty_marker, fs, marker_path, store, write_marker, GitSyncRecord, HeadState, ObjectFormat,
+    Scratch,
+};
 use pqvcs_cli_git::git::atomic_write::TestRenameHookGuard;
 
 #[test]

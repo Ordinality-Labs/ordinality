@@ -7,7 +7,16 @@ import unittest
 from pathlib import Path
 
 try:
-    from docs.prototypes.prototype_audit import SUITE_CLUTTER_PATTERNS, audit_walkthrough_pages
+    from docs.prototypes.prototype_audit import (
+        SUITE_CLUTTER_PATTERNS,
+        audit_control_border_contrast,
+        audit_target_size_rules,
+        audit_token_contrast,
+        audit_walkthrough_pages,
+        contrast_ratio,
+        discover_prototype_files,
+        is_core_view_covered,
+    )
     from docs.prototypes.prototype_dag_viewer_audit import audit_html_dag_viewer
     from docs.prototypes.prototype_content_audit import (
         audit_cli_commands,
@@ -15,13 +24,27 @@ try:
         extract_ord_commands_from_text,
     )
 except ModuleNotFoundError:
-    from prototype_audit import SUITE_CLUTTER_PATTERNS, audit_walkthrough_pages  # type: ignore[import-not-found,no-redef]
+    from prototype_audit import (  # type: ignore[import-not-found,no-redef]
+        SUITE_CLUTTER_PATTERNS,
+        audit_control_border_contrast,
+        audit_target_size_rules,
+        audit_token_contrast,
+        audit_walkthrough_pages,
+        contrast_ratio,
+        discover_prototype_files,
+        is_core_view_covered,
+    )
     from prototype_dag_viewer_audit import audit_html_dag_viewer  # type: ignore[import-not-found,no-redef]
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         audit_cli_commands,
         audit_distribution_honesty,
         extract_ord_commands_from_text,
     )
+
+try:
+    from docs.prototypes.test_prototype_site_audit import PrototypeSiteAuditTest  # noqa: F401
+except ModuleNotFoundError:
+    from test_prototype_site_audit import PrototypeSiteAuditTest  # type: ignore[import-not-found,no-redef]  # noqa: F401
 
 
 PROTOTYPES_DIR = Path(__file__).resolve().parent
@@ -163,6 +186,7 @@ class PrototypeAuditParityTest(unittest.TestCase):
         self.assertEqual(shipped["focus_error_count"], 0)
         self.assertEqual(shipped["contrast_error_count"], 0)
         self.assertEqual(shipped["token_error_count"], 0)
+        self.assertEqual(shipped["aria_error_count"], 0)
         self.assertEqual(shipped["a11y_error_count"], 0)
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -189,6 +213,217 @@ class PrototypeAuditParityTest(unittest.TestCase):
             self.assertGreaterEqual(bad_report["focus_error_count"], 1)
             self.assertGreaterEqual(bad_report["token_error_count"], 2)
             self.assertGreaterEqual(bad_report["a11y_error_count"], 1)
+
+    def test_html_dag_viewer_rejects_svg_dark_contrast_and_role_img_interactive_children(self) -> None:
+        shipped_assets = (
+            PROTOTYPES_DIR.parents[1]
+            / "crates"
+            / "pqvcs-cli-inspect"
+            / "src"
+            / "commands"
+            / "log_export_html"
+            / "assets.rs"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            bad_html = tmp / "log_export_html.rs"
+            bad_html.write_text(
+                'const LANE_COLORS: [&str; 2] = ["#1e293b", "#059669"];\n'
+                'const RUN_ACCENTS: [&str; 2] = ["#9a3412", "#facc15"];\n'
+                'let s = "<svg id=\\"dag-svg\\" role=\\"img\\" aria-label=\\"DAG\\">";\n'
+                'let n = "<g class=\\"dag-node\\" tabindex=\\"0\\" role=\\"button\\">";\n',
+                encoding="utf-8",
+            )
+            report = audit_html_dag_viewer(
+                SUITE_CLUTTER_PATTERNS, assets_rs=shipped_assets, html_rs=bad_html
+            )
+            self.assertFalse(report["passed"])
+            # LANE_COLORS[0] fails dark --bg, RUN_ACCENTS[0] fails dark --bg, RUN_ACCENTS[1] fails white pill text.
+            self.assertGreaterEqual(report["contrast_error_count"], 3, report["contrast_errors"])
+            joined_contrast = "\n".join(report["contrast_errors"])  # type: ignore[arg-type]
+            self.assertIn("LANE_COLORS[0]", joined_contrast)
+            self.assertIn("RUN_ACCENTS[0]", joined_contrast)
+            self.assertIn("RUN_ACCENTS[1]", joined_contrast)
+            self.assertEqual(report["aria_error_count"], 1, report["aria_errors"])
+            self.assertIn('role="img"', report["aria_errors"][0])  # type: ignore[index]
+
+    def test_html_dag_viewer_rejects_low_opacity_dimming_and_clipped_narrow_reflow(self) -> None:
+        shipped_assets = (
+            PROTOTYPES_DIR.parents[1]
+            / "crates"
+            / "pqvcs-cli-inspect"
+            / "src"
+            / "commands"
+            / "log_export_html"
+            / "assets.rs"
+        )
+        shipped_html = (
+            PROTOTYPES_DIR.parents[1]
+            / "crates"
+            / "pqvcs-cli-inspect"
+            / "src"
+            / "commands"
+            / "log_export_html.rs"
+        )
+        base_assets_text = shipped_assets.read_text(encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            regressed_assets = tmp / "assets.rs"
+            regressed_text = base_assets_text.replace(
+                ".dag-edge.lineage-dimmed { opacity: 0.22; }",
+                ".dag-node.lineage-dimmed, .dag-edge.lineage-dimmed { opacity: 0.22; }",
+            ).replace(
+                ".dag-edge.dimmed, .run-cluster.dimmed { opacity: 0.14; }",
+                ".dag-node.dimmed, .dag-edge.dimmed, .run-cluster.dimmed { opacity: 0.14; }",
+            ).replace(
+                "max-height: calc(100% - 28px); overflow-y: auto;",
+                "",
+            ).replace(
+                "grid-template-rows: minmax(280px, auto) auto; height: auto; min-height: 100%; overflow: visible;",
+                "grid-template-rows: 1fr 260px;",
+            )
+            regressed_assets.write_text(regressed_text, encoding="utf-8")
+            report = audit_html_dag_viewer(
+                SUITE_CLUTTER_PATTERNS, assets_rs=regressed_assets, html_rs=shipped_html
+            )
+            self.assertFalse(report["passed"])
+            joined_a11y = "\n".join(report["a11y_errors"])  # type: ignore[arg-type]
+            self.assertIn("opacity: 0.22", joined_a11y)
+            self.assertIn("opacity: 0.14", joined_a11y)
+            self.assertIn(".shortcut-guide must declare max-height and overflow-y: auto", joined_a11y)
+            self.assertIn("grid-template-rows: 1fr 260px", joined_a11y)
+            self.assertIn("overflow: visible", joined_a11y)
+
+    def test_auto_discovery_passive_panel_and_checkbox_target_size_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "b.css").write_text("", encoding="utf-8")
+            (tmp / "a.css").write_text("", encoding="utf-8")
+            (tmp / "z.js").write_text("", encoding="utf-8")
+            (tmp / "m.js").write_text("", encoding="utf-8")
+            self.assertEqual(discover_prototype_files(tmp, "*.css"), ("a.css", "b.css"))
+            self.assertEqual(discover_prototype_files(tmp, "*.js"), ("m.js", "z.js"))
+
+        good_tokens = ":root { --target-size-min: 24px; }\n"
+        base_styles = (
+            ".code-line-picker { min-width: var(--target-size-min); min-height: var(--target-size-min); }\n"
+            ".json-field-btn { min-height: var(--target-size-min); }\n"
+            ".meta-value-btn { min-width: var(--target-size-min); min-height: var(--target-size-min); }\n"
+            ".meta-link { min-width: var(--target-size-min); min-height: var(--target-size-min); }\n"
+        )
+        shrunk_checkbox_css = (
+            base_styles
+            + '.pr-option-label input[type="checkbox"] { width: 15px; height: 15px; }\n'
+            + ".hunk-select-checkbox { width: 14px; height: 14px; }\n"
+        )
+        errors = audit_target_size_rules(good_tokens, shrunk_checkbox_css)
+        joined = "\n".join(errors)
+        self.assertEqual(len(errors), 4, errors)
+        self.assertIn('.pr-option-label input[type="checkbox"]', joined)
+        self.assertIn(".hunk-select-checkbox", joined)
+
+        fixed_checkbox_css = (
+            base_styles
+            + '.pr-option-label input[type="checkbox"] { width: var(--target-size-min, 24px); height: var(--target-size-min, 24px); }\n'
+            + ".hunk-select-checkbox { width: var(--target-size-min, 24px); height: var(--target-size-min, 24px); }\n"
+        )
+        self.assertEqual(audit_target_size_rules(good_tokens, fixed_checkbox_css), [])
+
+        # Scoped and compound selector overrides below 24px must be rejected regardless of order.
+        override_css = (
+            "#view-offline-proofs .json-field-btn { min-height: 20px; }\n"
+            + base_styles
+            + ".meta-link.meta-link-secondary { height: 18px; }\n"
+            + "#proof-detail-meta .meta-value-btn { min-width: 16px; }\n"
+            + ".meta-link svg { width: 12px; height: 12px; }\n"
+        )
+        override_errors = audit_target_size_rules(good_tokens, override_css)
+        joined_overrides = "\n".join(override_errors)
+        self.assertEqual(len(override_errors), 3, override_errors)
+        self.assertIn("#view-offline-proofs .json-field-btn", joined_overrides)
+        self.assertIn("20px", joined_overrides)
+        self.assertIn(".meta-link.meta-link-secondary", joined_overrides)
+        self.assertIn("18px", joined_overrides)
+        self.assertIn("#proof-detail-meta .meta-value-btn", joined_overrides)
+        self.assertIn("16px", joined_overrides)
+
+        # Missing metadata rules must be rejected.
+        missing_meta_css = (
+            ".code-line-picker { min-width: var(--target-size-min); min-height: var(--target-size-min); }\n"
+            ".json-field-btn { min-height: var(--target-size-min); }\n"
+        )
+        missing_meta_errors = audit_target_size_rules(good_tokens, missing_meta_css)
+        joined_missing = "\n".join(missing_meta_errors)
+        self.assertIn(".meta-value-btn", joined_missing)
+        self.assertIn(".meta-link", joined_missing)
+
+        # Passive data-view-panel without interactive controls or JS binding must fail.
+        passive_panel = '<section data-view-panel="pr-workbench"><div id="pr-workbench-root"></div></section>'
+        self.assertFalse(is_core_view_covered("pr-workbench", 'data-view-panel="pr-workbench"', passive_panel, ""))
+        self.assertFalse(
+            is_core_view_covered(
+                "pr-workbench",
+                'data-view-panel="pr-workbench"',
+                passive_panel,
+                "var el = document.getElementById('pr-workbench-root'); el.textContent = 'static';",
+            )
+        )
+        self.assertTrue(
+            is_core_view_covered(
+                "pr-workbench",
+                'data-view-panel="pr-workbench"',
+                passive_panel,
+                "var el = document.getElementById('pr-workbench-root'); el.innerHTML = '<button>Merge</button>';",
+            )
+        )
+
+    def test_workbench_control_border_contrast_audit_and_regressions(self) -> None:
+        tokens_path = PROTOTYPES_DIR / "tokens.css"
+        tokens_text = tokens_path.read_text(encoding="utf-8")
+        extensions_text = (PROTOTYPES_DIR / "workbench-extensions.css").read_text(encoding="utf-8")
+
+        # --control-border meets WCAG 2.2 SC 1.4.11 (>= 3.0:1) on light surfaces.
+        token_report = audit_token_contrast(
+            tokens_path,
+            pairs=(
+                ("--control-border", "--surface", 3.0),
+                ("--control-border", "--panel", 3.0),
+                ("--control-border", "--canvas", 3.0),
+            ),
+        )
+        self.assertTrue(token_report["passed"], token_report)
+        self.assertEqual(token_report["error_count"], 0)
+        self.assertAlmostEqual(contrast_ratio("#64748B", "#F7F9FB"), 4.51, places=2)
+        self.assertAlmostEqual(contrast_ratio("#64748B", "#FFFFFF"), 4.76, places=2)
+        self.assertAlmostEqual(contrast_ratio("#64748B", "#F8FAFC"), 4.55, places=2)
+
+        # Shipped workbench-extensions.css passes control border contrast checks
+        # and does not flag static containers using var(--border).
+        self.assertEqual(audit_control_border_contrast(tokens_text, extensions_text), [])
+
+        # Reverting any of the three interactive selectors to var(--border-strong) must fail.
+        for selector in (".pr-comments-input", ".wc-ref-input", ".wc-history-popover"):
+            block_start = extensions_text.index(f"{selector} {{")
+            block_end = extensions_text.index("}", block_start)
+            bad_block = extensions_text[block_start:block_end].replace(
+                "var(--control-border)", "var(--border-strong)", 1
+            )
+            regressed_css = extensions_text[:block_start] + bad_block + extensions_text[block_end:]
+            errors = audit_control_border_contrast(tokens_text, regressed_css)
+            self.assertGreaterEqual(len(errors), 3, f"expected contrast failure for {selector}: {errors}")
+            self.assertTrue(all(selector in err for err in errors), errors)
+            self.assertTrue(all("--border-strong" in err for err in errors), errors)
+
+        # Static containers on var(--border) must never be flagged.
+        static_only = (
+            ".pr-comments-panel { border: 1px solid var(--border); }\n"
+            ".rehearsal-plan-box { border: 1px solid var(--border); }\n"
+            ".pr-comments-input { border: 1px solid var(--control-border); }\n"
+            ".wc-ref-input { border: 1px solid var(--control-border); }\n"
+            ".wc-history-popover { border: 1px solid var(--control-border); }\n"
+        )
+        self.assertEqual(audit_control_border_contrast(tokens_text, static_only), [])
 
 
 if __name__ == "__main__":

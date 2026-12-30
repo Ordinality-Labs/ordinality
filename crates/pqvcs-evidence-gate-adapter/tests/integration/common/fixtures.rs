@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use super::{freeze, sha};
 
 use pqvcs_server_qualification::conformance_index::{

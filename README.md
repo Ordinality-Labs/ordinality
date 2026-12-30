@@ -37,7 +37,7 @@ human reconstruct it from pull requests.
 
 - **Project website:** Visit [https://ordinality.dev/](https://ordinality.dev/) for the product overview, interactive platform quickstart (`/try/`), documentation index (`/docs/`), and preview status (`/status/`).
 - **Runnable local sandbox:** Run [`examples/parallel-agents-demo/`](examples/parallel-agents-demo/) (`bash examples/parallel-agents-demo/run.sh`) to test parallel `ord workspace` runs, reusable `agent.profile.<name>.*` guardrails, out-of-scope refusal with zero Git mutations, offline `.ocp` proof verification, and `ord undo --run` inside a disposable directory.
-- **Hosted docs and interactive walkthrough:** Browse the searchable documentation site at [https://ordinality-labs.github.io/ordinality/](https://ordinality-labs.github.io/ordinality/), launch the interactive browser walkthrough at [https://ordinality-labs.github.io/ordinality/prototypes/](https://ordinality-labs.github.io/ordinality/prototypes/) (no install), or open [`docs/prototypes/index.html`](docs/prototypes/index.html) offline (`python3 -m http.server 8765 --directory docs/prototypes`). The prototype is a self-contained static HTML/CSS/JS app backed by simulated local fixtures with zero external requests and no backend or daemon.
+- **Documentation and offline interactive walkthrough:** Browse the in-repo documentation index at [`docs/SUMMARY.md`](docs/SUMMARY.md) (under [`docs/`](docs/)), or launch the interactive browser walkthrough offline from [`docs/prototypes/index.html`](docs/prototypes/index.html) (`python3 -m http.server 8765 --directory docs/prototypes`). The prototype is a self-contained static HTML/CSS/JS app backed by simulated local fixtures with zero external requests and no backend or daemon.
 - **Five-minute proof demo:** Follow [`docs/guides/five-minute-demo.md`](docs/guides/five-minute-demo.md) to run the automated proof creation, out-of-scope refusal, and zero-network offline verification walkthrough on Linux, macOS, or Windows.
 
 ## How it works
@@ -104,13 +104,9 @@ Tagged GitHub Releases and `v0.1.0-preview.N` prereleases publish `ord-<tag>-<ta
 - **macOS:** Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin` (`.tar.gz`; ad-hoc signed / unsigned—not Apple Developer signed or notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security)
 - **Windows:** `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` (`.zip`)
 
-### Homebrew (macOS and Linux)
+### Homebrew (numbered stable releases only)
 
-```console
-brew tap Ordinality-Labs/tap
-brew install ordinality
-ordinality version --json
-```
+Homebrew installation via `Ordinality-Labs/tap` (`brew tap Ordinality-Labs/tap && brew install ordinality`) is reserved for numbered stable releases published by `.github/workflows/release.yml` and is not populated for `v0.1.0-preview.N` prereleases. For the `0.1.0` early developer preview, use the prebuilt GitHub Release archives above, the collision-aware installer scripts, the GHCR evaluation container, or a local Cargo source build.
 
 ### Collision-aware installer scripts (Linux, macOS, and Windows)
 
@@ -155,14 +151,14 @@ VS Code Dev Containers and GitHub Codespaces users can open `.devcontainer/devco
 
 ## Command overview
 
-The `ord` CLI ships 55 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
+The `ord` CLI ships 59 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
 
 | Workflow group | Key commands |
 | --- | --- |
 | **Repository & everyday workflow** | `ord init`, `ord clone`, `ord fetch`, `ord pull`, `ord push`, `ord workspace`, `ord status`, `ord diff`, `ord save`, `ord branch`, `ord switch`, `ord stash`, `ord tag`, `ord restore`, `ord shelve`, `ord apply`, `ord undo`, `ord redo` |
-| **History editing & conflicts** | `ord describe`, `ord squash`, `ord absorb`, `ord fix`, `ord split`, `ord abandon`, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, `ord resolve` |
+| **History editing & conflicts** | `ord describe`, `ord squash`, `ord absorb`, `ord fix`, `ord split`, `ord abandon`, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, `ord resolve`, `ord edit`, `ord next`, `ord prev` |
 | **Agent control, proofs & keys** | `ord agent`, `ord proof`, `ord bundle`, `ord verify`, `ord provenance`, `ord who`, `ord key` |
-| **Inspection & Git colocation** | `ord show`, `ord range-diff`, `ord log`, `ord evolog`, `ord op`, `ord file`, `ord blame`, `ord bisect`, `ord git`, `ord pr`, `ord rehearse` |
+| **Inspection & Git colocation** | `ord context`, `ord show`, `ord range-diff`, `ord log`, `ord evolog`, `ord op`, `ord file`, `ord blame`, `ord bisect`, `ord git`, `ord pr`, `ord rehearse` |
 | **Maintenance & diagnostics** | `ord gc`, `ord clean`, `ord doctor`, `ord config`, `ord version`, `ord completions`, `ord bugreport` |
 
 > **Self-hosted governance controls (hidden from default `ord --help`):**
@@ -172,7 +168,7 @@ The `ord` CLI ships 55 visible commands across five workflow groups (see the ful
 
 - **Local-first preview only:** The default `ord` preview has no background daemon, no hosted network calls, no multi-user landing service, and no numbered stable release, crates.io package, or GitHub Marketplace listing. An opt-in self-hosted single-tenant governance appliance is packaged separately in [`deploy/appliance/README.md`](deploy/appliance/README.md) (for use with `--features hosted-client` builds); it is an early preview self-hosted deployment, not a hosted multi-tenant SaaS or production-certified service. File formats are drafts and not frozen.
 - **Unverified Git metadata & cooperative local attribution:** Git author/committer identities are unverified claims; Ordinality verifies signed operations and Git bridge mappings. Device keys are software keys protected by OS filesystem permissions and disk encryption, not hardware-backed keys.
-- **Signer backends (`pqvcs-sign`):** Standard prebuilt release archives, Homebrew packages, the GHCR evaluation container, `actions/sign`, and `--from-source --with-sign` installers include `https-transport` out of the box (`"https_transport": true` in `pqvcs-sign --version --json`). Air-gapped `pqvcs-sign-offline` release archives, `ORD_OFFLINE_ONLY=true` container builds, and default `cargo build -p pqvcs-sign` builds remain strictly zero-network (`"https_transport": false`; pass `--oidc-jwks` or `--offline` for offline OIDC verification). `pqvcs-sign` supports local software keys, native OS keychain storage (macOS Keychain, Linux Secret Service, Windows Credential Manager), opt-in native PKCS#11 module loading (`cryptoki`, requires `--features pkcs11`) and external helper bridges (`PQVCS_PKCS11_HELPER`), and native HTTPS cloud KMS signers (AWS KMS SigV4, GCP KMS, Azure Key Vault) plus custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`). No hosted public transparency log service is operated by default.
+- **Signer backends (`pqvcs-sign`):** Standard prebuilt release archives, Homebrew packages for numbered stable releases, the GHCR evaluation container, `actions/sign`, and `--from-source --with-sign` installers include `https-transport` out of the box (`"https_transport": true` in `pqvcs-sign --version --json`). Air-gapped `pqvcs-sign-offline` release archives, `ORD_OFFLINE_ONLY=true` container builds, and default `cargo build -p pqvcs-sign` builds remain strictly zero-network (`"https_transport": false`; pass `--oidc-jwks` or `--offline` for offline OIDC verification). `pqvcs-sign` supports local software keys, native OS keychain storage (macOS Keychain, Linux Secret Service, Windows Credential Manager), opt-in native PKCS#11 module loading (`cryptoki`, requires `--features pkcs11`) and external helper bridges (`PQVCS_PKCS11_HELPER`), and native HTTPS cloud KMS signers (AWS KMS SigV4, GCP KMS, Azure Key Vault) plus custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`). No hosted public transparency log service is operated by default.
 - **No compliance or certification claims:** Neither the default composite profile (ML-DSA-87 + ECDSA P-384, RFC 10073) nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated build or cryptographic certification is offered.
 - **CI & release platforms:** Native source builds are validated continuously in CI on Linux (`x86_64`), Windows (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`, `macos-15`). Tagged releases and `v0.1.0-preview.N` prereleases publish archives for all 6 Linux, macOS, and Windows targets; macOS binaries are ad-hoc signed / unsigned and not Apple Developer notarized.
 

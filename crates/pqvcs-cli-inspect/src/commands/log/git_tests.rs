@@ -2,12 +2,17 @@ use pqvcs_cli_git::git::{colocate, mapping};
 use pqvcs_kernel::git::{
     git_object_id, GitCommitRecord, GitObjectType, HeadState, ObjectFormat, Origin,
 };
-use pqvcs_kernel::history::ChangeId;
-use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::{encoding::Canonical, history::ChangeId, record::op_type, store::ObjectStore};
 
-use super::*;
-use crate::ops::record;
-use crate::ops::test_support::{fixture, init, revision, view, Fixture};
+use super::{
+    hex_prefix, log, Change, DiffFilter, GitSyncRecord, GraphStyleArg, Listing, LogArgs, LogFormat,
+    LogTemplate, ObjectId, OpsQuery, RenderOptions, Repo, RevisionQuery, RowDecorations,
+    RunContext, View, HEX_PREFIX, MIN_UNIQUE_PREFIX,
+};
+use crate::ops::{
+    record,
+    test_support::{fixture, init, revision, view, Fixture},
+};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -24,10 +29,7 @@ fn store_commit(
 }
 
 fn hostile_commit_body() -> Vec<u8> {
-    let mut body = b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor ".to_vec();
-    body.extend_from_slice(b"Bad \x1bName <bad@example.invalid> 0 +0000\ncommitter ");
-    body.extend_from_slice(b"C\xffD <cd@example.invalid> 0 +0000\n\nmessage\n");
-    body
+    b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Bad \x1bName <bad@example.invalid> 0 +0000\ncommitter C\xffD <cd@example.invalid> 0 +0000\n\nmessage\n".to_vec()
 }
 
 fn plain_commit_body(message: &str) -> Vec<u8> {
@@ -62,12 +64,16 @@ fn base_query<'a>(limit: usize) -> RevisionQuery<'a> {
         stat: false,
         name_status: false,
         patch: false,
+        no_patch: false,
         patch_mode: super::super::diff::PatchRenderMode::Raw,
+        whitespace: pqvcs_cli_engine::commands::diff_core::WhitespaceOptions::default(),
         reverse: false,
         follow: false,
         find_renames: None,
+        show_signature: false,
         json: false,
         paths: &[],
+        line_ranges: &[],
     }
 }
 
@@ -903,9 +909,13 @@ fn colocated_log_json_shares_mapping_cache_and_ops_json_skips_full_load() {
         stat: false,
         name_status: false,
         patch: false,
+        whitespace: crate::commands::diff::DiffWhitespaceArgs::default(),
+        no_patch: false,
+        line_ranges: vec![],
         reverse: false,
         follow: false,
         find_renames: None,
+        show_signature: false,
         paths: vec![],
     };
     mapping::reset_cache_read_counts();
@@ -923,7 +933,7 @@ fn colocated_log_json_shares_mapping_cache_and_ops_json_skips_full_load() {
     let rev_json = String::from_utf8(stdout.take_bytes()).unwrap();
     assert!(
         rev_json.contains(r#""remotes":["origin/main"]"#),
-        "expected remote branch metadata in JSON output: {rev_json}"
+        "{rev_json}"
     );
 
     // 2. `ord log --ops --json` skips full Mapping decoding and skips the stale-Git check completely.
@@ -933,21 +943,10 @@ fn colocated_log_json_shares_mapping_cache_and_ops_json_skips_full_load() {
     };
     mapping::reset_cache_read_counts();
     log(&ops_args, &ctx).unwrap();
-    assert_eq!(
-        mapping::full_cache_read_count(),
-        0,
-        "colocated `ord log --ops --json` must not decode full mapping-cache"
-    );
-    assert_eq!(
-        mapping::header_cache_read_count(),
-        0,
-        "colocated `ord log --ops --json` must skip the stale-Git check and header read"
-    );
+    assert_eq!(mapping::full_cache_read_count(), 0);
+    assert_eq!(mapping::header_cache_read_count(), 0);
     let ops_json = String::from_utf8(stdout.take_bytes()).unwrap();
-    assert!(
-        ops_json.contains(r#""mode":"operations""#),
-        "expected operations mode in JSON output: {ops_json}"
-    );
+    assert!(ops_json.contains(r#""mode":"operations""#), "{ops_json}");
 
     // Strictly read-only: mapping-cache bytes are untouched.
     assert_eq!(std::fs::read(&cache_path).unwrap(), cache_before);

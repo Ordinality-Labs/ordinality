@@ -22,8 +22,10 @@ pub(super) struct RefreshOutcome {
     pub(super) base_ref: String,
     pub(super) stack_updated: bool,
     pub(super) proof_digest: Option<String>,
+    pub(super) provenance_updated: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_sync_dry_run(
     ctx: &RunContext,
     target: &ForgeTarget,
@@ -31,6 +33,7 @@ pub(super) fn render_sync_dry_run(
     trunk: &str,
     stack: &[(String, String)],
     will_push: bool,
+    refresh_provenance: bool,
 ) -> Result<(), CliError> {
     if ctx.is_json() {
         let branches: Vec<Json> = stack
@@ -49,6 +52,7 @@ pub(super) fn render_sync_dry_run(
             ("trunk", Json::text(trunk)),
             ("dry_run", Json::Bool(true)),
             ("push", Json::Bool(will_push)),
+            ("refresh_provenance", Json::Bool(refresh_provenance)),
             ("stack_branches", Json::Array(branches)),
             ("pruned_branches", Json::Array(Vec::new())),
             ("rebased_branches", Json::Array(Vec::new())),
@@ -89,6 +93,15 @@ pub(super) fn render_sync_dry_run(
                     style.warning("Would check"),
                     super::render::style_branch(style, head),
                     super::render::style_branch(style, base)
+                );
+            }
+            if refresh_provenance {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    style.dim(
+                        "Would refresh verified provenance summaries on open pull/merge requests."
+                    )
                 );
             }
         }
@@ -134,6 +147,7 @@ pub(super) fn render_sync_output(
                         "proof_digest",
                         r.proof_digest.as_deref().map_or(Json::Null, Json::text),
                     ),
+                    ("provenance_updated", Json::Bool(r.provenance_updated)),
                 ])
             })
             .collect();
@@ -188,7 +202,11 @@ pub(super) fn render_sync_output(
                 crate::display::escape(trunk.as_bytes())
             ))
         );
-        if pruned.is_empty() && rebased.is_empty() && retargeted.is_empty() && refreshed.is_empty()
+        if pruned.is_empty()
+            && rebased.is_empty()
+            && pushed.is_empty()
+            && retargeted.is_empty()
+            && refreshed.is_empty()
         {
             let _ = writeln!(out, "{}", style.ok("  Stack is already up to date."));
         }
@@ -235,19 +253,24 @@ pub(super) fn render_sync_output(
             );
         }
         for item in refreshed {
-            let proof_part = match &item.proof_digest {
-                Some(digest) => format!(
-                    " {}",
-                    style.dim(&format!(
-                        "[proof: {}]",
-                        crate::display::escape(digest.as_bytes())
-                    ))
-                ),
-                None => String::new(),
+            let mut tags = Vec::new();
+            if item.provenance_updated {
+                tags.push("[provenance]".to_owned());
+            }
+            if let Some(digest) = &item.proof_digest {
+                tags.push(format!(
+                    "[proof: {}]",
+                    crate::display::escape(digest.as_bytes())
+                ));
+            }
+            let suffix = if tags.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", style.dim(&tags.join(" ")))
             };
             let _ = writeln!(
                 out,
-                "{} {} ({}) description{proof_part}",
+                "{} {} ({}) description{suffix}",
                 style.ok("  refreshed"),
                 super::render::style_pr_id(style, target.kind.short_label(), item.number),
                 super::render::style_branch(style, &item.head_ref)

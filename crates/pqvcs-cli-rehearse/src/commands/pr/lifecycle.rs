@@ -15,9 +15,9 @@ use super::{resolve_target_releasing_lock, summary_to_json, ForgeOverrideArgs, R
 use crate::display::escape;
 use crate::error::CliError;
 use crate::forge::{
-    adapter_for, validate_branch_name, validate_handle, validate_label_name, validate_milestone,
-    validate_pr_number, CloseChangeRequest, EditChangeRequest, PlannedForgeOp, ReadyChangeRequest,
-    ReopenChangeRequest,
+    adapter_for, require_capability, validate_branch_name, validate_handle, validate_label_name,
+    validate_milestone, validate_pr_number, CloseChangeRequest, EditChangeRequest, PlannedForgeOp,
+    ReadyChangeRequest, ReopenChangeRequest,
 };
 use crate::json::{self, Json};
 use crate::repo::LockMode;
@@ -172,7 +172,7 @@ pub(super) fn checkout(args: &PrCheckoutArgs, ctx: &RunContext) -> Result<(), Cl
         PlannedForgeOp::Checkout {
             number: args.number,
         },
-    );
+    )?;
 
     let mut colocated_synced = false;
     let mut warnings: Vec<String> = Vec::new();
@@ -303,6 +303,7 @@ pub(super) fn edit(args: &PrEditArgs, ctx: &RunContext) -> Result<(), CliError> 
     let overrides = args.overrides.to_overrides();
     let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
     let adapter = adapter_for(target.kind);
+    require_capability(target.kind, adapter.capabilities().edit, "pr edit")?;
     let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
     let request = EditChangeRequest {
         number,
@@ -318,12 +319,21 @@ pub(super) fn edit(args: &PrEditArgs, ctx: &RunContext) -> Result<(), CliError> 
         milestone: args.milestone.clone(),
         web: args.web,
     };
-    let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Edit(&request));
+    let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Edit(&request))?;
 
     let url = if args.dry_run {
         String::new()
     } else {
-        adapter.edit(&target, &request)?.url
+        let repo_dir = ctx.discover_repo_dir()?;
+        let summary = format!(
+            "{} #{} in {} [{}]",
+            target.kind.short_label(),
+            number,
+            target.repo_arg(),
+            planned_cmd.join(" "),
+        );
+        let approval = ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr edit", &summary)?;
+        adapter.edit(&target, &request, &approval)?.url
     };
 
     if ctx.is_json() {
@@ -383,10 +393,20 @@ pub(super) fn close(args: &PrCloseArgs, ctx: &RunContext) -> Result<(), CliError
         comment: args.comment.clone(),
         delete_branch: args.delete_branch,
     };
-    let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Close(&request));
+    let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Close(&request))?;
 
     if !args.dry_run {
-        adapter.close(&target, &request)?;
+        let repo_dir = ctx.discover_repo_dir()?;
+        let summary = format!(
+            "{} #{} in {} [{}]",
+            target.kind.short_label(),
+            number,
+            target.repo_arg(),
+            planned_cmd.join(" "),
+        );
+        let approval =
+            ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr close", &summary)?;
+        adapter.close(&target, &request, &approval)?;
     }
 
     if ctx.is_json() {
@@ -440,10 +460,20 @@ pub(super) fn reopen(args: &PrReopenArgs, ctx: &RunContext) -> Result<(), CliErr
         number,
         comment: args.comment.clone(),
     };
-    let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Reopen(&request));
+    let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Reopen(&request))?;
 
     if !args.dry_run {
-        adapter.reopen(&target, &request)?;
+        let repo_dir = ctx.discover_repo_dir()?;
+        let summary = format!(
+            "{} #{} in {} [{}]",
+            target.kind.short_label(),
+            number,
+            target.repo_arg(),
+            planned_cmd.join(" "),
+        );
+        let approval =
+            ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr reopen", &summary)?;
+        adapter.reopen(&target, &request, &approval)?;
     }
 
     if ctx.is_json() {
@@ -491,15 +521,26 @@ pub(super) fn ready(args: &PrReadyArgs, ctx: &RunContext) -> Result<(), CliError
     let overrides = args.overrides.to_overrides();
     let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
     let adapter = adapter_for(target.kind);
+    require_capability(target.kind, adapter.capabilities().draft_toggle, "pr ready")?;
     let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
     let request = ReadyChangeRequest {
         number,
         undo: args.undo,
     };
-    let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Ready(&request));
+    let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Ready(&request))?;
 
     if !args.dry_run {
-        adapter.ready(&target, &request)?;
+        let repo_dir = ctx.discover_repo_dir()?;
+        let summary = format!(
+            "{} #{} in {} [{}]",
+            target.kind.short_label(),
+            number,
+            target.repo_arg(),
+            planned_cmd.join(" "),
+        );
+        let approval =
+            ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr ready", &summary)?;
+        adapter.ready(&target, &request, &approval)?;
     }
 
     let state_label = if args.undo { "draft" } else { "ready" };

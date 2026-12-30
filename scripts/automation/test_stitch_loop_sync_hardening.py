@@ -16,6 +16,7 @@ from unittest import mock
 
 from scripts import stitch_loop_sync as SYNC
 from scripts.automation import stitch_snapshot
+from scripts.automation.stitch_loop_sync_scip_test import StitchLoopSyncScipTest  # noqa: F401
 from scripts.automation.test_stitch_loop_sync import (
     ROOT,
     SCRIPT_PATH,
@@ -208,8 +209,8 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                 with self.assertRaisesRegex(SYNC.SyncError, "placeholder"):
                     SYNC.validate_required_env(env, dry_run=True, using_spannercg_file=False)
 
-        # STITCH_API_URL placeholder is also rejected on --update.
-        with self.assertRaisesRegex(SYNC.SyncError, "STITCH_API_URL.*placeholder"):
+        # STITCH_API_URL placeholder is also rejected on --update without recommending unsetting it.
+        with self.assertRaisesRegex(SYNC.SyncError, "STITCH_API_URL.*placeholder") as placeholder_ctx:
             SYNC.validate_required_env(
                 {
                     **base_env,
@@ -219,6 +220,8 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                 dry_run=False,
                 using_spannercg_file=False,
             )
+        self.assertNotIn("unset STITCH_API_URL", str(placeholder_ctx.exception))
+        self.assertNotIn("default Stitch API", str(placeholder_ctx.exception))
 
         # End-to-end run_sync(--update and --dry-run) fail fast before making any HTTP calls.
         with tempfile.TemporaryDirectory() as tmp:
@@ -238,6 +241,68 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                         )
                     self.assertEqual(rc, 1)
                     self.assertIn("placeholder", telemetry["error"])
+
+    def test_validate_required_env_requires_valid_https_stitch_api_url_on_update(self) -> None:
+        base_env = {
+            "SPANNERCG_PROJECT": "ordinality-spannercg",
+            "SPANNERCG_INSTANCE": "spannercg-free",
+            "SPANNERCG_REPO_ID": "Ordinality-Labs/ordinality",
+            "SPANNERCG_API_URL": "https://spannercg.ordinality.test/v1/status",
+            "SPANNERCG_ACCESS_TOKEN": "test-spannercg-token",
+            "STITCH_API_KEY": "real-stitch-key-12345",
+        }
+        # dry_run=True succeeds without STITCH_API_URL.
+        dry_cfg = SYNC.validate_required_env(base_env, dry_run=True, using_spannercg_file=False)
+        self.assertEqual(dry_cfg["STITCH_API_URL"], "")
+
+        # dry_run=False fails fast on missing or whitespace STITCH_API_URL.
+        for missing_val in (None, "", "   "):
+            with self.subTest(missing_val=missing_val):
+                env = dict(base_env) if missing_val is None else {**base_env, "STITCH_API_URL": missing_val}
+                with self.assertRaisesRegex(SYNC.SyncError, "missing STITCH_API_URL"):
+                    SYNC.validate_required_env(env, dry_run=False, using_spannercg_file=False)
+
+        # dry_run=False fails fast on non-HTTPS or hostless URLs.
+        for bad_url in (
+            "http://stitch.ordinality.test/v1/snapshots",
+            "ftp://stitch.ordinality.test/v1/snapshots",
+            "stitch.ordinality.test/v1/snapshots",
+            "https://",
+            "https:///v1/snapshots",
+        ):
+            with self.subTest(bad_url=bad_url):
+                with self.assertRaisesRegex(SYNC.SyncError, "https://"):
+                    SYNC.validate_required_env(
+                        {**base_env, "STITCH_API_URL": bad_url},
+                        dry_run=False,
+                        using_spannercg_file=False,
+                    )
+
+        # dry_run=False succeeds with a valid https:// non-placeholder URL.
+        ok_url = "https://stitch.ordinality.test/v1/snapshots"
+        ok_cfg = SYNC.validate_required_env(
+            {**base_env, "STITCH_API_URL": ok_url}, dry_run=False, using_spannercg_file=False
+        )
+        self.assertEqual(ok_cfg["STITCH_API_URL"], ok_url)
+
+        # End-to-end run_sync(--update) fails fast with zero HTTP requests when STITCH_API_URL is missing or http://.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_mini_git_repo(Path(tmp) / "repo")
+            for bad_url in ("", "http://stitch.ordinality.test/v1/snapshots"):
+                with self.subTest(run_sync_bad_url=bad_url):
+                    with (
+                        mock.patch("urllib.request.urlopen", side_effect=AssertionError("must not call HTTP")),
+                        redirect_stdout(io.StringIO()),
+                        redirect_stderr(io.StringIO()),
+                    ):
+                        rc, telemetry = SYNC.run_sync(
+                            repo_root=repo,
+                            dry_run=False,
+                            compact=True,
+                            env={**base_env, "STITCH_API_URL": bad_url},
+                        )
+                    self.assertEqual(rc, 1)
+                    self.assertIn("STITCH_API_URL", telemetry["error"])
 
     def test_bounded_polling_succeeds_after_indexing_and_stale_commit_sha(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -455,58 +520,109 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
 
 
     def test_spannercg_cli_status_json_is_normalized_and_accepted_by_dry_run(self) -> None:
-        cli_payload = {
-            "scope": "repo",
-            "version": "0.1.19",
-            "repo": {
-                "identity": {
-                    "repoId": "Ordinality-Labs/ordinality",
-                    "graphDatabase": "cg-ordinality-labs-ordinality",
+        def make_cli_payload(head_sha: str, ref_pct: float = 57.4) -> dict[str, object]:
+            return {
+                "scope": "repo",
+                "version": "0.1.19",
+                "repo": {
+                    "identity": {
+                        "repoId": "Ordinality-Labs/ordinality",
+                        "graphDatabase": "cg-ordinality-labs-ordinality",
+                    },
+                    "freshness": {
+                        "headShaShort": head_sha[:8],
+                        "headShaFull": head_sha,
+                    },
+                    "scale": {
+                        "files": 1751,
+                        "nodes": 67827,
+                        "edges": 359513,
+                    },
+                    "quality": {
+                        "refResolutionPct": ref_pct,
+                    },
+                    "status": "healthy",
                 },
-                "freshness": {
-                    "headShaShort": "fcd78a2f",
-                    "headShaFull": "fcd78a2f58eaee07e418b93142dafd5efbb3913e",
-                },
-                "scale": {
-                    "files": 1751,
-                    "nodes": 67827,
-                    "edges": 359513,
-                },
-                "quality": {
-                    "refResolutionPct": 57.4,
-                },
-                "status": "healthy",
-            },
-        }
+            }
+
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             mini_repo = _init_mini_git_repo(tmp_path / "repo")
-            cg_file = tmp_path / "spannercg-cli.json"
-            cg_file.write_text(json.dumps(cli_payload), encoding="utf-8")
+            head_sha = SYNC.resolve_commit_sha(mini_repo)
+            env = {
+                "SPANNERCG_PROJECT": "ordinality-spannercg",
+                "SPANNERCG_INSTANCE": "spannercg-free",
+                "SPANNERCG_REPO_ID": "Ordinality-Labs/ordinality",
+            }
+
+            # Matching HEAD SHA is normalized with both commit_sha and indexed_commit_sha and accepted.
+            fresh_file = tmp_path / "spannercg-cli-fresh.json"
+            fresh_file.write_text(json.dumps(make_cli_payload(head_sha, 96.8)), encoding="utf-8")
+            snapshot_file = tmp_path / "snapshot.json"
             telemetry_file = tmp_path / "telemetry.json"
-            rc, telemetry = SYNC.run_sync(
-                repo_root=mini_repo,
-                env={
-                    "SPANNERCG_PROJECT": "ordinality-spannercg",
-                    "SPANNERCG_INSTANCE": "spannercg-free",
-                    "SPANNERCG_REPO_ID": "Ordinality-Labs/ordinality",
-                },
-                dry_run=True,
-                compact=True,
-                spannercg_json=cg_file,
-                telemetry_out=telemetry_file,
-                skip_doc_drift_check=True,
-            )
+            summary_file = tmp_path / "summary.md"
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rc, telemetry = SYNC.run_sync(
+                    repo_root=mini_repo,
+                    env=env,
+                    dry_run=True,
+                    compact=True,
+                    spannercg_json=fresh_file,
+                    snapshot_out=snapshot_file,
+                    telemetry_out=telemetry_file,
+                    step_summary=summary_file,
+                    skip_doc_drift_check=True,
+                )
             self.assertEqual(rc, 0, telemetry)
             self.assertEqual(telemetry["status"], "ok")
             self.assertEqual(telemetry["spannercg_status"], "healthy")
-            self.assertEqual(telemetry["references_resolved_pct"], 57.4)
+            self.assertEqual(telemetry["references_resolved_pct"], 96.8)
+            self.assertEqual(telemetry["indexed_commit_sha"], head_sha)
+            snap_cg = json.loads(snapshot_file.read_text(encoding="utf-8"))["spannercg"]
+            self.assertEqual(snap_cg["commit_sha"], head_sha)
+            self.assertEqual(snap_cg["indexed_commit_sha"], head_sha)
+            summary_md = summary_file.read_text(encoding="utf-8")
+            self.assertIn("Indexed Commit SHA", summary_md)
+            self.assertIn(head_sha, summary_md)
 
-    def test_workflow_supports_keyless_wif_spannercg_cli_fallback(self) -> None:
-        wf_text = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "stitch-loop-sync.yml").read_text(encoding="utf-8")
-        self.assertIn("google-github-actions/auth@", wf_text)
-        self.assertIn("@google-cloud/spannercg@", wf_text)
-        self.assertIn('status_source="cli"', wf_text)
+            # Stale HEAD SHA is rejected and --wait-for-index-seconds is guarded in file mode.
+            stale_sha = "fcd78a2f58eaee07e418b93142dafd5efbb3913e"
+            stale_file = tmp_path / "spannercg-cli-stale.json"
+            stale_file.write_text(json.dumps(make_cli_payload(stale_sha, 57.4)), encoding="utf-8")
+            stderr_stale = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(stderr_stale):
+                rc_stale, tel_stale = SYNC.run_sync(
+                    repo_root=mini_repo,
+                    env=env,
+                    dry_run=True,
+                    compact=True,
+                    spannercg_json=stale_file,
+                    wait_for_index_seconds=120.0,
+                    skip_doc_drift_check=True,
+                )
+            self.assertEqual(rc_stale, 1)
+            self.assertEqual(tel_stale["status"], "error")
+            self.assertEqual(tel_stale["indexed_commit_sha"], stale_sha)
+            self.assertIn("commit_sha mismatch", tel_stale["error"])
+            self.assertIn("indexed_commit_sha mismatch", tel_stale["error"])
+            self.assertNotIn("did not become ready within", tel_stale["error"])
+            self.assertNotIn("0 attempts", tel_stale["error"])
+            self.assertIn("--wait-for-index-seconds is ignored in --spannercg-json file mode", stderr_stale.getvalue())
+
+            # Blank headShaFull is also rejected.
+            blank_file = tmp_path / "spannercg-cli-blank.json"
+            blank_file.write_text(json.dumps(make_cli_payload("   ", 57.4)), encoding="utf-8")
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rc_blank, tel_blank = SYNC.run_sync(
+                    repo_root=mini_repo,
+                    env=env,
+                    dry_run=True,
+                    compact=True,
+                    spannercg_json=blank_file,
+                    skip_doc_drift_check=True,
+                )
+            self.assertEqual(rc_blank, 1)
+            self.assertIn("commit_sha must be a non-empty string", tel_blank["error"])
 
     def test_resolve_commit_sha_fast_path_and_packed_refs_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -540,172 +656,6 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0)
         budget_ms = 120.0 if os.environ.get("ORD_AUTOMATION_PARALLEL_RUNNER") else 80.0
         self.assertLess(statistics.median(samples_ms), budget_ms, f"compact CLI sync median exceeded {budget_ms:.0f} ms (samples={samples_ms})")
-
-    @staticmethod
-    def _extract_gate_bash_script() -> str:
-        wf_text = (
-            Path(__file__).resolve().parents[2]
-            / ".github"
-            / "workflows"
-            / "stitch-loop-sync.yml"
-        ).read_text(encoding="utf-8")
-        lines = wf_text.splitlines()
-        in_gate = False
-        in_run = False
-        script_lines: list[str] = []
-        run_indent = 0
-        for line in lines:
-            if not in_gate:
-                if line.strip() == "- name: Check live sync credentials":
-                    in_gate = True
-                continue
-            if not in_run:
-                if line.strip() == "run: |":
-                    in_run = True
-                    run_indent = len(line) - len(line.lstrip())
-                continue
-            if line.strip() == "":
-                script_lines.append("")
-                continue
-            indent = len(line) - len(line.lstrip())
-            if indent <= run_indent:
-                break
-            script_lines.append(line[run_indent + 2 :])
-        assert script_lines, "failed to extract Check live sync credentials bash script"
-        return "\n".join(script_lines) + "\n"
-
-    def test_workflow_gate_fails_closed_on_schedule_dispatch_and_enforced_push(self) -> None:
-        if os.name == "nt":
-            self.skipTest("bash workflow gate execution test is POSIX-only")
-        wf_text = (
-            Path(__file__).resolve().parents[2]
-            / ".github"
-            / "workflows"
-            / "stitch-loop-sync.yml"
-        ).read_text(encoding="utf-8")
-        self.assertIn("HAS_SPANNERCG_TOKEN: ${{ secrets.SPANNERCG_ACCESS_TOKEN != '' }}", wf_text)
-        self.assertIn("ENFORCE_PUSH: ${{ vars.STITCH_SYNC_ENFORCE_PUSH || '' }}", wf_text)
-
-        gate_script = self._extract_gate_bash_script()
-        cases = (
-            (
-                "schedule_missing_all_secrets",
-                {
-                    "EVENT_NAME": "schedule",
-                    "ENFORCE_PUSH": "",
-                    "HAS_WIF_PROVIDER": "false",
-                    "HAS_WIF_SA": "false",
-                    "HAS_SPANNERCG_URL": "false",
-                    "HAS_SPANNERCG_TOKEN": "false",
-                    "HAS_STITCH_KEY": "false",
-                },
-                1,
-                "enabled=false",
-                ("SPANNERCG_API_URL", "SPANNERCG_ACCESS_TOKEN", "STITCH_API_KEY"),
-            ),
-            (
-                "workflow_dispatch_missing_spannercg_token_in_secrets_mode",
-                {
-                    "EVENT_NAME": "workflow_dispatch",
-                    "ENFORCE_PUSH": "",
-                    "HAS_WIF_PROVIDER": "false",
-                    "HAS_WIF_SA": "false",
-                    "HAS_SPANNERCG_URL": "true",
-                    "HAS_SPANNERCG_TOKEN": "false",
-                    "HAS_STITCH_KEY": "true",
-                },
-                1,
-                "enabled=false",
-                ("SPANNERCG_ACCESS_TOKEN",),
-            ),
-            (
-                "push_enforced_missing_credentials_fails_closed",
-                {
-                    "EVENT_NAME": "push",
-                    "ENFORCE_PUSH": "true",
-                    "HAS_WIF_PROVIDER": "false",
-                    "HAS_WIF_SA": "false",
-                    "HAS_SPANNERCG_URL": "true",
-                    "HAS_SPANNERCG_TOKEN": "false",
-                    "HAS_STITCH_KEY": "true",
-                },
-                1,
-                "enabled=false",
-                ("SPANNERCG_ACCESS_TOKEN",),
-            ),
-            (
-                "push_unenforced_missing_credentials_warns_and_skips",
-                {
-                    "EVENT_NAME": "push",
-                    "ENFORCE_PUSH": "",
-                    "HAS_WIF_PROVIDER": "false",
-                    "HAS_WIF_SA": "false",
-                    "HAS_SPANNERCG_URL": "false",
-                    "HAS_SPANNERCG_TOKEN": "false",
-                    "HAS_STITCH_KEY": "false",
-                },
-                0,
-                "enabled=false",
-                ("SPANNERCG_API_URL", "SPANNERCG_ACCESS_TOKEN", "STITCH_API_KEY"),
-            ),
-            (
-                "secrets_mode_complete_succeeds",
-                {
-                    "EVENT_NAME": "schedule",
-                    "ENFORCE_PUSH": "",
-                    "HAS_WIF_PROVIDER": "false",
-                    "HAS_WIF_SA": "false",
-                    "HAS_SPANNERCG_URL": "true",
-                    "HAS_SPANNERCG_TOKEN": "true",
-                    "HAS_STITCH_KEY": "true",
-                },
-                0,
-                "enabled=true",
-                (),
-            ),
-            (
-                "oidc_mode_does_not_require_spannercg_token",
-                {
-                    "EVENT_NAME": "schedule",
-                    "ENFORCE_PUSH": "",
-                    "HAS_WIF_PROVIDER": "true",
-                    "HAS_WIF_SA": "true",
-                    "HAS_SPANNERCG_URL": "false",
-                    "HAS_SPANNERCG_TOKEN": "false",
-                    "HAS_STITCH_KEY": "true",
-                },
-                0,
-                "enabled=true",
-                (),
-            ),
-        )
-        for label, extra_env, expected_rc, expected_enabled, expected_missing in cases:
-            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
-                gh_out = Path(tmp) / "github_output.txt"
-                gh_sum = Path(tmp) / "github_summary.md"
-                gh_out.write_text("", encoding="utf-8")
-                gh_sum.write_text("", encoding="utf-8")
-                proc = subprocess.run(
-                    ["bash", "-c", gate_script],
-                    env={
-                        "PATH": os.environ.get("PATH", ""),
-                        "GITHUB_OUTPUT": str(gh_out),
-                        "GITHUB_STEP_SUMMARY": str(gh_sum),
-                        **extra_env,
-                    },
-                    check=False,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
-                self.assertEqual(proc.returncode, expected_rc, proc.stdout + proc.stderr)
-                out_text = gh_out.read_text(encoding="utf-8")
-                sum_text = gh_sum.read_text(encoding="utf-8")
-                self.assertIn(expected_enabled, out_text)
-                for key in expected_missing:
-                    self.assertIn(key, sum_text)
-                if expected_rc != 0:
-                    self.assertIn("::error::", proc.stdout)
 
     def test_live_spannercg_url_requires_auth_before_fetch_spannercg_status(self) -> None:
         base_env = {
@@ -823,6 +773,20 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
             self.assertEqual(rc_clean, 0)
             self.assertEqual(stderr_clean.getvalue(), "")
             self.assertNotIn(canary_secret, stderr_clean.getvalue())
+
+    def test_resolve_ord_binary_prefers_release_over_debug(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            debug_bin = repo / "target" / "debug" / "ord"
+            release_bin = repo / "target" / "release" / "ord"
+            debug_bin.parent.mkdir(parents=True, exist_ok=True)
+            debug_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"PATH": ""}):
+                self.assertEqual(stitch_snapshot.resolve_ord_binary(repo), str(debug_bin))
+                release_bin.parent.mkdir(parents=True, exist_ok=True)
+                release_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+                self.assertEqual(stitch_snapshot.resolve_ord_binary(repo), str(release_bin))
+                self.assertEqual(stitch_snapshot.resolve_ord_binary(repo, ord_bin="/custom/ord"), "/custom/ord")
 
 
 if __name__ == "__main__":

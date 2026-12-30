@@ -4,14 +4,14 @@
 from __future__ import annotations
 
 import argparse
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-import threading
 
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parent
+try:
+    from docs.prototypes.browser_test_harness import serve_prototypes
+except ModuleNotFoundError:
+    from browser_test_harness import serve_prototypes
 
 STICKY_VIEWPORT_CASES: tuple[tuple[str, int, int, bool], ...] = (
     # (page, width, height, expect_sticky_header)
@@ -23,11 +23,6 @@ STICKY_VIEWPORT_CASES: tuple[tuple[str, int, int, bool], ...] = (
     ("TryIt.html", 375, 812, True),
     ("TryIt.html", 320, 640, True),
 )
-
-
-class QuietHandler(SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: object) -> None:
-        return
 
 
 def _check_reverse_tab_obscuration(
@@ -480,13 +475,7 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
     if screenshots_dir is not None:
         screenshots_dir.mkdir(parents=True, exist_ok=True)
 
-    handler = partial(QuietHandler, directory=str(ROOT))
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
-    try:
+    with serve_prototypes() as port:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             for rel_path, width, height, expect_sticky in STICKY_VIEWPORT_CASES:
@@ -519,8 +508,6 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             print("PASS index.html: unaffected (no has-sticky-header / --sticky-header-offset)")
 
             browser.close()
-    finally:
-        server.shutdown()
 
 
 def main() -> int:

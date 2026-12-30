@@ -428,3 +428,156 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
         }
     }
 }
+
+#[test]
+fn scan_hints_expected_size_upfront_before_first_put_batch() {
+    use pqvcs_kernel_store::{BatchPackConfig, FsStoreBatch};
+    use std::cell::RefCell;
+
+    struct HintObservingBatch<'a> {
+        inner: &'a FsStoreBatch<'a>,
+        hints: RefCell<Vec<(u64, u64)>>,
+        staged_after_first_put_batch: RefCell<Option<(usize, usize)>>,
+    }
+
+    impl ObjectStore for HintObservingBatch<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+        fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
+            let ids = self.inner.put_batch(encoded)?;
+            let mut first = self.staged_after_first_put_batch.borrow_mut();
+            if first.is_none() {
+                *first = Some(self.inner.staged_counts());
+            }
+            Ok(ids)
+        }
+        fn hint_expected_size(&self, expected_objects: u64, expected_bytes: u64) {
+            self.hints
+                .borrow_mut()
+                .push((expected_objects, expected_bytes));
+            self.inner
+                .hint_expected_size(expected_objects, expected_bytes);
+        }
+    }
+
+    let f = setup();
+    // 260 files: exceeds the 256-object default threshold while each flush_small_batch
+    // chunk is only 64 files, so without an upfront hint the first flush would stage loose.
+    let total_files = 260usize;
+    for i in 0..total_files {
+        let payload = format!("hinted-scan-file-{i:04}-{}", "h".repeat(128));
+        write(&f, &format!("src/file_{i:04}.txt"), payload.as_bytes());
+    }
+
+    let batch = f.repo.store().batch_with_pack_config(BatchPackConfig {
+        object_threshold: 256,
+        byte_threshold: 0,
+    });
+    let observer = HintObservingBatch {
+        inner: &batch,
+        hints: RefCell::new(Vec::new()),
+        staged_after_first_put_batch: RefCell::new(None),
+    };
+    let scan = scan_revision_with_store_and_rules(
+        &f.repo,
+        &f.idx,
+        &[],
+        &[],
+        &observer,
+        None,
+        GitWcRules::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(scan.state.records.len(), total_files);
+    assert!(
+        observer
+            .hints
+            .borrow()
+            .iter()
+            .any(|&(objs, _)| objs >= total_files as u64),
+        "scan must hint at least {total_files} dirty candidates upfront: {:?}",
+        observer.hints.borrow()
+    );
+    assert_eq!(
+        *observer.staged_after_first_put_batch.borrow(),
+        Some((0, 0)),
+        "first 64-file put_batch must write directly to packfile without loose staging"
+    );
+    assert_eq!(batch.staged_counts(), (0, 0));
+    batch.finish().unwrap();
+}
+
+#[test]
+fn scan_hint_skips_rechecked_files_whose_size_and_mtime_match_their_record() {
+    use pqvcs_kernel_store::FsStoreBatch;
+    use std::cell::RefCell;
+
+    struct HintLog<'a> {
+        inner: &'a FsStoreBatch<'a>,
+        hints: RefCell<Vec<(u64, u64)>>,
+    }
+
+    impl ObjectStore for HintLog<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+        fn hint_expected_size(&self, expected_objects: u64, expected_bytes: u64) {
+            self.hints
+                .borrow_mut()
+                .push((expected_objects, expected_bytes));
+        }
+    }
+
+    let f = setup();
+    for i in 0..8usize {
+        write(&f, &format!("file_{i}.txt"), b"recorded\n");
+    }
+    let scan_hints = || {
+        let batch = f.repo.store().batch();
+        let log = HintLog {
+            inner: &batch,
+            hints: RefCell::new(Vec::new()),
+        };
+        let scan = scan_revision_with_store_and_rules(
+            &f.repo,
+            &f.idx,
+            &[],
+            &[],
+            &log,
+            None,
+            GitWcRules::default(),
+            None,
+        )
+        .unwrap();
+        let hints = log.hints.into_inner();
+        batch.finish().unwrap();
+        (scan.state, hints)
+    };
+
+    let (mut state, hints) = scan_hints();
+    assert_eq!(hints, vec![(8, 72)]);
+
+    // A zero `written_ms` makes every record racy, so each file is read again.
+    state.written_ms = 0;
+    state.save(&f.repo).unwrap();
+    let (_, hints) = scan_hints();
+    assert_eq!(hints, Vec::<(u64, u64)>::new());
+
+    write(&f, "file_0.txt", b"modified content\n");
+    let (_, hints) = scan_hints();
+    assert_eq!(hints, vec![(1, 17)]);
+}

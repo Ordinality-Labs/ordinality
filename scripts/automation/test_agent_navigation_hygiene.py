@@ -37,6 +37,7 @@ try:
         is_ignored_by_patterns,
         parse_esc_spannercg_ignore_file,
         parse_ignore_patterns,
+        parse_spannercg_json_excludes,
     )
 except ModuleNotFoundError:
     from agent_hook_hygiene_test import AgentHookHygieneMixin
@@ -61,6 +62,7 @@ except ModuleNotFoundError:
         is_ignored_by_patterns,
         parse_esc_spannercg_ignore_file,
         parse_ignore_patterns,
+        parse_spannercg_json_excludes,
     )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -71,6 +73,7 @@ FACTORY_SETTINGS_PATH = ROOT / ".factory" / "settings.json"
 CURSOR_HOOKS_PATH = ROOT / ".cursor" / "hooks.json"
 IGNORE_PATH = ROOT / ".ignore"
 SPANNERCG_IGNORE_PATH = ROOT / ".spannercgignore"
+SPANNERCG_JSON_PATH = ROOT / "spannercg.json"
 PULUMI_ESC_DEV_PATH = ROOT / "infra" / "pulumi" / "esc" / "ordinality-dev.yaml"
 DOCS_DIR = ROOT / "docs"
 AGENTS_MD_PATH = ROOT / "AGENTS.md"
@@ -363,8 +366,12 @@ class AgentNavigationHygieneTest(
             "docs/m8/audit-wire-evidence/matrix.exit",
             ".github/badges/coverage.svg",
             "docs/m4/approved-wire-table.md",
+            "docs/m4/wire_table_data.py",
+            "docs/m4/gen_wire_table.py",
             "docs/m7/candidate-wire-table.md",
             "docs/m7/m8-wire-dossier.md",
+            "docs/m8/independent_reader.py",
+            "docs/m9/corpus_tool.py",
             "scripts/file-size-ratchet-baseline.json",
             "scripts/wildcard-ratchet-baseline.json",
         )
@@ -376,10 +383,6 @@ class AgentNavigationHygieneTest(
                 )
 
         expected_searchable_paths = (
-            "docs/m9/corpus_tool.py",
-            "docs/m4/wire_table_data.py",
-            "docs/m4/gen_wire_table.py",
-            "docs/m8/independent_reader.py",
             "artifacts/independent-acceptance/README.md",
             "scripts/automation/run_tests.py",
             "infra/pulumi/index.ts",
@@ -481,14 +484,17 @@ class AgentNavigationHygieneTest(
             self.assertNotIn(excluded, root_files)
             self.assertNotIn(excluded, scripts_files)
 
-        # Verify hand-authored generator scripts remain searchable.
-        for searchable in (
+        # Verify archived milestone scripts are excluded while active production sources remain searchable.
+        for excluded in (
             "docs/m4/wire_table_data.py",
             "docs/m4/gen_wire_table.py",
+            "docs/m8/independent_reader.py",
             "docs/m9/corpus_tool.py",
         ):
-            self.assertIn(searchable, root_files)
-            self.assertIn(searchable, docs_files)
+            self.assertNotIn(excluded, root_files)
+            self.assertNotIn(excluded, docs_files)
+        self.assertIn("scripts/automation/run_tests.py", scripts_files)
+        self.assertIn("crates/pqvcs-kernel/src/lib.rs", kernel_files)
 
         # Verify zero vector files leak from crates/ or crates/pqvcs-kernel/.
         self.assertEqual(
@@ -518,11 +524,11 @@ class AgentNavigationHygieneTest(
             "infra/pulumi/policy/index.ts",
             "actions/export-gha-cache-env/index.js",
         )
-        for label, ignore_file in (
-            (".ignore", IGNORE_PATH),
-            (".spannercgignore", SPANNERCG_IGNORE_PATH),
+        for label, patterns in (
+            (".ignore", parse_ignore_patterns(IGNORE_PATH.read_text(encoding="utf-8"))),
+            (".spannercgignore", parse_ignore_patterns(SPANNERCG_IGNORE_PATH.read_text(encoding="utf-8"))),
+            ("spannercg.json", parse_spannercg_json_excludes(SPANNERCG_JSON_PATH.read_text(encoding="utf-8"))),
         ):
-            patterns = parse_ignore_patterns(ignore_file.read_text(encoding="utf-8"))
             for rel_path in excluded_non_product_js_ts:
                 with self.subTest(ignore_file=label, excluded_path=rel_path):
                     self.assertTrue(
@@ -551,6 +557,20 @@ class AgentNavigationHygieneTest(
             [],
             ".spannercgignore is missing patterns present in .ignore:\n"
             + "\n".join(f"  {pattern}" for pattern in missing),
+        )
+        self.assertTrue(SPANNERCG_JSON_PATH.is_file(), "expected tracked spannercg.json at repo root")
+        spannercg_json_patterns = parse_spannercg_json_excludes(SPANNERCG_JSON_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(
+            spannercg_json_patterns,
+            spannercg_patterns,
+            "spannercg.json 'exclude' must match .spannercgignore patterns in exact order",
+        )
+        missing_from_json = find_missing_spannercg_patterns(ignore_patterns, spannercg_json_patterns)
+        self.assertEqual(
+            missing_from_json,
+            [],
+            "spannercg.json is missing patterns present in .ignore:\n"
+            + "\n".join(f"  {pattern}" for pattern in missing_from_json),
         )
 
     def test_spannercgignore_parity_helper_catches_drift(self) -> None:
@@ -626,12 +646,12 @@ class AgentNavigationHygieneTest(
         )
 
     def test_no_unignored_lockfiles_in_repo(self) -> None:
-        for label, ignore_file in (
-            (".ignore", IGNORE_PATH),
-            (".spannercgignore", SPANNERCG_IGNORE_PATH),
+        for label, patterns in (
+            (".ignore", parse_ignore_patterns(IGNORE_PATH.read_text(encoding="utf-8"))),
+            (".spannercgignore", parse_ignore_patterns(SPANNERCG_IGNORE_PATH.read_text(encoding="utf-8"))),
+            ("spannercg.json", parse_spannercg_json_excludes(SPANNERCG_JSON_PATH.read_text(encoding="utf-8"))),
         ):
             with self.subTest(ignore_file=label):
-                patterns = parse_ignore_patterns(ignore_file.read_text(encoding="utf-8"))
                 offenders = find_unignored_lockfiles(ROOT, patterns)
                 self.assertEqual(
                     offenders,

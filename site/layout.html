@@ -1,45 +1,33 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="has-sticky-header">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{title}}</title>
   <meta name="description" content="{{description}}">
-  <meta name="theme-color" content="#080e1b">
-  <link rel="canonical" href="{{origin}}{{path}}">
+  <meta name="theme-color" content="#F8FAFC">
   <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">
-  <meta property="og:type" content="website">
-  <meta property="og:site_name" content="Ordinality">
-  <meta property="og:url" content="{{origin}}{{path}}">
-  <meta property="og:title" content="{{title}}">
-  <meta property="og:description" content="{{description}}">
-  <meta property="og:image" content="{{origin}}/assets/social.jpg">
-  <meta property="og:image:width" content="1200">
-  <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">
-  <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="{{title}}">
-  <meta name="twitter:description" content="{{description}}">
-  <meta name="twitter:image" content="{{origin}}/assets/social.jpg">
-  <meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,60,400;0,60,500;1,60,400&amp;display=swap">
+  {{seoHead}}
+  <script>document.documentElement.classList.add('js');</script>
+  <link rel="stylesheet" href="/assets/tokens.css">
   <link rel="stylesheet" href="/assets/site.css">
   <script defer src="/assets/site.js"></script>
-  {{art}}
 </head>
 <body class="{{id}}" id="top">
   <a class="skip" href="#main">Skip to content</a>
-  <header class="masthead wrap">
-    <a class="brand" href="/"><img src="/assets/ordinality-icon.svg" width="44" height="44" alt="">Ordinality</a>
-    <nav aria-label="Main"><ul>{{nav}}</ul></nav>
-    <a class="github" href="{{repo}}">
-      <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="currentColor">
-        <path d="M12 .7A11.6 11.6 0 0 0 8.33 23.3c.58.1.79-.25.79-.56v-2.15c-3.23.7-3.91-1.37-3.91-1.37-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.17.08 1.78 1.2 1.78 1.2 1.04 1.78 2.72 1.26 3.39.96.1-.75.4-1.26.74-1.55-2.58-.3-5.29-1.29-5.29-5.74 0-1.27.45-2.31 1.2-3.12-.12-.3-.52-1.48.11-3.08 0 0 .98-.31 3.2 1.19a11 11 0 0 1 5.8 0c2.22-1.5 3.19-1.19 3.19-1.19.64 1.6.24 2.78.12 3.08.75.81 1.2 1.85 1.2 3.12 0 4.46-2.72 5.44-5.31 5.73.42.36.79 1.07.79 2.16v3.16c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/>
-      </svg>
-      GitHub <span aria-hidden="true">&#8599;</span>
-    </a>
+  <header class="masthead sticky">
+    <div class="wrap masthead-inner">
+      <div class="masthead-left">
+        <a class="brand" href="/"><img src="/assets/ordinality-icon.svg" width="22" height="22" alt="">Ordinality</a>
+        <nav aria-label="Main"><ul>{{nav}}</ul></nav>
+      </div>
+      <a class="github" href="{{repo}}">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+          <path d="M12 .7A11.6 11.6 0 0 0 8.33 23.3c.58.1.79-.25.79-.56v-2.15c-3.23.7-3.91-1.37-3.91-1.37-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.17.08 1.78 1.2 1.78 1.2 1.04 1.78 2.72 1.26 3.39.96.1-.75.4-1.26.74-1.55-2.58-.3-5.29-1.29-5.29-5.74 0-1.27.45-2.31 1.2-3.12-.12-.3-.52-1.48.11-3.08 0 0 .98-.31 3.2 1.19a11 11 0 0 1 5.8 0c2.22-1.5 3.19-1.19 3.19-1.19.64 1.6.24 2.78.12 3.08.75.81 1.2 1.85 1.2 3.12 0 4.46-2.72 5.44-5.31 5.73.42.36.79 1.07.79 2.16v3.16c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/>
+        </svg>
+        GitHub <span aria-hidden="true">&#8599;</span>
+      </a>
+    </div>
   </header>
   <main id="main" tabindex="-1">{{main}}</main>
   <footer class="wrap">

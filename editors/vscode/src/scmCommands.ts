@@ -1,7 +1,9 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { showMutationToast } from "./dialogFormatting";
 import { InlineBlameController } from "./inlineBlame";
 import { OrdClient, OrdClientError } from "./ordClient";
+import { pickRevision } from "./pickers";
 import {
   CONFLICT_SCHEME,
   ConflictTreeItem,
@@ -240,8 +242,10 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
                 ? await client.stashPop(chosen.selector)
                 : await client.stashApply(chosen.selector);
             refreshAll(repoRoot);
-            void vscode.window.showInformationMessage(
-              `${followUp.op === "pop" ? "Popped" : "Applied"} ${res.label}${res.conflicts.length > 0 ? ` (${res.conflicts.length} conflict(s))` : ""}.`
+            showMutationToast(
+              vscode,
+              `${followUp.op === "pop" ? "Popped" : "Applied"} ${res.label}${res.conflicts.length > 0 ? ` (${res.conflicts.length} conflict(s))` : ""}.`,
+              { repoRoot, hasConflicts: res.conflicts.length > 0, showError }
             );
             return;
           }
@@ -279,8 +283,10 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
               ? await client.stashPop(chosen.selector)
               : await client.stashApply(chosen.selector);
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
-            `${action.action === "pop" ? "Popped" : "Applied"} ${res.label}${res.conflicts.length > 0 ? ` (${res.conflicts.length} conflict(s))` : ""}.`
+          showMutationToast(
+            vscode,
+            `${action.action === "pop" ? "Popped" : "Applied"} ${res.label}${res.conflicts.length > 0 ? ` (${res.conflicts.length} conflict(s))` : ""}.`,
+            { repoRoot, hasConflicts: res.conflicts.length > 0, showError }
           );
         } catch (err) {
           showError(err);
@@ -291,10 +297,7 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
     vscode.commands.registerCommand(
       "ordinality.abandon",
       async (target?: string | vscode.SourceControl | LogTreeItem) => {
-        const defaultRev =
-          target instanceof LogTreeItem ? target.revision.revision : "@";
-        const repoHint = target instanceof LogTreeItem ? undefined : target;
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
         if (!repoRoot) {
           return;
         }
@@ -302,10 +305,14 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
         if (!client) {
           return;
         }
-        const revision = await vscode.window.showInputBox({
-          prompt: "Revision or change ID to abandon",
-          value: defaultRev,
-        });
+        const revision =
+          target instanceof LogTreeItem
+            ? target.revision.revision
+            : await pickRevision(client, {
+                placeHolder: "Select revision or change ID to abandon",
+                inputPrompt: "Revision or change ID to abandon",
+                defaultValue: "@",
+              });
         if (!revision?.trim()) {
           return;
         }
@@ -323,8 +330,10 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
           }
           const applied = await client.abandon([revision.trim()]);
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
-            `Abandoned ${applied.abandoned_count} revision(s) (replayed ${applied.replayed_descendants} descendant(s)).`
+          showMutationToast(
+            vscode,
+            `Abandoned ${applied.abandoned_count} revision(s) (replayed ${applied.replayed_descendants} descendant(s)).`,
+            { repoRoot, hasConflicts: applied.conflicts.length > 0, showError }
           );
         } catch (err) {
           showError(err);
@@ -391,10 +400,16 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
           return;
         }
         try {
-          await client.resolveMarkResolved([resolved.relPath]);
+          const applied = await client.resolveMarkResolved([resolved.relPath]);
           refreshAll(resolved.repoRoot);
-          void vscode.window.showInformationMessage(
-            `Marked '${resolved.relPath}' as resolved.`
+          showMutationToast(
+            vscode,
+            `Marked '${resolved.relPath}' as resolved.`,
+            {
+              repoRoot: resolved.repoRoot,
+              hasConflicts: (applied.replay_conflicts?.length ?? 0) > 0,
+              showError,
+            }
           );
         } catch (err) {
           showError(err);

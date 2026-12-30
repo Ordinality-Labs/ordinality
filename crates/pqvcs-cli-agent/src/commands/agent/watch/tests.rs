@@ -1,4 +1,12 @@
+use clap::Parser;
+
 use super::*;
+
+#[derive(Debug, Parser)]
+struct WatchTestCli {
+    #[command(flatten)]
+    watch: AgentWatchArgs,
+}
 
 #[test]
 fn parse_watch_interval_accepts_valid_and_rejects_invalid() {
@@ -12,4 +20,40 @@ fn parse_watch_interval_accepts_valid_and_rejects_invalid() {
     assert!(parse_watch_interval("2h").is_err());
     assert!(parse_watch_interval("bad").is_err());
     assert!(parse_watch_interval("").is_err());
+}
+
+#[test]
+fn agent_watch_args_accepts_all_or_multiple_prefixes_and_rejects_both() {
+    let all = WatchTestCli::try_parse_from(["watch", "--all", "--interval", "200ms"]).unwrap();
+    assert!(all.watch.all);
+    assert!(all.watch.runs.is_empty());
+
+    let multi = WatchTestCli::try_parse_from(["watch", "aaaa1111", "bbbb2222"]).unwrap();
+    assert!(!multi.watch.all);
+    assert_eq!(multi.watch.runs, vec!["aaaa1111", "bbbb2222"]);
+
+    assert!(WatchTestCli::try_parse_from(["watch", "--all", "aaaa1111"]).is_err());
+}
+
+#[test]
+fn format_watch_event_json_includes_workspace_and_availability() {
+    let snapshot = PollSnapshot {
+        run_id: "0123456789abcdef0123456789abcdef".to_owned(),
+        workspace: "worker-a".to_owned(),
+        status: RunStatus::Active,
+        available: false,
+        unavailable_reason: Some("root missing".to_owned()),
+        allow_patterns: Vec::new(),
+        deny_patterns: Vec::new(),
+        files: BTreeMap::new(),
+    };
+    let line = format_watch_event_json("unavailable", &snapshot, &[], &[], false);
+    assert!(line.contains("\"event\":\"unavailable\""), "{line}");
+    assert!(line.contains("\"workspace\":\"worker-a\""), "{line}");
+    assert!(line.contains("\"available\":false"), "{line}");
+    assert!(line.contains("\"availability\":\"unavailable\""), "{line}");
+    assert!(
+        line.contains("\"unavailable_reason\":\"root missing\""),
+        "{line}"
+    );
 }

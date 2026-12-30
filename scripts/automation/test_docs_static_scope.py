@@ -250,6 +250,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "SCOPE_SIGN_ACTION": "false",
             "SCOPE_SENTRY_SIDECAR": "false",
             "SCOPE_PULUMI": "false",
+            "SCOPE_SITE": "false",
             "SCOPE_APPLIANCE_CONTAINER": "false",
             "SCOPE_FAULT": "false",
             "SCOPE_NO_DEFAULT": "false",
@@ -260,12 +261,12 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
             "LINUX_PROTOTYPE_BROWSER_RESULT": "skipped",
             "LINUX_PULUMI_RESULT": "skipped",
+            "LINUX_SITE_RESULT": "skipped",
             "LINUX_APPLIANCE_CONTAINER_RESULT": "skipped",
             "LINUX_BUILD_RESULT": "skipped",
             "LINUX_STATIC_RESULT": "skipped",
             "LINUX_SECONDARY_RESULT": "skipped",
             "LINUX_SHARD_RESULT": "skipped",
-            "LINUX_REFUSALS_RESULT": "skipped",
             "LINUX_E5_RESULT": "skipped",
             "LINUX_CLI_SMOKE_RESULT": "skipped",
             "LINUX_SIGN_ACTION_RESULT": "skipped",
@@ -286,7 +287,6 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
-                    "LINUX_REFUSALS_RESULT": "success",
                     "LINUX_CLI_SMOKE_RESULT": "success",
                 },
                 0,
@@ -556,8 +556,9 @@ class DocsStaticPrePushHookTest(githooks_test_support.GitHooksTestBase):
             set(docs_log.read_text(encoding="utf-8").splitlines()),
             {
                 "doc_honesty_changed:README.md",
-                "cli_docs",
+                "cli_docs:--changed-files README.md",
                 "prototype_audit:--readme-anchors-only",
+                "prototype_audit",
             },
         )
         self.assertLess(
@@ -619,7 +620,7 @@ class DocsStaticPrePushHookTest(githooks_test_support.GitHooksTestBase):
         self.assertFalse(automation_log.exists(), "docs/README.md push must not invoke scripts/automation/run_tests.py")
         self.assertEqual(
             set(docs_log.read_text(encoding="utf-8").splitlines()),
-            {"doc_honesty_changed:docs/README.md", "cli_docs"},
+            {"doc_honesty_changed:docs/README.md", "cli_docs:--changed-files docs/README.md"},
         )
 
         fail_env = run_env.copy()

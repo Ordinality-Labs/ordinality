@@ -20,12 +20,23 @@ use super::metadata::MAX_RUN_MESSAGE_BYTES;
 use super::scope::normalize_scope_pattern;
 use super::AgentArgs;
 
+mod active;
+#[cfg(test)]
+mod tests;
+
+use active::{
+    evaluate_static_paths, run_active_agent_policy, write_path_checks_json, write_path_checks_text,
+};
+
 /// Arguments of `ord agent policy`.
 #[derive(Debug, Args)]
 pub struct AgentPolicyArgs {
     /// Resolve guardrails with this named profile active.
     #[arg(long = "profile", value_name = "NAME")]
     pub profile: Option<String>,
+    /// Check whether one or more candidate repository-relative paths are permitted by the effective policy (read-only).
+    #[arg(long = "check-path", value_name = "PATH")]
+    pub check_path: Vec<String>,
 }
 
 /// Checks `ord agent`'s arguments before touching the repository
@@ -68,6 +79,19 @@ pub(super) fn check_args(args: &AgentArgs) -> Result<(), CliError> {
         return Err(CliError::BadAgentArgs(
             "--message must be 1 to 4096 UTF-8 bytes",
         ));
+    }
+    if !args.isolated && (args.workspace.is_some() || args.base.is_some()) {
+        return Err(CliError::BadAgentArgs(
+            "--workspace and --base require --isolated",
+        ));
+    }
+    if let Some(workspace) = args.workspace.as_deref() {
+        if workspace == "default" {
+            return Err(CliError::BadAgentArgs(
+                "--workspace cannot be the primary workspace 'default'",
+            ));
+        }
+        Repo::validate_workspace_name(workspace)?;
     }
     if args.command.is_empty() {
         return Err(CliError::BadAgentArgs("the command is empty"));
@@ -474,8 +498,14 @@ pub(super) fn resolve_agent_policy(
 }
 
 /// Prints the resolved effective agent guardrails and their source layers
-/// without mutating repository state.
+/// without mutating repository state. Inside an active delegated run (when
+/// `--profile` is omitted), reports the live signed `DelegationRecord`
+/// guardrails instead of static preferences.
 pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.profile.is_none() && ctx.in_agent_run() {
+        return run_active_agent_policy(&args.check_path, ctx);
+    }
+
     let repo_dir = Repo::discover_dir(ctx.repo_dir())?;
     let layered = LayeredPreferences::load(repo_dir.as_deref())?;
     let policy = resolve_agent_policy(
@@ -485,6 +515,7 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
             ..CliPolicyOverrides::default()
         },
     )?;
+    let path_checks = evaluate_static_paths(&policy, &args.check_path)?;
 
     if ctx.is_json() {
         let name = crate::display::escape_cow(policy.name.as_bytes());
@@ -544,6 +575,7 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
                         arr.str(p);
                     }
                 });
+                write_path_checks_json(obj, &path_checks);
             });
         });
     }
@@ -634,5 +666,6 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
             .join(", ");
         let _ = writeln!(out, "{}       {deny_text}", style.header("deny:"));
     }
+    write_path_checks_text(&mut out, &path_checks, style);
     crate::commands::log::print(&out, ctx)
 }

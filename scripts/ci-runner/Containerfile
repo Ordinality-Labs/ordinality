@@ -52,7 +52,6 @@ WORKDIR /home/runner/actions-runner
 # own layer and are deleted with it: a job may write there (a PR that bumps the toolchain
 # installs it for itself), but the next container starts again from the image.
 ENV RUSTUP_HOME=/home/runner/.rustup CARGO_HOME=/home/runner/.cargo \
-    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold" \
     PATH=/home/runner/.cargo/bin:/usr/local/cargo/bin:$PATH
 RUN : "${RUST_TOOLCHAIN:?pass --build-arg RUST_TOOLCHAIN (run.sh does)}" \
  && mkdir -p "$CARGO_HOME/bin" \

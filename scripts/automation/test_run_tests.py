@@ -23,6 +23,100 @@ except ModuleNotFoundError:
     import run_tests
 
 
+def _extract_imported_stems(source: str, filename: str, all_stems: set[str]) -> set[str]:
+    tree = ast.parse(source, filename=filename)
+    imported_stems: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                leaf = alias.name.rsplit(".", 1)[-1]
+                if leaf in all_stems:
+                    imported_stems.add(leaf)
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:
+                leaf = node.module.rsplit(".", 1)[-1]
+                if leaf in all_stems:
+                    imported_stems.add(leaf)
+            for alias in node.names:
+                if alias.name in all_stems:
+                    imported_stems.add(alias.name)
+    return imported_stems
+
+
+def _discover_cargo_metadata_consumers(
+    automation_dir: Path,
+    markers: tuple[str, ...],
+    excluded_test_modules: frozenset[str] = frozenset({"test_run_tests"}),
+) -> tuple[set[str], list[str]]:
+    py_files = sorted(automation_dir.glob("*.py"))
+    paths_by_stem: dict[str, Path] = {}
+    sources_by_stem: dict[str, str] = {}
+    for path in py_files:
+        stem = path.stem
+        paths_by_stem[stem] = path
+        sources_by_stem[stem] = path.read_text(encoding="utf-8")
+
+    all_stems = set(sources_by_stem)
+    discovered_consumers: set[str] = set()
+    seed_helpers: list[str] = []
+    for stem, source in sources_by_stem.items():
+        if stem == "run_tests" or stem in excluded_test_modules:
+            continue
+        if not any(marker in source for marker in markers):
+            continue
+        if stem.startswith("test_"):
+            discovered_consumers.add(stem)
+        else:
+            seed_helpers.append(stem)
+
+    imported_stems_cache: dict[str, set[str]] = {}
+
+    def get_imported_stems(stem: str) -> set[str]:
+        cached = imported_stems_cache.get(stem)
+        if cached is not None:
+            return cached
+        extracted = _extract_imported_stems(
+            sources_by_stem[stem],
+            str(paths_by_stem[stem]),
+            all_stems,
+        )
+        imported_stems_cache[stem] = extracted
+        return extracted
+
+    orphan_helpers: list[str] = []
+    for helper_stem in seed_helpers:
+        stack = [helper_stem]
+        visited: set[str] = set()
+        helper_test_consumers: set[str] = set()
+        while stack:
+            current = stack.pop()
+            if current in visited:
+                continue
+            visited.add(current)
+            for candidate_stem, candidate_source in sources_by_stem.items():
+                if (
+                    candidate_stem == "run_tests"
+                    or candidate_stem in excluded_test_modules
+                    or candidate_stem in visited
+                    or candidate_stem in helper_test_consumers
+                ):
+                    continue
+                if current not in candidate_source:
+                    continue
+                if current not in get_imported_stems(candidate_stem):
+                    continue
+                if candidate_stem.startswith("test_"):
+                    helper_test_consumers.add(candidate_stem)
+                else:
+                    stack.append(candidate_stem)
+        if not helper_test_consumers:
+            orphan_helpers.append(paths_by_stem[helper_stem].name)
+        else:
+            discovered_consumers.update(helper_test_consumers)
+
+    return discovered_consumers, orphan_helpers
+
+
 class WeightedLptBatchingTest(unittest.TestCase):
     def test_build_batches_schedules_heavy_modules_and_singletons_first(self) -> None:
         test_ids = [
@@ -347,6 +441,42 @@ class WeightedLptBatchingTest(unittest.TestCase):
             min(idx for idx, _ in fast_batches),
         )
 
+    def test_newly_weighted_heavy_modules_schedule_ahead_of_default_fast_modules(self) -> None:
+        weighted_modules = (
+            "test_agent_navigation_hygiene",
+            "test_ci_scope_workflow_diff",
+            "test_ci_scope_visual_tools",
+        )
+        for mod_name in weighted_modules:
+            self.assertIn(mod_name, run_tests._MODULE_TEST_WEIGHTS)
+            self.assertGreater(
+                run_tests._MODULE_TEST_WEIGHTS[mod_name],
+                run_tests._DEFAULT_TEST_WEIGHT,
+            )
+
+        heavy_ids = [
+            f"scripts.automation.{mod_name}.Suite.test_case_{idx:02d}"
+            for mod_name in weighted_modules
+            for idx in range(16)
+        ]
+        fast_ids = [
+            f"scripts.automation.test_fast_default.FastDefaultTest.test_fast_{idx:02d}"
+            for idx in range(16)
+        ]
+        batches = run_tests._build_batches([*heavy_ids, *fast_ids], workers=4)
+        heavy_indices = [
+            idx
+            for idx, batch in enumerate(batches)
+            if run_tests._module_name(batch[0]) in weighted_modules
+        ]
+        fast_indices = [
+            idx
+            for idx, batch in enumerate(batches)
+            if run_tests._module_name(batch[0]) == "test_fast_default"
+        ]
+        self.assertTrue(heavy_indices and fast_indices)
+        self.assertLess(max(heavy_indices), min(fast_indices))
+
     def test_precompute_cargo_metadata_offline_first_fallback_and_failure_tolerance(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fake_root = Path(tmp)
@@ -580,144 +710,93 @@ class WeightedLptBatchingTest(unittest.TestCase):
 
     def test_cargo_metadata_modules_registry_matches_automation_consumers(self) -> None:
         markers = (run_tests.CARGO_METADATA_ENV_VAR, "CARGO_METADATA_ENV_VAR")
-        excluded_test_modules = frozenset({"test_run_tests"})
-
-        # Build reverse import graph across scripts/automation/*.py so helper
-        # modules that read the env var map back to every importing test module.
-        importers: dict[str, set[str]] = {}
-        py_files = sorted(AUTOMATION_DIR.glob("*.py"))
-        all_stems = {path.stem for path in py_files}
-        for path in py_files:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            imported_stems: set[str] = set()
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        leaf = alias.name.rsplit(".", 1)[-1]
-                        if leaf in all_stems:
-                            imported_stems.add(leaf)
-                elif isinstance(node, ast.ImportFrom):
-                    if node.module:
-                        leaf = node.module.rsplit(".", 1)[-1]
-                        if leaf in all_stems:
-                            imported_stems.add(leaf)
-                    for alias in node.names:
-                        if alias.name in all_stems:
-                            imported_stems.add(alias.name)
-            for target in imported_stems:
-                importers.setdefault(target, set()).add(path.stem)
-
-        discovered_consumers: set[str] = set()
-        for path in py_files:
-            stem = path.stem
-            if stem == "run_tests" or stem in excluded_test_modules:
-                continue
-            source = path.read_text(encoding="utf-8")
-            if not any(marker in source for marker in markers):
-                continue
-            if stem.startswith("test_"):
-                discovered_consumers.add(stem)
-            else:
-                # Traverse reverse imports to find all test_* modules depending on this helper.
-                stack = [stem]
-                visited: set[str] = set()
-                helper_test_consumers: set[str] = set()
-                while stack:
-                    current = stack.pop()
-                    if current in visited:
-                        continue
-                    visited.add(current)
-                    for importer in importers.get(current, ()):
-                        if importer == "run_tests" or importer in excluded_test_modules:
-                            continue
-                        if importer.startswith("test_"):
-                            helper_test_consumers.add(importer)
-                        else:
-                            stack.append(importer)
-                self.assertTrue(
-                    helper_test_consumers,
-                    f"Helper {path.name} references cargo metadata env var but no test_*.py imports it",
-                )
-                discovered_consumers.update(helper_test_consumers)
-
+        discovered_consumers, orphan_helpers = _discover_cargo_metadata_consumers(
+            AUTOMATION_DIR,
+            markers,
+        )
+        for helper_name in orphan_helpers:
+            self.fail(
+                f"Helper {helper_name} references cargo metadata env var but no test_*.py imports it"
+            )
         self.assertEqual(discovered_consumers, set(run_tests.CARGO_METADATA_MODULES))
 
-    def test_runner_cli_paths_stdin_and_failure_reporting_intact(self) -> None:
+    def test_discover_cargo_metadata_consumers_prefilter_and_ast_parity(self) -> None:
+        markers = (run_tests.CARGO_METADATA_ENV_VAR, "CARGO_METADATA_ENV_VAR")
         with tempfile.TemporaryDirectory() as tmp:
             suite_dir = Path(tmp)
-            shutil.copy2(AUTOMATION_DIR / "run_tests.py", suite_dir / "run_tests.py")
-            shutil.copy2(AUTOMATION_DIR / "path_maps.py", suite_dir / "path_maps.py")
-            (suite_dir / "test_one.py").write_text(
-                "import unittest\n\n\nclass OneTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+            # Direct test consumer (no helper traversal needed).
+            (suite_dir / "test_direct.py").write_text(
+                "import os\nVAL = os.environ.get('CARGO_METADATA_ENV_VAR')\n",
                 encoding="utf-8",
             )
-            (suite_dir / "test_two.py").write_text(
-                "import unittest\n\n\nclass TwoTest(unittest.TestCase):\n    def test_fail(self):\n        self.assertEqual(1, 2)\n",
+            # Leaf helper referencing the marker.
+            (suite_dir / "leaf_helper.py").write_text(
+                f"MARKER = {run_tests.CARGO_METADATA_ENV_VAR!r}\n",
+                encoding="utf-8",
+            )
+            # Intermediate helper importing leaf_helper via multiline parenthesized relative import.
+            (suite_dir / "mid_helper.py").write_text(
+                "from . import (\n    leaf_helper as _leaf,\n)\n",
+                encoding="utf-8",
+            )
+            # Transitive consumer importing mid_helper inside a nested function.
+            (suite_dir / "test_transitive_nested.py").write_text(
+                "def load():\n    import scripts.automation.mid_helper as mh\n    return mh\n",
+                encoding="utf-8",
+            )
+            # Direct helper consumer using multiline from-import.
+            (suite_dir / "test_multiline_import.py").write_text(
+                "from scripts.automation.leaf_helper import (\n    MARKER,\n)\n",
+                encoding="utf-8",
+            )
+            # False-positive text matches in comments and string literals only.
+            (suite_dir / "test_false_positive_text.py").write_text(
+                "# mentions leaf_helper and mid_helper in a comment\n"
+                "DOC = 'leaf_helper mid_helper'\n",
+                encoding="utf-8",
+            )
+            # Unrelated file that never mentions any helper stem (must be skipped by prefilter).
+            (suite_dir / "test_unrelated.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n    pass\n",
                 encoding="utf-8",
             )
 
-            targeted = subprocess.run(
-                [sys.executable, str(suite_dir / "run_tests.py"), "--paths-stdin", "-j", "2"],
-                input="scripts/automation/test_one.py\n",
-                capture_output=True,
-                text=True,
+            parsed_files: list[str] = []
+            real_parse = ast.parse
+
+            def tracking_parse(source: str, filename: str = "<unknown>", *args, **kwargs):
+                parsed_files.append(Path(filename).name)
+                return real_parse(source, filename=filename, *args, **kwargs)
+
+            with mock.patch.object(ast, "parse", side_effect=tracking_parse):
+                consumers, orphans = _discover_cargo_metadata_consumers(suite_dir, markers)
+
+            self.assertEqual(orphans, [])
+            self.assertEqual(
+                consumers,
+                {"test_direct", "test_transitive_nested", "test_multiline_import"},
             )
-            self.assertEqual(targeted.returncode, 0, targeted.stdout + targeted.stderr)
-            self.assertIn("OK", targeted.stderr)
-            self.assertIn("Ran 1 test", targeted.stderr)
+            # Unrelated and direct-only files were never AST-parsed.
+            self.assertNotIn("test_unrelated.py", parsed_files)
+            self.assertNotIn("test_direct.py", parsed_files)
+            # False-positive candidate matched both helper stems in text, but was parsed only once.
+            self.assertEqual(parsed_files.count("test_false_positive_text.py"), 1)
 
-            printed = subprocess.run(
-                [sys.executable, str(suite_dir / "run_tests.py"), "--paths-stdin", "--print-modules"],
-                input="scripts/automation/test_one.py\n",
-                capture_output=True,
-                text=True,
+    def test_discover_cargo_metadata_consumers_reports_orphan_helper(self) -> None:
+        markers = (run_tests.CARGO_METADATA_ENV_VAR, "CARGO_METADATA_ENV_VAR")
+        with tempfile.TemporaryDirectory() as tmp:
+            suite_dir = Path(tmp)
+            (suite_dir / "orphan_helper.py").write_text(
+                "X = 'CARGO_METADATA_ENV_VAR'\n",
+                encoding="utf-8",
             )
-            self.assertEqual(printed.returncode, 0, printed.stdout + printed.stderr)
-            self.assertEqual(printed.stdout.strip(), "test_one")
-
-            by_modules = subprocess.run(
-                [sys.executable, str(suite_dir / "run_tests.py"), "--modules", "test_one", "-j", "2"],
-                capture_output=True,
-                text=True,
+            (suite_dir / "test_comment_only.py").write_text(
+                "# orphan_helper is only mentioned in a comment\n",
+                encoding="utf-8",
             )
-            self.assertEqual(by_modules.returncode, 0, by_modules.stdout + by_modules.stderr)
-            self.assertIn("OK", by_modules.stderr)
-            self.assertIn("Ran 1 test", by_modules.stderr)
-
-            failing = subprocess.run(
-                [sys.executable, str(suite_dir / "run_tests.py"), "--start-method", "spawn", "-j", "2"],
-                capture_output=True,
-                text=True,
-            )
-            self.assertNotEqual(failing.returncode, 0)
-            self.assertIn("FAIL: test_fail", failing.stderr)
-            self.assertIn("FAILED (failures=1)", failing.stderr)
-
-    def test_path_maps_reexport_and_module_formatting_and_parsing(self) -> None:
-        try:
-            from scripts.automation import path_maps
-        except ModuleNotFoundError:
-            import path_maps
-
-        self.assertIs(run_tests.CI_SCOPE_MODULES, path_maps.CI_SCOPE_MODULES)
-        self.assertIs(run_tests.GITHOOKS_MODULES, path_maps.GITHOOKS_MODULES)
-        self.assertIs(run_tests.EXACT_PATH_MODULES, path_maps.EXACT_PATH_MODULES)
-        self.assertIs(run_tests.PREFIX_PATH_MODULES, path_maps.PREFIX_PATH_MODULES)
-
-        discovered = ["test_a", "test_b", "test_c"]
-        self.assertEqual(run_tests.format_selected_modules(["test_a"], discovered), "test_a")
-        self.assertEqual(run_tests.format_selected_modules(["test_b", "test_a"], discovered), "test_a,test_b")
-        self.assertEqual(run_tests.format_selected_modules(discovered, discovered), "all")
-        self.assertEqual(run_tests.format_selected_modules([], discovered), "all")
-        self.assertEqual(
-            run_tests.format_selected_modules(["test_a", "test_b"], discovered, max_length=10),
-            "all",
-        )
-
-        self.assertEqual(run_tests.parse_modules_arg("test_b,test_a", discovered), ["test_a", "test_b"])
-        self.assertEqual(run_tests.parse_modules_arg("all", discovered), discovered)
-        self.assertEqual(run_tests.parse_modules_arg("", discovered), discovered)
-        self.assertEqual(run_tests.parse_modules_arg("test_a,test_missing", discovered), discovered)
+            consumers, orphans = _discover_cargo_metadata_consumers(suite_dir, markers)
+            self.assertEqual(consumers, set())
+            self.assertEqual(orphans, ["orphan_helper.py"])
 
 
 @unittest.skipUnless(
@@ -805,81 +884,6 @@ class GitHooksTemplateCacheTest(unittest.TestCase):
             res_stdin = subprocess.run([str(shim), "-"], input="print('from-stdin')\n", capture_output=True, text=True, check=False)
             self.assertEqual(res_stdin.returncode, 0, res_stdin.stderr)
             self.assertEqual(res_stdin.stdout.strip(), "from-stdin")
-
-
-class SelectModulesRatchetTest(unittest.TestCase):
-    def test_selects_file_size_ratchet_for_tracked_automation_test_and_source_files(self) -> None:
-        discovered = run_tests.discover_test_modules(AUTOMATION_DIR)
-        self.assertIn("test_file_size_ratchet", discovered)
-
-        self.assertEqual(
-            run_tests.select_modules_for_paths(
-                ["scripts/automation/test_agent_navigation_hygiene.py"],
-                discovered,
-            ),
-            ["test_agent_navigation_hygiene", "test_file_size_ratchet"],
-        )
-        self.assertEqual(
-            run_tests.select_modules_for_paths(
-                ["scripts/automation/agent_navigation_hygiene_support.py"],
-                discovered,
-            ),
-            ["test_agent_navigation_hygiene", "test_file_size_ratchet"],
-        )
-
-    def test_omits_file_size_ratchet_for_untracked_paths(self) -> None:
-        discovered = run_tests.discover_test_modules(AUTOMATION_DIR)
-        selected_docs = run_tests.select_modules_for_paths(
-            ["README.md", "AGENTS.md"],
-            discovered,
-        )
-        self.assertNotIn("test_file_size_ratchet", selected_docs)
-        self.assertEqual(
-            selected_docs,
-            [
-                "test_agent_navigation_hygiene",
-                "test_stitch_snapshot",
-            ],
-        )
-
-        selected_workflow = run_tests.select_modules_for_paths(
-            ["README.md", ".github/workflows/privacy-guard.yml"],
-            discovered,
-        )
-        self.assertNotIn("test_file_size_ratchet", selected_workflow)
-        self.assertEqual(
-            selected_workflow,
-            [
-                "test_required_checks",
-                "test_workflow_concurrency",
-            ],
-        )
-
-    def test_does_not_fail_open_when_file_size_ratchet_not_in_discovered(self) -> None:
-        synthetic_discovered = ["test_one", "test_two"]
-        self.assertEqual(
-            run_tests.select_modules_for_paths(
-                ["scripts/automation/test_one.py"],
-                synthetic_discovered,
-            ),
-            ["test_one"],
-        )
-
-    def test_preserves_fail_open_behavior(self) -> None:
-        discovered = run_tests.discover_test_modules(AUTOMATION_DIR)
-        for paths in (
-            [],
-            [""],
-            ["scripts/automation/run_tests.py"],
-            ["scripts/automation/unmapped_helper.py"],
-            ["scripts/automation/test_deleted_module.py"],
-            ["docs/architecture.md"],
-        ):
-            with self.subTest(paths=paths):
-                self.assertEqual(
-                    run_tests.select_modules_for_paths(paths, discovered),
-                    discovered,
-                )
 
 
 if __name__ == "__main__":

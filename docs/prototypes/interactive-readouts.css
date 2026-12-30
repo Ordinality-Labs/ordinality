@@ -1,0 +1,439 @@
+/* Interactive Readouts & Fold Density Overrides
+ * Flat zero-clutter styling using tokens.css variables across index.html and HowItWorks.html.
+ */
+
+/* ── 1. #offline-proofs Diagnostic JSON Viewer Density (1280x800 above-the-fold) ── */
+
+#view-offline-proofs aside.card .card-header {
+  padding: 7px 10px;
+  gap: 6px;
+}
+
+#view-offline-proofs aside.card .card-header .panel-heading {
+  font-size: 13.5px;
+}
+
+#view-offline-proofs aside.card .card-header #proof-create-toggle-btn {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+#view-offline-proofs aside.card .card-section {
+  padding: 6px 10px;
+}
+
+#view-offline-proofs aside.card .card-footer {
+  padding: 6px 12px;
+}
+
+#view-offline-proofs .diagnostic-banner {
+  gap: 6px;
+  padding: 4px 8px;
+  margin-bottom: 5px;
+  line-height: 14px;
+}
+
+#view-offline-proofs .json-viewer {
+  padding: 3px 6px;
+  font-size: 10px;
+  line-height: 13px;
+  max-height: 504px;
+  overflow-y: auto;
+}
+
+#view-offline-proofs .json-brace {
+  line-height: 12px;
+}
+
+#view-offline-proofs .json-field-btn {
+  padding: 2px 6px;
+  margin: 0;
+  font-size: 10px;
+  line-height: 13px;
+}
+
+/* ── 2. #action-log Interactive Dry-Run Rows & Inspector Utilities ─────────────── */
+
+#view-action-log .dry-run-files {
+  gap: 5px;
+}
+
+#view-action-log .dry-run-files li.dry-run-file-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px;
+  border-radius: 4px;
+  border: 1px solid var(--hairline);
+  background-color: var(--panel);
+}
+
+#view-action-log .dry-run-files li.dry-run-file-row.is-active {
+  border-color: var(--cobalt-border);
+  background-color: var(--cobalt-tint);
+}
+
+#view-action-log .dry-run-file-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--target-size-min, 24px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+#view-action-log .dry-run-file-btn:hover {
+  background-color: var(--surface-low);
+}
+
+#view-action-log .dry-run-file-row.is-active .dry-run-file-btn:hover {
+  background-color: var(--accent-hover-tint);
+}
+
+#view-action-log .dry-run-file-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+#view-action-log .dry-run-file-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#view-action-log .dry-run-active-tag {
+  color: var(--cobalt);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+#view-action-log .dry-run-row-hint {
+  color: var(--ink-muted);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+#view-action-log .dry-run-jump-btn {
+  flex-shrink: 0;
+  min-height: var(--target-size-min, 24px);
+  padding: 2px 7px;
+  margin-right: 2px;
+  border-radius: 3px;
+  border: 1px solid var(--cobalt-border);
+  background-color: var(--panel);
+  color: var(--cobalt);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+#view-action-log .dry-run-jump-btn:hover {
+  background-color: var(--cobalt-tint);
+  border-color: var(--cobalt);
+}
+
+#view-action-log .dry-run-op {
+  min-width: 54px;
+  border-color: var(--cobalt-border);
+  background-color: var(--cobalt-tint);
+  flex-shrink: 0;
+}
+
+#view-action-log .dry-run-op-keep {
+  border-color: var(--ok-border);
+  background-color: var(--ok-tint);
+}
+
+#view-action-log .diff-card-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+#view-action-log .diff-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 8px;
+  border-left: 1px solid var(--hairline);
+}
+
+#view-action-log .diff-tool-btn {
+  min-height: var(--target-size-min, 24px);
+  padding: 2px 7px;
+  border-radius: 3px;
+  border: 1px solid var(--control-border);
+  background-color: var(--panel);
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+#view-action-log .diff-tool-btn:hover {
+  background-color: var(--surface-low);
+  color: var(--ink);
+}
+
+#view-action-log .diff-tool-btn.is-active {
+  border-color: var(--cobalt);
+  background-color: var(--cobalt-tint);
+  color: var(--cobalt);
+  font-weight: 600;
+}
+
+#view-action-log .checklist-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#view-action-log .checklist-verified-bar {
+  margin-top: 8px;
+  padding: 5px 8px;
+  border-radius: 3px;
+  border: 1px solid var(--ok-border);
+  background-color: var(--ok-tint);
+  color: var(--ok);
+  font-size: 11px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#view-action-log .checklist-verified-bar.is-refused {
+  border-color: var(--del-num);
+  background-color: var(--del-bg);
+  color: var(--del-fg);
+}
+
+#view-action-log .checklist-verified-bar.is-incomplete {
+  border-color: var(--warn-border);
+  background-color: var(--warn-tint);
+  color: var(--warn);
+}
+
+/* ── 3. #pr-workbench CLI Output Toolbar ─────────────────────────────────────── */
+
+.pr-output-toolbar-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 12px;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
+
+.pr-output-status {
+  font-size: 11px;
+  color: var(--cobalt);
+  font-weight: 500;
+}
+
+.pr-output-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pr-output-filter-input {
+  width: 150px;
+  min-height: var(--target-size-min, 24px);
+  padding: 2px 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+}
+
+@media (min-width: 961px) {
+  #pr-workbench-root .pr-output-strip.is-expanded .pr-output-pre {
+    max-height: 240px;
+  }
+}
+
+.pr-output-strip.is-expanded .pr-output-pre {
+  max-height: 360px;
+}
+
+/* ── 4. #key-trust-blame Manifest Toolbar ────────────────────────────────────── */
+
+.manifest-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.manifest-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.manifest-status-text {
+  font-size: 10.5px;
+  color: var(--cobalt);
+  font-weight: 500;
+}
+
+.manifest-preview-pre {
+  padding: 5px 8px;
+  line-height: 14px;
+  max-height: 54px;
+}
+
+/* ── 5 & 6. HowItWorks.html Inline Disclosures & Signature Profile Selectors ─── */
+
+.hiw-inline-detail {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.hiw-detail-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hiw-dry-run-list {
+  list-style: none;
+  margin: 2px 0 4px;
+  padding: 6px 0 0;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.hiw-dry-run-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.hiw-op-tag {
+  display: inline-block;
+  min-width: 56px;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--cobalt-border);
+  background: var(--cobalt-tint);
+  color: var(--cobalt);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.hiw-op-tag--keep {
+  border-color: var(--ok-border);
+  background: var(--ok-tint);
+  color: var(--ok);
+}
+
+.ord-sig-profile-card {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  border: 1px solid var(--control-border);
+  background: var(--panel);
+}
+
+.ord-sig-profile-card:hover {
+  border-color: var(--control-border-hover);
+  background: var(--surface);
+}
+
+.ord-sig-profile-card.is-active {
+  border-color: var(--cobalt);
+  background: var(--cobalt-tint);
+}
+
+.hiw-sig-card-inner {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.hiw-sig-card-title,
+.hiw-sig-card-desc {
+  display: block;
+}
+
+.hiw-sig-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hiw-sig-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hiw-sig-kv {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  font-size: 12px;
+}
+
+.hiw-sig-output {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--ok-border);
+  background: var(--ok-tint);
+  color: var(--ok);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

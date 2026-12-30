@@ -100,6 +100,7 @@ impl ParentDisplay {
 pub(super) struct SaveTemplateContext<'a> {
     pub(super) diff: &'a TreeDiffSummary,
     pub(super) existing_description: &'a [u8],
+    pub(super) commit_template: Option<&'a str>,
     pub(super) target_branch: TargetBranchDisplay<'a>,
     pub(super) parent: Option<ParentDisplay>,
     pub(super) verbose_diff: Option<&'a str>,
@@ -111,6 +112,11 @@ pub(super) fn save_editor_template(ctx: &SaveTemplateContext<'_>) -> String {
     let existing = String::from_utf8_lossy(ctx.existing_description);
     if !existing.trim().is_empty() {
         out.push_str(existing.trim_end_matches(['\r', '\n']));
+        out.push_str("\n\n");
+    } else if let Some(tmpl) = ctx.commit_template
+        && !tmpl.trim().is_empty()
+    {
+        out.push_str(tmpl.trim_end_matches(['\r', '\n']));
         out.push_str("\n\n");
     } else {
         out.push('\n');
@@ -219,7 +225,7 @@ pub(super) fn build_verbose_diff(
 /// after persisting `.ord/LAST_EDITMSG`.
 pub(super) fn draft_recovery_hint(path: &Path) -> String {
     format!(
-        "ord: saved message draft to {}; recover with `ord save -m \"$(cat '{}')\"`",
+        "ord: saved message draft to {}; recover with `ord save -F '{}'`",
         path.display(),
         path.display()
     )

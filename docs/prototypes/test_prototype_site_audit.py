@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Unit tests for the site/ flat-workbench and offline-asset audit pass."""
+
+from __future__ import annotations
+
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+try:
+    from docs.prototypes.prototype_audit import EXTERNAL_CDN_PATTERNS, PROTOTYPE_DIR
+    from docs.prototypes.prototype_site_audit import SITE_DIR, audit_site_assets
+except ModuleNotFoundError:
+    from prototype_audit import EXTERNAL_CDN_PATTERNS, PROTOTYPE_DIR  # type: ignore[import-not-found,no-redef]
+    from prototype_site_audit import SITE_DIR, audit_site_assets  # type: ignore[import-not-found,no-redef]
+
+
+class PrototypeSiteAuditTest(unittest.TestCase):
+    def _copy_site(self, tmp: str) -> Path:
+        site_copy = Path(tmp) / "site"
+        shutil.copytree(
+            SITE_DIR,
+            site_copy,
+            ignore=shutil.ignore_patterns("dist", "__pycache__", "*.pyc"),
+        )
+        return site_copy
+
+    def test_shipped_site_passes_zero_clutter_and_shared_tokens_audit(self) -> None:
+        report = audit_site_assets(SITE_DIR, PROTOTYPE_DIR / "tokens.css", EXTERNAL_CDN_PATTERNS)
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(report["error_count"], 0)
+        self.assertGreater(report["files_checked"], 0)
+
+    def test_rejects_css_gradient_in_site(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            css.write_text(
+                css.read_text(encoding="utf-8")
+                + "\n.hero { background: linear-gradient(90deg, #fff, #000); }\n",
+                encoding="utf-8",
+            )
+            report = audit_site_assets(site_copy, PROTOTYPE_DIR / "tokens.css", EXTERNAL_CDN_PATTERNS)
+            self.assertFalse(report["passed"])
+            self.assertTrue(any("site_css_gradient" in err for err in report["errors"]))
+
+    def test_rejects_box_shadow_and_text_shadow_in_site(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            css.write_text(
+                css.read_text(encoding="utf-8")
+                + "\n.panel { box-shadow: 0 4px 12px #000; text-shadow: 0 0 8px #f00; }\n",
+                encoding="utf-8",
+            )
+            report = audit_site_assets(site_copy, PROTOTYPE_DIR / "tokens.css", EXTERNAL_CDN_PATTERNS)
+            self.assertFalse(report["passed"])
+            self.assertTrue(any("site_css_box_shadow" in err for err in report["errors"]))
+            self.assertTrue(any("site_css_text_shadow" in err for err in report["errors"]))
+
+    def test_rejects_css_and_js_animations_in_site(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            css.write_text(
+                css.read_text(encoding="utf-8")
+                + "\n@keyframes fade { from { opacity: 0; } to { opacity: 1; } }\n"
+                + ".hero { animation: fade 0.3s ease; }\n",
+                encoding="utf-8",
+            )
+            js = site_copy / "site.js"
+            js.write_text(
+                js.read_text(encoding="utf-8")
+                + "\ndocument.body.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200 });\n"
+                + "requestAnimationFrame(() => {});\n",
+                encoding="utf-8",
+            )
+            report = audit_site_assets(site_copy, PROTOTYPE_DIR / "tokens.css", EXTERNAL_CDN_PATTERNS)
+            self.assertFalse(report["passed"])
+            self.assertTrue(any("site_css_keyframes" in err for err in report["errors"]))
+            self.assertTrue(any("site_css_animation" in err for err in report["errors"]))
+            self.assertTrue(any("site_js_animate" in err for err in report["errors"]))
+            self.assertTrue(any("site_js_raf_loop" in err for err in report["errors"]))
+
+    def test_rejects_canvas_and_external_cdn_links_in_site(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site(tmp)
+            home = site_copy / "home.html"
+            home.write_text(
+                home.read_text(encoding="utf-8") + '\n<canvas id="limit"></canvas>\n',
+                encoding="utf-8",
+            )
+            layout = site_copy / "layout.html"
+            layout.write_text(
+                layout.read_text(encoding="utf-8").replace(
+                    '<link rel="stylesheet" href="/assets/tokens.css">',
+                    '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">\n'
+                    '  <link rel="stylesheet" href="/assets/tokens.css">',
+                ),
+                encoding="utf-8",
+            )
+            report = audit_site_assets(site_copy, PROTOTYPE_DIR / "tokens.css", EXTERNAL_CDN_PATTERNS)
+            self.assertFalse(report["passed"])
+            self.assertTrue(any("site_html_canvas" in err for err in report["errors"]))
+            self.assertTrue(any("external_cdn_url" in err for err in report["errors"]))
+            self.assertTrue(any("external_link_asset" in err for err in report["errors"]))
+
+    def test_rejects_missing_or_duplicated_tokens_in_site(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site(tmp)
+            layout = site_copy / "layout.html"
+            layout.write_text(
+                layout.read_text(encoding="utf-8").replace(
+                    '  <link rel="stylesheet" href="/assets/tokens.css">\n',
+                    "",
+                ),
+                encoding="utf-8",
+            )
+            css = site_copy / "site.css"
+            css.write_text(
+                ":root { --canvas: #080e1b; }\n" + css.read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            report = audit_site_assets(site_copy, PROTOTYPE_DIR / "tokens.css", EXTERNAL_CDN_PATTERNS)
+            self.assertFalse(report["passed"])
+            self.assertTrue(any("tokens.css" in err for err in report["errors"]))
+            self.assertTrue(any("duplicates canonical" in err for err in report["errors"]))
+
+    def test_core_suite_audit_requires_action_log_mobile_grid_collapse(self) -> None:
+        from docs.prototypes.prototype_audit import (
+            APP_SCRIPT_FILES,
+            audit_core_suite_structure,
+            read_prototype_sources,
+        )
+
+        html_text = (PROTOTYPE_DIR / "index.html").read_text(encoding="utf-8")
+        app_js_text = read_prototype_sources(APP_SCRIPT_FILES)
+        valid_css = """
+        .sr-only {}
+        .skip-link {}
+        .skip-link:focus {}
+        .skip-link:focus-visible {}
+        @media (max-width: 960px) {
+          .workbench-grid,
+          .al-workbench-grid {
+            grid-template-columns: minmax(0, 1fr);
+          }
+        }
+        """
+        self.assertEqual(audit_core_suite_structure(html_text, app_js_text, valid_css), [])
+
+        missing_al_css = valid_css.replace(".al-workbench-grid", ".log-grid")
+        errors = audit_core_suite_structure(html_text, app_js_text, missing_al_css)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(".al-workbench-grid", errors[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

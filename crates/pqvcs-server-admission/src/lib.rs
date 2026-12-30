@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+mod checkpoint_common;
 pub mod cli_parity;
 pub mod closure_checkpoint;
 pub mod delivery_predicate;

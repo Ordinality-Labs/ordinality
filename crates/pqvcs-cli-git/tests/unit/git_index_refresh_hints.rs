@@ -1,9 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
 use pqvcs_cli_core::ops::record;
 use pqvcs_cli_core::ops::test_support::{fixture, init};
 use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
@@ -22,6 +16,11 @@ use pqvcs_kernel::git::{GitId, ObjectFormat};
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 struct Scratch {
     root: PathBuf,
@@ -118,6 +117,7 @@ fn make_cfg() -> GitConfig {
         name: None,
         email: None,
         editor: None,
+        commit_template: None,
         excludes_file: None,
         attributes_file: None,
         attributes_file_exists: false,
@@ -133,6 +133,7 @@ fn make_cfg() -> GitConfig {
         lfs_storage: None,
         hooks_path: None,
         partial_clone_remote: None,
+        partial_clone_filter: None,
         branch_remotes: BTreeMap::new(),
         branch_merges: BTreeMap::new(),
         remote_fetches: BTreeMap::new(),

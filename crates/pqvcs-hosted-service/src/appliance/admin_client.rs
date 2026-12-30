@@ -3,27 +3,27 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use rustls::crypto::aws_lc_rs::default_provider;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
-use rustls::{ClientConfig, ClientConnection, StreamOwned};
+use pqvcs_hosted_net::PooledEntry;
+use rustls::pki_types::ServerName;
+use rustls::{ClientConnection, StreamOwned};
 use serde_json::{json, Value};
 
-use super::iam_types::{RegisterRepoOptions, RegisteredRepository, RevokeUserResult};
-use super::jwks_cache::{
-    decode_chunked_body, load_cached_root_store, load_cached_tls13_client_config, parse_host_port,
+#[cfg(test)]
+pub(super) use super::admin_pool::read_framed_admin_response;
+pub(super) use super::admin_pool::AdminExchangeError;
+use super::admin_pool::{
+    checkin_admin_stream, checkout_admin_stream, execute_admin_request_on_stream, file_identity,
+    load_cached_admin_mtls_config, AdminPoolKey, ADMIN_CLIENT_TIMEOUT,
 };
+use super::iam_types::{RegisterRepoOptions, RegisteredRepository, RevokeUserResult};
+use super::jwks_cache::{load_cached_tls13_client_config, parse_host_port};
 use super::oidc::OidcConfig;
 use super::saml::SamlConfig;
 use super::write_file;
-
-const ADMIN_CLIENT_TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_ADMIN_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Connection and authentication parameters for remote `pqvcs-appliance` admin calls.
 #[derive(Debug, Clone)]
@@ -167,29 +167,35 @@ fn format_remote_error(status: u16, resp: &Value) -> String {
     }
 }
 
-struct ValidatedAdminRequest<'a> {
-    authority: &'a str,
-    host: &'a str,
-    port: u16,
-    full_path: String,
-    auth_token: Option<&'a str>,
+#[derive(Debug)]
+pub(super) struct ValidatedAdminRequest<'a> {
+    pub(super) host: &'a str,
+    pub(super) port: u16,
+    pub(super) authority: &'a str,
+    pub(super) full_path: String,
+    pub(super) bearer_token: Option<&'a str>,
 }
 
-fn has_ctrl_or_ws(s: &str) -> bool {
-    s.bytes().any(|b| b < 0x20 || b == 0x7f) || s.chars().any(char::is_whitespace)
+fn has_control_or_whitespace(s: &str) -> bool {
+    s.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-fn validate_admin_request<'a>(
+pub(super) fn validate_admin_request<'a>(
     cfg: &'a RemoteAdminClientConfig,
-    method: &'a str,
-    route: &'a str,
+    method: &str,
+    route: &str,
 ) -> Result<ValidatedAdminRequest<'a>, String> {
-    if method.is_empty() || has_ctrl_or_ws(method) {
+    if method.is_empty() || has_control_or_whitespace(method) {
         return Err(
             "admin HTTP method contains invalid whitespace or control characters".to_owned(),
         );
     }
-    if route.is_empty() || !route.starts_with('/') || has_ctrl_or_ws(route) || route.contains('#') {
+    if route.is_empty()
+        || !route.starts_with('/')
+        || has_control_or_whitespace(route)
+        || route.contains('#')
+    {
         return Err("admin HTTP route is malformed".to_owned());
     }
 
@@ -207,7 +213,7 @@ fn validate_admin_request<'a>(
     if authority.contains('@') {
         return Err("--admin-endpoint must not contain userinfo (`@`)".to_owned());
     }
-    if has_ctrl_or_ws(authority) {
+    if has_control_or_whitespace(authority) {
         return Err(
             "--admin-endpoint authority contains invalid whitespace or control characters"
                 .to_owned(),
@@ -220,7 +226,7 @@ fn validate_admin_request<'a>(
     if host.is_empty() {
         return Err("--admin-endpoint host must not be empty".to_owned());
     }
-    if has_ctrl_or_ws(base_path) {
+    if has_control_or_whitespace(base_path) {
         return Err(
             "--admin-endpoint path contains invalid whitespace or control characters".to_owned(),
         );
@@ -229,9 +235,9 @@ fn validate_admin_request<'a>(
         return Err("--admin-endpoint must not contain query or fragment delimiters".to_owned());
     }
 
-    let auth_token = match cfg.admin_token.as_deref().map(str::trim) {
+    let bearer_token = match cfg.admin_token.as_deref().map(str::trim) {
         Some(tok) if !tok.is_empty() => {
-            if has_ctrl_or_ws(tok) {
+            if has_control_or_whitespace(tok) {
                 return Err(
                     "admin token contains invalid whitespace or control characters".to_owned(),
                 );
@@ -242,46 +248,48 @@ fn validate_admin_request<'a>(
     };
 
     Ok(ValidatedAdminRequest {
-        authority,
         host,
         port,
+        authority,
         full_path: format!("{base_path}{route}"),
-        auth_token,
+        bearer_token,
     })
 }
 
-fn send_admin_json(
+pub(super) fn send_admin_json(
     cfg: &RemoteAdminClientConfig,
     method: &str,
     route: &str,
     body: Option<&Value>,
 ) -> Result<(u16, Value), String> {
     let validated = validate_admin_request(cfg, method, route)?;
-    let authority = validated.authority;
     let host = validated.host;
     let port = validated.port;
+    let authority = validated.authority;
     let full_path = validated.full_path;
 
     let ca_str = cfg
         .ca_cert_file
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned());
-    let tls_cfg = if let Some(cred_path) = &cfg.operator_credentials_file {
-        let roots = load_cached_root_store(ca_str.as_deref())?;
-        let (cert_der, key_der) = load_client_cert_and_key(cred_path)?;
-        Arc::new(
-            ClientConfig::builder_with_provider(Arc::new(default_provider()))
-                .with_protocol_versions(&[&rustls::version::TLS13])
-                .map_err(|err| format!("configure TLS 1.3 for admin client: {err}"))?
-                .with_root_certificates(roots)
-                .with_client_auth_cert(
-                    vec![CertificateDer::from(cert_der)],
-                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der)),
-                )
-                .map_err(|err| format!("configure operator mTLS client cert: {err}"))?,
-        )
+    let ca_identity = match &cfg.ca_cert_file {
+        Some(path) => Some(
+            file_identity(path).map_err(|err| format!("read CA cert {}: {err}", path.display()))?,
+        ),
+        None => None,
+    };
+    let (tls_cfg, mtls_identity) = if let Some(cred_path) = &cfg.operator_credentials_file {
+        let cred_id = file_identity(cred_path)
+            .map_err(|err| format!("read credentials {}: {err}", cred_path.display()))?;
+        let tls_cfg = load_cached_admin_mtls_config(
+            ca_str.as_deref(),
+            ca_identity.clone(),
+            cred_path,
+            cred_id.clone(),
+        )?;
+        (tls_cfg, Some(cred_id))
     } else {
-        load_cached_tls13_client_config(ca_str.as_deref())?
+        (load_cached_tls13_client_config(ca_str.as_deref())?, None)
     };
 
     let sni_host = cfg
@@ -292,11 +300,71 @@ fn send_admin_json(
     let server_name = ServerName::try_from(sni_host.to_owned())
         .map_err(|_| format!("invalid TLS server name `{sni_host}`"))?;
 
+    let payload = match body {
+        Some(v) => serde_json::to_vec(v).map_err(|err| format!("encode JSON body: {err}"))?,
+        None => Vec::new(),
+    };
+    let mut req = format!(
+        "{method} {full_path} HTTP/1.1\r\n\
+         Host: {authority}\r\n\
+         Accept: application/json\r\n\
+         Connection: keep-alive\r\n\
+         User-Agent: pqvcs-appliance-admin/1\r\n"
+    );
+    if !payload.is_empty() {
+        req.push_str("Content-Type: application/json\r\n");
+        req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+    }
+    if let Some(trimmed_tok) = validated.bearer_token {
+        req.push_str(&format!("Authorization: Bearer {trimmed_tok}\r\n"));
+    }
+    req.push_str("\r\n");
+
+    let pool_key = AdminPoolKey {
+        host: host.to_owned(),
+        port,
+        sni_host: sni_host.to_owned(),
+        ca_identity,
+        mtls_identity,
+    };
+    let start = Instant::now();
+
+    if let Some(mut pooled) = checkout_admin_stream(&pool_key) {
+        match execute_admin_request_on_stream(
+            &mut pooled.conn,
+            method,
+            req.as_bytes(),
+            &payload,
+            start,
+            true,
+        ) {
+            Ok((status, body_bytes, can_reuse)) => {
+                if can_reuse && start.elapsed() < ADMIN_CLIENT_TIMEOUT {
+                    checkin_admin_stream(pool_key, pooled);
+                }
+                let parsed: Value = if body_bytes.is_empty() {
+                    json!({})
+                } else {
+                    serde_json::from_slice(&body_bytes).map_err(|err| {
+                        format!("parse admin response JSON (HTTP {status}): {err}")
+                    })?
+                };
+                return Ok((status, parsed));
+            }
+            Err(AdminExchangeError::StalePooled(_)) => {
+                drop(pooled);
+            }
+            Err(AdminExchangeError::Fatal(err)) => {
+                drop(pooled);
+                return Err(err);
+            }
+        }
+    }
+
     let addrs: Vec<_> = format!("{host}:{port}")
         .to_socket_addrs()
         .map_err(|err| format!("resolve admin endpoint {host}:{port}: {err}"))?
         .collect();
-    let start = Instant::now();
     let mut connected = None;
     let mut last_err = None;
     for addr in &addrs {
@@ -315,88 +383,34 @@ fn send_admin_json(
     let stream = connected.ok_or_else(|| {
         last_err.unwrap_or_else(|| format!("connect admin endpoint {host}:{port} failed"))
     })?;
-    let _ = stream.set_read_timeout(Some(ADMIN_CLIENT_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(ADMIN_CLIENT_TIMEOUT));
+    let _ = stream.set_nodelay(true);
+    let remaining = ADMIN_CLIENT_TIMEOUT.saturating_sub(start.elapsed());
+    if remaining.is_zero() {
+        return Err("connect admin endpoint timed out".to_owned());
+    }
+    let _ = stream.set_read_timeout(Some(remaining));
+    let _ = stream.set_write_timeout(Some(remaining));
 
     let conn = ClientConnection::new(tls_cfg, server_name)
         .map_err(|err| format!("init TLS 1.3 admin client: {err}"))?;
-    let mut tls = StreamOwned::new(conn, stream);
+    let mut fresh = PooledEntry::new(StreamOwned::new(conn, stream), Instant::now());
 
-    let payload = match body {
-        Some(v) => serde_json::to_vec(v).map_err(|err| format!("encode JSON body: {err}"))?,
-        None => Vec::new(),
-    };
-    let mut req = format!(
-        "{method} {full_path} HTTP/1.1\r\n\
-         Host: {authority}\r\n\
-         Accept: application/json\r\n\
-         Connection: close\r\n\
-         User-Agent: pqvcs-appliance-admin/1\r\n"
-    );
-    if !payload.is_empty() {
-        req.push_str("Content-Type: application/json\r\n");
-        req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
-    }
-    if let Some(trimmed_tok) = validated.auth_token {
-        req.push_str(&format!("Authorization: Bearer {trimmed_tok}\r\n"));
-    }
-    req.push_str("\r\n");
-
-    tls.write_all(req.as_bytes())
-        .and_then(|()| {
-            if !payload.is_empty() {
-                tls.write_all(&payload)
-            } else {
-                Ok(())
-            }
-        })
-        .and_then(|()| tls.flush())
-        .map_err(|err| format!("send remote admin HTTP request: {err}"))?;
-
-    let mut raw = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        if start.elapsed() >= ADMIN_CLIENT_TIMEOUT {
-            return Err("remote admin request timed out".to_owned());
+    let (status, body_bytes, can_reuse) = match execute_admin_request_on_stream(
+        &mut fresh.conn,
+        method,
+        req.as_bytes(),
+        &payload,
+        start,
+        false,
+    ) {
+        Ok(res) => res,
+        Err(AdminExchangeError::StalePooled(err) | AdminExchangeError::Fatal(err)) => {
+            return Err(err);
         }
-        match tls.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                if raw.len().saturating_add(n) > MAX_ADMIN_RESPONSE_BYTES {
-                    return Err("remote admin response exceeded maximum allowed size".to_owned());
-                }
-                raw.extend_from_slice(&chunk[..n]);
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(err) => return Err(format!("read remote admin HTTP response: {err}")),
-        }
-    }
-
-    let header_end = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| "malformed HTTP response from admin endpoint".to_owned())?;
-    let head = std::str::from_utf8(&raw[..header_end])
-        .map_err(|_| "non-UTF-8 HTTP headers from admin endpoint".to_owned())?;
-    let status = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| "invalid HTTP status line from admin endpoint".to_owned())?;
-
-    let is_chunked = head.lines().skip(1).any(|line| {
-        line.split_once(':').is_some_and(|(k, v)| {
-            k.trim().eq_ignore_ascii_case("transfer-encoding")
-                && v.to_ascii_lowercase().contains("chunked")
-        })
-    });
-    let raw_body = &raw[header_end + 4..];
-    let body_bytes = if is_chunked {
-        decode_chunked_body(raw_body, MAX_ADMIN_RESPONSE_BYTES)?
-    } else {
-        raw_body.to_vec()
     };
+    if can_reuse && start.elapsed() < ADMIN_CLIENT_TIMEOUT {
+        checkin_admin_stream(pool_key, fresh);
+    }
 
     let parsed: Value = if body_bytes.is_empty() {
         json!({})
@@ -407,7 +421,7 @@ fn send_admin_json(
     Ok((status, parsed))
 }
 
-fn load_client_cert_and_key(path: &Path) -> Result<(Vec<u8>, Vec<u8>), String> {
+pub(super) fn load_client_cert_and_key(path: &Path) -> Result<(Vec<u8>, Vec<u8>), String> {
     let text = fs::read_to_string(path)
         .map_err(|err| format!("read credentials {}: {err}", path.display()))?;
     let mut map = BTreeMap::new();

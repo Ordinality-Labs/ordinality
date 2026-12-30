@@ -22,6 +22,7 @@ use std::rc::Rc;
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::helpers::strip_windows_verbatim_prefix;
+use pqvcs_cli_core::private_fs::write_private_file;
 use pqvcs_cli_core::wc::conflict;
 use pqvcs_cli_core::wc::tree::{EmptyDirs, TreeCache};
 use pqvcs_kernel::encoding::Canonical;
@@ -31,7 +32,7 @@ use pqvcs_kernel::history::{EntryKind, MultiConflict, Tree};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::exec::{create_private_temp_dir, hook_failed, write_private_file};
+use super::exec::{create_private_temp_dir, hook_failed};
 use crate::git::binary::Git;
 use crate::git::index::lock::TempIndex;
 use crate::git::objects::{read_blob_source, LooseWriter};

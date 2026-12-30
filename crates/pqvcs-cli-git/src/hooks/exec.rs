@@ -2,8 +2,8 @@
 //! scrubbing, and cross-platform timeout execution.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -14,6 +14,7 @@ use super::{SignerKind, HOOK_REPO_ROOT_ENV, HOOK_SIGNER_KIND_ENV, HOOK_STAGE_ENV
 use crate::git::binary::REMOVED_ENVIRONMENT;
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::AGENT_RUN_VAR;
+use pqvcs_cli_core::private_fs::{create_private_dir, write_private_file};
 
 pub(super) fn hook_failed(stage: &str, label: &str, reason: String) -> CliError {
     CliError::HookFailed {
@@ -540,34 +541,6 @@ pub fn build_windows_shell_command(
 ) -> Result<Command, CliError> {
     pqvcs_cli_core::executable::windows_shell_command(shell_command, None)
         .map_err(|err| hook_failed(stage, label, err.to_string()))
-}
-
-#[cfg(unix)]
-fn create_private_dir(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new().mode(0o700).create(path)
-}
-
-#[cfg(not(unix))]
-fn create_private_dir(path: &Path) -> io::Result<()> {
-    fs::create_dir(path)
-}
-
-#[cfg(unix)]
-pub(super) fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(bytes)
-}
-
-#[cfg(not(unix))]
-pub(super) fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(bytes)
 }
 
 #[cfg(not(windows))]

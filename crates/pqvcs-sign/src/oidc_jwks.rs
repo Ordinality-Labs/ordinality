@@ -490,9 +490,11 @@ mod tests {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
-    use super::*;
+    use super::{fs, Arc, JwksResolver, Mutex, OfflineJwks, ParsedJwt, RwLock};
     use crate::base64::encode_standard;
     use crate::oidc::parse_jwt_compact;
+    use std::io::Read;
+    use std::io::Write;
 
     fn b64_url(input: &[u8]) -> String {
         encode_standard(input)
@@ -558,7 +560,6 @@ mod tests {
         let key2 = gen_p256_key();
         let jwk1 = jwk_json(&key1, "kid-1");
         let jwk2 = jwk_json(&key2, "kid-2");
-
         // Self-signed TLS cert for 127.0.0.1.
         struct TestKey {
             kp: EcdsaKeyPair,
@@ -610,7 +611,6 @@ mod tests {
                 .with_single_cert(vec![cert_der], key_der)
                 .unwrap(),
         );
-
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();

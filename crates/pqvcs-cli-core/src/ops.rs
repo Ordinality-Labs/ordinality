@@ -24,7 +24,6 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
-use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::{op_id, op_type, LocalOperationRecord, SignedRecord, StoredRecord};
 use pqvcs_kernel::{store::ObjectStore, KernelError};
 use pqvcs_kernel_store::FsStore;
@@ -108,12 +107,12 @@ pub(crate) struct IndexData {
 }
 
 use crate::ops_checkpoint::{ChainDigestState, HydratedGitSyncs};
+use crate::ops_lazy::OpIndexState;
 
 /// The replayed Operation_Log, and the open log that [`record`] appends to.
 #[derive(Debug)]
 pub struct OpIndex {
-    pub(crate) log: OpLogFile,
-    pub(crate) index: IndexData,
+    pub(crate) state: OpIndexState,
     /// Object store handle used for on-demand `GitSyncRecord` hydration.
     pub(crate) store: FsStore,
     /// Cached hydrated view populated at most once when `index.unhydrated_git_syncs`
@@ -265,65 +264,50 @@ impl OpIndex {
             Some((sync_id, sync)) => GitSyncApply::Hydrated(sync_id, sync),
             None => GitSyncApply::None,
         };
-        self.index.apply(id, op, sync_apply);
+        if let Ok(full) = self.eager_mut() {
+            full.index.apply(id, op, sync_apply);
+        }
     }
 
     /// Reads the single [`StoredRecord`] at `position` from `.ord/oplog` on demand.
     pub fn record(&self, position: usize) -> Result<StoredRecord, KernelError> {
-        self.log.get(position)
+        self.log_file()?.get(position)
     }
 
     /// Reads and decodes the single [`LocalOperationRecord`] at `position` from
     /// `.ord/oplog` on demand without allocating a buffer for its signature bytes.
     pub fn operation(&self, position: usize) -> Result<LocalOperationRecord, KernelError> {
-        self.log.get_operation(position)
+        self.log_file()?.get_operation(position)
     }
 
     /// Reads every acknowledged [`StoredRecord`] sequentially from `.ord/oplog`
     /// in log order.
     pub fn read_all_records(&self) -> Result<Vec<StoredRecord>, KernelError> {
-        self.log.read_all()
+        self.log_file()?.read_all()
     }
 
     /// Every Operation, in log order.
     pub fn ops(&self) -> &[IndexedOp] {
-        &self.index.ops
+        &self.index_data().ops
     }
 
     /// The Operation with this Op_ID.
     pub fn by_id(&self, id: &ObjectId) -> Option<&IndexedOp> {
-        self.index
-            .positions
-            .get(id)
-            .and_then(|&p| self.index.ops.get(p))
+        let index = self.index_data();
+        index.positions.get(id).and_then(|&p| index.ops.get(p))
     }
 
     /// The signer's Op_Log_Head_Hash, or `None` before its first Operation.
     pub fn head(&self, signer: &KeyId) -> Option<&[u8]> {
-        self.index.heads.get(signer).map(Vec::as_slice)
-    }
-
-    /// The Operation that created `revision`.
-    pub fn creator(&self, revision: &ObjectId) -> Option<&IndexedOp> {
-        if self.index.unhydrated_git_syncs.is_empty() {
-            self.index
-                .revision_creator
-                .get(revision)
-                .and_then(|&p| self.index.ops.get(p))
-        } else {
-            let hydrated = self.get_or_hydrate();
-            hydrated
-                .revision_creator
-                .get(revision)
-                .and_then(|&p| hydrated.ops.get(p))
-        }
+        self.index_data().heads.get(signer).map(Vec::as_slice)
     }
 
     /// Every Revision the Operation_Log names as created, Rescue_Revisions
     /// included, in the order created.
     pub fn revisions(&self) -> &[ObjectId] {
-        if self.index.unhydrated_git_syncs.is_empty() {
-            &self.index.revisions
+        let index = self.index_data();
+        if index.unhydrated_git_syncs.is_empty() {
+            &index.revisions
         } else {
             &self.get_or_hydrate().revisions
         }
@@ -334,10 +318,11 @@ impl OpIndex {
     /// operation with deferred revisions.
     /// Non-Git-sync operations return their stored `created` slice directly.
     pub fn created_revisions(&self, position: usize) -> &[ObjectId] {
-        let Some(op) = self.index.ops.get(position) else {
+        let index = self.index_data();
+        let Some(op) = index.ops.get(position) else {
             return &[];
         };
-        if self.index.unhydrated_git_syncs.is_empty()
+        if index.unhydrated_git_syncs.is_empty()
             || !matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT)
         {
             return op.created.as_slice();
@@ -350,13 +335,13 @@ impl OpIndex {
 
     /// Git_Sync_Record IDs named by git import and git export Operations.
     pub fn git_syncs(&self) -> &[ObjectId] {
-        &self.index.git_syncs
+        &self.index_data().git_syncs
     }
 
     /// `(operation_type, Git_Sync_Record ID)` pairs named by git import and
     /// git export Operations, in log order.
     pub fn git_sync_entries(&self) -> &[(u64, ObjectId)] {
-        &self.index.git_sync_entries
+        &self.index_data().git_sync_entries
     }
 
     /// Whether `start` is an agent run start Operation whose run has no end
@@ -368,22 +353,17 @@ impl OpIndex {
         if start_op.op_type != op_type::RUN_START {
             return false;
         }
-        !self.index.ops.iter().any(|op| {
+        !self.index_data().ops.iter().any(|op| {
             (op.op_type == op_type::RUN_END && op.run == start_op.run)
                 || (op.op_type == op_type::RUN_CLOSED && op.second_input.as_ref() == Some(start))
         })
-    }
-
-    /// The current View: the last Operation's output View.
-    pub fn current_view(&self) -> Option<&ObjectId> {
-        self.index.ops.last().map(|op| &op.output_view)
     }
 
     /// The Operation a plain `ord undo` takes back: the latest snapshot,
     /// save, restore, undo-by-agent-run or View-changing git import Operation
     /// that isn't undone (Requirements 12.1, 12.2). Git export is never a target.
     pub fn undo_target(&self) -> Option<&IndexedOp> {
-        self.index
+        self.index_data()
             .ops
             .iter()
             .rev()
@@ -394,9 +374,10 @@ impl OpIndex {
     /// latest `UNDO` that still has active marks in `IndexData` and has not
     /// been superseded by a newer view-changing non-undo Operation.
     pub fn redo_target(&self) -> Option<&IndexedOp> {
-        for op in self.index.ops.iter().rev() {
+        let index = self.index_data();
+        for op in index.ops.iter().rev() {
             if op.op_type == op_type::UNDO {
-                let has_active_marks = self.index.marks_set_by.contains_key(&op.position);
+                let has_active_marks = index.marks_set_by.contains_key(&op.position);
                 if has_active_marks && op.input_view.is_some() {
                     return Some(op);
                 }
@@ -481,9 +462,9 @@ fn shape(t: u64) -> Option<Shape> {
     };
     Some(match t {
         op_type::INIT => s(Exact(&[1]), false, false, Some(false)),
-        op_type::SNAPSHOT | op_type::RESTORE | op_type::GIT_IMPORT | op_type::SWITCH => {
-            s(Exact(&[1]), false, false, None)
-        }
+        op_type::RESTORE | op_type::GIT_IMPORT => s(Exact(&[1]), false, false, None),
+        op_type::SNAPSHOT => s(AtLeast(1), false, false, None),
+        op_type::SWITCH => s(AtLeast(0), false, false, None),
         op_type::SAVE => s(AtLeast(2), false, false, None),
         op_type::STASH_PUSH => s(Exact(&[2]), false, false, None),
         op_type::UNDO | op_type::OP_RESTORE => s(Exact(&[0]), true, false, None),
@@ -792,11 +773,11 @@ pub fn record_batch_coalesced_with_op_ids(
         prepared.push((id, op, item.git_sync));
     }
 
-    let pre_append_offset = idx.log.end_offset();
+    let pre_append_offset = idx.eager_mut()?.log.end_offset();
     let op_ids: Vec<ObjectId> = prepared.iter().map(|(id, _, _)| id.clone()).collect();
     let syncfs_used = crate::ops_rebase::append_and_sync_oplog_batch(
         repo,
-        &mut idx.log,
+        &mut idx.eager_mut()?.log,
         store,
         &stored_records,
         &op_ids,

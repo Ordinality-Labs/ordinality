@@ -12,7 +12,12 @@ use pqvcs_cli_git::git::index::{
 use pqvcs_cli_git::git::objects::CatFile;
 use pqvcs_kernel::git::{git_index_checksum, ObjectFormat};
 
-use super::*;
+use super::{
+    bridge_marked, find_git, git_ok, head_id, head_tree, init_scratch, isolate_git_env,
+    logging_git, mark_with, output_text, run_git, sparse_paths, test_config, CaptureOutcome,
+    EnvGuard, GitConfig, HashAlgorithm, MarkOutcome, Profile, Repo, ResetOutcome, ResetTarget,
+    Scratch, FAST,
+};
 
 fn commit_path_bytes(scratch: &Scratch, rel: &str, bytes: &[u8]) {
     let target = scratch.work.join(rel);

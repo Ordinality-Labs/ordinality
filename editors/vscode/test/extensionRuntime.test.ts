@@ -13,6 +13,7 @@ import {
   MockThemeIcon,
   MockTreeItem,
   TreeItemCollapsibleState,
+  waitFor,
   withMockedVscode,
   type MockUri,
 } from "./vscodeTestHelpers";
@@ -572,7 +573,12 @@ test("watcher ignores .ord, .git, target, node_modules, and files.watcherExclude
         watcher.emitChange(
           harness.vscodeMock.Uri.file(path.join(repoRoot, "keep", "main.ts"))
         );
-        await new Promise((resolve) => setTimeout(resolve, 600));
+        await waitFor(
+          () => statusRefreshes >= 1 && conflictRefreshes >= 1,
+          5000,
+          20,
+          "debounced status and conflict refresh"
+        );
         assert.equal(statusRefreshes, 1);
         assert.equal(conflictRefreshes, 1);
 

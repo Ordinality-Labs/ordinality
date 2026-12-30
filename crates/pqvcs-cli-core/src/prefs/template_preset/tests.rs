@@ -1,4 +1,4 @@
-use super::*;
+use super::{BTreeMap, BUILTIN_LOG_TEMPLATES, MAX_TEMPLATE_ALIAS_DEPTH};
 use crate::error::CliError;
 use crate::prefs::{LayeredPreferences, LogTemplate, PrefKey, Preferences, TemplateSegment};
 

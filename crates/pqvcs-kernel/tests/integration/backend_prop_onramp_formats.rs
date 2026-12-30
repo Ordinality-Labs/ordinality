@@ -9,7 +9,10 @@ use pqvcs_kernel::artifact::{ArtifactDigest, ArtifactStatement, SignatureFile};
 use pqvcs_kernel::crypto::SecretKey;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::Payload;
-use proptest::prelude::*;
+use proptest::prelude::{
+    any, prop, prop_assert, prop_assert_eq, prop_oneof, proptest, BoxedStrategy, ProptestConfig,
+    Strategy, TestCaseError,
+};
 use strategies::{
     artifact_digest, artifact_statement_payload, exportable_key, secret_key_alg, signature_file,
 };

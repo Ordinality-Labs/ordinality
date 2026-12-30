@@ -3,7 +3,10 @@ use std::fs;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 
-use super::*;
+use super::{
+    inspect_workspace_roots, list_workspace_roots, normalize_workspace_root, read_workspace_root,
+    remove_workspace_root, rename_workspace_root, write_workspace_root, Repo,
+};
 use crate::ops::test_support::TestDir;
 
 #[test]

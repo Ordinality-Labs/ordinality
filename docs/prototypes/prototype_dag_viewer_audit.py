@@ -32,17 +32,29 @@ _HEX_COLOR_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 _RGBA_RE = re.compile(r"\brgba\s*\(", re.IGNORECASE)
 _OUTLINE_NONE_RE = re.compile(r"\boutline\s*:\s*(?:none|0)\b", re.IGNORECASE)
 _OFFBRAND_INDIGO_RE = re.compile(r"#4f46e5\b", re.IGNORECASE)
+_RUST_HEX_LITERAL_RE = re.compile(r'"(#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?)"')
+_SVG_ROLE_IMG_RE = re.compile(r'<svg\b[^>]*\brole\s*=\s*\\?["\']img\\?["\']', re.IGNORECASE)
+_SVG_INTERACTIVE_CHILD_RE = re.compile(
+    r'<g\b[^>]*\b(?:role\s*=\s*\\?["\']button\\?["\']|tabindex\s*=\s*\\?["\']0\\?["\'])',
+    re.IGNORECASE,
+)
 
 _REQUIRED_FOCUS_MARKERS = (
     ".dag-node:focus-visible",
     ".controls button:focus-visible",
+    ".conflict-chip:focus-visible",
+    ".legend-btn:focus-visible",
+    ".filter-pill:focus-visible",
+    ".range-clear-btn:focus-visible",
     ".copy-btn:focus-visible",
     ".parent-btn:focus-visible",
     ".cli-copy-btn:focus-visible",
 )
 
 _REQUIRED_CLI_ACTION_MARKERS = (
+    "'ord resolve --show '",
     "'ord diff -r '",
+    "'ord range-diff '",
     "'ord evolog -r '",
     "'ord rebase -s '",
     "'ord proof show '",
@@ -90,6 +102,25 @@ DAG_VIEWER_CONTRAST_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--card-border-agent", "--bg", _WCAG_NON_TEXT),
     ("--accent", "--bg", _WCAG_NON_TEXT),
     ("--accent", "--card-bg", _WCAG_NON_TEXT),
+    ("--run-accent-0", "--bg", _WCAG_NON_TEXT),
+    ("--run-accent-1", "--bg", _WCAG_NON_TEXT),
+    ("--run-accent-2", "--bg", _WCAG_NON_TEXT),
+    ("--run-accent-3", "--bg", _WCAG_NON_TEXT),
+    ("--run-accent-4", "--bg", _WCAG_NON_TEXT),
+    ("--run-accent-5", "--bg", _WCAG_NON_TEXT),
+    ("--lane-color-0", "--bg", _WCAG_NON_TEXT),
+    ("--lane-color-1", "--bg", _WCAG_NON_TEXT),
+    ("--lane-color-2", "--bg", _WCAG_NON_TEXT),
+    ("--lane-color-3", "--bg", _WCAG_NON_TEXT),
+    ("--lane-color-4", "--bg", _WCAG_NON_TEXT),
+    ("--lane-color-5", "--bg", _WCAG_NON_TEXT),
+    ("--compare-accent", "--bg", _WCAG_NON_TEXT),
+    ("--compare-accent", "--compare-bg", _WCAG_NON_TEXT),
+    ("--text", "--compare-bg", _WCAG_TEXT),
+    ("--card-dimmed-text", "--card-dimmed-bg", _WCAG_TEXT),
+    ("--card-dimmed-muted", "--card-dimmed-bg", _WCAG_TEXT),
+    ("--card-dimmed-border", "--bg", _WCAG_NON_TEXT),
+    ("--card-dimmed-border", "--card-dimmed-bg", _WCAG_NON_TEXT),
 )
 
 
@@ -97,6 +128,20 @@ def _extract_rust_const(source: str, name: str) -> str:
     pattern = re.compile(rf'const\s+{name}\s*:\s*&str\s*=\s*r#"(.*?)"#;', re.DOTALL)
     match = pattern.search(source)
     return match.group(1) if match else ""
+
+
+def _extract_rust_hex_array(source: str, name: str) -> list[str]:
+    pattern = re.compile(rf"const\s+{name}\s*:\s*\[&str;\s*\d+\]\s*=\s*\[(.*?)\];", re.DOTALL)
+    match = pattern.search(source)
+    if not match:
+        return []
+    colors: list[str] = []
+    for raw in _RUST_HEX_LITERAL_RE.findall(match.group(1)):
+        digits = raw.lstrip("#")
+        if len(digits) == 3:
+            digits = "".join(ch * 2 for ch in digits)
+        colors.append(f"#{digits.upper()}")
+    return colors
 
 
 def _parse_tokens(css_text: str, block_re: re.Pattern[str]) -> dict[str, str]:
@@ -153,6 +198,7 @@ def audit_html_dag_viewer(
     focus_errors: list[str] = []
     contrast_errors: list[str] = []
     token_errors: list[str] = []
+    aria_errors: list[str] = []
     a11y_errors: list[str] = []
 
     if not assets_rs.exists():
@@ -172,6 +218,8 @@ def audit_html_dag_viewer(
             "contrast_errors": contrast_errors,
             "token_error_count": len(token_errors),
             "token_errors": token_errors,
+            "aria_error_count": 0,
+            "aria_errors": aria_errors,
             "a11y_error_count": 0,
             "a11y_errors": a11y_errors,
         }
@@ -242,6 +290,64 @@ def audit_html_dag_viewer(
         a11y_errors.append("log_export_html/assets.rs: .brand must set flex-wrap: wrap for 320px reflow")
     if "min(230px, 100%)" not in css_text:
         a11y_errors.append("log_export_html/assets.rs: .controls input must use width: min(230px, 100%) for 320px reflow")
+    if 'aria-label=\\"{conflict_count} {conflict_word}, filter conflicted revisions\\"' not in html_text:
+        a11y_errors.append("log_export_html.rs: #conflict-filter aria-label must start with visible conflict count text")
+    if 'aria-label=\\"Filter conflicted revisions (' in html_text:
+        a11y_errors.append("log_export_html.rs: #conflict-filter must not wrap visible text in parentheses at end of aria-label")
+    if '<h2 id=\\"detail-heading\\" tabindex=\\"-1\\">Revision Details</h2>' not in html_text:
+        a11y_errors.append('log_export_html.rs: detail panel heading must set id="detail-heading" tabindex="-1"')
+    if "detailBody.contains(document.activeElement)" not in js_text or "detailHeading.focus()" not in js_text:
+        a11y_errors.append("log_export_html/assets.rs: selectNode() must restore focus to #detail-heading when rebuilding focused #detail-body")
+    if "detailPanel.contains(target)" not in js_text or "shortcutGuide.contains(target)" not in js_text:
+        a11y_errors.append("log_export_html/assets.rs: ArrowDown/ArrowUp must return early inside #detail-panel and #shortcut-guide")
+    if "preventScroll: true" not in js_text or "el.addEventListener('focus'" not in js_text:
+        a11y_errors.append("log_export_html/assets.rs: stepSelection() must focus .dag-node with preventScroll and .dag-node must center on focus")
+    if 'id=\\"dag-status\\" class=\\"sr-only\\" role=\\"status\\" aria-live=\\"polite\\" aria-atomic=\\"true\\"' not in html_text:
+        a11y_errors.append("log_export_html.rs: missing #dag-status polite live region")
+    if ".sr-only" not in css_text or "function announceStatus(" not in js_text:
+        a11y_errors.append("log_export_html/assets.rs: missing .sr-only utility CSS or announceStatus() live-region helper")
+    if "A: 'Added', M: 'Modified', D: 'Deleted', C: 'Conflicted'" not in js_text or "vis.setAttribute('aria-hidden', 'true')" not in js_text:
+        a11y_errors.append("log_export_html/assets.rs: .file-status badges must map A/M/D/C to full words with aria-hidden letter and .sr-only text")
+
+    cleaned_css = _CSS_COMMENT_RE.sub("", css_text)
+    for selector_raw, body in re.findall(r"([^{}@]+)\{([^{}]*)\}", cleaned_css):
+        selectors = [s.strip() for s in selector_raw.split(",")]
+        if any(
+            re.search(r"\.dag-node\.(?:lineage-dimmed|dimmed)\b", sel)
+            for sel in selectors
+        ):
+            for op_val in re.findall(r"\bopacity\s*:\s*([0-9]*\.?[0-9]+)", body):
+                if float(op_val) < 1.0:
+                    a11y_errors.append(
+                        f"log_export_html/assets.rs: dimmed .dag-node must not use opacity < 1 (found opacity: {op_val})"
+                    )
+
+    shortcut_guide_blocks = re.findall(r"(?<![a-zA-Z0-9_-])\.shortcut-guide\s*\{([^}]*)\}", cleaned_css)
+    shortcut_guide_css = "\n".join(shortcut_guide_blocks)
+    if not re.search(r"\bmax-height\s*:", shortcut_guide_css) or not re.search(
+        r"\boverflow-y\s*:\s*auto\b", shortcut_guide_css
+    ):
+        a11y_errors.append(
+            "log_export_html/assets.rs: .shortcut-guide must declare max-height and overflow-y: auto"
+        )
+
+    narrow_media_match = re.search(
+        r"@media\s*\(\s*max-width\s*:\s*900px\s*\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}",
+        cleaned_css,
+        re.DOTALL,
+    )
+    if not narrow_media_match:
+        a11y_errors.append("log_export_html/assets.rs: missing @media (max-width: 900px) reflow block")
+    else:
+        narrow_css = narrow_media_match.group(1)
+        if re.search(r"grid-template-rows\s*:\s*1fr\s+260px\b", narrow_css):
+            a11y_errors.append(
+                "log_export_html/assets.rs: @media (max-width: 900px) must not lock grid-template-rows: 1fr 260px"
+            )
+        if not re.search(r"\.workspace\s*\{[^}]*overflow\s*:\s*visible\b", narrow_css, re.DOTALL):
+            a11y_errors.append(
+                "log_export_html/assets.rs: @media (max-width: 900px) .workspace must set overflow: visible for reflow"
+            )
 
     light_tokens = _parse_tokens(css_text, _LIGHT_ROOT_RE)
     dark_tokens = {**light_tokens, **_parse_tokens(css_text, _DARK_ROOT_RE)}
@@ -268,12 +374,52 @@ def audit_html_dag_viewer(
                     f"for {fg_tok} ({fg_hex}) on {bg_tok} ({bg_hex})"
                 )
 
+    dark_bg_hex = _resolve_hex("--bg", dark_tokens) or "#0F172A"
+    light_bg_hex = _resolve_hex("--bg", light_tokens) or "#F8FAFC"
+    lane_colors = _extract_rust_hex_array(html_text, "LANE_COLORS")
+    run_accents = _extract_rust_hex_array(html_text, "RUN_ACCENTS")
+
+    for idx, color_hex in enumerate(lane_colors):
+        dark_ratio = _contrast_ratio(color_hex, dark_bg_hex)
+        if dark_ratio < _WCAG_NON_TEXT:
+            contrast_errors.append(
+                f"log_export_html.rs (dark): LANE_COLORS[{idx}] ({color_hex}) contrast "
+                f"{dark_ratio:.2f}:1 < {_WCAG_NON_TEXT:.1f}:1 against --bg ({dark_bg_hex})"
+            )
+        light_ratio = _contrast_ratio(color_hex, light_bg_hex)
+        if light_ratio < _WCAG_NON_TEXT:
+            contrast_errors.append(
+                f"log_export_html.rs (light): LANE_COLORS[{idx}] ({color_hex}) contrast "
+                f"{light_ratio:.2f}:1 < {_WCAG_NON_TEXT:.1f}:1 against --bg ({light_bg_hex})"
+            )
+
+    for idx, color_hex in enumerate(run_accents):
+        dark_ratio = _contrast_ratio(color_hex, dark_bg_hex)
+        if dark_ratio < _WCAG_NON_TEXT:
+            contrast_errors.append(
+                f"log_export_html.rs (dark): RUN_ACCENTS[{idx}] ({color_hex}) contrast "
+                f"{dark_ratio:.2f}:1 < {_WCAG_NON_TEXT:.1f}:1 against --bg ({dark_bg_hex})"
+            )
+        white_ratio = _contrast_ratio("#FFFFFF", color_hex)
+        if white_ratio < _WCAG_TEXT:
+            contrast_errors.append(
+                f"log_export_html.rs (pill): RUN_ACCENTS[{idx}] ({color_hex}) contrast "
+                f"{white_ratio:.2f}:1 < {_WCAG_TEXT:.1f}:1 against white pill text (#FFFFFF)"
+            )
+
+    if _SVG_ROLE_IMG_RE.search(html_text) and _SVG_INTERACTIVE_CHILD_RE.search(html_text):
+        aria_errors.append(
+            'log_export_html.rs: <svg role="img"> hides interactive descendants (<g role="button">); '
+            'use role="group" on the interactive SVG container'
+        )
+
     passed = (
         len(clutter_hits) == 0
         and len(rgba_hits) == 0
         and len(focus_errors) == 0
         and len(contrast_errors) == 0
         and len(token_errors) == 0
+        and len(aria_errors) == 0
         and len(a11y_errors) == 0
     )
     return {
@@ -288,6 +434,8 @@ def audit_html_dag_viewer(
         "contrast_errors": contrast_errors,
         "token_error_count": len(token_errors),
         "token_errors": token_errors,
+        "aria_error_count": len(aria_errors),
+        "aria_errors": aria_errors,
         "a11y_error_count": len(a11y_errors),
         "a11y_errors": a11y_errors,
     }

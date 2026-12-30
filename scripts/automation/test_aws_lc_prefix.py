@@ -788,7 +788,7 @@ class AwsLcPrefixTest(unittest.TestCase):
             "windows_secondary_no_default_build",
             "windows_pr_core_build",
             "macos_build",
-            "macos_clippy",
+            "macos_clippy", "macos_pr_core_build",
             "macos_secondary",
         )
         main_retry = "retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
@@ -900,7 +900,7 @@ class AwsLcPrefixTest(unittest.TestCase):
         assert bench_match is not None
         bench_body = bench_match.group(1)
 
-        # Read-only CI tools setup (providing mold) and configure before target cache restore.
+        # Read-only CI tools setup (providing mold) before target cache restore (linker wrapper selects mold).
         self.assertEqual(
             text.count("'actions/setup-ci-tools/**'"),
             2,
@@ -916,19 +916,16 @@ class AwsLcPrefixTest(unittest.TestCase):
         self.assertIn("uses: ./actions/setup-ci-tools", setup_ci_tools_match.group(1))
         self.assertNotIn("save:", setup_ci_tools_match.group(1))
 
-        for needle in (
-            "- name: Configure mold",
-            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
-        ):
-            self.assertIn(needle, bench_body)
-        for legacy in (
+        for forbidden in (
             "- name: Restore mold cache",
             "mold-${{ runner.os }}-${{ runner.arch }}-3.0.0",
             "- name: Check preinstalled mold",
             "- name: Install mold",
             "- name: Save mold cache",
+            "- name: Configure mold",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
         ):
-            self.assertNotIn(legacy, bench_body)
+            self.assertNotIn(forbidden, bench_body)
 
         # Read-only AWS-LC static prefix restore via shared composite action before target cache restore.
         self.assertEqual(
@@ -949,8 +946,7 @@ class AwsLcPrefixTest(unittest.TestCase):
 
         target_restore_idx = bench_body.find("- name: Restore target cache")
         self.assertGreater(target_restore_idx, -1)
-        self.assertLess(bench_body.find("- name: Setup CI tools"), bench_body.find("- name: Configure mold"))
-        self.assertLess(bench_body.find("- name: Configure mold"), target_restore_idx)
+        self.assertLess(bench_body.find("- name: Setup CI tools"), target_restore_idx)
         self.assertLess(bench_body.find("- name: Restore AWS-LC static prefix"), target_restore_idx)
         self.assertLess(bench_body.find("- name: Compute UTC cache bucket"), target_restore_idx)
 

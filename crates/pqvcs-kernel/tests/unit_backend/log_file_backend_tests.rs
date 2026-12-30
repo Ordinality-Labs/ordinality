@@ -910,3 +910,72 @@ fn failed_append_rollback_zeroes_in_place_and_failed_rollback_poisons_state() {
         Err(KernelError::AppendStateUncertain)
     ));
 }
+
+#[test]
+fn single_nonzero_byte_at_end_of_preallocated_extent_is_corrupt() {
+    // Cover both a small extent (fully buffered in one scan chunk) and a >2 MiB
+    // extent (exercises buffered scan plus parallel pread tail verification).
+    for extent_size in [64 * 1024u64, 3 * 1024 * 1024u64] {
+        let dir = TestDir::new("log-tail-last-byte");
+        let path = log_path(&dir);
+        let (mut log, _) = FileLogStorage::open_with_extent_size(&path, extent_size).unwrap();
+        log.append_batch(&[entry(0), entry(1)]).unwrap();
+        assert_eq!(log.allocated_len(), extent_size);
+        drop(log);
+
+        let mut disk = fs::read(&path).unwrap();
+        assert_eq!(disk.len() as u64, extent_size);
+        *disk.last_mut().unwrap() = 0x01;
+        fs::write(&path, &disk).unwrap();
+
+        assert!(
+            matches!(
+                FileLogStorage::open(&path),
+                Err(KernelError::Corrupt { index: 2 })
+            ),
+            "extent_size={extent_size}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), disk);
+        assert!(sidecars(&dir).is_empty());
+    }
+}
+
+#[test]
+fn progressive_extent_sizing_starts_at_1mib_and_doubles_up_to_default() {
+    const MIB: u64 = 1024 * 1024;
+    let dir = TestDir::new("log-progressive-extents");
+    let path = log_path(&dir);
+    let (mut log, _) = FileLogStorage::open(&path).unwrap();
+    assert_eq!(log.allocated_len(), 0);
+
+    // First append allocates 1 MiB.
+    log.append(&entry(0)).unwrap();
+    assert_eq!(log.allocated_len(), MIB);
+
+    // Build a ~256 KiB entry so crossing 1 MiB, 3 MiB, and 7 MiB is fast.
+    let mut big = entry(1);
+    big.payload = vec![0x5au8; 256 * 1024];
+    let grow_past = |log: &mut FileLogStorage, target: u64| {
+        while log.end <= target {
+            log.append(&big).unwrap();
+        }
+    };
+
+    grow_past(&mut log, MIB);
+    assert_eq!(log.allocated_len(), 3 * MIB);
+
+    grow_past(&mut log, 3 * MIB);
+    assert_eq!(log.allocated_len(), 7 * MIB);
+
+    grow_past(&mut log, 7 * MIB);
+    assert_eq!(log.allocated_len(), 15 * MIB);
+
+    let count = log.len();
+    let end = usize::try_from(log.end).unwrap();
+    drop(log);
+
+    let (reopened, report) = FileLogStorage::open(&path).unwrap();
+    check_clean(&report, end);
+    assert_eq!(reopened.len(), count);
+    assert_eq!(reopened.allocated_len(), 15 * MIB);
+}

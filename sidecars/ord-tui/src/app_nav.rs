@@ -3,7 +3,10 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
-use crate::model::{AgentRunSummary, DiffFile, LogRevision, ResolveConflict, StatusChange};
+use crate::model::{
+    AgentRunSummary, DiffFile, LogRevision, OpEntry, ResolveConflict, StatusChange, WatchEvent,
+    WorkspaceStatusEntry,
+};
 
 fn contains_icase(haystack: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
@@ -119,6 +122,26 @@ impl App {
             .collect()
     }
 
+    /// Returns filtered indices into `self.oplog.operations`.
+    pub fn filtered_oplog_indices(&self) -> Vec<usize> {
+        let q = self.filter_for(Tab::Oplog).to_lowercase();
+        self.oplog
+            .operations
+            .iter()
+            .enumerate()
+            .filter(|(_, op)| {
+                contains_icase(&op.op_id, &q)
+                    || contains_icase(&op.op_type, &q)
+                    || contains_icase(&op.signer, &q)
+                    || op
+                        .workload
+                        .as_deref()
+                        .is_some_and(|w| contains_icase(w, &q))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     pub fn selected_status_change(&self) -> Option<&StatusChange> {
         let idx = *self.filtered_status_indices().get(self.status_selected)?;
         self.status.changes.get(idx)
@@ -153,6 +176,50 @@ impl App {
         self.agents.runs.get(idx)
     }
 
+    pub fn selected_op_entry(&self) -> Option<&OpEntry> {
+        let idx = *self.filtered_oplog_indices().get(self.oplog_selected)?;
+        self.oplog.operations.get(idx)
+    }
+
+    /// Returns filtered indices into `self.workspaces.workspaces`.
+    pub fn filtered_workspace_indices(&self) -> Vec<usize> {
+        let q = self.filter_for(Tab::Workspaces).to_lowercase();
+        self.workspaces
+            .workspaces
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| {
+                contains_icase(&w.name, &q)
+                    || contains_icase(&w.description, &q)
+                    || w.active_runs.iter().any(|r| contains_icase(r, &q))
+                    || w.path.as_deref().is_some_and(|p| contains_icase(p, &q))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    pub fn selected_workspace(&self) -> Option<&WorkspaceStatusEntry> {
+        let idx = *self
+            .filtered_workspace_indices()
+            .get(self.workspace_selected)?;
+        self.workspaces.workspaces.get(idx)
+    }
+
+    /// Returns live watch events visible in the right pane of `Tab::Workspaces`
+    /// (all workspaces, or filtered to the currently selected workspace).
+    pub fn visible_watch_events(&self) -> Vec<&WatchEvent> {
+        if !self.watch_filter_selected {
+            return self.watch_events.iter().collect();
+        }
+        let Some(ws) = self.selected_workspace() else {
+            return self.watch_events.iter().collect();
+        };
+        self.watch_events
+            .iter()
+            .filter(|ev| ev.workspace == ws.name)
+            .collect()
+    }
+
     pub(crate) fn active_list_len(&self, tab: Tab) -> usize {
         match tab {
             Tab::Status => self.filtered_status_indices().len(),
@@ -164,6 +231,8 @@ impl App {
             Tab::Agents => self.filtered_agent_indices().len(),
             Tab::ProofAndWaves => 0,
             Tab::PullRequests => self.filtered_pr_indices().len(),
+            Tab::Workspaces => self.filtered_workspace_indices().len(),
+            Tab::Oplog => self.filtered_oplog_indices().len(),
         }
     }
 
@@ -212,16 +281,31 @@ impl App {
                     self.pr_selected = max_idx;
                 }
             }
+            Tab::Workspaces => {
+                if self.workspace_selected > max_idx {
+                    self.workspace_selected = max_idx;
+                }
+            }
+            Tab::Oplog => {
+                if self.oplog_selected > max_idx {
+                    self.oplog_selected = max_idx;
+                }
+            }
         }
     }
 
     pub(crate) fn on_filter_changed(&mut self) {
         let tab = self.active_tab;
         self.clamp_selection(tab);
+        self.mouse.list_scroll_offsets[tab.index()].set(0);
         match tab {
             Tab::Log => self.log_scroll = 0,
-            Tab::Diff => self.diff_scroll = 0,
+            Tab::Diff => {
+                self.diff_scroll = 0;
+                self.diff_hscroll = 0;
+            }
             Tab::Blame => {
+                self.blame_hscroll = 0;
                 if let Some(path) = self.selected_blame_file().map(str::to_owned) {
                     self.schedule_blame_debounce(path);
                 }
@@ -234,6 +318,10 @@ impl App {
                 self.schedule_agent_detail_debounce();
             }
             Tab::PullRequests => self.pr_scroll = 0,
+            Tab::Oplog => {
+                self.oplog_scroll = 0;
+                self.schedule_oplog_detail_debounce();
+            }
             _ => {}
         }
     }
@@ -254,6 +342,8 @@ impl App {
             (Tab::ProofAndWaves, PaneFocus::Left) => Some(&mut self.proof_scroll),
             (Tab::ProofAndWaves, PaneFocus::Right) => Some(&mut self.waves_scroll),
             (Tab::PullRequests, PaneFocus::Right) => Some(&mut self.pr_scroll),
+            (Tab::Workspaces, PaneFocus::Right) => Some(&mut self.watch_scroll),
+            (Tab::Oplog, PaneFocus::Right) => Some(&mut self.oplog_scroll),
             _ => None,
         }
     }
@@ -271,6 +361,8 @@ impl App {
                 PaneFocus::Right => Some(&mut self.waves_scroll),
             },
             Tab::PullRequests => Some(&mut self.pr_scroll),
+            Tab::Workspaces => Some(&mut self.watch_scroll),
+            Tab::Oplog => Some(&mut self.oplog_scroll),
             Tab::Evolog => None,
         }
     }
@@ -314,7 +406,7 @@ impl App {
                     } else {
                         entry.preview.lines().count().max(1)
                     };
-                    10 + entry.sides.len().max(1) + preview_lines
+                    crate::ui_conflicts::conflict_preview_header_line_count(entry) + preview_lines
                 }
                 None => 1,
             },
@@ -364,57 +456,131 @@ impl App {
                     }
                 }
             },
+            (Tab::PullRequests, _) => {
+                let mut count = 0usize;
+                if self.pr_status.is_some() {
+                    count += 1;
+                }
+                if let Some(stack) = &self.pr_stack
+                    && !stack.entries.is_empty()
+                {
+                    count += 2 + stack.entries.len();
+                }
+                if let Some(detail) = &self.pr_detail {
+                    count += 3;
+                    if !detail.url.is_empty() {
+                        count += 1;
+                    }
+                    if !detail.body.trim().is_empty() {
+                        count += 1 + detail.body.lines().take(12).count();
+                    }
+                } else if self.selected_pr().is_some() {
+                    count += 4;
+                }
+                if let Some(checks) = &self.pr_checks {
+                    count += 2 + checks.checks.len().max(1);
+                }
+                if let Some(comments) = &self.pr_comments {
+                    count += 2 + comments.reviews.len() + comments.comments.len();
+                    for thread in &comments.threads {
+                        count += 1 + thread.comments.len();
+                    }
+                }
+                if let Some(report) = &self.pr_check_report {
+                    count += 2 + report.reasons.len() + report.branches.len();
+                }
+                count.max(1)
+            }
+            (Tab::Workspaces, _) => {
+                let events = self.visible_watch_events();
+                let mut count = 2usize;
+                for ev in events {
+                    count += 1 + ev.files.len() + ev.reverted.len();
+                }
+                count.max(1)
+            }
+            (Tab::Oplog, _) => match &self.oplog_detail {
+                Some(detail) => {
+                    12 + detail.created_revisions.len().max(1) + detail.branches.len().max(1)
+                }
+                None => 1,
+            },
             _ => 0,
         }
+    }
+
+    fn max_detail_scroll(&self) -> u16 {
+        let total = self.detail_content_lines();
+        let viewport = usize::from(self.viewport_height.get().max(1));
+        u16::try_from(total.saturating_sub(viewport)).unwrap_or(u16::MAX)
     }
 
     fn half_page_step(&self) -> usize {
         usize::from((self.viewport_height.get() / 2).max(1))
     }
 
-    fn move_list_by(&mut self, delta: isize) {
+    pub(crate) fn move_list_by(&mut self, delta: isize) {
         let tab = self.active_tab;
         let len = self.active_list_len(tab);
         if len == 0 {
             return;
         }
         let max_idx = len - 1;
-        let step_index = |cur: usize| -> usize {
-            if delta >= 0 {
-                cur.saturating_add(delta as usize).min(max_idx)
-            } else {
-                cur.saturating_sub(delta.unsigned_abs())
-            }
+        let current = match tab {
+            Tab::Status => self.status_selected,
+            Tab::Log => self.log_selected,
+            Tab::Diff => self.diff_selected,
+            Tab::Blame => self.blame_file_selected,
+            Tab::Evolog => self.evolog_selected,
+            Tab::Conflicts => self.conflict_selected,
+            Tab::Agents => self.agent_selected,
+            Tab::ProofAndWaves => return,
+            Tab::PullRequests => self.pr_selected,
+            Tab::Workspaces => self.workspace_selected,
+            Tab::Oplog => self.oplog_selected,
         };
+        let next = if delta >= 0 {
+            current.saturating_add(delta as usize).min(max_idx)
+        } else {
+            current.saturating_sub(delta.unsigned_abs())
+        };
+        self.select_list_index(next);
+    }
+
+    pub(crate) fn select_list_index(&mut self, target: usize) {
+        let tab = self.active_tab;
+        let len = self.active_list_len(tab);
+        if len == 0 {
+            return;
+        }
+        let next = target.min(len - 1);
 
         match tab {
-            Tab::Status => self.status_selected = step_index(self.status_selected),
+            Tab::Status => self.status_selected = next,
             Tab::Log => {
-                let next = step_index(self.log_selected);
                 if next != self.log_selected {
                     self.log_selected = next;
                     self.log_scroll = 0;
                 }
             }
             Tab::Diff => {
-                let next = step_index(self.diff_selected);
                 if next != self.diff_selected {
                     self.diff_selected = next;
                     self.diff_scroll = 0;
+                    self.diff_hscroll = 0;
                 }
             }
             Tab::Blame => {
-                let next = step_index(self.blame_file_selected);
                 if next != self.blame_file_selected {
                     self.blame_file_selected = next;
+                    self.blame_hscroll = 0;
                     if let Some(path) = self.selected_blame_file().map(str::to_owned) {
                         self.schedule_blame_debounce(path);
                     }
                 }
             }
-            Tab::Evolog => self.evolog_selected = step_index(self.evolog_selected),
+            Tab::Evolog => self.evolog_selected = next,
             Tab::Conflicts => {
-                let next = step_index(self.conflict_selected);
                 if next != self.conflict_selected {
                     self.conflict_selected = next;
                     self.conflict_scroll = 0;
@@ -422,7 +588,6 @@ impl App {
                 }
             }
             Tab::Agents => {
-                let next = step_index(self.agent_selected);
                 if next != self.agent_selected {
                     self.agent_selected = next;
                     self.agent_scroll = 0;
@@ -431,10 +596,24 @@ impl App {
             }
             Tab::ProofAndWaves => {}
             Tab::PullRequests => {
-                let next = step_index(self.pr_selected);
                 if next != self.pr_selected {
                     self.pr_selected = next;
                     self.pr_scroll = 0;
+                }
+            }
+            Tab::Workspaces => {
+                if next != self.workspace_selected {
+                    self.workspace_selected = next;
+                    if self.watch_filter_selected {
+                        self.watch_scroll = 0;
+                    }
+                }
+            }
+            Tab::Oplog => {
+                if next != self.oplog_selected {
+                    self.oplog_selected = next;
+                    self.oplog_scroll = 0;
+                    self.schedule_oplog_detail_debounce();
                 }
             }
         }
@@ -442,8 +621,9 @@ impl App {
 
     pub(crate) fn move_down(&mut self) {
         if self.is_focused_on_detail() {
+            let max_scroll = self.max_detail_scroll();
             if let Some(scroll) = self.focused_scroll_mut() {
-                *scroll = scroll.saturating_add(1);
+                *scroll = scroll.saturating_add(1).min(max_scroll);
             }
         } else {
             self.move_list_by(1);
@@ -475,9 +655,7 @@ impl App {
 
     pub(crate) fn jump_bottom(&mut self) {
         if self.is_focused_on_detail() {
-            let total = self.detail_content_lines();
-            let viewport = usize::from(self.viewport_height.get().max(1));
-            let target = total.saturating_sub(viewport).min(usize::from(u16::MAX)) as u16;
+            let target = self.max_detail_scroll();
             if let Some(scroll) = self.focused_scroll_mut() {
                 *scroll = target;
             }
@@ -492,9 +670,10 @@ impl App {
     pub(crate) fn half_page_down(&mut self) {
         let step = self.half_page_step();
         if self.is_focused_on_detail() {
-            let delta = step.min(usize::from(u16::MAX)) as u16;
+            let delta = u16::try_from(step).unwrap_or(u16::MAX);
+            let max_scroll = self.max_detail_scroll();
             if let Some(scroll) = self.focused_scroll_mut() {
-                *scroll = scroll.saturating_add(delta);
+                *scroll = scroll.saturating_add(delta).min(max_scroll);
             }
         } else {
             self.move_list_by(step as isize);
@@ -514,8 +693,9 @@ impl App {
     }
 
     pub(crate) fn scroll_detail_down(&mut self, lines: u16) {
+        let max_scroll = self.max_detail_scroll();
         if let Some(scroll) = self.detail_scroll_mut() {
-            *scroll = scroll.saturating_add(lines);
+            *scroll = scroll.saturating_add(lines).min(max_scroll);
         }
     }
 
@@ -574,6 +754,7 @@ impl App {
             Tab::Conflicts => self.request_selected_conflict_preview(),
             Tab::Agents => self.request_selected_agent_detail(),
             Tab::PullRequests => self.request_selected_pr_details(),
+            Tab::Oplog => self.preview_op_restore_selected(),
             _ => {}
         }
     }

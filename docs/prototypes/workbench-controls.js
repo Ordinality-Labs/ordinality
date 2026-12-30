@@ -313,9 +313,13 @@
             switchBtn.setAttribute('data-workspace-action', 'switch');
             switchBtn.setAttribute('aria-pressed', item.name === ws.activeWorkspaceName ? 'true' : 'false');
             switchBtn.addEventListener('click', function () {
-              ws.activeWorkspaceName = item.name;
-              renderWorkspaceSelector();
-              host.executeCommand('ord workspace root ' + item.name);
+              if (typeof host.switchWorkspace === 'function') {
+                host.switchWorkspace(item.name, { runRootCmd: true });
+              } else {
+                ws.activeWorkspaceName = item.name;
+                renderWorkspaceSelector();
+                host.executeCommand('ord workspace root ' + item.name);
+              }
             });
             li.appendChild(switchBtn);
 
@@ -685,29 +689,29 @@
       }
       if (els.sparseInitBtn) {
         els.sparseInitBtn.addEventListener('click', function () {
-          host.executeCommand('ord sparse init --no-cone');
+          host.executeCommand('ord git sparse init --no-cone');
         });
       }
       if (els.sparseSetBtn) {
         els.sparseSetBtn.addEventListener('click', function () {
           var pat = (els.sparsePatternInput && els.sparsePatternInput.value.trim()) || 'src/auth/**';
-          host.executeCommand('ord sparse set --no-cone ' + pat);
+          host.executeCommand('ord git sparse set --no-cone ' + pat);
         });
       }
       if (els.sparseAddBtn) {
         els.sparseAddBtn.addEventListener('click', function () {
           var pat = (els.sparsePatternInput && els.sparsePatternInput.value.trim()) || 'Cargo.toml';
-          host.executeCommand('ord sparse add ' + pat);
+          host.executeCommand('ord git sparse add ' + pat);
         });
       }
       if (els.sparseListBtn) {
         els.sparseListBtn.addEventListener('click', function () {
-          host.executeCommand('ord sparse list');
+          host.executeCommand('ord git sparse list');
         });
       }
       if (els.sparseDisableBtn) {
         els.sparseDisableBtn.addEventListener('click', function () {
-          host.executeCommand('ord sparse disable');
+          host.executeCommand('ord git sparse disable');
         });
       }
 
@@ -767,12 +771,90 @@
 
     bindEvents();
 
+    function computeWcFingerprint(ws) {
+      return JSON.stringify({
+        revisions: ws.revisions,
+        sparse: ws.sparse,
+        patchShelf: ws.patchShelf,
+        bisect: ws.bisect,
+        workspaces: ws.workspaces
+      });
+    }
+
+    function reportWcDirty(repoId, ws) {
+      if (!global.OrdShellBus || typeof global.OrdShellBus.setWorkingCopyDirty !== 'function' || !ws) return;
+      var wsName = ws.activeWorkspaceName || 'default';
+      if (!ws.workspaceBaselines || !ws.workspaceBaselines[wsName]) return;
+      var dirty = computeWcFingerprint(ws) !== ws.workspaceBaselines[wsName] ? 1 : 0;
+      global.OrdShellBus.setWorkingCopyDirty(repoId, wsName, dirty);
+    }
+
+    function switchRepoWorkspace(ws, targetName, buildFreshFn) {
+      var targetEntry = (ws.workspaces || []).find(function (w) { return w.name === targetName; });
+      if (!targetEntry) return null;
+      var prevName = ws.activeWorkspaceName || 'default';
+      if (!ws.workspaceStates) ws.workspaceStates = Object.create(null);
+      if (!ws.workspaceBaselines) ws.workspaceBaselines = Object.create(null);
+      ws.workspaceStates[prevName] = clone({
+        revisions: ws.revisions,
+        selectedRevIndex: ws.selectedRevIndex,
+        selectedFile: ws.selectedFile,
+        nextSnapshotNumber: ws.nextSnapshotNumber,
+        sparse: ws.sparse,
+        patchShelf: ws.patchShelf,
+        bisect: ws.bisect,
+        absorbTargets: ws.absorbTargets,
+        rebasePreview: ws.rebasePreview,
+        rangeDiffPreview: ws.rangeDiffPreview, patchUndoStack: ws.patchUndoStack || []
+      });
+      ws.activeWorkspaceName = targetEntry.name;
+      var cached = ws.workspaceStates[targetEntry.name];
+      if (cached) {
+        Object.assign(ws, clone(cached));
+      } else {
+        var fresh = buildFreshFn();
+        ws.revisions = fresh.revisions;
+        ws.sparse = fresh.sparse;
+        ws.patchShelf = fresh.patchShelf;
+        ws.bisect = fresh.bisect;
+        ws.nextSnapshotNumber = fresh.nextSnapshotNumber;
+        ws.absorbTargets = {};
+        ws.rebasePreview = null;
+        ws.rangeDiffPreview = null; ws.patchUndoStack = [];
+        var targetRevClean = String(targetEntry.rev || '').replace(/^#/, '');
+        var revIdx = ws.revisions.findIndex(function (r) { return r.id.replace(/^#/, '') === targetRevClean; });
+        ws.selectedRevIndex = revIdx !== -1 ? revIdx : fresh.selectedRevIndex;
+        ws.selectedFile = (ws.revisions[ws.selectedRevIndex] && ws.revisions[ws.selectedRevIndex].defaultFile) || ws.fileOrder[0] || '';
+      }
+      return { prevName: prevName, targetEntry: targetEntry, isFirstVisit: !cached };
+    }
+
+    function emitWorkspaceChanged(repoId, ws, rev, prevWsName) {
+      if (typeof CustomEvent !== 'function') return;
+      var activeEntry = (ws.workspaces || []).find(function (w) { return w.name === ws.activeWorkspaceName; }) || {};
+      document.dispatchEvent(new CustomEvent('ord:workspace-changed', {
+        detail: {
+          repoId: repoId,
+          workspaceName: ws.activeWorkspaceName || 'default',
+          prevWorkspaceName: prevWsName || ws.activeWorkspaceName || 'default',
+          revId: rev.id.replace(/^#/, ''),
+          revIndex: ws.selectedRevIndex,
+          root: activeEntry.root || '',
+          stale: Boolean(activeEntry.stale)
+        }
+      }));
+    }
+
     return {
       initRepoWorkspaceState: initRepoWorkspaceState,
       matchesSparse: matchesSparse,
       getBisectNodeState: getBisectNodeState,
       resolveBisectDotStyle: resolveBisectDotStyle,
       appendBisectNodeBadge: appendBisectNodeBadge,
+      computeWcFingerprint: computeWcFingerprint,
+      reportWcDirty: reportWcDirty,
+      switchRepoWorkspace: switchRepoWorkspace,
+      emitWorkspaceChanged: emitWorkspaceChanged,
       renderAll: renderAll,
       executeControlCommand: executeControlCommand,
     };

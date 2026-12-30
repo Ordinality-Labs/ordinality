@@ -21,7 +21,9 @@ use pqvcs_kernel::record::{
     ActionRecord, ActionScope, ActionType, ApprovalRecord, ApproverRole, DelegationRecord,
     DelegationScope, IdentityChange, IdentityRecord,
 };
-use proptest::prelude::*;
+use proptest::prelude::{
+    any, prop, prop_assert_eq, prop_oneof, proptest, Just, ProptestConfig, Strategy, TestCaseError,
+};
 use reference::identity as spec;
 
 fn cheap() -> ProptestConfig {

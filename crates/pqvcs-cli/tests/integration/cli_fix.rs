@@ -498,3 +498,117 @@ fn fix_normalizes_leading_hyphen_path_placeholder() {
     let recorded = fs::read_to_string(&probe_log).expect("probe log should be written");
     assert_eq!(recorded.trim(), "./--inert-flag-test.txt");
 }
+
+#[test]
+fn fix_runs_repo_relative_formatter_from_subdirectory() {
+    let ord = OrdHarness::shared_executable("fix-subdir-relative");
+    init_repo(&ord);
+
+    let scripts_dir = ord.work().join("scripts");
+    let subdir = ord.work().join("sub").join("nested");
+    fs::create_dir_all(&scripts_dir).unwrap();
+    fs::create_dir_all(&subdir).unwrap();
+
+    #[cfg(unix)]
+    let formatter_cmd = {
+        use std::os::unix::fs::PermissionsExt;
+        let script = scripts_dir.join("fmt.sh");
+        fs::write(&script, "#!/bin/sh\nexec tr a-z A-Z\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        "./scripts/fmt.sh"
+    };
+    #[cfg(windows)]
+    let formatter_cmd = {
+        let script = scripts_dir.join("fmt.ps1");
+        fs::write(
+            &script,
+            "$text = [Console]::In.ReadToEnd()\r\n[Console]::Out.Write($text.ToUpperInvariant())\r\n",
+        )
+        .unwrap();
+        "./scripts/fmt.ps1"
+    };
+
+    write(&ord, "sub/nested/lib.rs", b"fn nested() {}\n");
+    ok(ord.run(["status"]));
+
+    ok(ord.run(["config", "set", "fix.tool.localfmt.command", formatter_cmd]));
+    ok(ord.run(["config", "set", "fix.tool.localfmt.patterns", "**/*.rs"]));
+
+    let out = ok(ord
+        .command_in(&subdir, ["fix", "-r", "@", "--json"])
+        .output()
+        .unwrap());
+    let json = stdout(&out);
+    assert!(json.contains("\"ok\":true"), "{json}");
+    assert!(json.contains("\"formatted_file_count\":1"), "{json}");
+    assert!(json.contains("\"error_count\":0"), "{json}");
+
+    assert_eq!(read_work(&ord, "sub/nested/lib.rs"), b"FN NESTED() {}\n");
+    ok(ord.run(["verify"]));
+}
+
+#[cfg(windows)]
+#[test]
+fn fix_runs_windows_cmd_shim_and_ps1_formatters() {
+    let ord = OrdHarness::shared_executable("fix-windows-cmd-ps1");
+    init_repo(&ord);
+
+    let bin = ord.dir().join("bin");
+    let scripts_dir = ord.work().join("scripts");
+    let subdir = ord.work().join("sub");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&scripts_dir).unwrap();
+    fs::create_dir_all(&subdir).unwrap();
+
+    // Extensionless POSIX sibling verifies PATHEXT selects `myfmt.cmd`.
+    fs::write(bin.join("myfmt"), "#!/bin/sh\nexit 1\n").unwrap();
+    fs::write(
+        bin.join("myfmt.cmd"),
+        "@echo off\r\necho formatted-by-cmd\r\nfindstr \"^\"\r\n",
+    )
+    .unwrap();
+    fs::write(
+        scripts_dir.join("psfmt.ps1"),
+        "$text = [Console]::In.ReadToEnd()\r\n[Console]::Out.Write($text.ToUpperInvariant())\r\n",
+    )
+    .unwrap();
+
+    write(&ord, "a.txt", b"hello\r\n");
+    write(&ord, "sub/b.rs", b"fn win() {}\n");
+    ok(ord.run(["status"]));
+
+    ok(ord.run(["config", "set", "fix.tool.cmdfmt.command", "myfmt"]));
+    ok(ord.run(["config", "set", "fix.tool.cmdfmt.patterns", "**/*.txt"]));
+    ok(ord.run([
+        "config",
+        "set",
+        "fix.tool.psfmt.command",
+        "./scripts/psfmt.ps1",
+    ]));
+    ok(ord.run(["config", "set", "fix.tool.psfmt.patterns", "**/*.rs"]));
+
+    let existing_path = std::env::var_os("PATH").unwrap_or_default();
+    let mut entries = vec![bin];
+    entries.extend(std::env::split_paths(&existing_path));
+    let joined_path = std::env::join_paths(entries).unwrap();
+
+    let out = ok(ord
+        .command_in(&subdir, ["fix", "-r", "@", "--json"])
+        .env("PATH", &joined_path)
+        .env("PATHEXT", ".CMD;.BAT;.EXE")
+        .output()
+        .unwrap());
+    let json = stdout(&out);
+    assert!(json.contains("\"ok\":true"), "{json}");
+    assert!(json.contains("\"formatted_file_count\":2"), "{json}");
+    assert!(json.contains("\"error_count\":0"), "{json}");
+
+    let txt = String::from_utf8(read_work(&ord, "a.txt")).unwrap();
+    assert!(
+        txt.contains("formatted-by-cmd"),
+        "unexpected a.txt: {txt:?}"
+    );
+    assert!(txt.contains("hello"), "unexpected a.txt: {txt:?}");
+    assert_eq!(read_work(&ord, "sub/b.rs"), b"FN WIN() {}\n");
+    ok(ord.run(["verify"]));
+}

@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    build_scoped_command, build_shallow_top_level_command, is_top_level_help_request,
+    match_fast_path, parse_cli_from, scan_stage_one, top_level_help, top_level_usage, validate_cli,
+    ClapCommand, Cli, Command, FastPath, KeyArgs, KeyBaseArgs, KeyChild, KeyDispatch, OsString,
+    StageOneMatch, TopCommand,
+};
+use clap::Args;
+use clap::CommandFactory;
+use clap::FromArgMatches;
 
 fn os_args(items: &[&str]) -> Vec<OsString> {
     items.iter().map(OsString::from).collect()
@@ -22,10 +30,8 @@ fn assert_parse_matches_full_cli(args: &[&str]) {
     let mut full_args = Vec::with_capacity(args.len() + 1);
     full_args.push(OsString::from("pqvcs-sign"));
     full_args.extend(args.iter().map(OsString::from));
-
     let expected = parse_full_cli(&full_args);
     let actual = parse_cli_from(&full_args);
-
     match (expected, actual) {
         (Ok(exp), Ok(act)) => {
             assert_eq!(
@@ -99,7 +105,6 @@ fn two_stage_registry_covers_every_top_and_key_subcommand_and_key_flags() {
         let top = TopCommand::from_name(top_name)
             .unwrap_or_else(|| panic!("TopCommand missing {top_name:?}"));
         assert_eq!(top.cli_name(), top_name);
-
         if top == TopCommand::Key {
             let mut child_count = 0usize;
             for child_sub in top_sub.get_subcommands() {
@@ -114,7 +119,6 @@ fn two_stage_registry_covers_every_top_and_key_subcommand_and_key_flags() {
                 );
             }
             assert_eq!(child_count, 3);
-
             // Verify KeyBaseArgs flags stay in lockstep with KeyArgs flags.
             let canonical_args: Vec<_> = KeyArgs::augment_args(ClapCommand::new("key"))
                 .get_arguments()
@@ -137,7 +141,7 @@ fn two_stage_registry_covers_every_top_and_key_subcommand_and_key_flags() {
             assert_eq!(canonical_args, base_args);
         }
     }
-    assert_eq!(top_count, 7);
+    assert_eq!(top_count, 9);
 }
 
 #[test]
@@ -334,7 +338,6 @@ fn stage_one_matches_all_top_and_nested_key_subcommands_and_global_flags() {
             },
         ),
     ];
-
     for (args, expected) in cases {
         assert_eq!(
             scan_stage_one(&os_args(args)),
@@ -367,7 +370,6 @@ fn stage_one_falls_back_for_top_help_version_unknowns_and_separators() {
     ] {
         assert_eq!(scan_stage_one(&os_args(args)), None, "args={args:?}");
     }
-
     let shallow = build_shallow_top_level_command();
     assert_eq!(count_subcommands(&shallow), TopCommand::ALL.len());
     for sub in shallow.get_subcommands() {
@@ -399,8 +401,8 @@ fn stage_one_falls_back_for_top_help_version_unknowns_and_separators() {
 #[test]
 fn stage_one_falls_back_on_non_utf8_flag_tokens() {
     use std::os::unix::ffi::OsStrExt;
-    let bad = OsStr::from_bytes(b"--\xff").to_os_string();
-    let bad_val = OsStr::from_bytes(b"\xff").to_os_string();
+    let bad = std::ffi::OsStr::from_bytes(b"--\xff").to_os_string();
+    let bad_val = std::ffi::OsStr::from_bytes(b"\xff").to_os_string();
 
     assert_eq!(
         scan_stage_one(&[
@@ -432,12 +434,14 @@ fn stage_one_falls_back_on_non_utf8_flag_tokens() {
 #[test]
 fn scoped_commands_only_build_matched_subcommand_path() {
     let full_count = count_subcommands(&Cli::command());
-    assert_eq!(full_count, 10, "expected 7 top + 3 key subcommands");
+    assert_eq!(full_count, 12, "expected 9 top + 3 key subcommands");
 
     for (args, expected_subcommands) in [
         (&["pqvcs-sign", "sign", "file.bin"][..], 1usize),
         (&["pqvcs-sign", "verify", "--key", "00", "file.bin"], 1),
         (&["pqvcs-sign", "inspect", "file.pqsig", "--json"], 1),
+        (&["pqvcs-sign", "attest", "file.bin"], 1),
+        (&["pqvcs-sign", "verify-attestation", "file.bin"], 1),
         (&["pqvcs-sign", "key", "--key-file", "ci.key", "--json"], 1),
         (&["pqvcs-sign", "setup-ci", "--repo", "o/n"], 1),
         (&["pqvcs-sign", "keygen", "-o", "ci.key"], 1),

@@ -9,11 +9,14 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write as _};
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::io;
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use pqvcs_cli_core::private_fs::{create_private_dir, write_private_file_or_remove};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::store::{verified, ObjectStore, PreparedObject};
@@ -115,42 +118,6 @@ impl Drop for SpillDir {
     }
 }
 
-#[cfg(unix)]
-fn create_private_dir(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt as _;
-    fs::DirBuilder::new().mode(0o700).create(path)
-}
-
-#[cfg(not(unix))]
-fn create_private_dir(path: &Path) -> io::Result<()> {
-    fs::create_dir(path)
-}
-
-#[cfg(unix)]
-fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
-    if let Err(err) = file.write_all(bytes) {
-        let _ = fs::remove_file(path);
-        return Err(err);
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    if let Err(err) = file.write_all(bytes) {
-        let _ = fs::remove_file(path);
-        return Err(err);
-    }
-    Ok(())
-}
-
 /// One newly staged object in an overlay, either held in RAM or spilled to disk.
 enum StagedObject {
     InMemory(PreparedObject),
@@ -178,7 +145,7 @@ impl OverlayState {
             )));
         };
         let path = dir.object_path(seq);
-        write_private_file(&path, bytes).map_err(KernelError::Io)?;
+        write_private_file_or_remove(&path, bytes).map_err(KernelError::Io)?;
         Ok(seq)
     }
 
@@ -204,6 +171,14 @@ fn persist_staged_map(
     if written.is_empty() {
         return Ok(());
     }
+    let expected_objects = u64::try_from(written.len()).unwrap_or(u64::MAX);
+    let expected_bytes = written.values().fold(0u64, |acc, staged| match staged {
+        StagedObject::InMemory(prepared) => {
+            acc.saturating_add(u64::try_from(prepared.as_bytes().len()).unwrap_or(u64::MAX))
+        }
+        StagedObject::Spilled { .. } => acc,
+    });
+    target.hint_expected_size(expected_objects, expected_bytes);
     if spill_dir.is_none() {
         let mut objects = Vec::with_capacity(written.len());
         for staged in written.values() {
@@ -424,6 +399,44 @@ impl ObjectStore for ScanOverlayStore<'_> {
                 .insert(id.clone(), bytes.clone());
         }
         Ok(bytes)
+    }
+
+    fn get_if_prefix(
+        &self,
+        id: &ObjectId,
+        prefix: &[u8],
+        max_uncompressed_len_hint: Option<u64>,
+    ) -> Result<Option<Vec<u8>>, KernelError> {
+        {
+            let state = self.state.borrow();
+            if let Some(staged) = state.written.get(id) {
+                return match staged {
+                    StagedObject::InMemory(prepared) => Ok(prepared
+                        .as_bytes()
+                        .starts_with(prefix)
+                        .then(|| prepared.as_bytes().to_vec())),
+                    StagedObject::Spilled { .. } => {
+                        let bytes = state.read_staged(id, staged)?;
+                        Ok(bytes.starts_with(prefix).then_some(bytes))
+                    }
+                };
+            }
+        }
+        if let Some(bytes) = self.read_cache.borrow().get(id) {
+            return Ok(bytes.starts_with(prefix).then(|| bytes.to_vec()));
+        }
+        let Some(bytes) = self
+            .backing
+            .get_if_prefix(id, prefix, max_uncompressed_len_hint)?
+        else {
+            return Ok(None);
+        };
+        if bytes.len() <= READ_CACHE_MAX_OBJECT_BYTES {
+            self.read_cache
+                .borrow_mut()
+                .insert(id.clone(), bytes.clone());
+        }
+        Ok(Some(bytes))
     }
 
     fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {

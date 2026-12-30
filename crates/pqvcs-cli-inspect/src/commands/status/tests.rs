@@ -1,13 +1,19 @@
+use super::{
+    bisect, changed_paths, crlf, parked_git_ref, pending_index_update, render_git_section,
+    render_status, revision_full, revision_prefix, scan, status_attributes, status_json,
+    status_render, BTreeMap, BridgeContext, CliError, Entry, EntryKind, GitConfig, GitObservation,
+    GitState, HashMap, HeadState, LazyStatusAttributes, LineEndings, ObjectId, PathChange,
+    PathChangeKind, Repo, StatusReport, Style, View, WcState, MAX_EXPORT_MARKER_BYTES,
+};
+use crate::git::config::{AutoCrlf, Eol, RefStorage};
+use crate::ops::test_support::fixture;
 use pqvcs_cli_core::wc::state::FlatEntries;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, ObjectFormat};
 use pqvcs_kernel::history::{Change, Conflict, Tree};
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::record::op_type;
-
-use super::*;
-use crate::git::config::{AutoCrlf, Eol, RefStorage};
-use crate::ops::test_support::fixture;
+use pqvcs_kernel::store::ObjectStore;
 
 fn test_config(autocrlf: AutoCrlf) -> GitConfig {
     GitConfig {
@@ -19,6 +25,7 @@ fn test_config(autocrlf: AutoCrlf) -> GitConfig {
         name: None,
         email: None,
         editor: None,
+        commit_template: None,
         excludes_file: None,
         attributes_file: None,
         attributes_file_exists: false,
@@ -34,6 +41,7 @@ fn test_config(autocrlf: AutoCrlf) -> GitConfig {
         lfs_storage: None,
         hooks_path: None,
         partial_clone_remote: None,
+        partial_clone_filter: None,
         branch_remotes: std::collections::BTreeMap::new(),
         branch_merges: std::collections::BTreeMap::new(),
         remote_fetches: std::collections::BTreeMap::new(),
@@ -129,6 +137,7 @@ fn git_section_escapes_refs_paths_and_reports_git_state() {
             head_commit: None,
             refs,
             raw_tag_oids: BTreeMap::new(),
+            skipped_non_commit_tags: Vec::new(),
         },
         operation: Some("rebase"),
         sparse: vec![b"sparse\x1bpath".to_vec()],
@@ -451,6 +460,7 @@ fn render_status_json_emits_minified_cli_v1_envelope() {
             head_commit: None,
             refs,
             raw_tag_oids: BTreeMap::new(),
+            skipped_non_commit_tags: Vec::new(),
         },
         upstream: None,
         operation: None,
@@ -559,6 +569,7 @@ fn parked_branches_with_slashes_and_percents_resolve_in_text_and_json_status() {
             head_commit: None,
             refs,
             raw_tag_oids: BTreeMap::new(),
+            skipped_non_commit_tags: Vec::new(),
         },
         upstream: None,
         operation: None,

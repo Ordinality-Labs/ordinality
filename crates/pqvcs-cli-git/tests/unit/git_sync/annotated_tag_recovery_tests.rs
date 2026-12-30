@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    fault, interrupt_export_at, make_marker_legacy, marker_path, op_type, planned_main_commit,
+    real_git, record, ObjectId, Scratch, View,
+};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::store::ObjectStore;
 
 fn setup_annotated_tag(scratch: &mut Scratch) {
     scratch.save_empty(1);

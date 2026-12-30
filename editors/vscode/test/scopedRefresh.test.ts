@@ -12,6 +12,7 @@ import {
   MockThemeIcon,
   MockTreeItem,
   TreeItemCollapsibleState,
+  waitFor,
   withMockedVscode,
   type MockUri,
 } from "./vscodeTestHelpers";
@@ -340,7 +341,12 @@ test("scoped refresh routing registers one watcher per managed repo and scopes f
       );
 
       // Let initial SCM refresh settle and clear logged invocations
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      await waitFor(
+        () => harness.sourceControls.every((sc) => sc.count === 1),
+        5000,
+        20,
+        "initial SCM refresh"
+      );
 
       const statusProvider = harness.treeProviders.get("ordinality.status");
       const conflictsProvider = harness.treeProviders.get("ordinality.conflicts");
@@ -406,7 +412,12 @@ test("scoped refresh routing registers one watcher per managed repo and scopes f
       harness.watchers[0].emitChange(
         harness.vscodeMock.Uri.file(path.join(repoA, "src", "app.ts"))
       );
-      await new Promise((resolve) => setTimeout(resolve, 600));
+      await waitFor(
+        () => refreshCounts.status >= 1 && refreshCounts.conflicts >= 1,
+        5000,
+        20,
+        "debounced working-copy refresh after file save"
+      );
 
       // Working-copy views + matching repoA virtual documents updated once
       assert.equal(refreshCounts.status, 1);
@@ -543,7 +554,12 @@ test("scoped refresh routing registers one watcher per managed repo and scopes f
       harness.watchers[0].emitChange(
         harness.vscodeMock.Uri.file(path.join(repoA, ".ord", "oplog"))
       );
-      await new Promise((resolve) => setTimeout(resolve, 550));
+      await waitFor(
+        () => refreshCounts.status >= 5 && refreshCounts.proof >= 5,
+        5000,
+        20,
+        "debounced refresh after .ord/oplog mutation"
+      );
       assert.equal(refreshCounts.status, 5);
       assert.equal(refreshCounts.conflicts, 5);
       assert.equal(refreshCounts.log, 4);
@@ -571,7 +587,12 @@ test("scoped refresh routing registers one watcher per managed repo and scopes f
           path.join(repoA, ".ord", "runs", "run123", "active")
         )
       );
-      await new Promise((resolve) => setTimeout(resolve, 550));
+      await waitFor(
+        () => refreshCounts.status >= 6 && refreshCounts.proof >= 7,
+        5000,
+        20,
+        "debounced refresh after .ord/runs mutation"
+      );
       assert.equal(refreshCounts.status, 6);
       assert.equal(refreshCounts.conflicts, 6);
       assert.equal(refreshCounts.log, 5);
@@ -651,7 +672,7 @@ if (cmd === "verify") {
 process.exit(1);
 `;
   fs.writeFileSync(scriptPath, code, { mode: 0o755 });
-  fs.chmodSync(scriptPath, 0o755);
+  if (process.platform !== "win32") { fs.chmodSync(scriptPath, 0o755); }
 
   const readVerifyCalls = (): Array<{ repoDir: string; args: string[] }> => {
     if (!fs.existsSync(logFile)) {
@@ -759,10 +780,16 @@ process.exit(1);
       assert.equal(itemsBAgain[0].description, "22 ops · 44 objects");
 
       // 5. Mutating repoA (.ord/oplog) marks only repoA stale while repoB remains fresh
+      const proofEventsBeforeOplogChange = proofChangeEvents;
       harness.watchers[0].emitChange(
         harness.vscodeMock.Uri.file(path.join(repoA, ".ord", "oplog"))
       );
-      await new Promise((resolve) => setTimeout(resolve, 550));
+      await waitFor(
+        () => proofChangeEvents > proofEventsBeforeOplogChange,
+        5000,
+        20,
+        "debounced proof staleness refresh after .ord/oplog mutation"
+      );
       assert.equal(
         readVerifyCalls().length,
         2,

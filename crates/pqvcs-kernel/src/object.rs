@@ -19,10 +19,11 @@ use std::io;
 use crate::chunk::ChunkerParams;
 use crate::encoding::{Canonical, Decoder, DomainTag, Encoder};
 use crate::error::{DecodeError, KernelError};
-use crate::git::{GitCommitRecord, GitLink, GitSyncRecord};
+use crate::git::{GitCommitRecord, GitLink, GitPromisorRef, GitSyncRecord};
 use crate::hash::ObjectId;
 use crate::history::{Change, Conflict, MultiConflict, Tree, View};
 use crate::record::{AgentChangeWarrant, Payload, Signable};
+use crate::tag::Tag;
 
 /// A whole small file (under the 1 MiB chunking threshold).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,6 +259,8 @@ pub enum ObjectKind {
     Change,
     /// An M2 [`View`].
     View,
+    /// A native annotated or signed [`Tag`].
+    Tag,
     /// An M2 [`Conflict`].
     Conflict,
     /// An M3 [`GitCommitRecord`].
@@ -266,6 +269,8 @@ pub enum ObjectKind {
     GitSync,
     /// An M3 [`GitLink`].
     GitLink,
+    /// A deferred Git partial-clone promisor blob reference ([`GitPromisorRef`]).
+    GitPromisorRef,
     /// An M5 device-signed agent change warrant.
     AgentChangeWarrant,
 }
@@ -294,6 +299,8 @@ pub enum InspectedObject {
     Change(Change),
     /// A decoded [`View`].
     View(View),
+    /// A decoded [`Tag`].
+    Tag(Tag),
     /// A decoded [`Conflict`].
     Conflict(Conflict),
     /// A decoded [`MultiConflict`].
@@ -304,6 +311,8 @@ pub enum InspectedObject {
     GitSync(GitSyncRecord),
     /// A decoded [`GitLink`].
     GitLink(GitLink),
+    /// A decoded [`GitPromisorRef`].
+    GitPromisorRef(GitPromisorRef),
     /// A decoded [`AgentChangeWarrant`] payload.
     AgentChangeWarrant(Box<Payload<AgentChangeWarrant>>),
 }
@@ -313,6 +322,8 @@ pub enum InspectedObject {
 pub enum ChildExpect {
     /// Target must be a [`Change`].
     Change,
+    /// Target must be a [`Tag`].
+    Tag,
     /// Target must be a [`Tree`].
     Tree,
     /// Target must be a [`Chunk`] with the declared payload length.
@@ -345,10 +356,12 @@ impl InspectedObject {
             Self::Tree(_) => ObjectKind::Tree,
             Self::Change(_) => ObjectKind::Change,
             Self::View(_) => ObjectKind::View,
+            Self::Tag(_) => ObjectKind::Tag,
             Self::Conflict(_) | Self::MultiConflict(_) => ObjectKind::Conflict,
             Self::GitCommit(_) => ObjectKind::GitCommit,
             Self::GitSync(_) => ObjectKind::GitSync,
             Self::GitLink(_) => ObjectKind::GitLink,
+            Self::GitPromisorRef(_) => ObjectKind::GitPromisorRef,
             Self::AgentChangeWarrant(_) => ObjectKind::AgentChangeWarrant,
         }
     }
@@ -364,7 +377,8 @@ impl InspectedObject {
                 let cap = 1usize
                     .saturating_add(view.branches().len())
                     .saturating_add(view.tags().len())
-                    .saturating_add(view.workspaces().len());
+                    .saturating_add(view.workspaces().len())
+                    .saturating_add(view.tag_objects().len());
                 let mut out = Vec::with_capacity(cap);
                 out.push(ChildRef {
                     id: view.working_copy.clone(),
@@ -388,8 +402,18 @@ impl InspectedObject {
                         expect: ChildExpect::Change,
                     });
                 }
+                for (_, tag_obj) in view.tag_objects() {
+                    out.push(ChildRef {
+                        id: tag_obj.clone(),
+                        expect: ChildExpect::Tag,
+                    });
+                }
                 out
             }
+            Self::Tag(tag) => vec![ChildRef {
+                id: tag.target.clone(),
+                expect: ChildExpect::Change,
+            }],
             Self::Change(change) => {
                 let cap = change
                     .parents
@@ -473,6 +497,7 @@ impl InspectedObject {
             Self::Blob { .. }
             | Self::Chunk { .. }
             | Self::GitLink(_)
+            | Self::GitPromisorRef(_)
             | Self::AgentChangeWarrant(_) => Vec::new(),
         }
     }
@@ -495,8 +520,14 @@ pub fn inspect_object(encoded: &[u8]) -> Result<InspectedObject, DecodeError> {
         Tree::decode(encoded).map(InspectedObject::Tree)
     } else if has_tag(Change::TAG) {
         Change::decode(encoded).map(InspectedObject::Change)
-    } else if has_tag(View::TAG) || has_tag(DomainTag::VIEW_V2) || has_tag(DomainTag::VIEW_V3) {
+    } else if has_tag(View::TAG)
+        || has_tag(DomainTag::VIEW_V2)
+        || has_tag(DomainTag::VIEW_V3)
+        || has_tag(DomainTag::VIEW_V4)
+    {
         View::decode(encoded).map(InspectedObject::View)
+    } else if has_tag(Tag::TAG) {
+        Tag::decode(encoded).map(InspectedObject::Tag)
     } else if has_tag(Conflict::TAG) {
         Conflict::decode(encoded).map(InspectedObject::Conflict)
     } else if has_tag(MultiConflict::TAG) {
@@ -507,6 +538,8 @@ pub fn inspect_object(encoded: &[u8]) -> Result<InspectedObject, DecodeError> {
         GitSyncRecord::decode(encoded).map(InspectedObject::GitSync)
     } else if has_tag(GitLink::TAG) {
         GitLink::decode(encoded).map(InspectedObject::GitLink)
+    } else if has_tag(GitPromisorRef::TAG) {
+        GitPromisorRef::decode(encoded).map(InspectedObject::GitPromisorRef)
     } else if has_tag(AgentChangeWarrant::TAG) {
         Payload::<AgentChangeWarrant>::decode(encoded)
             .map(|p| InspectedObject::AgentChangeWarrant(Box::new(p)))

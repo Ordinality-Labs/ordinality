@@ -30,6 +30,9 @@ M2 adds ten tags to M1's table ([01-encoding.md, 1.3](../format-spec/01-encoding
 | `pqvcs/view/v1` | Object | Yes: Object_ID | `.ord/objects/` |
 | `pqvcs/view/v2` | Object (View with lightweight tags) | Yes: Object_ID | `.ord/objects/` |
 | `pqvcs/view/v3` | Object (View with secondary workspaces) | Yes: Object_ID | `.ord/objects/` |
+| `pqvcs/view/v4` | Object (View with annotated/signed Tag object references) | Yes: Object_ID | `.ord/objects/` |
+| `pqvcs/tag/v1` | Object (native annotated or signed Tag) | Yes: Object_ID | `.ord/objects/` |
+| `pqvcs/tag-sig/v1` | Signed payload for native Tag signatures | No (signed) | embedded in `pqvcs/tag/v1` |
 | `pqvcs/conflict/v1` | Object | Yes: Object_ID | `.ord/objects/` |
 | `pqvcs/conflict/v2` | Object (multi-sided Conflict) | Yes: Object_ID | `.ord/objects/` |
 | `pqvcs/storedrecord/v1` | Container, like M1's `pqvcs/storedentry/v1` | No | each Operation_Log frame; `.ord/runs/<Run_ID hex>/delegation` |
@@ -254,7 +257,18 @@ The repository's state after an Operation. A View holds the `default` workspace'
 | 3 | tags | `list` of (name `bytes`, Revision Object_ID) | names strictly ascending by unsigned byte comparison, so no repeats |
 | 4 | workspaces | `list` of (name `bytes`, Revision Object_ID) | non-empty; names non-empty, not `"default"`, and strictly ascending by unsigned byte comparison, so no repeats |
 
-**Minimal `v1`/`v2`/`v3` encoding rule.** A writer encodes a View as `pqvcs/view/v3` whenever `workspaces` is non-empty, as `pqvcs/view/v2` (omitting field 4) when `workspaces` is empty and `tags` is non-empty, and as `pqvcs/view/v1` (omitting fields 3 and 4) when both `workspaces` and `tags` are empty. A reader (`View::decode`) accepts all three tags: `pqvcs/view/v1` decodes with empty `tags` and `workspaces` lists, `pqvcs/view/v2` decodes field 3 as `tags` with an empty `workspaces` list, and `pqvcs/view/v3` decodes field 3 as `tags` and field 4 as non-empty `workspaces` (checking strict ascending order on `branches`, `tags`, and `workspaces`, and rejecting empty `workspaces`, empty workspace names, or a secondary workspace named `"default"`).
+### `pqvcs/view/v4`
+
+| # | Field | Encoding | Decoder checks |
+| --- | --- | --- | --- |
+| — | domain tag | `"pqvcs/view/v4"` then `0x00` | |
+| 1 | working-copy Revision | Object_ID | well-formed. The `default` workspace's Working_Copy_Change Revision |
+| 2 | branches | `list` of (name `bytes`, Revision Object_ID) | names strictly ascending by unsigned byte comparison, so no repeats (Requirement 2.7) |
+| 3 | tags | `list` of (name `bytes`, Revision Object_ID) | names strictly ascending by unsigned byte comparison, so no repeats |
+| 4 | workspaces | `list` of (name `bytes`, Revision Object_ID) | may be empty; names non-empty, not `"default"`, and strictly ascending by unsigned byte comparison |
+| 5 | tag_objects | `list` of (name `bytes`, Tag Object_ID) | non-empty; names strictly ascending by unsigned byte comparison; every name must also appear in `tags` |
+
+**Minimal `v1`/`v2`/`v3`/`v4` encoding rule.** A writer encodes a View as `pqvcs/view/v4` whenever `tag_objects` is non-empty, as `pqvcs/view/v3` (omitting field 5) when `tag_objects` is empty and `workspaces` is non-empty, as `pqvcs/view/v2` (omitting fields 4 and 5) when `tag_objects` and `workspaces` are empty and `tags` is non-empty, and as `pqvcs/view/v1` (omitting fields 3, 4, and 5) when `tag_objects`, `workspaces`, and `tags` are all empty. A reader (`View::decode`) accepts all four tags.
 
 M2 writes only the branch `main` by default, which `ord save` moves, but a reader accepts any number of branches and tags. Equal states have equal View IDs, which is why undo names the undone Operation by its Op_ID (section 8) rather than by a View.
 
@@ -372,6 +386,53 @@ Its SHA-384 Object_ID digest:
 
 ```hex view-v3.txt no-branches-or-tags-one-workspace sha384
 eb6403c776a46d5806a9073bcdd4a69b37109ac532fce620013749e54089cf3a11599ab43a8a54f4feeb5084e084c0fe
+```
+
+Vector `view-v4.txt`, case `annotated-tag-no-workspaces`: `main` and annotated tag `v1.0.0` point at `root`, with zero secondary workspaces and one `tag_objects` entry for `v1.0.0`, so the View encodes as `pqvcs/view/v4`.
+
+```hex view-v4.txt annotated-tag-no-workspaces encoding
+70717663732f766965772f763400   ; domain tag "pqvcs/view/v4", then 0x00
+00000006 736861333834          ; 1 working copy: enc("sha384")
+00000030 {working_copy_digest} ; 1 working copy: enc(digest), with-parent
+00000001                       ; 2 branches: list of 1
+00000004 6d61696e              ;   name enc("main")
+00000006 736861333834          ;   Revision: enc("sha384")
+00000030 {branch_digest}       ;   Revision: enc(digest), root
+00000001                       ; 3 tags: list of 1
+00000006 76312e302e30          ;   name enc("v1.0.0")
+00000006 736861333834          ;   Revision: enc("sha384")
+00000030 {tag_digest}          ;   Revision: enc(digest), root
+00000000                       ; 4 workspaces: list of 0
+00000001                       ; 5 tag_objects: list of 1
+00000006 76312e302e30          ;   name enc("v1.0.0")
+00000006 736861333834          ;   Tag Object_ID: enc("sha384")
+00000030 {tag_object_digest}   ;   Tag Object_ID: enc(digest)
+```
+
+Its SHA-384 Object_ID digest:
+
+```hex view-v4.txt annotated-tag-no-workspaces sha384
+8460c361177e742c8bf14223a8591ac81b7675c2718d2b505215170163d1a9be72ba4a0b4c6ccb290226b8b4e70caa0c
+```
+
+Vector `tag.txt`, case `unsigned-with-git-body`: an unsigned native Tag object (`pqvcs/tag/v1`) referencing `root` with a preserved raw Git tag body.
+
+```hex tag.txt unsigned-with-git-body encoding
+70717663732f7461672f763100     ; domain tag "pqvcs/tag/v1", then 0x00
+00000006 736861333834          ; 1 target: enc("sha384")
+00000030 {target_digest}       ; 1 target: enc(digest), root
+00000019 {tagger}              ; 2 tagger: enc("Alice <alice@example.com>")
+{time}                         ; 3 time: 1700000000000 ms UTC
+0000000f {message}             ; 4 message: enc("Release v1.0.0\n")
+0000000000000000               ; 5 signature flag: 0 (absent)
+0000000000000001               ; 6 git_tag_body flag: 1 (present)
+00000089 {git_tag_body}        ;   raw Git tag body bytes
+```
+
+Its SHA-384 Object_ID digest:
+
+```hex tag.txt unsigned-with-git-body sha384
+96a7ea5413011b9ac6f3453da67b084a604b6ca685d578de5eb92c51207602885ddc5987b89ab6da40d04e281f332dd6
 ```
 
 ## 7. Conflict (`pqvcs/conflict/v1`, `pqvcs/conflict/v2`)

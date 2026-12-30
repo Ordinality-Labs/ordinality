@@ -123,37 +123,37 @@ impl WindowsOwnerChecker {
     }
 
     #[cfg(test)]
-    pub(super) fn new(user: crate::windows_owner::Sid) -> Self {
+    pub(crate) fn new(user: crate::windows_owner::Sid) -> Self {
         Self {
             user: ExpectedUserSid::Fixed(user),
         }
     }
 
-    pub(crate) fn check_handle(&self, path: &Path, file: &File) -> Result<(), CliError> {
-        let Some(owner) =
-            crate::windows_owner::file_owner_sid(file).map_err(|e| CliError::io(path, e))?
-        else {
-            return Err(super::owner_denied(path));
+    /// Returns whether `file` is owned by the expected user or Administrators.
+    pub(crate) fn is_handle_owned(&self, file: &File) -> io::Result<bool> {
+        let Some(owner) = crate::windows_owner::file_owner_sid(file)? else {
+            return Ok(false);
         };
-        let user = self.user.resolve().map_err(|e| CliError::io(path, e))?;
+        let user = self.user.resolve()?;
         let owner_is_user = owner == *user;
         let owner_is_administrators = if owner_is_user {
             false
         } else {
-            owner
-                == *crate::windows_owner::builtin_administrators_sid()
-                    .map_err(|e| CliError::io(path, e))?
+            owner == *crate::windows_owner::builtin_administrators_sid()?
         };
-        let trusted = owner_is_trusted(
+        owner_is_trusted(
             owner_is_user,
             owner_is_administrators,
             crate::windows_owner::current_token_is_admin_member,
         )
-        .map_err(|e| CliError::io(path, e))?;
-        if !trusted {
-            return Err(super::owner_denied(path));
+    }
+
+    pub(crate) fn check_handle(&self, path: &Path, file: &File) -> Result<(), CliError> {
+        match self.is_handle_owned(file) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(super::owner_denied(path)),
+            Err(e) => Err(CliError::io(path, e)),
         }
-        Ok(())
     }
 }
 

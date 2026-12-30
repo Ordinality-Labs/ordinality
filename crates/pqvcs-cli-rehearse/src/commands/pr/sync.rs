@@ -11,35 +11,34 @@ use std::ffi::OsStr;
 use clap::Args;
 use pqvcs_cli_core::head::{self, LocalHead};
 use pqvcs_cli_engine::commands::integrate::{
-    dedup_preserving_order, load_change, load_change_cached, load_current_view, parents_tree,
-    topo_sort_cached,
+    dedup_preserving_order, load_change, load_change_cached, load_current_view,
+    replay_revision_with_cache, topo_sort_cached,
 };
 use pqvcs_cli_engine::commands::{
     finish_sync_with_context, open_index_read_only, open_index_write, prepare_sync, RunContext,
 };
 use pqvcs_cli_engine::revset::{ancestors_of_bounded_cached, ancestors_of_cached};
-use pqvcs_cli_git::git::remotes::{current_attached_branch, resolve_remote_trunk};
+use pqvcs_cli_git::git::remotes::{
+    branches_needing_export, filter_pushable_stack_branches, resolve_remote_trunk,
+};
 use pqvcs_cli_git::git::GitUnavailablePolicy;
 use pqvcs_cli_runtime::term::ProgressReporter;
 use pqvcs_cli_wc::wc::checkout;
-use pqvcs_cli_wc::wc::resolution_cache::{open_resolution_cache_if_enabled, ResolutionCache};
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 use pqvcs_cli_wc::wc::tree::{CachedTrees, TreeCache};
-use pqvcs_cli_wc::wc::tree_merge;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::proof::{
-    check_proof_for_branch, has_proof_block, upsert_proof_summary, ProofCheckOutcome,
-};
+use super::provenance::{refresh_pr_body, ProvenanceRenderer};
 pub(super) use super::stack::select_best_pr;
-use super::stack::{
-    collect_ordered_stack, compute_sync_plan, git_rev_parse_head, sync_stack_section, StackLink,
-    SyncBranchPlan,
-};
+use super::stack::{collect_ordered_stack, compute_sync_plan, StackLink, SyncBranchPlan};
+mod git;
+
+use self::git::fast_forward_local_trunk;
 use super::sync_render::{
     render_sync_dry_run, render_sync_output, RefreshOutcome, RetargetOutcome,
 };
@@ -70,12 +69,22 @@ pub struct PrSyncArgs {
     /// Disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/`.
     #[arg(long = "no-reuse-resolutions")]
     pub no_reuse_resolutions: bool,
+    /// Attach or refresh offline-verified Markdown provenance summaries on open pull/merge requests.
+    #[arg(long)]
+    pub refresh_provenance: bool,
+    /// Evaluate only the repository-local trust store when refreshing provenance.
+    #[arg(long)]
+    pub local_trust_only: bool,
     /// Shared forge overrides.
     #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
-pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(super) fn sync(
+    args: &PrSyncArgs,
+    ctx: &RunContext,
+    mut provenance_renderer: Option<ProvenanceRenderer<'_>>,
+) -> Result<(), CliError> {
     let overrides = args.overrides.to_overrides();
     let mut progress = ProgressReporter::new(ctx);
 
@@ -115,7 +124,15 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
 
     if args.dry_run {
         progress.finish();
-        return render_sync_dry_run(ctx, &target, &remote, &trunk, &initial_pairs, !args.no_push);
+        return render_sync_dry_run(
+            ctx,
+            &target,
+            &remote,
+            &trunk,
+            &initial_pairs,
+            !args.no_push,
+            args.refresh_provenance,
+        );
     }
 
     // Phase 2: fetch remote trunk and fast-forward local trunk ref (no lock held).
@@ -127,7 +144,7 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         OsStr::new(trunk.as_str()),
     ];
     let _ = git.run(&fetch_args, b"")?;
-    let warnings: Vec<String> = fast_forward_local_trunk(&git, &remote, &trunk)
+    let mut warnings: Vec<String> = fast_forward_local_trunk(&git, &remote, &trunk)
         .into_iter()
         .collect();
 
@@ -192,41 +209,43 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         conflicts,
         branch_tips,
         auto_resolved,
-    } = apply_local_sync(ctx, &trunk, &plan, args.no_reuse_resolutions, &mut progress)?;
+        pushable_branches,
+    } = apply_local_sync(
+        ctx,
+        &git,
+        &remote,
+        &trunk,
+        &plan,
+        args.no_reuse_resolutions,
+        &mut progress,
+    )?;
 
-    // Phase 4: push updated surviving branches, then combine base retargeting,
-    // stack navigation link refreshes, and verified `.ocp` proof receipt updates
-    // into a single `adapter.edit` call per surviving PR.
+    // Phase 4: plan all remote mutations (branch pushes and PR metadata edits)
+    // first so we obtain one consolidated remote action approval before any
+    // branch push or forge API write runs. Local-only syncs with no pushes and
+    // no PR edits skip the remote gate completely.
     let surviving_heads: Vec<String> = plan
         .iter()
         .filter(|item| !item.merged)
         .map(|item| item.head_ref.clone())
         .collect();
-    let mut pushed = Vec::new();
-    if !args.no_push && !rebased.is_empty() && conflicts.is_empty() {
-        progress.phase("pushing updated branches...");
-        let mut git_args: Vec<&OsStr> = vec![OsStr::new("push"), OsStr::new("--force-with-lease")];
-        git_args.push(OsStr::new(remote.as_str()));
-        for branch in &rebased {
-            git_args.push(OsStr::new(branch.as_str()));
-        }
-        let _ = git.run(&git_args, b"")?;
-        pushed.extend(rebased.iter().cloned());
-    } else if !args.no_push
-        && !surviving_heads.is_empty()
-        && !pruned.is_empty()
-        && conflicts.is_empty()
-    {
+    let branches_to_push: Vec<String> = if args.no_push || !conflicts.is_empty() {
+        Vec::new()
+    } else if !rebased.is_empty() {
+        let rebased_set: HashSet<&str> = rebased.iter().map(String::as_str).collect();
+        let pushable_set: HashSet<&str> = pushable_branches.iter().map(String::as_str).collect();
+        surviving_heads
+            .into_iter()
+            .filter(|head| {
+                rebased_set.contains(head.as_str()) || pushable_set.contains(head.as_str())
+            })
+            .collect()
+    } else if !surviving_heads.is_empty() && !pruned.is_empty() {
         // Even if commits were unchanged, ensure surviving branches exist on remote.
-        progress.phase("pushing updated branches...");
-        let mut git_args: Vec<&OsStr> = vec![OsStr::new("push"), OsStr::new("--force-with-lease")];
-        git_args.push(OsStr::new(remote.as_str()));
-        for branch in &surviving_heads {
-            git_args.push(OsStr::new(branch.as_str()));
-        }
-        let _ = git.run(&git_args, b"")?;
-        pushed.extend(surviving_heads.iter().cloned());
-    }
+        surviving_heads
+    } else {
+        pushable_branches
+    };
 
     let surviving_links: Vec<StackLink> = plan
         .iter()
@@ -261,43 +280,25 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
             .get(&item.head_ref)
             .and_then(|s| s.body.as_deref());
 
-        let (updated_body, stack_updated, proof_digest) = if let Some(body_str) = current_body {
-            let mut desired = body_str.to_owned();
-            let mut stack_changed = false;
-            if surviving_links.len() > 1 || body_str.contains("<!-- ord-stack:begin -->") {
-                let before_stack = desired.clone();
-                sync_stack_section(&mut desired, &surviving_links, &item.head_ref);
-                stack_changed = desired != before_stack;
+        let refresh = refresh_pr_body(
+            current_body,
+            &surviving_links,
+            &repo_root,
+            &git,
+            &item.head_ref,
+            &item.new_base_ref,
+            branch_tips.get(&item.head_ref),
+            args.refresh_provenance,
+            &mut provenance_renderer,
+        )?;
+        if base_changed || refresh.updated_body.is_some() {
+            if !adapter.capabilities().edit {
+                warnings.push(format!(
+                    "skipped updating {} #{number} ({}): pr edit is not supported by the {} adapter",
+                    target.kind.short_label(), item.head_ref, target.kind.as_str()
+                ));
+                continue;
             }
-            let mut refreshed_digest = None;
-            if has_proof_block(body_str) {
-                let rev_opt = branch_tips.get(&item.head_ref);
-                let git_head = git_rev_parse_head(&git, &item.head_ref);
-                if let Ok(ProofCheckOutcome::Verified(summary)) = check_proof_for_branch(
-                    &repo_root,
-                    &item.head_ref,
-                    rev_opt,
-                    git_head.as_deref(),
-                    None,
-                ) {
-                    let before_proof = desired.clone();
-                    upsert_proof_summary(&mut desired, &summary);
-                    if desired != before_proof {
-                        refreshed_digest = Some(summary.proof_digest);
-                    }
-                }
-            }
-            let body_changed = desired != body_str;
-            (
-                body_changed.then_some(desired),
-                stack_changed,
-                refreshed_digest,
-            )
-        } else {
-            (None, false, None)
-        };
-
-        if base_changed || updated_body.is_some() {
             if base_changed {
                 retargeted.push(RetargetOutcome {
                     number,
@@ -305,33 +306,65 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
                     base_ref: item.new_base_ref.clone(),
                 });
             }
-            if updated_body.is_some() {
+            if refresh.updated_body.is_some() {
                 refreshed.push(RefreshOutcome {
                     number,
                     head_ref: item.head_ref.clone(),
                     base_ref: item.new_base_ref.clone(),
-                    stack_updated,
-                    proof_digest,
+                    stack_updated: refresh.stack_updated,
+                    proof_digest: refresh.proof_digest,
+                    provenance_updated: refresh.provenance_updated,
                 });
             }
             pending_edits.push(EditChangeRequest {
                 number,
                 base_ref: base_changed.then(|| item.new_base_ref.clone()),
-                body: updated_body,
+                body: refresh.updated_body,
                 ..EditChangeRequest::default()
             });
         }
     }
 
-    if !pending_edits.is_empty() {
-        let edit_total = u64::try_from(pending_edits.len()).unwrap_or(u64::MAX);
-        progress.phase_with_count("updating pull requests...", 0, Some(edit_total));
-        let _ = run_bounded_parallel_with_progress(
-            &pending_edits,
-            DEFAULT_FORGE_CONCURRENCY,
-            |request| adapter.edit(&target, request),
-            |done, total| progress.set_count(done, Some(total)),
-        )?;
+    let mut pushed = Vec::new();
+    if !branches_to_push.is_empty() || !pending_edits.is_empty() {
+        let repo_dir = ctx.discover_repo_dir()?;
+        let mut detail_parts = Vec::new();
+        if !branches_to_push.is_empty() {
+            detail_parts.push(format!("push to {remote}: {}", branches_to_push.join(", ")));
+        }
+        if !pending_edits.is_empty() {
+            let pr_nums: Vec<String> = pending_edits
+                .iter()
+                .map(|r| format!("#{}", r.number))
+                .collect();
+            let (label, repo) = (target.kind.short_label(), target.repo_arg());
+            detail_parts.push(format!("edit {label} {} in {repo}", pr_nums.join(", ")));
+        }
+        let summary = detail_parts.join("; ");
+        let approval = ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr sync", &summary)?;
+
+        if !branches_to_push.is_empty() {
+            progress.phase("pushing updated branches...");
+            let mut git_args: Vec<&OsStr> =
+                vec![OsStr::new("push"), OsStr::new("--force-with-lease")];
+            git_args.push(OsStr::new(remote.as_str()));
+            for branch in &branches_to_push {
+                git_args.push(OsStr::new(branch.as_str()));
+            }
+            let _ = super::run_approved_git_push(&git, &git_args, &approval)?;
+            pushed.extend(branches_to_push);
+        }
+
+        if !pending_edits.is_empty() {
+            let edit_total = u64::try_from(pending_edits.len()).unwrap_or(u64::MAX);
+            progress.phase_with_count("updating pull requests...", 0, Some(edit_total));
+            let _ = run_bounded_parallel_with_progress(
+                &pending_edits,
+                DEFAULT_FORGE_CONCURRENCY,
+                |request| adapter.edit(&target, request, &approval),
+                |done, total| progress.set_count(done, Some(total)),
+            )?;
+        }
     }
 
     progress.finish();
@@ -351,107 +384,19 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
     )
 }
 
-fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) -> Option<String> {
-    let remote_ref = format!("refs/remotes/{remote}/{trunk}");
-    let local_ref = format!("refs/heads/{trunk}");
-    let remote_out = match git.run(
-        &[
-            OsStr::new("rev-parse"),
-            OsStr::new("--verify"),
-            OsStr::new("--quiet"),
-            OsStr::new(remote_ref.as_str()),
-        ],
-        b"",
-    ) {
-        Ok(out) => out,
-        Err(_) => {
-            return Some(format!(
-                "skipped fast-forwarding local trunk '{trunk}': remote ref '{remote}/{trunk}' was not found"
-            ));
-        }
-    };
-    let Ok(remote_oid) = std::str::from_utf8(&remote_out) else {
-        return Some(format!(
-            "skipped fast-forwarding local trunk '{trunk}': remote ref '{remote}/{trunk}' returned non-UTF-8 OID"
-        ));
-    };
-    let remote_oid = remote_oid.trim();
-    if remote_oid.is_empty() {
-        return Some(format!(
-            "skipped fast-forwarding local trunk '{trunk}': remote ref '{remote}/{trunk}' resolved to an empty OID"
-        ));
-    }
-
-    let local_oid = git
-        .run(
-            &[
-                OsStr::new("rev-parse"),
-                OsStr::new("--verify"),
-                OsStr::new("--quiet"),
-                OsStr::new(local_ref.as_str()),
-            ],
-            b"",
-        )
-        .ok()
-        .and_then(|out| String::from_utf8(out).ok())
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
-
-    if local_oid.as_deref() == Some(remote_oid) {
-        return None;
-    }
-
-    let current = current_attached_branch(git);
-    if current.as_deref() == Some(trunk) {
-        return Some(format!(
-            "skipped fast-forwarding local trunk '{trunk}' to '{remote}/{trunk}' because '{trunk}' is currently checked out"
-        ));
-    }
-
-    let can_ff = local_oid.is_none()
-        || git
-            .run(
-                &[
-                    OsStr::new("merge-base"),
-                    OsStr::new("--is-ancestor"),
-                    OsStr::new(local_ref.as_str()),
-                    OsStr::new(remote_ref.as_str()),
-                ],
-                b"",
-            )
-            .is_ok();
-    if !can_ff {
-        return Some(format!(
-            "skipped fast-forwarding local trunk '{trunk}': local '{trunk}' has diverged from '{remote}/{trunk}'"
-        ));
-    }
-
-    if let Err(err) = git.run(
-        &[
-            OsStr::new("update-ref"),
-            OsStr::new(local_ref.as_str()),
-            OsStr::new(remote_oid),
-        ],
-        b"",
-    ) {
-        return Some(format!(
-            "failed to fast-forward local trunk '{trunk}' to '{remote}/{trunk}': {err}"
-        ));
-    }
-
-    None
-}
-
 struct LocalSyncOutcome {
     pruned: Vec<String>,
     rebased: Vec<String>,
     conflicts: Vec<String>,
     branch_tips: HashMap<String, ObjectId>,
     auto_resolved: Vec<String>,
+    pushable_branches: Vec<String>,
 }
 
 fn apply_local_sync(
     ctx: &RunContext,
+    git: &Git,
+    remote: &str,
     trunk: &str,
     plan: &[SyncBranchPlan],
     no_reuse_resolutions: bool,
@@ -572,7 +517,7 @@ fn apply_local_sync(
                     if new_parents == change.parents {
                         continue;
                     }
-                    let (new_id, conflicts, auto_resolved) = replay_revision(
+                    let (new_id, conflicts, auto_resolved) = replay_revision_with_cache(
                         &mut cache,
                         hash_alg,
                         rev_id,
@@ -628,7 +573,30 @@ fn apply_local_sync(
         next_branches.push((name_bytes.clone(), updated));
     }
 
+    let surviving_heads: Vec<String> = plan
+        .iter()
+        .filter(|item| !item.merged)
+        .map(|item| item.head_ref.clone())
+        .collect();
+
     if pruned.is_empty() && created.is_empty() {
+        let stale_branches = branches_needing_export(&repo, &idx, git, &surviving_heads)?;
+        if !stale_branches.is_empty() || crate::git::sync::has_pending_export(&repo) {
+            progress.phase("exporting commits to git...");
+            let _ = finish_sync_with_context(
+                &repo,
+                &mut idx,
+                &signer,
+                Some(&mut bridge),
+                GitUnavailablePolicy::Fail,
+            )?;
+        }
+        let surviving_ordered: Vec<(String, ObjectId)> = surviving_heads
+            .iter()
+            .filter_map(|head| branch_tips.get(head).map(|rev| (head.clone(), rev.clone())))
+            .collect();
+        let pushable_branches =
+            filter_pushable_stack_branches(&repo, &idx, git, remote, &surviving_ordered)?;
         // Nothing mutated locally; release lock cleanly.
         drop(signer);
         drop(idx);
@@ -639,6 +607,7 @@ fn apply_local_sync(
             conflicts: conflict_branches,
             branch_tips,
             auto_resolved: Vec::new(),
+            pushable_branches,
         });
     }
 
@@ -674,7 +643,7 @@ fn apply_local_sync(
         );
         let (replayed_wc_id, _, wc_auto_resolved) = repo.with_store_batch(|batch| {
             let mut cache = TreeCache::with_cached_trees(batch, cached_trees);
-            let res = replay_revision(
+            let res = replay_revision_with_cache(
                 &mut cache,
                 hash_alg,
                 &active_wc_id,
@@ -713,11 +682,12 @@ fn apply_local_sync(
             (name.clone(), updated)
         })
         .collect();
-    let next_view = View::new_with_workspaces(
+    let next_view = View::new_with_tag_objects(
         next_default_wc,
         next_branches,
         view.tags().to_vec(),
         next_workspaces,
+        view.tag_objects().to_vec(),
     )?;
 
     let needs_checkout = old_wc_change.tree != next_wc_tree;
@@ -771,6 +741,16 @@ fn apply_local_sync(
         GitUnavailablePolicy::Fail,
     )?;
 
+    let pushable_branches = if conflict_branches.is_empty() {
+        let surviving_ordered: Vec<(String, ObjectId)> = surviving_heads
+            .iter()
+            .filter_map(|head| branch_tips.get(head).map(|rev| (head.clone(), rev.clone())))
+            .collect();
+        filter_pushable_stack_branches(&repo, &idx, git, remote, &surviving_ordered)?
+    } else {
+        Vec::new()
+    };
+
     auto_resolved_paths.sort();
     auto_resolved_paths.dedup();
     let auto_resolved: Vec<String> = auto_resolved_paths
@@ -787,6 +767,7 @@ fn apply_local_sync(
         conflicts: conflict_branches,
         branch_tips,
         auto_resolved,
+        pushable_branches,
     })
 }
 
@@ -855,48 +836,4 @@ pub(super) fn plan_branch_replay(
         return Ok(None);
     }
     Ok(Some(to_replay))
-}
-
-#[allow(clippy::type_complexity)]
-fn replay_revision(
-    cache: &mut TreeCache<'_>,
-    hash_alg: HashAlgorithm,
-    old_id: &ObjectId,
-    old_change: &Change,
-    new_parents: Vec<ObjectId>,
-    now: u64,
-    resolution_cache: Option<&ResolutionCache>,
-) -> Result<(ObjectId, Vec<Vec<u8>>, Vec<Vec<u8>>), CliError> {
-    let old_parent_tree =
-        parents_tree(cache, hash_alg, &old_change.parents, ConflictOrigin::Rebase)?.tree;
-    let new_parent_res = parents_tree(cache, hash_alg, &new_parents, ConflictOrigin::Rebase)?;
-    let (new_tree, conflicts, auto_resolved) = if old_parent_tree == new_parent_res.tree {
-        (
-            old_change.tree.clone(),
-            new_parent_res.conflicts,
-            Vec::new(),
-        )
-    } else {
-        let merged = tree_merge::merge_trees_with_resolution_cache(
-            cache,
-            hash_alg,
-            &old_parent_tree,
-            &new_parent_res.tree,
-            &old_change.tree,
-            ConflictOrigin::Rebase,
-            resolution_cache,
-        )?;
-        (merged.tree, merged.conflicts, merged.auto_resolved)
-    };
-
-    let new_change = Change {
-        id: old_change.id,
-        parents: new_parents,
-        predecessors: vec![old_id.clone()],
-        tree: new_tree,
-        description: old_change.description.clone(),
-        time: now,
-    };
-    let new_id = cache.store().put(&new_change.encode()?)?;
-    Ok((new_id, conflicts, auto_resolved))
 }

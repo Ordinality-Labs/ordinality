@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
@@ -18,18 +18,11 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::m9_schema::assert_valid_against_schema;
-use pqvcs_cli_test_support::git::{ok, ord_command};
 use pqvcs_cli_test_support::m9_support::tree_digest;
-use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
-
-fn ord_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> Command {
-    let mut cmd = ord_command(ord, args);
-    cmd.current_dir(dir);
-    cmd
-}
+use pqvcs_cli_test_support::{ok_output as ok, stderr, stdout, OrdHarness};
 
 fn run_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> Output {
-    ord_in(ord, dir, args).output().unwrap()
+    ord.run_in_process_in(dir, args)
 }
 
 fn current_view(ord: &OrdHarness) -> View {
@@ -96,12 +89,12 @@ struct WorkspaceFixture {
 }
 
 fn setup_workspace_fixture(name: &str) -> WorkspaceFixture {
-    let ord = OrdHarness::new(name);
-    ok(ord_command(&ord, &["init", "--no-git"]));
+    let ord = OrdHarness::shared(name);
+    ok(ord.run_in_process(["init", "--no-git"]));
 
     fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
     fs::write(ord.work().join("shared.txt"), b"line 1\nline 2\nline 3\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     let parent = ord.work().parent().unwrap().to_path_buf();
     let ws_a = parent.join("ws-agent-a");
@@ -109,27 +102,24 @@ fn setup_workspace_fixture(name: &str) -> WorkspaceFixture {
     let ws_c = parent.join("ws-agent-c");
 
     for (path, ws_name) in [(&ws_a, "agent-a"), (&ws_b, "agent-b"), (&ws_c, "agent-c")] {
-        ok(ord_command(
-            &ord,
-            &[
-                "workspace",
-                "add",
-                path.to_str().unwrap(),
-                "--name",
-                ws_name,
-            ],
-        ));
+        ok(ord.run_in_process([
+            "workspace",
+            "add",
+            path.to_str().unwrap(),
+            "--name",
+            ws_name,
+        ]));
     }
 
     fs::write(ws_a.join("alpha.txt"), b"from agent-a\n").unwrap();
     fs::write(ws_a.join("shared.txt"), b"alpha\nline 2\nline 3\n").unwrap();
-    ok(ord_in(&ord, &ws_a, &["status"]));
+    ok(ord.run_in_process_in(&ws_a, ["status"]));
 
     fs::write(ws_b.join("beta.txt"), b"from agent-b\n").unwrap();
-    ok(ord_in(&ord, &ws_b, &["status"]));
+    ok(ord.run_in_process_in(&ws_b, ["status"]));
 
     fs::write(ws_c.join("shared.txt"), b"gamma\nline 2\nline 3\n").unwrap();
-    ok(ord_in(&ord, &ws_c, &["status"]));
+    ok(ord.run_in_process_in(&ws_c, ["status"]));
 
     WorkspaceFixture {
         ord,
@@ -148,9 +138,7 @@ fn rehearse_discovers_secondary_workspaces_and_preserves_read_only() {
 
     // 1. `ord rehearse inventory --json` discovers all secondary workspaces
     //    without manual `--candidate` flags and omits the default workspace.
-    let inv_out = ord_command(&fx.ord, &["rehearse", "inventory", "--json"])
-        .output()
-        .unwrap();
+    let inv_out = fx.ord.run_in_process(["rehearse", "inventory", "--json"]);
     assert!(
         inv_out.status.success(),
         "inventory failed: {}",
@@ -201,16 +189,16 @@ fn rehearse_discovers_secondary_workspaces_and_preserves_read_only() {
     );
 
     // Human text output also lists `ord-workspace`.
-    let inv_text = ok(ord_command(&fx.ord, &["rehearse", "inventory"]));
+    let inv_text = ok(fx.ord.run_in_process(["rehearse", "inventory"]));
     let inv_text_str = String::from_utf8(inv_text.stdout).unwrap();
     assert!(inv_text_str.contains("ord-workspace"), "{inv_text_str}");
     assert!(inv_text_str.contains("agent-a"), "{inv_text_str}");
 
     // 2. `ord rehearse plan --json --base main` plans waves across workspaces
     //    and branches with zero repository mutations.
-    let plan_out = ord_command(&fx.ord, &["rehearse", "plan", "--json", "--base", "main"])
-        .output()
-        .unwrap();
+    let plan_out = fx
+        .ord
+        .run_in_process(["rehearse", "plan", "--json", "--base", "main"]);
     assert!(
         plan_out.status.success(),
         "plan failed: {}",
@@ -240,9 +228,9 @@ fn merge_from_rehearsal_dry_run_and_clean_wave_landing() {
     let fx = setup_workspace_fixture("m9-ws-land");
 
     let plan_path = fx.ord.work().parent().unwrap().join("plan.json");
-    let plan_out = ord_command(&fx.ord, &["rehearse", "plan", "--json", "--base", "main"])
-        .output()
-        .unwrap();
+    let plan_out = fx
+        .ord
+        .run_in_process(["rehearse", "plan", "--json", "--base", "main"]);
     assert!(plan_out.status.success(), "{}", stderr(&plan_out));
     let plan_json = stdout(&plan_out);
     fs::write(&plan_path, &plan_json).unwrap();
@@ -254,19 +242,14 @@ fn merge_from_rehearsal_dry_run_and_clean_wave_landing() {
     let ws_before = current_view(&fx.ord).workspaces().to_vec();
 
     // 1. `--dry-run` (human text) previews the wave merge with zero mutations.
-    let dry_text = ord_command(
-        &fx.ord,
-        &[
-            "merge",
-            "--from-rehearsal",
-            plan_path.to_str().unwrap(),
-            "--wave",
-            "1",
-            "--dry-run",
-        ],
-    )
-    .output()
-    .unwrap();
+    let dry_text = fx.ord.run_in_process([
+        "merge",
+        "--from-rehearsal",
+        plan_path.to_str().unwrap(),
+        "--wave",
+        "1",
+        "--dry-run",
+    ]);
     assert!(dry_text.status.success(), "{}", stderr(&dry_text));
     let dry_text_out = stdout(&dry_text);
     assert!(
@@ -277,20 +260,15 @@ fn merge_from_rehearsal_dry_run_and_clean_wave_landing() {
     assert!(dry_text_out.contains("beta.txt"), "{dry_text_out}");
 
     // 2. `--dry-run --json` emits `pqvcs/merge/v1` with `dry_run: true`.
-    let dry_json_out = ord_command(
-        &fx.ord,
-        &[
-            "merge",
-            "--from-rehearsal",
-            plan_path.to_str().unwrap(),
-            "--wave",
-            "1",
-            "--dry-run",
-            "--json",
-        ],
-    )
-    .output()
-    .unwrap();
+    let dry_json_out = fx.ord.run_in_process([
+        "merge",
+        "--from-rehearsal",
+        plan_path.to_str().unwrap(),
+        "--wave",
+        "1",
+        "--dry-run",
+        "--json",
+    ]);
     assert!(dry_json_out.status.success(), "{}", stderr(&dry_json_out));
     let dry_json = stdout(&dry_json_out);
     assert!(
@@ -313,21 +291,16 @@ fn merge_from_rehearsal_dry_run_and_clean_wave_landing() {
     assert!(!fx.ord.work().join("beta.txt").exists());
 
     // 3. Land wave 1 with `--message` and `--json`.
-    let land_out = ord_command(
-        &fx.ord,
-        &[
-            "merge",
-            "--from-rehearsal",
-            plan_path.to_str().unwrap(),
-            "--wave",
-            "1",
-            "-m",
-            "Land verified wave 1",
-            "--json",
-        ],
-    )
-    .output()
-    .unwrap();
+    let land_out = fx.ord.run_in_process([
+        "merge",
+        "--from-rehearsal",
+        plan_path.to_str().unwrap(),
+        "--wave",
+        "1",
+        "-m",
+        "Land verified wave 1",
+        "--json",
+    ]);
     assert!(land_out.status.success(), "{}", stderr(&land_out));
     let land_json = stdout(&land_out);
     assert!(
@@ -338,7 +311,7 @@ fn merge_from_rehearsal_dry_run_and_clean_wave_landing() {
     assert!(land_json.contains("\"conflicts\":[]"), "{land_json}");
 
     // Verify signed repository integrity.
-    ok(ord_command(&fx.ord, &["verify"]));
+    ok(fx.ord.run_in_process(["verify"]));
 
     // Verify working copy files match the merged wave.
     assert_eq!(
@@ -381,29 +354,23 @@ fn merge_from_rehearsal_refuses_drift_with_zero_mutations() {
     {
         let fx = setup_workspace_fixture("m9-ws-drift-ws");
         let plan_path = fx.ord.work().parent().unwrap().join("plan.json");
-        let plan_out = ok(ord_command(
-            &fx.ord,
-            &["rehearse", "plan", "--json", "--base", "main"],
-        ));
+        let plan_out = ok(fx
+            .ord
+            .run_in_process(["rehearse", "plan", "--json", "--base", "main"]));
         fs::write(&plan_path, &plan_out.stdout).unwrap();
 
         // Modify agent-a after planning.
         fs::write(fx.ws_a.join("alpha.txt"), b"edited after plan\n").unwrap();
-        ok(ord_in(&fx.ord, &fx.ws_a, &["status"]));
+        ok(fx.ord.run_in_process_in(&fx.ws_a, ["status"]));
 
         let oplog_before = fs::read(fx.ord.work().join(".ord/oplog")).unwrap();
-        let res = ord_command(
-            &fx.ord,
-            &[
-                "merge",
-                "--from-rehearsal",
-                plan_path.to_str().unwrap(),
-                "--wave",
-                "1",
-            ],
-        )
-        .output()
-        .unwrap();
+        let res = fx.ord.run_in_process([
+            "merge",
+            "--from-rehearsal",
+            plan_path.to_str().unwrap(),
+            "--wave",
+            "1",
+        ]);
         assert!(!res.status.success(), "must refuse drifted workspace");
         let err = stderr(&res);
         assert!(
@@ -420,38 +387,32 @@ fn merge_from_rehearsal_refuses_drift_with_zero_mutations() {
     // (b) Branch tip modified after planning.
     {
         let fx = setup_workspace_fixture("m9-ws-drift-branch");
-        ok(ord_command(&fx.ord, &["branch", "create", "topic"]));
-        ok(ord_command(&fx.ord, &["switch", "topic"]));
+        ok(fx.ord.run_in_process(["branch", "create", "topic"]));
+        ok(fx.ord.run_in_process(["switch", "topic"]));
         fs::write(fx.ord.work().join("topic.txt"), b"v1\n").unwrap();
-        ok(ord_command(&fx.ord, &["save", "-m", "topic v1"]));
-        ok(ord_command(&fx.ord, &["switch", "main"]));
+        ok(fx.ord.run_in_process(["save", "-m", "topic v1"]));
+        ok(fx.ord.run_in_process(["switch", "main"]));
 
         let plan_path = fx.ord.work().parent().unwrap().join("plan.json");
-        let plan_out = ok(ord_command(
-            &fx.ord,
-            &["rehearse", "plan", "--json", "--base", "main"],
-        ));
+        let plan_out = ok(fx
+            .ord
+            .run_in_process(["rehearse", "plan", "--json", "--base", "main"]));
         fs::write(&plan_path, &plan_out.stdout).unwrap();
 
         // Advance `topic` branch after planning.
-        ok(ord_command(&fx.ord, &["switch", "topic"]));
+        ok(fx.ord.run_in_process(["switch", "topic"]));
         fs::write(fx.ord.work().join("topic.txt"), b"v2\n").unwrap();
-        ok(ord_command(&fx.ord, &["save", "-m", "topic v2"]));
-        ok(ord_command(&fx.ord, &["switch", "main"]));
+        ok(fx.ord.run_in_process(["save", "-m", "topic v2"]));
+        ok(fx.ord.run_in_process(["switch", "main"]));
 
         let oplog_before = fs::read(fx.ord.work().join(".ord/oplog")).unwrap();
-        let res = ord_command(
-            &fx.ord,
-            &[
-                "merge",
-                "--from-rehearsal",
-                plan_path.to_str().unwrap(),
-                "--wave",
-                "1",
-            ],
-        )
-        .output()
-        .unwrap();
+        let res = fx.ord.run_in_process([
+            "merge",
+            "--from-rehearsal",
+            plan_path.to_str().unwrap(),
+            "--wave",
+            "1",
+        ]);
         assert!(!res.status.success(), "must refuse drifted branch");
         let err = stderr(&res);
         assert!(
@@ -468,29 +429,23 @@ fn merge_from_rehearsal_refuses_drift_with_zero_mutations() {
     {
         let fx = setup_workspace_fixture("m9-ws-drift-base");
         let plan_path = fx.ord.work().parent().unwrap().join("plan.json");
-        let plan_out = ok(ord_command(
-            &fx.ord,
-            &["rehearse", "plan", "--json", "--base", "main"],
-        ));
+        let plan_out = ok(fx
+            .ord
+            .run_in_process(["rehearse", "plan", "--json", "--base", "main"]));
         fs::write(&plan_path, &plan_out.stdout).unwrap();
 
         // Advance base (`main`) after planning.
         fs::write(fx.ord.work().join("base.txt"), b"base v2\n").unwrap();
-        ok(ord_command(&fx.ord, &["save", "-m", "advance base"]));
+        ok(fx.ord.run_in_process(["save", "-m", "advance base"]));
 
         let oplog_before = fs::read(fx.ord.work().join(".ord/oplog")).unwrap();
-        let res = ord_command(
-            &fx.ord,
-            &[
-                "merge",
-                "--from-rehearsal",
-                plan_path.to_str().unwrap(),
-                "--wave",
-                "1",
-            ],
-        )
-        .output()
-        .unwrap();
+        let res = fx.ord.run_in_process([
+            "merge",
+            "--from-rehearsal",
+            plan_path.to_str().unwrap(),
+            "--wave",
+            "1",
+        ]);
         assert!(!res.status.success(), "must refuse drifted base");
         let err = stderr(&res);
         assert!(err.contains("stale rehearsal"), "unexpected error: {err}");
@@ -504,10 +459,9 @@ fn merge_from_rehearsal_refuses_drift_with_zero_mutations() {
     {
         let fx = setup_workspace_fixture("m9-ws-drift-tree");
         let plan_path = fx.ord.work().parent().unwrap().join("plan.json");
-        let plan_out = ok(ord_command(
-            &fx.ord,
-            &["rehearse", "plan", "--json", "--base", "main"],
-        ));
+        let plan_out = ok(fx
+            .ord
+            .run_in_process(["rehearse", "plan", "--json", "--base", "main"]));
         let plan_json = String::from_utf8(plan_out.stdout).unwrap();
         let real_tree = extract_wave_tree(&plan_json, 1);
         let tampered_tree = if real_tree.ends_with('0') {
@@ -519,18 +473,13 @@ fn merge_from_rehearsal_refuses_drift_with_zero_mutations() {
         fs::write(&plan_path, tampered_json).unwrap();
 
         let oplog_before = fs::read(fx.ord.work().join(".ord/oplog")).unwrap();
-        let res = ord_command(
-            &fx.ord,
-            &[
-                "merge",
-                "--from-rehearsal",
-                plan_path.to_str().unwrap(),
-                "--wave",
-                "1",
-            ],
-        )
-        .output()
-        .unwrap();
+        let res = fx.ord.run_in_process([
+            "merge",
+            "--from-rehearsal",
+            plan_path.to_str().unwrap(),
+            "--wave",
+            "1",
+        ]);
         assert!(!res.status.success(), "must refuse tampered wave.tree");
         let err = stderr(&res);
         assert!(
@@ -552,16 +501,14 @@ fn merge_from_rehearsal_fails_closed_on_invalid_inputs_and_package_workspace_dri
     let plan_path = parent.join("plan.json");
     let unverified_path = parent.join("unverified.json");
 
-    let pairs_out = ok(ord_command(
-        &fx.ord,
-        &["rehearse", "pairs", "--json", "--base", "main"],
-    ));
+    let pairs_out = ok(fx
+        .ord
+        .run_in_process(["rehearse", "pairs", "--json", "--base", "main"]));
     fs::write(&pairs_path, &pairs_out.stdout).unwrap();
 
-    let plan_out = ok(ord_command(
-        &fx.ord,
-        &["rehearse", "plan", "--json", "--base", "main"],
-    ));
+    let plan_out = ok(fx
+        .ord
+        .run_in_process(["rehearse", "plan", "--json", "--base", "main"]));
     let plan_json = String::from_utf8(plan_out.stdout).unwrap();
     fs::write(&plan_path, &plan_json).unwrap();
     fs::write(
@@ -571,18 +518,13 @@ fn merge_from_rehearsal_fails_closed_on_invalid_inputs_and_package_workspace_dri
     .unwrap();
 
     // 1. Refuse `stage: "pairs"` file.
-    let res = ord_command(
-        &fx.ord,
-        &[
-            "merge",
-            "--from-rehearsal",
-            pairs_path.to_str().unwrap(),
-            "--wave",
-            "1",
-        ],
-    )
-    .output()
-    .unwrap();
+    let res = fx.ord.run_in_process([
+        "merge",
+        "--from-rehearsal",
+        pairs_path.to_str().unwrap(),
+        "--wave",
+        "1",
+    ]);
     assert!(!res.status.success());
     assert!(
         stderr(&res).contains("expected stage 'plan'"),
@@ -591,18 +533,13 @@ fn merge_from_rehearsal_fails_closed_on_invalid_inputs_and_package_workspace_dri
     );
 
     // 2. Refuse unverified wave.
-    let res = ord_command(
-        &fx.ord,
-        &[
-            "merge",
-            "--from-rehearsal",
-            unverified_path.to_str().unwrap(),
-            "--wave",
-            "1",
-        ],
-    )
-    .output()
-    .unwrap();
+    let res = fx.ord.run_in_process([
+        "merge",
+        "--from-rehearsal",
+        unverified_path.to_str().unwrap(),
+        "--wave",
+        "1",
+    ]);
     assert!(!res.status.success());
     assert!(
         stderr(&res).contains("refusing unverified wave 1"),
@@ -611,18 +548,13 @@ fn merge_from_rehearsal_fails_closed_on_invalid_inputs_and_package_workspace_dri
     );
 
     // 3. Refuse missing wave and wave 0.
-    let res = ord_command(
-        &fx.ord,
-        &[
-            "merge",
-            "--from-rehearsal",
-            plan_path.to_str().unwrap(),
-            "--wave",
-            "99",
-        ],
-    )
-    .output()
-    .unwrap();
+    let res = fx.ord.run_in_process([
+        "merge",
+        "--from-rehearsal",
+        plan_path.to_str().unwrap(),
+        "--wave",
+        "99",
+    ]);
     assert!(!res.status.success());
     assert!(
         stderr(&res).contains("wave 99 was not found"),
@@ -630,18 +562,13 @@ fn merge_from_rehearsal_fails_closed_on_invalid_inputs_and_package_workspace_dri
         stderr(&res)
     );
 
-    let res = ord_command(
-        &fx.ord,
-        &[
-            "merge",
-            "--from-rehearsal",
-            plan_path.to_str().unwrap(),
-            "--wave",
-            "0",
-        ],
-    )
-    .output()
-    .unwrap();
+    let res = fx.ord.run_in_process([
+        "merge",
+        "--from-rehearsal",
+        plan_path.to_str().unwrap(),
+        "--wave",
+        "0",
+    ]);
     assert!(!res.status.success());
     assert!(
         stderr(&res).contains("wave number must be at least 1"),
@@ -650,45 +577,32 @@ fn merge_from_rehearsal_fails_closed_on_invalid_inputs_and_package_workspace_dri
     );
 
     // 4. Mutual exclusivity with positional revisions and `--wave` requirement.
-    let res = ord_command(
-        &fx.ord,
-        &[
-            "merge",
-            "main",
-            "--from-rehearsal",
-            plan_path.to_str().unwrap(),
-            "--wave",
-            "1",
-        ],
-    )
-    .output()
-    .unwrap();
+    let res = fx.ord.run_in_process([
+        "merge",
+        "main",
+        "--from-rehearsal",
+        plan_path.to_str().unwrap(),
+        "--wave",
+        "1",
+    ]);
     assert!(!res.status.success());
 
-    let res = ord_command(
-        &fx.ord,
-        &["merge", "--from-rehearsal", plan_path.to_str().unwrap()],
-    )
-    .output()
-    .unwrap();
+    let res = fx
+        .ord
+        .run_in_process(["merge", "--from-rehearsal", plan_path.to_str().unwrap()]);
     assert!(!res.status.success());
 
     // 5. `ord rehearse package --from-rehearsal` supports `ord-workspace` and
     //    rejects workspace drift.
-    let pkg_ok = ord_command(
-        &fx.ord,
-        &[
-            "rehearse",
-            "package",
-            "--from-rehearsal",
-            plan_path.to_str().unwrap(),
-            "--candidate",
-            "ord-workspace:agent-c",
-            "--json",
-        ],
-    )
-    .output()
-    .unwrap();
+    let pkg_ok = fx.ord.run_in_process([
+        "rehearse",
+        "package",
+        "--from-rehearsal",
+        plan_path.to_str().unwrap(),
+        "--candidate",
+        "ord-workspace:agent-c",
+        "--json",
+    ]);
     assert!(pkg_ok.status.success(), "{}", stderr(&pkg_ok));
     let pkg_json = stdout(&pkg_ok);
     assert_valid_against_schema("docs/m9/schemas/repair-package-v1.schema.json", &pkg_json);
@@ -700,20 +614,15 @@ fn merge_from_rehearsal_fails_closed_on_invalid_inputs_and_package_workspace_dri
     // Modify agent-c -> repair package must refuse stale workspace!
     fs::write(fx.ws_c.join("shared.txt"), b"gamma-v2\nline 2\nline 3\n").unwrap();
     let _ = run_in(&fx.ord, &fx.ws_c, &["status"]);
-    let pkg_stale = ord_command(
-        &fx.ord,
-        &[
-            "rehearse",
-            "package",
-            "--from-rehearsal",
-            plan_path.to_str().unwrap(),
-            "--candidate",
-            "ord-workspace:agent-c",
-            "--json",
-        ],
-    )
-    .output()
-    .unwrap();
+    let pkg_stale = fx.ord.run_in_process([
+        "rehearse",
+        "package",
+        "--from-rehearsal",
+        plan_path.to_str().unwrap(),
+        "--candidate",
+        "ord-workspace:agent-c",
+        "--json",
+    ]);
     assert!(!pkg_stale.status.success());
     assert!(
         stderr(&pkg_stale).contains("ord workspace 'agent-c' moved"),
@@ -732,54 +641,48 @@ fn merge_from_rehearsal_scopes_drift_to_wave_and_supports_strict_all_candidates(
         ("branch-a", b"branch-a\nline 2\nline 3\n".as_slice()),
         ("branch-b", b"branch-b-v1\nline 2\nline 3\n".as_slice()),
     ] {
-        ok(ord_command(&fx.ord, &["branch", "create", name]));
-        ok(ord_command(&fx.ord, &["switch", name]));
+        ok(fx.ord.run_in_process(["branch", "create", name]));
+        ok(fx.ord.run_in_process(["switch", name]));
         fs::write(fx.ord.work().join("shared.txt"), content).unwrap();
-        ok(ord_command(&fx.ord, &["save", "-m", name]));
-        ok(ord_command(&fx.ord, &["switch", "main"]));
+        ok(fx.ord.run_in_process(["save", "-m", name]));
+        ok(fx.ord.run_in_process(["switch", "main"]));
     }
 
     let plan_path = fx.ord.work().parent().unwrap().join("plan.json");
-    let plan_out = ok(ord_command(
-        &fx.ord,
-        &["rehearse", "plan", "--json", "--base", "main"],
-    ));
+    let plan_out = ok(fx
+        .ord
+        .run_in_process(["rehearse", "plan", "--json", "--base", "main"]));
     fs::write(&plan_path, &plan_out.stdout).unwrap();
 
     // Advance non-wave workspace (`agent-c`) and non-wave branch (`branch-b`) after planning.
     fs::write(fx.ws_c.join("shared.txt"), b"gamma-moved\nline 2\nline 3\n").unwrap();
-    ok(ord_in(&fx.ord, &fx.ws_c, &["status"]));
+    ok(fx.ord.run_in_process_in(&fx.ws_c, ["status"]));
 
-    ok(ord_command(&fx.ord, &["switch", "branch-b"]));
+    ok(fx.ord.run_in_process(["switch", "branch-b"]));
     fs::write(
         fx.ord.work().join("shared.txt"),
         b"branch-b-v2\nline 2\nline 3\n",
     )
     .unwrap();
-    ok(ord_command(&fx.ord, &["save", "-m", "branch-b v2"]));
-    ok(ord_command(&fx.ord, &["switch", "main"]));
+    ok(fx.ord.run_in_process(["save", "-m", "branch-b v2"]));
+    ok(fx.ord.run_in_process(["switch", "main"]));
 
     // 1. `--strict-all-candidates` without `--from-rehearsal` is rejected by CLI parsing.
-    let bad_cli = ord_command(&fx.ord, &["merge", "branch-b", "--strict-all-candidates"])
-        .output()
-        .unwrap();
+    let bad_cli = fx
+        .ord
+        .run_in_process(["merge", "branch-b", "--strict-all-candidates"]);
     assert!(!bad_cli.status.success());
 
     // 2. `--strict-all-candidates` refuses Wave 1 when unrelated candidates moved, with zero mutations.
     let oplog_before = fs::read(fx.ord.work().join(".ord/oplog")).unwrap();
-    let strict_res = ord_command(
-        &fx.ord,
-        &[
-            "merge",
-            "--from-rehearsal",
-            plan_path.to_str().unwrap(),
-            "--wave",
-            "1",
-            "--strict-all-candidates",
-        ],
-    )
-    .output()
-    .unwrap();
+    let strict_res = fx.ord.run_in_process([
+        "merge",
+        "--from-rehearsal",
+        plan_path.to_str().unwrap(),
+        "--wave",
+        "1",
+        "--strict-all-candidates",
+    ]);
     assert!(
         !strict_res.status.success(),
         "strict mode must refuse unrelated drift"
@@ -796,20 +699,15 @@ fn merge_from_rehearsal_scopes_drift_to_wave_and_supports_strict_all_candidates(
     );
 
     // 3. Default scoped wave merge succeeds despite non-wave workspace and branch movement.
-    let land_res = ord_command(
-        &fx.ord,
-        &[
-            "merge",
-            "--from-rehearsal",
-            plan_path.to_str().unwrap(),
-            "--wave",
-            "1",
-            "-m",
-            "Land wave 1 alongside concurrent edits",
-        ],
-    )
-    .output()
-    .unwrap();
+    let land_res = fx.ord.run_in_process([
+        "merge",
+        "--from-rehearsal",
+        plan_path.to_str().unwrap(),
+        "--wave",
+        "1",
+        "-m",
+        "Land wave 1 alongside concurrent edits",
+    ]);
     assert!(land_res.status.success(), "{}", stderr(&land_res));
     assert_eq!(
         fs::read_to_string(fx.ord.work().join("shared.txt")).unwrap(),
@@ -819,7 +717,7 @@ fn merge_from_rehearsal_scopes_drift_to_wave_and_supports_strict_all_candidates(
         fs::read_to_string(fx.ord.work().join("beta.txt")).unwrap(),
         "from agent-b\n"
     );
-    ok(ord_command(&fx.ord, &["verify"]));
+    ok(fx.ord.run_in_process(["verify"]));
 }
 
 #[cfg(unix)]
@@ -837,10 +735,9 @@ fn merge_from_rehearsal_interactive_editor_and_non_interactive_guards() {
     let setup_plan = |name: &str| {
         let fx = setup_workspace_fixture(name);
         let plan = fx.ord.work().parent().unwrap().join("plan.json");
-        let out = ok(ord_command(
-            &fx.ord,
-            &["rehearse", "plan", "--json", "--base", "main"],
-        ));
+        let out = ok(fx
+            .ord
+            .run_in_process(["rehearse", "plan", "--json", "--base", "main"]));
         fs::write(&plan, &out.stdout).unwrap();
         let ctx = RunContext::resolve_from(&fx.ord.work(), &[], None).unwrap();
         let ks = KeyStore::file(fx.ord.key_dir());
@@ -851,10 +748,11 @@ fn merge_from_rehearsal_interactive_editor_and_non_interactive_guards() {
         from_rehearsal: Some(plan.to_path_buf()),
         wave: Some(1),
         strict_all_candidates: false,
-        message: message.map(str::to_owned),
+        message: (message.map(str::to_owned)).into(),
         no_ff: false,
         force: false,
         dry_run,
+        no_reuse_resolutions: false,
     };
     let helper_dir = pqvcs_cli_test_support::TestDir::new("m9-ws-editor-helpers");
     let ord_bin = pqvcs_cli_test_support::binary();
@@ -864,7 +762,6 @@ fn merge_from_rehearsal_interactive_editor_and_non_interactive_guards() {
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         p
     };
-
     let (fx, plan_path, ctx, ks) = setup_plan("m9-ws-editor");
     let mut env = EnvGuard::new();
     env.remove("VISUAL");
@@ -919,7 +816,7 @@ fn merge_from_rehearsal_interactive_editor_and_non_interactive_guards() {
     let merge_change =
         Change::decode(&repo.store().get(view.branch(b"main").unwrap()).unwrap()).unwrap();
     assert_eq!(merge_change.description, b"Interactive wave 1 landing");
-    ok(ord_command(&fx.ord, &["verify"]));
+    ok(fx.ord.run_in_process(["verify"]));
 
     // 4. Wave member drift while $EDITOR is open aborts cleanly under write lock with zero merge op.
     let (fx2, plan2, ctx2, ks2) = setup_plan("m9-ws-editor-drift");
@@ -950,13 +847,13 @@ fn merge_from_rehearsal_interactive_editor_and_non_interactive_guards() {
     env.set("EDITOR", fail_script.as_os_str());
     let (fx3, plan3, ctx3, ks3) = setup_plan("m9-ws-non-tty");
     merge_tty(&wave_args(&plan3, None, false), &ctx3, &ks3, false).unwrap();
-    ok(ord_command(&fx3.ord, &["verify"]));
+    ok(fx3.ord.run_in_process(["verify"]));
 
     let (fx4, plan4, ctx4, ks4) = setup_plan("m9-ws-non-interactive");
     env.set("ORD_NON_INTERACTIVE", "1");
     merge_tty(&wave_args(&plan4, None, false), &ctx4, &ks4, true).unwrap();
     env.remove("ORD_NON_INTERACTIVE");
-    ok(ord_command(&fx4.ord, &["verify"]));
+    ok(fx4.ord.run_in_process(["verify"]));
 
     let (fx5, plan5, ctx5, ks5) = setup_plan("m9-ws-json-no-editor");
     merge_tty(
@@ -970,5 +867,5 @@ fn merge_from_rehearsal_interactive_editor_and_non_interactive_guards() {
         !fail_marker.exists(),
         "non-interactive/--json must not launch $EDITOR"
     );
-    ok(ord_command(&fx5.ord, &["verify"]));
+    ok(fx5.ord.run_in_process(["verify"]));
 }

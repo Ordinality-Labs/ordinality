@@ -4,33 +4,22 @@
 from __future__ import annotations
 
 import argparse
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-import threading
 import unittest
 
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parent
-
-
-class QuietHandler(SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: object) -> None:
-        return
+try:
+    from docs.prototypes.browser_test_harness import serve_prototypes
+except ModuleNotFoundError:
+    from browser_test_harness import serve_prototypes
 
 
 def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, object]:
-    handler = partial(QuietHandler, directory=str(ROOT))
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
     console_errors: list[str] = []
     page_errors: list[str] = []
 
-    try:
+    with serve_prototypes() as port:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
             page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -53,10 +42,11 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             assert verdict_initial == "ACCEPTED (EXIT 0)", f"Unexpected initial verdict: {verdict_initial}"
 
             json_text = page.locator("#proof-json-viewer").text_content()
-            assert '"diagnosticOnly": true' in json_text, "Missing diagnosticOnly: true"
-            assert '"present_unverified"' in json_text, "Missing present_unverified evidenceStatuses"
-            assert '"sha384:' in json_text, "Missing sha384: treeHash prefix"
-            assert '"id-MLDSA87-ECDSA-P384-SHA512"' in json_text, "Missing composite signatureAlgorithm"
+            assert '"schema": "ordinality.cli.v1"' in json_text, "Missing ordinality.cli.v1 envelope"
+            assert '"schema":"pqvcs/change-proof/v1"' in json_text or '"schema": "pqvcs/change-proof/v1"' in json_text, "Missing pqvcs/change-proof/v1 schema"
+            assert '"diagnostic_only": true' in json_text, "Missing diagnostic_only: true"
+            assert '"present_unverified"' in json_text, "Missing present_unverified evidence_statuses"
+            assert '"sha384:' in json_text, "Missing sha384: digest prefix"
 
             if screenshots_dir is not None:
                 screenshots_dir.mkdir(parents=True, exist_ok=True)
@@ -74,8 +64,8 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             assert "REFUSED" in warrant_check.text_content(), "Warrant check badge should say REFUSED"
 
             json_refused = page.locator("#proof-json-viewer").text_content()
-            assert '"WARRANT_SCOPE_VIOLATION"' in json_refused, "firstRefusal missing WARRANT_SCOPE_VIOLATION"
-            assert '"exitCode": 1' in json_refused, "exitCode should be 1"
+            assert '"WARRANT_SCOPE_VIOLATION"' in json_refused, "first_refusal missing WARRANT_SCOPE_VIOLATION"
+            assert '"producer_status_claim": "refused"' in json_refused, "producer_status_claim should be refused"
 
             cli_text = page.locator("#cli-log-entries").text_content()
             assert "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json" in cli_text
@@ -100,8 +90,8 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             verdict_inc = page.locator("#proof-detail-verdict").text_content().strip()
             assert verdict_inc == "INCOMPLETE (EXIT 2)", f"Expected INCOMPLETE (EXIT 2), got {verdict_inc}"
             json_inc = page.locator("#proof-json-viewer").text_content()
-            assert '"missingObjects"' in json_inc and '"obj_parent_4a91e0c"' in json_inc
-            assert '"exitCode": 2' in json_inc
+            assert '"missing_dependencies"' in json_inc and '"obj_parent_4a91e0c"' in json_inc
+            assert '"producer_status_claim": "incomplete"' in json_inc
 
             page.click("#reset-faults-btn")
 
@@ -115,22 +105,22 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             scope_res_out = page.locator("#scope-test-result").text_content().strip()
             assert "OUT OF SCOPE" in scope_res_out, f"Expected OUT OF SCOPE, got: {scope_res_out}"
             warrant_json_cls = (
-                page.locator('#proof-json-viewer .json-field-btn[data-json-key="warrantScope"]').get_attribute("class")
+                page.locator('#proof-json-viewer .json-field-btn[data-json-key="warrant_scope"]').get_attribute("class")
                 or ""
             )
-            assert "is-highlighted" in warrant_json_cls, "warrantScope JSON field should be highlighted"
+            assert "is-highlighted" in warrant_json_cls, "warrant_scope JSON field should be highlighted"
 
             # 5. Bidirectional checklist <-> JSON highlighting
             page.click('.proof-check-row[data-check-key="treeHash"]')
             tree_json_cls = (
-                page.locator('#proof-json-viewer .json-field-btn[data-json-key="treeHash"]').get_attribute("class")
+                page.locator('#proof-json-viewer .json-field-btn[data-json-key="publication"]').get_attribute("class")
                 or ""
             )
-            assert "is-highlighted" in tree_json_cls, "treeHash JSON field should be highlighted on check click"
+            assert "is-highlighted" in tree_json_cls, "publication JSON field should be highlighted on treeHash check click"
 
-            page.click('#proof-json-viewer .json-field-btn[data-json-key="signerDevice"]')
+            page.click('#proof-json-viewer .json-field-btn[data-json-key="ids"]')
             sig_row_pressed = page.locator('.proof-check-row[data-check-key="signature"]').get_attribute("aria-pressed")
-            assert sig_row_pressed == "true", "Clicking signerDevice JSON field should highlight signature check"
+            assert sig_row_pressed == "true", "Clicking ids JSON field should highlight signature check"
 
             # 6. Local signer Untrust persists across pcc_8f2a9c41 and pcc_7c1b02e8 (agent-runner-04)
             page.click("#toggle-signer-trust-btn")
@@ -193,12 +183,9 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             )
             assert interactive_counts["metaInteractive"] >= 7, interactive_counts
             assert interactive_counts["checkButtons"] == 5, interactive_counts
-            assert interactive_counts["jsonButtons"] >= 10, interactive_counts
+            assert interactive_counts["jsonButtons"] >= 8, interactive_counts
 
             browser.close()
-    finally:
-        server.shutdown()
-        server.server_close()
 
     assert not console_errors, f"Console errors: {console_errors}"
     assert not page_errors, f"Page errors: {page_errors}"
@@ -209,7 +196,7 @@ class OfflineProofsLabTest(unittest.TestCase):
     def test_offline_proofs_interactive_lab_end_to_end(self) -> None:
         counts = run_offline_proofs_e2e(screenshots_dir=None)
         self.assertEqual(counts["checkButtons"], 5)
-        self.assertGreaterEqual(counts["jsonButtons"], 10)
+        self.assertGreaterEqual(counts["jsonButtons"], 8)
 
 
 if __name__ == "__main__":

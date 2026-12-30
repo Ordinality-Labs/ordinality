@@ -1,6 +1,8 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { showMutationToast } from "./dialogFormatting";
 import { OrdClient } from "./ordClient";
+import { pickOperation } from "./pickers";
 import {
   ConflictTreeItem,
   OpLogTreeItem,
@@ -9,6 +11,91 @@ import {
 import { BranchDelta, DryRunWcChange, DryRunWcSummary } from "./types";
 import { makeConflictSideUri, openThreeWayMergeOrDiff } from "./scmCommands";
 import { WorkspaceManager } from "./workspaceManager";
+
+export type ResolveConflictSide =
+  | "current"
+  | "before"
+  | "after"
+  | "ours"
+  | "theirs"
+  | "base"
+  | `side-${number}`
+  | `base-${number}`;
+
+export type ResolveConflictAction =
+  | ResolveConflictSide
+  | "merge"
+  | "diff"
+  | "mark-resolved"
+  | {
+      mode: "merge" | "diff" | "take" | "mark-resolved";
+      side?: ResolveConflictSide;
+    };
+
+interface NormalizedResolveChoice {
+  mode: "merge" | "diff" | "take" | "mark-resolved";
+  side?: ResolveConflictSide;
+}
+
+const VALID_RESOLVE_SIDES: ReadonlySet<string> = new Set([
+  "current",
+  "before",
+  "after",
+  "ours",
+  "theirs",
+  "base",
+]);
+
+const MULTI_SIDE_RE = /^(?:side|base)-[1-9]\d*$/;
+
+function isValidResolveSide(side: string): side is ResolveConflictSide {
+  return VALID_RESOLVE_SIDES.has(side) || MULTI_SIDE_RE.test(side);
+}
+
+function normalizePreselectedResolveAction(
+  action: ResolveConflictAction | undefined
+): NormalizedResolveChoice | undefined {
+  if (!action) {
+    return undefined;
+  }
+  if (typeof action === "string") {
+    if (action === "merge" || action === "diff" || action === "mark-resolved") {
+      return { mode: action };
+    }
+    if (isValidResolveSide(action)) {
+      return { mode: "take", side: action };
+    }
+    return undefined;
+  }
+  if (typeof action === "object") {
+    if (
+      action.mode === "merge" ||
+      action.mode === "diff" ||
+      action.mode === "mark-resolved"
+    ) {
+      return { mode: action.mode };
+    }
+    if (
+      action.mode === "take" &&
+      typeof action.side === "string" &&
+      isValidResolveSide(action.side)
+    ) {
+      return { mode: "take", side: action.side };
+    }
+  }
+  return undefined;
+}
+
+function normalizeHunkIndex(hunkIndex: unknown): number | undefined {
+  if (
+    typeof hunkIndex === "number" &&
+    Number.isInteger(hunkIndex) &&
+    hunkIndex >= 1
+  ) {
+    return hunkIndex;
+  }
+  return undefined;
+}
 
 function formatWcChangesPreview(
   changes?: DryRunWcChange[],
@@ -211,8 +298,10 @@ export function registerRecoveryCommands(
           }
           const applied = await client.undo();
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
-            `Undid ${applied.target_op_type} (${applied.target_op_id?.slice(0, 12) ?? "-"}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`
+          showMutationToast(
+            vscode,
+            `Undid ${applied.target_op_type} (${applied.target_op_id?.slice(0, 12) ?? "-"}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
+            { repoRoot, primaryAction: "redo", showError }
           );
         } catch (err) {
           showError(err);
@@ -250,8 +339,10 @@ export function registerRecoveryCommands(
           }
           const applied = await client.redo();
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
-            `Redid ${applied.target_op_type} (${applied.target_op_id.slice(0, 12)}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`
+          showMutationToast(
+            vscode,
+            `Redid ${applied.target_op_type} (${applied.target_op_id.slice(0, 12)}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
+            { repoRoot, primaryAction: "undo", showError }
           );
         } catch (err) {
           showError(err);
@@ -352,8 +443,10 @@ export function registerRecoveryCommands(
           }
           const applied = await client.restore([relPath]);
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
-            `Discarded changes to '${relPath}' from ${applied.from} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`
+          showMutationToast(
+            vscode,
+            `Discarded changes to '${relPath}' from ${applied.from} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
+            { repoRoot, showError }
           );
         } catch (err) {
           showError(err);
@@ -377,12 +470,7 @@ export function registerRecoveryCommands(
         const opId =
           target instanceof OpLogTreeItem
             ? target.entry.op_id
-            : (
-                await vscode.window.showInputBox({
-                  prompt: "Enter Operation ID prefix to preview restore",
-                  placeHolder: "e.g. a1b2c3d4 or @",
-                })
-              )?.trim();
+            : await pickOperation(client);
         if (!opId) {
           return;
         }
@@ -406,8 +494,10 @@ export function registerRecoveryCommands(
           }
           const applied = await client.opRestore(opId);
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
-            `Restored operation ${applied.target_op_id.slice(0, 12)} (${applied.target_op_type}) as ${applied.op_id?.slice(0, 12) ?? "-"}.`
+          showMutationToast(
+            vscode,
+            `Restored operation ${applied.target_op_id.slice(0, 12)} (${applied.target_op_type}) as ${applied.op_id?.slice(0, 12) ?? "-"}.`,
+            { repoRoot, showError }
           );
         } catch (err) {
           showError(err);
@@ -424,8 +514,11 @@ export function registerRecoveryCommands(
           | vscode.Uri
           | string,
         relPathArg?: string,
-        repoRootArg?: string
+        repoRootArg?: string,
+        preselectedAction?: ResolveConflictAction,
+        hunkIndexArg?: number
       ) => {
+        const validHunk = normalizeHunkIndex(hunkIndexArg);
         let { repoRoot, relPath } = await resolveFileTarget(
           workspaceManager,
           getActiveRoot,
@@ -495,47 +588,59 @@ export function registerRecoveryCommands(
           return;
         }
 
-        const picked = await vscode.window.showQuickPick(
-          [
+        const preselected = normalizePreselectedResolveAction(preselectedAction);
+        const scopeLabel =
+          validHunk !== undefined ? `hunk ${validHunk}` : "whole file";
+        const hunkFlagHint =
+          validHunk !== undefined ? ` --hunk ${validHunk}` : "";
+        const picked: NormalizedResolveChoice | undefined =
+          preselected ??
+          (await vscode.window.showQuickPick(
+            [
+              {
+                label: "Open 3-Way Merge View",
+                description: "Open conflict sides in VS Code merge editor",
+                mode: "merge" as const,
+                side: undefined,
+              },
+              {
+                label: "Compare Conflict Sides (Diff)",
+                description: "Diff current (ours) against before (theirs)",
+                mode: "diff" as const,
+                side: undefined,
+              },
+              {
+                label: `Take current (ours) — ${scopeLabel}`,
+                description: `ord resolve --take current${hunkFlagHint}`,
+                mode: "take" as const,
+                side: "current" as const,
+              },
+              {
+                label: `Take before (theirs) — ${scopeLabel}`,
+                description: `ord resolve --take before${hunkFlagHint}`,
+                mode: "take" as const,
+                side: "before" as const,
+              },
+              {
+                label: `Take after (base) — ${scopeLabel}`,
+                description: `ord resolve --take after${hunkFlagHint}`,
+                mode: "take" as const,
+                side: "after" as const,
+              },
+              {
+                label: "Mark resolved (use file on disk)",
+                description: "ord resolve --mark-resolved",
+                mode: "mark-resolved" as const,
+                side: undefined,
+              },
+            ],
             {
-              label: "Open 3-Way Merge View",
-              description: "Open conflict sides in VS Code merge editor",
-              mode: "merge" as const,
-              side: undefined,
-            },
-            {
-              label: "Compare Conflict Sides (Diff)",
-              description: "Diff current (ours) against before (theirs)",
-              mode: "diff" as const,
-              side: undefined,
-            },
-            {
-              label: "Take current (ours)",
-              description: "ord resolve --take current",
-              mode: "take" as const,
-              side: "current",
-            },
-            {
-              label: "Take before (theirs)",
-              description: "ord resolve --take before",
-              mode: "take" as const,
-              side: "before",
-            },
-            {
-              label: "Take after (base)",
-              description: "ord resolve --take after",
-              mode: "take" as const,
-              side: "after",
-            },
-            {
-              label: "Mark resolved (use file on disk)",
-              description: "ord resolve --mark-resolved",
-              mode: "mark-resolved" as const,
-              side: undefined,
-            },
-          ],
-          { placeHolder: `Resolve conflict in ${relPath}` }
-        );
+              placeHolder:
+                validHunk !== undefined
+                  ? `Resolve hunk ${validHunk} in ${relPath}`
+                  : `Resolve whole-file conflict in ${relPath}`,
+            }
+          ));
         if (!picked) {
           return;
         }
@@ -564,6 +669,7 @@ export function registerRecoveryCommands(
             picked.mode === "take" && picked.side
               ? await client.resolveTake(picked.side, [relPath], {
                   dryRun: true,
+                  hunk: validHunk,
                 })
               : await client.resolveMarkResolved([relPath], { dryRun: true });
 
@@ -573,6 +679,14 @@ export function registerRecoveryCommands(
           const details: string[] = [];
           if (actionSummary) {
             details.push(actionSummary);
+          }
+          if (
+            validHunk !== undefined &&
+            typeof preview.remaining_hunks === "number"
+          ) {
+            details.push(
+              `Remaining hunks after this edit: ${preview.remaining_hunks}`
+            );
           }
           if (typeof preview.replayed_descendants === "number") {
             details.push(
@@ -593,7 +707,9 @@ export function registerRecoveryCommands(
 
           const cmdLabel =
             picked.mode === "take"
-              ? `ord resolve --take ${picked.side} -- ${relPath}`
+              ? validHunk !== undefined
+                ? `ord resolve --take ${picked.side} --hunk ${validHunk} -- ${relPath}`
+                : `ord resolve --take ${picked.side} -- ${relPath}`
               : `ord resolve --mark-resolved -- ${relPath}`;
           const choice = await vscode.window.showWarningMessage(
             `Dry-run preview for '${cmdLabel}':\n${details.join("\n")}`,
@@ -606,12 +722,47 @@ export function registerRecoveryCommands(
 
           const applied =
             picked.mode === "take" && picked.side
-              ? await client.resolveTake(picked.side, [relPath])
+              ? await client.resolveTake(picked.side, [relPath], {
+                  hunk: validHunk,
+                })
               : await client.resolveMarkResolved([relPath]);
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
-            `Resolved '${relPath}' (${applied.mode}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`
-          );
+          if (picked.mode === "take" && validHunk !== undefined) {
+            const remaining = applied.remaining_hunks;
+            if (applied.ready_to_mark_resolved || remaining === 0) {
+              const markChoice = await vscode.window.showInformationMessage(
+                `Resolved hunk ${validHunk} in '${relPath}' (0 conflict hunks remaining). Mark file resolved?`,
+                "Mark Resolved"
+              );
+              if (markChoice === "Mark Resolved") {
+                const marked = await client.resolveMarkResolved([relPath]);
+                refreshAll(repoRoot);
+                showMutationToast(
+                  vscode,
+                  `Marked '${relPath}' resolved (op ${marked.op_id?.slice(0, 12) ?? "-"}).`,
+                  {
+                    repoRoot,
+                    hasConflicts: (marked.replay_conflicts?.length ?? 0) > 0,
+                    showError,
+                  }
+                );
+              }
+            } else {
+              void vscode.window.showInformationMessage(
+                `Resolved hunk ${validHunk} in '${relPath}' (${remaining ?? "more"} hunk(s) remaining; conflict remains open).`
+              );
+            }
+          } else {
+            showMutationToast(
+              vscode,
+              `Resolved '${relPath}' (${applied.mode}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
+              {
+                repoRoot,
+                hasConflicts: (applied.replay_conflicts?.length ?? 0) > 0,
+                showError,
+              }
+            );
+          }
         } catch (err) {
           showError(err);
         }

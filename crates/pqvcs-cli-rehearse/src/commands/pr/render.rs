@@ -178,3 +178,17 @@ pub(super) fn style_refs_right(style: Style, head_ref: &str, base_ref: &str) -> 
         style_branch(style, base_ref)
     )
 }
+
+pub(super) fn summary_to_json(item: &crate::forge::ChangeRequestSummary) -> crate::json::Json {
+    use crate::json::Json;
+    Json::Object(vec![
+        ("number", Json::Number(item.number)),
+        ("title", Json::text(&item.title)),
+        ("state", Json::text(&item.state)),
+        ("author", Json::text(&item.author)),
+        ("base_ref", Json::text(&item.base_ref)),
+        ("head_ref", Json::text(&item.head_ref)),
+        ("head_oid", Json::text(&item.head_oid)),
+        ("url", Json::text(&item.url)),
+    ])
+}

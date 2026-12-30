@@ -11,12 +11,57 @@ use pqvcs_kernel::KernelError;
 use super::{read_bounded, Op, SignerKeys, VerifiedSigner, Verify, Walk, MAX_DELEGATION_FILE_LEN};
 use crate::error::CliError;
 
+/// Minimum number of operations before `run_overlapped_checks` spawns a scoped
+/// thread to overlap signature verification with chain and object checks.
+const OVERLAP_OP_THRESHOLD: usize = 16;
+
 impl<'a> Verify<'a> {
-    /// Runs signature/delegation verification concurrently with view-chain and
-    /// object-reachability checks, then merges failures through [`Verify::fail`]
-    /// in exact step precedence order (signatures before chain/objects).
+    /// Runs signature/delegation verification with view-chain and
+    /// object-reachability checks, overlapping them on a scoped thread when
+    /// worker budget and operation count warrant it, while preserving exact
+    /// step precedence order (signatures before chain/objects).
     #[allow(clippy::type_complexity)]
     pub(super) fn run_overlapped_checks(
+        &mut self,
+        ops: &[Op],
+        keys: &SignerKeys,
+    ) -> Result<
+        (
+            Vec<VerifiedSigner>,
+            HashMap<KeyId, DelegationRecord>,
+            Walk<'a>,
+        ),
+        CliError,
+    > {
+        if pqvcs_kernel::store::worker_budget(2) <= 1 || ops.len() < OVERLAP_OP_THRESHOLD {
+            self.run_checks_sequential(ops, keys)
+        } else {
+            self.run_checks_overlapped(ops, keys)
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub(super) fn run_checks_sequential(
+        &mut self,
+        ops: &[Op],
+        keys: &SignerKeys,
+    ) -> Result<
+        (
+            Vec<VerifiedSigner>,
+            HashMap<KeyId, DelegationRecord>,
+            Walk<'a>,
+        ),
+        CliError,
+    > {
+        let (signers, agent_delegations) = self.check_signatures(ops, keys)?;
+        self.check_chain(ops);
+        let walk = self.check_objects(ops)?;
+        self.check_tags(&walk, keys);
+        Ok((signers, agent_delegations, walk))
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub(super) fn run_checks_overlapped(
         &mut self,
         ops: &[Op],
         keys: &SignerKeys,
@@ -54,6 +99,7 @@ impl<'a> Verify<'a> {
         if let Some((pos, reason)) = obj_out.1 {
             self.fail(pos, reason);
         }
+        self.check_tags(&walk, keys);
         Ok((signers, agent_delegations, walk))
     }
 

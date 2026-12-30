@@ -1,13 +1,14 @@
 //! Multi-forge adapter trait and shared types for pull/merge request workflows.
-//!
-//! Authentication and network transport are delegated exclusively to external
-//! forge CLIs (`gh` via `ORD_GH`, `glab` via `ORD_GLAB`, `tea` via `ORD_TEA`,
-//! `az` via `ORD_AZ`) with interactive prompts disabled. No HTTP client crate
-//! or credential store is linked.
+//! Authentication and network transport are delegated to external forge CLIs
+//! (`gh`/`ORD_GH`, `glab`/`ORD_GLAB`, `tea`/`ORD_TEA`, `az`/`ORD_AZ`), non-interactive,
+//! with no HTTP client crate or credential store linked.
 
 pub(crate) mod azure;
+pub(crate) mod azure_api;
+pub(crate) mod azure_parse;
 #[cfg(test)]
 mod azure_tests;
+pub(crate) mod capabilities;
 #[cfg(test)]
 mod failure_tests;
 pub(crate) mod github;
@@ -29,6 +30,9 @@ mod tea_tests;
 #[cfg(test)]
 mod thread_and_checks_tests;
 
+pub(crate) use self::capabilities::{
+    require_capability, require_planned_op_capability, ForgeCapabilities,
+};
 pub(crate) use self::reviews::{
     derive_decision_from_reviews, InlineComment, InlineThread, ReviewEntry, ReviewFeedback,
     TopLevelComment,
@@ -99,51 +103,6 @@ impl ForgeKind {
             Self::GitLab => "MR",
             Self::GitHub | Self::Gitea | Self::Forgejo | Self::AzureDevOps => "PR",
         }
-    }
-}
-
-/// Capability descriptor advertising which optional workflows a forge adapter supports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ForgeCapabilities {
-    pub checks: bool,
-    pub reviews: bool,
-    pub inline_comments: bool,
-    pub thread_actions: bool,
-    pub merge_queue: bool,
-    pub draft_toggle: bool,
-    pub diff: bool,
-    pub edit: bool,
-}
-
-impl ForgeCapabilities {
-    /// Full capability set supported by GitHub and GitLab adapters.
-    pub(crate) const fn full() -> Self {
-        Self {
-            checks: true,
-            reviews: true,
-            inline_comments: true,
-            thread_actions: true,
-            merge_queue: true,
-            draft_toggle: true,
-            diff: true,
-            edit: true,
-        }
-    }
-}
-
-/// Fails fast with a clear message when an adapter does not support `operation`.
-pub(crate) fn require_capability(
-    kind: ForgeKind,
-    supported: bool,
-    operation: &str,
-) -> Result<(), CliError> {
-    if supported {
-        Ok(())
-    } else {
-        Err(CliError::Forge(format!(
-            "{operation} is not supported by the {} adapter",
-            kind.as_str()
-        )))
     }
 }
 
@@ -515,6 +474,8 @@ pub(crate) enum PlannedForgeOp<'a> {
     Merge(&'a MergeRequestOptions),
 }
 
+use pqvcs_cli_runtime::RemoteActionApproval;
+
 /// Multi-forge adapter trait abstracting pull/merge request operations across
 /// GitHub (`gh`), GitLab (`glab`), Gitea/Forgejo (`tea`), and Azure DevOps (`az`).
 pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
@@ -560,6 +521,7 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
         &self,
         target: &ForgeTarget,
         request: &CreateChangeRequest,
+        approval: &RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError>;
 
     /// Edits metadata (title, body, base branch, labels) of an existing change request.
@@ -567,16 +529,32 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
         &self,
         target: &ForgeTarget,
         request: &EditChangeRequest,
+        approval: &RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError>;
 
     /// Closes an open change request.
-    fn close(&self, target: &ForgeTarget, request: &CloseChangeRequest) -> Result<(), CliError>;
+    fn close(
+        &self,
+        target: &ForgeTarget,
+        request: &CloseChangeRequest,
+        approval: &RemoteActionApproval,
+    ) -> Result<(), CliError>;
 
     /// Reopens a closed change request.
-    fn reopen(&self, target: &ForgeTarget, request: &ReopenChangeRequest) -> Result<(), CliError>;
+    fn reopen(
+        &self,
+        target: &ForgeTarget,
+        request: &ReopenChangeRequest,
+        approval: &RemoteActionApproval,
+    ) -> Result<(), CliError>;
 
     /// Marks a draft change request ready for review (or converts back to draft).
-    fn ready(&self, target: &ForgeTarget, request: &ReadyChangeRequest) -> Result<(), CliError>;
+    fn ready(
+        &self,
+        target: &ForgeTarget,
+        request: &ReadyChangeRequest,
+        approval: &RemoteActionApproval,
+    ) -> Result<(), CliError>;
 
     /// Returns PR/MR status for the current branch and authenticated user.
     fn status(
@@ -586,7 +564,12 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
     ) -> Result<ForgeStatus, CliError>;
 
     /// Submits a review (approve, comment, or request changes) on a change request.
-    fn review(&self, target: &ForgeTarget, request: &ReviewRequest) -> Result<(), CliError>;
+    fn review(
+        &self,
+        target: &ForgeTarget,
+        request: &ReviewRequest,
+        approval: &RemoteActionApproval,
+    ) -> Result<(), CliError>;
 
     /// Fetches normalized review decision, top-level reviews/comments, and inline diff threads.
     fn reviews(&self, target: &ForgeTarget, number: u64) -> Result<ReviewFeedback, CliError>;
@@ -596,6 +579,7 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
         &self,
         target: &ForgeTarget,
         request: &ThreadReplyRequest,
+        approval: &RemoteActionApproval,
     ) -> Result<(), CliError>;
 
     /// Marks an existing inline review thread resolved or unresolved.
@@ -603,16 +587,26 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
         &self,
         target: &ForgeTarget,
         request: &ResolveThreadRequest,
+        approval: &RemoteActionApproval,
     ) -> Result<(), CliError>;
 
     /// Fetches failure logs for a single CI check or pipeline job.
     fn check_logs(&self, target: &ForgeTarget, check: &CheckStatus) -> Result<String, CliError>;
 
     /// Merges a change request.
-    fn merge(&self, target: &ForgeTarget, options: &MergeRequestOptions) -> Result<(), CliError>;
+    fn merge(
+        &self,
+        target: &ForgeTarget,
+        options: &MergeRequestOptions,
+        approval: &RemoteActionApproval,
+    ) -> Result<(), CliError>;
 
     /// Returns the argv that would be executed for a mutating operation (used by `--dry-run`).
-    fn plan_command(&self, target: &ForgeTarget, op: PlannedForgeOp<'_>) -> Vec<String>;
+    fn plan_command(
+        &self,
+        target: &ForgeTarget,
+        op: PlannedForgeOp<'_>,
+    ) -> Result<Vec<String>, CliError>;
 }
 
 /// Constructs the [`ForgeAdapter`] implementation for `kind`.
@@ -938,58 +932,4 @@ fn trim_ascii_spaces(bytes: &[u8]) -> &[u8] {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validates_repo_paths_and_rejects_flag_injection() {
-        assert!(validate_repo_path(ForgeKind::GitHub, "Ordinality-Labs/ordinality").is_ok());
-        assert!(validate_repo_path(ForgeKind::GitHub, "a/b/c").is_err());
-        assert!(validate_repo_path(ForgeKind::GitHub, "--flag/repo").is_err());
-        assert!(validate_repo_path(ForgeKind::GitHub, "owner/-repo").is_err());
-        assert!(validate_repo_path(ForgeKind::GitHub, "owner/..").is_err());
-
-        assert!(validate_repo_path(ForgeKind::GitLab, "group/project").is_ok());
-        assert!(validate_repo_path(ForgeKind::GitLab, "group/sub/project").is_ok());
-        assert!(validate_repo_path(ForgeKind::GitLab, "--flag/project").is_err());
-        assert!(validate_repo_path(ForgeKind::GitLab, "group").is_err());
-    }
-
-    #[test]
-    fn validates_branch_host_remote_and_number() {
-        assert!(validate_branch_name("feat/stack-1").is_ok());
-        assert!(validate_branch_name("main").is_ok());
-        assert!(validate_branch_name("--base").is_err());
-        assert!(validate_branch_name("feat..bad").is_err());
-        assert!(validate_branch_name("feat bad").is_err());
-        assert!(validate_branch_name("feat.lock").is_err());
-
-        assert!(validate_host("github.com").is_ok());
-        assert!(validate_host("gitlab.corp.example:8443").is_ok());
-        assert!(validate_host("--evil").is_err());
-        assert!(validate_host("host/path").is_err());
-
-        assert!(validate_remote_name("origin").is_ok());
-        assert!(validate_remote_name("--upload-pack=evil").is_err());
-
-        assert!(validate_pr_number(0).is_err());
-        assert!(validate_pr_number(42).is_ok());
-
-        assert!(validate_review_path("src/main.rs").is_ok());
-        assert!(validate_review_path("README.md").is_ok());
-        assert!(validate_review_path("").is_err());
-        assert!(validate_review_path("--evil").is_err());
-        assert!(validate_review_path("/etc/passwd").is_err());
-        assert!(validate_review_path("../secret").is_err());
-        assert!(validate_review_path("src/../secret").is_err());
-        assert!(validate_review_path("src\\main.rs").is_err());
-
-        assert!(validate_line_number(0).is_err());
-        assert!(validate_line_number(12).is_ok());
-
-        assert!(validate_label_name("bug").is_ok());
-        assert!(validate_label_name("needs review").is_ok());
-        assert!(validate_label_name("").is_err());
-        assert!(validate_label_name("--evil").is_err());
-    }
-}
+mod tests;

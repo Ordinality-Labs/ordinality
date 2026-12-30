@@ -466,6 +466,17 @@ fn parse_parts(value: &Value) -> Result<CheckpointParts<'_>, AdapterError> {
     })
 }
 
+/// Validate one already-parsed checkpoint packet value against exact freeze object IDs.
+pub fn verify_checkpoint_packet_value(
+    value: &Value,
+    commit: &str,
+    tree: &str,
+) -> Result<CheckpointVerification, AdapterError> {
+    let parts = parse_parts(value)?;
+    evaluate_checkpoint(FreezeTree { commit, tree }, parts.packet())
+        .map_err(AdapterError::Checkpoint)
+}
+
 /// Validate one immutable checkpoint packet against exact freeze object IDs.
 pub fn verify_checkpoint_packet(
     path: &Path,
@@ -473,9 +484,7 @@ pub fn verify_checkpoint_packet(
     tree: &str,
 ) -> Result<CheckpointVerification, AdapterError> {
     let value = read_json_file(path)?;
-    let parts = parse_parts(&value)?;
-    evaluate_checkpoint(FreezeTree { commit, tree }, parts.packet())
-        .map_err(AdapterError::Checkpoint)
+    verify_checkpoint_packet_value(&value, commit, tree)
 }
 
 impl From<CheckpointError> for AdapterError {

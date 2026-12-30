@@ -97,6 +97,8 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
             "ord proof verify --json",
             "ord proof verify --trust-anchors .ord/signers",
             "ord blame --json",
+            "ord tag show --json",
+            "ord tag verify --json",
         ):
             with self.subTest(bad_cmd=bad_cmd):
                 err = validate_ord_command(bad_cmd, global_flags, commands)
@@ -110,6 +112,8 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
             "ord proof verify --help",
             "ord blame src/auth/token.rs --json",
             "ord log --author agent",
+            "ord tag show v0.2.0-rc1",
+            "ord tag verify v0.2.0-rc1",
         ):
             with self.subTest(good_cmd=good_cmd):
                 err = validate_ord_command(good_cmd, global_flags, commands)
@@ -294,6 +298,44 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
                 any("nothing to save" in str(e["error"]) and e["file"] == "TryIt.html" for e in fail_report["errors"]),
                 fail_report,
             )
+
+    def test_hidden_commands_rejected_in_interactive_prototypes_only(self) -> None:
+        global_flags, commands = load_ord_cli_schema()
+        self.assertTrue(commands["sparse"].hidden)
+        self.assertTrue(commands["rehearse"].subcommands["pr"].hidden)
+        self.assertFalse(commands["hosted"].hidden)
+        self.assertFalse(commands["git"].subcommands["sparse"].hidden)
+        self.assertFalse(commands["pr"].subcommands["view"].hidden)
+
+        self.assertIsNotNone(
+            validate_ord_command("ord sparse list", global_flags, commands, reject_hidden=True)
+        )
+        self.assertIsNotNone(
+            validate_ord_command("ord rehearse pr 1786", global_flags, commands, reject_hidden=True)
+        )
+        self.assertIsNone(
+            validate_ord_command("ord git sparse list", global_flags, commands, reject_hidden=True)
+        )
+        self.assertIsNone(
+            validate_ord_command("ord pr view 1786", global_flags, commands, reject_hidden=True)
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "controls.js").write_text(
+                "host.executeCommand('ord sparse list');\n"
+                "host.executeCommand('ord rehearse pr 1786');\n",
+                encoding="utf-8",
+            )
+            (tmp / "README.md").write_text(
+                "Legacy shims `ord sparse list` and `ord rehearse pr 1786` are deprecated.\n",
+                encoding="utf-8",
+            )
+            report = audit_cli_commands(tmp)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["error_count"], 2, report)
+            err_files = {e["file"] for e in report["errors"]}
+            self.assertEqual(err_files, {"controls.js"}, report)
 
 
 if __name__ == "__main__":

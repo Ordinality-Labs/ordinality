@@ -3,8 +3,6 @@
 //! Exposed through `tests/integration/support/mod.rs` alongside `crate::reference`
 //! and `crate::vector_file`.
 
-#![allow(dead_code)]
-
 use pqvcs_kernel::crypto::{KeyId, Profile, SigAlgorithm};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::record::SignedHeader;

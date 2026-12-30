@@ -67,6 +67,8 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
             ("actions/restore-aws-lc-prefix/action.yml", {"action_cold": "false"}),
             ("actions/cargo-registry-cache/action.yml", {"action_cold": "false"}),
             ("actions/verify-proof/README.md", {"verify_proof_action": "false", "action_cold": "false"}),
+            ("actions/verify-provenance/README.md", {"automation": "true", "docs_static": "true", "verify_proof_action": "false", "action_cold": "false"}),
+            ("examples/ci/verify-provenance.yml", {"automation": "true", "action_cold": "false"}),
             ("actions/sign/README.md", {"sign_action": "false", "action_cold": "false"}),
             ("README.md", {"action_cold": "false"}),
             ("docs/README.md", {"action_cold": "false"}),
@@ -90,6 +92,8 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
             "actions/sign/action.yml",
             "actions/verify-proof/action.yml",
             "actions/verify-proof/run.sh",
+            "actions/verify-provenance/action.yml",
+            "actions/verify-provenance/run.sh",
             "actions/fetch-preview-binary.sh",
             "scripts/fetch-release-binary.sh",
             "Cargo.toml",
@@ -102,6 +106,9 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
             with self.subTest(cold_path=path):
                 out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
                 self.assertEqual(out["action_cold"], "true", f"{path} should set action_cold=true")
+                if path.startswith("actions/verify-provenance/"):
+                    self.assertEqual(out["automation"], "true", f"{path} should set automation=true")
+                    self.assertEqual(out["verify_proof_action"], "true", f"{path} should set verify_proof_action=true")
 
         # Fail-closed on empty diff
         empty_out = self.run_classify_stdin("", mode="check", include_metadata=True)
@@ -261,7 +268,6 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
                 "LINUX_STATIC_RESULT": "skipped",
                 "LINUX_SECONDARY_RESULT": "skipped",
                 "LINUX_SHARD_RESULT": "skipped",
-                "LINUX_REFUSALS_RESULT": "skipped",
                 "LINUX_SIGN_ACTION_RESULT": "skipped",
                 "LINUX_SIGN_ACTION_COLD_RESULT": "skipped",
                 "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
@@ -442,11 +448,111 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
             self.assertIn(action_uses, body)
             self.assertIn('build-from-source: "true"', body)
             self.assertIn('cache: "false"', body)
-            self.assertNotIn("build-profile: release", body)
-            self.assertNotIn("VERIFY_PROOF_BUILD_PROFILE: release", body)
-            if job_name == "verify_proof_action_cold":
-                self.assertIn('ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord"', body)
-                self.assertIn('[[ -x "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" ]]', body)
+            if job_name == "sign_action_cold":
+                self.assertNotIn("build-profile: release", body)
+                self.assertNotIn("VERIFY_PROOF_BUILD_PROFILE: release", body)
+            else:
+                self.assertIn("VERIFY_PROOF_BUILD_PROFILE: release", body)
+                self.assertEqual(body.count("build-profile: ${{ env.VERIFY_PROOF_BUILD_PROFILE }}"), 2)
+                self.assertEqual(body.count('cache: "false"'), 2)
+                self.assertEqual(body.count('build-from-source: "true"'), 2)
+                self.assertIn('ord_bin="$RUNNER_TEMP/ord-verify-proof-target/${VERIFY_PROOF_BUILD_PROFILE}/ord"', body)
+                self.assertIn('[[ -x "$RUNNER_TEMP/ord-verify-proof-target/${VERIFY_PROOF_BUILD_PROFILE}/ord" ]]', body)
+                self.assertNotIn('ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord"', body)
+                self.assertNotIn('[[ -x "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" ]]', body)
+                self.assertIn(
+                    'if [[ -e "$RUNNER_TEMP/ord-verify-proof-target/release/ord" || -e "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" ]]; then',
+                    body,
+                )
+
+    def test_nightly_verify_proof_cold_binary_path_matches_action_profile_contract(self) -> None:
+        by_name = {p.parent.name: p for p in ROOT.glob("actions/*/action.yml")}
+        action_text = by_name["verify-proof"].read_text(encoding="utf-8")
+        default_match = re.search(
+            r"(?ms)^  build-profile:\n(.*?)(?=^  [A-Za-z0-9_-]+:|\noutputs:|\Z)",
+            action_text,
+        )
+        self.assertIsNotNone(default_match, "missing build-profile input in actions/verify-proof/action.yml")
+        assert default_match is not None
+        default_value_match = re.search(r'(?m)^    default:\s*["\']?([^"\'\s]+)["\']?\s*$', default_match.group(1))
+        self.assertIsNotNone(default_value_match, "missing default for build-profile in actions/verify-proof/action.yml")
+        assert default_value_match is not None
+        action_default_profile = default_value_match.group(1)
+
+        nightly_text = NIGHTLY_WORKFLOW.read_text(encoding="utf-8")
+        job_match = re.search(
+            r"^  verify_proof_action_cold:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            nightly_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(job_match, "missing job verify_proof_action_cold in nightly.yml")
+        assert job_match is not None
+        job_body = job_match.group(1)
+
+        job_env: dict[str, str] = {}
+        env_match = re.search(
+            r"(?ms)^    env:\n(.*?)(?=^    [A-Za-z0-9_-]+:|\Z)",
+            job_body,
+        )
+        if env_match is not None:
+            for line in env_match.group(1).splitlines():
+                kv = re.match(r"^\s{6}([A-Za-z_][A-Za-z0-9_]*):\s*(.+?)\s*$", line)
+                if kv is not None:
+                    job_env[kv.group(1)] = kv.group(2).strip("'\"")
+
+        steps_match = re.search(r"(?ms)^    steps:\n(.*)$", job_body)
+        self.assertIsNotNone(steps_match, "missing steps in verify_proof_action_cold")
+        assert steps_match is not None
+        raw_steps = re.split(r"(?m)^      - ", steps_match.group(1))
+
+        action_profiles: list[str] = []
+        checked_profiles: list[str] = []
+        saw_dual_profile_guard = False
+
+        for raw_step in raw_steps:
+            if not raw_step.strip():
+                continue
+            if "uses: ./actions/verify-proof" in raw_step and 'build-from-source: "true"' in raw_step:
+                bp_match = re.search(r"(?m)^\s+build-profile:\s*(.+?)\s*$", raw_step)
+                if bp_match is None:
+                    resolved = action_default_profile
+                else:
+                    raw_val = bp_match.group(1).strip("'\"")
+                    expr_match = re.fullmatch(r"\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}", raw_val)
+                    if expr_match is not None:
+                        env_name = expr_match.group(1)
+                        self.assertIn(env_name, job_env, f"undefined env var {env_name} in verify_proof_action_cold")
+                        resolved = job_env[env_name]
+                    else:
+                        resolved = raw_val
+                action_profiles.append(resolved)
+                continue
+
+            if "Unexpected source build during prebuilt binary path." in raw_step:
+                self.assertIn('$RUNNER_TEMP/ord-verify-proof-target/release/ord', raw_step)
+                self.assertIn('$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord', raw_step)
+                saw_dual_profile_guard = True
+                continue
+
+            for path_match in re.finditer(r"ord-verify-proof-target/([^/\"'\s]+)/ord", raw_step):
+                segment = path_match.group(1)
+                shell_var = re.fullmatch(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", segment)
+                if shell_var is not None:
+                    env_name = shell_var.group(1)
+                    self.assertIn(env_name, job_env, f"undefined shell env var {env_name} in verify_proof_action_cold")
+                    resolved = job_env[env_name]
+                else:
+                    resolved = segment
+                checked_profiles.append(resolved)
+
+        self.assertEqual(len(action_profiles), 2, f"expected 2 source-build action steps, got {action_profiles!r}")
+        self.assertEqual(len(checked_profiles), 2, f"expected 2 source-build binary checks, got {checked_profiles!r}")
+        self.assertEqual(
+            set(checked_profiles),
+            set(action_profiles),
+            f"nightly verify_proof_action_cold checks {checked_profiles!r} but builds {action_profiles!r}",
+        )
+        self.assertTrue(saw_dual_profile_guard, "missing prebuilt dual-profile unexpected-source-build guard")
 
     def test_verify_proof_action_build_profile_default_and_validation(self) -> None:
         by_name = {p.parent.name: p for p in ROOT.glob("actions/*/action.yml")}

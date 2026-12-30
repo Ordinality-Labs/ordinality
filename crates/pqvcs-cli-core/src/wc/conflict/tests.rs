@@ -3,7 +3,14 @@ use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::ConflictOrigin;
 use pqvcs_kernel::store::MemoryStore;
 
-use super::*;
+use super::{
+    classify_multi, contains_markers, format_bounded_diff3, is_mode_only_conflict,
+    markers_for_origin, merge, render, render_multi, render_preview, render_preview_multi,
+    render_sides, render_sides_for_origin, summarize, summarize_multi, Conflict, ConflictKind,
+    ConflictSide, EntryKind, MultiConflict, Side, Tree,
+};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::store::ObjectStore;
 
 fn bytes(s: &[u8]) -> Side {
     Side::Bytes(s.to_vec())

@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from scripts import stitch_loop_sync as SYNC
+from scripts.automation.harness_helpers import serve_http_server
 from scripts.automation.test_stitch_loop_sync import (
     _FakeHttpResponse,
     _init_mini_git_repo,
@@ -136,7 +137,9 @@ class StitchLoopSyncPerfTest(unittest.TestCase):
                     "req",
                     "-x509",
                     "-newkey",
-                    "rsa:2048",
+                    "ec",
+                    "-pkeyopt",
+                    "ec_paramgen_curve:prime256v1",
                     "-keyout",
                     str(key_path),
                     "-out",
@@ -195,52 +198,48 @@ class StitchLoopSyncPerfTest(unittest.TestCase):
                         state["tls_connections"] += 1
                     return tls_sock, addr
 
-            server = _CountingHTTPSServer(("127.0.0.1", 0), _KeepAliveHandler)
-            port = server.server_address[1]
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
             support = SYNC._import_support()
-            try:
-                env = {
-                    "SPANNERCG_PROJECT": "ordinality-spannercg",
-                    "SPANNERCG_INSTANCE": "spannercg-free",
-                    "SPANNERCG_REPO_ID": "Ordinality-Labs/ordinality",
-                    "SPANNERCG_API_URL": f"https://127.0.0.1:{port}/v1/status",
-                    "SPANNERCG_ACCESS_TOKEN": "test-spannercg-token",
-                }
-                poll_stats: dict[str, object] = {}
-                clean_env = {
-                    k: v
-                    for k, v in os.environ.items()
-                    if k.lower() not in ("http_proxy", "https_proxy", "all_proxy")
-                }
-                with (
-                    mock.patch.dict(os.environ, clean_env, clear=True),
-                    redirect_stderr(io.StringIO()),
-                ):
-                    result = SYNC.fetch_spannercg_status(
-                        spannercg_json_path=None,
-                        env=env,
-                        commit_sha=commit_sha,
-                        dry_run=True,
-                        timeout=5.0,
-                        secrets=[],
-                        wait_for_index_seconds=60.0,
-                        poll_interval_seconds=0.0,
-                        initial_poll_interval_seconds=0.0,
-                        poll_stats=poll_stats,
-                        sleep_fn=lambda _: None,
-                        monotonic_fn=lambda: 0.0,
-                        ssl_context=client_ctx,
-                    )
-                self.assertEqual(result["status"], "ready")
-                self.assertEqual(poll_stats["attempts"], 12)
-                self.assertEqual(state["requests"], 12)
-                self.assertEqual(state["tls_connections"], 1)
-            finally:
-                support.close_http_pool()
-                server.shutdown()
-                server.server_close()
+            with serve_http_server(_CountingHTTPSServer(("127.0.0.1", 0), _KeepAliveHandler)) as server:
+                port = server.server_address[1]
+                try:
+                    env = {
+                        "SPANNERCG_PROJECT": "ordinality-spannercg",
+                        "SPANNERCG_INSTANCE": "spannercg-free",
+                        "SPANNERCG_REPO_ID": "Ordinality-Labs/ordinality",
+                        "SPANNERCG_API_URL": f"https://127.0.0.1:{port}/v1/status",
+                        "SPANNERCG_ACCESS_TOKEN": "test-spannercg-token",
+                    }
+                    poll_stats: dict[str, object] = {}
+                    clean_env = {
+                        k: v
+                        for k, v in os.environ.items()
+                        if k.lower() not in ("http_proxy", "https_proxy", "all_proxy")
+                    }
+                    with (
+                        mock.patch.dict(os.environ, clean_env, clear=True),
+                        redirect_stderr(io.StringIO()),
+                    ):
+                        result = SYNC.fetch_spannercg_status(
+                            spannercg_json_path=None,
+                            env=env,
+                            commit_sha=commit_sha,
+                            dry_run=True,
+                            timeout=5.0,
+                            secrets=[],
+                            wait_for_index_seconds=60.0,
+                            poll_interval_seconds=0.0,
+                            initial_poll_interval_seconds=0.0,
+                            poll_stats=poll_stats,
+                            sleep_fn=lambda _: None,
+                            monotonic_fn=lambda: 0.0,
+                            ssl_context=client_ctx,
+                        )
+                    self.assertEqual(result["status"], "ready")
+                    self.assertEqual(poll_stats["attempts"], 12)
+                    self.assertEqual(state["requests"], 12)
+                    self.assertEqual(state["tls_connections"], 1)
+                finally:
+                    support.close_http_pool()
 
     def test_stale_keep_alive_connection_discards_broken_socket_and_recovers_without_leaking_secrets(self) -> None:
         import http.server
@@ -285,87 +284,83 @@ class StitchLoopSyncPerfTest(unittest.TestCase):
                     state["connections"] += 1
                 return sock, addr
 
-        server = _CountingHTTPServer(("127.0.0.1", 0), _StaleCloseHandler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
         support = SYNC._import_support()
         pool = support.KeepAliveConnectionPool()
         canary = "test-stale-keepalive-value-0000"
-        url = f"http://127.0.0.1:{port}/v1/status?token={canary}"
         clean_env = {
             k: v
             for k, v in os.environ.items()
             if k.lower() not in ("http_proxy", "https_proxy", "all_proxy")
         }
-        try:
-            with mock.patch.dict(os.environ, clean_env, clear=True):
-                # Request 1 caches a keep-alive connection that the server then closes.
-                first = SYNC._http_json_request(
-                    url,
-                    payload=b"{}",
-                    secrets=[canary],
-                    max_retries=0,
-                    pool=pool,
-                )
-                self.assertEqual(first, {"ok": True, "seq": 1})
+        with serve_http_server(_CountingHTTPServer(("127.0.0.1", 0), _StaleCloseHandler)) as server:
+            port = server.server_address[1]
+            url = f"http://127.0.0.1:{port}/v1/status?token={canary}"
+            try:
+                with mock.patch.dict(os.environ, clean_env, clear=True):
+                    # Request 1 caches a keep-alive connection that the server then closes.
+                    first = SYNC._http_json_request(
+                        url,
+                        payload=b"{}",
+                        secrets=[canary],
+                        max_retries=0,
+                        pool=pool,
+                    )
+                    self.assertEqual(first, {"ok": True, "seq": 1})
 
-                # Give the server thread a brief moment to close the socket.
-                import time
+                    # Give the server thread a brief moment to close the socket.
+                    import time
 
-                time.sleep(0.05)
+                    time.sleep(0.05)
 
-                # Request 2 hits the stale socket, discards it, and recovers on a fresh socket.
-                second = SYNC._http_json_request(
-                    url,
-                    payload=b"{}",
-                    secrets=[canary],
-                    max_retries=0,
-                    pool=pool,
-                )
-                self.assertEqual(second, {"ok": True, "seq": 2})
-                self.assertEqual(state["connections"], 2)
+                    # Request 2 hits the stale socket, discards it, and recovers on a fresh socket.
+                    second = SYNC._http_json_request(
+                        url,
+                        payload=b"{}",
+                        secrets=[canary],
+                        max_retries=0,
+                        pool=pool,
+                    )
+                    self.assertEqual(second, {"ok": True, "seq": 2})
+                    self.assertEqual(state["connections"], 2)
 
-                # Request 3 reuses the fresh healthy connection from request 2.
-                third = SYNC._http_json_request(
-                    url,
-                    payload=b"{}",
-                    secrets=[canary],
-                    max_retries=0,
-                    pool=pool,
-                )
-                self.assertEqual(third, {"ok": True, "seq": 3})
-                self.assertEqual(state["connections"], 2)
+                    # Request 3 reuses the fresh healthy connection from request 2.
+                    third = SYNC._http_json_request(
+                        url,
+                        payload=b"{}",
+                        secrets=[canary],
+                        max_retries=0,
+                        pool=pool,
+                    )
+                    self.assertEqual(third, {"ok": True, "seq": 3})
+                    self.assertEqual(state["connections"], 2)
 
-                # If the server drops all connections, retries exhaust cleanly without leaking secrets.
-                with state_lock:
-                    state["drop_all"] = True
-                stderr_buf = io.StringIO()
-                with redirect_stderr(stderr_buf):
-                    with self.assertRaises(SYNC.SyncError) as ctx:
-                        SYNC._http_json_request(
-                            url,
-                            payload=b"{}",
-                            secrets=[canary],
-                            max_retries=1,
-                            sleep_fn=lambda _: None,
-                            pool=pool,
-                        )
-                combined = str(ctx.exception) + stderr_buf.getvalue()
-                self.assertNotIn(canary, combined)
-                self.assertIn("[REDACTED]", combined)
+                    # If the server drops all connections, retries exhaust cleanly without leaking secrets.
+                    with state_lock:
+                        state["drop_all"] = True
+                    stderr_buf = io.StringIO()
+                    with redirect_stderr(stderr_buf):
+                        with self.assertRaises(SYNC.SyncError) as ctx:
+                            SYNC._http_json_request(
+                                url,
+                                payload=b"{}",
+                                secrets=[canary],
+                                max_retries=1,
+                                sleep_fn=lambda _: None,
+                                pool=pool,
+                            )
+                    combined = str(ctx.exception) + stderr_buf.getvalue()
+                    self.assertNotIn(canary, combined)
+                    self.assertIn("[REDACTED]", combined)
 
-            # Proxy env var triggers urllib fallback.
-            with mock.patch.dict(os.environ, {"HTTPS_PROXY": "http://proxy.internal:8080"}, clear=True):
-                from urllib.parse import urlsplit
+                # Proxy env var triggers urllib fallback.
+                with mock.patch.dict(os.environ, {"HTTPS_PROXY": "http://proxy.internal:8080"}, clear=True):
+                    from urllib.parse import urlsplit
 
-                self.assertTrue(
-                    support._should_use_urllib_fallback("https", urlsplit("https://spannercg.ordinality.test/v1/status"))
-                )
-        finally:
-            pool.close_all()
-            server.shutdown()
-            server.server_close()
+                    self.assertTrue(
+                        support._should_use_urllib_fallback("https", urlsplit("https://spannercg.ordinality.test/v1/status"))
+                    )
+            finally:
+                pool.close_all()
 
     def test_resolve_commit_sha_worktree_commondir_and_unusual_layout_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -410,6 +405,62 @@ class StitchLoopSyncPerfTest(unittest.TestCase):
             with mock.patch.object(subprocess, "run", return_value=fake_proc) as mock_run:
                 self.assertEqual(SYNC.resolve_commit_sha(unusual_repo), sha)
             mock_run.assert_called_once()
+
+    def test_cli_mode_fetch_spannercg_status_validates_root_spannercg_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = _init_mini_git_repo(tmp_path / "repo")
+            cg_file = tmp_path / "status.json"
+            cg_file.write_text(json.dumps(_sample_spannercg()), encoding="utf-8")
+
+            # Valid root spannercg.json succeeds in CLI mode.
+            result = SYNC.fetch_spannercg_status(
+                spannercg_json_path=cg_file,
+                env={},
+                commit_sha="a" * 40,
+                dry_run=True,
+                timeout=5.0,
+                secrets=[],
+                repo_root=repo,
+            )
+            self.assertEqual(result["status"], "ready")
+
+            # Missing root spannercg.json raises SyncError.
+            config_path = repo / "spannercg.json"
+            config_path.unlink()
+            with self.assertRaisesRegex(SYNC.SyncError, "root spannercg.json not found"):
+                SYNC.fetch_spannercg_status(
+                    spannercg_json_path=cg_file,
+                    env={},
+                    commit_sha="a" * 40,
+                    dry_run=True,
+                    timeout=5.0,
+                    secrets=[],
+                    repo_root=repo,
+                )
+
+            # Malformed JSON or invalid exclude array raises SyncError.
+            cases = (
+                ("malformed_json", "{not-json", "invalid JSON in spannercg.json"),
+                ("non_object", '["Cargo.lock"]', "must contain a JSON object"),
+                ("missing_exclude", "{}", "non-empty 'exclude' array"),
+                ("empty_exclude", '{"exclude": []}', "non-empty 'exclude' array"),
+                ("non_string_entry", '{"exclude": ["Cargo.lock", 42]}', "non-empty pattern string"),
+                ("blank_entry", '{"exclude": ["   "]}', "non-empty pattern string"),
+            )
+            for label, content, expected_regex in cases:
+                with self.subTest(case=label):
+                    config_path.write_text(content, encoding="utf-8")
+                    with self.assertRaisesRegex(SYNC.SyncError, expected_regex):
+                        SYNC.fetch_spannercg_status(
+                            spannercg_json_path=cg_file,
+                            env={},
+                            commit_sha="a" * 40,
+                            dry_run=True,
+                            timeout=5.0,
+                            secrets=[],
+                            repo_root=repo,
+                        )
 
 
 if __name__ == "__main__":

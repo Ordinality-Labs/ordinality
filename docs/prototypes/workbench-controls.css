@@ -5,10 +5,9 @@
 /* ── Top Header Workspace Selector & Popover ───────────────────────────── */
 
 .workspace-selector-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  min-width: 0;
+  position: relative; display: inline-flex; align-items: center;
+  flex-shrink: 0;
+  max-width: 100%;
 }
 
 .workspace-selector-btn {
@@ -37,6 +36,121 @@
   background: var(--cobalt-tint);
   border-color: var(--cobalt);
   color: var(--cobalt);
+}
+
+/* ── Dirty-State Badges, Reset Repo Fixtures & Synced Tag ──────────────── */
+
+.repo-selector-wrap {
+  gap: 6px;
+}
+
+.dirty-badge {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dirty-badge[hidden] {
+  display: none;
+}
+
+.dirty-badge-repo {
+  background: var(--amber-tint);
+  color: var(--amber);
+  border: 1px solid var(--amber-border);
+}
+
+.dirty-badge-ws {
+  background: var(--cobalt-tint);
+  color: var(--cobalt);
+  border: 1px solid var(--cobalt-border);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.reset-repo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.reset-repo-btn:hover {
+  background: var(--surface);
+  border-color: var(--control-border-hover);
+}
+
+.synced-ws-tag {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--cobalt);
+  background: var(--canvas);
+  border: 1px solid var(--cobalt-border);
+  border-radius: var(--radius-sm);
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+
+.view-ws-context {
+  display: inline-flex; align-items: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--ink-secondary);
+  background: var(--panel);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  padding: 1px 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (min-width: 961px) {
+  .unified-header .mobile-nav-drawer-tools { gap: 6px 8px; }
+  .unified-header .repo-selector-wrap { flex-wrap: wrap; flex: 0 1 auto; }
+  .unified-header .repo-selector { min-width: 0; max-width: 100%; }
+  .unified-header .workspace-selector-wrap,
+  .unified-header .reset-repo-btn { flex-shrink: 0; }
+  .unified-header .command-palette { flex: 0 1 224px; min-width: 0; max-width: 100%; }
+  .unified-header .command-palette-wrap { width: 100%; min-width: 0; }
+  .unified-header .command-input { flex: 1 1 140px; width: 170px; min-width: 110px; }
+  .unified-header .command-run-btn { flex-shrink: 0; }
+}
+
+@media (max-width: 960px) {
+  .repo-selector-wrap {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .reset-repo-btn {
+    min-height: 28px;
+  }
+
+  .synced-ws-tag {
+    font-size: 10.5px;
+  }
 }
 
 .workspace-popover {
@@ -670,7 +784,7 @@
 .blame-rev-btn.is-active {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--panel);
 }
 
 /* ── Cross-view impact badges, sync banner, and PR sync gate pill ──────── */
@@ -686,16 +800,16 @@
   font-size: 10px;
   font-weight: 600;
   line-height: 1;
-  background: var(--surface-low, #f1f5f9);
-  color: var(--ink-secondary, #334155);
-  border: 1px solid var(--border-strong, #cbd5e1);
+  background: var(--surface-low);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border-strong);
   flex-shrink: 0;
 }
 
 .nav-impact-badge.is-danger {
-  background: #fef2f2;
-  color: #b91c1c;
-  border-color: #fecaca;
+  background: var(--del-bg);
+  color: var(--del-num);
+  border-color: var(--del-border);
 }
 
 .proof-sync-banner {
@@ -704,10 +818,10 @@
   justify-content: space-between;
   gap: 8px;
   padding: 7px 14px;
-  background: var(--surface-low, #f8fafc);
-  border-bottom: 1px solid var(--border, #e2e8f0);
+  background: var(--surface-low);
+  border-bottom: 1px solid var(--border);
   font-size: 11.5px;
-  color: var(--ink-secondary, #475569);
+  color: var(--ink-secondary);
 }
 
 .proof-sync-banner-text {
@@ -721,7 +835,7 @@
   flex-shrink: 0;
   font-size: 11.5px;
   font-weight: 600;
-  color: var(--accent, #2563eb);
+  color: var(--accent);
 }
 
 .impact-row-tag {
@@ -733,9 +847,9 @@
   font-size: 10px;
   font-weight: 600;
   line-height: 1.2;
-  background: var(--surface-low, #f1f5f9);
-  color: var(--ink-secondary, #475569);
-  border: 1px solid var(--border-strong, #cbd5e1);
+  background: var(--surface-low);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border-strong);
 }
 
 .pr-sync-gate-pill {
@@ -750,18 +864,18 @@
 }
 
 .pr-sync-gate-pill.is-enabled {
-  background: #eff6ff;
-  color: #1d4ed8;
-  border: 1px solid #bfdbfe;
+  background: var(--cobalt-tint);
+  color: var(--cobalt);
+  border: 1px solid var(--cobalt-border);
 }
 
 .pr-sync-gate-pill.is-local-only {
-  background: #fef2f2;
-  color: #b91c1c;
-  border: 1px solid #fecaca;
+  background: var(--del-bg);
+  color: var(--del-num);
+  border: 1px solid var(--del-border);
 }
 
 .btn.is-sync-gated {
-  border-color: #fca5a5;
-  color: #b91c1c;
+  border-color: var(--danger-border);
+  color: var(--del-num);
 }

@@ -83,16 +83,17 @@ unsafe fn slave_pty_path(master_fd: libc::c_int) -> io::Result<std::ffi::CString
 /// Runs `ord` with `args` attached to a real Unix PTY, sends `input` to the
 /// master side, drains all output until EOF/`EIO`, and returns the status and
 /// captured transcript.
+#[allow(dead_code)]
 pub(crate) fn run_ord_in_pty(ord: &OrdHarness, args: &[&str], input: &[u8]) -> PtyOutput {
     run_ord_in_pty_with_env(ord, args, &[], input)
 }
 
-/// Variant of [`run_ord_in_pty`] that injects additional environment variables
-/// into the PTY child process.
+/// Variant of [`run_ord_in_pty`] that injects or removes additional environment
+/// variables (`Some(val)` sets, `None` removes) in the PTY child process.
 pub(crate) fn run_ord_in_pty_with_env(
     ord: &OrdHarness,
     args: &[&str],
-    extra_env: &[(&str, &OsStr)],
+    extra_env: &[(&str, Option<&OsStr>)],
     input: &[u8],
 ) -> PtyOutput {
     let (mut master, slave) = open_pty_pair().expect("open Unix PTY pair");
@@ -102,15 +103,24 @@ pub(crate) fn run_ord_in_pty_with_env(
     let mut cmd = Command::new(binary());
     cmd.current_dir(ord.work())
         .args(args)
+        .env_remove("ORD_KEY_DIR")
         .env("PQVCS_KEY_DIR", ord.key_dir())
         .env("PQVCS_SIGN_KEY_DIR", ord.sign_key_dir())
+        .env("ORD_CONFIG_HOME", ord.dir().join("config-home"))
         .env_remove("ORD_AGENT_RUN")
         .env_remove("ORD_AGENT_KEY")
         .stdin(Stdio::from(slave))
         .stdout(Stdio::from(slave_stdout))
         .stderr(Stdio::from(slave_stderr));
     for (k, v) in extra_env {
-        cmd.env(k, v);
+        match v {
+            Some(val) => {
+                cmd.env(k, val);
+            }
+            None => {
+                cmd.env_remove(k);
+            }
+        }
     }
     let mut child = cmd.spawn().expect("spawn ord on PTY slave");
     drop(cmd);

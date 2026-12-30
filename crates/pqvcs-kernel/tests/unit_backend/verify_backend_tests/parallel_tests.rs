@@ -1,8 +1,8 @@
-use super::*;
 use super::{
     action, chained, corrupt_sig, entries, failure, item, items, key, signed, verifier, world, ALG,
     T0,
 };
+use super::{PublicKey, RecoveryPolicy, StoredEntry, VerifyFailure};
 use crate::test_helpers::{approval, identity_rec};
 use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_kernel::encoding::Canonical;

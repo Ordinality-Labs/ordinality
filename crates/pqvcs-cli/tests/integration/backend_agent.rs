@@ -1473,8 +1473,8 @@ fn agent_deny_path_refuses_save_and_end_run_snapshot() {
     let list = ord.run(["agent", "list"]);
     assert_eq!(list.status.code(), Some(0));
     let list_stdout = String::from_utf8_lossy(&list.stdout);
-    assert!(list_stdout.contains("ended"), "{list_stdout}");
-    assert!(!list_stdout.contains("dead"), "{list_stdout}");
+    let statuses = crate::backend_agent_scope::agent_list_statuses(&list_stdout);
+    assert_eq!(statuses, vec!["ended"], "{list_stdout}");
 
     // Rejected paths are automatically reverted on disk without recording
     // a RUN_CLOSED snapshot.

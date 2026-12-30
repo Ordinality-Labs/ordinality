@@ -10,7 +10,7 @@ use super::Command;
 
 pub(super) fn supports_json(command: &Command) -> bool {
     match command {
-        Command::Split(_) => false,
+        Command::Split(args) => !args.patch,
         Command::File(FileCommand::Show(_)) | Command::Completions(_) => false,
         Command::Agent(args) if args.subcommand.is_none() => false,
         Command::Git(GitCommand::Lfs(_) | GitCommand::Submodule(_)) => false,
@@ -44,6 +44,7 @@ pub(super) fn command_label(command: &Command) -> &'static str {
         Command::Pull(_) => "pull",
         Command::Push(_) => "push",
         Command::Status(_) => "status",
+        Command::Context(_) => "context",
         Command::Diff(_) => "diff",
         Command::Show(_) => "show",
         Command::RangeDiff(_) => "range-diff",
@@ -85,6 +86,9 @@ pub(super) fn command_label(command: &Command) -> &'static str {
         Command::Blame(_) => "blame",
         Command::Branch(_) => "branch",
         Command::Switch(_) => "switch",
+        Command::Edit(_) => "edit",
+        Command::Next(_) => "next",
+        Command::Prev(_) => "prev",
         Command::Stash(_) => "stash",
         Command::Tag(_) => "tag",
         Command::Key(_) => "key",

@@ -1692,7 +1692,6 @@ dependencies = [
  "pqvcs-server-sim",
  "pqvcs-wire",
  "serde",
- "serde_json",
 ]
 
 [[package]]

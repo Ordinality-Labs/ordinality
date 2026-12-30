@@ -194,29 +194,7 @@ pub struct FileListData {
     pub conflicted: Vec<String>,
 }
 
-/// Payload of `ord blame <path> --json` (`file annotate`).
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct BlameData {
-    #[serde(default)]
-    pub revision: String,
-    #[serde(default)]
-    pub path: String,
-    #[serde(default)]
-    pub lines: Vec<BlameLine>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct BlameLine {
-    pub line_number: u64,
-    pub change_id: String,
-    pub revision: String,
-    #[serde(default)]
-    pub timestamp: String,
-    #[serde(default)]
-    pub signer: String,
-    #[serde(default)]
-    pub content: String,
-}
+pub use crate::model_blame::{BlameData, BlameDelegator, BlameLine, BlameProvenance};
 
 /// Payload of `ord evolog -r <rev> --json`.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -306,39 +284,7 @@ pub struct ResolveConflict {
     pub sides: Vec<ResolveSideSummary>,
 }
 
-/// Payload of `ord resolve --show -- <path> --json`.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ResolveShowData {
-    #[serde(default)]
-    pub schema: String,
-    #[serde(default)]
-    pub mode: String,
-    #[serde(default)]
-    pub revision: String,
-    #[serde(default)]
-    pub is_working_copy: bool,
-    #[serde(default)]
-    pub conflicts: Vec<ResolveShowEntry>,
-}
-
-/// Detailed conflict preview entry returned by `ord resolve --show --json`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ResolveShowEntry {
-    pub path: String,
-    pub kind: String,
-    #[serde(default)]
-    pub origin: Option<String>,
-    #[serde(default)]
-    pub multi_sided: bool,
-    #[serde(default)]
-    pub modified_on_disk: bool,
-    #[serde(default)]
-    pub hunk_count: Option<usize>,
-    #[serde(default)]
-    pub sides: Vec<ResolveSideSummary>,
-    #[serde(default)]
-    pub preview: String,
-}
+pub use crate::model_conflicts::{ResolveHunkInfo, ResolveShowData, ResolveShowEntry};
 
 /// Payload of `ord agent list --json`.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -813,6 +759,12 @@ pub struct ResolveApplyData {
     #[serde(default)]
     pub resolved: Vec<ResolvedPathEntry>,
     #[serde(default)]
+    pub hunk: Option<usize>,
+    #[serde(default)]
+    pub remaining_hunks: Option<usize>,
+    #[serde(default)]
+    pub ready_to_mark_resolved: bool,
+    #[serde(default)]
     pub checkout: Option<CheckoutCounts>,
     #[serde(default)]
     pub working_copy_changes: Vec<UndoFilePlan>,
@@ -928,6 +880,14 @@ pub struct AbandonData {
     #[serde(default)]
     pub conflicts: Vec<String>,
 }
+
+pub use crate::model_oplog::{
+    BranchDelta, OpCreatedRevision, OpEntry, OpGitSync, OpLogData, OpRestoreData, OpShowData,
+    OpWorkingCopyDelta,
+};
+pub use crate::model_workspaces::{
+    WatchEvent, WatchEventFile, WorkspaceListData, WorkspaceStatusEntry,
+};
 
 /// Shorten a hex, digest (`sha384:...`), or change ID for compact terminal display.
 pub fn short_id(id: &str, len: usize) -> &str {

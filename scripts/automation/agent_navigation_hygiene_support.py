@@ -3,11 +3,31 @@
 from __future__ import annotations
 
 import fnmatch
+import functools
+import json
 import os
 import re
-from collections.abc import Sequence
+import subprocess
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
+
+try:
+    from scripts.automation.agent_corpus_budget_support import (
+        MAX_UNIGNORED_REPO_CORPUS_BYTES,
+        WARN_UNIGNORED_REPO_CORPUS_RATIO,
+        format_repo_corpus_headroom_warning,
+        format_repo_corpus_over_cap_error,
+        summarize_top_contributing_dirs,
+    )
+except ModuleNotFoundError:
+    from agent_corpus_budget_support import (
+        MAX_UNIGNORED_REPO_CORPUS_BYTES,
+        WARN_UNIGNORED_REPO_CORPUS_RATIO,
+        format_repo_corpus_headroom_warning,
+        format_repo_corpus_over_cap_error,
+        summarize_top_contributing_dirs,
+    )
 
 HYGIENE_SCAN_DIRS: tuple[str, ...] = (
     "docs",
@@ -47,6 +67,8 @@ HYGIENE_PRUNED_DIRS = frozenset(
     {
         ".git",
         ".worktrees",
+        ".wrangler",
+        "dist",
         "node_modules",
         "target",
         "__pycache__",
@@ -202,6 +224,7 @@ def parse_ignore_patterns(text: str) -> list[str]:
     return patterns
 
 
+@functools.lru_cache(maxsize=None)
 def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     """Translate a gitignore/ripgrep glob pattern to an anchored regex."""
     parts: list[str] = ["^"]
@@ -227,36 +250,115 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     return re.compile("".join(parts))
 
 
-def _match_single_pattern(rel_path: str, pattern: str) -> bool:
-    normalized_path = rel_path.replace("\\", "/").lstrip("/")
+def _never_match(_normalized_path: str) -> bool:
+    return False
+
+
+@functools.lru_cache(maxsize=None)
+def _compile_single_pattern(pattern: str) -> Callable[[str], bool]:
     pat = pattern.strip().lstrip("/")
     if not pat:
-        return False
+        return _never_match
 
     if pat.endswith("/**"):
         prefix = pat[:-3].rstrip("/")
-        return normalized_path == prefix or normalized_path.startswith(prefix + "/")
+        if "*" not in prefix and "?" not in prefix:
+            prefix_slash = prefix + "/"
+
+            def _match_literal_subtree(normalized_path: str) -> bool:
+                return normalized_path == prefix or normalized_path.startswith(prefix_slash)
+
+            return _match_literal_subtree
+        regex = _glob_to_regex(pat)
+
+        def _match_glob_subtree(normalized_path: str) -> bool:
+            return regex.match(normalized_path) is not None
+
+        return _match_glob_subtree
 
     if pat.endswith("/"):
         prefix = pat.rstrip("/")
-        return normalized_path == prefix or normalized_path.startswith(prefix + "/")
+        if "/" not in prefix:
+
+            def _match_dir_name(normalized_path: str) -> bool:
+                parts = normalized_path.split("/")
+                return any(
+                    fnmatch.fnmatchcase(part, prefix) for part in parts[:-1]
+                ) or fnmatch.fnmatchcase(normalized_path, prefix)
+
+            return _match_dir_name
+        if "*" not in prefix and "?" not in prefix:
+            prefix_slash = prefix + "/"
+
+            def _match_literal_dir(normalized_path: str) -> bool:
+                return normalized_path == prefix or normalized_path.startswith(prefix_slash)
+
+            return _match_literal_dir
+        regex = _glob_to_regex(prefix + "/**")
+
+        def _match_glob_dir(normalized_path: str) -> bool:
+            return regex.match(normalized_path) is not None
+
+        return _match_glob_dir
 
     if "/" not in pat:
-        basename = normalized_path.rsplit("/", 1)[-1]
-        return fnmatch.fnmatchcase(normalized_path, pat) or fnmatch.fnmatchcase(basename, pat)
 
-    return _glob_to_regex(pat).match(normalized_path) is not None
+        def _match_basename(normalized_path: str) -> bool:
+            basename = normalized_path.rsplit("/", 1)[-1]
+            return fnmatch.fnmatchcase(normalized_path, pat) or fnmatch.fnmatchcase(basename, pat)
+
+        return _match_basename
+
+    regex = _glob_to_regex(pat)
+
+    def _match_path_glob(normalized_path: str) -> bool:
+        return regex.match(normalized_path) is not None
+
+    return _match_path_glob
+
+
+@functools.lru_cache(maxsize=None)
+def _parse_ignore_rule(raw_pattern: str) -> tuple[bool, Callable[[str], bool]]:
+    negated = raw_pattern.startswith("!")
+    pattern = raw_pattern[1:] if negated else raw_pattern
+    return negated, _compile_single_pattern(pattern)
+
+
+def _match_single_pattern(rel_path: str, pattern: str) -> bool:
+    normalized_path = rel_path.replace("\\", "/").lstrip("/")
+    return _compile_single_pattern(pattern)(normalized_path)
 
 
 def is_ignored_by_patterns(rel_path: str, patterns: Sequence[str]) -> bool:
     """Evaluate .ignore patterns in order (gitignore/ripgrep last-match-wins semantics)."""
+    normalized_path = rel_path.replace("\\", "/").lstrip("/")
     ignored = False
     for raw_pattern in patterns:
-        negated = raw_pattern.startswith("!")
-        pattern = raw_pattern[1:] if negated else raw_pattern
-        if _match_single_pattern(rel_path, pattern):
+        negated, matcher = _parse_ignore_rule(raw_pattern)
+        if matcher(normalized_path):
             ignored = not negated
     return ignored
+
+
+def parse_spannercg_json_excludes(text: str) -> list[str]:
+    """Parse and validate ordered exclusion patterns from root spannercg.json."""
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid JSON in spannercg.json: {exc.msg}") from None
+    if not isinstance(payload, dict):
+        raise ValueError("spannercg.json must contain a top-level JSON object")
+    exclude = payload.get("exclude")
+    if not isinstance(exclude, list) or not exclude:
+        raise ValueError("spannercg.json must define a non-empty 'exclude' array of strings")
+    patterns: list[str] = []
+    for idx, entry in enumerate(exclude):
+        if not isinstance(entry, str) or not entry.strip():
+            raise ValueError(
+                f"spannercg.json 'exclude'[{idx}] must be a non-empty pattern string"
+            )
+        patterns.append(entry.strip())
+    return patterns
 
 
 def find_missing_spannercg_patterns(
@@ -417,6 +519,90 @@ def total_unignored_docs_bytes(
             continue
         total += path.stat().st_size
     return total
+
+
+def _iter_repo_candidate_rel_paths(
+    repo_root: Path,
+    pruned_dirs: frozenset[str],
+) -> list[str]:
+    """Return sorted non-hidden relative POSIX paths across the repository.
+
+    Uses `git ls-files -z` when `repo_root` is a Git checkout so untracked
+    build/scratch files are excluded; falls back to `os.walk` for synthetic
+    non-Git test directories or environments without `git`.
+    """
+    if (repo_root / ".git").exists():
+        try:
+            proc = subprocess.run(
+                ["git", "ls-files", "-z"],
+                cwd=repo_root,
+                check=True,
+                capture_output=True,
+            )
+        except (OSError, subprocess.CalledProcessError):
+            pass
+        else:
+            rel_paths: list[str] = []
+            for raw_entry in proc.stdout.split(b"\0"):
+                if not raw_entry:
+                    continue
+                rel_path = raw_entry.decode("utf-8", errors="surrogateescape").replace("\\", "/")
+                parts = rel_path.split("/")
+                if any(part.startswith(".") for part in parts):
+                    continue
+                if any(part in pruned_dirs for part in parts[:-1]):
+                    continue
+                rel_paths.append(rel_path)
+            return sorted(rel_paths)
+
+    rel_paths = []
+    for dirpath, dirnames, filenames in os.walk(repo_root):
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in pruned_dirs and not d.startswith(".")
+        )
+        dir_path = Path(dirpath)
+        for filename in sorted(filenames):
+            if filename.startswith("."):
+                continue
+            path = dir_path / filename
+            if not path.is_file():
+                continue
+            rel_paths.append(path.relative_to(repo_root).as_posix())
+    return sorted(rel_paths)
+
+
+def collect_unignored_repo_files(
+    repo_root: Path,
+    patterns: Sequence[str],
+    *,
+    pruned_dirs: frozenset[str] = HYGIENE_PRUNED_DIRS,
+) -> list[tuple[str, int]]:
+    """Return sorted (rel_path, size_bytes) for all unignored searchable files across repo_root.
+
+    Covers the entire repository including `crates/` (unlike `HYGIENE_SCAN_DIRS`)
+    using pure Python stdlib without requiring `rg` on PATH.
+    """
+    collected: list[tuple[str, int]] = []
+    for rel_path in _iter_repo_candidate_rel_paths(repo_root, pruned_dirs):
+        if is_ignored_by_patterns(rel_path, patterns):
+            continue
+        path = repo_root / rel_path
+        if not path.is_file():
+            continue
+        collected.append((rel_path, path.stat().st_size))
+    return collected
+
+
+def total_unignored_repo_bytes(
+    repo_root: Path,
+    patterns: Sequence[str],
+    *,
+    pruned_dirs: frozenset[str] = HYGIENE_PRUNED_DIRS,
+) -> int:
+    """Return total byte size of all unignored searchable files across the repository."""
+    return sum(
+        size for _, size in collect_unignored_repo_files(repo_root, patterns, pruned_dirs=pruned_dirs)
+    )
 
 
 def _is_valid_bounded_timeout(value: Any, max_seconds: int) -> bool:

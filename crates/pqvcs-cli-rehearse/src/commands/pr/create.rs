@@ -19,6 +19,7 @@ use super::proof::{
     append_proof_summary, load_and_verify_proof_for_branch, upsert_proof_summary,
     ProofReceiptSummary,
 };
+use super::provenance::{upsert_provenance_block, ProvenanceRenderer};
 use super::stack::{
     branch_revision_and_description, build_stack_links, collect_ordered_stack, git_rev_parse_head,
     split_description, upsert_stack_section,
@@ -48,6 +49,7 @@ struct PlannedBranchRequest {
     request: CreateChangeRequest,
     proof_digest: Option<String>,
     proof_summary: Option<ProofReceiptSummary>,
+    provenance_markdown: Option<String>,
 }
 
 /// Result of executing or planning one branch request in `ord pr create`.
@@ -61,6 +63,7 @@ struct CreateOutcome {
     url: String,
     draft: bool,
     proof_digest: Option<String>,
+    provenance_attached: bool,
     command: Option<Vec<String>>,
 }
 
@@ -91,7 +94,11 @@ fn export_colocated_git(ctx: &RunContext) -> Result<(), CliError> {
     Ok(())
 }
 
-pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(super) fn create(
+    args: &PrCreateArgs,
+    ctx: &RunContext,
+    provenance_renderer: Option<ProvenanceRenderer<'_>>,
+) -> Result<(), CliError> {
     for r in &args.reviewers {
         validate_handle(r, "reviewer")?;
     }
@@ -141,10 +148,10 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         None => resolve_remote_trunk(&git, &remote).unwrap_or_else(|| "main".to_owned()),
     };
 
-    if ctx.in_agent_run() && !args.dry_run {
+    let approval = if args.dry_run {
+        None
+    } else {
         let repo_dir = repo.dir().to_path_buf();
-        drop(idx);
-        drop(repo);
         let mode = if args.stack { "stacked" } else { "single" };
         let push_note = if args.push { " (with --push)" } else { "" };
         let summary = format!(
@@ -152,15 +159,17 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             target.kind.short_label(),
             target.repo_arg(),
         );
-        pqvcs_cli_engine::commands::remote_gate::require_remote_action_approval(
-            ctx,
-            Some(&repo_dir),
-            "ord pr create",
-            &summary,
-        )?;
-        repo = ctx.open_repo(LockMode::Read)?;
-        idx = open_index_read_only(&repo)?;
-    }
+        if ctx.in_agent_run() {
+            drop(idx);
+            drop(repo);
+            let token = ctx.authorize_remote_action(Some(&repo_dir), "ord pr create", &summary)?;
+            repo = ctx.open_repo(LockMode::Read)?;
+            idx = open_index_read_only(&repo)?;
+            Some(token)
+        } else {
+            Some(ctx.authorize_remote_action(Some(&repo_dir), "ord pr create", &summary)?)
+        }
+    };
 
     let mut planned = Vec::new();
     let mut push_branches = Vec::new();
@@ -255,6 +264,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                 },
                 proof_digest,
                 proof_summary,
+                provenance_markdown: None,
             });
         }
     } else {
@@ -340,6 +350,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             },
             proof_digest,
             proof_summary,
+            provenance_markdown: None,
         });
     }
 
@@ -347,14 +358,33 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
     drop(idx);
     drop(repo);
 
+    if args.attach_provenance {
+        let Some(renderer) = provenance_renderer else {
+            return Err(CliError::Forge(
+                "pr create --attach-provenance must be invoked through the ord CLI orchestrator"
+                    .to_owned(),
+            ));
+        };
+        let total = u64::try_from(planned.len()).unwrap_or(u64::MAX);
+        progress.phase_with_count("verifying provenance...", 0, Some(total));
+        for (i, item) in planned.iter_mut().enumerate() {
+            let md = renderer(&item.request.base_ref, &item.request.head_ref)?;
+            upsert_provenance_block(&mut item.request.body, &md);
+            item.provenance_markdown = Some(md);
+            let done = u64::try_from(i.saturating_add(1)).unwrap_or(u64::MAX);
+            progress.set_count(done, Some(total));
+        }
+    }
+
     let adapter = adapter_for(target.kind);
 
     if args.dry_run {
         let outcomes: Vec<CreateOutcome> = planned
             .iter()
             .map(|item| {
-                let command = adapter.plan_command(&target, PlannedForgeOp::Create(&item.request));
-                CreateOutcome {
+                let command =
+                    adapter.plan_command(&target, PlannedForgeOp::Create(&item.request))?;
+                Ok(CreateOutcome {
                     action: "would-create",
                     number: 0,
                     head_ref: item.request.head_ref.clone(),
@@ -363,10 +393,11 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                     url: String::new(),
                     draft: item.request.draft,
                     proof_digest: item.proof_digest.clone(),
+                    provenance_attached: item.provenance_markdown.is_some(),
                     command: Some(command),
-                }
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, CliError>>()?;
         progress.finish();
         return render_create_output(
             ctx,
@@ -375,9 +406,14 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             args.stack,
             &push_branches,
             &outcomes,
+            &[],
             ctx.is_json(),
         );
     }
+
+    let Some(approval) = approval else {
+        return Ok(());
+    };
 
     // Optional push of unpushed branches before opening requests.
     if args.push && !push_branches.is_empty() {
@@ -387,7 +423,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         for branch in &push_branches {
             git_args.push(OsStr::new(branch.as_str()));
         }
-        let _ = git.run(&git_args, b"")?;
+        let _ = super::run_approved_git_push(&git, &git_args, &approval)?;
     }
 
     // For `--stack`, fetch open PRs in one batched list call and index by head_ref.
@@ -455,7 +491,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         run_bounded_parallel_with_progress(
             &to_create,
             DEFAULT_FORGE_CONCURRENCY,
-            |(_, item)| adapter.create(&target, &item.request),
+            |(_, item)| adapter.create(&target, &item.request, &approval),
             |done, total| progress.set_count(done, Some(total)),
         )?
     };
@@ -482,6 +518,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                 url: existing.url.clone(),
                 draft: item.request.draft,
                 proof_digest: item.proof_digest.clone(),
+                provenance_attached: item.provenance_markdown.is_some(),
                 command: None,
             });
             created_flags.push(false);
@@ -495,6 +532,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                 url: created.url,
                 draft: item.request.draft,
                 proof_digest: item.proof_digest.clone(),
+                provenance_attached: item.provenance_markdown.is_some(),
                 command: None,
             });
             created_flags.push(true);
@@ -503,6 +541,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
 
     // Pass 2 (for `--stack`): synchronize base branches, deterministic stack
     // navigation links, and `.ocp` proof summaries across all PRs in bounded parallel.
+    let mut warnings: Vec<String> = Vec::new();
     if args.stack {
         let links = build_stack_links(outcomes.iter().map(|o| {
             (
@@ -551,13 +590,19 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                 if let Some(summary) = &item.proof_summary {
                     upsert_proof_summary(&mut desired, summary);
                 }
+                if let Some(prov_md) = &item.provenance_markdown {
+                    upsert_provenance_block(&mut desired, prov_md);
+                }
                 upsert_stack_section(&mut desired, &links, &item.request.head_ref);
                 if desired != current_body {
                     Some(desired)
                 } else {
                     None
                 }
-            } else if args.body.is_some() || item.proof_summary.is_some() {
+            } else if args.body.is_some()
+                || item.proof_summary.is_some()
+                || item.provenance_markdown.is_some()
+            {
                 let mut desired = item.request.body.clone();
                 upsert_stack_section(&mut desired, &links, &item.request.head_ref);
                 Some(desired)
@@ -579,26 +624,31 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             }
         }
 
-        let edit_results = if pending_edits.is_empty() {
-            Vec::new()
-        } else {
+        if !pending_edits.is_empty() && !adapter.capabilities().edit {
+            warnings.push(format!(
+                "skipped stack link/base updates for {} {}(s): pr edit is not supported by the {} adapter",
+                pending_edits.len(),
+                target.kind.short_label(),
+                target.kind.as_str()
+            ));
+        } else if !pending_edits.is_empty() {
             let edit_total = u64::try_from(pending_edits.len()).unwrap_or(u64::MAX);
             progress.phase_with_count("updating pull requests...", 0, Some(edit_total));
-            run_bounded_parallel_with_progress(
+            let edit_results = run_bounded_parallel_with_progress(
                 &pending_edits,
                 DEFAULT_FORGE_CONCURRENCY,
-                |edit| adapter.edit(&target, &edit.request),
+                |edit| adapter.edit(&target, &edit.request, &approval),
                 |done, total| progress.set_count(done, Some(total)),
-            )?
-        };
-        for (edit, updated) in pending_edits.into_iter().zip(edit_results) {
-            if !edit.was_created
-                && let Some(outcome) = outcomes.get_mut(edit.outcome_idx)
-            {
-                if !updated.url.is_empty() {
-                    outcome.url = updated.url;
+            )?;
+            for (edit, updated) in pending_edits.into_iter().zip(edit_results) {
+                if !edit.was_created
+                    && let Some(outcome) = outcomes.get_mut(edit.outcome_idx)
+                {
+                    if !updated.url.is_empty() {
+                        outcome.url = updated.url;
+                    }
+                    outcome.action = "updated";
                 }
-                outcome.action = "updated";
             }
         }
     }
@@ -611,10 +661,12 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         args.stack,
         &push_branches,
         &outcomes,
+        &warnings,
         ctx.is_json(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_create_output(
     ctx: &RunContext,
     target: &ForgeTarget,
@@ -622,6 +674,7 @@ fn render_create_output(
     stack: bool,
     pushed: &[String],
     outcomes: &[CreateOutcome],
+    warnings: &[String],
     as_json: bool,
 ) -> Result<(), CliError> {
     if as_json {
@@ -640,6 +693,7 @@ fn render_create_output(
                         "proof_digest",
                         o.proof_digest.as_deref().map_or(Json::Null, Json::text),
                     ),
+                    ("provenance_attached", Json::Bool(o.provenance_attached)),
                 ];
                 if let Some(cmd) = &o.command {
                     fields.push(("command", Json::Array(cmd.iter().map(Json::text).collect())));
@@ -657,9 +711,18 @@ fn render_create_output(
                 Json::Array(pushed.iter().map(Json::text).collect()),
             ),
             ("requests", Json::Array(requests)),
+            (
+                "warnings",
+                Json::Array(warnings.iter().map(Json::text).collect()),
+            ),
         ]);
         ctx.print_stdout(&json::success("pr create", data))
     } else {
+        if !ctx.presentation().is_quiet() {
+            for warning in warnings {
+                ctx.write_warning(warning);
+            }
+        }
         let style = ctx.presentation().style();
         let mut out = String::new();
         if dry_run && !pushed.is_empty() {
@@ -684,24 +747,6 @@ fn render_create_output(
                     super::render::style_refs_right(style, &o.head_ref, &o.base_ref),
                     escape(o.title.as_bytes())
                 );
-                if let Some(digest) = &o.proof_digest {
-                    let _ = writeln!(
-                        out,
-                        "{} {}",
-                        style.dim("  proof:"),
-                        style.revision_id_unique(&escape(digest.as_bytes()))
-                    );
-                }
-                if let Some(cmd) = &o.command {
-                    let _ = writeln!(
-                        out,
-                        "{}",
-                        style.dim(&format!(
-                            "  command: {}",
-                            super::render::escape_command(cmd)
-                        ))
-                    );
-                }
             } else {
                 let action_styled = match o.action {
                     "created" | "updated" => style.ok(o.action),
@@ -722,14 +767,26 @@ fn render_create_output(
                     "{action_styled} {pr_part}: {}{url_part}",
                     super::render::style_refs_right(style, &o.head_ref, &o.base_ref)
                 );
-                if let Some(digest) = &o.proof_digest {
-                    let _ = writeln!(
-                        out,
-                        "{} {}",
-                        style.dim("  proof:"),
-                        style.revision_id_unique(&escape(digest.as_bytes()))
-                    );
-                }
+            }
+            if let Some(digest) = &o.proof_digest {
+                let _ = writeln!(
+                    out,
+                    "{} {}",
+                    style.dim("  proof:"),
+                    style.revision_id_unique(&escape(digest.as_bytes()))
+                );
+            }
+            if o.provenance_attached {
+                let label = if dry_run {
+                    "verified offline (would attach)"
+                } else {
+                    "verified offline (attached)"
+                };
+                let _ = writeln!(out, "{} {}", style.dim("  provenance:"), style.ok(label));
+            }
+            if dry_run && let Some(cmd) = &o.command {
+                let cmd_str = super::render::escape_command(cmd);
+                let _ = writeln!(out, "{}", style.dim(&format!("  command: {cmd_str}")));
             }
         }
         ctx.print_human(&out)

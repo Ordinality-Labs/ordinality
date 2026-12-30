@@ -17,16 +17,13 @@ m4/approved-wire-table.md
 m7/candidate-wire-table.md
 m7/m8-wire-dossier.md
 
-# Historical milestone archives (keep active generator/reader scripts searchable).
+# Historical milestone archives and archived milestone scripts.
 m2/**
 m3/**
 m4/**
-!m4/wire_table_data.py
-!m4/gen_wire_table.py
 m5/**
 m6/**
 m7/**
 m8/**
-!m8/independent_reader.py
 m9/**
-!m9/corpus_tool.py
+harness_common.py

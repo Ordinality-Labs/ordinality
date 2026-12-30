@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    check_object, encode_chunk, encode_content, filler, io, manifest_of, open_file, read_file,
+    read_file_prefix, read_file_to_writer, store_file, store_file_reader, verify_chunk, Blob,
+    Chunk, ChunkerParams, FileManifest, HashAlgorithm, KernelError, MemoryStore, ObjectId,
+    ObjectKind, ObjectStore, ShortReader, CHUNKER_ID, CHUNK_THRESHOLD, MIB,
+};
+use pqvcs_kernel::encoding::Canonical;
+use std::io::Read;
 
 #[test]
 fn defaults_match_requirement_4_1() {

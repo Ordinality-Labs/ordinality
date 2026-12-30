@@ -38,7 +38,7 @@ pub fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
 #[doc(hidden)]
 pub fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
-    line(&mut out, "format", "9");
+    line(&mut out, "format", "10");
     line(
         &mut out,
         "version",
@@ -87,6 +87,11 @@ pub fn render_cache(cache: &Cache) -> String {
     );
     line(
         &mut out,
+        "commit_template",
+        &render_option_path(&cache.config.commit_template),
+    );
+    line(
+        &mut out,
         "excludes_file",
         &render_option_path(&cache.config.excludes_file),
     );
@@ -130,6 +135,11 @@ pub fn render_cache(cache: &Cache) -> String {
         &mut out,
         "partial_clone_remote",
         &render_option_bytes(&cache.config.partial_clone_remote),
+    );
+    line(
+        &mut out,
+        "partial_clone_filter",
+        &render_option_bytes(&cache.config.partial_clone_filter),
     );
     line(
         &mut out,
@@ -280,6 +290,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut name = None;
     let mut email = None;
     let mut editor = None;
+    let mut commit_template = None;
     let mut excludes_file = None;
     let mut attributes_file = None;
     let mut attributes_file_exists = None;
@@ -288,6 +299,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut ref_storage = None;
     let mut sparse_checkout = None;
     let mut partial_clone_remote = None;
+    let mut partial_clone_filter = None;
     let mut worktree = None;
     let mut bare = None;
     let mut lfs_storage = None;
@@ -316,7 +328,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
         }
         let (key, value) = text_line.split_once(" = ")?;
         match key {
-            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "9")?)?,
+            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "10")?)?,
             "version" => set_once(&mut version, parse_cache_version(value)?)?,
             "binary" => set_once(&mut binary, parse_file_key(value)?)?,
             "git_dir" => {
@@ -331,6 +343,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             "name" => set_once(&mut name, parse_option_bytes(value)?)?,
             "email" => set_once(&mut email, parse_option_bytes(value)?)?,
             "editor" => set_once(&mut editor, parse_option_bytes(value)?)?,
+            "commit_template" => set_once(&mut commit_template, parse_option_path(value)?)?,
             "excludes_file" => set_once(&mut excludes_file, parse_option_path(value)?)?,
             "attributes_file" => set_once(&mut attributes_file, parse_option_path(value)?)?,
             "attributes_file_exists" => {
@@ -344,6 +357,9 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             "sparse_checkout" => set_once(&mut sparse_checkout, parse_cache_bool(value)?)?,
             "partial_clone_remote" => {
                 set_once(&mut partial_clone_remote, parse_option_bytes(value)?)?
+            }
+            "partial_clone_filter" => {
+                set_once(&mut partial_clone_filter, parse_option_bytes(value)?)?
             }
             "worktree" => set_once(&mut worktree, parse_option_bytes(value)?)?,
             "bare" => set_once(&mut bare, parse_cache_bool(value)?)?,
@@ -426,6 +442,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             name: name?,
             email: email?,
             editor: editor?,
+            commit_template: commit_template?,
             excludes_file: excludes_file?,
             attributes_file: attributes_file?,
             attributes_file_exists: attributes_file_exists?,
@@ -434,6 +451,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             ref_storage: ref_storage?,
             sparse_checkout: sparse_checkout?,
             partial_clone_remote: partial_clone_remote.flatten(),
+            partial_clone_filter: partial_clone_filter.flatten(),
             worktree: worktree?,
             bare: bare?,
             filters,
@@ -639,4 +657,40 @@ fn hex_pair(high: u8, low: u8) -> Option<u8> {
     let pair = [high, low];
     let text = std::str::from_utf8(&pair).ok()?;
     u8::from_str_radix(text, 16).ok()
+}
+
+/// Applies `extensions.partialclone`, `remote.<name>.promisor`, or
+/// `remote.<name>.partialclonefilter` entries to `config`.
+pub(super) fn apply_partial_clone_entry(
+    config: &mut GitConfig,
+    key: &[u8],
+    entry: &super::ConfigEntry,
+) -> Result<bool, CliError> {
+    if key == b"extensions.partialclone" {
+        if entry.has_value && !entry.value.is_empty() {
+            config.partial_clone_remote = Some(entry.value.clone());
+        }
+        return Ok(true);
+    }
+    if let Some(rest) = key.strip_prefix(b"remote.") {
+        if let Some(remote_name) = rest.strip_suffix(b".promisor")
+            && !remote_name.is_empty()
+            && super::parse_entry_bool(entry)?
+            && config.partial_clone_remote.is_none()
+        {
+            config.partial_clone_remote = Some(remote_name.to_vec());
+            return Ok(true);
+        }
+        if let Some(remote_name) = rest.strip_suffix(b".partialclonefilter")
+            && !remote_name.is_empty()
+            && entry.has_value
+            && !entry.value.is_empty()
+            && (config.partial_clone_remote.is_none()
+                || config.partial_clone_remote.as_deref() == Some(remote_name))
+        {
+            config.partial_clone_filter = Some(entry.value.clone());
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

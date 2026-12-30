@@ -33,6 +33,9 @@ fn tag_table_matches_design() {
         (DomainTag::VIEW, "pqvcs/view/v1"),
         (DomainTag::VIEW_V2, "pqvcs/view/v2"),
         (DomainTag::VIEW_V3, "pqvcs/view/v3"),
+        (DomainTag::VIEW_V4, "pqvcs/view/v4"),
+        (DomainTag::TAG, "pqvcs/tag/v1"),
+        (DomainTag::TAG_SIG, "pqvcs/tag-sig/v1"),
         (DomainTag::CONFLICT, "pqvcs/conflict/v1"),
         (DomainTag::CONFLICT_V2, "pqvcs/conflict/v2"),
         (DomainTag::STORED_RECORD, "pqvcs/storedrecord/v1"),
@@ -42,6 +45,7 @@ fn tag_table_matches_design() {
         (DomainTag::GIT_SYNC, "pqvcs/gitsync/v1"),
         (DomainTag::GIT_SYNC_V2, "pqvcs/gitsync/v2"),
         (DomainTag::GIT_LINK, "pqvcs/gitlink/v1"),
+        (DomainTag::GIT_PROMISOR, "pqvcs/gitpromisor/v1"),
         (
             DomainTag::AGENT_CHANGE_WARRANT,
             "pqvcs/agent-change-warrant/v1",
@@ -58,6 +62,7 @@ fn tag_table_matches_design() {
         (DomainTag::TLOG_CHECKPOINT, "pqvcs/tlog-checkpoint/v1"),
         (DomainTag::OIDC_ATTESTATION, "pqvcs/oidc-attestation/v1"),
         (DomainTag::REVOCATION, "pqvcs/revocation/v1"),
+        (DomainTag::REKOR_KEY_ID, "pqvcs/rekor-key-id/v1"),
     ];
     assert_eq!(DomainTag::ALL.len(), expected.len());
     for ((tag, name), listed) in expected.iter().zip(DomainTag::ALL) {

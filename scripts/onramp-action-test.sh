@@ -885,6 +885,24 @@ group_prebuilt_binary() {
     check "fetch-binary fails closed on SHA-384 mismatch" grep -q 'SHA-384 mismatch' "$ptmp/out/bad.log"
 }
 
+group_bundle_and_tlog() {
+    use_readonly_workspace "$template_ws" bundle-validate
+    check "validate-only rejects invalid bundle value" bash -c '! "$@" > "$2" 2>&1' _ run_validate_only "$log" INPUT_BUNDLE=maybe
+    check "validate-only rejects non-HTTPS tlog-url" bash -c '! "$@" > "$2" 2>&1' _ run_validate_only "$log" INPUT_TLOG_URL=http://rekor.example
+    check "validate-only accepts https tlog-url and bundle=true" run_validate_only INPUT_BUNDLE=true INPUT_TLOG_URL=https://rekor.sigstore.dev
+    new_workspace bundle-upload
+    run_action INPUT_BUNDLE=true > "$log" 2>&1
+    check "bundle=true uploads 4 .pqbundle assets" unique_uploaded_assets 4
+    check "bundle=true uploaded assets all end in .pqbundle" bash -c '! grep -v "\.pqbundle$" "$1"' _ "$record.upload-asset-names"
+    check "bundle=true emits bundles output" test "$(output_lines bundles | wc -l | tr -d '[:space:]')" = "4"
+    check "bundle=true leaves signatures output empty" test -z "$(output_lines signatures)"
+    check "bundle=true key never reaches gh env" no_key_in_gh_env
+    local b
+    while IFS= read -r b; do
+        [ -z "$b" ] || check "bundle $b verifies offline" "$bin" verify --quiet --offline --key "$key_id" --bundle "$ws/$b" -- "$ws/${b%.pqbundle}"
+    done < <(output_lines bundles)
+}
+
 jobs="${ONRAMP_TEST_JOBS:-4}"
 case "$jobs" in
     '' | *[!0-9]* | 0)
@@ -898,6 +916,7 @@ groups=(
     group_validate_only
     group_oidc_keyless
     group_prebuilt_binary
+    group_bundle_and_tlog
     group_no_gh
     group_failures
     group_tamper

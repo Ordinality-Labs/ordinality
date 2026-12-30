@@ -15,6 +15,11 @@ set -eu
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
+# Cache host OS detection once per hook process (kept unexported so child
+# processes and test stubs never inherit a stale value).
+unset hook_host_uname_s
+hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+
 step() {
     name="$1"
     shift
@@ -69,7 +74,10 @@ _exec_without_hook_git_environment() {
 }
 
 without_hook_git_environment() {
-    case "${OS:-}:$(uname -s 2>/dev/null || true)" in
+    if [ "${hook_host_uname_s+set}" != "set" ]; then
+        hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+    fi
+    case "${OS:-}:${hook_host_uname_s}" in
         Windows_NT:*|*:MINGW*|*:MSYS*|*:CYGWIN*|*:Windows_NT)
             "$1" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[1:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' "$@"
             ;;
@@ -82,7 +90,10 @@ without_hook_git_environment() {
 without_hook_git_environment_command() {
     _launcher_python="$1"
     shift
-    case "${OS:-}:$(uname -s 2>/dev/null || true)" in
+    if [ "${hook_host_uname_s+set}" != "set" ]; then
+        hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+    fi
+    case "${OS:-}:${hook_host_uname_s}" in
         Windows_NT:*|*:MINGW*|*:MSYS*|*:CYGWIN*|*:Windows_NT)
             "$_launcher_python" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[2:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' hook-environment-launcher "$@"
             ;;
@@ -120,6 +131,44 @@ run_pulumi_package_checks() {
     fi
     step "Pulumi typecheck ($_pkg_dir)" run_npm_in_dir "$_pkg_dir" run typecheck
     step "Pulumi build ($_pkg_dir)" run_npm_in_dir "$_pkg_dir" run build
+}
+
+run_site_audit_json() {
+    without_hook_git_environment "$python_bin" site/site_audit.py --json >/dev/null
+}
+
+run_site_parity_checks() {
+    if [ -f "site/site_audit.py" ]; then
+        step "Site parity audit (site/site_audit.py)" without_hook_git_environment "$python_bin" site/site_audit.py
+        step "Site parity audit JSON (site/site_audit.py --json)" run_site_audit_json
+    fi
+    if [ -d "site" ]; then
+        for _site_test in site/test_*.py; do
+            if [ -f "$_site_test" ]; then
+                step "Site unit tests (site/test_*.py)" without_hook_git_environment "$python_bin" -m unittest discover -s site -p 'test_*.py'
+                break
+            fi
+        done
+    fi
+    if [ -f "docs/prototypes/prototype_audit.py" ]; then
+        step "Prototype audit (docs/prototypes/prototype_audit.py)" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py
+    fi
+    if [ -f "docs/prototypes/test_prototype_site_audit.py" ]; then
+        step "Prototype site audit unit tests (docs/prototypes/test_prototype_site_audit.py)" without_hook_git_environment "$python_bin" -m unittest docs/prototypes/test_prototype_site_audit.py
+    fi
+}
+
+run_site_pre_commit_checks() {
+    if [ -f "site/build.mjs" ]; then
+        if ! command -v node >/dev/null 2>&1; then
+            printf 'FAILED [pre-commit]: node is required for site Worker checks in site/ but was not found on PATH.\n' >&2
+            printf 'Install Node.js (v22+) and verify locally with:\n' >&2
+            printf '  node site/build.mjs\n' >&2
+            exit 1
+        fi
+        step "Site Worker build (site/build.mjs)" without_hook_git_environment_command "$python_bin" node site/build.mjs
+    fi
+    run_site_parity_checks
 }
 
 run_vscode_extension_pre_commit_checks() {
@@ -237,7 +286,10 @@ ${_candidate}
 }
 
 is_windows_host() {
-    case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
+    if [ "${hook_host_uname_s+set}" != "set" ]; then
+        hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+    fi
+    case "${hook_host_uname_s:-${OS:-}}" in
         MINGW*|MSYS*|CYGWIN*|Windows_NT) return 0 ;;
         *) return 1 ;;
     esac
@@ -257,6 +309,7 @@ sentry_sidecar=true
 ord_tui=true
 vscode_extension=true
 pulumi=true
+site=true
 affected_crates=""
 staged_files=""
 fail_open=true
@@ -276,8 +329,9 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             ord_tui=false
             vscode_extension=false
             pulumi=false
+            site=false
             fail_open=false
-        elif scope_out="$(printf '%s\n' "$staged_files" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')"; then
+        elif scope_out="$(printf '%s\n' "$staged_files" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin --staged 2>/dev/null | tr -d '\r')"; then
             parsed_rust=""
             parsed_rust_compile=""
             parsed_linux_rust=""
@@ -294,6 +348,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             parsed_ord_tui=""
             parsed_vscode_extension=""
             parsed_pulumi=""
+            parsed_site=""
             parsed_affected_crates=""
             for line in $scope_out; do
                 case "$line" in
@@ -313,6 +368,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
                     ord_tui=true|ord_tui=false) parsed_ord_tui="${line#ord_tui=}" ;;
                     vscode_extension=true|vscode_extension=false) parsed_vscode_extension="${line#vscode_extension=}" ;;
                     pulumi=true|pulumi=false) parsed_pulumi="${line#pulumi=}" ;;
+                    site=true|site=false) parsed_site="${line#site=}" ;;
                     affected_crates=*) parsed_affected_crates="${line#affected_crates=}" ;;
                 esac
             done
@@ -333,6 +389,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
                 ord_tui="${parsed_ord_tui:-true}"
                 vscode_extension="${parsed_vscode_extension:-true}"
                 pulumi="${parsed_pulumi:-true}"
+                site="${parsed_site:-true}"
                 rust_compile="${parsed_rust_compile:-true}"
                 rust_workspace="${parsed_local_rust_workspace:-${parsed_rust_workspace:-true}}"
                 affected_crates="$parsed_affected_crates"
@@ -664,8 +721,8 @@ if [ "$hygiene_rc" -ne 0 ]; then
     exit "$hygiene_rc"
 fi
 
-if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$run_ord_tui" = "false" ] && [ "$run_vscode_extension" = "false" ] && [ "$pulumi" = "false" ]; then
-    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, binary replay, Sentry sidecar, ord-tui, VS Code extension, or Pulumi files changed; skipping remaining checks\n'
+if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$run_ord_tui" = "false" ] && [ "$run_vscode_extension" = "false" ] && [ "$pulumi" = "false" ] && [ "$site" = "false" ]; then
+    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, binary replay, Sentry sidecar, ord-tui, VS Code extension, Pulumi, or site files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -788,6 +845,10 @@ if [ "$pulumi" = "true" ]; then
             run_pulumi_package_checks "infra/pulumi/policy"
         fi
     fi
+fi
+
+if [ "$site" = "true" ]; then
+    run_site_pre_commit_checks
 fi
 
 if [ "$run_vscode_extension" = "true" ]; then

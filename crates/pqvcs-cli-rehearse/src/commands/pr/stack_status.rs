@@ -71,8 +71,12 @@ impl CheckBucketSummary {
     }
 
     pub(super) fn to_json(&self) -> Json {
+        self.to_json_with_status(self.overall_status())
+    }
+
+    pub(super) fn to_json_with_status(&self, summary: &str) -> Json {
         Json::Object(vec![
-            ("summary", Json::text(self.overall_status())),
+            ("summary", Json::text(summary)),
             ("total", Json::Number(self.total as u64)),
             ("pass", Json::Number(self.pass as u64)),
             ("fail", Json::Number(self.fail as u64)),
@@ -89,6 +93,8 @@ struct StackStatusRow {
     is_current: bool,
     pr: Option<ChangeRequestView>,
     checks: CheckBucketSummary,
+    checks_available: bool,
+    reviews_available: bool,
     review_decision: Option<String>,
     unresolved_threads: usize,
     ready: bool,
@@ -129,6 +135,7 @@ pub(super) fn status_stack(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), 
     // Phase 2: query forge PRs, metadata, CI checks, and review decisions in
     // bounded parallel with no repository lock held.
     let adapter = adapter_for(target.kind);
+    let caps = adapter.capabilities();
     let lookup_results = run_bounded_parallel(&stack, DEFAULT_FORGE_CONCURRENCY, |entry| {
         adapter.find_by_head(&target, &entry.head_ref, "all")
     })?;
@@ -138,14 +145,27 @@ pub(super) fn status_stack(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), 
         .map(|matches| select_best_pr(matches).map(|pr| pr.number))
         .collect();
 
-    let details: Vec<Option<(ChangeRequestView, Vec<CheckStatus>, ReviewFeedback)>> =
+    type StackNodeDetails = Option<(
+        ChangeRequestView,
+        Option<Vec<CheckStatus>>,
+        Option<ReviewFeedback>,
+    )>;
+    let details: Vec<StackNodeDetails> =
         run_bounded_parallel(&matched_numbers, DEFAULT_FORGE_CONCURRENCY, |num_opt| {
             let Some(number) = *num_opt else {
                 return Ok(None);
             };
             let view = adapter.view(&target, number)?;
-            let checks = adapter.checks(&target, number, false)?;
-            let reviews = adapter.reviews(&target, number)?;
+            let checks = if caps.checks {
+                Some(adapter.checks(&target, number, false)?)
+            } else {
+                None
+            };
+            let reviews = if caps.reviews {
+                Some(adapter.reviews(&target, number)?)
+            } else {
+                None
+            };
             Ok(Some((view, checks, reviews)))
         })?;
 
@@ -153,22 +173,27 @@ pub(super) fn status_stack(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), 
     for (idx, (entry, detail_opt)) in stack.into_iter().zip(details).enumerate() {
         let is_current = current_branch.as_deref() == Some(entry.head_ref.as_str());
         let (pr, checks, review_decision, unresolved_threads, ready) =
-            if let Some((view, check_list, feedback)) = detail_opt {
-                let bucket_summary = CheckBucketSummary::from_checks(&check_list);
-                let unresolved = feedback.unresolved_thread_count();
+            if let Some((view, check_list_opt, feedback_opt)) = detail_opt {
+                let bucket_summary = check_list_opt
+                    .as_deref()
+                    .map(CheckBucketSummary::from_checks)
+                    .unwrap_or_default();
+                let (decision, unresolved) = match feedback_opt {
+                    Some(feedback) => {
+                        let unresolved = feedback.unresolved_thread_count();
+                        (feedback.review_decision, unresolved)
+                    }
+                    None => (None, 0),
+                };
                 let is_open = view.state.eq_ignore_ascii_case("OPEN");
-                let is_approved = feedback.review_decision.as_deref() == Some("APPROVED");
-                let ready = is_open
+                let is_approved = decision.as_deref() == Some("APPROVED");
+                let ready = caps.checks
+                    && caps.reviews
+                    && is_open
                     && !view.is_draft
                     && is_approved
                     && !bucket_summary.has_blocking_checks();
-                (
-                    Some(view),
-                    bucket_summary,
-                    feedback.review_decision,
-                    unresolved,
-                    ready,
-                )
+                (Some(view), bucket_summary, decision, unresolved, ready)
             } else {
                 (None, CheckBucketSummary::default(), None, 0, false)
             };
@@ -178,6 +203,8 @@ pub(super) fn status_stack(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), 
             is_current,
             pr,
             checks,
+            checks_available: caps.checks,
+            reviews_available: caps.reviews,
             review_decision,
             unresolved_threads,
             ready,
@@ -200,13 +227,20 @@ pub(super) fn status_stack(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), 
                     ]),
                     None => Json::Null,
                 };
+                let checks_json = if row.checks_available {
+                    row.checks.to_json()
+                } else {
+                    row.checks.to_json_with_status("unavailable")
+                };
                 Json::Object(vec![
                     ("position", Json::Number(row.position as u64)),
                     ("head_ref", Json::text(&row.entry.head_ref)),
                     ("base_ref", Json::text(&row.entry.base_ref)),
                     ("is_current", Json::Bool(row.is_current)),
                     ("pr", pr_json),
-                    ("checks", row.checks.to_json()),
+                    ("checks", checks_json),
+                    ("checks_supported", Json::Bool(row.checks_available)),
+                    ("reviews_supported", Json::Bool(row.reviews_available)),
                     (
                         "review_decision",
                         row.review_decision
@@ -282,15 +316,23 @@ pub(super) fn status_stack(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), 
                     }
                     None => style.dim(&format!("(no {label})")),
                 };
-                let checks_part = style_stack_checks_summary(
-                    style,
-                    row.checks.overall_status(),
-                    row.checks.total,
-                    row.checks.pass,
-                    row.checks.fail,
-                    row.checks.pending,
-                );
-                let review_part = style_review_decision(style, row.review_decision.as_deref());
+                let checks_part = if row.checks_available {
+                    style_stack_checks_summary(
+                        style,
+                        row.checks.overall_status(),
+                        row.checks.total,
+                        row.checks.pass,
+                        row.checks.fail,
+                        row.checks.pending,
+                    )
+                } else {
+                    style.dim("unavailable")
+                };
+                let review_part = if row.reviews_available {
+                    style_review_decision(style, row.review_decision.as_deref())
+                } else {
+                    style.dim("unavailable")
+                };
                 let unresolved_part = if row.unresolved_threads > 0 {
                     format!(
                         " {}",

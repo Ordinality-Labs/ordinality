@@ -13,7 +13,7 @@ use crate::commands::branch::{
     BranchRenameArgs, BranchSetArgs, BranchTrackArgs, BranchUntrackArgs,
 };
 use crate::commands::bundle::{
-    BundleCommand, BundleCreateArgs, BundleImportArgs, BundleVerifyArgs,
+    BundleCommand, BundleCreateArgs, BundleImportArgs, BundleListRefsArgs, BundleVerifyArgs,
 };
 use crate::commands::config::{
     ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
@@ -48,8 +48,9 @@ use crate::commands::workspace::{
     WorkspaceRemoveArgs, WorkspaceRenameArgs, WorkspaceRootArgs, WorkspaceUpdateStaleArgs,
 };
 use pqvcs_cli_agent::commands::agent::{
-    AgentArgs, AgentCheckpointArgs, AgentCloseArgs, AgentCommand, AgentDiffArgs, AgentListArgs,
-    AgentPolicyArgs, AgentReviewArgs, AgentRollbackArgs, AgentShowArgs, AgentWatchArgs,
+    AgentArgs, AgentCheckpointArgs, AgentCloseArgs, AgentCommand, AgentCompareArgs, AgentDiffArgs,
+    AgentListArgs, AgentPolicyArgs, AgentPromoteArgs, AgentReviewArgs, AgentRollbackArgs,
+    AgentShowArgs, AgentWatchArgs,
 };
 #[cfg(feature = "hosted-client")]
 use pqvcs_cli_hosted::hosted::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
@@ -115,6 +116,9 @@ impl NestedChild {
             )),
             Self::BundleVerify => Command::Bundle(BundleCommand::Verify(
                 BundleVerifyArgs::from_arg_matches(matches)?,
+            )),
+            Self::BundleListRefs => Command::Bundle(BundleCommand::ListRefs(
+                BundleListRefsArgs::from_arg_matches(matches)?,
             )),
             Self::BundleImport => Command::Bundle(BundleCommand::Import(
                 BundleImportArgs::from_arg_matches(matches)?,
@@ -245,6 +249,18 @@ impl NestedChild {
             Self::TagDelete => Command::Tag(TagCommand::Delete(TagDeleteArgs::from_arg_matches(
                 matches,
             )?)),
+            Self::TagShow => Command::Tag(TagCommand::Show {
+                name: matches
+                    .get_one::<String>("name")
+                    .cloned()
+                    .unwrap_or_default(),
+            }),
+            Self::TagVerify => Command::Tag(TagCommand::Verify {
+                name: matches
+                    .get_one::<String>("name")
+                    .cloned()
+                    .unwrap_or_default(),
+            }),
             Self::KeyExport => Command::Key(KeyCommand::Export(KeyExportArgs::from_arg_matches(
                 matches,
             )?)),
@@ -376,6 +392,12 @@ impl NestedChild {
             )),
             Self::AgentRollback => agent_subcommand(AgentCommand::Rollback(
                 AgentRollbackArgs::from_arg_matches(matches)?,
+            )),
+            Self::AgentCompare => agent_subcommand(AgentCommand::Compare(
+                AgentCompareArgs::from_arg_matches(matches)?,
+            )),
+            Self::AgentPromote => agent_subcommand(AgentCommand::Promote(
+                AgentPromoteArgs::from_arg_matches(matches)?,
             )),
             Self::BranchList => Command::Branch(BranchArgs {
                 subcommand: Some(BranchCommand::List(BranchListArgs::from_arg_matches(

@@ -88,6 +88,8 @@ pub struct GitConfig {
     pub email: Option<Vec<u8>>,
     /// The configured commit editor (`core.editor`), if set.
     pub editor: Option<Vec<u8>>,
+    /// The configured commit message template (`commit.template`), if set.
+    pub commit_template: Option<PathBuf>,
     /// The global excludes file to read, if any.
     pub excludes_file: Option<PathBuf>,
     /// The global attributes file, if configured.
@@ -104,9 +106,10 @@ pub struct GitConfig {
     pub ref_storage: RefStorage,
     /// Whether sparse checkout is enabled in Git config.
     pub sparse_checkout: bool,
-    /// Configured partial-clone promisor remote (`extensions.partialclone` or
-    /// `remote.<name>.promisor = true`), if this repository is a partial clone.
+    /// Configured partial-clone promisor remote, if this repository is a partial clone.
     pub partial_clone_remote: Option<Vec<u8>>,
+    /// Configured partial-clone filter spec (`remote.<name>.partialclonefilter`).
+    pub partial_clone_filter: Option<Vec<u8>>,
     /// The explicit work tree setting, if present.
     pub worktree: Option<Vec<u8>>,
     /// Whether Git considers the repository bare.
@@ -606,6 +609,7 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         name: None,
         email: None,
         editor: None,
+        commit_template: None,
         excludes_file: default_config_file("ignore"),
         attributes_file: default_config_file("attributes"),
         attributes_file_exists: true,
@@ -614,6 +618,7 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         ref_storage: RefStorage::Files,
         sparse_checkout: false,
         partial_clone_remote: None,
+        partial_clone_filter: None,
         worktree: None,
         bare: false,
         filters: BTreeMap::new(),
@@ -700,11 +705,10 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         } else if key == b"user.email" {
             config.email = Some(entry.value.clone());
         } else if key == b"core.editor" {
-            if entry.has_value && !entry.value.is_empty() {
-                config.editor = Some(entry.value.clone());
-            } else {
-                config.editor = None;
-            }
+            config.editor =
+                (entry.has_value && !entry.value.is_empty()).then(|| entry.value.clone());
+        } else if key == b"commit.template" {
+            config.commit_template = optional_config_path(entry)?;
         } else if key == b"core.excludesfile" {
             config.excludes_file = optional_config_path(entry)?;
         } else if key == b"core.attributesfile" {
@@ -715,17 +719,7 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
             config.ref_storage = parse_ref_storage(&entry.value)?;
         } else if key == b"core.sparsecheckout" {
             config.sparse_checkout = parse_entry_bool(entry)?;
-        } else if key == b"extensions.partialclone" {
-            if entry.has_value && !entry.value.is_empty() {
-                config.partial_clone_remote = Some(entry.value.clone());
-            }
-        } else if let Some(rest) = key.strip_prefix(b"remote.")
-            && let Some(remote_name) = rest.strip_suffix(b".promisor")
-            && !remote_name.is_empty()
-            && parse_entry_bool(entry)?
-            && config.partial_clone_remote.is_none()
-        {
-            config.partial_clone_remote = Some(remote_name.to_vec());
+        } else if cache_codec::apply_partial_clone_entry(&mut config, &key, entry)? {
         } else if key == b"core.worktree" {
             config.worktree = Some(entry.value.clone());
         } else if key == b"core.bare" {

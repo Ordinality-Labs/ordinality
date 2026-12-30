@@ -8,21 +8,23 @@ use clap::ValueEnum;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::Change;
+use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::{op_type, DelegationRecord, StoredRecord};
 use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::super::log_export::{self, ExportNode};
+use super::super::log_export::{self, ExportFile, ExportMode, ExportNode};
 use super::super::log_graph::{GraphStyle, NodeKind, RenderOptions};
-use super::{hex_prefix, prefix, Listing, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
+pub(in crate::commands) use super::follow::collect_evolog_html_files;
+use super::follow::collect_export_files;
+use super::{hex_prefix, prefix, type_name, Listing, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::delegation_path;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
-use crate::term::{format_utc_time, Style};
+use crate::term::format_utc_time;
 use crate::wc::tree::TreeCache;
 
 /// Graph connector and glyph style for `ord log`.
@@ -49,6 +51,37 @@ pub enum LogFormat {
     Html,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChangeStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Conflicted,
+}
+
+impl ChangeStatus {
+    pub(super) fn code(self) -> char {
+        match self {
+            Self::Added => 'A',
+            Self::Modified => 'M',
+            Self::Deleted => 'D',
+            Self::Renamed => 'R',
+            Self::Conflicted => 'C',
+        }
+    }
+
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Modified => "modified",
+            Self::Deleted => "deleted",
+            Self::Renamed => "renamed",
+            Self::Conflicted => "conflicted",
+        }
+    }
+}
+
 pub(in crate::commands) fn resolve_render_options(
     graph_style: GraphStyleArg,
     use_color: bool,
@@ -70,12 +103,12 @@ pub(in crate::commands) fn resolve_render_options(
     RenderOptions { style, use_color }
 }
 
-pub(in crate::commands) fn empty_format_output(format: LogFormat) -> String {
+pub(in crate::commands) fn empty_format_output(format: LogFormat, mode: ExportMode) -> String {
     match format {
         LogFormat::Text => String::new(),
         LogFormat::Dot => log_export::render_dot(&[]),
         LogFormat::Mermaid => log_export::render_mermaid(&[]),
-        LogFormat::Html => log_export::render_html(&[]),
+        LogFormat::Html => log_export::render_html_with_mode(&[], mode),
     }
 }
 
@@ -111,8 +144,12 @@ pub(in crate::commands) fn collect_conflicts(
     conflict_by_rev
 }
 
+/// Per-revision bounded changed-file list and overflow count for HTML export.
+pub(in crate::commands) type ExportFilesMap = HashMap<ObjectId, (Vec<ExportFile>, usize)>;
+
 pub(in crate::commands) struct ExportInput<'a> {
     pub format: LogFormat,
+    pub mode: ExportMode,
     pub ordered: &'a [ObjectId],
     pub displayed_set: &'a HashSet<&'a ObjectId>,
     pub effective_parents: &'a HashMap<ObjectId, Vec<ObjectId>>,
@@ -122,6 +159,58 @@ pub(in crate::commands) struct ExportInput<'a> {
     pub tag_map: &'a HashMap<ObjectId, Vec<String>>,
     pub remote_map: &'a HashMap<ObjectId, Vec<String>>,
     pub working_copy: Option<&'a ObjectId>,
+    pub files_by_rev: Option<&'a ExportFilesMap>,
+}
+
+pub(super) struct LogRefMaps {
+    pub branch_map: HashMap<ObjectId, Vec<String>>,
+    pub tag_map: HashMap<ObjectId, Vec<String>>,
+    pub remote_map: HashMap<ObjectId, Vec<String>>,
+}
+
+pub(super) fn collect_log_ref_maps<S: ObjectStore>(
+    listing: &mut Listing<'_, S>,
+    view: Option<&View>,
+    need_remotes: bool,
+) -> Result<LogRefMaps, CliError> {
+    let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+    let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+    let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+    if let Some(view) = view {
+        for (name, rev) in view.branches() {
+            branch_map
+                .entry(rev.clone())
+                .or_default()
+                .push(escape(name));
+        }
+        for (name, rev) in view.tags() {
+            tag_map.entry(rev.clone()).or_default().push(escape(name));
+        }
+    }
+    if need_remotes {
+        for (name, rev) in listing.git_remote_branches()? {
+            remote_map.entry(rev).or_default().push(escape(&name));
+        }
+    }
+    Ok(LogRefMaps {
+        branch_map,
+        tag_map,
+        remote_map,
+    })
+}
+
+pub(in crate::commands) fn collect_html_export_files(
+    format: LogFormat,
+    repo: &Repo,
+    ordered: &[ObjectId],
+    changes: &mut HashMap<ObjectId, Change>,
+    tree_cache: &mut TreeCache<'_>,
+    include_stat: bool,
+) -> Result<Option<ExportFilesMap>, CliError> {
+    if format != LogFormat::Html {
+        return Ok(None);
+    }
+    collect_export_files(repo, ordered, changes, tree_cache, include_stat).map(Some)
 }
 
 pub(in crate::commands) fn render_export_format<S: ObjectStore>(
@@ -135,12 +224,23 @@ pub(in crate::commands) fn render_export_format<S: ObjectStore>(
         };
         let has_conflict = input.conflict_by_rev.get(id).copied().unwrap_or(false);
         let is_wc = input.working_copy == Some(id);
-        let run_id = listing
-            .idx
-            .creator(id)
+        let creator = listing.idx.creator(id);
+        let run_id = creator
             .and_then(|op| op.run.as_deref())
             .map(|run| hex_prefix(run, RUN_PREFIX));
-        let (time, signer, _tag) = listing.revision_origin(id, change);
+        let op_type = (input.mode == ExportMode::Evolog)
+            .then(|| creator.map(|op| type_name(op.op_type)))
+            .flatten();
+        let (time, signer, raw_tag) = listing.revision_origin(id, change);
+        let op_tag = if input.mode == ExportMode::Evolog {
+            match raw_tag {
+                " [rescue]" => Some("rescue".to_owned()),
+                " [run closed]" => Some("run closed".to_owned()),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let timestamp = format_utc_time(time);
         let is_agent = run_id.is_some();
         let kind = classify_node(is_wc, has_conflict, is_agent);
@@ -153,6 +253,11 @@ pub(in crate::commands) fn render_export_format<S: ObjectStore>(
                 .cloned()
                 .collect()
         });
+        let (files, files_overflow) = input
+            .files_by_rev
+            .and_then(|map| map.get(id))
+            .cloned()
+            .unwrap_or_default();
         export_nodes.push(ExportNode {
             id: id.clone(),
             parents,
@@ -167,12 +272,16 @@ pub(in crate::commands) fn render_export_format<S: ObjectStore>(
             run_id,
             kind,
             has_conflict,
+            files,
+            files_overflow,
+            op_type,
+            op_tag,
         });
     }
     match input.format {
         LogFormat::Dot => log_export::render_dot(&export_nodes),
         LogFormat::Mermaid => log_export::render_mermaid(&export_nodes),
-        LogFormat::Html => log_export::render_html(&export_nodes),
+        LogFormat::Html => log_export::render_html_with_mode(&export_nodes, input.mode),
         LogFormat::Text => String::new(),
     }
 }
@@ -492,63 +601,12 @@ impl<S: ObjectStore> ObjectStore for CachedReadStore<'_, S> {
     }
 }
 
-/// Computes read-only unified diff lines for `change` compared against its
-/// first parent (or an empty tree for root revisions), optionally filtered by
-/// `path_filters`.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn revision_patch_lines(
-    repo: &Repo,
-    store: &dyn ObjectStore,
-    change: &Change,
-    changes: &mut HashMap<ObjectId, Change>,
-    path_filters: &[Vec<u8>],
-    find_renames: Option<u8>,
-    style: Style,
-    patch_mode: super::super::diff::PatchRenderMode,
-) -> Result<Vec<String>, CliError> {
-    let parent_tree = if let Some(parent_id) = change.parents.first() {
-        let tree = if let Some(parent) = changes.get(parent_id) {
-            parent.tree.clone()
-        } else {
-            let bytes = store.get(parent_id)?;
-            let parent = Change::decode(&bytes).map_err(KernelError::from)?;
-            let tree = parent.tree.clone();
-            changes.insert(parent_id.clone(), parent);
-            tree
-        };
-        if tree == change.tree {
-            return Ok(Vec::new());
-        }
-        Some(tree)
-    } else {
-        None
-    };
-
-    let diffs = super::super::diff::compute_tree_diffs(
-        store,
-        parent_tree.as_ref(),
-        &change.tree,
-        path_filters,
-        repo.config().name_folding(),
-        super::super::diff::DiffOptions {
-            find_renames,
-            ..super::super::diff::DiffOptions::default()
-        },
-    )?;
-    if diffs.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut rendered = String::new();
-    super::super::diff::render_patches_styled(&mut rendered, &diffs, style, patch_mode);
-    Ok(rendered.lines().map(str::to_owned).collect())
-}
-
 /// Largest Delegation file read. A composite Delegation is about 6 KB.
 const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
 
 /// The decoded [`DelegationRecord`] in `.ord/runs/<run>/delegation`, only if
 /// its Entry_ID is `named`, the Delegation the Operation says it ran under.
-fn read_delegation_record(repo: &Repo, run: &[u8], named: &[u8]) -> Option<DelegationRecord> {
+pub(crate) fn read_delegation(repo: &Repo, run: &[u8], named: &[u8]) -> Option<DelegationRecord> {
     let run: [u8; 16] = run.try_into().ok()?;
     let BoundedFile::Bytes(bytes) = regular_file::read_bounded_following_symlinks(
         &delegation_path(repo, &run),
@@ -571,7 +629,7 @@ fn read_delegation_record(repo: &Repo, run: &[u8], named: &[u8]) -> Option<Deleg
 /// The workload ID in `.ord/runs/<run>/delegation`, only if its Entry_ID is
 /// `named`, the Delegation the Operation says it ran under.
 pub(crate) fn read_workload(repo: &Repo, run: &[u8], named: &[u8]) -> Option<Vec<u8>> {
-    Some(read_delegation_record(repo, run, named)?.workload)
+    Some(read_delegation(repo, run, named)?.workload)
 }
 
 #[cfg(test)]

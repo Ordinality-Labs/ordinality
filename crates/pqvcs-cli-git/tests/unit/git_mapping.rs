@@ -2,10 +2,8 @@ use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::CliError;
 use pqvcs_cli_git::git::MAX_MAPPING_CACHE_BYTES;
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitId, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::store::ObjectStore;
 
 mod git_tests {
     use std::fs::{self, File};
@@ -14,7 +12,10 @@ mod git_tests {
     use pqvcs_kernel::history::{ChangeId, View};
     use pqvcs_kernel::record::op_type;
 
-    use super::*;
+    use super::{
+        CliError, GitCommitRecord, GitId, GitSyncRecord, LockMode, ObjectId, OpIndex, Repo,
+        MAX_MAPPING_CACHE_BYTES,
+    };
     use pqvcs_cli_core::ops::record;
     use pqvcs_cli_core::ops::test_support::{fixture, init, revision, undo, view, Fixture};
     use pqvcs_cli_git::git::mapping::{
@@ -23,6 +24,8 @@ mod git_tests {
         load_read_only_with_store, load_single_pass_with_store, read_cache,
         reset_cache_read_counts, write_cache,
     };
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::store::ObjectStore;
 
     const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 

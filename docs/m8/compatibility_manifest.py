@@ -8,7 +8,6 @@ raises ManifestError before any compatibility inventory is accepted.
 
 from __future__ import annotations
 
-import copy
 import hashlib
 import re
 import sys
@@ -329,7 +328,7 @@ def _validate_tags(root: Path, manifest: dict) -> None:
     for wire_tag, owners in by_wire_tag.items():
         if len(owners) > 1:
             _expect_equal(sorted(owners), ["capsule/v1 (kind 2 only)", "inactive-capsule-kinds"], f"unexpected duplicate wire tag {wire_tag}")
-    _expect_equal(len(entries), 101, "tag inventory entry count")
+    _expect_equal(len(entries), 103, "tag inventory entry count")
     actual_counts = {}
     for entry in entries:
         actual_counts[entry["status"]] = actual_counts.get(entry["status"], 0) + 1
@@ -457,14 +456,3 @@ def validate_manifest(manifest: dict, root: Path) -> None:
     _validate_tags(root, manifest)
     _validate_limits_profiles_and_open_points(root, manifest)
     _validate_verification(manifest)
-
-
-def validate_repository(root: Path) -> dict:
-    manifest = load_manifest(Path(root))
-    validate_manifest(manifest, Path(root))
-    return manifest
-
-
-def mutated_copy(manifest: dict) -> dict:
-    """Return a deep copy for negative-path tests."""
-    return copy.deepcopy(manifest)

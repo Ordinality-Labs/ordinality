@@ -4,7 +4,11 @@ use pqvcs_kernel::history::{Change, ChangeId, Tree};
 use pqvcs_kernel::store::MemoryStore;
 use pqvcs_kernel_test_support::CountingStore;
 
-use super::*;
+use super::{
+    compute_plan, estimate_steps, find_descendant_of, is_ancestor, load_change_cached, BisectPlan,
+    CliError, HashMap, HashSet, ObjectId, ObjectStore, PlanOutcome, VecDeque,
+    BAD_ANCESTOR_OF_GOOD_ERR,
+};
 
 fn put_change(store: &MemoryStore, parents: Vec<ObjectId>, desc: &str) -> ObjectId {
     put_change_at(store, parents, desc, 1)

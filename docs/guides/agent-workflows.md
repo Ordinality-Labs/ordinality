@@ -44,7 +44,10 @@ history or Git moves.
 - `--timeout <duration>`: maximum wall-clock runtime for the child command,
   supporting `s`, `m`, and `h` units (for example `30s`, `15m`, `2h`).
 - `--on-scope-violation <mode>`: action when the run ends with out-of-scope
-  edits (`revert` or `keep`; defaults to configured preference or `revert`).
+  edits (`revert`, `keep`, or `prompt`; defaults to configured preference or
+  `revert`). In `prompt` mode on an interactive terminal, `ord agent` prompts
+  to approve under the local device key, revert, or keep on disk (falling back
+  to `revert` when non-interactive).
 - `--scope <glob>`: allowed repository-relative path glob (repeatable; defaults
   to configured preference or `**`).
 - `--deny-path <glob>`: denied repository-relative path glob that overrides
@@ -217,21 +220,66 @@ explicit CLI deny rule, combine `--profile`, `--no-default-deny`, and
 $ ord agent --profile backend --no-default-deny --deny-path "src/secrets/**" -- ./run-migration.sh
 ```
 
+### Comparing competing runs and promoting a winner
+
+When running parallel or repeated agent attempts on the same task, compare two
+or more runs side by side without modifying `.ord/` or the working copy, then
+promote the winning attempt with a forward Device-signed `OP_RESTORE` (and
+optional Device-signed `SAVE` revision):
+
+```console
+$ ord agent compare <run-a> <run-b>
+$ ord agent compare <run-a> <run-b> --stat --patch --path src/
+$ ord agent compare <run-a> <run-b> --json
+$ ord agent promote <run-a> --dry-run
+$ ord agent promote <run-a> --save -m "Adopt winning fix" --discard <run-b>
+```
+
+`ord agent compare` resolves each run's actual workspace working-copy tree
+(including runs executed in linked secondary workspaces), reports base-view
+alignment, separates shared paths from per-run unique paths, and emits
+deterministic `ordinality.cli.v1` JSON when `--json` is passed. `ord agent promote`
+refuses active or dead runs, keeps all losing runs intact in the signed
+operation log (recording `--discard` only in local `.ord/runs/<run_id>/metadata`),
+automatically removes ephemeral workspaces created by `ord agent --isolated`
+for the promoted and `--discard` runs (unless `--keep-workspaces` is passed),
+and never deletes user-managed workspaces created with `ord workspace add`.
+
 ---
 
 ## 3. Parallel runs with linked workspaces
 
 A single working copy can only hold one set of edits at a time. To run multiple
 coding agents in parallel against the same repository without lock contention
-or mixed attribution, create secondary linked workspaces with `ord workspace`.
+or mixed attribution, either pass `--isolated` directly to `ord agent` or
+create persistent linked workspaces with `ord workspace`.
 
 Each workspace keeps its own working-copy lock and state (`wc-state`,
 `wc-rev`, `checkout-pending`) while sharing the primary repository's object
 store (`.ord/objects`), signed operation log (`.ord/oplog`), signers, and run
-records. In a colocated Git repository, `ord workspace add` also creates or
-attaches a linked Git worktree.
+records. In a colocated Git repository, both `ord agent --isolated` and
+`ord workspace add` also create or attach a linked Git worktree.
 
-### Creating and listing workspaces
+### Single-flag isolated runs
+
+For one-off or competing agent attempts, pass `--isolated` to provision a
+managed ephemeral workspace under `.ord/agent-workspaces/<name>`, execute the
+agent inside it, and leave your primary working copy untouched:
+
+```console
+$ ord agent --isolated --name attempt-a -- ./run-agent-a.sh
+$ ord agent --isolated --workspace exp-b --base @- --name attempt-b -- ./run-agent-b.sh
+$ ord agent compare <run-a> <run-b>
+$ ord agent promote <run-a> --save -m "Adopt winning fix" --discard <run-b>
+```
+
+When `ord agent promote` succeeds, it automatically removes the ephemeral
+workspaces belonging to the promoted run and any `--discard` runs (pass
+`--keep-workspaces` to retain them, or `--dry-run` to preview what will be
+removed). Manually created `ord workspace add` workspaces are never removed
+automatically.
+
+### Creating and listing persistent workspaces
 
 ```console
 $ ord workspace add ../agent-docs --name docs
@@ -324,15 +372,51 @@ $ ord undo --run <run-prefix> --yes
 
 ## 5. Connecting MCP clients (`ord-mcp` stdio sidecar)
 
-If your coding client supports the Model Context Protocol (MCP), build and run
+If your coding client supports the Model Context Protocol (MCP), install and run
 the standalone `ord-mcp` stdio sidecar (`sidecars/ord-mcp/`) instead of wrapping
 raw shell commands. `ord-mcp` invokes `ord -C <repo> --lock-timeout <duration>
 --no-pager --json` over the `ordinality.cli.v1` contract, exposes typed JSON
 Schemas with MCP safety annotations (`readOnlyHint`, `destructiveHint`,
-`idempotentHint`), and propagates `ORD_AGENT_RUN`, `ORD_AGENT_KEY`, and
-`ORD_NON_INTERACTIVE=1` to child `ord` processes.
+`idempotentHint`, `openWorldHint`), provides read-only MCP resources
+(`ord://context`, `ord://status`, `ord://branches`, `ord://conflicts`,
+`ord://agent/policy`, `ord://log/recent`) and guided workflow prompts
+(`resolve_conflicts`, `review_agent_run`, `check_pr_readiness`), and propagates
+`ORD_AGENT_RUN`, `ORD_AGENT_KEY`, and `ORD_NON_INTERACTIVE=1` to child `ord`
+processes.
 
-Build the sidecar from source:
+### Installing `ord-mcp`
+
+Prebuilt binaries are published alongside `ord` for Linux, macOS, and Windows:
+
+- **Homebrew (macOS and Linux)** — `ord-mcp` is installed automatically with the
+  `ordinality` formula:
+
+  ```console
+  $ brew install Ordinality-Labs/tap/ordinality
+  ```
+
+- **Shell installer (Linux and macOS)**:
+
+  ```console
+  $ ./scripts/install-ord.sh --with-mcp
+  ```
+
+- **PowerShell installer (Windows)**:
+
+  ```powershell
+  pwsh scripts/install-ord.ps1 -WithMcp
+  ```
+
+- **GitHub Releases**: download the matching `ord-mcp-<tag>-<target>.tar.gz` or
+  `.zip` archive and verify its checksum against `SHA256SUMS`.
+
+Verify the installed binary:
+
+```console
+$ ord-mcp --version --json
+```
+
+If you prefer to build the sidecar from source:
 
 ```console
 $ cargo build --release --manifest-path sidecars/ord-mcp/Cargo.toml

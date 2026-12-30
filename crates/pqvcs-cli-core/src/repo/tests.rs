@@ -1,6 +1,12 @@
+use super::{
+    dir_flush_log, fs, io, lock_would_block_hook, normalize_cwd, owner_is_trusted, read_config,
+    resolve_lock_wait, CliError, Config, Cow, Duration, HashAlgorithm, LockMode, Path, PathBuf,
+    Profile, Repo, DEFAULT_AUTO_PACK_LOOSE_BYTES, DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
+    DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_HOOK_TIMEOUT_SECONDS, DEFAULT_MAX_NEW_FILE_SIZE,
+    MAX_CONFIG_LEN,
+};
 #[cfg(windows)]
-use super::owner_tests::{current_token_is_admin_member, owner_sid_is};
-use super::*;
+use super::{open_dir_handle, owner_tests::owner_sid_is, probe_repo_dir_with, WindowsOwnerChecker};
 use crate::wc::portable::Normalization;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -72,7 +78,6 @@ fn read_config_accepts_the_size_cap_and_refuses_one_byte_more() {
     assert_eq!(padded.len(), usize::try_from(MAX_CONFIG_LEN).unwrap());
     fs::write(&path, &padded).unwrap();
     assert_eq!(read_config(&path).unwrap(), sample());
-
     fs::write(
         &path,
         padded.replace("max_new_file_size = 0", "max_new_file_size = 00"),
@@ -97,7 +102,6 @@ fn windows_owner_rule_accepts_exact_user_or_enabled_admin_only() {
             Ok(value)
         }
     };
-
     assert!(owner_is_trusted(true, false, member(false)).unwrap());
     assert_eq!(calls.get(), 0, "exact-user ownership needs no token query");
     assert!(owner_is_trusted(false, true, member(true)).unwrap());
@@ -106,7 +110,6 @@ fn windows_owner_rule_accepts_exact_user_or_enabled_admin_only() {
     assert_eq!(calls.get(), 2);
     assert!(!owner_is_trusted(false, false, member(true)).unwrap());
     assert_eq!(calls.get(), 2, "other owners need no token query");
-
     let error =
         owner_is_trusted(false, true, || Err(io::Error::other("token query failed"))).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Other);
@@ -118,7 +121,6 @@ fn cached_owner_check_evaluates_admin_membership_at_most_once() {
 
     let calls = Cell::new(0);
     let mut cache = LazyAdminCache::new();
-
     // User-owned and untrusted entries never query token membership.
     assert!(cache
         .is_trusted(&"user", &"user", || Ok("admins"), |_| unreachable!())
@@ -206,7 +208,7 @@ fn discovery_refuses_a_parent_repository_owned_by_another_user() {
         LockMode::Write,
         Some(Duration::ZERO),
         None,
-        |path, meta| require_owner(path, meta, uid),
+        |path, meta| super::require_owner(path, meta, uid),
     );
     assert!(matches!(
         result,
@@ -256,7 +258,7 @@ fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
         ord.join("oplog"),
     ];
     for path in &paths {
-        if let Err(error) = set_owner(path, administrators) {
+        if let Err(error) = super::set_owner(path, administrators) {
             println!(
                 "SKIP administrators ownership: cannot assign BUILTIN\\Administrators to {} without elevation: {error}",
                 path.display()
@@ -272,7 +274,7 @@ fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
         );
     }
 
-    let admin_member = current_token_is_admin_member().unwrap();
+    let admin_member = super::owner_tests::current_token_is_admin_member().unwrap();
     let open = Repo::open(&dir.0, LockMode::Read);
     if admin_member {
         let repo = open.unwrap();
@@ -706,14 +708,14 @@ fn open_succeeds_from_a_relative_path() {
     let cwd = std::env::current_dir().unwrap();
     let depth = cwd
         .components()
-        .filter(|c| matches!(c, Component::Normal(_)))
+        .filter(|c| matches!(c, super::Component::Normal(_)))
         .count();
     let mut relative = PathBuf::new();
     for _ in 0..depth {
         relative.push("..");
     }
     for comp in nested.components() {
-        if let Component::Normal(part) = comp {
+        if let super::Component::Normal(part) = comp {
             relative.push(part);
         }
     }

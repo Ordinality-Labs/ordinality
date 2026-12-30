@@ -104,11 +104,7 @@ pub(super) fn report_local_metadata_dry_run(
     print_stdout(&out, ctx)
 }
 
-fn confirm_local_metadata_repair(
-    ctx: &RunContext,
-    yes: bool,
-    issues: &LocalMetadataReport,
-) -> Result<bool, CliError> {
+pub(super) fn local_metadata_repair_prompt(issues: &LocalMetadataReport) -> String {
     let items = issues.describe_items().join(", ");
     let mut warning = String::new();
     if issues.rebuilds_wc_state_from_scratch() {
@@ -146,9 +142,17 @@ fn confirm_local_metadata_repair(
             "\nWarning: removing damaged or stray entries under .ord/shelves/ drops any unrecoverable legacy shelf manifests.",
         );
     }
-    let prompt = format!(
+    format!(
         "Repair will back up .ord and rebuild damaged local working-copy metadata ({items}).{warning}\nProceed? [y/N] "
-    );
+    )
+}
+
+fn confirm_local_metadata_repair(
+    ctx: &RunContext,
+    yes: bool,
+    issues: &LocalMetadataReport,
+) -> Result<bool, CliError> {
+    let prompt = local_metadata_repair_prompt(issues);
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let mut output = ctx.stdout_writer();

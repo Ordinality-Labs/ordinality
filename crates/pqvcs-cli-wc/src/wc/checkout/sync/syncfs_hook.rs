@@ -9,6 +9,7 @@ struct State {
     calls: usize,
     fail_on_call: Option<(usize, Option<i32>)>,
     wave_limits: Option<(usize, usize)>,
+    on_call: Option<Box<dyn FnMut(usize)>>,
 }
 
 thread_local! {
@@ -17,6 +18,15 @@ thread_local! {
 
 pub(crate) fn reset() {
     STATE.with(|s| *s.borrow_mut() = State::default());
+}
+
+pub(crate) fn set_on_call<F>(callback: F)
+where
+    F: FnMut(usize) + 'static,
+{
+    STATE.with(|s| {
+        s.borrow_mut().on_call = Some(Box::new(callback));
+    });
 }
 
 pub(crate) fn set_wave_limits(limits: Option<(usize, usize)>) {
@@ -51,6 +61,7 @@ pub(crate) fn take_count() -> usize {
         let calls = state.calls;
         state.calls = 0;
         state.fail_on_call = None;
+        state.on_call = None;
         calls
     })
 }
@@ -60,6 +71,9 @@ pub(super) fn before_call() -> io::Result<()> {
         let mut state = s.borrow_mut();
         let current = state.calls;
         state.calls = state.calls.saturating_add(1);
+        if let Some(callback) = state.on_call.as_mut() {
+            callback(current);
+        }
         if let Some((target, errno)) = state.fail_on_call
             && target == current
         {

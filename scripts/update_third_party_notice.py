@@ -181,13 +181,39 @@ def generate(metadata: dict) -> str:
     return "\n".join(lines)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="fail if NOTICE differs from the generated text")
-    args = parser.parse_args()
+def load_metadata(metadata_path: str | None) -> dict:
+    if metadata_path is not None:
+        path = Path(metadata_path)
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SystemExit(f"failed to load cargo metadata from {path}: {exc}") from exc
+
+    offline = subprocess.run(
+        ["cargo", "metadata", "--locked", "--format-version", "1", "--offline"],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if offline.returncode == 0:
+        return json.loads(offline.stdout)
 
     subprocess.run(["cargo", "fetch", "--locked"], cwd=ROOT, check=True)
-    metadata = cargo_json("metadata", "--locked", "--format-version", "1")
+    return cargo_json("metadata", "--locked", "--format-version", "1")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="fail if NOTICE differs from the generated text")
+    parser.add_argument(
+        "--metadata-path",
+        default=None,
+        help="optional path to precomputed default-feature `cargo metadata --locked --format-version 1` JSON",
+    )
+    args = parser.parse_args(argv)
+
+    metadata = load_metadata(args.metadata_path)
     generated = generate(metadata)
 
     if args.check:

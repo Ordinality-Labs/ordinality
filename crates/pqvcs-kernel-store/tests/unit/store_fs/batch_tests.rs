@@ -525,7 +525,7 @@ fn batch_finish_small_rename_failure_cleans_every_unrenamed_temp_file() {
             objects.push((id, encoded));
         }
 
-        fs::create_dir(store.object_path(&objects[failing].0)).unwrap();
+        fs::create_dir_all(store.object_path(&objects[failing].0)).unwrap();
         synced::take();
         syncfs_hook::reset();
         sync_data_hook::reset();
@@ -561,7 +561,7 @@ fn batch_reads_do_not_block_during_concurrent_stage_io() {
     let committed_bytes = encoded_blob(b"already-committed-object");
     let committed_id = store.put(&committed_bytes).unwrap();
 
-    let batch = store.batch();
+    let batch = store.batch_with_pack_config(pqvcs_kernel_store::BatchPackConfig::DISABLED);
     let staged_bytes = encoded_blob(b"already-staged-object");
     let staged_id = batch.put(&staged_bytes).unwrap();
     let slow_bytes = encoded_blob(b"slow-staging-object");
@@ -610,7 +610,7 @@ fn batch_reads_do_not_block_during_concurrent_stage_io() {
 fn batch_concurrent_duplicate_put_deduplicates_and_removes_extra_temp() {
     let dir = TestDir::new("fs-batch-concurrent-dedup");
     let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-    let batch = store.batch();
+    let batch = store.batch_with_pack_config(pqvcs_kernel_store::BatchPackConfig::DISABLED);
     let encoded = encoded_blob(b"concurrent-duplicate-object");
     let expected_id = ObjectId::of_encoded(HashAlgorithm::Sha384, &encoded);
 

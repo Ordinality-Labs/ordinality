@@ -412,6 +412,22 @@ pub(crate) fn verify_tlog_proof_json(
     )
 }
 
+/// Verifies a `ordinality.tlog-proof.v1` JSON document embedded in a `.pqbundle`
+/// for cryptographic self-consistency (checkpoint signature, Merkle inclusion,
+/// and statement binding) when the caller did not pin `--tlog-key` or `--tlog-root`.
+pub(crate) fn verify_tlog_proof_json_unpinned(
+    text: &str,
+    sig_bytes: &[u8],
+) -> Result<VerifiedTlogProof, ToolError> {
+    verify_tlog_proof_json_with_mode(
+        text,
+        sig_bytes,
+        None,
+        None,
+        TlogTrustMode::AllowUnpinnedOnlineSubmission,
+    )
+}
+
 fn check_pinned_log_key(
     pinned_log_key: Option<&KeyId>,
     log_key_id: &KeyId,
@@ -796,7 +812,7 @@ pub fn render_tlog_proof_json(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{verify_tlog_proof_file, verify_tlog_proof_json, Path};
 
     #[test]
     fn offline_tlog_verification_requires_pinned_trust_anchor() {

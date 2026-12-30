@@ -138,8 +138,8 @@ fn random_request_id(prefix: &str) -> Result<Vec<u8>, CliError> {
     Ok(format!("{prefix}-{}", hex::encode(nonce)).into_bytes())
 }
 
-fn load_transport_profile(repo: &Repo) -> Result<ClientTransportProfile, CliError> {
-    let path = repo.dir().join(TRANSPORT_PROFILE_FILE);
+fn load_transport_profile_from_dir(repo_dir: &Path) -> Result<ClientTransportProfile, CliError> {
+    let path = repo_dir.join(TRANSPORT_PROFILE_FILE);
     let bytes = read_bounded(&path, MAX_TRANSPORT_FILE_BYTES).map_err(|_| {
         hosted_error(
             "no hosted transport profile installed; enroll with `ord hosted enroll --from-bundle <bundle> --approve-digest <digest>`",
@@ -149,6 +149,10 @@ fn load_transport_profile(repo: &Repo) -> Result<ClientTransportProfile, CliErro
         .map_err(|_| hosted_error("hosted transport profile is not valid UTF-8"))?;
     ClientTransportProfile::decode_text(text)
         .map_err(|error| hosted_error(&format!("invalid hosted transport profile: {error}")))
+}
+
+fn load_transport_profile(repo: &Repo) -> Result<ClientTransportProfile, CliError> {
+    load_transport_profile_from_dir(repo.dir())
 }
 
 fn resolve_credentials_path(
@@ -172,8 +176,8 @@ fn resolve_credentials_path(
     ))
 }
 
-fn build_hosted_client(
-    repo: &Repo,
+fn build_hosted_client_from_dir(
+    repo_dir: &Path,
     pin: &LocalEnrollmentPin,
     transfer: TransferKind,
     explicit_creds: Option<&PathBuf>,
@@ -183,7 +187,7 @@ fn build_hosted_client(
     if !pin.transfer_permitted(transfer) {
         return Err(transport_error(TransportError::SyncDisabled));
     }
-    let profile = load_transport_profile(repo)?;
+    let profile = load_transport_profile_from_dir(repo_dir)?;
     let creds_path = resolve_credentials_path(explicit_creds, &profile, ctx)?;
     let creds_bytes = read_bounded(&creds_path, MAX_CREDENTIALS_FILE_BYTES)?;
     let creds_text = std::str::from_utf8(&creds_bytes)
@@ -191,6 +195,16 @@ fn build_hosted_client(
     let creds = ClientCredentials::decode_text(creds_text)
         .map_err(|error| hosted_error(&format!("invalid client credentials: {error}")))?;
     HostedClient::from_profile_and_credentials(&profile, &creds).map_err(transport_error)
+}
+
+fn build_hosted_client(
+    repo: &Repo,
+    pin: &LocalEnrollmentPin,
+    transfer: TransferKind,
+    explicit_creds: Option<&PathBuf>,
+    ctx: &RunContext,
+) -> Result<HostedClient, CliError> {
+    build_hosted_client_from_dir(repo.dir(), pin, transfer, explicit_creds, ctx)
 }
 
 fn transport_error(error: TransportError) -> CliError {
@@ -314,28 +328,51 @@ fn proof_file_name(path: &Path) -> String {
         .to_owned()
 }
 
+fn upload_proof_archive(
+    client: &HostedClient,
+    pin: &LocalEnrollmentPin,
+    request: HostedRequest,
+    timeout: Duration,
+    _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+) -> Result<pqvcs_hosted_net::HostedResponse, CliError> {
+    client
+        .exchange_permitted(pin, TransferKind::EvidenceRetention, request, timeout)
+        .map_err(transport_error)
+}
+
 /// Executes `ord hosted proof-push`.
 pub(crate) fn proof_push(
-    repo: &Repo,
+    repo: Repo,
     args: &ProofPushArgs,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
     let mut progress = ProgressReporter::new(ctx);
+    progress.phase("loading hosted enrollment...");
+    let repo_dir = repo.dir().to_path_buf();
+    let pin = read_pin(&repo)?;
+    // Release the repository lock before interactive approval prompting and
+    // remote network I/O so concurrent `ord` commands do not block.
+    drop(repo);
+    let proof_path = ctx.resolve_external(&args.proof);
+    let name = proof_file_name(&proof_path);
+    let details = format!(
+        "proof: {name}, target: {}",
+        String::from_utf8_lossy(&pin.preview.scope.target),
+    );
+    let approval =
+        ctx.authorize_remote_action(Some(&repo_dir), "ord hosted proof-push", &details)?;
     progress.phase("loading hosted credentials...");
-    let pin = read_pin(repo)?;
-    let client = build_hosted_client(
-        repo,
+    let client = build_hosted_client_from_dir(
+        &repo_dir,
         &pin,
         TransferKind::EvidenceRetention,
         args.credentials.as_ref(),
         ctx,
     )?;
     progress.phase("preparing proof bundle...");
-    let proof_path = ctx.resolve_external(&args.proof);
     let proof_bytes = read_bounded(&proof_path, MAX_PROOF_PUSH_BYTES)?;
     change_proof::decode(&proof_bytes)
         .map_err(|error| hosted_error(&format!("invalid .ocp proof bundle: {error}")))?;
-    let name = proof_file_name(&proof_path);
     let (payload, proof_id) = encode_proof_archive_payload(&pin, &name, &proof_bytes)?;
     let request = HostedRequest {
         scope: wire_scope_from_pin(&pin)?,
@@ -345,14 +382,13 @@ pub(crate) fn proof_push(
         payload,
     };
     progress.phase("uploading proof to hosted appliance...");
-    let response = client
-        .exchange_permitted(
-            &pin,
-            TransferKind::EvidenceRetention,
-            request,
-            Duration::from_millis(args.timeout_ms),
-        )
-        .map_err(transport_error)?;
+    let response = upload_proof_archive(
+        &client,
+        &pin,
+        request,
+        Duration::from_millis(args.timeout_ms),
+        &approval,
+    )?;
     progress.finish();
     if !matches!(
         response.outcome.as_str(),
@@ -849,49 +885,4 @@ fn sync_status_text(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::term::{strip_ansi, Style};
-
-    #[test]
-    fn proof_push_text_escapes_fields_and_preserves_strip_ansi_parity() {
-        let plain = proof_push_text(
-            "proof-\x1b[31mname.ocp",
-            [0xaa; 48],
-            "host-accepted",
-            [0xbb; 48],
-            Style::plain(),
-        );
-        let colored = proof_push_text(
-            "proof-\x1b[31mname.ocp",
-            [0xaa; 48],
-            "host-accepted",
-            [0xbb; 48],
-            Style::colored(),
-        );
-        assert!(!plain.contains('\x1b'));
-        assert!(colored.contains('\x1b'));
-        assert_eq!(strip_ansi(&colored), plain);
-        assert!(plain.contains("proof-\\x1b[31mname.ocp"));
-        assert!(plain.contains(&hex::encode([0xaa; 48])));
-        assert!(plain.contains(&hex::encode([0xbb; 48])));
-    }
-
-    #[test]
-    fn sync_status_text_styles_all_sync_states_and_preserves_strip_ansi_parity() {
-        for state in [
-            "in-sync",
-            "update-available",
-            "local-only",
-            "no-policy-published",
-        ] {
-            let plain = sync_status_text(true, "host-accepted\x1b[1m", state, Style::plain());
-            let colored = sync_status_text(true, "host-accepted\x1b[1m", state, Style::colored());
-            assert!(!plain.contains('\x1b'));
-            assert!(colored.contains('\x1b'));
-            assert_eq!(strip_ansi(&colored), plain);
-            assert!(plain.contains("remote_outcome = host-accepted\\x1b[1m\n"));
-            assert!(plain.contains(&format!("policy_sync = {state}\n")));
-        }
-    }
-}
+mod tests;

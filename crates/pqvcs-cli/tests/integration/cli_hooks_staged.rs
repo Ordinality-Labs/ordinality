@@ -175,7 +175,7 @@ mod unix_tests {
         let ctx = ord.run_context();
         let key_store = KeyStore::file(ord.key_dir());
         let patch_args = SaveArgs {
-            message: Some("patch save hunk 1".to_owned()),
+            message: (Some("patch save hunk 1".to_owned())).into(),
             include: Vec::new(),
             allow_empty: false,
             no_verify: false,

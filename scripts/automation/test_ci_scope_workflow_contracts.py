@@ -24,12 +24,14 @@ from ci_scope_test_support import (
     parse_kv,
 )
 from ci_scope_macos_contracts_test import CiScopeMacosContractsMixin
+from ci_scope_site_test import SiteCiScopeMixin
 from ci_scope_workflow_actions_test import CiScopeWorkflowActionsMixin
 
 
 class CiScopeWorkflowContractsTest(
     CiScopeToolchainContractsMixin,
     CiScopeMacosContractsMixin,
+    SiteCiScopeMixin,
     CiScopeWorkflowActionsMixin,
     CiScopeTestBase,
 ):
@@ -151,7 +153,7 @@ class CiScopeWorkflowContractsTest(
                     expected_save_if += " && steps.prune_target_cache.outputs.should_save == 'true'"
                 self.assertEqual(save_if, expected_save_if)
 
-        for ro_job in ("windows_pr_core_build", "windows_e5"):
+        for ro_job in ("windows_pr_core_build", "windows_e5", "macos_pr_core_build"):
             with self.subTest(read_only_prune_job=ro_job):
                 ro_body = self._extract_check_workflow_job_body(workflow_text, ro_job)
                 for needle in (
@@ -192,7 +194,7 @@ class CiScopeWorkflowContractsTest(
         )
         self.assertNotIn("actions: write", dry_run_body)
         self.assertIn(
-            "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --dry-run --buildkit-max-mib 1024",
+            "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --dry-run --buildkit-max-mib 0",
             dry_run_body,
         )
 
@@ -209,7 +211,7 @@ class CiScopeWorkflowContractsTest(
         self.assertIn("cancel-in-progress: false", live_prune_body)
         self.assertIn("EXPECTED_HEAD: ${{ github.sha }}", live_prune_body)
         self.assertIn(
-            'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 1024',
+            'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 0',
             live_prune_body,
         )
 
@@ -235,7 +237,7 @@ class CiScopeWorkflowContractsTest(
             ("bench_plus_sidecar_manifest", ["crates/pqvcs-bench/src/lib.rs", "sidecars/sentry-telemetry/Cargo.toml"], False, False, False, False),
             ("bench_plus_sidecar_lock", ["crates/pqvcs-bench/src/lib.rs", "sidecars/sentry-telemetry/Cargo.lock"], False, False, False, False),
             ("bench_plus_sidecar_src", ["crates/pqvcs-bench/src/lib.rs", "sidecars/sentry-telemetry/src/main.rs"], False, False, False, False),
-            ("sim_tests_plus_ci_scope_fails_closed", ["crates/pqvcs-server-sim/tests/pr545.rs", "scripts/ci-scope.sh"], True, True, True, True),
+            ("sim_tests_plus_ci_scope_fails_closed", ["crates/pqvcs-server-sim/tests/pr545.rs", "scripts/ci_scope_graph.py"], True, True, True, True),
         )
         for label, rel_paths, exp_fault, exp_no_default, exp_e5, exp_doctest in cases:
             expected = expected_check_outputs(
@@ -243,7 +245,7 @@ class CiScopeWorkflowContractsTest(
                 False,
                 sign_action=any(
                     p.startswith(("crates/pqvcs-sign/", "crates/pqvcs-kernel/"))
-                    or p == "scripts/ci-scope.sh"
+                    or p == "scripts/ci_scope_graph.py"
                     for p in rel_paths
                 ),
                 fault=exp_fault,
@@ -372,15 +374,11 @@ class CiScopeWorkflowContractsTest(
             self.assertEqual(
                 parse_kv(graph_ok.stdout),
                 {
-                    "fault": "false",
-                    "no_default": "false",
-                    "e5": "false",
-                    "doctest": "false",
-                    "sign_action": "false",
-                    "verify_proof_action": "false",
-                    "ord_tui": "false",
-                    "vscode_extension": "false",
-                    "appliance_container": "false",
+                    "fault": "false", "no_default": "false", "e5": "false", "doctest": "false",
+                    "sign_action": "false", "verify_proof_action": "false",
+                    "ord_tui": "false", "ord_mcp": "false", "vscode_extension": "false", "appliance_container": "false",
+                    "static_clippy_packages": "pqvcs-bench", "no_default_clippy": "false",
+                    "sign_https_clippy": "false", "firewall_provenance_clippy": "false",
                 },
             )
 
@@ -569,6 +567,7 @@ class CiScopeWorkflowContractsTest(
         linux_rust_static_script_paths = (
             "scripts/check_fmt.py", "scripts/test_check_fmt.py",
             "scripts/check-feature-parity.py", "scripts/check_feature_parity.py", "scripts/test_check_feature_parity.py",
+            "scripts/update-third-party-notice.py", "scripts/update_third_party_notice.py",
         )
 
         # Empty diff must fail open to static_scripts=true, linux_rust_static=true, cli_smoke=true, conformance_static=true, docs_static=true, and binary_replay=true as well.
@@ -826,23 +825,13 @@ class CiScopeWorkflowContractsTest(
                     {
                         k: unknown_out[k]
                         for k in (
-                            "rust",
-                            "linux_rust",
-                            "windows_rust",
-                            "macos_rust",
-                            "macos_specific",
-                            "static_scripts",
-                            "tier",
-                            "affected_crates",
+                            "rust", "linux_rust", "windows_rust", "macos_rust",
+                            "macos_specific", "static_scripts", "automation", "tier", "affected_crates",
                         )
                     },
                     {
-                        "rust": "true",
-                        "linux_rust": "true",
-                        "windows_rust": "true",
-                        "macos_rust": "true",
-                        "macos_specific": "false",
-                        "static_scripts": "false",
+                        "rust": "true", "linux_rust": "true", "windows_rust": "true", "macos_rust": "true",
+                        "macos_specific": "false", "static_scripts": "false", "automation": "true",
                         "tier": "high-risk-core",
                         "affected_crates": "",
                     },

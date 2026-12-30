@@ -1,15 +1,42 @@
 //! Unit tests for `ord fix` formatter execution, caching, and error handling.
 
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use pqvcs_cli_core::prefs::{
     FixToolConfig, FixToolField, LayeredPreferences, PrefKey, Preferences,
 };
-#[cfg(unix)]
 use pqvcs_kernel::hash::HashAlgorithm;
 
-use super::runner::expand_tool_argv;
-#[cfg(unix)]
-use super::runner::{FormatterCache, ToolRunOutcome};
+use super::runner::{expand_tool_argv, FormatterCache, ToolRunOutcome};
 use super::{is_binary_or_non_utf8, matching_tools, select_tools};
+use crate::env::EnvGuard;
+
+static FIX_TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(label: &str) -> Self {
+        let n = FIX_TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = crate::test_tmp::executable_root()
+            .join(format!("ord-fix-unit-{label}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 #[test]
 fn prefs_layering_and_validation_for_fix_tools() {
@@ -257,5 +284,295 @@ fn formatter_runner_passes_normalized_leading_hyphen_path() {
             assert_eq!(out, b"./--inert-flag-test.txt\n");
         }
         other => panic!("expected success, got {other:?}"),
+    }
+}
+
+#[test]
+fn formatter_resolves_relative_path_against_work_dir() {
+    let dir = TestDir::new("rel-work-dir");
+    let scripts = dir.path().join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+
+    #[cfg(unix)]
+    let script_arg = {
+        use std::os::unix::fs::PermissionsExt;
+        let script = scripts.join("fmt.sh");
+        fs::write(&script, "#!/bin/sh\nprintf '%s:' \"$1\"\nexec tr a-z A-Z\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        "./scripts/fmt.sh"
+    };
+    #[cfg(windows)]
+    let script_arg = {
+        let script = scripts.join("fmt.cmd");
+        fs::write(
+            &script,
+            "@echo off\r\nif not \"%~1\"==\"\" echo %~1\r\nfindstr \"^\"\r\n",
+        )
+        .unwrap();
+        "./scripts/fmt.cmd"
+    };
+
+    let tool = FixToolConfig {
+        name: "local".to_owned(),
+        command: vec![script_arg.to_owned(), "$path".to_owned()],
+        patterns: vec![b"**/*.txt".to_vec()],
+        enabled: true,
+    };
+    let mut cache = FormatterCache::new();
+    let outcome = cache.run_tool(
+        &tool,
+        "sub/a.txt",
+        b"hello\r\n",
+        HashAlgorithm::Sha384,
+        dir.path(),
+    );
+
+    match outcome {
+        ToolRunOutcome::Success(out) => {
+            let text = String::from_utf8(out).unwrap();
+            #[cfg(unix)]
+            assert_eq!(text, "sub/a.txt:HELLO\r\n");
+            #[cfg(windows)]
+            {
+                assert!(text.contains("sub/a.txt"), "unexpected output: {text:?}");
+                assert!(text.contains("hello"), "unexpected output: {text:?}");
+            }
+        }
+        other => panic!("expected success, got {other:?}"),
+    }
+}
+
+#[test]
+fn formatter_honors_env_guard_path_override() {
+    let dir = TestDir::new("env-guard-path");
+    let bin = dir.path().join("bin");
+    let empty_bin = dir.path().join("empty-bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&empty_bin).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script = bin.join("ord-test-env-fmt");
+        fs::write(
+            &script,
+            "#!/bin/sh\nwhile IFS= read -r line; do printf 'env:%s\\n' \"$line\"; done\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        fs::write(
+            bin.join("ord-test-env-fmt.cmd"),
+            "@echo off\r\necho from-env-guard\r\nfindstr \"^\"\r\n",
+        )
+        .unwrap();
+    }
+
+    let tool = FixToolConfig {
+        name: "envfmt".to_owned(),
+        command: vec!["ord-test-env-fmt".to_owned()],
+        patterns: vec![b"**/*.txt".to_vec()],
+        enabled: true,
+    };
+
+    {
+        let mut env = EnvGuard::new();
+        #[cfg(unix)]
+        env.set("PATH", &bin);
+        #[cfg(windows)]
+        {
+            let existing = std::env::var_os("PATH").unwrap_or_default();
+            let mut entries = vec![bin.clone()];
+            entries.extend(std::env::split_paths(&existing));
+            env.set("PATH", std::env::join_paths(entries).unwrap());
+            env.set("PATHEXT", ".CMD;.BAT;.EXE");
+        }
+
+        let mut cache = FormatterCache::new();
+        let outcome = cache.run_tool(
+            &tool,
+            "a.txt",
+            b"hello\n",
+            HashAlgorithm::Sha384,
+            dir.path(),
+        );
+        match outcome {
+            ToolRunOutcome::Success(out) => {
+                let text = String::from_utf8(out).unwrap();
+                #[cfg(unix)]
+                assert_eq!(text, "env:hello\n");
+                #[cfg(windows)]
+                {
+                    assert!(
+                        text.contains("from-env-guard"),
+                        "unexpected output: {text:?}"
+                    );
+                    assert!(text.contains("hello"), "unexpected output: {text:?}");
+                }
+            }
+            other => panic!("expected success, got {other:?}"),
+        }
+    }
+
+    // Without `bin` on PATH, spawning the bare tool fails cleanly.
+    let mut env = EnvGuard::new();
+    env.set("PATH", &empty_bin);
+    let mut cache = FormatterCache::new();
+    let outcome = cache.run_tool(
+        &tool,
+        "a.txt",
+        b"hello\n",
+        HashAlgorithm::Sha384,
+        dir.path(),
+    );
+    match outcome {
+        ToolRunOutcome::Failed { exit_code, stderr } => {
+            assert_eq!(exit_code, None);
+            assert!(
+                stderr.contains("failed to spawn"),
+                "expected spawn error, got: {stderr:?}"
+            );
+        }
+        other => panic!("expected spawn failure, got {other:?}"),
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn formatter_runs_extensionless_cmd_and_bat_shims_on_path() {
+    let dir = TestDir::new("win-shims");
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+
+    // Include an extensionless POSIX sibling to verify PATHEXT selects `.cmd`.
+    fs::write(bin.join("myfmt"), "#!/bin/sh\nexit 1\n").unwrap();
+    fs::write(
+        bin.join("myfmt.cmd"),
+        "@echo off\r\necho from-cmd-shim\r\nfindstr \"^\"\r\n",
+    )
+    .unwrap();
+    fs::write(
+        bin.join("batfmt.bat"),
+        "@echo off\r\necho from-bat-shim\r\nfindstr \"^\"\r\n",
+    )
+    .unwrap();
+
+    let mut env = EnvGuard::new();
+    let existing = std::env::var_os("PATH").unwrap_or_default();
+    let mut entries = vec![bin];
+    entries.extend(std::env::split_paths(&existing));
+    env.set("PATH", std::env::join_paths(entries).unwrap());
+    env.set("PATHEXT", ".CMD;.BAT;.EXE");
+
+    let mut cache = FormatterCache::new();
+    let cmd_tool = FixToolConfig {
+        name: "cmdfmt".to_owned(),
+        command: vec!["myfmt".to_owned()],
+        patterns: vec![b"**/*.txt".to_vec()],
+        enabled: true,
+    };
+    match cache.run_tool(
+        &cmd_tool,
+        "a.txt",
+        b"hello-cmd\r\n",
+        HashAlgorithm::Sha384,
+        dir.path(),
+    ) {
+        ToolRunOutcome::Success(out) => {
+            let text = String::from_utf8(out).unwrap();
+            assert!(
+                text.contains("from-cmd-shim"),
+                "unexpected output: {text:?}"
+            );
+            assert!(text.contains("hello-cmd"), "unexpected output: {text:?}");
+        }
+        other => panic!("expected .cmd shim success, got {other:?}"),
+    }
+
+    let bat_tool = FixToolConfig {
+        name: "batfmt".to_owned(),
+        command: vec!["batfmt".to_owned()],
+        patterns: vec![b"**/*.txt".to_vec()],
+        enabled: true,
+    };
+    match cache.run_tool(
+        &bat_tool,
+        "b.txt",
+        b"hello-bat\r\n",
+        HashAlgorithm::Sha384,
+        dir.path(),
+    ) {
+        ToolRunOutcome::Success(out) => {
+            let text = String::from_utf8(out).unwrap();
+            assert!(
+                text.contains("from-bat-shim"),
+                "unexpected output: {text:?}"
+            );
+            assert!(text.contains("hello-bat"), "unexpected output: {text:?}");
+        }
+        other => panic!("expected .bat shim success, got {other:?}"),
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn formatter_runs_ps1_script_and_reports_missing_powershell() {
+    let dir = TestDir::new("win-ps1");
+    let scripts = dir.path().join("scripts");
+    let empty_bin = dir.path().join("empty-bin");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::create_dir_all(&empty_bin).unwrap();
+
+    fs::write(
+        scripts.join("fmt.ps1"),
+        "$text = [Console]::In.ReadToEnd()\r\n[Console]::Out.Write($text.ToUpperInvariant())\r\n",
+    )
+    .unwrap();
+
+    let tool = FixToolConfig {
+        name: "psfmt".to_owned(),
+        command: vec!["./scripts/fmt.ps1".to_owned()],
+        patterns: vec![b"**/*.txt".to_vec()],
+        enabled: true,
+    };
+
+    // With PowerShell on PATH, the relative `.ps1` formatter runs and transforms stdin.
+    let mut cache = FormatterCache::new();
+    match cache.run_tool(
+        &tool,
+        "a.txt",
+        b"hello\n",
+        HashAlgorithm::Sha384,
+        dir.path(),
+    ) {
+        ToolRunOutcome::Success(out) => assert_eq!(out, b"HELLO\n"),
+        other => panic!("expected .ps1 success, got {other:?}"),
+    }
+
+    // Without PowerShell on PATH, `command_for_script` error maps to `ToolRunOutcome::Failed`.
+    let mut env = EnvGuard::new();
+    env.set("PATH", &empty_bin);
+    let mut empty_cache = FormatterCache::new();
+    match empty_cache.run_tool(
+        &tool,
+        "a.txt",
+        b"hello\n",
+        HashAlgorithm::Sha384,
+        dir.path(),
+    ) {
+        ToolRunOutcome::Failed { exit_code, stderr } => {
+            assert_eq!(exit_code, None);
+            assert!(
+                stderr.contains("failed to spawn"),
+                "expected failed to spawn message, got: {stderr:?}"
+            );
+            assert!(
+                stderr.contains("pwsh") || stderr.contains("powershell"),
+                "expected PowerShell interpreter detail, got: {stderr:?}"
+            );
+        }
+        other => panic!("expected spawn failure without PowerShell, got {other:?}"),
     }
 }

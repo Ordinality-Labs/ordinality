@@ -1,20 +1,30 @@
 //! `ord sparse` subcommands for managing Git sparse-checkout in colocated
 //! repositories while preserving Ordinality's skip-worktree index tracking.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
+use std::fs;
 
 use clap::{Args, Subcommand};
 use pqvcs_cli_git::git::binary::Git;
 use pqvcs_cli_git::git::colocate::is_colocated;
-use pqvcs_cli_git::git::config::read_uncached;
+use pqvcs_cli_git::git::config::{read_uncached, GitConfig};
 use pqvcs_cli_git::git::index::sparse_paths;
+use pqvcs_cli_git::git::promisor::{
+    collect_promisor_entries_in_tree, fetch_promisor_oids, hydrate_promisor_entries, PromisorEntry,
+};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::open_index_read_only;
 use super::save::write_stdout;
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
 use crate::json;
-use crate::repo::LockMode;
+use crate::repo::{LockMode, Repo};
+use crate::wc::state::{fingerprint_of_metadata, mtime_ns, Entry, PathState, WcRecord, WcState};
 use crate::CliError;
 
 /// Stable schema tag for `ord sparse --json` payloads.
@@ -252,6 +262,136 @@ pub fn git_sparse(cmd: &SparseCommand, ctx: &RunContext) -> Result<(), CliError>
     sparse_with_prefix(cmd, ctx, "git sparse")
 }
 
+fn current_wc_tree(repo: &Repo) -> Result<Option<pqvcs_kernel::hash::ObjectId>, CliError> {
+    let idx = open_index_read_only(repo)?;
+    let Some(view_id) = idx.current_view() else {
+        return Ok(None);
+    };
+    let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
+    let wc_id = repo.workspace_working_copy(&view)?;
+    let change = Change::decode(&repo.store().get(wc_id)?).map_err(KernelError::from)?;
+    Ok(Some(change.tree))
+}
+
+fn path_matches_cone_dirs(path: &[u8], dirs: &[String], include_root_files: bool) -> bool {
+    if include_root_files && !path.contains(&b'/') {
+        return true;
+    }
+    for raw in dirs {
+        let trimmed = raw.trim_matches('/');
+        if trimmed.is_empty() {
+            return true;
+        }
+        let prefix = trimmed.as_bytes();
+        if path == prefix || (path.starts_with(prefix) && path.get(prefix.len()) == Some(&b'/')) {
+            return true;
+        }
+    }
+    false
+}
+
+fn dir_may_match_cone_dirs(dir: &[u8], dirs: &[String]) -> bool {
+    for raw in dirs {
+        let trimmed = raw.trim_matches('/');
+        if trimmed.is_empty() {
+            return true;
+        }
+        let prefix = trimmed.as_bytes();
+        if dir == prefix
+            || (dir.starts_with(prefix) && dir.get(prefix.len()) == Some(&b'/'))
+            || (prefix.starts_with(dir) && prefix.get(dir.len()) == Some(&b'/'))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn prefetch_promisor_for_sparse(
+    repo: &Repo,
+    git: &Git,
+    cfg: &GitConfig,
+    include_path: impl Fn(&[u8]) -> bool,
+    include_dir: impl Fn(&[u8]) -> bool,
+) -> Result<Option<pqvcs_kernel::hash::ObjectId>, CliError> {
+    if !cfg.is_partial_clone() {
+        return Ok(None);
+    }
+    let Some(tree_id) = current_wc_tree(repo)? else {
+        return Ok(None);
+    };
+    let entries =
+        collect_promisor_entries_in_tree(repo.store(), &tree_id, include_path, include_dir)?;
+    if !entries.is_empty() {
+        let oids: Vec<_> = entries.iter().map(|e| e.promisor.id.clone()).collect();
+        fetch_promisor_oids(git, cfg, &oids)?;
+    }
+    Ok(Some(tree_id))
+}
+
+fn hydrate_in_cone_promisor_entries(
+    repo: &Repo,
+    git: &Git,
+    cfg: &GitConfig,
+    tree_id: Option<&pqvcs_kernel::hash::ObjectId>,
+    skipped: &[Vec<u8>],
+    include_dir: impl Fn(&[u8]) -> bool,
+) -> Result<(), CliError> {
+    if !cfg.is_partial_clone() {
+        return Ok(());
+    }
+    let Some(tree_id) = tree_id else {
+        return Ok(());
+    };
+    let skipped_set: HashSet<&[u8]> = skipped.iter().map(Vec::as_slice).collect();
+    let entries: Vec<PromisorEntry> = collect_promisor_entries_in_tree(
+        repo.store(),
+        tree_id,
+        |path| !skipped_set.contains(path),
+        include_dir,
+    )?;
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let _replacements =
+        hydrate_promisor_entries(repo, repo.store(), git, cfg, Some(tree_id), &entries)?;
+
+    let mut wc_state = WcState::load(repo)?;
+    let mut updated = false;
+    for entry in &entries {
+        let rel = String::from_utf8_lossy(&entry.path);
+        let disk_path = repo
+            .root()
+            .join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        if let Ok(meta) = fs::symlink_metadata(&disk_path) {
+            let record = WcRecord {
+                state: PathState::Normal(Entry {
+                    kind: entry.kind,
+                    target: entry.target.clone(),
+                }),
+                size: meta.len(),
+                mtime_ns: mtime_ns(&meta),
+                fingerprint: fingerprint_of_metadata(&meta),
+            };
+            wc_state.records.insert(entry.path.clone(), record);
+            updated = true;
+        }
+    }
+    if updated {
+        wc_state.save(repo)?;
+    }
+    Ok(())
+}
+
+fn run_git_sparse(git: &Git, cfg: &GitConfig, args: &[&OsStr]) -> Result<(), CliError> {
+    if cfg.is_partial_clone() {
+        let _ = git.run_no_lazy_fetch(args, b"")?;
+    } else {
+        let _ = git.run(args, b"")?;
+    }
+    Ok(())
+}
+
 fn sparse_with_prefix(
     cmd: &SparseCommand,
     ctx: &RunContext,
@@ -277,6 +417,26 @@ fn sparse_with_prefix(
             validate_sparse_paths(&args.paths)?;
             let (repo, git) = open_colocated_git(ctx, LockMode::Write)?;
             ensure_worktree_config_isolation(&repo, &git)?;
+            let cfg = read_uncached(&git)?;
+            let tree_id = prefetch_promisor_for_sparse(
+                &repo,
+                &git,
+                &cfg,
+                |path| {
+                    if args.no_cone {
+                        true
+                    } else {
+                        path_matches_cone_dirs(path, &args.paths, true)
+                    }
+                },
+                |dir| {
+                    if args.no_cone {
+                        true
+                    } else {
+                        dir_may_match_cone_dirs(dir, &args.paths)
+                    }
+                },
+            )?;
             let mut git_args: Vec<&OsStr> = vec![OsStr::new("sparse-checkout"), OsStr::new("set")];
             if args.no_cone {
                 git_args.push(OsStr::new("--no-cone"));
@@ -285,7 +445,23 @@ fn sparse_with_prefix(
             for p in &args.paths {
                 git_args.push(OsStr::new(p.as_str()));
             }
-            let _ = git.run(&git_args, b"")?;
+            run_git_sparse(&git, &cfg, &git_args)?;
+            let updated_cfg = read_uncached(&git)?;
+            let skipped_bytes = sparse_paths(&git, &updated_cfg)?;
+            hydrate_in_cone_promisor_entries(
+                &repo,
+                &git,
+                &updated_cfg,
+                tree_id.as_ref(),
+                &skipped_bytes,
+                |dir| {
+                    if args.no_cone {
+                        true
+                    } else {
+                        dir_may_match_cone_dirs(dir, &args.paths)
+                    }
+                },
+            )?;
             let (enabled, patterns, skipped) = read_sparse_state(&git)?;
             let command = format!("{command_prefix} set");
             emit_sparse_output(ctx, &command, "set", enabled, &patterns, &skipped)
@@ -294,6 +470,14 @@ fn sparse_with_prefix(
             validate_sparse_paths(&args.paths)?;
             let (repo, git) = open_colocated_git(ctx, LockMode::Write)?;
             ensure_worktree_config_isolation(&repo, &git)?;
+            let cfg = read_uncached(&git)?;
+            let tree_id = prefetch_promisor_for_sparse(
+                &repo,
+                &git,
+                &cfg,
+                |path| path_matches_cone_dirs(path, &args.paths, false),
+                |dir| dir_may_match_cone_dirs(dir, &args.paths),
+            )?;
             let mut git_args: Vec<&OsStr> = vec![
                 OsStr::new("sparse-checkout"),
                 OsStr::new("add"),
@@ -302,7 +486,17 @@ fn sparse_with_prefix(
             for p in &args.paths {
                 git_args.push(OsStr::new(p.as_str()));
             }
-            let _ = git.run(&git_args, b"")?;
+            run_git_sparse(&git, &cfg, &git_args)?;
+            let updated_cfg = read_uncached(&git)?;
+            let skipped_bytes = sparse_paths(&git, &updated_cfg)?;
+            hydrate_in_cone_promisor_entries(
+                &repo,
+                &git,
+                &updated_cfg,
+                tree_id.as_ref(),
+                &skipped_bytes,
+                |_| true,
+            )?;
             let (enabled, patterns, skipped) = read_sparse_state(&git)?;
             let command = format!("{command_prefix} add");
             emit_sparse_output(ctx, &command, "add", enabled, &patterns, &skipped)
@@ -316,10 +510,29 @@ fn sparse_with_prefix(
         SparseCommand::Disable(_) => {
             let (repo, git) = open_colocated_git(ctx, LockMode::Write)?;
             ensure_worktree_config_isolation(&repo, &git)?;
-            let _ = git.run(&[OsStr::new("sparse-checkout"), OsStr::new("disable")], b"")?;
+            let cfg = read_uncached(&git)?;
+            let tree_id = prefetch_promisor_for_sparse(&repo, &git, &cfg, |_| true, |_| true)?;
+            run_git_sparse(
+                &git,
+                &cfg,
+                &[OsStr::new("sparse-checkout"), OsStr::new("disable")],
+            )?;
+            let updated_cfg = read_uncached(&git)?;
+            let skipped_bytes = sparse_paths(&git, &updated_cfg)?;
+            hydrate_in_cone_promisor_entries(
+                &repo,
+                &git,
+                &updated_cfg,
+                tree_id.as_ref(),
+                &skipped_bytes,
+                |_| true,
+            )?;
             let (enabled, patterns, skipped) = read_sparse_state(&git)?;
             let command = format!("{command_prefix} disable");
             emit_sparse_output(ctx, &command, "disable", enabled, &patterns, &skipped)
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

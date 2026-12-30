@@ -183,7 +183,7 @@ class CiScopeGhaEventsTest(CiScopeGhaMainPushMixin, CiScopeGhaEventsCancelledMix
         }
 
         # Under 300 files: classifies API response.
-        stub_output.write_text(".github/workflows/check.yml\t\n", encoding="utf-8")
+        stub_output.write_text("__META__|ahead|1||\n.github/workflows/check.yml\t\n", encoding="utf-8")
         under = self.run_gha_mode(repo, base_env)
         self.assertEqual(
             under,
@@ -198,7 +198,7 @@ class CiScopeGhaEventsTest(CiScopeGhaMainPushMixin, CiScopeGhaEventsCancelledMix
         )
 
         # Rename from Rust file to docs via previous_filename still triggers rust=true.
-        stub_output.write_text("docs/moved.md\tcrates/pqvcs-kernel/src/lib.rs\n", encoding="utf-8")
+        stub_output.write_text("__META__|ahead|1||\ndocs/moved.md\tcrates/pqvcs-kernel/src/lib.rs\n", encoding="utf-8")
         renamed = self.run_gha_mode(repo, base_env)
         self.assertEqual(
             renamed,
@@ -214,7 +214,7 @@ class CiScopeGhaEventsTest(CiScopeGhaMainPushMixin, CiScopeGhaEventsCancelledMix
 
         # Exactly 300 files hits compare ceiling and fails open.
         stub_output.write_text(
-            "".join(f"docs/file-{i}.md\t\n" for i in range(300)),
+            "__META__|ahead|300||\n" + "".join(f"docs/file-{i}.md\t\n" for i in range(300)),
             encoding="utf-8",
         )
         ceiling = self.run_gha_mode(repo, base_env)
@@ -936,16 +936,16 @@ class CiScopeGhaEventsTest(CiScopeGhaMainPushMixin, CiScopeGhaEventsCancelledMix
 
         # Split macOS leaf failures, Windows NoDefaultTests, and combined macOS+Windows failures.
         all_lanes = (
-            "rust", "linux_rust", "windows_rust", "macos_rust", "docs_static",
-            "fault", "no_default", "linux_fault", "linux_no_default",
-            "windows_fault", "windows_no_default", "macos_fault", "macos_no_default",
-            "e5", "doctest", "pulumi", "prototype_browser", "sentry_sidecar",
-            "sign_action", "verify_proof_action",
+            "rust", "linux_rust", "windows_rust", "macos_rust", "docs_static", "fault", "no_default", "linux_fault",
+            "linux_no_default", "windows_fault", "windows_no_default", "macos_fault", "macos_no_default", "e5",
+            "doctest", "pulumi", "prototype_browser", "sentry_sidecar", "sign_action", "verify_proof_action",
         )
         scoped_cases = (
             ("macos_clippy", ["check (macos clippy)", "check (macos apple silicon)"], {"rust", "macos_rust", "docs_static"}),
             ("macos_build", ["check (macos build)", "check (macos apple silicon)"], {"rust", "macos_rust", "docs_static"}),
             ("macos_shard", ["check (macos shard 1)", "check (macos apple silicon)"], {"rust", "macos_rust", "docs_static"}),
+            ("macos_pr_core_build", ["check (macos pr core build)", "check (macos apple silicon)"], {"rust", "macos_rust", "docs_static"}),
+            ("macos_pr_core_shard", ["check (macos pr core shard 1/2)", "check (macos apple silicon)"], {"rust", "macos_rust", "docs_static"}),
             ("macos_fault", ["check (macos FaultInjection)", "check (macos apple silicon)"], {"fault", "macos_fault", "docs_static"}),
             ("macos_no_default", ["check (macos NoDefaultBackend)", "check (macos apple silicon)"], {"no_default", "macos_no_default", "docs_static"}),
             ("windows_no_default", ["check (windows NoDefaultTests)", "check (windows)"], {"no_default", "windows_no_default", "docs_static"}),

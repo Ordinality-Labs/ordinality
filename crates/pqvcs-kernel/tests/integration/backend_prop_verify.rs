@@ -27,7 +27,10 @@ use pqvcs_kernel::record::{
 };
 use pqvcs_kernel::verify::{LogVerificationReport, Verifier, VerifyFailure};
 use pqvcs_kernel::KernelError;
-use proptest::prelude::*;
+use proptest::prelude::{
+    any, prop, prop_assert, prop_assert_eq, prop_assume, prop_oneof, proptest, Just,
+    ProptestConfig, Strategy, TestCaseError,
+};
 use proptest::sample::Index;
 use reference::hash::digest_by_name;
 

@@ -16,6 +16,36 @@
       .replace(/"/g, '&quot;');
   }
 
+  function escapeAttrValue(value) {
+    return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  }
+
+  function moveFocusSafely(candidates, options) {
+    if (global.OrdFocusManager && typeof global.OrdFocusManager.moveFocusSafely === 'function') {
+      return global.OrdFocusManager.moveFocusSafely(candidates, options);
+    }
+    var list = Array.isArray(candidates) ? candidates : [candidates];
+    for (var i = 0; i < list.length; i += 1) {
+      var target = list[i];
+      if (target && typeof target.focus === 'function') {
+        target.focus();
+        return target;
+      }
+    }
+    return null;
+  }
+
+  function syncOverlay(id, isOpen, entry) {
+    if (!global.OrdAriaState) return;
+    if (typeof global.OrdAriaState.syncOverlay === 'function') {
+      global.OrdAriaState.syncOverlay(id, isOpen, entry);
+    } else if (isOpen && typeof global.OrdAriaState.pushOverlay === 'function') {
+      global.OrdAriaState.pushOverlay(Object.assign({ id: id }, entry || {}));
+    } else if (!isOpen && typeof global.OrdAriaState.removeOverlay === 'function') {
+      global.OrdAriaState.removeOverlay(id);
+    }
+  }
+
   function bridge() {
     return global.OrdAppBridge || {};
   }
@@ -87,9 +117,16 @@
       });
 
       var cmd = ['$ ord rehearse plan', '--base', base, '--json'].join(' ');
-      var payload = typeof b.cliEnvelope === 'function'
-        ? b.cliEnvelope('rehearse plan', { base: base, strategy: 'min-conflict-order', steps: steps })
-        : JSON.stringify({ base: base, steps: steps });
+      var basePin = (reh.bases && (reh.bases[base] || reh.bases.main)) || { head: 'sha384:0123456789abcdef', tree: 'sha384:fedcba9876543210' };
+      var payload = global.OrdCliEnvelope.buildRehearsePlan({
+        base: basePin,
+        overlay_cap_bytes: Math.round((reh.overlayCapMib || 64) * 1024 * 1024),
+        candidates: ordered.map(function (c, idx) {
+          return { index: idx, source: c.source, name: c.id + ' ' + c.name, head: c.head, availability: c.availability, state: 'rehearsed' };
+        }),
+        pairs: [],
+        waves: steps
+      });
 
       st.rehearsalLastCmd = cmd;
       st.rehearsalLastJson = payload;
@@ -97,7 +134,7 @@
       planBox.hidden = false;
       planBox.innerHTML =
         '<div class="card-header" style="padding: 0; border-bottom: none;">' +
-          '<span class="section-label">MERGE PLAN (' + steps.length + ' steps)</span>' +
+          '<h3 class="section-label">MERGE PLAN (' + steps.length + ' steps)</h3>' +
           '<span class="code-chip">' + escapeHtml(['ord rehearse plan', '--base', base].join(' ')) + '</span>' +
         '</div>' +
         '<ol class="rehearsal-plan-steps">' +
@@ -148,19 +185,41 @@
       '</div>';
     listEl.parentNode.insertBefore(form, listEl);
 
-    btn.addEventListener('click', function () {
-      form.hidden = !form.hidden;
-      btn.setAttribute('aria-expanded', String(!form.hidden));
-      if (!form.hidden) {
-        var inp = document.getElementById('proof-create-msg-input');
-        if (inp) inp.focus();
+    function setProofFormOpen(isOpen, opts) {
+      var shouldOpen = Boolean(isOpen);
+      if (!shouldOpen) {
+        if (opts && opts.focusTarget) {
+          moveFocusSafely(opts.focusTarget);
+        } else if ((opts && opts.restoreFocus) || form.contains(document.activeElement)) {
+          moveFocusSafely([btn]);
+        }
       }
+      form.hidden = !shouldOpen;
+      btn.setAttribute('aria-expanded', String(shouldOpen));
+      syncOverlay('proof-create-form', shouldOpen, {
+        panel: form,
+        returnFocusEl: btn,
+        isOpen: function () {
+          return !form.hidden;
+        },
+        close: function (info) {
+          setProofFormOpen(false, {
+            restoreFocus: !info || info.restoreFocus !== false,
+          });
+        },
+      });
+      if (shouldOpen) {
+        var inp = document.getElementById('proof-create-msg-input');
+        moveFocusSafely([inp]);
+      }
+    }
+
+    btn.addEventListener('click', function () {
+      setProofFormOpen(form.hidden);
     });
 
     document.getElementById('proof-create-cancel-btn').addEventListener('click', function () {
-      form.hidden = true;
-      btn.setAttribute('aria-expanded', 'false');
-      btn.focus();
+      setProofFormOpen(false, { restoreFocus: true });
     });
 
     form.addEventListener('submit', function (e) {
@@ -192,18 +251,21 @@
       st.proofScopeInputs[bundleId] = '';
       st.proofDirty[bundleId] = false;
 
-      form.hidden = true;
-      btn.setAttribute('aria-expanded', 'false');
-
       var cmd = ['$ ord proof create', '-m', '"' + msgText + '"', '--output', filePath, '--json'].join(' ');
-      var payload = typeof b.cliEnvelope === 'function'
-        ? b.cliEnvelope('proof create', { bundle_id: bundleId, output: filePath, message: msgText })
-        : JSON.stringify({ bundle_id: bundleId, output: filePath });
+      var payload = global.OrdCliEnvelope.buildProofCreate({
+        proof_path: filePath,
+        proof_digest: newBundle.treeDigest,
+        warrant_id: newBundle.acwId || 'acw_4092_8f2a',
+        branch: (st.data.repo && st.data.repo.branch) || 'main'
+      });
       logCli(cmd, payload);
       var fb = document.getElementById('proof-verify-feedback');
       if (fb) fb.textContent = 'Created offline proof bundle ' + filePath + ' via ord proof create.';
       announce('Created proof bundle ' + bundleId + '.');
       if (typeof b.renderOfflineProofs === 'function') b.renderOfflineProofs();
+
+      var createdProofBtn = listEl.querySelector('[data-proof-id="' + escapeAttrValue(bundleId) + '"]');
+      setProofFormOpen(false, { focusTarget: [createdProofBtn, btn] });
     });
   }
 
@@ -235,7 +297,7 @@
       if (dryOut) dryOut.textContent = out;
       if (badge) badge.textContent = 'colocated';
       if (fb) fb.innerHTML = 'Verified colocation for <code class="mono">' + escapeHtml(repoName) + '</code> via <code class="mono">ord git colocate</code>';
-      logCli(cmd, typeof b.cliEnvelope === 'function' ? b.cliEnvelope('git colocate', { repo: repoName, colocated: true }) : out);
+      logCli(cmd, global.OrdCliEnvelope.buildGitColocate({ already_colocated: true, colocated: true }));
       announce('Verified Git colocation for ' + repoName + ' via ord git colocate.');
     });
   }
@@ -274,7 +336,18 @@
     document.getElementById('settings-who-btn').addEventListener('click', function () {
       showOut(
         '$ ord who --json',
-        { schema: 'ordinality.cli.v1', command: 'who', signer: 'dan@local-workstation', device_key: '7f05f2e8812c', profile: 'default (ML-DSA-87 + ECDSA P-384)' },
+        global.OrdCliEnvelope.buildWho(
+          {
+            mode: 'key',
+            key_id: '7f05f2e8812c4a91d0e8f3b2',
+            label: 'dan@local-workstation',
+            profile: 'default',
+            algorithm: 'id-MLDSA87-ECDSA-P384-SHA512',
+            key_store: 'local-keyring',
+            agent_run_id: null
+          },
+          { pretty: true }
+        ),
         'Loaded local signer identity via ord who.'
       );
     });
@@ -282,7 +355,7 @@
     document.getElementById('settings-version-btn').addEventListener('click', function () {
       showOut(
         '$ ord version --json',
-        { schema: 'ordinality.cli.v1', command: 'version', version: '0.1.0-preview', local_first: true, hosted_client: false },
+        global.OrdCliEnvelope.buildVersion({ version: '0.1.0-preview', commit: 'local-preview' }, { pretty: true }),
         'Displayed local CLI version via ord version.'
       );
     });
@@ -290,7 +363,19 @@
     document.getElementById('settings-init-btn').addEventListener('click', function () {
       showOut(
         '$ ord init --strict --json',
-        { schema: 'ordinality.cli.v1', command: 'init', strict: true, git_colocation: 'active', signing_profile: 'strict' },
+        global.OrdCliEnvelope.buildInit(
+          {
+            root: '.',
+            op_id: 'op_0001_init',
+            colocated: true,
+            git_colocation: 'active',
+            signing_profile: 'strict',
+            hash: 'sha384',
+            device_key_id: '7f05f2e8812c4a91d0e8f3b2',
+            tracked_files: 42
+          },
+          { pretty: true }
+        ),
         'Previewed strict repository initialization via ord init --strict.'
       );
     });

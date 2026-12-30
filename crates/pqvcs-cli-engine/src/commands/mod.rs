@@ -3,6 +3,9 @@
 pub mod agent_scope;
 pub mod apply_core;
 mod bridge_finish;
+pub mod message;
+#[cfg(test)]
+mod message_tests;
 pub mod remote_gate;
 /// Active-bisect guard and random-bytes helper shared by CLI command crates.
 pub mod bisect {
@@ -237,10 +240,12 @@ pub mod log_helpers;
 pub mod mergetool;
 pub mod rebase_state;
 pub mod restore_paths;
+pub mod run_meta;
 pub mod save_helpers;
 pub mod shelve_store;
 pub mod undo_engine;
 pub mod undo_helpers;
+pub mod workspace;
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -307,7 +312,8 @@ pub fn register_dead_run_closer(closer: DeadRunCloser) {
     let _ = DEAD_RUN_CLOSER.set(closer);
 }
 
-fn close_dead_runs_via_hook(
+/// Closes any dead agent runs via the registered CLI-facade hook.
+pub fn close_dead_runs_via_hook(
     repo: &Repo,
     idx: &mut OpIndex,
     key_store: &(impl KeyStoreProvider + ?Sized),
@@ -621,7 +627,7 @@ where
         pending_ops.push(PendingOp {
             op_type: op_type::SNAPSHOT,
             view: snap_view,
-            created: std::slice::from_ref(snap_rev),
+            created: scan.created_or_single(snap_rev),
             second_input: None,
         });
     }

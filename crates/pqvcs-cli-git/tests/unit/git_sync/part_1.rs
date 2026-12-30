@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    assert_marker_rejected, commit_on_ref, commit_on_ref_in, detach_head_in,
+    detach_head_on_unbranched_commit_in, fake_git, fault, fs, import_and_undo,
+    index_retry_delay_ms, install_race_commits, load, logical_sync_state, marker_path, op_type,
+    parse_marker, real_git, remove_marker_line, resume_export, undo, write_marker, Arc, BTreeMap,
+    BTreeSet, CliError, EnvGuard, GitId, GitState, GitSyncRecord, HeadState, Interference, Marker,
+    MarkerRescue, Mutex, ObjectFormat, ObjectId, OpIndex, PendingIndex, PendingStage, ResetTarget,
+    Scratch, View,
+};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::store::ObjectStore;
 
 #[test]
 fn index_retry_delay_override_parses_valid_values_and_falls_back() {
@@ -193,12 +203,14 @@ fn ref_only_interference_keeps_the_exported_head_in_the_baseline() {
         head_commit: None,
         refs: BTreeMap::from([(topic.clone(), topic_before.clone())]),
         raw_tag_oids: BTreeMap::new(),
+        skipped_non_commit_tags: Vec::new(),
     };
     let actual = GitState {
         head: HeadState::Detached(exported),
         head_commit: None,
         refs: BTreeMap::from([(topic.clone(), topic_now)]),
         raw_tag_oids: BTreeMap::new(),
+        skipped_non_commit_tags: Vec::new(),
     };
     let interference = Interference {
         refs: BTreeSet::from([topic.clone()]),
@@ -221,12 +233,14 @@ fn head_interference_rolls_back_an_attached_head_with_its_ref() {
         head_commit: None,
         refs: BTreeMap::from([(main.clone(), before.clone())]),
         raw_tag_oids: BTreeMap::new(),
+        skipped_non_commit_tags: Vec::new(),
     };
     let actual = GitState {
         head: HeadState::Detached(before.clone()),
         head_commit: None,
         refs: BTreeMap::from([(main.clone(), exported)]),
         raw_tag_oids: BTreeMap::new(),
+        skipped_non_commit_tags: Vec::new(),
     };
     let interference = Interference {
         refs: BTreeSet::new(),

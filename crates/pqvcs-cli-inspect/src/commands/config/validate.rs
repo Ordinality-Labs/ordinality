@@ -60,7 +60,9 @@ pub(super) fn validate_pref_value(
         PrefKey::DiffToolCmd => difftool::validate_tool_cmd(value),
         PrefKey::MergeTool => mergetool::validate_tool(value, existing_tool_cmd),
         PrefKey::MergeToolCmd => mergetool::validate_tool_cmd(value),
-        PrefKey::MergeReuseResolutions => {
+        PrefKey::MergeReuseResolutions
+        | PrefKey::GitAutoSyncLfs
+        | PrefKey::GitAutoSyncSubmodules => {
             if pqvcs_cli_core::repo::parse_bool_setting(value).is_none() {
                 return Err(bad(&key_str, "expected true or false"));
             }
@@ -76,7 +78,7 @@ pub(super) fn validate_pref_value(
             let _ = LogTemplate::parse(value)?;
             Ok(())
         }
-        PrefKey::BlameIgnoreRevsFile => {
+        PrefKey::CommitTemplate | PrefKey::BlameIgnoreRevsFile => {
             if value.trim().is_empty() {
                 return Err(bad(&key_str, "path cannot be empty or whitespace-only"));
             }

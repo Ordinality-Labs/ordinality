@@ -5,8 +5,6 @@
 //! string and field order is written out here from the spec; nothing calls a
 //! kernel encoding, ID or code function. Mounted from `integration/support/mod.rs`.
 
-#![allow(dead_code)]
-
 use pqvcs_kernel::crypto::{Profile, PublicKey, SigAlgorithm};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::record::{

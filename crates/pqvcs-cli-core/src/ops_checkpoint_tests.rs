@@ -77,8 +77,8 @@ fn oversized_compressed_and_uncompressed_limits_warn_and_skip_or_fall_back() {
         let _guard = stderr::bind(Arc::clone(&buf));
         write_checkpoint_with_limits(
             &repo,
-            &idx.log,
-            &idx.index,
+            idx.log_file().unwrap(),
+            idx.index_data(),
             idx.chain_state.as_ref(),
             32,
             MAX_CHECKPOINT_UNCOMPRESSED_BYTES,
@@ -100,8 +100,8 @@ fn oversized_compressed_and_uncompressed_limits_warn_and_skip_or_fall_back() {
         let _guard = stderr::bind(Arc::clone(&buf));
         write_checkpoint_with_limits(
             &repo,
-            &idx.log,
-            &idx.index,
+            idx.log_file().unwrap(),
+            idx.index_data(),
             idx.chain_state.as_ref(),
             MAX_CHECKPOINT_BYTES,
             16,

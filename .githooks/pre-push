@@ -16,6 +16,11 @@ set -eu
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
+# Cache host OS detection once per hook process (kept unexported so child
+# processes and test stubs never inherit a stale value).
+unset hook_host_uname_s
+hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+
 remote_name="${1:-}"
 
 step() {
@@ -72,7 +77,10 @@ _exec_without_hook_git_environment() {
 }
 
 without_hook_git_environment() {
-    case "${OS:-}:$(uname -s 2>/dev/null || true)" in
+    if [ "${hook_host_uname_s+set}" != "set" ]; then
+        hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+    fi
+    case "${OS:-}:${hook_host_uname_s}" in
         Windows_NT:*|*:MINGW*|*:MSYS*|*:CYGWIN*|*:Windows_NT)
             "$1" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[1:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' "$@"
             ;;
@@ -163,7 +171,10 @@ ${_candidate}
 without_hook_git_environment_command() {
     _launcher_python="$1"
     shift
-    case "${OS:-}:$(uname -s 2>/dev/null || true)" in
+    if [ "${hook_host_uname_s+set}" != "set" ]; then
+        hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+    fi
+    case "${OS:-}:${hook_host_uname_s}" in
         Windows_NT:*|*:MINGW*|*:MSYS*|*:CYGWIN*|*:Windows_NT)
             "$_launcher_python" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[2:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' hook-environment-launcher "$@"
             ;;
@@ -206,6 +217,45 @@ run_pulumi_package_checks() {
 run_pulumi_all_checks() {
     run_pulumi_package_checks "infra/pulumi"
     run_pulumi_package_checks "infra/pulumi/policy"
+}
+
+run_site_audit_json() {
+    without_hook_git_environment "$python_bin" site/site_audit.py --json >/dev/null
+}
+
+run_site_parity_checks() {
+    if [ -f "site/site_audit.py" ]; then
+        step "Site parity audit (site/site_audit.py)" without_hook_git_environment "$python_bin" site/site_audit.py
+        step "Site parity audit JSON (site/site_audit.py --json)" run_site_audit_json
+    fi
+    if [ -d "site" ]; then
+        for _site_test in site/test_*.py; do
+            if [ -f "$_site_test" ]; then
+                step "Site unit tests (site/test_*.py)" without_hook_git_environment "$python_bin" -m unittest discover -s site -p 'test_*.py'
+                break
+            fi
+        done
+    fi
+    if [ -f "docs/prototypes/prototype_audit.py" ]; then
+        step "Prototype audit (docs/prototypes/prototype_audit.py)" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py
+    fi
+    if [ -f "docs/prototypes/test_prototype_site_audit.py" ]; then
+        step "Prototype site audit unit tests (docs/prototypes/test_prototype_site_audit.py)" without_hook_git_environment "$python_bin" -m unittest docs/prototypes/test_prototype_site_audit.py
+    fi
+}
+
+run_site_checks() {
+    if [ -f "site/build.mjs" ]; then
+        if ! command -v node >/dev/null 2>&1; then
+            printf 'FAILED [pre-push]: node is required for site Worker checks in site/ but was not found on PATH.\n' >&2
+            printf 'Install Node.js (v22+) and verify locally with:\n' >&2
+            printf '  node site/build.mjs && node site/smoke.mjs\n' >&2
+            exit 1
+        fi
+        step "Site Worker build (site/build.mjs)" without_hook_git_environment_command "$python_bin" node site/build.mjs
+        step "Site Worker smoke check (site/smoke.mjs)" without_hook_git_environment_command "$python_bin" node site/smoke.mjs
+    fi
+    run_site_parity_checks
 }
 
 run_sentry_sidecar_checks() {
@@ -339,13 +389,18 @@ fail_open_all() {
     needs_ord_tui=true
     needs_vscode_extension=true
     needs_pulumi=true
+    needs_site=true
     affected_crates=""
     rust_workspace=true
     rust_fail_open=true
+    all_check_workflows_scoped=false
 }
 
 is_windows_host() {
-    case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
+    if [ "${hook_host_uname_s+set}" != "set" ]; then
+        hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+    fi
+    case "${hook_host_uname_s:-${OS:-}}" in
         MINGW*|MSYS*|CYGWIN*|Windows_NT) return 0 ;;
         *) return 1 ;;
     esac
@@ -353,16 +408,23 @@ is_windows_host() {
 
 classify_diff() {
     diff_output="$1"
+    diff_base_sha="${2:-}"
+    diff_head_sha="${3:-}"
+    diff_mode="${4:-}"
     if [ -z "$diff_output" ]; then
         return 1
     fi
-    scope_out="$(printf '%s\n' "$diff_output" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')" || return 1
+    if [ -n "$diff_base_sha" ] && [ -n "$diff_head_sha" ] && [ -n "$diff_mode" ]; then
+        scope_out="$(printf '%s\n' "$diff_output" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin --base-sha "$diff_base_sha" --head-sha "$diff_head_sha" --diff-mode "$diff_mode" 2>/dev/null | tr -d '\r')" || return 1
+    else
+        scope_out="$(printf '%s\n' "$diff_output" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')" || return 1
+    fi
     parsed_rust=""; parsed_linux_rust=""; parsed_windows_rust=""; parsed_rust_workspace=""
     parsed_local_rust=""; parsed_local_rust_workspace=""
     parsed_deps=""; parsed_action_pins=""; parsed_automation=""; parsed_m8_lab=""
     parsed_docs_static=""; parsed_binary_replay=""; parsed_sentry_sidecar=""
-    parsed_ord_tui=""; parsed_vscode_extension=""; parsed_pulumi=""
-    parsed_affected_crates=""
+    parsed_ord_tui=""; parsed_vscode_extension=""; parsed_pulumi=""; parsed_site=""
+    parsed_affected_crates=""; parsed_check_workflow_scoped=""
     for line in $scope_out; do
         case "$line" in
             rust=true|rust=false) parsed_rust="${line#rust=}" ;;
@@ -381,7 +443,9 @@ classify_diff() {
             ord_tui=true|ord_tui=false) parsed_ord_tui="${line#ord_tui=}" ;;
             vscode_extension=true|vscode_extension=false) parsed_vscode_extension="${line#vscode_extension=}" ;;
             pulumi=true|pulumi=false) parsed_pulumi="${line#pulumi=}" ;;
+            site=true|site=false) parsed_site="${line#site=}" ;;
             affected_crates=*) parsed_affected_crates="${line#affected_crates=}" ;;
+            check_workflow_scoped=true|check_workflow_scoped=false) parsed_check_workflow_scoped="${line#check_workflow_scoped=}" ;;
         esac
     done
     if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ] || [ -z "$parsed_docs_static" ] || [ -z "$parsed_binary_replay" ]; then
@@ -427,9 +491,24 @@ classify_diff() {
     if [ "${parsed_pulumi:-true}" = "true" ]; then
         needs_pulumi=true
     fi
+    if [ "${parsed_site:-true}" = "true" ]; then
+        needs_site=true
+    fi
     if [ "${parsed_local_rust_workspace:-${parsed_rust_workspace:-true}}" = "true" ]; then
         rust_workspace=true
     fi
+    case "
+${diff_output}
+" in
+        *"
+.github/workflows/check.yml
+"*)
+            saw_check_workflow=true
+            if [ "$parsed_check_workflow_scoped" != "true" ] || [ "${parsed_local_rust_workspace:-${parsed_rust_workspace:-true}}" = "true" ]; then
+                all_check_workflows_scoped=false
+            fi
+            ;;
+    esac
     if [ -n "$parsed_affected_crates" ]; then
         affected_crates="${affected_crates:+${affected_crates},}${parsed_affected_crates}"
     fi
@@ -488,6 +567,8 @@ pushed_changed_files=""
 affected_crates=""
 rust_workspace=false
 rust_fail_open=false
+saw_check_workflow=false
+all_check_workflows_scoped=true
 needs_rust=false
 needs_deps=false
 needs_action_pins=false
@@ -499,6 +580,7 @@ needs_sentry_sidecar=false
 needs_ord_tui=false
 needs_vscode_extension=false
 needs_pulumi=false
+needs_site=false
 cargo_env_sourced=false
 ord_cli_built=false
 
@@ -542,6 +624,7 @@ while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_ref:-}"
         compare_base="$base_sha"
         rev_range="${base_sha}..${local_sha}"
         diff_spec="${base_sha}..${local_sha}"
+        diff_mode="two-dot"
     else
         if ! git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
             fail_open_all
@@ -564,10 +647,12 @@ while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_ref:-}"
             compare_base="$effective_base"
             rev_range="${effective_base}..${local_sha}"
             diff_spec="${effective_base}..${local_sha}"
+            diff_mode="two-dot"
         else
             compare_base="$remote_sha"
             rev_range="${remote_sha}..${local_sha}"
             diff_spec="${remote_sha}...${local_sha}"
+            diff_mode="three-dot"
         fi
     fi
 
@@ -612,7 +697,7 @@ scripts/naming-guard-baseline.json
             naming_full=true
             ;;
     esac
-    if ! classify_diff "$changed"; then
+    if ! classify_diff "$changed" "$compare_base" "$local_sha" "$diff_mode"; then
         fail_open_all
         rust_fail_open=true
     else
@@ -957,9 +1042,22 @@ run_doc_honesty_changed_cmd() {
     printf '%s\n' "$pushed_changed_files" | without_hook_git_environment "$python_bin" scripts/doc_honesty_scanner.py --paths-stdin
 }
 
+run_cli_docs_changed_cmd() {
+    set -- --changed-files
+    while IFS= read -r _path; do
+        [ -n "$_path" ] || continue
+        set -- "$@" "$_path"
+    done <<EOF
+$cli_docs_changed_paths
+EOF
+    without_hook_git_environment "$python_bin" scripts/check-cli-docs-coverage.py "$@"
+}
+
 classify_docs_static_modes() {
     doc_honesty_mode="none"
     run_cli_docs="false"
+    cli_docs_mode="none"
+    cli_docs_changed_paths=""
     prototype_audit_mode="none"
     if [ "$needs_docs_static" != "true" ]; then
         return 0
@@ -1004,6 +1102,12 @@ classify_docs_static_modes() {
             case "$_path" in
                 README.md|docs/README.md|docs/reference/cli-commands.md|docs/m2/README.md|docs/m3/README.md|docs/guides/agent-workflows.md|docs/guides/integration-and-conflicts.md|docs/guides/proofs-and-hosted.md|AGENTS.md|deploy/appliance/README.md|docs/onramp/README.md|actions/*/README.md|actions/*/action.yml|actions/*/action.yaml|crates/pqvcs-cli/src/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*)
                     run_cli_docs="true"
+                    if [ -n "$cli_docs_changed_paths" ]; then
+                        cli_docs_changed_paths="${cli_docs_changed_paths}
+${_path}"
+                    else
+                        cli_docs_changed_paths="$_path"
+                    fi
                     ;;
             esac
         done <<EOF
@@ -1014,11 +1118,21 @@ EOF
     if [ "$docs_static_full" = "true" ]; then
         doc_honesty_mode="full"
         run_cli_docs="true"
+        cli_docs_mode="full"
         prototype_audit_mode="full"
-    elif [ -f scripts/doc_honesty_scanner.py ]; then
-        doc_honesty_mode="changed"
     else
-        doc_honesty_mode="full"
+        if [ "$run_cli_docs" = "true" ]; then
+            if [ -n "$cli_docs_changed_paths" ]; then
+                cli_docs_mode="changed"
+            else
+                cli_docs_mode="full"
+            fi
+        fi
+        if [ -f scripts/doc_honesty_scanner.py ]; then
+            doc_honesty_mode="changed"
+        else
+            doc_honesty_mode="full"
+        fi
     fi
 }
 
@@ -1076,7 +1190,11 @@ if [ "$has_new_commits" = "true" ] || [ "$privacy_fail_open" = "true" ]; then
         pid_doc_honesty="$bg_step_pid"
         py_bg_pids="$py_bg_pids $pid_doc_honesty"
     fi
-    if [ "$run_cli_docs" = "true" ]; then
+    if [ "$cli_docs_mode" = "changed" ]; then
+        start_bg_step "$pre_push_tmp/cli_docs" run_cli_docs_changed_cmd
+        pid_cli_docs="$bg_step_pid"
+        py_bg_pids="$py_bg_pids $pid_cli_docs"
+    elif [ "$cli_docs_mode" = "full" ]; then
         start_bg_step "$pre_push_tmp/cli_docs" without_hook_git_environment "$python_bin" scripts/check-cli-docs-coverage.py
         pid_cli_docs="$bg_step_pid"
         py_bg_pids="$py_bg_pids $pid_cli_docs"
@@ -1125,8 +1243,8 @@ elif [ "$has_non_delete_push" = "true" ]; then
     exit 0
 fi
 
-if [ "${ORD_FULL_PREPUSH:-0}" != "1" ] && [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_docs_static" = "false" ] && [ "$needs_binary_replay" = "false" ] && [ "$needs_sentry_sidecar" = "false" ] && [ "$needs_ord_tui" = "false" ] && [ "$needs_vscode_extension" = "false" ] && [ "$needs_pulumi" = "false" ]; then
-    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, docs, binary replay, Sentry sidecar, ord-tui, VS Code extension, or Pulumi files changed; skipping remaining checks\n'
+if [ "${ORD_FULL_PREPUSH:-0}" != "1" ] && [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_docs_static" = "false" ] && [ "$needs_binary_replay" = "false" ] && [ "$needs_sentry_sidecar" = "false" ] && [ "$needs_ord_tui" = "false" ] && [ "$needs_vscode_extension" = "false" ] && [ "$needs_pulumi" = "false" ] && [ "$needs_site" = "false" ]; then
+    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, docs, binary replay, Sentry sidecar, ord-tui, VS Code extension, Pulumi, or site files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -1208,6 +1326,10 @@ if [ "${ORD_FULL_PREPUSH:-0}" = "1" ] \
     || [ "$privacy_fail_open" = "true" ] \
     || has_pushed_vscode_extension_files; then
     vscode_extension_strict=true
+fi
+
+if [ "$needs_site" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
+    run_site_checks
 fi
 
 will_run_pulumi=false
@@ -1324,21 +1446,18 @@ fi
 
 if [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
     full_rc=0
-    case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
-        MINGW*|MSYS*|CYGWIN*|Windows_NT)
-            if ! command -v pwsh >/dev/null 2>&1; then
-                printf 'FAILED [pre-push]: PowerShell 7 (pwsh) is required to run scripts/check.ps1 on Windows.\n' >&2
-                full_rc=1
-            else
-                printf '==> [pre-push] pwsh scripts/check.ps1 (ORD_FULL_PREPUSH=1)\n'
-                without_hook_git_environment_command "$python_bin" pwsh scripts/check.ps1 || full_rc=$?
-            fi
-            ;;
-        *)
-            printf '==> [pre-push] scripts/check.sh (ORD_FULL_PREPUSH=1)\n'
-            without_hook_git_environment_command "$python_bin" bash scripts/check.sh || full_rc=$?
-            ;;
-    esac
+    if is_windows_host; then
+        if ! command -v pwsh >/dev/null 2>&1; then
+            printf 'FAILED [pre-push]: PowerShell 7 (pwsh) is required to run scripts/check.ps1 on Windows.\n' >&2
+            full_rc=1
+        else
+            printf '==> [pre-push] pwsh scripts/check.ps1 (ORD_FULL_PREPUSH=1)\n'
+            without_hook_git_environment_command "$python_bin" pwsh scripts/check.ps1 || full_rc=$?
+        fi
+    else
+        printf '==> [pre-push] scripts/check.sh (ORD_FULL_PREPUSH=1)\n'
+        without_hook_git_environment_command "$python_bin" bash scripts/check.sh || full_rc=$?
+    fi
     visual_bg_rc=0
     if [ -n "$visual_bg_pids" ]; then
         wait_and_flush_visual_bg_pids || visual_bg_rc=$?
@@ -1386,28 +1505,31 @@ if [ "$rust_fail_open" = "false" ]; then
     else
         export ORD_WORKER_NEEDS_DEPS=0
     fi
+    if [ "$rust_workspace" = "false" ] && [ "$saw_check_workflow" = "true" ] && [ "$all_check_workflows_scoped" = "true" ]; then
+        export ORD_WORKER_CHECK_WORKFLOW_SCOPED=1
+    else
+        export ORD_WORKER_CHECK_WORKFLOW_SCOPED=0
+    fi
 else
     unset ORD_WORKER_CHANGED_FILES_FILE
     export ORD_WORKER_NEEDS_DEPS=1
+    export ORD_WORKER_CHECK_WORKFLOW_SCOPED=0
 fi
 
 export PROPTEST_CASES="${PROPTEST_CASES:-16}"
 worker_rc=0
-case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
-    MINGW*|MSYS*|CYGWIN*|Windows_NT)
-        if ! command -v pwsh >/dev/null 2>&1; then
-            printf 'FAILED [pre-push]: PowerShell 7 (pwsh) is required to run scripts/check.ps1 on Windows.\n' >&2
-            worker_rc=1
-        else
-            printf '==> [pre-push] pwsh scripts/check.ps1 -Worker %s (PROPTEST_CASES=%s)\n' "$*" "$PROPTEST_CASES"
-            without_hook_git_environment_command "$python_bin" pwsh scripts/check.ps1 -Worker "$@" || worker_rc=$?
-        fi
-        ;;
-    *)
-        printf '==> [pre-push] scripts/check.sh --worker %s (PROPTEST_CASES=%s)\n' "$*" "$PROPTEST_CASES"
-        without_hook_git_environment_command "$python_bin" bash scripts/check.sh --worker "$@" || worker_rc=$?
-        ;;
-esac
+if is_windows_host; then
+    if ! command -v pwsh >/dev/null 2>&1; then
+        printf 'FAILED [pre-push]: PowerShell 7 (pwsh) is required to run scripts/check.ps1 on Windows.\n' >&2
+        worker_rc=1
+    else
+        printf '==> [pre-push] pwsh scripts/check.ps1 -Worker %s (PROPTEST_CASES=%s)\n' "$*" "$PROPTEST_CASES"
+        without_hook_git_environment_command "$python_bin" pwsh scripts/check.ps1 -Worker "$@" || worker_rc=$?
+    fi
+else
+    printf '==> [pre-push] scripts/check.sh --worker %s (PROPTEST_CASES=%s)\n' "$*" "$PROPTEST_CASES"
+    without_hook_git_environment_command "$python_bin" bash scripts/check.sh --worker "$@" || worker_rc=$?
+fi
 
 py_bg_rc=0
 if [ -n "$py_bg_pids" ]; then

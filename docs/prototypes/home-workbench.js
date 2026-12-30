@@ -45,44 +45,21 @@
     fileEntry.status = fileEntry.hunks.every(function (h) { return h.status === 'reverted'; }) ? 'REVERTED' : 'M';
   }
 
-  function buildWorkspaceStore() {
-    const store = {};
-    const repoWorkspaces = fixtures.repoWorkspaces || {};
-
-    fixtures.repositories.forEach(function (repo) {
-      const raw = repoWorkspaces[repo.id] || {
-        fileOrder: fixtures.fileOrder || [],
-        defaultRevisionIndex: fixtures.defaultRevisionIndex || 0,
-        nextSnapshotNumber: 4093,
-        revisions: fixtures.revisions || [],
-      };
-      const revisions = cloneState(raw.revisions);
-      revisions.forEach(function (rev, idx) {
-        rev.index = idx;
-        raw.fileOrder.forEach(function (filePath) {
-          if (rev.files && rev.files[filePath]) {
-            recomputeFileStatusFromHunks(rev.files[filePath]);
-          }
-        });
-      });
-      const defaultIdx = Math.max(0, Math.min(revisions.length - 1, raw.defaultRevisionIndex || 0));
-      const defaultRev = revisions[defaultIdx];
-      const extraState = controls ? controls.initRepoWorkspaceState(raw) : {};
-      store[repo.id] = Object.assign({
-        repoId: repo.id,
-        fileOrder: raw.fileOrder.slice(),
-        revisions: revisions,
-        selectedRevIndex: defaultIdx,
-        selectedFile: (defaultRev && defaultRev.defaultFile) || raw.fileOrder[0] || '',
-        nextSnapshotNumber: raw.nextSnapshotNumber || 4093,
-        absorbTargets: {},
-        rebasePreview: null,
-        rangeDiffPreview: null,
-      }, extraState);
-    });
-
-    return store;
+  function buildSingleRepoStore(repo) {
+    const raw = (fixtures.repoWorkspaces || {})[repo.id] || { fileOrder: fixtures.fileOrder || [], defaultRevisionIndex: fixtures.defaultRevisionIndex || 0, nextSnapshotNumber: 4093, revisions: fixtures.revisions || [] };
+    const revisions = cloneState(raw.revisions);
+    revisions.forEach(function (rev, idx) { rev.index = idx; raw.fileOrder.forEach(function (fp) { if (rev.files && rev.files[fp]) recomputeFileStatusFromHunks(rev.files[fp]); }); });
+    const defaultIdx = Math.max(0, Math.min(revisions.length - 1, raw.defaultRevisionIndex || 0));
+    const entry = Object.assign({
+      repoId: repo.id, fileOrder: raw.fileOrder.slice(), revisions: revisions, selectedRevIndex: defaultIdx,
+      selectedFile: (revisions[defaultIdx] && revisions[defaultIdx].defaultFile) || raw.fileOrder[0] || '', nextSnapshotNumber: raw.nextSnapshotNumber || 4093,
+      absorbTargets: {}, rebasePreview: null, rangeDiffPreview: null, workspaceStates: Object.create(null), workspaceBaselines: Object.create(null),
+    }, controls ? controls.initRepoWorkspaceState(raw) : {});
+    return entry;
   }
+  function captureWcBaseline() { const ws = getActiveWorkspace(); if (controls && controls.computeWcFingerprint && ws) ws.workspaceBaselines[ws.activeWorkspaceName || 'default'] = controls.computeWcFingerprint(ws); }
+  function reportWcDirty() { if (controls && controls.reportWcDirty && workspaceStore) controls.reportWcDirty(state.repoId, getActiveWorkspace()); }
+  function buildWorkspaceStore() { const s = {}; fixtures.repositories.forEach(function (r) { s[r.id] = buildSingleRepoStore(r); }); return s; }
 
   let controls = null;
   let workspaceStore = null;
@@ -162,8 +139,8 @@
   }
 
   function formatStatusJson() {
-    const p = getStatusPayload();
-    return JSON.stringify({ repo: p.repo, working_copy: p.working_copy, head: p.head, branch: p.branch, changes: p.changes, conflicts: p.conflicts }, null, 0).replace(/,"/g, ', "').replace(/":/g, '": ').replace(/^\{/, '{ ').replace(/\}$/, ' }');
+    const p = getStatusPayload(), rev = getCurrentRevision();
+    return global.OrdCliEnvelope.buildStatus({ working_copy: p.working_copy, parent: (rev && rev.parents && rev.parents[0]) || null, branch: p.branch, changes: p.changes, conflicts: p.conflicts });
   }
 
   function renderAsciiLogGraph() {
@@ -314,6 +291,7 @@
     wcChangeCounter.textContent = modifiedCount + ' modified';
     wcHeadLabel.textContent = 'HEAD: ' + rev.id;
     wcSyncLabel.textContent = rev.reverted ? 'run reverted' : '.git synced';
+    reportWcDirty();
   }
 
   function renderDiffPane() {
@@ -457,9 +435,6 @@
           hunkBlock.appendChild(linesWrap);
           diffContainer.appendChild(hunkBlock);
         });
-        if (global.OrdHunkSelection) {
-          global.OrdHunkSelection.updatePatchBarSummary(rev, ws.fileOrder);
-        }
       },
       {
         resolveFallback: function (container, snapshot) {
@@ -478,6 +453,9 @@
         },
       }
     );
+    if (global.OrdHunkSelection) {
+      global.OrdHunkSelection.updatePatchBarSummary(rev, ws.fileOrder, ws);
+    }
   }
 
   function renderDagAndScrubber() {
@@ -769,19 +747,12 @@
   }
 
   function notifyChange(source) {
+    reportWcDirty();
     if (typeof CustomEvent !== 'function') return;
-    const ws = getActiveWorkspace();
-    const rev = getCurrentRevision();
-    document.dispatchEvent(
-      new CustomEvent('ord:working-copy-change', {
-        detail: {
-          repoId: state.repoId,
-          revId: rev.id.replace(/^#/, ''),
-          revIndex: ws.selectedRevIndex,
-          source: source || 'working-copy',
-        },
-      })
-    );
+    const ws = getActiveWorkspace(); const rev = getCurrentRevision();
+    document.dispatchEvent(new CustomEvent('ord:working-copy-change', {
+      detail: { repoId: state.repoId, revId: rev.id.replace(/^#/, ''), revIndex: ws.selectedRevIndex, workspaceName: ws.activeWorkspaceName || 'default', source: source || 'working-copy' },
+    }));
   }
 
   function selectRevision(index, options) {
@@ -842,6 +813,9 @@
     renderFileTree();
     renderDiffPane();
     if (controls) controls.renderAll();
+    const activeWs = getActiveWorkspace();
+    if (activeWs && !activeWs.workspaceBaselines[activeWs.activeWorkspaceName || 'default']) captureWcBaseline();
+    reportWcDirty();
     setActiveVerbButton('ord status');
     if (paletteInput) paletteInput.value = '$ ord status --json';
     const shouldAnnounce = !opts.silent && isWorkingCopyVisible();
@@ -849,22 +823,33 @@
     if (!opts.silent) notifyChange('repo');
   }
 
+  function emitWorkspaceChanged(prevWsName) { if (controls && controls.emitWorkspaceChanged) controls.emitWorkspaceChanged(state.repoId, getActiveWorkspace(), getCurrentRevision(), prevWsName); }
+  function switchWorkspace(targetName, options) {
+    if (!controls || !controls.switchRepoWorkspace) return;
+    const res = controls.switchRepoWorkspace(getActiveWorkspace(), targetName, function () { return buildSingleRepoStore(getActiveRepo()); });
+    if (!res) return;
+    renderDagAndScrubber(); renderFileTree(); renderDiffPane(); controls.renderAll();
+    if (res.isFirstVisit) captureWcBaseline();
+    if (options && options.runRootCmd) executeCommand('ord workspace root ' + res.targetEntry.name);
+    reportWcDirty(); emitWorkspaceChanged(res.prevName);
+  }
+  function resetRepo(repoId) {
+    const match = fixtures.repositories.find(function (r) { return r.id === (repoId || state.repoId); });
+    if (!match) return;
+    workspaceStore[match.id] = buildSingleRepoStore(match);
+    if (state.repoId === match.id) {
+      state.activeVerb = 'ord status'; if (paletteInput) paletteInput.value = '$ ord status --json';
+      renderDagAndScrubber(); renderFileTree(); renderDiffPane(); if (controls) controls.renderAll();
+      captureWcBaseline(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
+    }
+    reportWcDirty();
+  }
   function resetWorkingCopy() {
-    workspaceStore = buildWorkspaceStore();
-    state.repoId = fixtures.defaultRepoId;
-    state.activeVerb = 'ord status';
-    if (repoSelector) {
-      repoSelector.value = state.repoId;
-    }
-    if (paletteInput) {
-      paletteInput.value = '$ ord status --json';
-    }
-    renderDagAndScrubber();
-    renderFileTree();
-    renderDiffPane();
-    if (controls) controls.renderAll();
-    setActiveVerbButton('ord status');
-    setCommandOutput(formatStatusJson(), 0, false);
+    workspaceStore = buildWorkspaceStore(); state.repoId = fixtures.defaultRepoId; state.activeVerb = 'ord status';
+    if (repoSelector) repoSelector.value = state.repoId;
+    if (paletteInput) paletteInput.value = '$ ord status --json';
+    renderDagAndScrubber(); renderFileTree(); renderDiffPane(); if (controls) controls.renderAll();
+    captureWcBaseline(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false); reportWcDirty();
   }
 
   function parseUndoTargetId(cleaned) {
@@ -882,6 +867,7 @@
   function executeCommand(rawCmd) {
     const cleaned = String(rawCmd || '').replace(/^\$\s*/, '').trim();
     runWorkingCopyCommand(cleaned);
+    reportWcDirty();
     if (cleaned) emitCommandEvent('$ ' + cleaned, state.lastOutput, state.lastExitCode);
   }
 
@@ -934,12 +920,11 @@
 
     if (global.OrdHunkSelection && global.OrdHunkSelection.tryRunHistoryCommand && global.OrdHunkSelection.tryRunHistoryCommand(cleaned, { ws: ws, rev: rev, renderDiffPane: renderDiffPane, renderDagAndScrubber: renderDagAndScrubber, setCommandOutput: setCommandOutput })) return;
 
-    const patchMatch = cleaned.match(/^ord\s+(save|split|squash)\s+(?:-p|--patch|-i|--interactive)\b/);
-    if (patchMatch && global.OrdHunkSelection) {
-      const patchRes = global.OrdHunkSelection.executePatchCommand(patchMatch[1], { rev: rev, fileOrder: ws.fileOrder });
-      setCommandOutput(patchRes.output, patchRes.exitCode, patchRes.announcement);
-      return;
-    }
+    if (global.OrdHunkSelection && global.OrdHunkSelection.tryRunPatchCommand && global.OrdHunkSelection.tryRunPatchCommand(cleaned, {
+      ws: ws, rev: rev, fileOrder: ws.fileOrder, recomputeFileStatusFromHunks: recomputeFileStatusFromHunks, computeSnapshotDigest: computeSnapshotDigest,
+      renderDagAndScrubber: renderDagAndScrubber, renderFileTree: renderFileTree, renderDiffPane: renderDiffPane, setCommandOutput: setCommandOutput, notifyChange: notifyChange
+    })) { return; }
+
     if (cleaned === 'ord save' || cleaned.indexOf('ord save ') === 0) {
       setActiveVerbButton('ord save');
       const payload = getStatusPayload();
@@ -1008,6 +993,7 @@
     }
 
     if (cleaned.indexOf('ord undo --run ') === 0 || cleaned === 'ord undo' || cleaned.indexOf('ord undo ') === 0) {
+      if (global.OrdHunkSelection && global.OrdHunkSelection.tryUndoPatch && global.OrdHunkSelection.tryUndoPatch(cleaned, { ws: ws, renderDagAndScrubber: renderDagAndScrubber, renderFileTree: renderFileTree, renderDiffPane: renderDiffPane, setCommandOutput: setCommandOutput, notifyChange: notifyChange })) return;
       setActiveVerbButton('ord undo --run 8f2a');
       const explicitTargetId = parseUndoTargetId(cleaned);
       let targetIdx = ws.selectedRevIndex;
@@ -1151,26 +1137,14 @@
       selectRevision(parseInt(e.target.value, 10));
     });
   }
-  controls = global.OrdWorkbenchControls ? global.OrdWorkbenchControls.create({ getActiveWorkspace: getActiveWorkspace, getCurrentRevision: getCurrentRevision, renderFileTree: renderFileTree, renderDagAndScrubber: renderDagAndScrubber, renderLiveDiffText: renderLiveDiffText, selectRevisionIndex: selectRevision, setCommandOutput: setCommandOutput, executeCommand: executeCommand }) : null;
+  controls = global.OrdWorkbenchControls ? global.OrdWorkbenchControls.create({ getActiveWorkspace: getActiveWorkspace, getCurrentRevision: getCurrentRevision, renderFileTree: renderFileTree, renderDagAndScrubber: renderDagAndScrubber, renderLiveDiffText: renderLiveDiffText, selectRevisionIndex: selectRevision, setCommandOutput: setCommandOutput, executeCommand: executeCommand, switchWorkspace: switchWorkspace, onWorkspaceChanged: function (nextName, prevName) { reportWcDirty(); emitWorkspaceChanged(prevName || nextName); } }) : null;
   workspaceStore = buildWorkspaceStore();
   renderDagAndScrubber(); renderFileTree(); renderDiffPane();
   if (controls) controls.renderAll();
-  setActiveVerbButton('ord status');
-  setCommandOutput(formatStatusJson(), 0, false);
+  captureWcBaseline(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
   global.OrdWorkingCopy = {
-    getState: function () {
-      const ws = getActiveWorkspace();
-      const rev = getCurrentRevision();
-      return {
-        repoId: state.repoId,
-        revId: rev.id.replace(/^#/, ''),
-        revIndex: ws.selectedRevIndex,
-      };
-    },
-    setRepo: setRepo,
-    selectRevisionById: selectRevisionById,
-    selectRevisionIndex: selectRevision,
-    executeCommand: executeCommand,
-    reset: resetWorkingCopy,
+    getState: function () { const ws = getActiveWorkspace(); const rev = getCurrentRevision(); return { repoId: state.repoId, revId: rev.id.replace(/^#/, ''), revIndex: ws.selectedRevIndex, workspaceName: ws.activeWorkspaceName || 'default' }; },
+    getActiveWorkspaceName: function (repoId) { const ws = workspaceStore[repoId || state.repoId]; return (ws && ws.activeWorkspaceName) || 'default'; },
+    setRepo: setRepo, switchWorkspace: switchWorkspace, selectRevisionById: selectRevisionById, selectRevisionIndex: selectRevision, executeCommand: executeCommand, resetRepo: resetRepo, reset: resetWorkingCopy,
   };
 })(window);

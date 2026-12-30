@@ -6,13 +6,13 @@
 //! lazily for forward JSON and non-text export formats (`dot`, `mermaid`, `html`).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::fmt::Write as _;
 
 mod effective_parents;
+mod row;
 use effective_parents::resolve_bounded_effective_parents;
 
 use pqvcs_cli_engine::commands::diff_core::DEFAULT_RENAME_THRESHOLD;
-use pqvcs_cli_engine::commands::log_graph::{GraphNode, GraphRenderer};
+use pqvcs_cli_engine::commands::log_graph::GraphRenderer;
 use pqvcs_cli_engine::revset::{
     self, plan_log_stream, LazyRevsetStream, LogStreamPlan, RevsetContext, StreamStep,
 };
@@ -24,27 +24,19 @@ use super::super::rev_order::{
     ensure_change_cached, resolve_effective_parents, topo_sort_revisions,
 };
 use super::super::tree_path::TreeEntry;
-use super::follow::{
-    follow_revision_file_details, follow_revision_patch_lines, FollowRevInfo, FollowState,
-};
-use super::format::{classify_node, revision_patch_lines};
-use super::template::TemplateState;
-use super::{
-    empty_revisions_output, matches_paths, revision_file_details, Listing, RevisionQuery,
-    RowDecorations,
-};
+use super::follow::FollowState;
+use super::line_range::LineRangeState;
+use super::{empty_revisions_output, matches_paths, Listing, RevisionQuery};
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
-use crate::prefs::LogPlaceholder;
-use crate::term::MIN_UNIQUE_PREFIX;
 use crate::wc::tree::TreeCache;
 
-struct StreamDecorations<'a> {
-    working_copy: Option<&'a ObjectId>,
-    branch_map: HashMap<ObjectId, Vec<String>>,
-    remote_map: HashMap<ObjectId, Vec<String>>,
-    tag_map: HashMap<ObjectId, Vec<String>>,
-    patch_filters: Vec<Vec<u8>>,
+pub(super) struct StreamDecorations<'a> {
+    pub(super) working_copy: Option<&'a ObjectId>,
+    pub(super) branch_map: HashMap<ObjectId, Vec<String>>,
+    pub(super) remote_map: HashMap<ObjectId, Vec<String>>,
+    pub(super) tag_map: HashMap<ObjectId, Vec<String>>,
+    pub(super) patch_filters: Vec<Vec<u8>>,
 }
 
 impl<S: ObjectStore> Listing<'_, S> {
@@ -249,6 +241,13 @@ impl<S: ObjectStore> Listing<'_, S> {
                     self.repo.config().name_folding(),
                 )
             });
+        let mut line_range_state = (!query.line_ranges.is_empty()).then(|| {
+            LineRangeState::new(
+                query.line_ranges,
+                query.find_renames.unwrap_or(DEFAULT_RENAME_THRESHOLD),
+                self.repo.config().name_folding(),
+            )
+        });
         let mut graph = (!query.no_graph).then(|| GraphRenderer::new(query.render_options));
         let mut pending: Option<ObjectId> = None;
         let mut pending_skipped: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
@@ -267,6 +266,9 @@ impl<S: ObjectStore> Listing<'_, S> {
                         let _ =
                             follow.evaluate_revision(self.store, &id, changes, &mut tree_cache)?;
                     }
+                    if let Some(lr) = line_range_state.as_mut() {
+                        let _ = lr.evaluate_revision(self.store, &id, changes, &mut tree_cache)?;
+                    }
                     if pending.is_some() {
                         pending_skipped.insert(id.clone(), parents.clone());
                         if let Some(renderer) = graph.as_mut() {
@@ -284,6 +286,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                         &mut path_cache,
                         &mut tree_cache,
                         follow_state.as_mut(),
+                        line_range_state.as_mut(),
                     )?;
                     if !keep {
                         self.observed_identities.remove(&id);
@@ -314,12 +317,14 @@ impl<S: ObjectStore> Listing<'_, S> {
                             resolve_through_skipped(&prev_id, changes, &pending_skipped, &stream);
                         pending_skipped.clear();
                         let prev_follow = follow_state.as_ref().and_then(|f| f.info(&prev_id));
+                        let prev_lr = line_range_state.as_ref().and_then(|lr| lr.info(&prev_id));
                         self.format_stream_row(
                             &prev_id,
                             parents,
                             false,
                             &decorations,
                             prev_follow,
+                            prev_lr,
                             tpl_state.as_mut(),
                             query,
                             changes,
@@ -342,12 +347,14 @@ impl<S: ObjectStore> Listing<'_, S> {
                         }
                         pending_skipped.clear();
                         let cur_follow = follow_state.as_ref().and_then(|f| f.info(&id));
+                        let cur_lr = line_range_state.as_ref().and_then(|lr| lr.info(&id));
                         self.format_stream_row(
                             &id,
                             Vec::new(),
                             true,
                             &decorations,
                             cur_follow,
+                            cur_lr,
                             tpl_state.as_mut(),
                             query,
                             changes,
@@ -372,12 +379,14 @@ impl<S: ObjectStore> Listing<'_, S> {
                 skip_connectors.clear();
             }
             let last_follow = follow_state.as_ref().and_then(|f| f.info(&last_id));
+            let last_lr = line_range_state.as_ref().and_then(|lr| lr.info(&last_id));
             self.format_stream_row(
                 &last_id,
                 Vec::new(),
                 true,
                 &decorations,
                 last_follow,
+                last_lr,
                 tpl_state.as_mut(),
                 query,
                 changes,
@@ -416,6 +425,13 @@ impl<S: ObjectStore> Listing<'_, S> {
                     self.repo.config().name_folding(),
                 )
             });
+        let mut line_range_state = (!query.line_ranges.is_empty()).then(|| {
+            LineRangeState::new(
+                query.line_ranges,
+                query.find_renames.unwrap_or(DEFAULT_RENAME_THRESHOLD),
+                self.repo.config().name_folding(),
+            )
+        });
         let mut ordered: Vec<ObjectId> = Vec::new();
         let mut skipped_parents: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
 
@@ -429,6 +445,9 @@ impl<S: ObjectStore> Listing<'_, S> {
                     if let Some(follow) = follow_state.as_mut() {
                         let _ =
                             follow.evaluate_revision(self.store, &id, changes, &mut tree_cache)?;
+                    }
+                    if let Some(lr) = line_range_state.as_mut() {
+                        let _ = lr.evaluate_revision(self.store, &id, changes, &mut tree_cache)?;
                     }
                     if !ordered.is_empty() {
                         skipped_parents.insert(id, parents);
@@ -444,6 +463,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                         &mut path_cache,
                         &mut tree_cache,
                         follow_state.as_mut(),
+                        line_range_state.as_mut(),
                     )?;
                     if keep {
                         ordered.push(id);
@@ -476,6 +496,7 @@ impl<S: ObjectStore> Listing<'_, S> {
         let effective_parents =
             resolve_bounded_effective_parents(&ordered, changes, &skipped_parents);
         let follow_info = follow_state.map(FollowState::into_info_map);
+        let line_range_info = line_range_state.map(LineRangeState::into_info_map);
         let rendered = self.render_revisions(
             &ordered,
             &effective_parents,
@@ -483,6 +504,7 @@ impl<S: ObjectStore> Listing<'_, S> {
             view,
             query,
             follow_info.as_ref(),
+            line_range_info.as_ref(),
         )?;
         if !rendered.is_empty() {
             let _ = emit(&rendered)?;
@@ -501,6 +523,7 @@ impl<S: ObjectStore> Listing<'_, S> {
         path_cache: &mut HashMap<ObjectId, Vec<TreeEntry>>,
         tree_cache: &mut TreeCache<'_>,
         follow_state: Option<&mut FollowState>,
+        line_range_state: Option<&mut LineRangeState<'_>>,
     ) -> Result<bool, CliError> {
         let mut active_follow_segments: Option<Vec<Vec<u8>>> = None;
         if let Some(follow) = follow_state {
@@ -508,6 +531,13 @@ impl<S: ObjectStore> Listing<'_, S> {
                 return Ok(false);
             }
             active_follow_segments = follow.info(id).map(|info| info.segments.clone());
+        }
+        let mut active_line_range_segments: Option<Vec<Vec<Vec<u8>>>> = None;
+        if let Some(lr) = line_range_state {
+            if !lr.evaluate_revision(self.store, id, changes, tree_cache)? {
+                return Ok(false);
+            }
+            active_line_range_segments = lr.info(id).map(|info| info.active_segments.clone());
         }
         if let Some(needle) = grep_needle
             && !changes.get(id).is_some_and(|change| {
@@ -538,6 +568,7 @@ impl<S: ObjectStore> Listing<'_, S> {
             return Ok(false);
         }
         if !query.follow
+            && query.line_ranges.is_empty()
             && !query.paths.is_empty()
             && !matches_paths(self.repo, self.store, id, query.paths, changes, path_cache)?
         {
@@ -548,6 +579,8 @@ impl<S: ObjectStore> Listing<'_, S> {
             let filter_paths = if let Some(ref segs) = active_follow_segments {
                 active_slice = [segs.clone()];
                 &active_slice[..]
+            } else if let Some(ref lr_segs) = active_line_range_segments {
+                lr_segs.as_slice()
             } else {
                 query.paths
             };
@@ -563,173 +596,6 @@ impl<S: ObjectStore> Listing<'_, S> {
             }
         }
         Ok(true)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn format_stream_row(
-        &mut self,
-        id: &ObjectId,
-        parents: Vec<ObjectId>,
-        is_last: bool,
-        decorations: &StreamDecorations<'_>,
-        follow_info: Option<&FollowRevInfo>,
-        tpl_state: Option<&mut TemplateState<'_>>,
-        query: &RevisionQuery<'_>,
-        changes: &mut HashMap<ObjectId, Change>,
-        tree_cache: &mut TreeCache<'_>,
-        graph: Option<&mut GraphRenderer>,
-        out: &mut String,
-    ) -> Result<(), CliError> {
-        let Some(change) = changes.get(id).cloned() else {
-            return Ok(());
-        };
-        let style = self.presentation.style();
-        let folding = self.repo.config().name_folding();
-        let has_conflict = tree_cache.has_conflict(&change.tree).unwrap_or(false);
-        let is_wc = decorations.working_copy == Some(id);
-        let change_u = MIN_UNIQUE_PREFIX;
-        let rev_u = MIN_UNIQUE_PREFIX;
-
-        let details = if query.stat || query.name_status || query.patch {
-            let mut lines = if query.stat || query.name_status {
-                if let Some(info) = follow_info {
-                    follow_revision_file_details(
-                        self.store,
-                        &change,
-                        changes,
-                        tree_cache,
-                        info,
-                        folding,
-                        query.name_status,
-                        query.stat,
-                        style,
-                    )?
-                } else {
-                    revision_file_details(
-                        self.repo,
-                        &change,
-                        changes,
-                        tree_cache,
-                        query.name_status,
-                        query.stat,
-                        style,
-                    )?
-                }
-            } else {
-                Vec::new()
-            };
-            if query.patch {
-                let patch_lines = if let Some(info) = follow_info {
-                    follow_revision_patch_lines(
-                        self.store,
-                        &change,
-                        changes,
-                        tree_cache,
-                        info,
-                        folding,
-                        style,
-                        query.patch_mode,
-                    )?
-                } else {
-                    revision_patch_lines(
-                        self.repo,
-                        self.store,
-                        &change,
-                        changes,
-                        &decorations.patch_filters,
-                        query.find_renames,
-                        style,
-                        query.patch_mode,
-                    )?
-                };
-                lines.extend(patch_lines);
-            }
-            lines
-        } else {
-            Vec::new()
-        };
-
-        let branches = decorations
-            .branch_map
-            .get(id)
-            .map_or(&[][..], Vec::as_slice);
-        let tags = decorations.tag_map.get(id).map_or(&[][..], Vec::as_slice);
-        let tpl_pair = if let Some((template, state)) = query.template.zip(tpl_state) {
-            state.set_stream_conflict(has_conflict);
-            if template.uses_placeholder(LogPlaceholder::Empty)
-                && self.is_revision_empty(id, changes)?
-            {
-                state.mark_empty(id.clone());
-            }
-            Some((template, state))
-        } else {
-            None
-        };
-
-        if let Some(renderer) = graph {
-            let remotes = decorations
-                .remote_map
-                .get(id)
-                .map_or(&[][..], Vec::as_slice);
-            let is_agent = self.idx.creator(id).is_some_and(|op| op.run.is_some());
-            let kind = classify_node(is_wc, has_conflict, is_agent);
-            let row = match tpl_pair {
-                Some((template, state)) => {
-                    self.render_template(template, state, id, &change, change_u, rev_u)?
-                }
-                None => self.revision_row_with_prefixes(
-                    id,
-                    &change,
-                    RowDecorations {
-                        branches,
-                        remotes,
-                        tags,
-                        has_conflict,
-                    },
-                    change_u,
-                    rev_u,
-                )?,
-            };
-            let node = GraphNode {
-                id: id.clone(),
-                parents,
-                kind,
-                has_conflict,
-                row,
-                details,
-            };
-            renderer.render_node(&node, is_last, out);
-        } else {
-            if let Some((template, state)) = tpl_pair {
-                let row = self.render_template(template, state, id, &change, change_u, rev_u)?;
-                let _ = writeln!(out, "{row}");
-            } else {
-                let marker = if is_wc {
-                    if has_conflict {
-                        style.conflict("@")
-                    } else {
-                        style.working_copy("@")
-                    }
-                } else {
-                    " ".to_owned()
-                };
-                let row = self.revision_row_with_prefixes(
-                    id,
-                    &change,
-                    RowDecorations {
-                        has_conflict,
-                        ..RowDecorations::default()
-                    },
-                    change_u,
-                    rev_u,
-                )?;
-                let _ = writeln!(out, "{marker} {row}");
-            }
-            for line in &details {
-                let _ = writeln!(out, "  {line}");
-            }
-        }
-        Ok(())
     }
 
     fn finish_eager_selection(
@@ -778,6 +644,33 @@ impl<S: ObjectStore> Listing<'_, S> {
             None
         };
 
+        let line_range_info = if !query.line_ranges.is_empty() {
+            let pre_parents = resolve_effective_parents(self.store, &selected, None, changes)?;
+            let pre_ordered = topo_sort_revisions(
+                &selected,
+                &pre_parents,
+                changes,
+                self.idx,
+                working_copy.as_ref(),
+            );
+            let mut tree_cache = TreeCache::new(self.store);
+            let mut lr_state = LineRangeState::new(
+                query.line_ranges,
+                query.find_renames.unwrap_or(DEFAULT_RENAME_THRESHOLD),
+                self.repo.config().name_folding(),
+            );
+            let mut kept = HashSet::with_capacity(pre_ordered.len());
+            for id in &pre_ordered {
+                if lr_state.evaluate_revision(self.store, id, changes, &mut tree_cache)? {
+                    kept.insert(id.clone());
+                }
+            }
+            selected = kept;
+            Some(lr_state.into_info_map())
+        } else {
+            None
+        };
+
         if let Some(grep) = query.grep {
             let needle = grep.to_lowercase();
             selected.retain(|id| {
@@ -812,7 +705,11 @@ impl<S: ObjectStore> Listing<'_, S> {
             selected.retain(|id| changes.get(id).is_some_and(|change| change.time <= until));
         }
 
-        if !query.follow && !query.paths.is_empty() && !selected.is_empty() {
+        if !query.follow
+            && query.line_ranges.is_empty()
+            && !query.paths.is_empty()
+            && !selected.is_empty()
+        {
             let mut path_cache: HashMap<ObjectId, Vec<TreeEntry>> = HashMap::new();
             let mut kept = HashSet::with_capacity(selected.len());
             for id in &selected {
@@ -857,6 +754,27 @@ impl<S: ObjectStore> Listing<'_, S> {
                     }
                 }
                 selected = kept;
+            } else if let Some(ref lr_map) = line_range_info {
+                let mut tree_cache = TreeCache::new(self.store);
+                let mut kept = HashSet::with_capacity(selected.len());
+                for id in &selected {
+                    let filter_paths = if let Some(info) = lr_map.get(id) {
+                        info.active_segments.as_slice()
+                    } else {
+                        query.paths
+                    };
+                    if df.matches_revision_id(
+                        self.store,
+                        id,
+                        changes,
+                        &mut tree_cache,
+                        filter_paths,
+                        f,
+                    )? {
+                        kept.insert(id.clone());
+                    }
+                }
+                selected = kept;
             } else {
                 selected = df.filter_revisions(self.store, &selected, changes, query.paths, f)?;
             }
@@ -886,6 +804,7 @@ impl<S: ObjectStore> Listing<'_, S> {
             view,
             query,
             follow_info.as_ref(),
+            line_range_info.as_ref(),
         )
     }
 }

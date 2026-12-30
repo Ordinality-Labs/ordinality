@@ -344,7 +344,7 @@ fn partial_mid_stack_save_amend_with_path_and_patch_keeps_remaining_edits_in_wc(
     write(&ord_p, "p2.txt", b"two-kept-in-wc\n");
 
     let args = SaveArgs {
-        message: None,
+        message: Default::default(),
         include: Vec::new(),
         allow_empty: false,
         no_verify: false,

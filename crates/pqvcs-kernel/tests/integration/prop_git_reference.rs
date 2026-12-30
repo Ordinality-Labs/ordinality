@@ -9,7 +9,7 @@ use pqvcs_kernel::git::{ForeignEntry, GitCommitRecord, GitLink, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::record::op_type;
-use proptest::prelude::*;
+use proptest::prelude::{prop_assert, prop_assert_eq, proptest, ProptestConfig};
 
 use crate::reference::encoding::{object_id, Field};
 use crate::reference::git as spec;

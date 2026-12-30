@@ -107,13 +107,14 @@
       "required": ["path", "status", "code", "binary", "insertions", "deletions"],
       "properties": {
         "path": { "type": "string" },
+        "old_path": { "type": "string" },
         "status": {
           "type": "string",
-          "enum": ["added", "modified", "deleted", "conflicted"]
+          "enum": ["added", "modified", "deleted", "conflicted", "renamed"]
         },
         "code": {
           "type": "string",
-          "enum": ["A", "M", "D", "C"]
+          "enum": ["A", "M", "D", "C", "R"]
         },
         "binary": { "type": ["boolean", "null"] },
         "insertions": { "type": ["integer", "null"], "minimum": 0 },

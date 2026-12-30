@@ -1,7 +1,5 @@
 //! `ord squash [-r REV | --from REV --into DEST] [-m MSG] [--force] [-n|--dry-run] [PATHS...]`
-//! — fold all or selected path changes from one revision into another,
-//! recording both prior revisions in `Change.predecessors` and replaying
-//! descendants with conflict preservation.
+//! — fold changes between revisions and replay descendants with conflict preservation.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead};
@@ -22,10 +20,10 @@ use super::file_diff::hunk_select::{
 };
 use super::integrate::{
     dedup_preserving_order, descendants_of, ensure_no_existing_conflicts, load_change,
-    load_change_cached, load_current_view, parents_tree, reachable_children_cached, resolve_single,
-    rev_prefix, topo_sort_cached,
+    load_change_cached, load_current_view, parents_tree, reachable_children_cached,
+    replay_revision_with_cache, resolve_single, rev_prefix, topo_sort_cached,
 };
-use super::rebase::replay_revision;
+use super::message::{self, MessageArgs};
 use super::reshape::{
     change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan, ReshapeSummary,
 };
@@ -40,6 +38,7 @@ use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Arguments of `ord squash`.
 #[derive(Debug, Args)]
@@ -58,9 +57,9 @@ pub struct SquashArgs {
     /// Destination revision to squash changes into.
     #[arg(long, value_name = "DEST", requires = "from")]
     pub into: Option<String>,
-    /// Description for the updated destination revision.
-    #[arg(short = 'm', long = "message", value_name = "TEXT")]
-    pub message: Option<String>,
+    /// Message input (`-m`/`--message`, `-F`/`--file`) and trailers (`--trailer`, `-s`/`--signoff`).
+    #[command(flatten)]
+    pub message: MessageArgs,
     /// Allow squash during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
@@ -128,6 +127,7 @@ fn squash_with_terminal_and_input(
     is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
+    args.message.validate(args.patch, "ord squash -p/--patch")?;
     if args.patch {
         ctx.require_interactive_patch(
             "ord squash",
@@ -135,6 +135,7 @@ fn squash_with_terminal_and_input(
             "omit '-p'/'--patch' or pass explicit file paths to squash non-interactively",
         )?;
     }
+    let explicit_message = message::read_message_source(&args.message, ctx, input)?;
 
     let interactive = if args.patch {
         let (candidates, expected_source_tree, editor) = {
@@ -219,13 +220,13 @@ fn squash_with_terminal_and_input(
                 args,
                 &repo_paths,
                 interactive.as_ref(),
-                args.message.as_deref(),
+                explicit_message.as_deref(),
                 true,
             )
         });
     }
 
-    let message = if args.message.is_none()
+    let message = if explicit_message.is_none()
         && args.paths.is_empty()
         && !args.patch
         && ctx.is_interactive(is_terminal)
@@ -234,6 +235,7 @@ fn squash_with_terminal_and_input(
             let repo = ctx.open_repo(LockMode::Read)?;
             super::bisect::refuse_bisect_in_progress(&repo)?;
             refuse_git_in_progress(&repo, args.force)?;
+            let _ = message::resolve_trailers(&args.message, &repo)?;
             let idx = super::open_index_read_only(&repo)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
             let simulated_view = if idx.current_view().is_some() {
@@ -266,7 +268,7 @@ fn squash_with_terminal_and_input(
             None => None,
         }
     } else {
-        args.message.clone()
+        explicit_message
     };
 
     run_reshape(ctx, key_store, args.force, |repo, store, idx, view| {
@@ -463,25 +465,33 @@ fn compute_squash(
             (squashed, remaining, drop_src)
         };
 
-    let final_desc = match message {
+    let trailers = message::resolve_trailers(&args.message, repo)?;
+    let base_desc = match message {
         Some(msg) => msg.as_bytes().to_vec(),
         None => combine_descriptions(&dest_change.description, &source_change.description),
     };
+    let final_desc = if trailers.is_empty() {
+        base_desc
+    } else {
+        message::compose_message(&String::from_utf8_lossy(&base_desc), &trailers).into_bytes()
+    };
 
     let now = SystemClock.now();
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), false);
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
     let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
 
     let new_dest_id = if !dest_is_descendant_of_source {
         // Normal topology: update `dest` first, then process `source` and all descendants.
-        let dest_merged = tree_merge::merge_trees_with_cache(
+        let dest_merged = tree_merge::merge_trees_with_resolution_cache(
             &mut cache,
             hash_alg,
             &source_parent_tree,
             &dest_change.tree,
             &squashed_source_tree,
             ConflictOrigin::Rebase,
+            res_cache.as_ref(),
         )?;
         let new_dest = Change {
             id: dest_change.id,
@@ -521,13 +531,14 @@ fn compute_squash(
                     let (new_src_tree, conflicts) = if source_parent_tree == new_parent_res.tree {
                         (remaining_source_tree.clone(), new_parent_res.conflicts)
                     } else {
-                        let merged = tree_merge::merge_trees_with_cache(
+                        let merged = tree_merge::merge_trees_with_resolution_cache(
                             &mut cache,
                             hash_alg,
                             &source_parent_tree,
                             &new_parent_res.tree,
                             &remaining_source_tree,
                             ConflictOrigin::Rebase,
+                            res_cache.as_ref(),
                         )?;
                         (merged.tree, merged.conflicts)
                     };
@@ -560,8 +571,15 @@ fn compute_squash(
                     }
                 }
                 let new_parents = dedup_preserving_order(new_parents);
-                let (new_id, conflicts) =
-                    replay_revision(&mut cache, hash_alg, &rev_id, change, new_parents, now)?;
+                let (new_id, conflicts, _) = replay_revision_with_cache(
+                    &mut cache,
+                    hash_alg,
+                    &rev_id,
+                    change,
+                    new_parents,
+                    now,
+                    res_cache.as_ref(),
+                )?;
                 rewritten.insert(rev_id, new_id.clone());
                 created.push(new_id.clone());
                 if !conflicts.is_empty() {
@@ -624,23 +642,25 @@ fn compute_squash(
                     let base_replayed = if old_parent_tree == new_parent_res.tree {
                         dest_change.tree.clone()
                     } else {
-                        let m = tree_merge::merge_trees_with_cache(
+                        let m = tree_merge::merge_trees_with_resolution_cache(
                             &mut cache,
                             hash_alg,
                             &old_parent_tree,
                             &new_parent_res.tree,
                             &dest_change.tree,
                             ConflictOrigin::Rebase,
+                            res_cache.as_ref(),
                         )?;
                         m.tree
                     };
-                    let folded = tree_merge::merge_trees_with_cache(
+                    let folded = tree_merge::merge_trees_with_resolution_cache(
                         &mut cache,
                         hash_alg,
                         &source_parent_tree,
                         &base_replayed,
                         &squashed_source_tree,
                         ConflictOrigin::Rebase,
+                        res_cache.as_ref(),
                     )?;
                     (folded.tree, folded.conflicts)
                 };
@@ -662,8 +682,15 @@ fn compute_squash(
                 }
                 produced_dest_id = Some(new_id);
             } else {
-                let (new_id, conflicts) =
-                    replay_revision(&mut cache, hash_alg, &rev_id, change, new_parents, now)?;
+                let (new_id, conflicts, _) = replay_revision_with_cache(
+                    &mut cache,
+                    hash_alg,
+                    &rev_id,
+                    change,
+                    new_parents,
+                    now,
+                    res_cache.as_ref(),
+                )?;
                 rewritten.insert(rev_id, new_id.clone());
                 created.push(new_id.clone());
                 if !conflicts.is_empty() {

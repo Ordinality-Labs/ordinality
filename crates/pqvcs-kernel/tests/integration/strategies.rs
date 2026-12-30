@@ -12,8 +12,6 @@
 //! Each record type is added to `Record` by the task that implements it, so
 //! that Properties 1, 2, 3 and 5 cover it.
 
-// Each test crate uses a different subset.
-#![allow(dead_code)]
 // Generated test values; their size doesn't matter.
 #![allow(clippy::large_enum_variant)]
 
@@ -30,7 +28,7 @@ use pqvcs_kernel::record::{
 };
 use pqvcs_kernel::root::LogKeyCertificate;
 use pqvcs_kernel::{DecodeError, KernelError};
-use proptest::prelude::*;
+use proptest::prelude::{any, prop, prop_oneof, Just, Strategy};
 
 /// Either hash algorithm.
 pub fn hash_algorithm() -> impl Strategy<Value = HashAlgorithm> {
@@ -1404,11 +1402,6 @@ pub fn object_format() -> impl Strategy<Value = ObjectFormat> {
 pub fn git_id_for(format: ObjectFormat) -> impl Strategy<Value = GitId> {
     prop::collection::vec(any::<u8>(), format.digest_len())
         .prop_map(move |bytes| GitId::new(format, &bytes).expect("digest has the right length"))
-}
-
-/// A Git_ID of either object format.
-pub fn git_id() -> impl Strategy<Value = GitId> {
-    object_format().prop_flat_map(git_id_for)
 }
 
 /// Either Git_Commit_Record origin.

@@ -3,6 +3,7 @@
 //! descendants onto the updated revision.
 
 use std::collections::HashMap;
+use std::io::{self, BufRead};
 
 use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -15,9 +16,9 @@ use pqvcs_keystore::KeyStore;
 use super::editor;
 use super::integrate::{
     dedup_preserving_order, descendants_of_target_cached, load_change, load_change_cached,
-    load_current_view, resolve_single, rev_prefix, topo_sort_cached,
+    load_current_view, replay_revision_with_cache, resolve_single, rev_prefix, topo_sort_cached,
 };
-use super::rebase::replay_revision;
+use super::message::{self, MessageArgs};
 use super::reshape::{
     change_prefix, run_reshape_allowing_rebase, run_reshape_dry_run, ReshapePlan, ReshapeSummary,
 };
@@ -29,6 +30,7 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::TreeCache;
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Arguments of `ord describe`.
 #[derive(Debug, Args)]
@@ -36,9 +38,9 @@ pub struct DescribeArgs {
     /// Revision to describe (default `@`).
     #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
-    /// New description for the revision.
-    #[arg(short = 'm', long = "message", value_name = "TEXT")]
-    pub message: Option<String>,
+    /// Message input (`-m`/`--message`, `-F`/`--file`) and trailers (`--trailer`, `-s`/`--signoff`).
+    #[command(flatten)]
+    pub message: MessageArgs,
     /// Allow describe during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
@@ -50,11 +52,19 @@ pub struct DescribeArgs {
 /// Updates the description of a revision (default `@`) and replays any
 /// descendants onto the updated revision.
 pub fn describe(args: &DescribeArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
     if args.dry_run {
-        return describe_dry_run(args, ctx);
+        return describe_dry_run(args, ctx, &mut input);
     }
     let key_store = crate::keys::device_key_store()?;
-    describe_with_terminal(args, ctx, &key_store, ctx.stdin_is_interactive())
+    describe_with_terminal_and_input(
+        args,
+        ctx,
+        &key_store,
+        ctx.stdin_is_interactive(),
+        &mut input,
+    )
 }
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY
@@ -66,25 +76,30 @@ pub fn describe_with_terminal_for_test(
     key_store: &KeyStore,
     is_terminal: bool,
 ) -> Result<(), CliError> {
-    describe_with_terminal(args, ctx, key_store, is_terminal)
+    let mut empty: &[u8] = &[];
+    describe_with_terminal_and_input(args, ctx, key_store, is_terminal, &mut empty)
 }
 
-fn describe_with_terminal(
+fn describe_with_terminal_and_input(
     args: &DescribeArgs,
     ctx: &RunContext,
     key_store: &KeyStore,
     is_terminal: bool,
+    input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
+    args.message.validate(false, "")?;
     if args.dry_run {
-        return describe_dry_run(args, ctx);
+        return describe_dry_run(args, ctx, input);
     }
-    let message = match &args.message {
-        Some(msg) => msg.clone(),
+    let explicit_message = message::read_message_source(&args.message, ctx, input)?;
+    let message = match explicit_message {
+        Some(msg) => msg,
         None if ctx.is_interactive(is_terminal) => {
             let (editor_spec, template) = {
                 let repo = ctx.open_repo(LockMode::Read)?;
                 super::bisect::refuse_bisect_in_progress(&repo)?;
                 refuse_git_in_progress(&repo, args.force)?;
+                let _ = message::resolve_trailers(&args.message, &repo)?;
                 let idx = super::open_index_read_only(&repo)?;
                 let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
                 let simulated_view = if idx.current_view().is_some() {
@@ -108,7 +123,7 @@ fn describe_with_terminal(
         }
         None => {
             return Err(CliError::Integrate(
-                "describe requires -m <MESSAGE> when not running on an interactive terminal"
+                "describe requires -m <MESSAGE> or -F <PATH> when not running on an interactive terminal"
                     .to_owned(),
             ));
         }
@@ -119,8 +134,14 @@ fn describe_with_terminal(
     })
 }
 
-fn describe_dry_run(args: &DescribeArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let preview_msg = args.message.as_deref().unwrap_or("");
+fn describe_dry_run(
+    args: &DescribeArgs,
+    ctx: &RunContext,
+    input: &mut dyn BufRead,
+) -> Result<(), CliError> {
+    args.message.validate(false, "")?;
+    let explicit_message = message::read_message_source(&args.message, ctx, input)?;
+    let preview_msg = explicit_message.as_deref().unwrap_or("");
     run_reshape_dry_run(ctx, args.force, "ord describe", |repo, store, idx, view| {
         compute_describe(repo, store, idx, view, args, preview_msg, true)
     })
@@ -164,13 +185,16 @@ fn compute_describe(
     let descendants = descendants_of_target_cached(store, view, &target_id, &mut changes)?;
     let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
 
+    let trailers = message::resolve_trailers(&args.message, repo)?;
+    let composed = message::compose_message(message, &trailers);
+
     let now = SystemClock.now();
     let new_target = Change {
         id: target_change.id,
         parents: target_change.parents.clone(),
         predecessors: vec![target_id.clone()],
         tree: target_change.tree.clone(),
-        description: message.as_bytes().to_vec(),
+        description: composed.as_bytes().to_vec(),
         time: now,
     };
     let new_target_id = store.put(&new_target.encode()?)?;
@@ -183,6 +207,7 @@ fn compute_describe(
     created.push(new_target_id.clone());
 
     let mut cache = TreeCache::new(store);
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), false);
     for desc_id in &desc_order {
         let desc_change = load_change_cached(store, desc_id, &mut changes)?;
         let new_parents = dedup_preserving_order(
@@ -192,8 +217,15 @@ fn compute_describe(
                 .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
                 .collect(),
         );
-        let (new_id, conflicts) =
-            replay_revision(&mut cache, hash_alg, desc_id, desc_change, new_parents, now)?;
+        let (new_id, conflicts, _) = replay_revision_with_cache(
+            &mut cache,
+            hash_alg,
+            desc_id,
+            desc_change,
+            new_parents,
+            now,
+            res_cache.as_ref(),
+        )?;
         rewritten.insert(desc_id.clone(), new_id.clone());
         created.push(new_id.clone());
         if !conflicts.is_empty() {
@@ -209,7 +241,7 @@ fn compute_describe(
         dry_run,
         change_prefix: change_prefix(&target_change.id),
         rev_prefix: rev_prefix(&new_target_id),
-        message: message.to_owned(),
+        message: composed,
         replayed_descendants: desc_order.len(),
     };
 

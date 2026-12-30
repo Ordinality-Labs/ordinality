@@ -15,7 +15,7 @@ use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 use crate::wc::resolution_cache::{
     conflict_cache_key, multi_conflict_cache_key, CachedResolution, ResolutionCache,
 };
-use crate::wc::tree_merge::{merge_trees_with_cache, merge_trees_with_resolution_cache};
+use crate::wc::tree_merge::{merge_trees_deterministic, merge_trees_with_resolution_cache};
 
 struct TestDir(PathBuf);
 
@@ -261,7 +261,7 @@ fn tree_merge_replays_cached_resolution_only_when_cache_is_provided() {
 
     // First merge without resolution cache -> conflict.
     let mut tree_cache = TreeCache::new(&store);
-    let first = merge_trees_with_cache(
+    let first = merge_trees_deterministic(
         &mut tree_cache,
         HashAlgorithm::Sha384,
         &base_tree,
@@ -322,7 +322,7 @@ fn tree_merge_replays_cached_resolution_only_when_cache_is_provided() {
     assert_eq!(content, b"manual resolution\n");
 
     // Merge WITHOUT resolution cache (rehearsal behavior) -> still emits original conflict!
-    let rehearsal = merge_trees_with_cache(
+    let rehearsal = merge_trees_deterministic(
         &mut tree_cache,
         HashAlgorithm::Sha384,
         &base_tree,

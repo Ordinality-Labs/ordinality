@@ -66,6 +66,7 @@ fn verify_one_defers_available_parallelism_probe_past_thresholds() {
         revocation_authorities: Vec::new(),
         sig: None,
         sig_dir: None,
+        bundle: None,
         digest: None,
         profile: None,
         name: None,

@@ -25,3 +25,4 @@ mod record_warrant_enforcement;
 mod record_warrant_enforcement_batch;
 mod regular_file;
 mod store;
+mod tag;

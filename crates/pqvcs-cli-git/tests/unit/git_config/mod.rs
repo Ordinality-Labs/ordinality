@@ -1,23 +1,22 @@
-use pqvcs_cli_core::CliError;
-use pqvcs_cli_git::git::binary::{Git, Unavailable};
-use pqvcs_cli_git::git::MAX_GIT_CONFIG_BYTES;
-use pqvcs_kernel::git::ObjectFormat;
-use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::path::{Path, PathBuf};
-
 use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::CliError;
 use pqvcs_cli_git::git::binary::test_support::{
     fake_git, isolate_git_env, real_git, EnvGuard, TestDir,
 };
+use pqvcs_cli_git::git::binary::{Git, Unavailable};
 use pqvcs_cli_git::git::config::{
     check_repo_config_regular, effective_config, find_and_read, find_and_read_read_only,
     parse_bool, parse_cache, parse_config_output, parse_entry_autocrlf, read, read_cache,
     read_cache_valid, read_uncached, render_cache, write_cache, AutoCrlf, Cache, CandidateFile,
     ConfigEntry, Eol, FileKey, FoundGitConfig, GitConfig, RefStorage,
 };
+use pqvcs_cli_git::git::MAX_GIT_CONFIG_BYTES;
 use pqvcs_kernel::crypto::keys::Profile;
+use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::hash::HashAlgorithm;
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
 
 #[cfg(not(windows))]
 use pqvcs_cli_git::git::binary::test_support::shell_quote;
@@ -130,6 +129,7 @@ fn sample_cache() -> Cache {
             name: None,
             email: None,
             editor: None,
+            commit_template: None,
             excludes_file: None,
             attributes_file: None,
             attributes_file_exists: false,
@@ -145,6 +145,7 @@ fn sample_cache() -> Cache {
             lfs_storage: None,
             hooks_path: None,
             partial_clone_remote: None,
+            partial_clone_filter: None,
             branch_remotes: BTreeMap::new(),
             branch_merges: BTreeMap::new(),
             remote_fetches: BTreeMap::new(),

@@ -160,6 +160,10 @@ Signs one or more regular files and writes `<file>.pqsig` for each.
 - `--key-uri <URI>`: Key URI for a pluggable signer backend (`keychain://...` on macOS Keychain, Linux Secret Service, and Windows Credential Manager; `pkcs11:...` via opt-in native `cryptoki` module loading (`--features pkcs11`) or optional `PQVCS_PKCS11_HELPER`; or `awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...` via native HTTPS cloud KMS with `--features https-transport` or optional `PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`).
 - `--tlog-url <URL>`: Submit signed statements to this HTTPS transparency log and write `<FILE>.pqsig.tlog.json` (or set `PQVCS_TLOG_URL`; requires `--features https-transport`).
 - `--ca-bundle <PATH>`: Trusted PEM CA bundle for custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) or transparency log endpoints (or set `PQVCS_CA_BUNDLE`; requires `--features https-transport`).
+- `--bundle`: Write one self-contained `.pqbundle` (`ordinality.bundle.v1`) per file instead of separate `.pqsig` / `.tlog.json` sidecars.
+- `--oidc-attestation <PATH>`: Optional OIDC attestation JSON file to embed when `--bundle` is set.
+- `--revocation-file <PATH>`: Optional signed revocation manifest JSON file to embed when `--bundle` is set.
+- `--timestamp-token <PATH>`: Optional RFC 3161 DER timestamp token file to embed when `--bundle` is set.
 - `--profile <P>`: Require the selected signing key to have profile `default` or `strict` (or create a new laptop key with that profile if none exists).
 
 #### `pqvcs-sign verify [OPTIONS] <FILES>...`
@@ -170,7 +174,7 @@ Verifies one or more files against pinned public Key_IDs or OIDC-attested epheme
 - `--key-file <PATH>`: Load **pinned public Key_IDs** from a UTF-8 file (one 96-character hex Key_ID per line; blank lines and `#` comments ignored; at least one Key_ID required; up to 64 KiB per file). Repeatable.
 - `--oidc-issuer <URL>`: Verify an OIDC-attested ephemeral key issued by this issuer URL (default: `https://token.actions.githubusercontent.com`; online OIDC JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
 - `--oidc-repo <OWNER/NAME>`: Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`; online OIDC JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
-- `--oidc-subject <SUBJECT>`: Verify an OIDC-attested ephemeral key scoped to this subject (`sub` or `email` claim).
+- `--oidc-subject <SUBJECT>`: Verify an OIDC-attested ephemeral key scoped to this subject (`sub` or verified `email` claim, requiring JSON boolean `email_verified: true`).
 - `--oidc-jwks <PATH>`: Path to an offline OIDC JWKS JSON snapshot (or set `PQVCS_OIDC_JWKS_FILE`).
 - `--oidc-attestation <PATH>`: Explicit OIDC attestation file (default: `<FILE>.pqsig.oidc.json` or `oidc-attestation.json`).
 - `--offline`: Disable online HTTPS OIDC discovery (which requires `--features https-transport`); require explicit `--oidc-jwks` or cached JWKS.
@@ -181,8 +185,9 @@ Verifies one or more files against pinned public Key_IDs or OIDC-attested epheme
 - `--tsa-cert <PATH>`: Trusted RFC 3161 TSA certificate (PEM or DER) to verify bound timestamp tokens (or set `PQVCS_TSA_CERT_FILE`).
 - `--revocation-file <PATH>`: Signed revocation manifest (`pqvcs-sign key revoke` / `key rotate`) checked offline.
 - `--revocation-authority <KEY_ID>`: Pinned revocation authority Key_ID allowed to sign revocations for other keys (96 hex characters). Repeatable.
-- `--sig <S>`: Path to the signature file (default: `<FILE>.pqsig`; one input file only; conflicts with `--sig-dir`).
-- `--sig-dir <D>`: Look for `<file>.pqsig` files in directory `<D>` instead of next to each input file (conflicts with `--sig`).
+- `--sig <S>`: Path to the signature file (default: `<FILE>.pqsig`; one input file only; conflicts with `--sig-dir` and `--bundle`).
+- `--sig-dir <D>`: Look for `<file>.pqsig` files in directory `<D>` instead of next to each input file (conflicts with `--sig` and `--bundle`).
+- `--bundle <PATH>`: Single-file offline verification bundle (`<FILE>.pqbundle`; one input file only; conflicts with `--sig` and `--sig-dir`).
 - `--digest <D>`: Also require an exact file digest as `sha384:<hex>` or `sha512:<hex>` (one input file only).
 - `--profile <P>`: Require the signature to use profile `default` or `strict`.
 - `--name <N>`: Signed artifact name to expect instead of the input's basename (one input file only).
@@ -193,7 +198,50 @@ Verifies one or more files against pinned public Key_IDs or OIDC-attested epheme
 
 #### `pqvcs-sign inspect [OPTIONS] <FILE.pqsig>`
 
-Shows what a `.pqsig` file contains without verifying its signature or trusting its claims. Accepts no subcommand-specific flags.
+Shows what a `.pqsig` file or `.pqbundle` bundle (artifact signature or DSSE attestation) contains without verifying its signature or trusting its claims. Accepts no subcommand-specific flags.
+
+#### `pqvcs-sign attest [OPTIONS] <FILE>`
+
+Wraps an in-toto Statement v1 payload (`https://in-toto.io/Statement/v1`) in a post-quantum signed DSSE v1 envelope and writes a single-file `.pqbundle` attestation (`ordinality.bundle.v1`).
+
+- `--predicate-type <TYPE>`: Predicate type (`slsa-provenance`, `spdx`, `cyclonedx`, or a full URI; default: `slsa-provenance`).
+- `--predicate <PATH>`: Path to a JSON predicate file (optional for `slsa-provenance`, required for other predicate types).
+- `-o`, `--out <PATH>`: Output `.pqbundle` path (default: `<FILE>.intoto.pqbundle`).
+- `--hash <ALG>`: Subject digest hash algorithm: `sha384` (default) or `sha512`.
+- `--name <NAME>`: Subject name to record instead of the file's basename.
+- `--repo <REPO>`: Optional source repository URI for synthesized SLSA provenance.
+- `--revision <REV>`: Optional source revision for synthesized SLSA provenance.
+- `--run <RUN>`: Optional CI run URI for synthesized SLSA provenance.
+- `-f`, `--force`: Replace an existing output bundle file.
+- `--oidc-attestation <PATH>`: Optional OIDC attestation JSON file to embed in the `.pqbundle`.
+- `--tlog-proof <PATH>`: Optional transparency log proof JSON file to embed in the `.pqbundle`.
+- `--revocation-file <PATH>`: Optional signed revocation manifest JSON file to embed in the `.pqbundle`.
+- `--timestamp-token <PATH>`: Optional RFC 3161 DER timestamp token file to embed in the `.pqbundle`.
+- `--key-file <F>`: Load a **private signing key file** instead of `PQVCS_SIGNING_KEY` or the laptop key.
+- `--signer-backend <BACKEND>`: Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11` via native `cryptoki` module loading with `--features pkcs11` or optional external `PQVCS_PKCS11_HELPER`, or `cloud-kms`).
+- `--key-uri <URI>`: Key URI for a pluggable signer backend.
+- `--ca-bundle <PATH>`: Trusted PEM CA bundle for custom HTTPS endpoints (requires `--features https-transport`).
+- `--profile <P>`: Require the selected signing key to have profile `default` or `strict`.
+
+#### `pqvcs-sign verify-attestation [OPTIONS] --bundle <PATH> <FILE>`
+
+Verifies a post-quantum DSSE / in-toto Statement v1 `.pqbundle` attestation against pinned public Key_IDs or OIDC-attested ephemeral keys and checks that the statement subject digest matches `<FILE>`. At least one of `--key`, `--key-file`, `--oidc-repo`, `--oidc-issuer`, or `--oidc-subject` is required.
+
+- `--bundle <PATH>`: Path to the `.pqbundle` attestation file (required).
+- `--key <KEY_ID>`: Pin a 96-character hex Key_ID published by the project. Repeatable.
+- `--key-file <PATH>`: Load **pinned public Key_IDs** from a UTF-8 file (one 96-character hex Key_ID per line; blank lines and `#` comments ignored). Repeatable.
+- `--predicate-type <TYPE>`: Expected predicate type (`slsa-provenance`, `spdx`, `cyclonedx`, or a full URI).
+- `--name <NAME>`: Expected subject name (if omitted, any subject matching the file digest is accepted).
+- `--oidc-issuer <URL>`: Verify an OIDC-attested ephemeral key issued by this issuer URL.
+- `--oidc-repo <OWNER/NAME>`: Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`).
+- `--oidc-subject <SUBJECT>`: Verify an OIDC-attested ephemeral key scoped to this subject (`sub` or verified `email` claim).
+- `--oidc-jwks <PATH>`: Path to an offline OIDC JWKS JSON snapshot (or set `PQVCS_OIDC_JWKS_FILE`).
+- `--oidc-attestation <PATH>`: Explicit OIDC attestation file (otherwise uses embedded bundle material).
+- `--offline`: Disable online HTTPS OIDC discovery; require `--oidc-jwks` or cached JWKS.
+- `--ca-bundle <PATH>`: Optional PEM CA bundle for HTTPS OIDC discovery (requires `--features https-transport`).
+- `--tsa-cert <PATH>`: Trusted RFC 3161 TSA certificate (PEM or DER) to verify bound timestamp tokens.
+- `--revocation-file <PATH>`: Signed revocation manifest checked offline (in addition to any manifest embedded in the bundle).
+- `--revocation-authority <KEY_ID>`: Pinned revocation authority Key_ID allowed to sign revocations for other keys (96 hex characters). Repeatable.
 
 #### `pqvcs-sign key [OPTIONS] [COMMAND]`
 
@@ -298,8 +346,8 @@ GPG-compatible `gpg.program` adapter for signing and verifying Git commits and t
 
 `--key-file` has two different meanings depending on the subcommand:
 
-- **`sign --key-file <F>`, `key --key-file <F>`, `key rotate|revoke|attest-oidc --key-file <F>`, and `git-signer --key-file <F>`** load a **private signing key file** (taking precedence over `PQVCS_SIGNING_KEY` and the laptop key).
-- **`verify --key-file <PATH>`** loads a **pinned public Key_ID list** (one 96-character hex Key_ID per line, ignoring blank lines and `#` comments, repeatable, up to 64 KiB per file).
+- **`sign --key-file <F>`, `attest --key-file <F>`, `key --key-file <F>`, `key rotate|revoke|attest-oidc --key-file <F>`, and `git-signer --key-file <F>`** load a **private signing key file** (taking precedence over `PQVCS_SIGNING_KEY` and the laptop key).
+- **`verify --key-file <PATH>` and `verify-attestation --key-file <PATH>`** load a **pinned public Key_ID list** (one 96-character hex Key_ID per line, ignoring blank lines and `#` comments, repeatable, up to 64 KiB per file).
 
 ### Environment variables
 
@@ -333,8 +381,8 @@ Violating any of these rules exits with status `2`:
 - `--json` cannot be combined with `-q`/`--quiet`.
 - `setup-ci --print-secret` cannot be combined with `--json` or `-q`/`--quiet`.
 - `-V`/`--version` cannot be combined with a subcommand.
-- `verify --sig` cannot be combined with `--sig-dir`.
-- `sign --name`, `verify --name`, `verify --sig`, `verify --digest`, and `verify --tlog-proof` accept only a single input file.
+- `verify --sig` cannot be combined with `--sig-dir` or `--bundle`, and `verify --sig-dir` cannot be combined with `--bundle`.
+- `sign --name`, `verify --name`, `verify --sig`, `verify --bundle`, `verify --digest`, and `verify --tlog-proof` accept only a single input file.
 
 ## Default builds and interim builds
 

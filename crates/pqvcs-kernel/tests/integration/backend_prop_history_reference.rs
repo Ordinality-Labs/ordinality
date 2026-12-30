@@ -12,7 +12,7 @@ use crate::strategies;
 use pqvcs_kernel::crypto::{PublicKey, SigAlgorithm};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{ConflictOrigin, ConflictSide, EntryKind};
-use proptest::prelude::*;
+use proptest::prelude::{prop_assert, prop_assert_eq, proptest, ProptestConfig};
 use reference::encoding::{object_id, Field};
 use reference::history as spec;
 use reference::keys as spec_keys;

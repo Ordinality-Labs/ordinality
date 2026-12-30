@@ -28,21 +28,16 @@ ENV LC_ALL=C CARGO_INCREMENTAL=0
 RUN --mount=type=cache,id=appliance-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=appliance-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=appliance-target,target=/src/target,sharing=locked \
+    --mount=type=bind,source=scripts/build-appliance-binaries.sh,target=/tmp/build-appliance-binaries.sh,readonly \
     --mount=type=bind,source=scripts/prune_target_cache.py,target=/tmp/prune-scripts/prune_target_cache.py,readonly \
     --mount=type=bind,source=scripts/prune_target_cache_units.py,target=/tmp/prune-scripts/prune_target_cache_units.py,readonly \
     set -eu; \
     active_units="$(mktemp /tmp/appliance-active-units.XXXXXX)"; \
     trap 'rm -f "$active_units"' EXIT; \
-    RUSTUP_TOOLCHAIN="${RUST_VERSION}" cargo build --release --locked \
-        --message-format=json-render-diagnostics \
-        -p pqvcs-m8-production-service --features postgres --bin pqvcs-m8-production-service \
-        -p pqvcs-hosted-service --features postgres \
-        --bin pqvcs-hosted-service \
-        --bin pqvcs-appliance \
-        > "$active_units"; \
-    install -Dm0755 /src/target/release/pqvcs-m8-production-service /out/pqvcs-m8-production-service; \
-    install -Dm0755 /src/target/release/pqvcs-hosted-service /out/pqvcs-hosted-service; \
-    install -Dm0755 /src/target/release/pqvcs-appliance /out/pqvcs-appliance; \
+    bash /tmp/build-appliance-binaries.sh \
+        --target-dir /src/target \
+        --out-dir /out \
+        --active-units-file "$active_units"; \
     PYTHONDONTWRITEBYTECODE=1 python3 /tmp/prune-scripts/prune_target_cache.py \
         --target /src/target \
         --active-units "$active_units"; \
@@ -58,7 +53,7 @@ RUN --mount=type=cache,id=appliance-cargo-registry,target=/usr/local/cargo/regis
         /src/target/release/deps/pqvcs_hosted_service-* \
         /src/target/release/deps/pqvcs_appliance-*
 
-FROM ${RUNTIME_IMAGE} AS runtime
+FROM ${RUNTIME_IMAGE} AS runtime-base
 
 LABEL org.opencontainers.image.title="Ordinality Self-Hosted Governance Appliance" \
       org.opencontainers.image.description="Single-tenant self-hosted Ordinality governance appliance (pqvcs-m8-production-service, pqvcs-hosted-service, pqvcs-appliance) with OIDC IAM and SIEM JSONL audit export." \
@@ -72,6 +67,29 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     && groupadd --system --gid 1001 ordinality \
     && useradd --system --uid 1001 --gid 1001 --home-dir /var/lib/ordinality --create-home ordinality
 
+WORKDIR /var/lib/ordinality
+
+EXPOSE 8443 8444 8445 8446 8447 8448
+ENTRYPOINT ["/usr/local/bin/pqvcs-m8-production-service"]
+CMD ["--config", "/var/lib/ordinality/service-config.json"]
+
+FROM runtime-base AS runtime-prebuilt
+
+COPY --from=prebuilt pqvcs-m8-production-service /usr/local/bin/pqvcs-m8-production-service
+COPY --from=prebuilt pqvcs-hosted-service /usr/local/bin/pqvcs-hosted-service
+COPY --from=prebuilt pqvcs-appliance /usr/local/bin/pqvcs-appliance
+
+RUN chmod 0755 \
+    /usr/local/bin/pqvcs-m8-production-service \
+    /usr/local/bin/pqvcs-hosted-service \
+    /usr/local/bin/pqvcs-appliance \
+    && mkdir -p /var/lib/ordinality \
+    && chown -R ordinality:ordinality /var/lib/ordinality
+
+USER ordinality:ordinality
+
+FROM runtime-base AS runtime
+
 COPY --from=builder /out/pqvcs-m8-production-service /usr/local/bin/pqvcs-m8-production-service
 COPY --from=builder /out/pqvcs-hosted-service /usr/local/bin/pqvcs-hosted-service
 COPY --from=builder /out/pqvcs-appliance /usr/local/bin/pqvcs-appliance
@@ -84,8 +102,3 @@ RUN chmod 0755 \
     && chown -R ordinality:ordinality /var/lib/ordinality
 
 USER ordinality:ordinality
-WORKDIR /var/lib/ordinality
-
-EXPOSE 8443 8444 8445 8446 8447 8448
-ENTRYPOINT ["/usr/local/bin/pqvcs-m8-production-service"]
-CMD ["--config", "/var/lib/ordinality/service-config.json"]

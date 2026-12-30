@@ -170,7 +170,7 @@ fn decode_impl(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{decode_standard_whitespace, decode_url, encode_standard, encode_standard_wrapped};
 
     #[test]
     fn standard_round_trip() {

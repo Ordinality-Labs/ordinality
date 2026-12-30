@@ -1,5 +1,8 @@
 #[cfg(unix)]
-use super::*;
+use super::{
+    clean_batch_with_git, clean_with_git, fixture, fs, smudge_with_attributes, stored_tree,
+    AttributeScratch, Attributes, EntryKind, Git, GitId, ObjectFormat, TreeEntry,
+};
 #[cfg(unix)]
 use pqvcs_cli_git::git::convert::{
     clean_batch_with_git_with_budget, smudge_batch_with_attributes,

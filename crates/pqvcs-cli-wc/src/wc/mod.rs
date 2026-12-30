@@ -14,7 +14,6 @@ pub use pqvcs_cli_core::wc::{
 };
 
 #[cfg(test)]
-#[allow(dead_code)]
 pub(crate) mod test_support {
     //! Shared working-copy test fixtures for `src/wc/**/tests.rs`.
 

@@ -22,7 +22,7 @@ from typing import NamedTuple
 
 try:
     from scripts.cli_docs_drift import (
-        check_docs_readme_command_count, check_readme_command_count_and_visibility,
+        check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope,
     )
     from scripts.cli_docs_parity import (
         ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
@@ -34,7 +34,7 @@ try:
     )
 except ModuleNotFoundError:
     from cli_docs_drift import (  # type: ignore[import-not-found,no-redef]
-        check_docs_readme_command_count, check_readme_command_count_and_visibility,
+        check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope,
     )
     from cli_docs_parity import (  # type: ignore[import-not-found,no-redef]
         ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
@@ -323,11 +323,6 @@ def extract_enum_variants(
     if not match:
         raise ValueError(f"could not locate `enum {enum_name} {{`")
     return _extract_enum_variants_at(stripped, match.end(), enum_name)
-
-
-def extract_cli_commands(main_rs_text: str) -> list[str]:
-    """Extract all top-level clap `enum Command` subcommand names from cli.rs."""
-    return [v.name for v in extract_enum_variants(main_rs_text, "Command")]
 
 
 def _extract_struct_subcommand_enum(
@@ -652,50 +647,46 @@ def check_onramp_and_actions_parity(
     root: Path = ROOT,
     *,
     sign_surface: tuple[list[str], list[str], dict[str, tuple[list[str], list[str]]]] | None = None,
+    check_sign: bool = True,
+    check_actions: bool = True,
 ) -> list[str]:
     """Verify 100% doc parity for pqvcs-sign CLI and GitHub Actions (sign, verify-proof)."""
     errors: list[str] = []
-    sign_src_dir = root / "crates" / "pqvcs-sign" / "src"
-    onramp_readme = root / "docs" / "onramp" / "README.md"
+    if check_sign:
+        sign_src_dir = root / "crates" / "pqvcs-sign" / "src"
+        onramp_readme = root / "docs" / "onramp" / "README.md"
 
-    if not sign_src_dir.is_dir():
-        errors.append(f"pqvcs-sign source directory not found: {sign_src_dir.as_posix()}")
-    elif not onramp_readme.is_file():
-        errors.append(f"pqvcs-sign CLI guide not found: {onramp_readme.as_posix()}")
-    else:
-        global_longs, global_shorts, cmd_flags = (
-            sign_surface if sign_surface is not None else extract_pqvcs_sign_surface(sign_src_dir)
-        )
-        doc_global_longs, doc_global_shorts, doc_cmds = extract_onramp_documented_surface(
-            onramp_readme.read_text(encoding="utf-8")
-        )
-        for flag in global_longs:
-            if flag not in doc_global_longs:
-                errors.append(
-                    f"Undocumented global `pqvcs-sign` flag `{flag}` in docs/onramp/README.md."
-                )
-        for sflag in global_shorts:
-            if sflag not in doc_global_shorts:
-                errors.append(
-                    f"Undocumented global `pqvcs-sign` short flag `{sflag}` in docs/onramp/README.md."
-                )
-        for cmd, (lflags, sflags) in cmd_flags.items():
-            if cmd not in doc_cmds:
-                errors.append(
-                    f"Undocumented `pqvcs-sign {cmd}` command in docs/onramp/README.md."
-                )
-                continue
-            doc_l, doc_s = doc_cmds[cmd]
-            for flag in lflags:
-                if flag not in doc_l:
-                    errors.append(
-                        f"Undocumented `pqvcs-sign {cmd}` flag `{flag}` in docs/onramp/README.md."
-                    )
-            for sflag in sflags:
-                if sflag not in doc_s:
-                    errors.append(
-                        f"Undocumented `pqvcs-sign {cmd}` short flag `{sflag}` in docs/onramp/README.md."
-                    )
+        if not sign_src_dir.is_dir():
+            errors.append(f"pqvcs-sign source directory not found: {sign_src_dir.as_posix()}")
+        elif not onramp_readme.is_file():
+            errors.append(f"pqvcs-sign CLI guide not found: {onramp_readme.as_posix()}")
+        else:
+            global_longs, global_shorts, cmd_flags = (
+                sign_surface if sign_surface is not None else extract_pqvcs_sign_surface(sign_src_dir)
+            )
+            doc_global_longs, doc_global_shorts, doc_cmds = extract_onramp_documented_surface(
+                onramp_readme.read_text(encoding="utf-8")
+            )
+            for flag in global_longs:
+                if flag not in doc_global_longs:
+                    errors.append(f"Undocumented global `pqvcs-sign` flag `{flag}` in docs/onramp/README.md.")
+            for sflag in global_shorts:
+                if sflag not in doc_global_shorts:
+                    errors.append(f"Undocumented global `pqvcs-sign` short flag `{sflag}` in docs/onramp/README.md.")
+            for cmd, (lflags, sflags) in cmd_flags.items():
+                if cmd not in doc_cmds:
+                    errors.append(f"Undocumented `pqvcs-sign {cmd}` command in docs/onramp/README.md.")
+                    continue
+                doc_l, doc_s = doc_cmds[cmd]
+                for flag in lflags:
+                    if flag not in doc_l:
+                        errors.append(f"Undocumented `pqvcs-sign {cmd}` flag `{flag}` in docs/onramp/README.md.")
+                for sflag in sflags:
+                    if sflag not in doc_s:
+                        errors.append(f"Undocumented `pqvcs-sign {cmd}` short flag `{sflag}` in docs/onramp/README.md.")
+
+    if not check_actions:
+        return errors
 
     for action_name in ACTION_PARITY_NAMES:
         action_yml = root / "actions" / action_name / "action.yml"
@@ -750,112 +741,72 @@ def check_coverage_details(
     onramp_readme: Path | None = None,
     extra_cli_docs: tuple[Path, ...] | None = None,
     include_onramp_and_actions: bool | None = None,
-    command_reference: Path | None = None,
-    docs_readme: Path | None = None,
+    command_reference: Path | None = None, docs_readme: Path | None = None, docs_index: Path | None = None, changed_files: Sequence[str] | None = None,
 ) -> CoverageResult:
     """Return (cli_commands, documented_map, visible_surface, hidden_commands, errors)."""
+    scope = plan_cli_docs_scope(changed_files)
     errors: list[str] = []
-    if not main_rs.is_file():
-        return CoverageResult(
-            [], {}, {}, set(), [f"CLI source not found: {main_rs.as_posix()}"]
-        )
+    if (scope.load_ord_full or scope.load_ord_top_level) and not main_rs.is_file():
+        return CoverageResult([], {}, {}, set(), [f"CLI source not found: {main_rs.as_posix()}"])
 
-    missing_guides = [g for g in guides if not g.is_file()]
-    for guide in missing_guides:
-        errors.append(f"Expected public user guide is missing: {guide.as_posix()}")
+    if scope.check_guides or scope.check_readme:
+        for guide in (g for g in guides if not g.is_file()):
+            errors.append(f"Expected public user guide is missing: {guide.as_posix()}")
 
-    resolved_commands_dir = (
-        commands_dir
-        if commands_dir is not None
-        else (
-            CLI_COMMANDS_DIR
-            if main_rs.resolve() == CLI_MAIN.resolve()
-            else main_rs.parent / "commands"
+    ord_global_flags: dict[str, bool] = {}
+    ord_commands: dict[str, object] = {}
+    if scope.load_ord_full:
+        resolved_commands_dir = (
+            commands_dir if commands_dir is not None
+            else (CLI_COMMANDS_DIR if main_rs.resolve() == CLI_MAIN.resolve() else main_rs.parent / "commands")
         )
-    )
-    resolved_cmd_dirs = _resolve_command_source_dirs(resolved_commands_dir)
-    ord_global_flags, ord_commands = load_clap_cli_schema(
-        (main_rs,), resolved_cmd_dirs
-    )
+        ord_global_flags, ord_commands = load_clap_cli_schema((main_rs,), _resolve_command_source_dirs(resolved_commands_dir))
+    elif scope.load_ord_top_level:
+        ord_global_flags, ord_commands = load_clap_cli_schema((main_rs,), ())
+
     cli_commands = [name for name, spec in ord_commands.items() if not spec.is_alias]
-    hidden_commands = {
-        name for name, spec in ord_commands.items() if spec.hidden and not spec.is_alias
-    }
+    hidden_commands = {name for name, spec in ord_commands.items() if spec.hidden and not spec.is_alias}
     visible_surface = {
-        name: [
-            sub
-            for sub, sspec in spec.subcommands.items()
-            if not sspec.hidden and not sspec.is_alias
-        ]
+        name: [sub for sub, sspec in spec.subcommands.items() if not sspec.hidden and not sspec.is_alias]
         for name, spec in ord_commands.items()
         if not spec.hidden and not spec.is_alias
     }
 
     present_guides = tuple(g for g in guides if g.is_file())
-    documented = extract_documented_commands(present_guides, root=root)
-    errors.extend(check_duplicate_guide_headings(present_guides, root, ord_commands))
-    errors.extend(
-        check_guide_subcommands_and_flags(
-            present_guides, root, ord_global_flags, ord_commands, visible_surface
-        )
-    )
+    documented: dict[str, list[str]] = {}
+    if scope.check_guides:
+        documented = extract_documented_commands(present_guides, root=root)
+        errors.extend(check_duplicate_guide_headings(present_guides, root, ord_commands))
+        errors.extend(check_guide_subcommands_and_flags(present_guides, root, ord_global_flags, ord_commands, visible_surface))
 
-    resolved_extra_docs = (
-        extra_cli_docs
-        if extra_cli_docs is not None
-        else (EXTRA_CLI_DOCS if root.resolve() == ROOT.resolve() else ())
-    )
-    errors.extend(
-        check_extra_cli_docs(resolved_extra_docs, root, ord_global_flags, ord_commands)
-    )
+    if scope.check_extra_docs is None or scope.check_extra_docs:
+        resolved_extra_docs = extra_cli_docs if extra_cli_docs is not None else (EXTRA_CLI_DOCS if root.resolve() == ROOT.resolve() else ())
+        if scope.check_extra_docs is not None:
+            want_extra = set(scope.check_extra_docs)
+            resolved_extra_docs = tuple(p for p in resolved_extra_docs if p.resolve().relative_to(root.resolve()).as_posix() in want_extra)
+        errors.extend(check_extra_cli_docs(resolved_extra_docs, root, ord_global_flags, ord_commands))
 
-    resolved_sign_src = (
-        pqvcs_sign_src
-        if pqvcs_sign_src is not None
-        else (PQVCS_SIGN_SRC_DIR if root.resolve() == ROOT.resolve() else None)
-    )
-    resolved_onramp = (
-        onramp_readme
-        if onramp_readme is not None
-        else (ONRAMP_README if root.resolve() == ROOT.resolve() else None)
-    )
     parsed_sign_surface: tuple[list[str], list[str], dict[str, tuple[list[str], list[str]]]] | None = None
-    if resolved_sign_src is not None and resolved_onramp is not None:
-        if resolved_sign_src.is_file():
-            sign_entry: Sequence[Path] = (resolved_sign_src,)
-            sign_dirs: Sequence[Path] = ()
-        else:
-            sign_entry = tuple(
-                p for p in (resolved_sign_src / "cli" / "mod.rs", resolved_sign_src / "main.rs") if p.is_file()
-            )
-            sign_dirs = (resolved_sign_src,)
-        sign_global_flags, sign_commands, sign_glongs, sign_gshorts = load_clap_cli_schema_details(
-            sign_entry, sign_dirs
-        )
-        errors.extend(
-            check_pqvcs_sign_docs(
-                resolved_sign_src,
-                resolved_onramp,
-                root,
-                sign_schema=(sign_global_flags, sign_commands),
-            )
-        )
-        if resolved_sign_src.resolve() == (root / "crates" / "pqvcs-sign" / "src").resolve():
-            parsed_sign_surface = build_sign_surface(sign_commands, sign_glongs, sign_gshorts)
+    if scope.check_pqvcs_sign:
+        resolved_sign_src = pqvcs_sign_src if pqvcs_sign_src is not None else (PQVCS_SIGN_SRC_DIR if root.resolve() == ROOT.resolve() else None)
+        resolved_onramp = onramp_readme if onramp_readme is not None else (ONRAMP_README if root.resolve() == ROOT.resolve() else None)
+        if resolved_sign_src is not None and resolved_onramp is not None:
+            if resolved_sign_src.is_file():
+                sign_entry: Sequence[Path] = (resolved_sign_src,)
+                sign_dirs: Sequence[Path] = ()
+            else:
+                sign_entry = tuple(p for p in (resolved_sign_src / "cli" / "mod.rs", resolved_sign_src / "main.rs") if p.is_file())
+                sign_dirs = (resolved_sign_src,)
+            sign_global_flags, sign_commands, sign_glongs, sign_gshorts = load_clap_cli_schema_details(sign_entry, sign_dirs)
+            errors.extend(check_pqvcs_sign_docs(resolved_sign_src, resolved_onramp, root, sign_schema=(sign_global_flags, sign_commands)))
+            if resolved_sign_src.resolve() == (root / "crates" / "pqvcs-sign" / "src").resolve():
+                parsed_sign_surface = build_sign_surface(sign_commands, sign_glongs, sign_gshorts)
 
-    guide_list = ", ".join(
-        g.resolve().relative_to(root.resolve()).as_posix()
-        if g.exists()
-        else g.as_posix()
-        for g in guides
-    )
-
-    for cmd in cli_commands:
-        if cmd not in documented:
-            errors.append(
-                f"Undocumented top-level `ord {cmd}` command: add a `### `ord {cmd} ...`` "
-                f"section to the appropriate user guide ({guide_list})."
-            )
+    if scope.check_guides:
+        guide_list = ", ".join(g.resolve().relative_to(root.resolve()).as_posix() if g.exists() else g.as_posix() for g in guides)
+        for cmd in cli_commands:
+            if cmd not in documented:
+                errors.append(f"Undocumented top-level `ord {cmd}` command: add a `### `ord {cmd} ...`` section to the appropriate user guide ({guide_list}).")
 
     if command_reference is not None:
         resolved_cmd_ref = command_reference
@@ -870,80 +821,79 @@ def check_coverage_details(
     except ValueError:
         cmd_ref_label = resolved_cmd_ref.as_posix()
 
-    if readme.is_file():
-        readme_text = readme.read_text(encoding="utf-8")
-        for guide in present_guides:
-            rel = guide.resolve().relative_to(root.resolve()).as_posix()
-            if f"({rel})" not in readme_text:
-                errors.append(f"Public user guide `{rel}` is not linked from README.md.")
-        if resolved_cmd_ref.resolve() != readme.resolve() and f"({cmd_ref_label})" not in readme_text:
-            errors.append(f"CLI command reference `{cmd_ref_label}` is not linked from README.md.")
-
-        if not resolved_cmd_ref.is_file():
-            errors.append(f"CLI command reference not found: {resolved_cmd_ref.as_posix()}")
-        else:
-            cmd_ref_text = readme_text if resolved_cmd_ref.resolve() == readme.resolve() else resolved_cmd_ref.read_text(encoding="utf-8")
-            stated_count, ref_commands, parse_errors = extract_readme_command_reference(cmd_ref_text, doc_label=cmd_ref_label)
-            errors.extend(parse_errors)
-            if not parse_errors:
-                expected_count = len(visible_surface)
-                if stated_count is None:
-                    errors.append(f"{cmd_ref_label} `## Command reference` must state the visible command count (expected {expected_count} local commands).")
-                elif stated_count != expected_count:
-                    errors.append(f"{cmd_ref_label} states {stated_count} local commands, but cli.rs exposes {expected_count} visible top-level commands.")
-                for cmd in visible_surface:
-                    if cmd not in ref_commands:
-                        errors.append(f"Visible top-level command `ord {cmd}` is missing from {cmd_ref_label} `## Command reference` tables.")
-                for cmd in ref_commands:
-                    if cmd not in visible_surface:
-                        if cmd in hidden_commands:
-                            errors.append(f"Hidden preview command `ord {cmd}` must not appear in the primary {cmd_ref_label} `## Command reference` tables.")
-                        else:
-                            errors.append(f"{cmd_ref_label} `## Command reference` lists removed or unknown command `ord {cmd}`.")
-                for cmd, visible_subs in visible_surface.items():
-                    if not visible_subs or cmd not in ref_commands:
-                        continue
-                    documented_subs = extract_readme_subcommands(ref_commands[cmd])
-                    for sub in visible_subs:
-                        if sub not in documented_subs:
-                            errors.append(f"Visible subcommand `ord {cmd} {sub}` is missing from the `ord {cmd}` row in {cmd_ref_label} `## Command reference`.")
-                    for sub in documented_subs:
-                        if sub not in visible_subs:
-                            errors.append(f"{cmd_ref_label} `ord {cmd}` row lists removed or unknown subcommand `ord {cmd} {sub}`.")
-
-        errors.extend(check_readme_command_count_and_visibility(readme_text, set(visible_surface), hidden_commands))
+    if scope.check_readme or scope.check_cmd_ref or scope.check_actions:
         resolved_action_readmes = discover_action_readmes(root) if action_readmes is None else action_readmes
-        for action_readme in resolved_action_readmes:
-            if not action_readme.is_file():
-                errors.append(f"Expected public GitHub Action README is missing: {action_readme.as_posix()}")
-                continue
-            rel = action_readme.resolve().relative_to(root.resolve()).as_posix()
-            if f"({rel})" not in readme_text:
-                errors.append(f"Public GitHub Action README `{rel}` is not linked from README.md.")
-        errors.extend(check_action_manifests_against_readmes(resolved_action_readmes, root))
-    else:
-        errors.append(f"README not found: {readme.as_posix()}")
+        if scope.check_readme:
+            if readme.is_file():
+                readme_text = readme.read_text(encoding="utf-8")
+                for guide in present_guides:
+                    rel = guide.resolve().relative_to(root.resolve()).as_posix()
+                    if f"({rel})" not in readme_text:
+                        errors.append(f"Public user guide `{rel}` is not linked from README.md.")
+                if resolved_cmd_ref.resolve() != readme.resolve() and f"({cmd_ref_label})" not in readme_text:
+                    errors.append(f"CLI command reference `{cmd_ref_label}` is not linked from README.md.")
+                errors.extend(check_readme_command_count_and_visibility(readme_text, set(visible_surface), hidden_commands))
+                for action_readme in resolved_action_readmes:
+                    if not action_readme.is_file():
+                        errors.append(f"Expected public GitHub Action README is missing: {action_readme.as_posix()}")
+                        continue
+                    rel = action_readme.resolve().relative_to(root.resolve()).as_posix()
+                    if f"({rel})" not in readme_text:
+                        errors.append(f"Public GitHub Action README `{rel}` is not linked from README.md.")
+            else:
+                errors.append(f"README not found: {readme.as_posix()}")
 
-    resolved_docs_readme = docs_readme if docs_readme is not None else (root / "docs" / "README.md")
-    if docs_readme is not None or root.resolve() == ROOT.resolve() or resolved_docs_readme.is_file():
-        errors.extend(check_docs_readme_command_count(resolved_docs_readme, len(visible_surface)))
+        if scope.check_cmd_ref or (scope.check_readme and resolved_cmd_ref.resolve() == readme.resolve()):
+            if not resolved_cmd_ref.is_file():
+                if resolved_cmd_ref.resolve() != readme.resolve() or not scope.check_readme:
+                    errors.append(f"CLI command reference not found: {resolved_cmd_ref.as_posix()}")
+            else:
+                cmd_ref_text = resolved_cmd_ref.read_text(encoding="utf-8")
+                stated_count, ref_commands, parse_errors = extract_readme_command_reference(cmd_ref_text, doc_label=cmd_ref_label)
+                errors.extend(parse_errors)
+                if not parse_errors:
+                    expected_count = len(visible_surface)
+                    if stated_count is None:
+                        errors.append(f"{cmd_ref_label} `## Command reference` must state the visible command count (expected {expected_count} local commands).")
+                    elif stated_count != expected_count:
+                        errors.append(f"{cmd_ref_label} states {stated_count} local commands, but cli.rs exposes {expected_count} visible top-level commands.")
+                    for cmd in visible_surface:
+                        if cmd not in ref_commands:
+                            errors.append(f"Visible top-level command `ord {cmd}` is missing from {cmd_ref_label} `## Command reference` tables.")
+                    for cmd in ref_commands:
+                        if cmd not in visible_surface:
+                            if cmd in hidden_commands:
+                                errors.append(f"Hidden preview command `ord {cmd}` must not appear in the primary {cmd_ref_label} `## Command reference` tables.")
+                            else:
+                                errors.append(f"{cmd_ref_label} `## Command reference` lists removed or unknown command `ord {cmd}`.")
+                    for cmd, visible_subs in visible_surface.items():
+                        if not visible_subs or cmd not in ref_commands:
+                            continue
+                        documented_subs = extract_readme_subcommands(ref_commands[cmd])
+                        for sub in visible_subs:
+                            if sub not in documented_subs:
+                                errors.append(f"Visible subcommand `ord {cmd} {sub}` is missing from the `ord {cmd}` row in {cmd_ref_label} `## Command reference`.")
+                        for sub in documented_subs:
+                            if sub not in visible_subs:
+                                errors.append(f"{cmd_ref_label} `ord {cmd}` row lists removed or unknown subcommand `ord {cmd} {sub}`.")
 
-    run_onramp_checks = (
-        root.resolve() == ROOT.resolve()
-        if include_onramp_and_actions is None
-        else include_onramp_and_actions
-    )
+        if scope.check_actions:
+            errors.extend(check_action_manifests_against_readmes(resolved_action_readmes, root))
+
+    if scope.check_docs_readme:
+        for override, rel, label in ((docs_readme, Path("docs/README.md"), "docs/README.md"), (docs_index, Path("docs/index.md"), "docs/index.md")):
+            resolved = override if override is not None else (root / rel)
+            if override is not None or root.resolve() == ROOT.resolve() or resolved.is_file():
+                errors.extend(check_docs_readme_command_count(resolved, len(visible_surface), doc_label=label))
+
+    run_onramp_checks = root.resolve() == ROOT.resolve() if include_onramp_and_actions is None else include_onramp_and_actions
     if run_onramp_checks:
-        errors.extend(check_onramp_and_actions_parity(root=root, sign_surface=parsed_sign_surface))
-        errors.extend(check_guide_detail_parity(root=root, commands=ord_commands))
+        if scope.check_pqvcs_sign or scope.check_actions:
+            errors.extend(check_onramp_and_actions_parity(root=root, sign_surface=parsed_sign_surface, check_sign=scope.check_pqvcs_sign, check_actions=scope.check_actions))
+        if scope.check_guide_detail:
+            errors.extend(check_guide_detail_parity(root=root, commands=ord_commands))
 
-    return CoverageResult(
-        cli_commands=cli_commands,
-        documented=documented,
-        visible_surface=visible_surface,
-        hidden_commands=hidden_commands,
-        errors=errors,
-    )
+    return CoverageResult(cli_commands, documented, visible_surface, hidden_commands, errors)
 
 
 def check_coverage(
@@ -974,14 +924,44 @@ def check_coverage(
     return result.cli_commands, result.documented, result.errors
 
 
-def main() -> int:
-    result = check_coverage_details()
+def _parse_changed_files_argv(argv: Sequence[str]) -> list[str] | None:
+    changed: list[str] | None = None
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--changed-files":
+            changed = [] if changed is None else changed
+            i += 1
+            while i < len(argv) and not argv[i].startswith("--"):
+                changed.append(argv[i])
+                i += 1
+        elif arg.startswith("--changed-files="):
+            changed = [] if changed is None else changed
+            val = arg.split("=", 1)[1]
+            if val:
+                changed.extend(p for p in val.split(",") if p)
+            i += 1
+        else:
+            raise ValueError(f"unknown argument: {arg}")
+    return changed
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        changed_files = _parse_changed_files_argv(raw_argv)
+    except ValueError as exc:
+        print(f"CLI documentation coverage check FAILED: {exc}", file=sys.stderr)
+        return 2
+    result = check_coverage_details(changed_files=changed_files)
     if result.errors:
         print("CLI documentation coverage check FAILED:", file=sys.stderr)
         for err in result.errors:
             print(f"  - {err}", file=sys.stderr)
         return 1
-
+    if changed_files:
+        print(f"CLI documentation coverage OK (scoped to {len(changed_files)} changed file(s)).")
+        return 0
     covered = sum(1 for cmd in result.cli_commands if cmd in result.documented)
     action_count = len(discover_action_readmes())
     print(

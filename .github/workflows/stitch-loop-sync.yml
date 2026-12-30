@@ -30,6 +30,8 @@ jobs:
     concurrency:
       group: stitch-loop-sync-${{ github.ref }}
       cancel-in-progress: true
+    env:
+      SPANNERCG_IGNORE_FILE: ${{ vars.SPANNERCG_IGNORE_FILE || '.spannercgignore' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,12 +44,14 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_MODE: ${{ inputs.mode || '' }}
           ENFORCE_PUSH: ${{ vars.STITCH_SYNC_ENFORCE_PUSH || '' }}
           HAS_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER != '' }}
           HAS_WIF_SA: ${{ vars.GCP_WIF_SERVICE_ACCOUNT != '' }}
           HAS_SPANNERCG_URL: ${{ secrets.SPANNERCG_API_URL != '' || vars.SPANNERCG_API_URL != '' }}
           HAS_SPANNERCG_TOKEN: ${{ secrets.SPANNERCG_ACCESS_TOKEN != '' }}
           HAS_STITCH_KEY: ${{ secrets.STITCH_API_KEY != '' }}
+          HAS_STITCH_URL: ${{ secrets.STITCH_API_URL != '' || vars.STITCH_API_URL != '' }}
         run: |
           set -euo pipefail
           missing=()
@@ -73,6 +77,15 @@ jobs:
           fi
           if [[ "$HAS_STITCH_KEY" != "true" ]]; then
             missing+=("STITCH_API_KEY")
+          fi
+          needs_update="false"
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            needs_update="true"
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" && "${DISPATCH_MODE:-}" == "update" ]]; then
+            needs_update="true"
+          fi
+          if [[ "$needs_update" == "true" && "${HAS_STITCH_URL:-false}" != "true" ]]; then
+            missing+=("STITCH_API_URL")
           fi
 
           echo "auth_mode=$auth_mode" >> "$GITHUB_OUTPUT"
@@ -116,17 +129,68 @@ jobs:
               done
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Set up Node.js for SpannerCG CLI
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true' && steps.gate.outputs.status_source == 'cli'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+      - name: Cache SpannerCG CLI
+        id: spannercg_cli_cache
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true' && steps.gate.outputs.status_source == 'cli'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/spannercg-cli
+          key: spannercg-cli-${{ runner.os }}-${{ runner.arch }}-node22-0.1.19
+      - name: Install SpannerCG CLI
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true' && steps.gate.outputs.status_source == 'cli' && steps.spannercg_cli_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.cache/spannercg-cli
+          npm install --prefix ~/.cache/spannercg-cli --no-save --no-audit --no-fund @google-cloud/spannercg@0.1.19
+      - name: Authenticate to Google Cloud for SpannerCG indexing
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true' && steps.gate.outputs.status_source == 'cli' && vars.GCP_WIF_INDEX_SERVICE_ACCOUNT != '' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'update'))
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT }}
+      - name: Incrementally index repository in SpannerCG
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true' && steps.gate.outputs.status_source == 'cli' && vars.GCP_WIF_INDEX_SERVICE_ACCOUNT != '' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'update'))
+        shell: bash
+        env:
+          SPANNERCG_SPANNER_BACKEND: cloud
+          SPANNERCG_SPANNER_PROJECT: ${{ vars.SPANNERCG_PROJECT || 'ordinality-spannercg' }}
+          SPANNERCG_SPANNER_INSTANCE: ${{ vars.SPANNERCG_INSTANCE || 'spannercg-free' }}
+          SPANNERCG_REGISTRY_REPO_ID: ${{ vars.SPANNERCG_REPO_ID || 'Ordinality-Labs/ordinality' }}
+          SPANNERCG_REPO_ID: ${{ vars.SPANNERCG_REPO_ID || 'Ordinality-Labs/ordinality' }}
+          SPANNERCG_NO_DAEMON: '1'
+          SPANNER_DISABLE_BUILTIN_METRICS: 'true'
+        run: |
+          set -euo pipefail
+          created_spannercg_json=0
+          cleanup() {
+            rm -f "${GOOGLE_GHA_CREDS_PATH:-}"
+            if [[ "$created_spannercg_json" -eq 1 ]]; then
+              rm -f spannercg.json
+            fi
+          }
+          trap cleanup EXIT
+          if [[ -n "${SPANNERCG_IGNORE_FILE:-}" && -f "$SPANNERCG_IGNORE_FILE" && ! -e spannercg.json ]]; then
+            python3 - "$SPANNERCG_IGNORE_FILE" <<'PY'
+          import json, pathlib, sys
+          lines = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+          patterns = [line.strip() for line in lines if line.strip() and not line.strip().startswith("#")]
+          pathlib.Path("spannercg.json").write_text(json.dumps({"exclude": patterns}, indent=2) + "\n", encoding="utf-8")
+          PY
+            created_spannercg_json=1
+          fi
+          ~/.cache/spannercg-cli/node_modules/.bin/spannercg sync --no-local-state
       - name: Authenticate to Google Cloud for SpannerCG CLI
         if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true' && steps.gate.outputs.status_source == 'cli'
         uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_WIF_SERVICE_ACCOUNT }}
-      - name: Set up Node.js for SpannerCG CLI
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true' && steps.gate.outputs.status_source == 'cli'
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: '22'
       - name: Query SpannerCG status via CLI
         if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true' && steps.gate.outputs.status_source == 'cli'
         shell: bash
@@ -136,10 +200,11 @@ jobs:
           SPANNERCG_SPANNER_INSTANCE: ${{ vars.SPANNERCG_INSTANCE || 'spannercg-free' }}
           SPANNERCG_REPO_ID: ${{ vars.SPANNERCG_REPO_ID || 'Ordinality-Labs/ordinality' }}
           SPANNERCG_NO_DAEMON: '1'
+          SPANNER_DISABLE_BUILTIN_METRICS: 'true'
         run: |
           set -euo pipefail
           trap 'rm -f "${GOOGLE_GHA_CREDS_PATH:-}"' EXIT
-          npx --yes @google-cloud/spannercg@0.1.19 status --json --repo "$SPANNERCG_REPO_ID" \
+          ~/.cache/spannercg-cli/node_modules/.bin/spannercg status --json --repo "$SPANNERCG_REPO_ID" \
             > "${RUNNER_TEMP}/spannercg-status.json"
       - name: Run Stitch Loop sync
         if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
@@ -153,11 +218,10 @@ jobs:
           SPANNERCG_PROJECT: ${{ vars.SPANNERCG_PROJECT || 'ordinality-spannercg' }}
           SPANNERCG_INSTANCE: ${{ vars.SPANNERCG_INSTANCE || 'spannercg-free' }}
           SPANNERCG_REPO_ID: ${{ vars.SPANNERCG_REPO_ID || 'Ordinality-Labs/ordinality' }}
-          SPANNERCG_IGNORE_FILE: ${{ vars.SPANNERCG_IGNORE_FILE || '.spannercgignore' }}
           SPANNERCG_API_URL: ${{ secrets.SPANNERCG_API_URL || vars.SPANNERCG_API_URL }}
           SPANNERCG_ACCESS_TOKEN: ${{ steps.gate.outputs.auth_mode == 'secrets' && secrets.SPANNERCG_ACCESS_TOKEN || '' }}
           STITCH_API_KEY: ${{ secrets.STITCH_API_KEY }}
-          STITCH_API_URL: ${{ vars.STITCH_API_URL }}
+          STITCH_API_URL: ${{ secrets.STITCH_API_URL || vars.STITCH_API_URL }}
         run: |
           set -euo pipefail
           mode_flag="--dry-run"
@@ -169,14 +233,17 @@ jobs:
           extra_args=()
           if [[ "$SPANNERCG_STATUS_SOURCE" == "cli" ]]; then
             extra_args+=(--spannercg-json "${RUNNER_TEMP}/spannercg-status.json")
+          else
+            extra_args+=(
+              --wait-for-index-seconds 120
+              --initial-poll-interval-seconds 0.5
+              --poll-interval-seconds 5
+            )
           fi
           python3 scripts/stitch_loop_sync.py \
             "$mode_flag" \
             --compact \
             --skip-doc-drift-check \
-            --wait-for-index-seconds 120 \
-            --initial-poll-interval-seconds 0.5 \
-            --poll-interval-seconds 5 \
             --commit-sha "$GITHUB_SHA" \
             --telemetry-out "${RUNNER_TEMP}/stitch-loop-telemetry.json" \
             --step-summary "$GITHUB_STEP_SUMMARY" \
