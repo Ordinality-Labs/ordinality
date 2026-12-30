@@ -13,7 +13,7 @@ use super::{
 #[cfg(target_os = "linux")]
 use super::{write_and_place, ArtifactDigest, Canonical, OpenOptions, SignatureFile};
 
-fn args(force: bool) -> SignArgs {
+pub(super) fn args(force: bool) -> SignArgs {
     SignArgs {
         files: Vec::new(),
         out_dir: None,
@@ -86,7 +86,7 @@ thread_local! {
 }
 
 #[cfg(unix)]
-fn fail_next_dir_sync_for_test(dir: impl Into<PathBuf>, fault: DirSyncFault) {
+pub(super) fn fail_next_dir_sync_for_test(dir: impl Into<PathBuf>, fault: DirSyncFault) {
     DIR_SYNC_FAULTS.with(|faults| faults.borrow_mut().push_back((dir.into(), fault)));
 }
 
@@ -804,4 +804,4 @@ fn pre_plan_rejects_non_regular_inputs_and_defers_unreadable_regular_files() {
 }
 
 pub(super) mod syncfs_tests;
-mod tlog_rollback_tests;
+pub(super) mod tlog_rollback_tests;
