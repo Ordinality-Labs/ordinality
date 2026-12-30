@@ -1267,7 +1267,7 @@ impl<S: StorageFs> ProofServingServer<S> {
             return Err(ProofServingError::ProofBudgetExceeded("proofItems"));
         }
 
-        let sequence_start = if start == 0 || head.tree_size <= self.max_leaves {
+        let sequence_start = if start == 0 {
             0
         } else {
             start.checked_sub(2).ok_or(ProofServingError::Internal)?
