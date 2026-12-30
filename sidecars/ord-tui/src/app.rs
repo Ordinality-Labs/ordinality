@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::app_mouse::MouseState;
 use crate::client::{ClientError, OrdClient};
 use crate::modal::ActiveModal;
 use crate::model::{
@@ -18,7 +19,7 @@ use crate::model_remote::{
     PrChecksData, PrCommentsData, PrListData, PrReadinessData, PrStackStatusData, PrStatusData,
     PrViewData,
 };
-use crate::worker::{CancelSlot, RequestId, RequestKind, WorkerHandle};
+use crate::worker::{CancelSlot, RequestId, WorkerHandle};
 
 /// Debounce window for selection-triggered fetches in `Tab::Blame`, `Tab::Conflicts`, `Tab::Agents`, and `Tab::Oplog`.
 pub const SELECTION_DEBOUNCE: Duration = Duration::from_millis(120);
@@ -184,6 +185,7 @@ pub struct App {
     pub tab_filters: [String; Tab::ALL.len()],
     pub filter_editing: bool,
     pub viewport_height: Cell<u16>,
+    pub(crate) mouse: MouseState,
 
     pub status: StatusData,
     pub status_selected: usize,
@@ -198,6 +200,7 @@ pub struct App {
     pub diff: DiffData,
     pub diff_selected: usize,
     pub diff_scroll: u16,
+    pub diff_hscroll: u16,
     pub diff_target_label: String,
     pub diff_rev: Option<String>,
     pub diff_path: Option<String>,
@@ -206,6 +209,8 @@ pub struct App {
     pub blame_file_selected: usize,
     pub blame: BlameData,
     pub blame_scroll: u16,
+    pub blame_hscroll: u16,
+    pub wrap_code: bool,
     pub(crate) blame_override_path: Option<String>,
 
     pub evolog: EvologData,
@@ -214,6 +219,7 @@ pub struct App {
 
     pub conflicts: ResolveListData,
     pub conflict_selected: usize,
+    pub conflict_hunk_selected: usize,
     pub conflict_preview: Option<ResolveShowEntry>,
     pub conflict_scroll: u16,
 
@@ -322,6 +328,7 @@ impl App {
             tab_filters: std::array::from_fn(|_| String::new()),
             filter_editing: false,
             viewport_height: Cell::new(20),
+            mouse: MouseState::new(),
             status: StatusData::default(),
             status_selected: 0,
             status_scroll: 0,
@@ -333,6 +340,7 @@ impl App {
             diff: DiffData::default(),
             diff_selected: 0,
             diff_scroll: 0,
+            diff_hscroll: 0,
             diff_target_label: "working copy (@)".to_owned(),
             diff_rev: None,
             diff_path: None,
@@ -340,12 +348,15 @@ impl App {
             blame_file_selected: 0,
             blame: BlameData::default(),
             blame_scroll: 0,
+            blame_hscroll: 0,
+            wrap_code: false,
             blame_override_path: None,
             evolog: EvologData::default(),
             evolog_target: "@".to_owned(),
             evolog_selected: 0,
             conflicts: ResolveListData::default(),
             conflict_selected: 0,
+            conflict_hunk_selected: 0,
             conflict_preview: None,
             conflict_scroll: 0,
             agents: AgentListData::default(),
@@ -611,33 +622,6 @@ impl App {
         self.invalidate_and_refresh_active();
     }
 
-    /// Triggers a read-only dry-run preview for `ord undo --run <selected>` in the background.
-    pub fn preview_undo_selected_run(&mut self) {
-        let Some(run) = self.selected_agent_run() else {
-            self.set_info("no agent run selected");
-            return;
-        };
-        let run_id = run.run_id.clone();
-        let id = self.dispatch_modal_read(
-            RequestKind::UndoDryRun {
-                run_id: run_id.clone(),
-            },
-            " Loading Agent Undo Preview ",
-            format!("Running `ord undo --run {run_id} --dry-run`..."),
-        );
-        self.latest_undo_dry_run_req = Some(id);
-    }
-
-    pub(crate) fn dispatch_undo_run_confirm(&mut self, run_id: String) {
-        let label = format!("Running `ord undo --run {run_id} --yes`...");
-        if let Some(id) = self.dispatch_write_mutation(
-            RequestKind::UndoConfirm { run_id },
-            " Undoing Agent Run ",
-            label,
-        ) {
-            self.latest_undo_confirm_req = Some(id);
-        }
-    }
     /// Handles a single keyboard event.
     pub fn handle_key(&mut self, key: KeyEvent) {
         if key.modifiers.contains(KeyModifiers::CONTROL)
@@ -645,6 +629,9 @@ impl App {
         {
             self.should_quit = true;
             self.shutdown();
+            return;
+        }
+        if self.try_handle_mouse_toggle_key(key) {
             return;
         }
 
@@ -672,6 +659,9 @@ impl App {
             match key.code {
                 KeyCode::Char('d') | KeyCode::Char('D') => self.half_page_down(),
                 KeyCode::Char('u') | KeyCode::Char('U') => self.half_page_up(),
+                KeyCode::Char('x') | KeyCode::Char('X') if !self.cancel_in_flight_remote() => {
+                    self.set_info("no remote or Git operation in flight");
+                }
                 _ => {}
             }
             return;
@@ -774,21 +764,8 @@ impl App {
             KeyCode::Char('A') if self.active_tab == Tab::Log => {
                 self.preview_abandon_selected();
             }
-            KeyCode::Char('t') if self.active_tab == Tab::Conflicts => {
-                self.open_resolve_take_picker();
-            }
-            KeyCode::Char('m') if self.active_tab == Tab::Conflicts => {
-                self.preview_resolve_mark_resolved();
-            }
-            KeyCode::Char('w') if self.active_tab == Tab::Workspaces => {
-                if self.watch_active {
-                    self.stop_watch();
-                    self.set_info("stopped live agent watch stream");
-                } else {
-                    self.start_watch();
-                    self.set_info("started live agent watch stream (`ord agent watch --all`)");
-                }
-            }
+            code if self.active_tab == Tab::Conflicts && self.handle_conflicts_tab_key(code) => {}
+            KeyCode::Char('w') if self.active_tab == Tab::Workspaces => self.toggle_watch(),
             KeyCode::Char('a') if self.active_tab == Tab::Workspaces => {
                 self.watch_filter_selected = !self.watch_filter_selected;
                 self.watch_scroll = 0;
@@ -804,19 +781,14 @@ impl App {
             KeyCode::Char('K') if self.active_tab == Tab::PullRequests => {
                 self.request_pr_check(true);
             }
-            KeyCode::Char('y') if self.active_tab == Tab::PullRequests => {
-                self.request_pr_sync_preview();
-            }
             KeyCode::Char('o') if self.active_tab == Tab::PullRequests => {
                 self.request_pr_checkout_preview();
             }
             KeyCode::Char('N') if self.active_tab == Tab::PullRequests => {
                 self.open_pr_create_picker();
             }
-            KeyCode::Char('M') if self.active_tab == Tab::PullRequests => {
-                self.request_pr_ready_preview();
-            }
-            _ => {}
+            other if self.handle_code_nav_key(other) => {}
+            other => self.handle_ops_key(other),
         }
     }
 }

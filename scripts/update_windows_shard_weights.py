@@ -28,6 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT = ROOT / ".config" / "windows-shard-weights.json"
 DEFAULT_MACOS_OUTPUT = ROOT / ".config" / "macos-shard-weights.json"
+DEFAULT_LINUX_OUTPUT = ROOT / ".config" / "linux-shard-weights.json"
 SCHEMA_VERSION = 1
 DEFAULT_WEIGHT_SECS = 0.25
 DEFAULT_MIN_TEST_WEIGHT_SECS = 0.5
@@ -38,6 +39,10 @@ DEFAULT_MACOS_WEIGHT_SECS = 0.05
 DEFAULT_MACOS_MIN_TEST_WEIGHT_SECS = 0.15
 DEFAULT_MACOS_MIN_MODULE_WEIGHT_SECS = 0.15
 DEFAULT_MACOS_SHARD_OVERHEAD_SECS = {"4": 12.0}
+DEFAULT_LINUX_WEIGHT_SECS = 0.05
+DEFAULT_LINUX_MIN_TEST_WEIGHT_SECS = 0.15
+DEFAULT_LINUX_MIN_MODULE_WEIGHT_SECS = 0.15
+DEFAULT_LINUX_SHARD_OVERHEAD_SECS: dict[str, float] = {}
 
 
 def discover_junit_files(inputs: Iterable[Path]) -> list[Path]:
@@ -279,7 +284,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--platform",
-        choices=("windows", "macos"),
+        choices=("windows", "macos", "linux"),
         default="windows",
         help="Target shard weights platform manifest defaults (default: windows).",
     )
@@ -289,7 +294,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=None,
         help=(
             f"Output weights manifest JSON path (default: {DEFAULT_OUTPUT} for windows, "
-            f"{DEFAULT_MACOS_OUTPUT} for macos)."
+            f"{DEFAULT_MACOS_OUTPUT} for macos, {DEFAULT_LINUX_OUTPUT} for linux)."
         ),
     )
     parser.add_argument(
@@ -304,7 +309,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=None,
         help=(
             f"Minimum test duration in seconds to record in test_weights_secs "
-            f"(default: {DEFAULT_MIN_TEST_WEIGHT_SECS} for windows, {DEFAULT_MACOS_MIN_TEST_WEIGHT_SECS} for macos)."
+            f"(default: {DEFAULT_MIN_TEST_WEIGHT_SECS} for windows, "
+            f"{DEFAULT_MACOS_MIN_TEST_WEIGHT_SECS} for macos, {DEFAULT_LINUX_MIN_TEST_WEIGHT_SECS} for linux)."
         ),
     )
     parser.add_argument(
@@ -313,7 +319,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=None,
         help=(
             f"Minimum module duration in seconds to record in module_weights_secs "
-            f"(default: {DEFAULT_MIN_MODULE_WEIGHT_SECS} for windows, {DEFAULT_MACOS_MIN_MODULE_WEIGHT_SECS} for macos)."
+            f"(default: {DEFAULT_MIN_MODULE_WEIGHT_SECS} for windows, "
+            f"{DEFAULT_MACOS_MIN_MODULE_WEIGHT_SECS} for macos, {DEFAULT_LINUX_MIN_MODULE_WEIGHT_SECS} for linux)."
         ),
     )
     parser.add_argument(
@@ -322,7 +329,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=None,
         help=(
             f"Fallback weight in seconds for unlisted tests "
-            f"(default: {DEFAULT_WEIGHT_SECS} for windows, {DEFAULT_MACOS_WEIGHT_SECS} for macos)."
+            f"(default: {DEFAULT_WEIGHT_SECS} for windows, "
+            f"{DEFAULT_MACOS_WEIGHT_SECS} for macos, {DEFAULT_LINUX_WEIGHT_SECS} for linux)."
         ),
     )
     parser.add_argument(
@@ -389,24 +397,29 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: No valid testcase duration records found in JUnit XML inputs.", file=sys.stderr)
         return 1
 
-    is_macos = args.platform == "macos"
-    output_path = args.output if args.output is not None else (DEFAULT_MACOS_OUTPUT if is_macos else DEFAULT_OUTPUT)
-    min_test_weight = (
-        args.min_test_weight
-        if args.min_test_weight is not None
-        else (DEFAULT_MACOS_MIN_TEST_WEIGHT_SECS if is_macos else DEFAULT_MIN_TEST_WEIGHT_SECS)
-    )
-    min_module_weight = (
-        args.min_module_weight
-        if args.min_module_weight is not None
-        else (DEFAULT_MACOS_MIN_MODULE_WEIGHT_SECS if is_macos else DEFAULT_MIN_MODULE_WEIGHT_SECS)
-    )
-    default_weight = (
-        args.default_weight
-        if args.default_weight is not None
-        else (DEFAULT_MACOS_WEIGHT_SECS if is_macos else DEFAULT_WEIGHT_SECS)
-    )
-    default_overhead = DEFAULT_MACOS_SHARD_OVERHEAD_SECS if is_macos else DEFAULT_SHARD_OVERHEAD_SECS
+    if args.platform == "macos":
+        platform_output = DEFAULT_MACOS_OUTPUT
+        platform_min_test = DEFAULT_MACOS_MIN_TEST_WEIGHT_SECS
+        platform_min_module = DEFAULT_MACOS_MIN_MODULE_WEIGHT_SECS
+        platform_default_weight = DEFAULT_MACOS_WEIGHT_SECS
+        default_overhead = DEFAULT_MACOS_SHARD_OVERHEAD_SECS
+    elif args.platform == "linux":
+        platform_output = DEFAULT_LINUX_OUTPUT
+        platform_min_test = DEFAULT_LINUX_MIN_TEST_WEIGHT_SECS
+        platform_min_module = DEFAULT_LINUX_MIN_MODULE_WEIGHT_SECS
+        platform_default_weight = DEFAULT_LINUX_WEIGHT_SECS
+        default_overhead = DEFAULT_LINUX_SHARD_OVERHEAD_SECS
+    else:
+        platform_output = DEFAULT_OUTPUT
+        platform_min_test = DEFAULT_MIN_TEST_WEIGHT_SECS
+        platform_min_module = DEFAULT_MIN_MODULE_WEIGHT_SECS
+        platform_default_weight = DEFAULT_WEIGHT_SECS
+        default_overhead = DEFAULT_SHARD_OVERHEAD_SECS
+
+    output_path = args.output if args.output is not None else platform_output
+    min_test_weight = args.min_test_weight if args.min_test_weight is not None else platform_min_test
+    min_module_weight = args.min_module_weight if args.min_module_weight is not None else platform_min_module
+    default_weight = args.default_weight if args.default_weight is not None else platform_default_weight
 
     if args.shard_overhead is not None:
         overhead = {shard: secs for shard, secs in args.shard_overhead}
@@ -438,7 +451,7 @@ def main(argv: list[str] | None = None) -> int:
         default_weight_secs=default_weight,
         shard_overhead_secs=overhead,
         m7_probe_overhead_secs=m7_probe_overhead,
-        include_m7_probe_overhead=not is_macos,
+        include_m7_probe_overhead=(args.platform == "windows"),
     )
 
     drift = compute_manifest_drift(old_manifest, manifest)

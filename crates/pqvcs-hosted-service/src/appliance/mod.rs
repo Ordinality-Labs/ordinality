@@ -6,6 +6,7 @@ mod admin_client;
 #[cfg(test)]
 mod admin_client_tests;
 mod bootstrap;
+mod http_safety;
 mod iam;
 mod iam_helpers;
 mod iam_license;
@@ -21,6 +22,9 @@ mod oidc_server_tests;
 mod ops;
 mod saml;
 mod saml_cli;
+mod saml_request_id;
+#[cfg(test)]
+mod saml_tests;
 mod saml_xml;
 mod scim_api;
 mod scim_discovery;

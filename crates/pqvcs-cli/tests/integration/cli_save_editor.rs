@@ -487,6 +487,7 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
         no_ff: false,
         force: false,
         dry_run: false,
+        no_reuse_resolutions: false,
     };
     env.set("ORD_NON_INTERACTIVE", "1");
     merge_with_terminal_for_test(&merge_args, &base_ctx, &key_store, true).unwrap();

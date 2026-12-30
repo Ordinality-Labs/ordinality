@@ -1,6 +1,4 @@
-//! Built-in CLI help topic text, categorized top-level help rendering, and
-//! topic lookup for `ord help <topic>`.
-
+//! Built-in CLI help topics, categorized top-level help, and `ord help <topic>` lookup.
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
@@ -14,11 +12,11 @@ use crate::term::{ColorChoice, Style, Verbosity};
 
 #[cfg(not(feature = "hosted-client"))]
 pub(super) const CLI_SHORT_AFTER_HELP: &str = "\
-Run `ord --help` for all 57 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 59 commands, or `ord help --all` for hidden commands and additional help topics.
 Interactive terminal UI: run the opt-in `ord-tui` companion binary.";
 #[cfg(feature = "hosted-client")]
 pub(super) const CLI_SHORT_AFTER_HELP: &str = "\
-Run `ord --help` for all 58 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 60 commands, or `ord help --all` for hidden commands and additional help topics.
 Interactive terminal UI: run the opt-in `ord-tui` companion binary.";
 
 pub(super) struct HelpCategory {
@@ -91,6 +89,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
             "cherry-pick",
             "revert",
             "resolve",
+            "edit",
             "next",
             "prev",
         ],
@@ -112,6 +111,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
     HelpCategory {
         heading: "Inspection and Git colocation",
         commands: &[
+            "context",
             "show",
             "range-diff",
             "log",

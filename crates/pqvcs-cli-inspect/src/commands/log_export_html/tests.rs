@@ -5,16 +5,15 @@ use crate::commands::log_export::{ExportFile, ExportNode};
 use crate::commands::log_graph::NodeKind;
 use crate::display::escape;
 
+mod interaction;
+mod wcag;
+
 fn id(name: &[u8]) -> ObjectId {
     ObjectId::of_encoded(HashAlgorithm::Sha384, name)
 }
 
 fn rich_nodes() -> Vec<ExportNode> {
-    let r0 = id(b"r0");
-    let a1 = id(b"a1");
-    let a2 = id(b"a2");
-    let b1 = id(b"b1");
-    let wc = id(b"wc");
+    let (r0, a1, a2, b1, wc) = (id(b"r0"), id(b"a1"), id(b"a2"), id(b"b1"), id(b"wc"));
     vec![
         ExportNode {
             id: wc,
@@ -43,6 +42,8 @@ fn rich_nodes() -> Vec<ExportNode> {
                 },
             ],
             files_overflow: 3,
+            op_type: None,
+            op_tag: None,
         },
         ExportNode {
             id: a2,
@@ -64,6 +65,8 @@ fn rich_nodes() -> Vec<ExportNode> {
                 stat: None,
             }],
             files_overflow: 0,
+            op_type: None,
+            op_tag: None,
         },
         ExportNode {
             id: b1,
@@ -85,6 +88,8 @@ fn rich_nodes() -> Vec<ExportNode> {
                 stat: Some("Bin".to_owned()),
             }],
             files_overflow: 0,
+            op_type: None,
+            op_tag: None,
         },
         ExportNode {
             id: a1,
@@ -106,6 +111,8 @@ fn rich_nodes() -> Vec<ExportNode> {
                 stat: None,
             }],
             files_overflow: 0,
+            op_type: None,
+            op_tag: None,
         },
         ExportNode {
             id: r0,
@@ -123,6 +130,8 @@ fn rich_nodes() -> Vec<ExportNode> {
             has_conflict: false,
             files: vec![],
             files_overflow: 0,
+            op_type: None,
+            op_tag: None,
         },
     ]
 }
@@ -139,8 +148,7 @@ fn html_empty_state_is_valid_self_contained_document() {
 #[test]
 fn html_renders_svg_clusters_edges_controls_and_is_deterministic() {
     let nodes = rich_nodes();
-    let html1 = render_html(&nodes);
-    let html2 = render_html(&nodes);
+    let (html1, html2) = (render_html(&nodes), render_html(&nodes));
     assert_eq!(html1, html2, "HTML output must be deterministic");
 
     assert!(html1.contains("<svg id=\"dag-svg\""));
@@ -206,6 +214,8 @@ fn html_escapes_adversarial_markup_and_script_breakout() {
             stat: Some("+1 -0</script>".to_owned()),
         }],
         files_overflow: 0,
+        op_type: None,
+        op_tag: None,
     }];
     let html = render_html(&nodes);
 
@@ -392,8 +402,7 @@ fn relative_luminance(hex: &str) -> f64 {
 }
 
 fn contrast_ratio(fg_hex: &str, bg_hex: &str) -> f64 {
-    let l1 = relative_luminance(fg_hex);
-    let l2 = relative_luminance(bg_hex);
+    let (l1, l2) = (relative_luminance(fg_hex), relative_luminance(bg_hex));
     let (lighter, darker) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
     (lighter + 0.05) / (darker + 0.05)
 }
@@ -674,93 +683,4 @@ fn html_embeds_files_children_lineage_highlighting_and_shortcut_guide() {
         assert!(html.contains(binding), "missing shortcut binding {binding}");
     }
     assert!(html.contains("e.key === '?'"));
-}
-
-#[test]
-fn html_satisfies_wcag_aria_heading_shortcut_and_reflow_invariants() {
-    // Empty state must render <h1> before <h2>.
-    let empty_html = render_html(&[]);
-    let empty_h1 = empty_html
-        .find("<h1 class=\"brand-title\">Ordinality DAG Viewer</h1>")
-        .expect("empty state must include <h1 class=\"brand-title\">");
-    let empty_h2 = empty_html
-        .find("<h2>No revisions to display</h2>")
-        .expect("empty state must include <h2>");
-    assert!(empty_h1 < empty_h2, "<h1> must precede <h2> in empty state");
-
-    // Populated state including truncated long description (> MAX_SVG_DESC_CHARS).
-    let mut nodes = rich_nodes();
-    let long_desc = "a".repeat(90);
-    nodes.push(ExportNode {
-        id: id(b"long_desc_node"),
-        parents: vec![],
-        change_prefix: "pppppppp".to_owned(),
-        rev_prefix: "1234567890ab".to_owned(),
-        description: long_desc,
-        signer: "you 1234567890ab".to_owned(),
-        timestamp: "2025-06-15T10:00:00Z".to_owned(),
-        branches: vec![],
-        tags: vec![],
-        remotes: vec![],
-        run_id: None,
-        kind: NodeKind::Regular,
-        has_conflict: false,
-        files: vec![],
-        files_overflow: 0,
-    });
-    let html = render_html(&nodes);
-
-    // SC 1.3.1: <h1> precedes <h2> in populated state.
-    let h1_pos = html
-        .find("<h1 class=\"brand-title\">Ordinality DAG Viewer</h1>")
-        .expect("populated state must include <h1 class=\"brand-title\">");
-    let h2_pos = html
-        .find("<h2>Revision Details</h2>")
-        .expect("populated state must include <h2>");
-    assert!(h1_pos < h2_pos, "<h1> must precede <h2> in populated state");
-
-    // SC 4.1.2: #dag-svg uses role="group" (never role="img") around focusable .dag-node buttons.
-    assert!(
-        html.contains("id=\"dag-svg\"")
-            && html.contains("role=\"group\" aria-label=\"Ordinality revision DAG\"")
-    );
-    assert!(!html.contains("role=\"img\" aria-label=\"Ordinality revision DAG\""));
-
-    // SC 4.1.2: .dag-node buttons expose aria-pressed and selectNode updates it.
-    assert!(html.contains("role=\"button\" aria-pressed=\"false\""));
-    assert!(
-        html.contains("allNodes[i].setAttribute('aria-pressed', isSelected ? 'true' : 'false');")
-    );
-
-    // SC 2.5.3: decorative @ and ! glyphs are aria-hidden="true", and .dag-node aria-label matches exact visible card text.
-    assert!(html.contains("class=\"glyph-text glyph-text-wc\" aria-hidden=\"true\""));
-    assert!(html.contains("class=\"glyph-text glyph-text-conflict\" aria-hidden=\"true\""));
-    assert!(html.contains(
-        "aria-label=\"kkkkkkkk aaaaaaaaaaaa [main] [tag:v2.0] [origin/main] merge parallel agent runs\""
-    ));
-    assert!(html.contains("aria-label=\"nnnnnnnn eeeeeeeeeeee [tag:v1.0] (no description)\""));
-    let expected_trunc = format!("{}…", "a".repeat(69));
-    assert!(html.contains(&format!(
-        "aria-label=\"pppppppp 1234567890ab {expected_trunc}\""
-    )));
-
-    // SC 4.1.2 / SC 2.4.6 / SC 2.5.3: descriptive zoom button aria-labels and dynamic sync.
-    assert!(html.contains(
-        "id=\"zoom-out\" type=\"button\" title=\"Zoom out (-)\" aria-label=\"Zoom out\""
-    ));
-    assert!(html
-        .contains("id=\"zoom-in\" type=\"button\" title=\"Zoom in (+)\" aria-label=\"Zoom in\""));
-    assert!(html.contains("id=\"zoom-reset\" type=\"button\" title=\"Reset zoom (0)\" aria-label=\"Reset zoom, 100%\""));
-    assert!(html.contains("btnReset.setAttribute('aria-label', 'Reset zoom, ' + pct);"));
-
-    // SC 2.1.4: #shortcuts-toggle button gates single-character shortcuts while keeping arrows/Escape active.
-    assert!(html.contains("id=\"shortcuts-toggle\" type=\"button\" title=\"Toggle single-key shortcuts\" aria-pressed=\"true\">Keys: On</button>"));
-    assert!(html.contains("if (!shortcutsEnabled) return;"));
-    assert!(html.contains("e.key === 'ArrowDown'"));
-    assert!(html.contains("e.key === 'ArrowUp'"));
-
-    // SC 1.4.10: 320px header reflow CSS rules.
-    assert!(html.contains(".brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; flex-wrap: wrap; min-width: 0; max-width: 100%; }"));
-    assert!(html.contains(".controls input { width: min(230px, 100%); max-width: 100%; }"));
-    assert!(!html.contains(".stats, .match-count {\n  font-size: 12px; font-weight: 500; color: var(--muted); background: var(--surface-subtle);\n  border: 1px solid var(--border); padding: 3px 9px; border-radius: var(--radius-sm); white-space: nowrap;"));
 }

@@ -17,14 +17,14 @@ use serde_json::{json, Value};
 
 use super::appliance::{random_bytes, tls13_http_request};
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
 }
 
-fn load_p256_cert_and_key_from_creds(path: &Path) -> (Vec<u8>, Vec<u8>) {
+pub(super) fn load_p256_cert_and_key_from_creds(path: &Path) -> (Vec<u8>, Vec<u8>) {
     let text = fs::read_to_string(path).expect("read credentials");
     let mut map = BTreeMap::new();
     for line in text.lines() {
@@ -38,7 +38,7 @@ fn load_p256_cert_and_key_from_creds(path: &Path) -> (Vec<u8>, Vec<u8>) {
     (pkcs8_der, cert_der)
 }
 
-fn tls13_raw_http_request(
+pub(super) fn tls13_raw_http_request(
     addr: SocketAddr,
     ca_der: &[u8],
     server_name: &str,
@@ -86,7 +86,11 @@ fn url_encode_form(input: &str) -> String {
     out
 }
 
-fn post_saml_acs_form(addr: SocketAddr, ca_der: &[u8], saml_response_b64: &str) -> (u16, String) {
+pub(super) fn post_saml_acs_form(
+    addr: SocketAddr,
+    ca_der: &[u8],
+    saml_response_b64: &str,
+) -> (u16, String) {
     let body = format!("SAMLResponse={}", url_encode_form(saml_response_b64));
     let req = format!(
         "POST /v1/saml/acs HTTP/1.1\r\nHost: appliance.ordinality.local\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -550,6 +554,114 @@ fn saml_acs_rejects_tampered_xxe_xsw_wrong_audience_recipient_expired_and_replay
     .expect("sign bad irt");
     let (st_irt, _) = post_saml_acs_form(server.addr(), &ca_der, &bad_irt);
     assert!(st_irt == 401 || st_irt == 403);
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn saml_admin_put_rejects_crlf_idp_sso_url_and_legacy_state_blocks_header_injection() {
+    let dir = std::env::temp_dir().join(format!(
+        "pqvcs-saml-crlf-{}",
+        hex::encode(random_bytes::<8>())
+    ));
+    let out = bootstrap_appliance(&BootstrapOptions {
+        output_dir: dir.clone(),
+        skip_db: true,
+        local_evaluation_pilot: true,
+        ..BootstrapOptions::default()
+    })
+    .expect("bootstrap");
+
+    let (_, idp_cert_der) = load_p256_cert_and_key_from_creds(&out.client_credentials);
+    let auth = AdminAuthConfig::default()
+        .with_admin_token("ops-admin", "saml-crlf-admin-tok")
+        .expect("admin token");
+    let server = OidcExchangeServer::bind(dir.clone(), SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind")
+        .with_admin_auth(auth)
+        .spawn()
+        .expect("spawn");
+    let ca_der = fs::read(&out.ca_cert_der).expect("ca.der");
+
+    let bad_body = json!({
+        "sp_entity_id": "https://appliance.ordinality.local/v1/saml/metadata",
+        "acs_url": "https://appliance.ordinality.local:8448/v1/saml/acs",
+        "idp_entity_id": "https://idp.example.test/saml/metadata",
+        "idp_sso_url": "https://idp.example.test/sso\r\nX-Injected-Header: canary",
+        "idp_signing_certs_b64": [base64_encode_test(&idp_cert_der)],
+        "group_bindings": [
+            { "group": "eng", "grants": ["enrolled-reader"] }
+        ]
+    })
+    .to_string();
+    let req = format!(
+        "PUT /v1/admin/saml HTTP/1.1\r\n\
+         Host: appliance.ordinality.local\r\n\
+         Authorization: Bearer saml-crlf-admin-tok\r\n\
+         Content-Type: application/json\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n{bad_body}",
+        bad_body.len()
+    );
+    let (status, _, resp_body) =
+        tls13_raw_http_request(server.addr(), &ca_der, "appliance.ordinality.local", &req);
+    assert_eq!(
+        status, 400,
+        "expected HTTP 400 for CRLF idp_sso_url: {resp_body}"
+    );
+    assert!(
+        resp_body.contains("idp_sso_url"),
+        "expected error mentioning idp_sso_url: {resp_body}"
+    );
+
+    // Also verify defense in depth if a legacy persisted iam-state.json on disk
+    // already contains a malformed idp_sso_url with CRLF.
+    let valid_cfg = SamlConfig {
+        sp_entity_id: "https://appliance.ordinality.local/v1/saml/metadata".to_owned(),
+        acs_url: "https://appliance.ordinality.local:8448/v1/saml/acs".to_owned(),
+        idp_entity_id: "https://idp.example.test/saml/metadata".to_owned(),
+        idp_sso_url: "https://idp.example.test/sso".to_owned(),
+        idp_signing_certs_der: vec![idp_cert_der],
+        groups_attribute: "groups".to_owned(),
+        email_attribute: "email".to_owned(),
+        cert_ttl_secs: 3600,
+        clock_skew_secs: 60,
+        allow_idp_initiated: true,
+        group_bindings: vec![OidcGroupBinding {
+            group: "eng".to_owned(),
+            grants: vec!["enrolled-reader".to_owned()],
+            repository_ids: Vec::new(),
+        }],
+    };
+    configure_saml(&dir, valid_cfg, now_ms()).expect("configure valid saml");
+
+    let iam_state_path = dir.join("iam-state.json");
+    let mut iam_json: Value =
+        serde_json::from_str(&fs::read_to_string(&iam_state_path).expect("read iam-state"))
+            .expect("parse iam-state");
+    iam_json["saml"]["idp_sso_url"] =
+        Value::String("https://idp.example.test/sso\r\nX-Injected-Header: canary".to_owned());
+    fs::write(
+        &iam_state_path,
+        serde_json::to_string_pretty(&iam_json).expect("serialize iam-state"),
+    )
+    .expect("write tainted legacy iam-state");
+
+    let (st_login, head_login, body_login) = tls13_raw_http_request(
+        server.addr(),
+        &ca_der,
+        "appliance.ordinality.local",
+        "GET /v1/saml/login HTTP/1.1\r\nHost: appliance.ordinality.local\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(
+        st_login, 500,
+        "expected HTTP 500 for legacy tainted idp_sso_url: {head_login}\n{body_login}"
+    );
+    assert!(
+        !head_login.contains("X-Injected-Header"),
+        "injected header leaked in response head: {head_login}"
+    );
 
     server.shutdown();
     let _ = fs::remove_dir_all(&dir);

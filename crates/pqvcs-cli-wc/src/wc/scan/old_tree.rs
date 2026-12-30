@@ -7,8 +7,6 @@ use std::ops::Range;
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::tree::tree_stats_from_sorted_leaf_paths;
-use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, View};
 use pqvcs_kernel::store::ObjectStore;
@@ -112,7 +110,8 @@ impl<'a> OldTree<'a> {
 }
 
 /// Encodes and stores the updated working-copy `Change` and `View` when a scan
-/// produced a new root `Tree`.
+/// produced a new root `Tree`, replaying strict descendants when `@` is
+/// mid-stack and remapping attached branch/tag tips.
 pub(super) fn store_changed_view(
     repo: &Repo,
     scan_store: &dyn ObjectStore,
@@ -121,19 +120,16 @@ pub(super) fn store_changed_view(
     old_rev: &Change,
     root: ObjectId,
     change_time: Option<u64>,
-) -> Result<(ObjectId, View, ObjectId, Change), CliError> {
-    let change = Change {
-        id: old_rev.id,
-        parents: old_rev.parents.clone(),
-        predecessors: vec![ws_rev.clone()],
-        tree: root,
-        description: old_rev.description.clone(),
-        time: change_time.unwrap_or_else(|| SystemClock.now()),
-    };
-    let rev = scan_store.put(&change.encode()?)?;
-    let new_view = repo.with_workspace_revision(view, rev.clone())?;
-    let new_view_id = scan_store.put(&new_view.encode()?)?;
-    Ok((new_view_id, new_view, rev, change))
+) -> Result<super::replay::StoredChangedView, CliError> {
+    super::replay::store_changed_view_with_replay(
+        repo,
+        scan_store,
+        view,
+        ws_rev,
+        old_rev,
+        root,
+        change_time,
+    )
 }
 
 /// Collects submodule paths from a synchronized [`WcState`] without decoding

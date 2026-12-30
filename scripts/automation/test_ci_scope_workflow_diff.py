@@ -7,6 +7,7 @@ import sys
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from ci_scope_test_support import (
     CHECK_WORKFLOW,
@@ -16,11 +17,14 @@ from ci_scope_test_support import (
     parse_kv,
     write_executable,
 )
+from ci_scope_workflow_diff_gate_test import CiScopeWorkflowDiffGateMixin
+from scripts import ci_scope_graph_cache as graph_cache_mod
+from scripts import ci_scope_helper as helper_mod
 from scripts import ci_scope_workflow_diff as wf_diff
 from scripts.automation import path_maps, run_tests
 
 
-class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
+class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestBase):
     def test_check_workflow_job_scope_map_covers_every_job_in_check_yml(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         parsed_jobs = wf_diff.extract_workflow_job_ids(workflow_text)
@@ -28,7 +32,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
             re.findall(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$", workflow_text.split("\njobs:\n", 1)[1], flags=re.MULTILINE)
         )
         self.assertEqual(parsed_jobs, regex_jobs)
-        self.assertEqual(len(parsed_jobs), 44)
+        self.assertEqual(len(parsed_jobs), 47)
 
         mapped_jobs = set(wf_diff.CHECK_WORKFLOW_JOB_SCOPE_MAP)
         actual_jobs = set(parsed_jobs)
@@ -154,18 +158,10 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
         return workflow_text.replace(needle, f"{needle}{comment}\n", 1)
 
     def test_single_lane_pulumi_and_appliance_edits_scope_narrowly(self) -> None:
-        repo, base_sha, workflow_text = self._init_check_workflow_workspace_repo()
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
+        advanced_main = shas["advanced_main"]
+        pulumi_head = shas["pulumi"]
 
-        # Advance main on an unrelated file to verify three-dot PR merge-base handling.
-        git(repo, "checkout", "main")
-        (repo / "README.md").write_text("main advanced\n", encoding="utf-8")
-        git(repo, "add", "README.md")
-        git(repo, "commit", "-m", "advance main")
-        advanced_main = git(repo, "rev-parse", "HEAD")
-
-        pulumi_head = self._commit_workflow_edit(
-            repo, base_sha, "pr-pulumi", self._inject_comment_in_job(workflow_text, "linux_pulumi")
-        )
         # Verify direct analyzer CLI emits action_pins=true alongside actions/automation/pulumi.
         cli_proc = subprocess.run(
             [
@@ -234,65 +230,27 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
                 ):
                     self.assertEqual(out[false_key], "false", f"{false_key} should be false")
 
-        appliance_head = self._commit_workflow_edit(
-            repo, base_sha, "pr-appliance", self._inject_comment_in_job(workflow_text, "linux_appliance_container")
+        app_res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["appliance"], "pull_request")
+        self.assertFalse(app_res.fail_closed, app_res.reason)
+        self.assertEqual(
+            app_res.flags,
+            frozenset({"actions", "action_pins", "automation", "appliance_container"}),
         )
-        app_out = self.run_gha_mode(
-            repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": appliance_head},
-            mode="check",
-            include_metadata=True,
-        )
-        self.assertEqual(app_out["appliance_container"], "true")
-        self.assertEqual(app_out["actions"], "true")
-        self.assertEqual(app_out["automation"], "true")
-        self.assertEqual(app_out["automation_modules"], expected_check_modules)
-        for false_key in ("rust", "linux_rust", "windows_rust", "macos_rust", "pulumi", "prototype_browser", "sentry_sidecar"):
-            self.assertEqual(app_out[false_key], "false", f"{false_key} should be false")
 
     def test_windows_pr_core_and_secondary_lane_edits_scope_to_target_lanes(self) -> None:
-        repo, base_sha, workflow_text = self._init_check_workflow_workspace_repo()
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
 
-        win_head = self._commit_workflow_edit(
-            repo, base_sha, "pr-win-core", self._inject_comment_in_job(workflow_text, "windows_pr_core_build")
+        win_res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["win_core"], "pull_request")
+        self.assertFalse(win_res.fail_closed, win_res.reason)
+        self.assertEqual(
+            win_res.flags,
+            frozenset({"actions", "action_pins", "automation", "windows_rust"}),
         )
-        win_out = self.run_gha_mode(
-            repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": win_head},
-            mode="check",
-            include_metadata=True,
-        )
-        self.assertEqual(win_out["windows_rust"], "true")
-        self.assertEqual(win_out["rust"], "true")
-        self.assertEqual(win_out["actions"], "true")
-        self.assertEqual(win_out["automation"], "true")
-        for false_key in (
-            "linux_rust",
-            "macos_rust",
-            "macos_specific",
-            "appliance_container",
-            "prototype_browser",
-            "pulumi",
-            "sentry_sidecar",
-            "ord_tui",
-            "vscode_extension",
-            "sign_action",
-            "verify_proof_action",
-            "action_cold",
-            "fault",
-            "no_default",
-            "e5",
-            "doctest",
-        ):
-            self.assertEqual(win_out[false_key], "false", f"{false_key} should be false for windows_pr_core_build")
 
         # Secondary-only edit: linux_secondary enables linux_fault & linux_no_default without OS rust or Windows/macOS.
-        linux_sec_head = self._commit_workflow_edit(
-            repo, base_sha, "pr-linux-sec", self._inject_comment_in_job(workflow_text, "linux_secondary")
-        )
         sec_out = self.run_gha_mode(
             repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": linux_sec_head},
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": shas["linux_sec"]},
             mode="check",
             include_metadata=True,
         )
@@ -306,81 +264,66 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
         self.assertEqual(sec_out["macos_rust"], "false")
 
         # macos_build enables macos_specific; macos_clippy/macos_pr_core_build enable macos_rust only.
-        for mac_job, expect_specific in (("macos_build", "true"), ("macos_clippy", "false"), ("macos_pr_core_build", "false")):
+        for mac_job, expected_flags in (
+            ("macos_build", frozenset({"actions", "action_pins", "automation", "macos_rust", "macos_specific"})),
+            ("macos_clippy", frozenset({"actions", "action_pins", "automation", "macos_rust"})),
+            ("macos_pr_core_build", frozenset({"actions", "action_pins", "automation", "macos_rust"})),
+        ):
             with self.subTest(mac_job=mac_job):
-                mac_head = self._commit_workflow_edit(
-                    repo, base_sha, f"pr-{mac_job}", self._inject_comment_in_job(workflow_text, mac_job)
-                )
-                mac_out = self.run_gha_mode(
-                    repo,
-                    {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": mac_head},
-                    mode="check",
-                    include_metadata=True,
-                )
-                self.assertEqual(mac_out["macos_rust"], "true")
-                self.assertEqual(mac_out["macos_specific"], expect_specific)
-                self.assertEqual(mac_out["linux_rust"], "false")
-                self.assertEqual(mac_out["windows_rust"], "false")
+                mac_res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas[mac_job], "pull_request")
+                self.assertFalse(mac_res.fail_closed, mac_res.reason)
+                self.assertEqual(mac_res.flags, expected_flags)
 
     def test_header_gate_and_unmapped_job_edits_fail_closed(self) -> None:
-        repo, base_sha, workflow_text = self._init_check_workflow_workspace_repo()
-        fail_closed_edits = (
-            ("on_header", workflow_text.replace("  push:\n", "  push: # edited\n", 1)),
-            ("concurrency_header", workflow_text.replace("concurrency:\n", "concurrency: # edited\n", 1)),
-            ("scope_job", self._inject_comment_in_job(workflow_text, "scope")),
-            ("linux_gate", self._inject_comment_in_job(workflow_text, "linux")),
-            ("windows_gate", self._inject_comment_in_job(workflow_text, "windows")),
-            ("macos_gate", self._inject_comment_in_job(workflow_text, "macos")),
-            (
-                "unmapped_job",
-                workflow_text + "\n  brand_new_unmapped_job:\n    runs-on: ubuntu-latest\n",
-            ),
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
+        fail_closed_labels = (
+            "fc_on_header",
+            "fc_concurrency_header",
+            "fc_scope_job",
+            "fc_scope_steps",
+            "fc_unmapped_job",
         )
-        for label, edited_text in fail_closed_edits:
+        for label in fail_closed_labels:
             with self.subTest(fail_closed_case=label):
-                head_sha = self._commit_workflow_edit(repo, base_sha, f"fc-{label}", edited_text)
-                out = self.run_gha_mode(
-                    repo,
-                    {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": head_sha},
-                    mode="check",
-                    include_metadata=True,
-                )
-                self.assertEqual(out["tier"], "high-risk-core")
-                self.assertEqual(out["automation_modules"], "all", f"{label}: expected automation_modules=all")
-                for expected_true in (
-                    "rust",
-                    "linux_rust",
-                    "windows_rust",
-                    "macos_rust",
-                    "rust_workspace",
-                    "prototype_browser",
-                    "actions",
-                    "automation",
-                    "action_cold",
-                    "sentry_sidecar",
-                    "ord_tui",
-                    "vscode_extension",
-                    "pulumi",
-                    "appliance_container",
-                    "fault",
-                    "no_default",
-                    "e5",
-                    "doctest",
-                ):
-                    self.assertEqual(out[expected_true], "true", f"{label}: expected {expected_true}=true")
+                res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas[label], "pull_request")
+                self.assertTrue(res.fail_closed, f"{label}: expected fail_closed=True")
 
-    def test_combined_workflow_and_crate_edit_merges_flags_without_fail_closed_graph(self) -> None:
-        repo, base_sha, workflow_text = self._init_check_workflow_workspace_repo()
-        head_sha = self._commit_workflow_edit(
-            repo,
-            base_sha,
-            "pr-pulumi-plus-bench",
-            self._inject_comment_in_job(workflow_text, "linux_pulumi"),
-            extra_files={"crates/pqvcs-bench/src/lib.rs": "// bench change\n"},
-        )
+        # Verify end-to-end ci-scope.sh fail-closed shell expansion on a header edit.
         out = self.run_gha_mode(
             repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": head_sha},
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": shas["fc_on_header"]},
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(out["tier"], "high-risk-core")
+        self.assertEqual(out["automation_modules"], "all")
+        for expected_true in (
+            "rust",
+            "linux_rust",
+            "windows_rust",
+            "macos_rust",
+            "rust_workspace",
+            "prototype_browser",
+            "actions",
+            "automation",
+            "action_cold",
+            "sentry_sidecar",
+            "ord_tui",
+            "vscode_extension",
+            "pulumi",
+            "appliance_container",
+            "fault",
+            "no_default",
+            "e5",
+            "doctest",
+        ):
+            self.assertEqual(out[expected_true], "true", f"fc_on_header: expected {expected_true}=true")
+
+    def test_combined_workflow_and_crate_edit_merges_flags_without_fail_closed_graph(self) -> None:
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
+        out = self.run_gha_mode(
+            repo,
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": shas["pulumi_plus_bench"]},
             mode="check",
             include_metadata=True,
         )
@@ -458,14 +401,8 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
             self.assertEqual(out[expected_true], "true", f"classify-stdin must keep {expected_true}=true")
 
     def test_check_mode_spawns_at_most_one_python_helper_and_matches_persistent_output(self) -> None:
-        repo, base_sha, workflow_text = self._init_check_workflow_workspace_repo()
-        head_sha = self._commit_workflow_edit(
-            repo,
-            base_sha,
-            "pr-single-helper",
-            self._inject_comment_in_job(workflow_text, "linux_pulumi"),
-            extra_files={"crates/pqvcs-bench/src/lib.rs": "// bench change\n"},
-        )
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
+        head_sha = shas["pulumi_plus_bench"]
         shim_dir = self.tmp_root / "py_count_shim"
         shim_dir.mkdir()
         log_file = shim_dir / "spawns.log"
@@ -487,27 +424,26 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
         self.assertIn("--serve-json", spawns[0])
 
     def test_unified_helper_malformed_json_fails_closed(self) -> None:
-        repo, base_sha, workflow_text = self._init_check_workflow_workspace_repo()
-        head_sha = self._commit_workflow_edit(
-            repo,
-            base_sha,
-            "pr-bad-helper",
-            self._inject_comment_in_job(workflow_text, "linux_pulumi"),
-            extra_files={"crates/pqvcs-bench/src/lib.rs": "// bench change\n"},
-        )
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
+        head_sha = shas["pulumi_plus_bench"]
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.bind(("127.0.0.1", 0))
         port = srv.getsockname()[1]
         srv.listen(4)
+        srv.settimeout(0.05)
         stop = threading.Event()
 
         def _serve_bad() -> None:
             while not stop.is_set():
                 try:
                     conn, _ = srv.accept()
+                except TimeoutError:
+                    continue
                 except OSError:
                     break
                 with conn:
+                    if stop.is_set():
+                        break
                     conn.recv(4096)
                     conn.sendall(b"not-valid-json\n")
 
@@ -527,6 +463,11 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
             )
         finally:
             stop.set()
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                    pass
+            except OSError:
+                pass
             srv.close()
             t.join(timeout=2)
         self.assertEqual(out["tier"], "high-risk-core")
@@ -538,17 +479,10 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
             self.assertEqual(out[expected_true], "true", f"malformed helper must fail closed: {expected_true}")
 
     def test_combined_workflow_and_script_edit_targets_union_of_automation_modules(self) -> None:
-        repo, base_sha, workflow_text = self._init_check_workflow_workspace_repo()
-        head_sha = self._commit_workflow_edit(
-            repo,
-            base_sha,
-            "pr-pulumi-plus-ci-scope",
-            self._inject_comment_in_job(workflow_text, "linux_pulumi"),
-            extra_files={"scripts/ci-scope.sh": "#!/usr/bin/env bash\n# touched\n"},
-        )
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
         out = self.run_gha_mode(
             repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": head_sha},
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": shas["pulumi_plus_ci_scope"]},
             mode="check",
             include_metadata=True,
         )
@@ -567,13 +501,8 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
         self.assertTrue(set(path_maps.EXACT_PATH_MODULES["scripts/ci-scope.sh"]).issubset(selected_set))
 
     def test_linux_automation_job_edit_falls_back_to_all_automation_modules(self) -> None:
-        repo, base_sha, workflow_text = self._init_check_workflow_workspace_repo()
-        head_sha = self._commit_workflow_edit(
-            repo,
-            base_sha,
-            "pr-linux-automation",
-            self._inject_comment_in_job(workflow_text, "linux_automation"),
-        )
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
+        head_sha = shas["linux_automation"]
         cli_proc = subprocess.run(
             [
                 sys.executable,
@@ -617,13 +546,8 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
             self.assertEqual(out[false_key], "false", f"{false_key} should stay false for linux_automation edit")
 
     def test_prior_linux_automation_failure_forces_all_modules_on_scoped_workflow_edit(self) -> None:
-        repo, base_sha, workflow_text = self._init_check_workflow_workspace_repo()
-        head_sha = self._commit_workflow_edit(
-            repo,
-            base_sha,
-            "main",
-            self._inject_comment_in_job(workflow_text, "linux_pulumi"),
-        )
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
+        head_sha = shas["pulumi"]
         expected_check_modules = ",".join(sorted(path_maps.EXACT_PATH_MODULES[".github/workflows/check.yml"]))
 
         bin_dir, config_path, _ = self.install_gh_json_stub()
@@ -765,22 +689,9 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
     def test_diff_mode_two_dot_and_three_dot_and_classify_stdin_range_flags(self) -> None:
         from ci_scope_test_support import BASH, SCRIPT
 
-        repo, base_sha, workflow_text = self._init_check_workflow_workspace_repo()
-
-        # Advance main on linux_appliance_container while branch edits linux_pulumi.
-        main_adv = self._commit_workflow_edit(
-            repo,
-            base_sha,
-            "main",
-            self._inject_comment_in_job(workflow_text, "linux_appliance_container"),
-        )
-        branch_head = self._commit_workflow_edit(
-            repo,
-            base_sha,
-            "feature-pulumi",
-            self._inject_comment_in_job(workflow_text, "linux_pulumi"),
-            extra_files={"crates/pqvcs-bench/src/lib.rs": "// bench change\n"},
-        )
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
+        main_adv = shas["appliance"]
+        branch_head = shas["pulumi_plus_bench"]
 
         # three-dot (merge-base..head) sees only linux_pulumi (not main's linux_appliance_container).
         three_dot_proc = subprocess.run(
@@ -860,6 +771,62 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
                     check=False,
                 )
                 self.assertEqual(bad.returncode, 2)
+
+    def test_helper_load_graph_cached_hashes_manifests_once_per_cache_miss(self) -> None:
+        cache_path = self.tmp_root / "graph_cache.json"
+        payload = graph_cache_mod.serialize_workspace_graph(ROOT, self._workspace_graph)
+        cache_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+
+        calls = 0
+        orig_fp = graph_cache_mod.compute_workspace_manifest_fingerprint
+
+        def _counting_fp(repo_root: Path, member_dirs):  # type: ignore[no-untyped-def]
+            nonlocal calls
+            calls += 1
+            return orig_fp(repo_root, member_dirs)
+
+        dispatcher = helper_mod.HelperDispatcher()
+        with (
+            mock.patch.object(graph_cache_mod, "compute_workspace_manifest_fingerprint", side_effect=_counting_fp),
+            mock.patch.object(helper_mod._graph_mod, "compute_workspace_manifest_fingerprint", side_effect=_counting_fp),
+        ):
+            loaded = dispatcher._load_graph_cached(ROOT, graph_cache_file=str(cache_path))
+        self.assertEqual(calls, 1, "cold cache load should hash workspace manifests at most once")
+        self.assertEqual(loaded.member_dir_to_pkg, self._workspace_graph.member_dir_to_pkg)
+
+    def test_classify_git_workflow_diff_spawns_at_most_two_git_processes(self) -> None:
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
+        orig_run = subprocess.run
+
+        for label, kwargs, max_spawns in (
+            ("two_dot", {"diff_mode": "two-dot"}, 1),
+            ("three_dot", {"diff_mode": "three-dot"}, 2),
+            ("pull_request", {"event_name": "pull_request"}, 2),
+            ("push", {"event_name": "push"}, 2),
+        ):
+            with self.subTest(mode=label):
+                git_calls = 0
+
+                def _counting_run(*args, **run_kwargs):  # type: ignore[no-untyped-def]
+                    nonlocal git_calls
+                    cmd = args[0] if args else run_kwargs.get("args", ())
+                    if cmd and cmd[0] == "git":
+                        git_calls += 1
+                    return orig_run(*args, **run_kwargs)
+
+                with mock.patch.object(wf_diff.subprocess, "run", side_effect=_counting_run):
+                    res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["pulumi"], **kwargs)
+                self.assertFalse(res.fail_closed, res.reason)
+                self.assertEqual(res.flags, frozenset({"actions", "action_pins", "automation", "pulumi"}))
+                self.assertLessEqual(git_calls, max_spawns, f"{label} spawned {git_calls} git processes")
+
+        # Verify fail-closed behavior for identical blobs and missing workflow path.
+        same_res = wf_diff.classify_git_workflow_diff(repo, base_sha, base_sha, diff_mode="two-dot")
+        self.assertTrue(same_res.fail_closed)
+        missing_res = wf_diff.classify_git_workflow_diff(
+            repo, base_sha, shas["pulumi"], diff_mode="two-dot", workflow_path=".github/workflows/nonexistent.yml"
+        )
+        self.assertTrue(missing_res.fail_closed)
 
 
 if __name__ == "__main__":

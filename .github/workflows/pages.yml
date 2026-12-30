@@ -31,18 +31,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Check GitHub Pages availability
-        id: pages_check
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          python3 scripts/automation/check_pages_enabled.py \
-            --repo "${GITHUB_REPOSITORY}" \
-            --event-name "${EVENT_NAME}" \
-            --github-output "${GITHUB_OUTPUT}" \
-            --step-summary "${GITHUB_STEP_SUMMARY}"
-
       - name: Run prototype audit and unit tests
         run: |
           python3 docs/prototypes/prototype_audit.py
@@ -77,6 +65,18 @@ jobs:
 
       - name: Verify built book local links
         run: python3 scripts/automation/check_book_links.py --book-dir book --book-toml book.toml --rewrite-repo-links m3/format.html
+
+      - name: Check GitHub Pages availability
+        id: pages_check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 scripts/automation/check_pages_enabled.py \
+            --repo "${GITHUB_REPOSITORY}" \
+            --event-name "${EVENT_NAME}" \
+            --github-output "${GITHUB_OUTPUT}" \
+            --step-summary "${GITHUB_STEP_SUMMARY}"
 
       - name: Configure GitHub Pages
         if: steps.pages_check.outputs.pages_enabled == 'true'

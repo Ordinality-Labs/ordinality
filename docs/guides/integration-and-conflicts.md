@@ -21,21 +21,31 @@ Every integration command can be undone cleanly with `ord undo`.
 
 ## Command reference
 
-### `ord rebase [-r <rev> | -s <rev> | -b <rev>] -d <dest>... [--no-reuse-resolutions] [--force]`
+### `ord rebase [-r <rev> | -s <rev> | -b <rev>] (-d <dest>... | -A <rev> | -B <rev> | -i [<base>] | --exec <cmd>... | --continue | --abort) [--no-reuse-resolutions] [-n | --dry-run] [-f | --force]`
 
-Rebases revisions onto one or more destination revisions, automatically replaying descendants, reusing matching manual conflict resolutions from `.ord/resolution-cache/` when enabled, and preserving any remaining conflicts as first-class tree entries.
+Rebases revisions onto one or more destination revisions, splices revisions linearly into a stack, or runs an atomic interactive / `--exec` rebase plan, automatically replaying descendants, reusing matching manual conflict resolutions from `.ord/resolution-cache/` when enabled, and preserving any remaining conflicts as first-class tree entries.
 
 Selection flags (mutually exclusive; defaults to rebasing the current working-copy revision):
 
 - `-r <rev>` / `--revision <rev>`: rebase only `<rev>`; its descendants are rebased onto `<rev>`'s original parents.
-- `-s <rev>` / `--source <rev>`: rebase `<rev>` and all of its descendants onto `<dest>...`.
-- `-b <rev>` / `--branch <rev>`: rebase the whole branch containing `<rev>` relative to `<dest>...`.
+- `-s <rev>` / `--source <rev>`: rebase `<rev>` and all of its descendants onto the target placement.
+- `-b <rev>` / `--branch <rev>`: rebase the whole branch containing `<rev>` relative to the destination.
 
-Required and optional flags:
+Placement and mode flags (at least one placement or mode flag is required):
 
-- `-d <dest>...` / `--destination <dest>...`: one or more destination revisions to rebase onto (may be repeated).
+- `-d <dest>...` / `--destination <dest>...`: one or more destination revisions to rebase onto (may be repeated; mutually exclusive with `-A`/`--insert-after` and `-B`/`--insert-before`).
+- `-A <rev>` / `--insert-after <rev>`: splice moved revision(s) immediately after `<rev>`, reparenting `<rev>`'s children onto the moved tip.
+- `-B <rev>` / `--insert-before <rev>`: splice moved revision(s) immediately before `<rev>`, reparenting `<rev>` onto the moved tip.
+- `-i` / `--interactive [<base>]`: edit a linear stack plan interactively in your configured editor (optionally starting from `<base>`). Conflicts with `-A`/`--insert-after`, `-B`/`--insert-before`, `--continue`, `--abort`, and `-n`/`--dry-run`.
+- `--exec <cmd>`: run a shell command after each rebased commit (may be repeated); pauses on non-zero exit so you can inspect or fix the tree and resume with `--continue` or cancel with `--abort`. Conflicts with `-A`/`--insert-after`, `-B`/`--insert-before`, `--continue`, `--abort`, and `-n`/`--dry-run`.
+- `--continue`: resume a paused interactive or `--exec` rebase after editing or resolving conflicts.
+- `--abort`: abort a paused interactive or `--exec` rebase and restore the original view (combine with `-f`/`--force` to remove an unreadable `.ord/rebase-state` directly).
+
+Optional flags:
+
+- `-n` / `--dry-run`: show what `ord rebase` would change under a shared read lock without modifying the repository or working copy.
 - `--no-reuse-resolutions`: disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/` for this invocation (overrides the `merge.reuse_resolutions` preference, which defaults to `true`).
-- `--force`: allow rebasing while a colocated Git operation is in progress.
+- `-f` / `--force`: allow rebasing while a colocated Git operation is in progress, or remove an unreadable `.ord/rebase-state` directly when used with `--abort`.
 
 Example:
 
@@ -46,6 +56,18 @@ ord rebase -s topic -d main
 # Rebase a single revision onto main
 ord rebase -r @- -d main
 
+# Splice a revision immediately after main or before topic
+ord rebase -r @- -A main
+ord rebase -r @- -B topic
+
+# Interactively edit a linear stack and run tests after each commit
+ord rebase -i main --exec "cargo test"
+ord rebase --continue
+ord rebase --abort
+
+# Preview a rebase without modifying repository state
+ord rebase -d main -n
+
 # Rebase onto main without replaying cached conflict resolutions
 ord rebase -d main --no-reuse-resolutions
 ```
@@ -54,7 +76,7 @@ If nothing needs rebasing, `ord rebase` prints `nothing to rebase`. Otherwise it
 
 ---
 
-### `ord merge <rev>... | --from-rehearsal <PATH> --wave <N> [--strict-all-candidates] [-m <message>] [--no-ff] [-f | --force] [-n | --dry-run]`
+### `ord merge <rev>... | --from-rehearsal <PATH> --wave <N> [--strict-all-candidates] [-m <message>] [--no-ff] [--no-reuse-resolutions] [-f | --force] [-n | --dry-run]`
 
 Merges two or more revisions into a multi-parent change (or fast-forwards when merging a single descendant revision without `--no-ff`), or lands a drift-verified wave from a saved `ord rehearse plan --json` file, preserving any conflicts as first-class tree entries.
 
@@ -66,6 +88,7 @@ Arguments and flags:
 - `--strict-all-candidates`: verify every candidate in the rehearsal plan for drift, not only the pinned base and target wave members (requires `--from-rehearsal`; conflicts with `<rev>...`).
 - `-m <message>` / `--message <message>`: description for the merge revision.
 - `--no-ff`: create a merge revision even when a fast-forward is possible.
+- `--no-reuse-resolutions`: disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/` for this invocation (overrides the `merge.reuse_resolutions` preference, which defaults to `true`; `--from-rehearsal` never consults the cache).
 - `-f` / `--force`: allow merging while a colocated Git operation is in progress.
 - `-n` / `--dry-run`: show what `ord merge` would change under a shared read lock without modifying the repository or working copy.
 
@@ -105,7 +128,7 @@ ord duplicate topic -d main
 
 ---
 
-### `ord cherry-pick <rev>... [--no-commit] [--dry-run] [--force] [--json]` (alias `ord pick`)
+### `ord cherry-pick <rev>... [--no-commit] [--no-reuse-resolutions] [--dry-run] [--force] [--json]` (alias `ord pick`)
 
 Replays one or more revisions (or revset expressions) linearly in argument order onto the active branch or working copy, generating fresh `Change_ID` values while leaving the original source revisions untouched.
 
@@ -115,6 +138,7 @@ Arguments and flags:
 
 - `<rev>...`: one or more revisions (or revset expressions) to cherry-pick linearly in argument order.
 - `--no-commit`: fold the sequential 3-way diffs directly into `@` in place (preserving `@`'s `Change_ID`, parents, and description) without creating new commits or advancing any named branch.
+- `--no-reuse-resolutions`: disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/` for this invocation (overrides the `merge.reuse_resolutions` preference, which defaults to `true`).
 - `-n` / `--dry-run`: preview what `ord cherry-pick` would change under a shared read lock without modifying `.ord/oplog`, `.ord/objects`, or the working copy.
 - `-f` / `--force`: allow cherry-picking while a colocated Git operation is in progress.
 - `--json`: emit a versioned `pqvcs/cherry-pick/v1` JSON envelope.
@@ -139,7 +163,7 @@ If any replayed revision produces a conflict, `ord cherry-pick` records the conf
 
 ---
 
-### `ord revert <rev>... [-m|--parent <N>] [--no-commit] [--dry-run] [--force] [--json]` (alias `ord backout`)
+### `ord revert <rev>... [-m|--parent <N>] [--no-commit] [--no-reuse-resolutions] [--dry-run] [--force] [--json]` (alias `ord backout`)
 
 Creates attributed inverse commits that undo the changes of one or more revisions (or revset expressions) linearly in argument order without rewriting DAG history, leaving the original target revisions untouched.
 
@@ -150,6 +174,7 @@ Arguments and flags:
 - `<rev>...`: one or more revisions (or revset expressions) to revert linearly in argument order.
 - `-m` / `--parent <N>`: 1-based parent number to reverse against when reverting a multi-parent merge revision (required when any target is a merge revision; rejected for root revisions or out-of-range indices).
 - `--no-commit`: apply the sequential inverse 3-way merges directly into `@` in place (preserving `@`'s `Change_ID`, parents, and description) without creating new commits or advancing any named branch.
+- `--no-reuse-resolutions`: disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/` for this invocation (overrides the `merge.reuse_resolutions` preference, which defaults to `true`).
 - `-n` / `--dry-run`: preview what `ord revert` would change under a shared read lock without modifying `.ord/oplog`, `.ord/objects`, or the working copy.
 - `-f` / `--force`: allow reverting while a colocated Git operation is in progress.
 - `--json`: emit a versioned `pqvcs/revert/v1` JSON envelope.
@@ -181,11 +206,11 @@ If any inverse merge produces a conflict, `ord revert` records the conflicted tr
 
 Inspects and resolves conflicts in the working copy (`@`) or a targeted revision (`-r` / `--revision`) created by `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, or `ord undo --run`, and manages the local conflict resolution cache under `.ord/resolution-cache/`.
 
-Committed resolutions from `--take`, `--mark-resolved`, and `--tool` are recorded best-effort in `.ord/resolution-cache/` so `ord rebase` can replay identical conflicts automatically unless disabled by `--no-reuse-resolutions` or `merge.reuse_resolutions = false`.
+Committed resolutions from `--take`, `--mark-resolved`, and `--tool` are recorded best-effort in `.ord/resolution-cache/` so mutating commands (`ord rebase`, `ord rebase -i`, `ord merge`, `ord cherry-pick`, `ord revert`, `ord pull`, `ord resolve`, `ord squash`, `ord absorb`, `ord fix`, `ord abandon`, `ord split`, `ord describe`, `ord duplicate`, `ord switch --carry`, `ord stash apply`/`pop`, `ord apply --3way`, `ord save --amend`, and `ord pr sync`) can replay identical conflicts automatically unless disabled by `--no-reuse-resolutions` (where supported) or `merge.reuse_resolutions = false`. Read-only rehearsal (`ord rehearse`) and rehearsal-wave merges (`ord merge --from-rehearsal`) never consult `.ord/resolution-cache/` so rehearsal verdicts stay deterministic.
 
 Mode flags are optional (at most one mode flag may be passed):
 
-- **Interactive mode (default when no mode flag is passed on `@`)**: `ord resolve [<path>...]` launches an interactive conflict-resolution wizard showing bounded diff3 hunks and prompting to resolve each conflicted path (exclusive write lock). Passing `-r <rev>` without a mode flag lists conflicted paths in `<rev>` read-only. Passing `--all` without a mode flag launches the configured merge tool (`merge.tool`, `merge.tool_cmd`, or `$ORD_MERGETOOL`) when one is configured.
+- **Interactive mode (default when no mode flag is passed)**: `ord resolve [-r <rev>] [<path>...]` launches an interactive conflict-resolution wizard showing bounded diff3 hunks and prompting to resolve each conflicted path (exclusive write lock). When `-r <rev>` targets a non-`@` mutable revision, each accepted resolution rewrites `<rev>` and replays its descendants in one signed operation, and the on-disk `r=mark-resolved` action is hidden. Passing `--all` without a mode flag launches the configured merge tool (`merge.tool`, `merge.tool_cmd`, or `$ORD_MERGETOOL`) when one is configured.
 - `--list`: lists all conflicted paths along with their conflict kind, hunk counts, and sides. Runs under a shared read lock, modifies nothing, and cannot be combined with `--all` or `<path>...`.
 - `--show [--all | <path>...]`: shows bounded inline diff3 conflict hunks (or non-text summaries) for conflicted paths. Runs under a shared read lock.
 - `--extract <dest> --side <side> <path>`: writes one side of a single conflicted `<path>` to `<dest>` without changing repository state. Runs under a shared read lock, requires `--side`, and cannot be combined with `--all`.
@@ -239,6 +264,22 @@ ord resolve --cache-list
 ord resolve --cache-list --json
 ord resolve --cache-clear
 ```
+
+---
+
+### `ord edit <rev> [--carry | --discard] [--dry-run] [--force] [--json]`
+
+Positions the working copy `@` directly on an existing mutable `<rev>` without creating a child change, leaving local `.ord/head` (and colocated Git `HEAD`) detached. Subsequent working-copy snapshots rewrite `<rev>` in place (preserving its `Change_ID` and recording the prior revision in `predecessors`), automatically replay any strict descendants in topological order with conflict preservation, remap affected branch tips, and record the entire update as a single signed operation reversible with one `ord undo`.
+
+Flags:
+
+- `--carry`: keep uncommitted working-copy edits on disk when moving `@` onto `<rev>` (mutually exclusive with `--discard`).
+- `--discard`: discard uncommitted working-copy edits before positioning `@` on `<rev>` (mutually exclusive with `--carry`).
+- `-n` / `--dry-run`: preview the target revision without modifying the working copy or recording an operation.
+- `-f` / `--force`: allow editing an immutable/protected revision (`immutable()`) or proceeding during an in-progress colocated Git operation.
+- `--json`: emit machine-readable `ordinality.cli.v1` JSON output.
+
+You can also step through a stack in place with `ord next --edit` / `ord prev --edit`, or jump directly onto the next or previous conflicted revision with `ord next --conflict --edit` / `ord prev --conflict --edit` (see [`ord next` and `ord prev` in the Local CLI user guide](../m2/README.md)).
 
 ---
 

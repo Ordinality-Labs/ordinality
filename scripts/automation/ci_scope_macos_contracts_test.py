@@ -247,11 +247,21 @@ class CiScopeMacosContractsMixin:
             'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level 6 --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"',
             "macos-pr-core-list.json",
             "name: macos-pr-core-archive",
+            "name: macos-ord-binary",
+            "path: target/debug/ord",
             "compression-level: 0",
             "retention-days: 1",
+            "if-no-files-found: error",
         ):
             self.assertIn(token, macos_pr_core_build_body)
         self.assertNotIn("- name: Save target cache", macos_pr_core_build_body)
+
+        for macos_ui_job in ("macos_ord_tui", "macos_vscode_extension"):
+            macos_ui_body = self._extract_check_workflow_job_body(workflow_text, macos_ui_job)
+            self.assertIn("needs: [scope, macos_build, macos_pr_core_build]", macos_ui_body)
+            self.assertIn("ORD_BUILD_COMMIT: ci-build", macos_ui_body)
+            self.assertIn("key: rust-target-macosbuild-", macos_ui_body)
+            self.assertNotIn("rust-target-build-", macos_ui_body)
 
         for token in (
             "name: check (macos pr core shard ${{ matrix.shard }}/2)",
@@ -279,6 +289,10 @@ class CiScopeMacosContractsMixin:
             macos_build_body,
         )
         self.assertIn(
+            'cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
+            macos_build_body,
+        )
+        self.assertIn(
             'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
             macos_build_body,
         )
@@ -287,14 +301,13 @@ class CiScopeMacosContractsMixin:
             macos_build_body,
         )
         for token in (
+            "scripts/cargo-tee-active-units.sh",
+            "ORD_REAL_CARGO",
+            "ORD_ACTIVE_UNITS_FILE",
             "cargo nextest archive", "cargo nextest list", "macos-nextest-list.json",
-            "macos-pqvcs-sign-https-archive.tar.zst",
             "compression-level: 0", "rust-target-macosbuild-",
             "target/debug/pqvcs-sign", "target/debug/ord",
-            "${{ runner.temp }}/macos-pqvcs-sign-https-archive.tar.zst",
             "${{ runner.temp }}/pqvcs-sign", "${{ runner.temp }}/ord",
-            "--features https-transport",
-            'cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-sign --features https-transport --lib --test integration >> "$CARGO_ACTIVE_UNITS_FILE"',
             "Extract AWS-LC static prefix", "Save AWS-LC static prefix cache", "Save target cache",
         ):
             self.assertIn(token, macos_build_body)
@@ -305,6 +318,10 @@ class CiScopeMacosContractsMixin:
             "Smoke-test pqvcs-sign locally on macOS",
             "Smoke-test actions/verify-proof locally on macOS",
             "Test pqvcs-sign (--features https-transport)",
+            "macos-pqvcs-sign-https-archive.tar.zst",
+            "${{ runner.temp }}/macos-pqvcs-sign-https-archive.tar.zst",
+            "--features https-transport",
+            'cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-sign --features https-transport --lib --test integration >> "$CARGO_ACTIVE_UNITS_FILE"',
         ):
             self.assertNotIn(forbidden, macos_build_body)
         self.assertIn(
@@ -358,10 +375,19 @@ class CiScopeMacosContractsMixin:
             "lane: ${{ fromJSON(needs.scope.outputs.macos_secondary_lanes || '[]') }}",
             "rust-target-macos${{ matrix.lane }}-",
             "--no-default-features",
+            "Test pqvcs-sign (--features https-transport)",
+            "cargo-nextest nextest run --locked --profile ci -p pqvcs-sign --features https-transport --lib --test integration",
+            "scripts/cargo-tee-active-units.sh",
+            "ORD_REAL_CARGO",
+            "ORD_ACTIVE_UNITS_FILE",
             "--features fault-injection",
         ):
             self.assertIn(snippet, macos_secondary_body)
         self.assertNotIn("needs.scope.outputs.macos_rust == 'true'", macos_secondary_body)
+        self.assertNotIn(
+            'cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test unit_backend --test backend_integration >> "$CARGO_ACTIVE_UNITS_FILE"',
+            macos_secondary_body,
+        )
 
         for snippet in (
             "needs: [scope, macos_build]",
@@ -373,7 +399,6 @@ class CiScopeMacosContractsMixin:
             "/opt/homebrew/Cellar/ncurses",
             "Smoke-test pqvcs-sign locally on macOS",
             "Smoke-test actions/verify-proof locally on macOS",
-            "Test pqvcs-sign (--features https-transport)",
             'sign_bin="${RUNNER_TEMP}/pqvcs-sign"',
             'chmod +x "$sign_bin"',
             'ord_bin="${RUNNER_TEMP}/ord"',
@@ -383,8 +408,6 @@ class CiScopeMacosContractsMixin:
             "./actions/verify-proof/run.sh",
             "pqvcs/proof-verify-result/v1",
             "pqvcs/proof-refusal/v1",
-            'macos-pqvcs-sign-https-archive.tar.zst',
-            "--profile ci",
             "scripts/automation/macos_weighted_shard.py",
             "--weights-file .config/macos-shard-weights.json",
             "cargo-nextest nextest run",
@@ -405,23 +428,21 @@ class CiScopeMacosContractsMixin:
             macos_shard_body.index("- name: Smoke-test pqvcs-sign locally on macOS"),
             macos_shard_body.index("- name: Smoke-test actions/verify-proof locally on macOS"),
         )
-        self.assertLess(
-            macos_shard_body.index("- name: Smoke-test actions/verify-proof locally on macOS"),
-            macos_shard_body.index("- name: Test pqvcs-sign (--features https-transport)"),
-        )
         for forbidden in (
             "cargo nextest run",
             "rust-target-",
             "./actions/setup-rust-toolchain",
             '--partition "hash:${{ matrix.shard }}/4"',
             "--weights-file .config/linux-shard-weights.json",
+            "Test pqvcs-sign (--features https-transport)",
+            "macos-pqvcs-sign-https-archive.tar.zst",
         ):
             self.assertNotIn(forbidden, macos_shard_body)
 
         for snippet in (
             "name: check (macos apple silicon)",
             "runs-on: ubuntu-latest",
-            "needs: [scope, macos_build, macos_clippy, macos_pr_core_build, macos_pr_core_shard, macos_shard, macos_secondary]",
+            "needs: [scope, macos_build, macos_clippy, macos_pr_core_build, macos_pr_core_shard, macos_shard, macos_secondary, macos_ord_tui, macos_vscode_extension]",
             "if: always() && !cancelled()",
         ):
             self.assertIn(snippet, macos_body)
@@ -448,6 +469,8 @@ class CiScopeMacosContractsMixin:
             "SCOPE_SKIP": "false",
             "SCOPE_MACOS_RUST": "true",
             "SCOPE_MACOS_SPECIFIC": "false",
+            "SCOPE_ORD_TUI": "false",
+            "SCOPE_VSCODE_EXTENSION": "false",
             "SCOPE_CACHE_PRUNING": "false",
             "SCOPE_FAULT": "true",
             "SCOPE_NO_DEFAULT": "true",
@@ -460,6 +483,8 @@ class CiScopeMacosContractsMixin:
             "MACOS_PR_CORE_SHARD_RESULT": "skipped",
             "MACOS_SHARD_RESULT": "success",
             "MACOS_SECONDARY_RESULT": "success",
+            "MACOS_ORD_TUI_RESULT": "skipped",
+            "MACOS_VSCODE_EXTENSION_RESULT": "skipped",
         }
         for case_name, overrides, expected_rc in (
             ("all_pass", {}, 0),
@@ -502,7 +527,7 @@ class CiScopeMacosContractsMixin:
 
         pr_core_if = "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')"
         pr_core_build_body = self._extract_check_workflow_job_body(workflow_text, "windows_pr_core_build")
-        for needle in ("runs-on: windows-latest", pr_core_if, "./scripts/check.ps1 -CiPrCore -CiBuild", "name: windows-pr-core-archive", "compression-level: 0", "retention-days: 1"):
+        for needle in ("runs-on: windows-latest", pr_core_if, "./scripts/check.ps1 -CiPrCore -CiBuild", "name: windows-pr-core-archive", "name: windows-ord-binary", "path: target/debug/ord.exe", "compression-level: 0", "retention-days: 1", "if-no-files-found: error"):
             self.assertIn(needle, pr_core_build_body)
 
         pr_core_shard_body = self._extract_check_workflow_job_body(workflow_text, "windows_pr_core_shard")

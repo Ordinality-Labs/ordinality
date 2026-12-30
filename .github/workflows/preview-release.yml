@@ -886,35 +886,24 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
       - name: Download evaluation container archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: preview-evaluation-container-image
           path: ${{ runner.temp }}/container-archive
-      - name: Push image to GHCR
-        id: push
+      - name: Push and attest evaluation container image to GHCR
         if: needs.resolve.outputs.publish == 'true'
-        shell: bash
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-          GHCR_ACTOR: ${{ github.actor }}
-          TAG: ${{ needs.resolve.outputs.tag }}
-        run: |
-          set -euo pipefail
-          image="ghcr.io/ordinality-labs/ordinality"
-          docker load -i "${RUNNER_TEMP}/container-archive/ordinality-image.tar.gz"
-          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
-          docker push "${image}:${TAG}"
-          docker push "${image}:preview"
-          digest="$(docker inspect --format='{{index .RepoDigests 0}}' "${image}:${TAG}" | awk -F'@' '{print $2}')"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-      - name: Attest container image provenance
-        if: needs.resolve.outputs.publish == 'true' && steps.push.outputs.digest != ''
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: ./actions/push-and-attest-ghcr
         with:
-          subject-name: ghcr.io/ordinality-labs/ordinality
-          subject-digest: ${{ steps.push.outputs.digest }}
-          push-to-registry: true
+          archive-path: ${{ runner.temp }}/container-archive/ordinality-image.tar.gz
+          image: ghcr.io/ordinality-labs/ordinality
+          tag: ${{ needs.resolve.outputs.tag }}
+          secondary-tag: preview
+          ghcr-token: ${{ github.token }}
+          ghcr-actor: ${{ github.actor }}
 
   build_appliance_container:
     name: build and smoke-test GHCR self-hosted appliance container
@@ -941,7 +930,6 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ needs.resolve.outputs.tag }}
-          cache-from: type=gha,scope=appliance-container
       - name: Smoke-test appliance container
         shell: bash
         env:
@@ -982,35 +970,24 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
       - name: Download appliance container archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: preview-appliance-container-image
           path: ${{ runner.temp }}/container-archive
-      - name: Push appliance image to GHCR
-        id: push
+      - name: Push and attest appliance container image to GHCR
         if: needs.resolve.outputs.publish == 'true'
-        shell: bash
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-          GHCR_ACTOR: ${{ github.actor }}
-          TAG: ${{ needs.resolve.outputs.tag }}
-        run: |
-          set -euo pipefail
-          image="ghcr.io/ordinality-labs/ordinality-appliance"
-          docker load -i "${RUNNER_TEMP}/container-archive/ordinality-appliance-image.tar.gz"
-          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
-          docker push "${image}:${TAG}"
-          docker push "${image}:preview"
-          digest="$(docker inspect --format='{{index .RepoDigests 0}}' "${image}:${TAG}" | awk -F'@' '{print $2}')"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-      - name: Attest appliance container provenance
-        if: needs.resolve.outputs.publish == 'true' && steps.push.outputs.digest != ''
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: ./actions/push-and-attest-ghcr
         with:
-          subject-name: ghcr.io/ordinality-labs/ordinality-appliance
-          subject-digest: ${{ steps.push.outputs.digest }}
-          push-to-registry: true
+          archive-path: ${{ runner.temp }}/container-archive/ordinality-appliance-image.tar.gz
+          image: ghcr.io/ordinality-labs/ordinality-appliance
+          tag: ${{ needs.resolve.outputs.tag }}
+          secondary-tag: preview
+          ghcr-token: ${{ github.token }}
+          ghcr-actor: ${{ github.actor }}
 
   publish_vscode_preview:
     name: publish preview VS Code extension (Marketplace & Open VSX)

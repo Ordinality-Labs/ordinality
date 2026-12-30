@@ -1,8 +1,5 @@
-//! `ord stash {push, pop, apply, show, list, drop, clear}`: store stashed
-//! working-copy trees as signed `Change` objects tracked in the signed
-//! operation log so `ord undo` and `ord verify` cover stashes, while retaining
-//! non-destructive read/apply/pop/drop compatibility with legacy
-//! `.ord/shelves/<name>.json` manifests.
+//! `ord stash {push, pop, apply, show, list, drop, clear}`: signed stash trees
+//! tracked in the operation log, with legacy `.ord/shelves/` compatibility.
 
 use std::fmt::Write as _;
 use std::io::{self, BufRead};
@@ -46,6 +43,7 @@ use crate::wc::checkout::{self, CheckoutTx};
 use crate::wc::scan::scan_revision_with_store_and_context;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Top-level arguments of `ord stash`.
 #[derive(Debug, Args)]
@@ -437,7 +435,7 @@ fn push_with_terminal_and_input(
         pending_ops.push(PendingOp {
             op_type: op_type::SNAPSHOT,
             view: snap_view,
-            created: std::slice::from_ref(snap_rev),
+            created: crate::wc::scan::RevisionScan::slice_or_single(&scan.created, snap_rev),
             second_input: None,
         });
     }
@@ -641,13 +639,15 @@ fn plan_apply(
     } else {
         let mut cache = TreeCache::new(store);
         cache.load_local_stats(repo);
-        let merged = tree_merge::merge_trees_with_cache(
+        let res_cache = open_resolution_cache_if_enabled(repo.dir(), false);
+        let merged = tree_merge::merge_trees_with_resolution_cache(
             &mut cache,
             repo.config().hash,
             base_tree,
             &current_wc.tree,
             stash_tree,
             ConflictOrigin::Rebase,
+            res_cache.as_ref(),
         )?;
         if persist_stats {
             cache.persist_local_stats(repo);
@@ -725,7 +725,7 @@ pub(crate) fn apply_or_pop(
         pending_ops.push(PendingOp {
             op_type: op_type::SNAPSHOT,
             view: snap_view,
-            created: std::slice::from_ref(snap_rev),
+            created: crate::wc::scan::RevisionScan::slice_or_single(&scan.created, snap_rev),
             second_input: None,
         });
     }

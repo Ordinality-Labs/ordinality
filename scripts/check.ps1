@@ -1716,6 +1716,7 @@ try {
     $interimLib = @("-p", "pqvcs-sign", "-p", "pqvcs-keystore", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-agent", "-p", "pqvcs-cli-engine", "--no-default-features")
     $interimTests = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-keystore", "-p", "pqvcs-cli", "--no-default-features")
     function Get-NoDefaultLibArchivePath([string]$archivePath) { if ($archivePath -match '(?i)-archive\.tar\.zst$') { return ($archivePath -replace '(?i)-archive\.tar\.zst$', '-lib-archive.tar.zst') }; if ($archivePath -match '(?i)\.tar\.zst$') { return ($archivePath -replace '(?i)\.tar\.zst$', '-lib.tar.zst') }; return "$archivePath.lib" }
+    function Get-NoDefaultLibJunitPath([string]$junitPath) { if ($junitPath -eq "") { return "" }; if ($junitPath -match '(?i)-junit\.xml$') { return ($junitPath -replace '(?i)-junit\.xml$', '-lib-junit.xml') }; if ($junitPath -match '(?i)\.xml$') { return ($junitPath -replace '(?i)\.xml$', '-lib.xml') }; return "$junitPath.lib" }
     # Pass 3 Clippy only lints the three crates with mldsa-context cfg gates; CLI crates
     # are guarded by scripts/check-cli-mldsa-cfg.py and still built/tested via $interimLib/$interimTests.
     $interimClippy = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-keystore", "--no-default-features")
@@ -2505,20 +2506,20 @@ try {
         if ($parent -and -not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
         [IO.File]::WriteAllText($Path, $Content, (New-Object Text.UTF8Encoding $false))
     }
-    function Copy-ShardJunitOutput([string[]]$Candidates) {
-        if ($JunitOutput -eq "") { return }
+    function Copy-ShardJunitOutput([string[]]$Candidates, [string]$Destination = $script:JunitOutput) {
+        if ($Destination -eq "") { return }
         foreach ($junitSrc in $Candidates) {
             if (Test-Path -LiteralPath $junitSrc -PathType Leaf) {
-                $junitParent = Split-Path -Parent $JunitOutput
+                $junitParent = Split-Path -Parent $Destination
                 if ($junitParent -and -not (Test-Path -LiteralPath $junitParent)) { New-Item -ItemType Directory -Force -Path $junitParent | Out-Null }
-                Copy-Item -LiteralPath $junitSrc -Destination $JunitOutput -Force
+                Copy-Item -LiteralPath $junitSrc -Destination $Destination -Force
                 break
             }
         }
     }
     function Invoke-WeightedArchiveShard(
         [string]$WorkPrefix, [string]$ConfigName, [string]$LogLabel, [string]$StepLabel,
-        [string]$ListFailLabel, [string[]]$ListFilterArgs = @(), [switch]$CheckPreflight, [string]$OrdTestWorkers = ""
+        [string]$ListFailLabel, [string[]]$ListFilterArgs = @(), [switch]$CheckPreflight, [string]$OrdTestWorkers = "", [string]$ArchiveFile = $script:ArchiveFile, [string]$JunitOutput = $script:JunitOutput
     ) {
         if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) { throw "Nextest archive not found: $ArchiveFile" }
         $workspaceRoot = (Get-Location).Path
@@ -2572,7 +2573,7 @@ try {
             Copy-ShardJunitOutput @(
                 (Join-Path (Join-Path (Join-Path (Join-Path $workspaceRoot "target") "nextest") "ci-windows-shard-combined") "junit.xml"),
                 (Join-Path (Join-Path (Join-Path (Join-Path $extractDir "target") "nextest") "ci-windows-shard-combined") "junit.xml")
-            )
+            ) $JunitOutput
             Remove-Item -LiteralPath $shardWorkDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
@@ -2697,11 +2698,10 @@ try {
         } elseif (Test-StepEnabled "ConformanceBinary") { Invoke-BinaryConformanceSuites }
         if (Test-StepEnabled "NoDefaultTests") {
             $noDefaultPartitionArgs = @(); if ($CiShard -ne 0) { $noDefaultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}") }
-            if ($ArchiveFile -ne "") {
-                $noDefaultLibArchiveFile = Get-NoDefaultLibArchivePath $ArchiveFile; foreach ($archivePath in @($noDefaultLibArchiveFile, $ArchiveFile)) { if (-not (Test-Path -LiteralPath $archivePath -PathType Leaf)) { throw "Nextest archive not found: $archivePath" } }
-                $workspaceRoot = (Get-Location).Path
-                Step-TestRun "cargo nextest run (archive, no default features, lib backend_ tests)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $noDefaultLibArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @noDefaultPartitionArgs -E 'test(backend_)' }
-                Step-TestRun "cargo nextest run (archive, no default features, integration backend_ tests)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @noDefaultPartitionArgs -E 'test(backend_)' }
+            if ($ArchiveFile -ne "" -and $CiShard -ne 0) {
+                $noDefaultLibArchiveFile = Get-NoDefaultLibArchivePath $ArchiveFile; $noDefaultLibJunitOutput = Get-NoDefaultLibJunitPath $JunitOutput; foreach ($archivePath in @($noDefaultLibArchiveFile, $ArchiveFile)) { if (-not (Test-Path -LiteralPath $archivePath -PathType Leaf)) { throw "Nextest archive not found: $archivePath" } }
+                Invoke-WeightedArchiveShard -WorkPrefix "nextest-no-default-lib-extract-" -ConfigName "nextest-no-default-lib-shard.toml" -LogLabel "NoDefaultTests lib shard" -StepLabel "cargo nextest run (archive, no default features, lib backend_ tests)$nextestShardSuffix" -ListFailLabel "cargo nextest list (archive, no default features, lib backend_ tests)$nextestShardSuffix" -ListFilterArgs @("-E", "test(backend_)") -ArchiveFile $noDefaultLibArchiveFile -JunitOutput $noDefaultLibJunitOutput
+                Invoke-WeightedArchiveShard -WorkPrefix "nextest-no-default-int-extract-" -ConfigName "nextest-no-default-int-shard.toml" -LogLabel "NoDefaultTests integration shard" -StepLabel "cargo nextest run (archive, no default features, integration backend_ tests)$nextestShardSuffix" -ListFailLabel "cargo nextest list (archive, no default features, integration backend_ tests)$nextestShardSuffix" -ListFilterArgs @("-E", "test(backend_)") -ArchiveFile $ArchiveFile -JunitOutput $JunitOutput
             } else {
                 Step-TestRun "cargo nextest run (no default features, lib backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimLib --lib -E 'test(backend_)' }
                 Step-TestRun "cargo nextest run (no default features, integration backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimTests --test integration --test unit_backend --test backend_integration -E 'test(backend_)' }

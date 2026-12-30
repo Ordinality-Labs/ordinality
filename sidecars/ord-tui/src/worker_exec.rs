@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::client::{ClientError, OrdClient, ProcessHandle, SwitchOptions};
-use crate::worker::{RequestKind, WorkerPayload, WorkerRequest};
+use crate::worker::{CancelSlot, RequestKind, WorkerPayload, WorkerRequest};
 
 fn map_cancelled<T>(
     result: Result<T, ClientError>,
@@ -96,6 +96,10 @@ pub(crate) fn execute_request(
                 run_id: run_id.clone(),
                 result,
             },
+        ),
+        RequestKind::GitColocate => map_cancelled(
+            client.git_colocate_cancellable(handle),
+            WorkerPayload::GitColocate,
         ),
         RequestKind::Workspaces => map_cancelled(
             client.workspace_list_status_cancellable(handle),
@@ -242,11 +246,12 @@ pub(crate) fn execute_request(
                 result,
             },
         ),
-        RequestKind::ResolveTakeDryRun { path, side } => map_cancelled(
-            client.resolve_take_cancellable(path, side, true, handle),
+        RequestKind::ResolveTakeDryRun { path, side, hunk } => map_cancelled(
+            client.resolve_take_cancellable(path, side, *hunk, true, handle),
             |result| WorkerPayload::ResolveTakeDryRun {
                 path: path.clone(),
                 side: side.clone(),
+                hunk: *hunk,
                 result,
             },
         ),
@@ -360,11 +365,12 @@ pub(crate) fn execute_request(
                 result,
             },
         ),
-        RequestKind::ResolveTake { path, side } => map_cancelled(
-            client.resolve_take_cancellable(path, side, false, handle),
+        RequestKind::ResolveTake { path, side, hunk } => map_cancelled(
+            client.resolve_take_cancellable(path, side, *hunk, false, handle),
             |result| WorkerPayload::ResolveTake {
                 path: path.clone(),
                 side: side.clone(),
+                hunk: *hunk,
                 result,
             },
         ),
@@ -405,5 +411,75 @@ pub(crate) fn execute_request(
             client.op_restore_cancellable(op_id, false, handle),
             WorkerPayload::OpRestore,
         ),
+    }
+}
+
+impl RequestKind {
+    /// Returns the cancellation slot for this request kind.
+    pub const fn cancel_slot(&self) -> CancelSlot {
+        match self {
+            Self::Status => CancelSlot::Status,
+            Self::Log { .. } => CancelSlot::Log,
+            Self::Diff { .. } => CancelSlot::Diff,
+            Self::Files => CancelSlot::Files,
+            Self::Blame { .. } => CancelSlot::Blame,
+            Self::Evolog { .. } => CancelSlot::Evolog,
+            Self::Conflicts => CancelSlot::Conflicts,
+            Self::ConflictShow { .. } => CancelSlot::ConflictShow,
+            Self::Agents => CancelSlot::Agents,
+            Self::AgentShow { .. } => CancelSlot::AgentShow,
+            Self::Verify => CancelSlot::Verify,
+            Self::ProofShow { .. } => CancelSlot::ProofShow,
+            Self::RehearsePlan => CancelSlot::RehearsePlan,
+            Self::OpLog { .. } => CancelSlot::OpLog,
+            Self::OpShow { .. } => CancelSlot::OpShow,
+            Self::UndoDryRun { .. } => CancelSlot::UndoDryRun,
+            Self::UndoConfirm { .. } => CancelSlot::UndoConfirm,
+            Self::Workspaces => CancelSlot::Workspaces,
+            Self::GitColocate
+            | Self::GitFetch { .. }
+            | Self::Pull { .. }
+            | Self::GitPush { .. }
+            | Self::GitSync => CancelSlot::RemoteSync,
+            Self::PrStatus => CancelSlot::PrStatus,
+            Self::PrStackStatus => CancelSlot::PrStackStatus,
+            Self::PrList { .. } => CancelSlot::PrList,
+            Self::PrView { .. } => CancelSlot::PrDetail,
+            Self::PrChecks { .. } => CancelSlot::PrChecks,
+            Self::PrComments { .. } => CancelSlot::PrComments,
+            Self::PrCheck { .. } => CancelSlot::PrCheck,
+            Self::PrCreate { .. }
+            | Self::PrSync { .. }
+            | Self::PrCheckout { .. }
+            | Self::PrReady { .. } => CancelSlot::PrAction,
+            Self::DescribePrefill
+            | Self::BranchList { .. }
+            | Self::LogRevsetFilter { .. }
+            | Self::SwitchStatusCheck { .. } => CancelSlot::ModalRead,
+            Self::RestoreDryRun { .. }
+            | Self::ResolveMarkResolvedDryRun { .. }
+            | Self::ResolveTakeDryRun { .. }
+            | Self::UndoOpDryRun
+            | Self::RedoOpDryRun
+            | Self::OpRestoreDryRun { .. }
+            | Self::SwitchDryRun { .. }
+            | Self::SquashDryRun { .. }
+            | Self::RebaseDryRun { .. }
+            | Self::AbandonDryRun { .. } => CancelSlot::ModalDryRun,
+            Self::Save { .. }
+            | Self::Describe { .. }
+            | Self::BranchCreate { .. }
+            | Self::BranchDelete { .. }
+            | Self::Switch { .. }
+            | Self::Restore { .. }
+            | Self::ResolveTake { .. }
+            | Self::ResolveMarkResolved { .. }
+            | Self::Squash { .. }
+            | Self::Rebase { .. }
+            | Self::Abandon { .. }
+            | Self::UndoOp
+            | Self::RedoOp
+            | Self::OpRestore { .. } => CancelSlot::WriteMutation,
+        }
     }
 }

@@ -11,16 +11,17 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::store::ObjectStore;
 
+use super::edit::{
+    is_in_place_revision, refuse_branch_checked_out_elsewhere, refuse_immutable_edit,
+};
 use super::integrate::{load_change, reachable_children_cached};
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
-use super::switch::{
-    plan_target_switch, refuse_branch_checked_out_elsewhere, run_switch_with_planner,
-    SwitchOptions, SwitchPlan,
-};
+use super::switch::{plan_target_switch, run_switch_with_planner, SwitchOptions, SwitchPlan};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::head::LocalHead;
+use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::wc::tree::TreeCache;
 
@@ -40,6 +41,9 @@ pub struct StepArgs {
     /// Jump to the nearest conflicted revision along a linear path.
     #[arg(long, conflicts_with = "offset")]
     pub conflict: bool,
+    /// Edit the target revision directly in place without creating a child working-copy change.
+    #[arg(long)]
+    pub edit: bool,
     /// Carry unsaved working-copy edits onto the target revision.
     #[arg(long, conflicts_with = "discard")]
     pub carry: bool,
@@ -94,6 +98,7 @@ fn step(direction: StepDirection, args: &StepArgs, ctx: &RunContext) -> Result<(
         discard: args.discard,
         dry_run: args.dry_run,
         force: args.force,
+        edit_in_place: args.edit,
     };
     run_switch_with_planner(
         direction.cmd_name(),
@@ -101,10 +106,11 @@ fn step(direction: StepDirection, args: &StepArgs, ctx: &RunContext) -> Result<(
         &carry_suggestion,
         opts,
         ctx,
-        |repo, store, _idx, view, persist_stats| {
+        |repo, store, idx, view, persist_stats| {
             plan_step(
                 repo,
                 store,
+                idx,
                 view,
                 direction,
                 steps,
@@ -137,6 +143,9 @@ fn format_step_carry_suggestion(direction: StepDirection, args: &StepArgs) -> St
     } else if let Some(offset) = args.offset {
         let _ = write!(cmd, " {offset}");
     }
+    if args.edit {
+        cmd.push_str(" --edit");
+    }
     cmd.push_str(" --carry");
     cmd
 }
@@ -145,6 +154,7 @@ fn format_step_carry_suggestion(direction: StepDirection, args: &StepArgs) -> St
 fn plan_step(
     repo: &Repo,
     store: &dyn ObjectStore,
+    idx: &OpIndex,
     view: &View,
     direction: StepDirection,
     steps: usize,
@@ -155,19 +165,23 @@ fn plan_step(
 ) -> Result<SwitchPlan, CliError> {
     let active_wc = repo.workspace_working_copy(view)?;
     let current = load_change(store, active_wc)?;
-    let start_rev = match current.parents.as_slice() {
-        [] => {
-            return Err(CliError::Switch(
-                "working copy has no parent revision to step from".to_owned(),
-            ));
-        }
-        [only] => only.clone(),
-        many => {
-            return Err(ambiguous_candidates_error(
-                store,
-                "working copy has multiple parents",
-                many,
-            )?);
+    let start_rev = if is_in_place_revision(store, view, active_wc)? {
+        active_wc.clone()
+    } else {
+        match current.parents.as_slice() {
+            [] => {
+                return Err(CliError::Switch(
+                    "working copy has no parent revision to step from".to_owned(),
+                ));
+            }
+            [only] => only.clone(),
+            many => {
+                return Err(ambiguous_candidates_error(
+                    store,
+                    "working copy has multiple parents",
+                    many,
+                )?);
+            }
         }
     };
 
@@ -176,20 +190,28 @@ fn plan_step(
         StepDirection::Next => walk_next(store, view, start_rev, steps, conflict_only)?,
     };
 
-    let matching_branches: Vec<&[u8]> = view
-        .branches()
-        .iter()
-        .filter(|(_, tip)| tip == &target_rev)
-        .map(|(name, _)| name.as_slice())
-        .collect();
-    let next_head = match matching_branches.as_slice() {
-        [only] => {
-            if !opts.force {
-                refuse_branch_checked_out_elsewhere(repo, store, view, only)?;
+    if opts.edit_in_place && !opts.force {
+        refuse_immutable_edit(repo, store, idx, view, &target_rev)?;
+    }
+
+    let next_head = if opts.edit_in_place {
+        LocalHead::Detached
+    } else {
+        let matching_branches: Vec<&[u8]> = view
+            .branches()
+            .iter()
+            .filter(|(_, tip)| tip == &target_rev)
+            .map(|(name, _)| name.as_slice())
+            .collect();
+        match matching_branches.as_slice() {
+            [only] => {
+                if !opts.force {
+                    refuse_branch_checked_out_elsewhere(repo, store, view, only)?;
+                }
+                LocalHead::Attached(only.to_vec())
             }
-            LocalHead::Attached(only.to_vec())
+            _ => LocalHead::Detached,
         }
-        _ => LocalHead::Detached,
     };
 
     plan_target_switch(

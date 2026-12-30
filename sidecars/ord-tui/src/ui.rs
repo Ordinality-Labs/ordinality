@@ -3,19 +3,24 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Tabs};
+use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Tabs};
 use ratatui::Frame;
 
 use crate::app::{App, Tab};
+use crate::modal::ActiveModal;
 use crate::sanitize::sanitize_display;
 use crate::ui_conflicts;
-use crate::ui_modals::{render_help_modal, render_modal};
+use crate::ui_modals::{render_help_modal_with_cache, render_modal_with_cache};
 use crate::ui_pr;
 use crate::ui_views;
 use crate::ui_workspaces;
 
 /// Renders the entire `ord-tui` screen for the current `App` state.
 pub fn draw(frame: &mut Frame<'_>, app: &App) {
+    app.mouse.layout.borrow_mut().clear();
+    if !matches!(app.modal, Some(ActiveModal::Picker(_))) {
+        app.mouse.picker_scroll_offset.set(0);
+    }
     let footer_height = if !app.filter_editing
         && app
             .banner
@@ -55,9 +60,46 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     render_footer(frame, app, chunks[2]);
 
     if app.show_help {
-        render_help_modal(frame);
+        render_help_modal_with_cache(frame, &mut app.mouse.layout.borrow_mut());
     } else if let Some(modal) = &app.modal {
-        render_modal(frame, modal, app.spinner_tick);
+        render_modal_with_cache(
+            frame,
+            modal,
+            app.spinner_tick,
+            &app.mouse.picker_scroll_offset,
+            &mut app.mouse.layout.borrow_mut(),
+        );
+    }
+}
+
+pub(crate) fn record_split_panes(app: &App, left: Rect, right: Option<Rect>) {
+    let mut layout = app.mouse.layout.borrow_mut();
+    layout.left_pane = Some(left);
+    layout.right_pane = right;
+}
+
+pub(crate) fn render_tab_list<'a>(
+    frame: &mut Frame<'_>,
+    app: &App,
+    tab: Tab,
+    area: Rect,
+    items: Vec<ListItem<'a>>,
+    selected: Option<usize>,
+    block: Block<'a>,
+) {
+    let inner = block.inner(area);
+    let mut list_state = ListState::default()
+        .with_offset(app.mouse.list_scroll_offsets[tab.index()].get())
+        .with_selected(selected);
+    let list = List::new(items).block(block).highlight_style(
+        Style::default()
+            .bg(Color::DarkGray)
+            .add_modifier(Modifier::BOLD),
+    );
+    frame.render_stateful_widget(list, area, &mut list_state);
+    app.mouse.list_scroll_offsets[tab.index()].set(list_state.offset());
+    if selected.is_some() {
+        app.mouse.layout.borrow_mut().list_inner_area = Some(inner);
     }
 }
 
@@ -108,7 +150,14 @@ fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
         sanitize_display(&repo_dir),
         change
     ))];
-    if app.is_loading() {
+    if app.has_in_flight_remote() {
+        header_spans.push(Span::styled(
+            "[Remote... Esc] ",
+            Style::default()
+                .fg(Color::Magenta)
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else if app.is_loading() {
         header_spans.push(Span::styled(
             "[Loading...] ",
             Style::default()
@@ -117,12 +166,41 @@ fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
         ));
     }
 
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(Line::from(header_spans));
+    let inner = block.inner(area);
+    let pad_width: u16 = if tight_padding { 0 } else { 1 };
+    let divider_width: u16 = 1;
+    let mut cursor_x = inner.x;
+    {
+        let mut layout = app.mouse.layout.borrow_mut();
+        for (idx, tab) in Tab::ALL.iter().copied().enumerate() {
+            if cursor_x >= inner.right() {
+                break;
+            }
+            let title = if use_compact {
+                tab.compact_title()
+            } else {
+                tab.title()
+            };
+            let tab_w = (title.len() as u16)
+                .saturating_add(pad_width.saturating_mul(2))
+                .min(inner.right().saturating_sub(cursor_x));
+            if tab_w > 0 && inner.height > 0 {
+                layout
+                    .tab_rects
+                    .push((tab, Rect::new(cursor_x, inner.y, tab_w, inner.height)));
+            }
+            cursor_x = cursor_x.saturating_add(tab_w);
+            if idx + 1 < Tab::ALL.len() {
+                cursor_x = cursor_x.saturating_add(divider_width);
+            }
+        }
+    }
+
     let mut tabs = Tabs::new(titles)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(Line::from(header_spans)),
-        )
+        .block(block)
         .select(app.active_tab.index())
         .highlight_style(
             Style::default()
@@ -130,7 +208,7 @@ fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
         );
     if tight_padding {
-        tabs = tabs.padding("", "");
+        tabs = tabs.padding("", "").divider("|");
     }
     frame.render_widget(tabs, area);
 }
@@ -199,14 +277,40 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
             vec![Line::from(first_line)]
         }
         None => {
+            let inner_width = area.width.saturating_sub(2);
             let mut first_line = prefix_spans;
-            first_line.push(Span::raw(
-                "1-9,0,-/[/]: Tabs | Tab: Focus | //f: Filter | F/p/P/Y: Remote | s/d/c/u/U: VCS | r: Refresh | ?: Help | q: Quit",
-            ));
+            first_line.push(Span::raw(footer_hints(app.active_tab, inner_width)));
             vec![Line::from(first_line)]
         }
     };
 
     let footer = Paragraph::new(lines).block(block);
     frame.render_widget(footer, area);
+}
+
+fn footer_hints(tab: Tab, inner_width: u16) -> &'static str {
+    match tab {
+        Tab::PullRequests => {
+            if inner_width >= 97 {
+                "1-9,0,-/[/]: Tabs | PR: K:Check y:Sync o:Checkout N:Create M:Ready | r: Forge | ?: Help | q: Quit"
+            } else {
+                "1-9,0,-:Tabs | PR K:Chk y:Sync o:Out N:New M:Rdy | r:Forge | ?:Help | q:Quit"
+            }
+        }
+        Tab::Status => {
+            if inner_width >= 91 {
+                "1-9,0,-/[/]: Tabs | F/p/P/Y/y: Remote/Git | z/M/L/v/X: Ops | r: Refresh | ?: Help | q: Quit"
+            } else {
+                "1-9,0,-:Tabs | F/p/P/Y/y:Git | z/M/L/v/X:Ops | r:Refresh | ?:Help | q:Quit"
+            }
+        }
+        Tab::Log => {
+            if inner_width >= 89 {
+                "1-9,0,-/[/]: Tabs | F/p/P/Y/y: Remote/Git | z/M/L/v: Ops | r: Refresh | ?: Help | q: Quit"
+            } else {
+                "1-9,0,-:Tabs | F/p/P/Y/y:Git | z/M/L/v:Ops | r:Refresh | ?:Help | q:Quit"
+            }
+        }
+        _ => "1-9,0,-/[/]: Tabs | F/p/P/Y/y: Remote/Git | r: Refresh | ?: Help | q: Quit",
+    }
 }

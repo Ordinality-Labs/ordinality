@@ -182,20 +182,20 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         + r"-"
     )
 
+    visual_tools_jobs = {
+        f"{os_}_{tool}" for os_ in ("linux", "windows", "macos") for tool in ("ord_tui", "vscode_extension")
+    }
     expected_restore_jobs = {
-        "linux_build", "linux_static", "linux_secondary", "linux_ord_tui",
-        "linux_vscode_extension", "windows_build", "windows_static", "windows_e5",
-        "windows_secondary_fault_build", "windows_secondary_no_default_build",
-        "windows_pr_core_build", "macos_build", "macos_clippy",
-        "macos_pr_core_build", "macos_secondary",
-    }
-    expected_save_jobs = expected_restore_jobs - {
-        "windows_pr_core_build", "windows_e5", "macos_pr_core_build",
-        "linux_ord_tui", "linux_vscode_extension",
-    }
+        "linux_build", "linux_static", "linux_secondary", "windows_build",
+        "windows_static", "windows_e5", "windows_secondary_fault_build",
+        "windows_secondary_no_default_build", "windows_pr_core_build",
+        "macos_build", "macos_clippy", "macos_pr_core_build", "macos_secondary",
+    } | visual_tools_jobs
+    expected_save_jobs = expected_restore_jobs - (
+        {"windows_pr_core_build", "windows_e5", "macos_pr_core_build"} | visual_tools_jobs
+    )
     expected_cache_key_prefix_jobs = {
-        "linux_build",
-        "windows_build",
+        "linux_build", "windows_build",
         "windows_secondary_fault_build",
         "windows_secondary_no_default_build",
     }
@@ -438,8 +438,8 @@ def assert_release_and_nightly_restore_shared_rust_caches_readonly(
         for s in release_steps
         if s.uses_raw and strip_yaml_scalar(s.uses_raw) == cargo_registry_cache_action
     ]
-    test_case.assertEqual(len(reg_steps), 1, "release.yml must call ./actions/cargo-registry-cache once")
-    test_case.assertEqual(reg_steps[0].with_inputs.get("save"), "false")
+    test_case.assertEqual(len(reg_steps), 2, "release.yml must call ./actions/cargo-registry-cache twice")
+    test_case.assertEqual([s.with_inputs.get("save") for s in reg_steps], ["false", "false"])
     test_case.assertLess(
         release_text.index("uses: ./actions/setup-rust-toolchain"),
         release_text.index(f"uses: {cargo_registry_cache_action}"),
@@ -514,27 +514,24 @@ def assert_action_deps_cache_contract(
     target_dir: str,
     key_prefix: str,
     check_no_secrets: bool = False,
+    include_deps_env_hash: bool = False,
 ) -> None:
     """Verify Cargo target dependency restore/save steps in composite actions."""
-    deps_restore = re.search(
-        rf"    - name: {re.escape(restore_name)}\n(.*?)(?=    - name:|\Z)",
-        text,
-        flags=re.DOTALL,
-    )
+    deps_restore = re.search(rf"    - name: {re.escape(restore_name)}\n(.*?)(?=    - name:|\Z)", text, flags=re.DOTALL)
     test_case.assertIsNotNone(deps_restore, f"missing {restore_name!r}")
     assert deps_restore is not None
     restore_body = deps_restore.group(1)
     for subdir in ("deps", "build", ".fingerprint"):
         test_case.assertIn(
-            f"${{{{ runner.temp }}}}/{target_dir}/${{{{ steps.cache_keys.outputs.build-profile }}}}/{subdir}",
-            restore_body,
-        )
-    for token in (
-        f"key: {key_prefix}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-${{{{ steps.cache_keys.outputs.build-profile }}}}-${{{{ steps.cache_keys.outputs.toolchain-hash }}}}-${{{{ steps.cache_keys.outputs.cargo-lock-hash }}}}",
-        "restore-keys:",
-        f"{key_prefix}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-${{{{ steps.cache_keys.outputs.build-profile }}}}-${{{{ steps.cache_keys.outputs.toolchain-hash }}}}-",
-    ):
+            f"${{{{ runner.temp }}}}/{target_dir}/${{{{ steps.cache_keys.outputs.build-profile }}}}/{subdir}", restore_body)
+    env_seg = "-${{ steps.cache_keys.outputs.deps-env-hash }}" if include_deps_env_hash else ""
+    primary_key = f"{key_prefix}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-${{{{ steps.cache_keys.outputs.build-profile }}}}-${{{{ steps.cache_keys.outputs.toolchain-hash }}}}{env_seg}-${{{{ steps.cache_keys.outputs.cargo-lock-hash }}}}"
+    restore_prefix = f"{key_prefix}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-${{{{ steps.cache_keys.outputs.build-profile }}}}-${{{{ steps.cache_keys.outputs.toolchain-hash }}}}{env_seg}-"
+    for token in (f"key: {primary_key}", "restore-keys:", restore_prefix):
         test_case.assertIn(token, restore_body)
+    if include_deps_env_hash:
+        rk_block = restore_body.split("restore-keys:", 1)[1]
+        test_case.assertNotIn(primary_key, rk_block)
     if check_no_secrets:
         test_case.assertNotIn("INPUT_KEY", restore_body)
         test_case.assertNotIn("PQVCS_SIGNING_KEY", restore_body)
@@ -599,6 +596,8 @@ def assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp(
         test_case.assertIn(f"crates/{crate_name}", text)
     for token in (
         "local-bin-hit=", "steps.cache_keys.outputs.local-bin-hit != 'true'", "pqvcs-sign.cache-stamp",
+        "deps-env-hash=", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER",
+        "CARGO_TARGET_.*_RUSTFLAGS", "AWS_LC_SYS_", ".cargo/config.toml",
         "-path 'crates/*/tests'", "-path 'crates/*/benches'", "-path 'crates/*/examples'", "-prune -o",
         "key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-",
         "key: pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-",
@@ -620,6 +619,7 @@ def assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp(
         target_dir="pqvcs-sign-target",
         key_prefix="pqvcs-sign-deps",
         check_no_secrets=True,
+        include_deps_env_hash=True,
     )
 
 

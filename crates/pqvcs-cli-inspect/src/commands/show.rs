@@ -19,8 +19,8 @@ use pqvcs_kernel::KernelError;
 use super::diff::{
     diff_planned_entry, plan_tree_diffs, render_patches_with_layout, render_stat_entries_styled,
     render_stat_summary_styled, write_diff_files, write_diff_summary, write_diff_summary_counts,
-    DiffDetail, DiffOptions, OverflowChoice, PatchLayout, PatchRenderMode, SideBySideOverflow,
-    SyntaxChoice, DEFAULT_SIDE_BY_SIDE_WIDTH,
+    DiffDetail, DiffOptions, DiffWhitespaceArgs, OverflowChoice, PatchLayout, PatchRenderMode,
+    SideBySideOverflow, SyntaxChoice, DEFAULT_SIDE_BY_SIDE_WIDTH,
 };
 use super::integrate::load_change;
 use super::log::{format_time, hex_prefix, prefix, warn_unreadable_key, Listing};
@@ -110,6 +110,9 @@ pub struct ShowArgs {
     /// Cryptographically verify the creator operation signature and agent delegation chain.
     #[arg(long = "show-signature")]
     pub show_signature: bool,
+    /// Whitespace-ignoring diff flags.
+    #[command(flatten)]
+    pub(crate) whitespace: DiffWhitespaceArgs,
     /// Limit diff output to these file or directory paths.
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
@@ -217,6 +220,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         .collect();
 
     let include_patch = !args.stat;
+    let ws = args.whitespace.into_options();
     let options = DiffOptions {
         context,
         detail: if include_patch {
@@ -227,6 +231,8 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         word_diff: args.word_diff,
         find_renames: args.find_renames,
         find_copies: args.find_copies,
+        whitespace: ws.mode,
+        ignore_blank_lines: ws.ignore_blank_lines,
     };
     let planned = plan_tree_diffs(
         &overlay,
@@ -281,6 +287,11 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                         for item in &planned {
                             match diff_planned_entry(&overlay, item, options) {
                                 Ok(entry) => {
+                                    if options.ignores_whitespace()
+                                        && entry.is_empty_text_modification()
+                                    {
+                                        continue;
+                                    }
                                     total_files = total_files.saturating_add(1);
                                     if let Some(ins) = entry.insertions {
                                         total_ins = total_ins.saturating_add(ins);
@@ -309,7 +320,11 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         let mut diffs = Vec::with_capacity(planned.len());
         for item in &planned {
-            diffs.push(diff_planned_entry(&overlay, item, options)?);
+            let entry = diff_planned_entry(&overlay, item, options)?;
+            if options.ignores_whitespace() && entry.is_empty_text_modification() {
+                continue;
+            }
+            diffs.push(entry);
         }
         return json::print_success_stream(ctx, "show", |w| {
             w.object(|obj| {
@@ -493,13 +508,17 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     if args.stat {
         let mut stat_out = String::new();
-        if planned.is_empty() {
+        let mut diffs = Vec::with_capacity(planned.len());
+        for item in &planned {
+            let entry = diff_planned_entry(&overlay, item, options)?;
+            if options.ignores_whitespace() && entry.is_empty_text_modification() {
+                continue;
+            }
+            diffs.push(entry);
+        }
+        if diffs.is_empty() {
             let _ = writeln!(stat_out, "no changes");
         } else {
-            let mut diffs = Vec::with_capacity(planned.len());
-            for item in &planned {
-                diffs.push(diff_planned_entry(&overlay, item, options)?);
-            }
             render_stat_entries_styled(&mut stat_out, &diffs, "", style);
             render_stat_summary_styled(&mut stat_out, &diffs, style);
         }
@@ -534,6 +553,9 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             break;
         }
         let entry = diff_planned_entry(&overlay, item, options)?;
+        if options.ignores_whitespace() && entry.is_empty_text_modification() {
+            continue;
+        }
         if render_mode == PatchRenderMode::Raw && patch_layout == PatchLayout::Unified {
             if let Some(patch) = &entry.patch {
                 writer.write_str(patch)?;

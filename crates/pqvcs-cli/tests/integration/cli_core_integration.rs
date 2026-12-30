@@ -2,14 +2,19 @@
 
 mod cli_auto_pack_counter;
 mod cli_bundle;
+mod cli_bundle_v2;
 mod cli_case_insensitive_read;
 mod cli_clean;
 mod cli_clean_guards;
+mod cli_clean_output;
 mod cli_config_discovery;
+mod cli_context;
 mod cli_context_and_config;
 mod cli_daily_vcs;
 mod cli_diff;
 mod cli_diff_side_by_side;
+mod cli_diff_whitespace;
+mod cli_doctor_expanded_repairs;
 mod cli_doctor_gc;
 mod cli_doctor_keystore;
 mod cli_doctor_local_metadata;
@@ -37,6 +42,7 @@ mod cli_json_early_errors;
 mod cli_key;
 mod cli_key_prefix;
 mod cli_local_metadata_unification;
+mod cli_local_metadata_workspace_root;
 mod cli_lock_timeout;
 mod cli_log_export;
 mod cli_log_template_presets;

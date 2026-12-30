@@ -13,7 +13,7 @@ use crate::commands::branch::{
     BranchRenameArgs, BranchSetArgs, BranchTrackArgs, BranchUntrackArgs,
 };
 use crate::commands::bundle::{
-    BundleCommand, BundleCreateArgs, BundleImportArgs, BundleVerifyArgs,
+    BundleCommand, BundleCreateArgs, BundleImportArgs, BundleListRefsArgs, BundleVerifyArgs,
 };
 use crate::commands::config::{
     ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
@@ -116,6 +116,9 @@ impl NestedChild {
             )),
             Self::BundleVerify => Command::Bundle(BundleCommand::Verify(
                 BundleVerifyArgs::from_arg_matches(matches)?,
+            )),
+            Self::BundleListRefs => Command::Bundle(BundleCommand::ListRefs(
+                BundleListRefsArgs::from_arg_matches(matches)?,
             )),
             Self::BundleImport => Command::Bundle(BundleCommand::Import(
                 BundleImportArgs::from_arg_matches(matches)?,

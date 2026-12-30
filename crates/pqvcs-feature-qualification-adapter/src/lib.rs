@@ -38,7 +38,7 @@ use test_list::{
     verify_outcomes_in_precomputed_listing,
 };
 use weighted_partition::{
-    plan_weighted_shard, write_weighted_nextest_config, ShardWeights, WEIGHTED_SHARD_PROFILE_NAME,
+    plan_shard, write_weighted_nextest_config, ShardWeights, WEIGHTED_SHARD_PROFILE_NAME,
 };
 
 use pqvcs_nextest_adapter_common::{
@@ -970,17 +970,17 @@ fn execute_lane_raw(
         && spec.strategy == PartitionStrategy::Weighted
     {
         if let Some(weights) = ShardWeights::load_optional(shard_weights) {
-            let assigned = plan_weighted_shard(&listing, spec, Some(&weights));
+            let workspace_root = match archive {
+                Some(
+                    ArchiveSource::Extract { workspace_root, .. }
+                    | ArchiveSource::Extracted { workspace_root, .. },
+                ) => workspace_root.to_path_buf(),
+                None => std::env::current_dir().map_err(io_error("resolve workspace root"))?,
+            };
+            let assigned = plan_shard(&listing, spec, Some(&weights), &workspace_root, ci_profile);
             if assigned.is_empty() {
                 skip_empty_weighted_shard = true;
             } else {
-                let workspace_root = match archive {
-                    Some(
-                        ArchiveSource::Extract { workspace_root, .. }
-                        | ArchiveSource::Extracted { workspace_root, .. },
-                    ) => workspace_root.to_path_buf(),
-                    None => std::env::current_dir().map_err(io_error("resolve workspace root"))?,
-                };
                 let guard = TempDirGuard::create("pqvcs-weighted-shard-config")?;
                 let config_path = guard.path().join("nextest-weighted-shard.toml");
                 write_weighted_nextest_config(

@@ -1,12 +1,15 @@
 //! Colocated Git export hooks for coalesced `ord switch`, `ord next`, and
 //! `ord prev` checkout transactions.
 
+use pqvcs_cli_git::git::remotes::{set_and_record_branch_upstream, ResolvedUpstream};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
 use pqvcs_kernel::record::op_type;
 
 use crate::bridge_context::BridgeContext;
 use crate::error::CliError;
 use crate::git::sync::{PreparedExportCommit, StagedApplyOutcome, StagedSaveExport};
+use crate::head::LocalHead;
 use crate::keys::SignerProvider;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
@@ -120,5 +123,30 @@ impl<S: SignerProvider + ?Sized> CheckoutTxHooks for SwitchExportHooks<'_, S> {
             }
         }
         Ok(())
+    }
+}
+
+pub(super) fn apply_switch_upstream_tracking(
+    repo: &Repo,
+    op_id: &ObjectId,
+    upstream: Option<&ResolvedUpstream>,
+    next_head: &LocalHead,
+) -> Result<(), CliError> {
+    let (Some(upstream), LocalHead::Attached(branch_bytes)) = (upstream, next_head) else {
+        return Ok(());
+    };
+    let branch_name = std::str::from_utf8(branch_bytes).map_err(|_| {
+        CliError::Branch(
+            "branch name must be valid UTF-8 to configure upstream tracking".to_owned(),
+        )
+    })?;
+    match crate::git::config::find_and_read(repo)? {
+        crate::git::config::FoundGitConfig::Ready(git, _) => {
+            set_and_record_branch_upstream(repo, op_id, &git, branch_name, upstream)
+        }
+        crate::git::config::FoundGitConfig::Unavailable(reason) => Err(CliError::Branch(format!(
+            "cannot configure upstream tracking: Git is unavailable ({})",
+            reason.0
+        ))),
     }
 }

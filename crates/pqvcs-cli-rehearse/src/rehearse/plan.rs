@@ -24,7 +24,7 @@ use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::tree::TreeCache;
-use crate::wc::tree_merge::merge_trees_with_cache;
+use crate::wc::tree_merge::merge_trees_deterministic;
 
 /// Parameters for a full-stage `ord rehearse plan` run.
 #[derive(Debug, Clone)]
@@ -172,7 +172,7 @@ fn verify_and_split_waves(
                 ));
                 break;
             };
-            match merge_trees_with_cache(
+            match merge_trees_deterministic(
                 cache,
                 hash,
                 base_tree,

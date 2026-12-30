@@ -82,8 +82,22 @@ impl Default for BatchPackConfig {
     }
 }
 
+/// Hard cap on pre-promotion in-memory staging bytes (32 MiB) so custom
+/// `BatchPackConfig` values with `byte_threshold == 0` or `> 32 MiB` cannot
+/// grow memory without bound.
+const MAX_MEM_BUFFER_BYTES: u64 = DEFAULT_DIRECT_PACK_BYTE_THRESHOLD;
+
+/// Maximum buffered post-promotion incremental `put` objects before flushing
+/// through parallel pack compression.
+const POST_PROMOTE_BATCH_MAX_OBJECTS: usize = 64;
+
+/// Maximum buffered post-promotion incremental `put` bytes (4 MiB) before
+/// flushing through parallel pack compression.
+const POST_PROMOTE_BATCH_MAX_BYTES: usize = 4 * 1024 * 1024;
+
 /// Read-your-writes lookup result for a staged object in [`FsStoreBatch`].
 pub(super) enum StagedLookup {
+    InMemory(Arc<Vec<u8>>),
     Loose(PathBuf),
     Packed(Arc<VerifiedPackFile>, LookupHit),
     None,
@@ -104,8 +118,176 @@ fn cleanup_migration_error(
     writer.abort();
 }
 
+fn drain_mem_staged(state: &mut BatchState) -> Vec<(ObjectId, Arc<Vec<u8>>)> {
+    let order = std::mem::take(&mut state.mem_staged_order);
+    state.mem_staged_bytes = 0;
+    let mut out = Vec::with_capacity(state.mem_staged.len());
+    for id in order {
+        if let Some(bytes) = state.mem_staged.remove(&id) {
+            out.push((id, bytes));
+        }
+    }
+    out
+}
+
+fn drain_pack_pending(state: &mut BatchState) -> Vec<(ObjectId, Arc<Vec<u8>>)> {
+    let order = std::mem::take(&mut state.pack_pending_order);
+    state.pack_pending_bytes = 0;
+    let mut out = Vec::with_capacity(state.pack_pending.len());
+    for id in order {
+        if let Some(bytes) = state.pack_pending.remove(&id) {
+            out.push((id, bytes));
+        }
+    }
+    out
+}
+
+fn register_in_flight(state: &mut BatchState, items: &[(ObjectId, Arc<Vec<u8>>)]) {
+    for (id, bytes) in items {
+        state.in_flight_pack.insert(id.clone(), Arc::clone(bytes));
+    }
+}
+
+struct InFlightCleanup<'a> {
+    batch: &'a FsStoreBatch<'a>,
+    ids: Vec<ObjectId>,
+    done_count: usize,
+}
+
+impl Drop for InFlightCleanup<'_> {
+    fn drop(&mut self) {
+        if self.done_count < self.ids.len() {
+            let mut state = self
+                .batch
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for id in self.ids.get(self.done_count..).unwrap_or(&[]) {
+                state.in_flight_pack.remove(id);
+            }
+        }
+    }
+}
+
+/// Compresses `items` outside the `batch.state` mutex in bounded `<= 16 MiB`
+/// parallel chunks and emits them into the batch's [`StreamingPackWriter`].
+///
+/// Callers must have registered `items` in `state.in_flight_pack` before
+/// releasing the lock.
+fn compress_and_emit_pack_items(
+    batch: &FsStoreBatch<'_>,
+    store: &FsStore,
+    items: Vec<(ObjectId, Arc<Vec<u8>>)>,
+) -> Result<(), KernelError> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let mut cleanup = InFlightCleanup {
+        batch,
+        ids: items.iter().map(|(id, _)| id.clone()).collect(),
+        done_count: 0,
+    };
+
+    let max_chunk = StreamingPackWriter::max_chunk_bytes();
+    let mut start = 0usize;
+    while start < items.len() {
+        let mut end = start;
+        let mut chunk_bytes = 0usize;
+        while end < items.len() {
+            let item_len = items.get(end).map_or(0, |(_, b)| b.len());
+            if end > start && chunk_bytes.saturating_add(item_len) > max_chunk {
+                break;
+            }
+            chunk_bytes = chunk_bytes.saturating_add(item_len);
+            end = end.saturating_add(1);
+        }
+        let slice = items.get(start..end).unwrap_or(&[]);
+        let chunk_refs: Vec<(ObjectId, &[u8])> = slice
+            .iter()
+            .map(|(id, bytes)| (id.clone(), bytes.as_slice()))
+            .collect();
+        let prepared_entries = StreamingPackWriter::prepare_slice_parallel(&chunk_refs)?;
+        {
+            let mut state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
+            ensure_pack_writer(store, &mut state)?;
+            if let Some(pw) = state.pack_writer.as_mut() {
+                for entry in prepared_entries {
+                    pw.emit_prepared(entry)?;
+                }
+            }
+            for (id, _) in slice {
+                state.in_flight_pack.remove(id);
+            }
+        }
+        cleanup.done_count = end;
+        start = end;
+    }
+    Ok(())
+}
+
+/// Flushes any buffered post-promotion `put` items into `StreamingPackWriter`.
+pub(super) fn flush_pack_pending(
+    batch: &FsStoreBatch<'_>,
+    store: &FsStore,
+) -> Result<(), KernelError> {
+    let pending = {
+        let mut state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.pack_pending.is_empty() {
+            return Ok(());
+        }
+        let drained = drain_pack_pending(&mut state);
+        register_in_flight(&mut state, &drained);
+        drained
+    };
+    compress_and_emit_pack_items(batch, store, pending)
+}
+
+/// Materializes any remaining unpromoted in-memory objects to loose temp files
+/// before executing the loose-object durability barriers on `finish`.
+pub(super) fn materialize_mem_staged(
+    batch: &FsStoreBatch<'_>,
+    store: &FsStore,
+) -> Result<(), KernelError> {
+    let mem_items = {
+        let mut state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.mem_staged.is_empty() {
+            return Ok(());
+        }
+        drain_mem_staged(&mut state)
+    };
+
+    for (id, bytes) in mem_items {
+        let target = store.object_path(&id);
+        let dir = target
+            .parent()
+            .ok_or_else(|| io::Error::other("object path has no parent directory"))?
+            .to_path_buf();
+        let (already_loose, known_dir, missing_dir) = {
+            let state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                state.staged_paths.contains_key(&id),
+                state.known_dirs.contains(&dir),
+                state.missing_dirs.contains(&dir),
+            )
+        };
+        if already_loose {
+            continue;
+        }
+        let dir_existed = if known_dir {
+            true
+        } else if missing_dir {
+            false
+        } else {
+            dir.try_exists()?
+        };
+        batch.stage_loose_to_disk(id, target, dir, dir_existed, &bytes, false, None)?;
+    }
+    Ok(())
+}
+
 /// Promotes `state` into direct-to-pack mode by creating a [`StreamingPackWriter`]
-/// and migrating any non-preserved loose temp files currently in `state.staged`.
+/// and migrating any non-preserved loose temp files that spilled to disk under
+/// a custom `BatchPackConfig`.
 pub(super) fn ensure_pack_writer(
     store: &FsStore,
     state: &mut BatchState,
@@ -122,6 +304,11 @@ pub(super) fn ensure_pack_writer(
     #[cfg(not(target_os = "linux"))]
     let mut writer = StreamingPackWriter::new(store.packs_dir(), store.alg())?;
 
+    if state.non_preserved_loose_count == 0 {
+        state.pack_writer = Some(writer);
+        return Ok(());
+    }
+
     let mut preserved = Vec::new();
     let mut to_migrate = Vec::new();
     for item in state.staged.drain(..) {
@@ -132,6 +319,7 @@ pub(super) fn ensure_pack_writer(
         }
     }
     state.staged = preserved;
+    state.non_preserved_loose_count = 0;
 
     let max_chunk = StreamingPackWriter::max_chunk_bytes();
     let mut migrated_dirs: HashSet<PathBuf> = HashSet::new();
@@ -268,16 +456,12 @@ pub(super) fn should_use_direct_pack_for_batch(
     incoming_bytes: usize,
 ) -> bool {
     let state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
-    if state.pack_writer.is_some() {
+    if state.promoted || state.pack_writer.is_some() {
         return true;
     }
-    let loose_non_preserved = state
-        .staged
-        .iter()
-        .filter(|item| !item.preserve_loose)
-        .count();
-    let next_count = u64::try_from(loose_non_preserved.saturating_add(incoming_count))
-        .unwrap_or(u64::MAX)
+    let next_count = state
+        .non_preserved_count()
+        .saturating_add(u64::try_from(incoming_count).unwrap_or(u64::MAX))
         .max(state.hinted_expected_objects);
     let next_bytes = state
         .staged_raw_bytes
@@ -286,11 +470,11 @@ pub(super) fn should_use_direct_pack_for_batch(
     state.pack_config.should_promote(next_count, next_bytes)
 }
 
-/// Attempts to stage a single object directly into the packfile if the batch is
-/// already promoted or crosses the promotion threshold.
 ///
-/// Returns `Ok(true)` if handled (already staged or emitted to the packfile),
-/// or `Ok(false)` if the caller should proceed with loose staging.
+/// Returns `Ok(true)` if handled (already staged, buffered in memory, or
+/// emitted to the packfile), or `Ok(false)` if the caller should proceed with
+/// loose temp-file staging on disk (e.g. `BatchPackConfig::DISABLED` or
+/// exceeding the 32 MiB in-memory cap under a custom config).
 pub(super) fn try_stage_single_direct_pack(
     batch: &FsStoreBatch<'_>,
     store: &FsStore,
@@ -301,7 +485,7 @@ pub(super) fn try_stage_single_direct_pack(
     encoded: &[u8],
 ) -> Result<bool, KernelError> {
     let raw_len = u64::try_from(encoded.len()).unwrap_or(u64::MAX);
-    let should_pack = {
+    let to_compress: Option<Vec<(ObjectId, Arc<Vec<u8>>)>> = {
         let mut state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(snapshot) = loaded_snapshot
             && state.pack_snapshot.is_none()
@@ -313,38 +497,61 @@ pub(super) fn try_stage_single_direct_pack(
         } else {
             state.known_dirs.insert(dir.to_path_buf());
         }
-        if state.pack_writer.is_some() {
-            true
+        if state.contains_staged_or_packed(id) {
+            return Ok(true);
+        }
+        if state.pack_config == BatchPackConfig::DISABLED {
+            return Ok(false);
+        }
+
+        if state.promoted || state.pack_writer.is_some() {
+            let payload = Arc::new(encoded.to_vec());
+            state.pack_pending_order.push(id.clone());
+            state.pack_pending.insert(id.clone(), payload);
+            state.pack_pending_bytes = state.pack_pending_bytes.saturating_add(encoded.len());
+            state.staged_raw_bytes = state.staged_raw_bytes.saturating_add(raw_len);
+            if state.pack_pending.len() >= POST_PROMOTE_BATCH_MAX_OBJECTS
+                || state.pack_pending_bytes >= POST_PROMOTE_BATCH_MAX_BYTES
+            {
+                let drained = drain_pack_pending(&mut state);
+                register_in_flight(&mut state, &drained);
+                Some(drained)
+            } else {
+                None
+            }
         } else {
-            let loose_non_preserved = state
-                .staged
-                .iter()
-                .filter(|item| !item.preserve_loose)
-                .count();
-            let next_count = u64::try_from(loose_non_preserved)
-                .unwrap_or(u64::MAX)
+            let next_count = state
+                .non_preserved_count()
                 .saturating_add(1)
                 .max(state.hinted_expected_objects);
-            let next_bytes = state
-                .staged_raw_bytes
-                .saturating_add(raw_len)
-                .max(state.hinted_expected_bytes);
-            state.pack_config.should_promote(next_count, next_bytes)
+            let next_bytes = state.staged_raw_bytes.saturating_add(raw_len);
+            if state
+                .pack_config
+                .should_promote(next_count, next_bytes.max(state.hinted_expected_bytes))
+            {
+                state.promoted = true;
+                state.staged_raw_bytes = next_bytes;
+                let mut promoted_items = drain_mem_staged(&mut state);
+                promoted_items.push((id.clone(), Arc::new(encoded.to_vec())));
+                register_in_flight(&mut state, &promoted_items);
+                Some(promoted_items)
+            } else if state.mem_staged_bytes.saturating_add(raw_len) <= MAX_MEM_BUFFER_BYTES {
+                let payload = Arc::new(encoded.to_vec());
+                state.mem_staged_order.push(id.clone());
+                state.mem_staged.insert(id.clone(), payload);
+                state.mem_staged_bytes = state.mem_staged_bytes.saturating_add(raw_len);
+                state.staged_raw_bytes = next_bytes;
+                None
+            } else {
+                // Custom config with byte_threshold == 0 or > 32 MiB reached
+                // the hard in-memory cap; spill this object to a loose temp file.
+                return Ok(false);
+            }
         }
     };
-    if !should_pack {
-        return Ok(false);
-    }
-    let entry = StreamingPackWriter::prepare_single(id.clone(), encoded.to_vec())?;
-    let mut state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
-    if !state.staged_paths.contains_key(id)
-        && !state.pack_writer.as_ref().is_some_and(|pw| pw.contains(id))
-    {
-        ensure_pack_writer(store, &mut state)?;
-        if let Some(pw) = state.pack_writer.as_mut() {
-            pw.emit_prepared(entry)?;
-        }
-        state.staged_raw_bytes = state.staged_raw_bytes.saturating_add(raw_len);
+
+    if let Some(items) = to_compress {
+        compress_and_emit_pack_items(batch, store, items)?;
     }
     Ok(true)
 }
@@ -389,10 +596,8 @@ pub(super) fn stage_direct_pack_slice(
 
         let (already_staged, known_dir, missing_dir) = {
             let state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
-            let staged = state.staged_paths.contains_key(id)
-                || state.pack_writer.as_ref().is_some_and(|pw| pw.contains(id));
             (
-                staged,
+                state.contains_staged_or_packed(id),
                 state.known_dirs.contains(&dir),
                 state.missing_dirs.contains(&dir),
             )
@@ -436,6 +641,19 @@ pub(super) fn stage_direct_pack_slice(
         return Ok(());
     }
 
+    // Promote any pre-promotion in-memory objects in parallel outside the lock
+    // before streaming the incoming batch.
+    let to_promote = {
+        let mut state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.promoted = true;
+        let drained = drain_mem_staged(&mut state);
+        register_in_flight(&mut state, &drained);
+        drained
+    };
+    if !to_promote.is_empty() {
+        compress_and_emit_pack_items(batch, store, to_promote)?;
+    }
+
     // Stream in bounded chunks (<= 16 MiB) so parallel compression memory stays bounded.
     let max_chunk = StreamingPackWriter::max_chunk_bytes();
     let mut start = 0usize;
@@ -467,7 +685,8 @@ pub(super) fn stage_direct_pack_slice(
     Ok(())
 }
 
-/// Reads an object from loose staging, in-progress direct packfile, or `store`.
+/// Reads an object from in-memory staging, loose staging, in-progress direct
+/// packfile, or `store`.
 pub(super) fn read_staged_or_store_lookup(
     store: &FsStore,
     id: &ObjectId,
@@ -479,6 +698,7 @@ pub(super) fn read_staged_or_store_lookup(
         None => store.get(id),
     };
     match lookup {
+        StagedLookup::InMemory(bytes) => Ok((*bytes).clone()),
         StagedLookup::Loose(temp) => {
             #[cfg(debug_assertions)]
             batch_get_hook::run();
@@ -500,6 +720,9 @@ pub(super) fn lookup_in_state(
     state: &mut BatchState,
     id: &ObjectId,
 ) -> Result<StagedLookup, KernelError> {
+    if let Some(bytes) = state.lookup_in_memory(id) {
+        return Ok(StagedLookup::InMemory(bytes));
+    }
     if let Some(temp) = state.staged_paths.get(id) {
         return Ok(StagedLookup::Loose(temp.clone()));
     }

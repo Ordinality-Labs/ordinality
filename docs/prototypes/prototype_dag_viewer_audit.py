@@ -117,6 +117,10 @@ DAG_VIEWER_CONTRAST_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--compare-accent", "--bg", _WCAG_NON_TEXT),
     ("--compare-accent", "--compare-bg", _WCAG_NON_TEXT),
     ("--text", "--compare-bg", _WCAG_TEXT),
+    ("--card-dimmed-text", "--card-dimmed-bg", _WCAG_TEXT),
+    ("--card-dimmed-muted", "--card-dimmed-bg", _WCAG_TEXT),
+    ("--card-dimmed-border", "--bg", _WCAG_NON_TEXT),
+    ("--card-dimmed-border", "--card-dimmed-bg", _WCAG_NON_TEXT),
 )
 
 
@@ -286,6 +290,64 @@ def audit_html_dag_viewer(
         a11y_errors.append("log_export_html/assets.rs: .brand must set flex-wrap: wrap for 320px reflow")
     if "min(230px, 100%)" not in css_text:
         a11y_errors.append("log_export_html/assets.rs: .controls input must use width: min(230px, 100%) for 320px reflow")
+    if 'aria-label=\\"{conflict_count} {conflict_word}, filter conflicted revisions\\"' not in html_text:
+        a11y_errors.append("log_export_html.rs: #conflict-filter aria-label must start with visible conflict count text")
+    if 'aria-label=\\"Filter conflicted revisions (' in html_text:
+        a11y_errors.append("log_export_html.rs: #conflict-filter must not wrap visible text in parentheses at end of aria-label")
+    if '<h2 id=\\"detail-heading\\" tabindex=\\"-1\\">Revision Details</h2>' not in html_text:
+        a11y_errors.append('log_export_html.rs: detail panel heading must set id="detail-heading" tabindex="-1"')
+    if "detailBody.contains(document.activeElement)" not in js_text or "detailHeading.focus()" not in js_text:
+        a11y_errors.append("log_export_html/assets.rs: selectNode() must restore focus to #detail-heading when rebuilding focused #detail-body")
+    if "detailPanel.contains(target)" not in js_text or "shortcutGuide.contains(target)" not in js_text:
+        a11y_errors.append("log_export_html/assets.rs: ArrowDown/ArrowUp must return early inside #detail-panel and #shortcut-guide")
+    if "preventScroll: true" not in js_text or "el.addEventListener('focus'" not in js_text:
+        a11y_errors.append("log_export_html/assets.rs: stepSelection() must focus .dag-node with preventScroll and .dag-node must center on focus")
+    if 'id=\\"dag-status\\" class=\\"sr-only\\" role=\\"status\\" aria-live=\\"polite\\" aria-atomic=\\"true\\"' not in html_text:
+        a11y_errors.append("log_export_html.rs: missing #dag-status polite live region")
+    if ".sr-only" not in css_text or "function announceStatus(" not in js_text:
+        a11y_errors.append("log_export_html/assets.rs: missing .sr-only utility CSS or announceStatus() live-region helper")
+    if "A: 'Added', M: 'Modified', D: 'Deleted', C: 'Conflicted'" not in js_text or "vis.setAttribute('aria-hidden', 'true')" not in js_text:
+        a11y_errors.append("log_export_html/assets.rs: .file-status badges must map A/M/D/C to full words with aria-hidden letter and .sr-only text")
+
+    cleaned_css = _CSS_COMMENT_RE.sub("", css_text)
+    for selector_raw, body in re.findall(r"([^{}@]+)\{([^{}]*)\}", cleaned_css):
+        selectors = [s.strip() for s in selector_raw.split(",")]
+        if any(
+            re.search(r"\.dag-node\.(?:lineage-dimmed|dimmed)\b", sel)
+            for sel in selectors
+        ):
+            for op_val in re.findall(r"\bopacity\s*:\s*([0-9]*\.?[0-9]+)", body):
+                if float(op_val) < 1.0:
+                    a11y_errors.append(
+                        f"log_export_html/assets.rs: dimmed .dag-node must not use opacity < 1 (found opacity: {op_val})"
+                    )
+
+    shortcut_guide_blocks = re.findall(r"(?<![a-zA-Z0-9_-])\.shortcut-guide\s*\{([^}]*)\}", cleaned_css)
+    shortcut_guide_css = "\n".join(shortcut_guide_blocks)
+    if not re.search(r"\bmax-height\s*:", shortcut_guide_css) or not re.search(
+        r"\boverflow-y\s*:\s*auto\b", shortcut_guide_css
+    ):
+        a11y_errors.append(
+            "log_export_html/assets.rs: .shortcut-guide must declare max-height and overflow-y: auto"
+        )
+
+    narrow_media_match = re.search(
+        r"@media\s*\(\s*max-width\s*:\s*900px\s*\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}",
+        cleaned_css,
+        re.DOTALL,
+    )
+    if not narrow_media_match:
+        a11y_errors.append("log_export_html/assets.rs: missing @media (max-width: 900px) reflow block")
+    else:
+        narrow_css = narrow_media_match.group(1)
+        if re.search(r"grid-template-rows\s*:\s*1fr\s+260px\b", narrow_css):
+            a11y_errors.append(
+                "log_export_html/assets.rs: @media (max-width: 900px) must not lock grid-template-rows: 1fr 260px"
+            )
+        if not re.search(r"\.workspace\s*\{[^}]*overflow\s*:\s*visible\b", narrow_css, re.DOTALL):
+            a11y_errors.append(
+                "log_export_html/assets.rs: @media (max-width: 900px) .workspace must set overflow: visible for reflow"
+            )
 
     light_tokens = _parse_tokens(css_text, _LIGHT_ROOT_RE)
     dark_tokens = {**light_tokens, **_parse_tokens(css_text, _DARK_ROOT_RE)}

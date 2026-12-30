@@ -9,8 +9,13 @@
 mod hunk_edit;
 pub mod hunk_select;
 mod hunks;
+mod whitespace;
 
 pub use hunks::diff_text_hunks;
+pub(crate) use whitespace::strip_all_space;
+pub use whitespace::{WhitespaceMode, WhitespaceOptions};
+
+use whitespace::{build_hunk_windows, collect_change_spans};
 
 use std::fmt::Write as _;
 
@@ -39,11 +44,11 @@ pub struct TextDiff {
 /// plus up to `context` leading/trailing unchanged lines.
 struct TrimmedDiff<'a> {
     prefix_bytes: &'a [u8],
-    prefix_line_count: usize,
+    pub(super) prefix_line_count: usize,
     prefix_ctx_lines: Vec<&'a [u8]>,
-    mid_old_lines: Vec<&'a [u8]>,
-    mid_new_lines: Vec<&'a [u8]>,
-    suffix_ctx_lines: Vec<&'a [u8]>,
+    pub(super) mid_old_lines: Vec<&'a [u8]>,
+    pub(super) mid_new_lines: Vec<&'a [u8]>,
+    pub(super) suffix_ctx_lines: Vec<&'a [u8]>,
 }
 
 impl<'a> TrimmedDiff<'a> {
@@ -99,6 +104,17 @@ impl<'a> TrimmedDiff<'a> {
             mid_old_lines,
             mid_new_lines,
             suffix_ctx_lines,
+        }
+    }
+
+    fn from_bytes_untrimmed(before: &'a [u8], after: &'a [u8]) -> Self {
+        Self {
+            prefix_bytes: &[],
+            prefix_line_count: 0,
+            prefix_ctx_lines: Vec::new(),
+            mid_old_lines: split_lines(before),
+            mid_new_lines: split_lines(after),
+            suffix_ctx_lines: Vec::new(),
         }
     }
 
@@ -184,145 +200,15 @@ fn leading_lines(bytes: &[u8], max_lines: usize) -> Vec<&[u8]> {
     lines
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ChangeSpan {
-    old_start: usize,
-    old_end: usize,
-    new_start: usize,
-    new_end: usize,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct HunkWindow {
-    change_start: usize,
-    change_end: usize,
-    old_start_idx: usize,
-    old_end_idx: usize,
-    new_start_idx: usize,
-    new_end_idx: usize,
-}
-
-/// Computes change spans directly from `(a_start, b_start, len)` runs returned
-/// by [`collect_matches`], plus total `(insertions, deletions)`.
-fn collect_change_spans(trimmed: &TrimmedDiff<'_>) -> (Vec<ChangeSpan>, usize, usize) {
-    let mut runs = Vec::new();
-    collect_matches(
-        &trimmed.mid_old_lines,
-        0,
-        trimmed.mid_old_lines.len(),
-        &trimmed.mid_new_lines,
-        0,
-        trimmed.mid_new_lines.len(),
-        &mut runs,
-    );
-
-    let base = trimmed.prefix_line_count;
-    let mut changes = Vec::new();
-    let mut old_pos = 0usize;
-    let mut new_pos = 0usize;
-    let mut insertions = 0usize;
-    let mut deletions = 0usize;
-
-    for (m_old, m_new, len) in runs {
-        if old_pos < m_old || new_pos < m_new {
-            deletions = deletions.saturating_add(m_old.saturating_sub(old_pos));
-            insertions = insertions.saturating_add(m_new.saturating_sub(new_pos));
-            changes.push(ChangeSpan {
-                old_start: base.saturating_add(old_pos),
-                old_end: base.saturating_add(m_old),
-                new_start: base.saturating_add(new_pos),
-                new_end: base.saturating_add(m_new),
-            });
-        }
-        old_pos = m_old.saturating_add(len);
-        new_pos = m_new.saturating_add(len);
-    }
-
-    let mid_old_len = trimmed.mid_old_lines.len();
-    let mid_new_len = trimmed.mid_new_lines.len();
-    if old_pos < mid_old_len || new_pos < mid_new_len {
-        deletions = deletions.saturating_add(mid_old_len.saturating_sub(old_pos));
-        insertions = insertions.saturating_add(mid_new_len.saturating_sub(new_pos));
-        changes.push(ChangeSpan {
-            old_start: base.saturating_add(old_pos),
-            old_end: base.saturating_add(mid_old_len),
-            new_start: base.saturating_add(new_pos),
-            new_end: base.saturating_add(mid_new_len),
-        });
-    }
-
-    (changes, insertions, deletions)
-}
-
-/// Groups [`ChangeSpan`]s into unified diff hunk windows separated by more than
-/// `2 * context` unchanged lines.
-fn build_hunk_windows(
-    trimmed: &TrimmedDiff<'_>,
-    changes: &[ChangeSpan],
-    context: usize,
-) -> Vec<HunkWindow> {
-    if changes.is_empty() {
-        return Vec::new();
-    }
-    let merge_gap = context.saturating_mul(2);
-    let mid_old_end = trimmed
-        .prefix_line_count
-        .saturating_add(trimmed.mid_old_lines.len());
-    let mut windows = Vec::new();
-    let mut g_start = 0usize;
-
-    while let Some(&first) = changes.get(g_start) {
-        let mut g_end = g_start.saturating_add(1);
-        while let (Some(&prev), Some(&next)) =
-            (changes.get(g_end.saturating_sub(1)), changes.get(g_end))
-        {
-            if next.old_start.saturating_sub(prev.old_end) <= merge_gap {
-                g_end = g_end.saturating_add(1);
-            } else {
-                break;
-            }
-        }
-        let Some(&last) = changes.get(g_end.saturating_sub(1)) else {
-            break;
-        };
-
-        let prev_eq = if g_start == 0 {
-            first.old_start
-        } else {
-            changes
-                .get(g_start.saturating_sub(1))
-                .map_or(first.old_start, |p| {
-                    first.old_start.saturating_sub(p.old_end)
-                })
-        };
-        let lead = prev_eq.min(context);
-
-        let next_eq = match changes.get(g_end) {
-            Some(next) => next.old_start.saturating_sub(last.old_end),
-            None => mid_old_end
-                .saturating_sub(last.old_end)
-                .saturating_add(trimmed.suffix_ctx_lines.len()),
-        };
-        let trail = next_eq.min(context);
-
-        windows.push(HunkWindow {
-            change_start: g_start,
-            change_end: g_end,
-            old_start_idx: first.old_start.saturating_sub(lead),
-            old_end_idx: last.old_end.saturating_add(trail),
-            new_start_idx: first.new_start.saturating_sub(lead),
-            new_end_idx: last.new_end.saturating_add(trail),
-        });
-        g_start = g_end;
-    }
-
-    windows
-}
-
 /// Computes line-level insertion/deletion counts and unified diff hunks between
-/// `before` and `after` using byte-level prefix/suffix trimming and Myers match
-/// runs.
-pub fn diff_text_lines(before: &[u8], after: &[u8], context: usize) -> TextDiff {
+/// `before` and `after` using byte-level prefix/suffix trimming (when exact) or
+/// whitespace-normalized Myers match runs.
+pub fn diff_text_lines(
+    before: &[u8],
+    after: &[u8],
+    context: usize,
+    whitespace: WhitespaceOptions,
+) -> TextDiff {
     if before == after {
         return TextDiff {
             insertions: 0,
@@ -331,9 +217,13 @@ pub fn diff_text_lines(before: &[u8], after: &[u8], context: usize) -> TextDiff 
         };
     }
 
-    let trimmed = TrimmedDiff::from_bytes(before, after, context);
-    let (changes, insertions, deletions) = collect_change_spans(&trimmed);
-    let windows = build_hunk_windows(&trimmed, &changes, context);
+    let trimmed = if whitespace.is_active() {
+        TrimmedDiff::from_bytes_untrimmed(before, after)
+    } else {
+        TrimmedDiff::from_bytes(before, after, context)
+    };
+    let (changes, insertions, deletions) = collect_change_spans(&trimmed, whitespace);
+    let windows = build_hunk_windows(&changes, context);
 
     let mut hunks = String::new();
     for win in windows {
@@ -393,7 +283,12 @@ pub fn diff_text_lines(before: &[u8], after: &[u8], context: usize) -> TextDiff 
 
 /// Computes token-level inline word diffs (`[-removed-]` and `{+added+}`) on
 /// top of Myers line match runs between `before` and `after`.
-pub fn diff_text_words(before: &[u8], after: &[u8], context: usize) -> TextDiff {
+pub fn diff_text_words(
+    before: &[u8],
+    after: &[u8],
+    context: usize,
+    whitespace: WhitespaceOptions,
+) -> TextDiff {
     if before == after {
         return TextDiff {
             insertions: 0,
@@ -402,9 +297,13 @@ pub fn diff_text_words(before: &[u8], after: &[u8], context: usize) -> TextDiff 
         };
     }
 
-    let trimmed = TrimmedDiff::from_bytes(before, after, context);
-    let (changes, insertions, deletions) = collect_change_spans(&trimmed);
-    let windows = build_hunk_windows(&trimmed, &changes, context);
+    let trimmed = if whitespace.is_active() {
+        TrimmedDiff::from_bytes_untrimmed(before, after)
+    } else {
+        TrimmedDiff::from_bytes(before, after, context)
+    };
+    let (changes, insertions, deletions) = collect_change_spans(&trimmed, whitespace);
+    let windows = build_hunk_windows(&changes, context);
 
     let mut hunks = String::new();
     for win in windows {
@@ -686,7 +585,7 @@ fn format_hunk_context_line(raw: &[u8]) -> Option<String> {
 /// Scans backward from `first_old` to find the nearest enclosing function,
 /// type, or Markdown heading line, returning a trimmed, escaped, and width-capped
 /// header suitable for appending after `@@ ... @@ `.
-fn find_hunk_context(old_lines: &[&[u8]], first_old: Option<usize>) -> Option<String> {
+pub fn find_hunk_context(old_lines: &[&[u8]], first_old: Option<usize>) -> Option<String> {
     let start_idx = first_old?;
     let mut idx = start_idx;
     while idx > 0 {
@@ -703,7 +602,7 @@ fn find_hunk_context(old_lines: &[&[u8]], first_old: Option<usize>) -> Option<St
 
 /// Returns `true` when `raw` looks like a function, type, module, or Markdown
 /// heading declaration.
-fn is_hunk_context_line(raw: &[u8]) -> bool {
+pub fn is_hunk_context_line(raw: &[u8]) -> bool {
     let text = String::from_utf8_lossy(raw);
     let no_nl = text.trim_end_matches(['\r', '\n']);
     if no_nl.is_empty() {

@@ -1,7 +1,5 @@
 //! `ord squash [-r REV | --from REV --into DEST] [-m MSG] [--force] [-n|--dry-run] [PATHS...]`
-//! — fold all or selected path changes from one revision into another,
-//! recording both prior revisions in `Change.predecessors` and replaying
-//! descendants with conflict preservation.
+//! — fold changes between revisions and replay descendants with conflict preservation.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead};
@@ -22,11 +20,10 @@ use super::file_diff::hunk_select::{
 };
 use super::integrate::{
     dedup_preserving_order, descendants_of, ensure_no_existing_conflicts, load_change,
-    load_change_cached, load_current_view, parents_tree, reachable_children_cached, resolve_single,
-    rev_prefix, topo_sort_cached,
+    load_change_cached, load_current_view, parents_tree, reachable_children_cached,
+    replay_revision_with_cache, resolve_single, rev_prefix, topo_sort_cached,
 };
 use super::message::{self, MessageArgs};
-use super::rebase::replay_revision;
 use super::reshape::{
     change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan, ReshapeSummary,
 };
@@ -41,6 +38,7 @@ use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Arguments of `ord squash`.
 #[derive(Debug, Args)]
@@ -479,19 +477,21 @@ fn compute_squash(
     };
 
     let now = SystemClock.now();
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), false);
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
     let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
 
     let new_dest_id = if !dest_is_descendant_of_source {
         // Normal topology: update `dest` first, then process `source` and all descendants.
-        let dest_merged = tree_merge::merge_trees_with_cache(
+        let dest_merged = tree_merge::merge_trees_with_resolution_cache(
             &mut cache,
             hash_alg,
             &source_parent_tree,
             &dest_change.tree,
             &squashed_source_tree,
             ConflictOrigin::Rebase,
+            res_cache.as_ref(),
         )?;
         let new_dest = Change {
             id: dest_change.id,
@@ -531,13 +531,14 @@ fn compute_squash(
                     let (new_src_tree, conflicts) = if source_parent_tree == new_parent_res.tree {
                         (remaining_source_tree.clone(), new_parent_res.conflicts)
                     } else {
-                        let merged = tree_merge::merge_trees_with_cache(
+                        let merged = tree_merge::merge_trees_with_resolution_cache(
                             &mut cache,
                             hash_alg,
                             &source_parent_tree,
                             &new_parent_res.tree,
                             &remaining_source_tree,
                             ConflictOrigin::Rebase,
+                            res_cache.as_ref(),
                         )?;
                         (merged.tree, merged.conflicts)
                     };
@@ -570,8 +571,15 @@ fn compute_squash(
                     }
                 }
                 let new_parents = dedup_preserving_order(new_parents);
-                let (new_id, conflicts) =
-                    replay_revision(&mut cache, hash_alg, &rev_id, change, new_parents, now)?;
+                let (new_id, conflicts, _) = replay_revision_with_cache(
+                    &mut cache,
+                    hash_alg,
+                    &rev_id,
+                    change,
+                    new_parents,
+                    now,
+                    res_cache.as_ref(),
+                )?;
                 rewritten.insert(rev_id, new_id.clone());
                 created.push(new_id.clone());
                 if !conflicts.is_empty() {
@@ -634,23 +642,25 @@ fn compute_squash(
                     let base_replayed = if old_parent_tree == new_parent_res.tree {
                         dest_change.tree.clone()
                     } else {
-                        let m = tree_merge::merge_trees_with_cache(
+                        let m = tree_merge::merge_trees_with_resolution_cache(
                             &mut cache,
                             hash_alg,
                             &old_parent_tree,
                             &new_parent_res.tree,
                             &dest_change.tree,
                             ConflictOrigin::Rebase,
+                            res_cache.as_ref(),
                         )?;
                         m.tree
                     };
-                    let folded = tree_merge::merge_trees_with_cache(
+                    let folded = tree_merge::merge_trees_with_resolution_cache(
                         &mut cache,
                         hash_alg,
                         &source_parent_tree,
                         &base_replayed,
                         &squashed_source_tree,
                         ConflictOrigin::Rebase,
+                        res_cache.as_ref(),
                     )?;
                     (folded.tree, folded.conflicts)
                 };
@@ -672,8 +682,15 @@ fn compute_squash(
                 }
                 produced_dest_id = Some(new_id);
             } else {
-                let (new_id, conflicts) =
-                    replay_revision(&mut cache, hash_alg, &rev_id, change, new_parents, now)?;
+                let (new_id, conflicts, _) = replay_revision_with_cache(
+                    &mut cache,
+                    hash_alg,
+                    &rev_id,
+                    change,
+                    new_parents,
+                    now,
+                    res_cache.as_ref(),
+                )?;
                 rewritten.insert(rev_id, new_id.clone());
                 created.push(new_id.clone());
                 if !conflicts.is_empty() {

@@ -3,13 +3,14 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::short_id;
-use crate::sanitize::{sanitize_code_line, sanitize_display};
-use crate::ui::{format_list_title, pane_block};
+use crate::sanitize::sanitize_display;
+use crate::ui::{format_list_title, pane_block, record_split_panes, render_tab_list};
+use crate::ui_diff::{build_code_paragraph, code_view_mode_indicator, style_patch_lines};
 pub(crate) use crate::ui_oplog::render_oplog;
 
 pub(crate) fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -17,6 +18,7 @@ pub(crate) fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
         .split(area);
+    record_split_panes(app, panes[0], Some(panes[1]));
 
     let filtered = app.filtered_status_indices();
     let filter = app.filter_for(Tab::Status);
@@ -57,24 +59,21 @@ pub(crate) fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
             .collect()
     };
 
-    let mut list_state = ListState::default();
-    if !filtered.is_empty() {
-        list_state.select(Some(app.status_selected));
-    }
     let list_title = format_list_title(
         "Working Copy (Enter: Diff, b: Blame, s: Save, x: Restore)",
         filter,
         filtered.len(),
         app.status.changes.len(),
     );
-    let list = List::new(items)
-        .block(pane_block(list_title, app.focused_pane == PaneFocus::Left))
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        );
-    frame.render_stateful_widget(list, panes[0], &mut list_state);
+    render_tab_list(
+        frame,
+        app,
+        Tab::Status,
+        panes[0],
+        items,
+        (!filtered.is_empty()).then_some(app.status_selected),
+        pane_block(list_title, app.focused_pane == PaneFocus::Left),
+    );
 
     let mut lines = vec![
         Line::from(vec![
@@ -156,6 +155,7 @@ pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
         .split(area);
+    record_split_panes(app, panes[0], Some(panes[1]));
 
     let filtered = app.filtered_log_indices();
     let filter = app.filter_for(Tab::Log);
@@ -214,10 +214,6 @@ pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
             .collect()
     };
 
-    let mut list_state = ListState::default();
-    if !filtered.is_empty() {
-        list_state.select(Some(app.log_selected));
-    }
     let base_title = match &app.log_revset {
         Some(expr) => format!(
             "Revision Graph [revset: {}] (/: Revset, f: Filter, d: Describe, S: Squash, R: Rebase)",
@@ -229,14 +225,15 @@ pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
     };
     let list_title =
         format_list_title(&base_title, filter, filtered.len(), app.log.revisions.len());
-    let list = List::new(items)
-        .block(pane_block(list_title, app.focused_pane == PaneFocus::Left))
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        );
-    frame.render_stateful_widget(list, panes[0], &mut list_state);
+    render_tab_list(
+        frame,
+        app,
+        Tab::Log,
+        panes[0],
+        items,
+        (!filtered.is_empty()).then_some(app.log_selected),
+        pane_block(list_title, app.focused_pane == PaneFocus::Left),
+    );
 
     let mut detail_lines = Vec::new();
     if let Some(rev) = app.selected_log_revision() {
@@ -289,6 +286,7 @@ pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(30), Constraint::Percentage(70)])
         .split(area);
+    record_split_panes(app, panes[0], Some(panes[1]));
 
     let filtered = app.filtered_diff_indices();
     let filter = app.filter_for(Tab::Diff);
@@ -324,10 +322,6 @@ pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
             .collect()
     };
 
-    let mut list_state = ListState::default();
-    if !filtered.is_empty() {
-        list_state.select(Some(app.diff_selected));
-    }
     let base_title = format!(
         "Diff Files: {} (+{}/-{})",
         sanitize_display(&app.diff_target_label),
@@ -335,32 +329,19 @@ pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
         app.diff.summary.deletions
     );
     let list_title = format_list_title(&base_title, filter, filtered.len(), app.diff.files.len());
-    let list = List::new(items)
-        .block(pane_block(list_title, app.focused_pane == PaneFocus::Left))
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        );
-    frame.render_stateful_widget(list, panes[0], &mut list_state);
+    render_tab_list(
+        frame,
+        app,
+        Tab::Diff,
+        panes[0],
+        items,
+        (!filtered.is_empty()).then_some(app.diff_selected),
+        pane_block(list_title, app.focused_pane == PaneFocus::Left),
+    );
 
     let patch_lines: Vec<Line<'_>> = match app.selected_diff_file() {
         Some(file) => match &file.patch {
-            Some(patch) => patch
-                .lines()
-                .map(|line| {
-                    let style = if line.starts_with("@@") {
-                        Style::default().fg(Color::Cyan)
-                    } else if line.starts_with('+') && !line.starts_with("+++") {
-                        Style::default().fg(Color::Green)
-                    } else if line.starts_with('-') && !line.starts_with("---") {
-                        Style::default().fg(Color::Red)
-                    } else {
-                        Style::default()
-                    };
-                    Line::from(Span::styled(sanitize_code_line(line), style))
-                })
-                .collect(),
+            Some(patch) => style_patch_lines(patch),
             None => vec![Line::from(if file.binary {
                 "Binary file changed"
             } else {
@@ -370,12 +351,15 @@ pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
         None => vec![Line::from("No diff selected.")],
     };
 
-    let patch = Paragraph::new(patch_lines)
-        .block(pane_block(
-            " Unified Patch (Tab: focus, PgUp/PgDn: scroll) ",
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .scroll((app.diff_scroll, 0));
+    let mode = code_view_mode_indicator(app.wrap_code, app.diff_hscroll);
+    let patch_title = format!(" Unified Patch{mode} (Tab: focus, {{/}}: hunk, h/l: pan, W: wrap) ");
+    let patch = build_code_paragraph(
+        patch_lines,
+        pane_block(patch_title, app.focused_pane == PaneFocus::Right),
+        app.diff_scroll,
+        app.diff_hscroll,
+        app.wrap_code,
+    );
     frame.render_widget(patch, panes[1]);
 }
 
@@ -384,6 +368,7 @@ pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(28), Constraint::Percentage(72)])
         .split(area);
+    record_split_panes(app, panes[0], Some(panes[1]));
 
     let filtered = app.filtered_blame_file_indices();
     let filter = app.filter_for(Tab::Blame);
@@ -403,24 +388,21 @@ pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
             .collect()
     };
 
-    let mut list_state = ListState::default();
-    if !filtered.is_empty() {
-        list_state.select(Some(app.blame_file_selected));
-    }
     let list_title = format_list_title(
         "Tracked Files",
         filter,
         filtered.len(),
         app.files.files.len(),
     );
-    let list = List::new(items)
-        .block(pane_block(list_title, app.focused_pane == PaneFocus::Left))
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        );
-    frame.render_stateful_widget(list, panes[0], &mut list_state);
+    render_tab_list(
+        frame,
+        app,
+        Tab::Blame,
+        panes[0],
+        items,
+        (!filtered.is_empty()).then_some(app.blame_file_selected),
+        pane_block(list_title, app.focused_pane == PaneFocus::Left),
+    );
 
     let blame_lines: Vec<Line<'_>> = if app.blame.lines.is_empty() {
         let msg = if app.is_blame_loading() {
@@ -434,21 +416,11 @@ pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
             .lines
             .iter()
             .map(|l| {
-                Line::from(vec![
-                    Span::styled(
-                        format!("{} ", sanitize_display(short_id(&l.change_id, 8))),
-                        Style::default().fg(Color::Cyan),
-                    ),
-                    Span::styled(
-                        format!("{:<16} ", sanitize_display(short_id(&l.signer, 16))),
-                        Style::default().fg(Color::Yellow),
-                    ),
-                    Span::styled(
-                        format!("{:>4}: ", l.line_number),
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                    Span::raw(sanitize_code_line(&l.content)),
-                ])
+                crate::ui_blame::render_blame_line(
+                    l,
+                    short_id(&l.change_id, 8),
+                    short_id(&l.signer, 16),
+                )
             })
             .collect()
     };
@@ -458,24 +430,27 @@ pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         ""
     };
+    let blame_mode = code_view_mode_indicator(app.wrap_code, app.blame_hscroll);
     let blame_title = format!(
-        " Blame: {}{blame_loading} (Tab: focus, PgUp/PgDn: scroll) ",
+        " Blame: {}{blame_loading}{blame_mode} (h/l: pan, W: wrap) ",
         if app.blame.path.is_empty() {
             std::borrow::Cow::Borrowed("-")
         } else {
             sanitize_display(&app.blame.path)
         }
     );
-    let blame_view = Paragraph::new(blame_lines)
-        .block(pane_block(
-            blame_title,
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .scroll((app.blame_scroll, 0));
+    let blame_view = build_code_paragraph(
+        blame_lines,
+        pane_block(blame_title, app.focused_pane == PaneFocus::Right),
+        app.blame_scroll,
+        app.blame_hscroll,
+        app.wrap_code,
+    );
     frame.render_widget(blame_view, panes[1]);
 }
 
 pub(crate) fn render_evolog(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    record_split_panes(app, area, None);
     let filtered = app.filtered_evolog_indices();
     let filter = app.filter_for(Tab::Evolog);
     let items: Vec<ListItem<'_>> = if app.evolog.entries.is_empty() {
@@ -527,10 +502,6 @@ pub(crate) fn render_evolog(frame: &mut Frame<'_>, app: &App, area: Rect) {
             .collect()
     };
 
-    let mut list_state = ListState::default();
-    if !filtered.is_empty() {
-        list_state.select(Some(app.evolog_selected));
-    }
     let base_title = format!("Evolution Log ({})", sanitize_display(&app.evolog_target));
     let title = format_list_title(
         &base_title,
@@ -538,14 +509,15 @@ pub(crate) fn render_evolog(frame: &mut Frame<'_>, app: &App, area: Rect) {
         filtered.len(),
         app.evolog.entries.len(),
     );
-    let list = List::new(items)
-        .block(pane_block(title, true))
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        );
-    frame.render_stateful_widget(list, area, &mut list_state);
+    render_tab_list(
+        frame,
+        app,
+        Tab::Evolog,
+        area,
+        items,
+        (!filtered.is_empty()).then_some(app.evolog_selected),
+        pane_block(title, true),
+    );
 }
 
 pub(crate) fn render_agents(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -553,6 +525,7 @@ pub(crate) fn render_agents(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
         .split(area);
+    record_split_panes(app, panes[0], Some(panes[1]));
 
     let filtered = app.filtered_agent_indices();
     let filter = app.filter_for(Tab::Agents);
@@ -593,24 +566,21 @@ pub(crate) fn render_agents(frame: &mut Frame<'_>, app: &App, area: Rect) {
             .collect()
     };
 
-    let mut list_state = ListState::default();
-    if !filtered.is_empty() {
-        list_state.select(Some(app.agent_selected));
-    }
     let list_title = format_list_title(
         "Agent Runs (u: Dry-Run Undo Preview)",
         filter,
         filtered.len(),
         app.agents.runs.len(),
     );
-    let list = List::new(items)
-        .block(pane_block(list_title, app.focused_pane == PaneFocus::Left))
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        );
-    frame.render_stateful_widget(list, panes[0], &mut list_state);
+    render_tab_list(
+        frame,
+        app,
+        Tab::Agents,
+        panes[0],
+        items,
+        (!filtered.is_empty()).then_some(app.agent_selected),
+        pane_block(list_title, app.focused_pane == PaneFocus::Left),
+    );
 
     let mut detail_lines = Vec::new();
     if let Some(detail) = &app.agent_detail {
@@ -681,6 +651,7 @@ pub(crate) fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rec
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
         .split(area);
+    record_split_panes(app, panes[0], Some(panes[1]));
 
     let mut verify_lines = Vec::new();
     if let Some(v) = &app.verify {

@@ -311,6 +311,12 @@ def extract_readme_walkthrough_url(readme_path: Path = DEFAULT_README_PATH) -> s
     return match.group(1).strip() if match else None
 
 
+def has_offline_walkthrough_fallback(readme_path: Path = DEFAULT_README_PATH) -> bool:
+    """Return True when README.md references the offline prototype fallback."""
+    text = readme_path.read_text(encoding="utf-8") if readme_path.is_file() else ""
+    return "docs/prototypes/index.html" in text
+
+
 def extract_contact_email_domains(
     doc_paths: Sequence[Path] = DEFAULT_CONTACT_DOC_PATHS,
 ) -> dict[str, tuple[str, ...]]:
@@ -504,25 +510,21 @@ def find_repo_settings_drift(
 
     if walkthrough_url is None:
         resolved_walkthrough_url = extract_readme_walkthrough_url(readme_path)
+        if not resolved_walkthrough_url and has_offline_walkthrough_fallback(readme_path):
+            resolved_walkthrough_url = DEFAULT_WALKTHROUGH_URL
     else:
         resolved_walkthrough_url = walkthrough_url.strip()
 
     if not resolved_walkthrough_url:
-        drift.append(
-            f"walkthrough_url: hosted walkthrough URL not found in {readme_path.name}"
-        )
+        drift.append(f"walkthrough_url: hosted walkthrough URL not found in {readme_path.name}")
     else:
         ok, detail = resolved_walkthrough_checker(resolved_walkthrough_url)
         if not ok:
-            drift.append(
-                f"walkthrough_url: {resolved_walkthrough_url!r} is unreachable ({detail})"
-            )
+            drift.append(f"walkthrough_url: {resolved_walkthrough_url!r} is unreachable ({detail})")
 
     has_discussions = repo_data.get("has_discussions")
     if has_discussions is not True:
-        drift.append(
-            f"has_discussions: expected True, got {has_discussions!r}"
-        )
+        drift.append(f"has_discussions: expected True, got {has_discussions!r}")
 
     delete_on_merge = repo_data.get("delete_branch_on_merge")
     if delete_on_merge is not True:
@@ -531,9 +533,7 @@ def find_repo_settings_drift(
             if delete_on_merge is None
             else ""
         )
-        drift.append(
-            f"delete_branch_on_merge: expected True, got {delete_on_merge!r}{hint}"
-        )
+        drift.append(f"delete_branch_on_merge: expected True, got {delete_on_merge!r}{hint}")
 
     return drift
 

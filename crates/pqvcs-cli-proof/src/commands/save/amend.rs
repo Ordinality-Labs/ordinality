@@ -3,12 +3,13 @@
 use std::collections::HashMap;
 
 use pqvcs_cli_engine::commands::integrate::{
-    dedup_preserving_order, descendants_of_target_cached, load_change_cached, replay_revision,
-    topo_sort_cached,
+    dedup_preserving_order, descendants_of_target_cached, load_change_cached,
+    replay_revision_with_cache, topo_sort_cached,
 };
 use pqvcs_cli_engine::commands::save_helpers::{
     stage_saved_revision_with_next_tree, SyncPointBranch,
 };
+use pqvcs_cli_wc::wc::resolution_cache::ResolutionCache;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, View};
@@ -59,6 +60,7 @@ pub(super) fn stage_amend_with_replay(
     attached: &SyncPointBranch,
     no_rebase: bool,
     now: u64,
+    resolution_cache: Option<&ResolutionCache>,
 ) -> Result<StagedAmend, CliError> {
     let amended_change = Change {
         id: prev_change.id,
@@ -136,8 +138,15 @@ pub(super) fn stage_amend_with_replay(
                 .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
                 .collect(),
         );
-        let (new_id, conflicts) =
-            replay_revision(&mut cache, hash_alg, desc_id, desc_change, new_parents, now)?;
+        let (new_id, conflicts, _) = replay_revision_with_cache(
+            &mut cache,
+            hash_alg,
+            desc_id,
+            desc_change,
+            new_parents,
+            now,
+            resolution_cache,
+        )?;
         rewritten.insert(desc_id.clone(), new_id.clone());
         replayed_revisions.push(new_id.clone());
         if !conflicts.is_empty() {

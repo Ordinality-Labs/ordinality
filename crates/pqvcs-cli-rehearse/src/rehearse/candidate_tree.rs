@@ -15,7 +15,7 @@ use crate::error::CliError;
 use crate::git::import::{convert_git_tree, Converted, OverlayTreeCaches};
 use crate::repo::Repo;
 use crate::wc::tree::TreeCache;
-use crate::wc::tree_merge::merge_trees_with_cache;
+use crate::wc::tree_merge::merge_trees_deterministic;
 
 /// A candidate integrated onto the base.
 pub(super) struct Integrated {
@@ -199,7 +199,7 @@ impl<'a> Loader<'a> {
                 (base, converted.tree)
             }
         };
-        let merged = merge_trees_with_cache(
+        let merged = merge_trees_deterministic(
             cache,
             self.hash,
             &merge_base_tree_id,

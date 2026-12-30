@@ -67,9 +67,10 @@ fn direct_pack_parallel_migration_error_aborts_pack_and_cleans_remaining_temps()
     let preserved = encoded_blob(b"preserved-loose-survives-migration-error-check");
     let preserved_id = batch.put_loose(&preserved).unwrap();
 
-    // Stage 19 non-preserved objects (one below the threshold).
+    // Stage 19 non-preserved objects (one below the threshold), large enough
+    // that the in-memory cap spills some of them to loose temp files.
     for i in 0..19usize {
-        let payload = format!("migrate-err-{i:02}-{}", "m".repeat(4096));
+        let payload = format!("migrate-err-{i:02}-{}", "m".repeat(2 * 1024 * 1024));
         let bytes = encoded_blob(payload.as_bytes());
         batch.put(&bytes).unwrap();
     }
@@ -167,7 +168,7 @@ fn direct_pack_upfront_hint_activates_on_first_write_and_respects_disabled_and_p
     batch3.hint_expected_size(10, 4096);
     let stay_loose = encoded_blob(b"hint-below-threshold-stays-loose");
     let stay_loose_id = batch3.put(&stay_loose).unwrap();
-    assert_eq!(batch3.staged_counts(), (1, 1));
+    assert_eq!(batch3.staged_counts(), (0, 0));
     batch3.finish().unwrap();
     assert_eq!(count_pack_files_with_ext(&store3, "idx"), 0);
     assert!(store3.object_path(&stay_loose_id).is_file());

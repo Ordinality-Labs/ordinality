@@ -194,7 +194,7 @@ class CiScopeWorkflowContractsTest(
         )
         self.assertNotIn("actions: write", dry_run_body)
         self.assertIn(
-            "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --dry-run --buildkit-max-mib 1024",
+            "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --dry-run --buildkit-max-mib 0",
             dry_run_body,
         )
 
@@ -211,7 +211,7 @@ class CiScopeWorkflowContractsTest(
         self.assertIn("cancel-in-progress: false", live_prune_body)
         self.assertIn("EXPECTED_HEAD: ${{ github.sha }}", live_prune_body)
         self.assertIn(
-            'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 1024',
+            'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 0',
             live_prune_body,
         )
 
@@ -237,7 +237,7 @@ class CiScopeWorkflowContractsTest(
             ("bench_plus_sidecar_manifest", ["crates/pqvcs-bench/src/lib.rs", "sidecars/sentry-telemetry/Cargo.toml"], False, False, False, False),
             ("bench_plus_sidecar_lock", ["crates/pqvcs-bench/src/lib.rs", "sidecars/sentry-telemetry/Cargo.lock"], False, False, False, False),
             ("bench_plus_sidecar_src", ["crates/pqvcs-bench/src/lib.rs", "sidecars/sentry-telemetry/src/main.rs"], False, False, False, False),
-            ("sim_tests_plus_ci_scope_fails_closed", ["crates/pqvcs-server-sim/tests/pr545.rs", "scripts/ci-scope.sh"], True, True, True, True),
+            ("sim_tests_plus_ci_scope_fails_closed", ["crates/pqvcs-server-sim/tests/pr545.rs", "scripts/ci_scope_graph.py"], True, True, True, True),
         )
         for label, rel_paths, exp_fault, exp_no_default, exp_e5, exp_doctest in cases:
             expected = expected_check_outputs(
@@ -245,7 +245,7 @@ class CiScopeWorkflowContractsTest(
                 False,
                 sign_action=any(
                     p.startswith(("crates/pqvcs-sign/", "crates/pqvcs-kernel/"))
-                    or p == "scripts/ci-scope.sh"
+                    or p == "scripts/ci_scope_graph.py"
                     for p in rel_paths
                 ),
                 fault=exp_fault,

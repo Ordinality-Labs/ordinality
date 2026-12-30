@@ -846,7 +846,8 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
     use pqvcs_cli::json::{self, Json};
 
     let mut b = Built::new_default("file-json-parity");
-    let you_key = b.you_prefix();
+    let you_key_hex = hex::encode(b.you.key().key_id().as_bytes());
+    let you_key = &you_key_hex[..12];
     let signer = format!("you {you_key}");
     let change_id = ChangeId([42; 16]);
     let ts_ms = 1_700_000_000_000u64;
@@ -888,6 +889,37 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
     );
     assert_eq!(stdout(&list_out), expected_list);
 
+    let ann_line = |n, content: String| {
+        Json::Object(vec![
+            ("line_number", Json::Number(n)),
+            ("change_id", Json::text(change_id.render())),
+            ("revision", Json::text(&rev_hex)),
+            ("time", Json::Number(ts_ms)),
+            ("timestamp", Json::text("2023-11-14T22:13:20Z")),
+            ("signer", Json::text(&signer)),
+            (
+                "provenance",
+                Json::Object(vec![
+                    ("signer_kind", Json::text("human")),
+                    ("key_id", Json::text(&you_key_hex)),
+                    ("key_id_prefix", Json::text(you_key)),
+                    ("is_local_device", Json::Bool(true)),
+                    ("label", Json::Null),
+                    ("trusted", Json::Bool(false)),
+                    ("revoked", Json::Bool(false)),
+                    ("revocation_reason", Json::Null),
+                    ("trust_status", Json::text("untrusted")),
+                    ("operation_tag", Json::Null),
+                    ("run_id", Json::Null),
+                    ("run_id_prefix", Json::Null),
+                    ("workload", Json::Null),
+                    ("delegator", Json::Null),
+                ]),
+            ),
+            ("content", Json::text(content)),
+        ])
+    };
+
     // 2. `ord file annotate --json` on UTF-8 file with quotes, escapes, control chars, and multi-byte UTF-8.
     let ann_utf8 = ord.run_in_process(["file", "annotate", "-r", &r, "--json", "utf8.txt"]);
     assert_eq!(ann_utf8.status.code(), Some(0), "{}", stderr(&ann_utf8));
@@ -899,27 +931,8 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
             (
                 "lines",
                 Json::Array(vec![
-                    Json::Object(vec![
-                        ("line_number", Json::Number(1)),
-                        ("change_id", Json::text(change_id.render())),
-                        ("revision", Json::text(&rev_hex)),
-                        ("time", Json::Number(ts_ms)),
-                        ("timestamp", Json::text("2023-11-14T22:13:20Z")),
-                        ("signer", Json::text(&signer)),
-                        (
-                            "content",
-                            Json::text("match \"quoted\" \\path\t\x1b[31m☃日本語"),
-                        ),
-                    ]),
-                    Json::Object(vec![
-                        ("line_number", Json::Number(2)),
-                        ("change_id", Json::text(change_id.render())),
-                        ("revision", Json::text(&rev_hex)),
-                        ("time", Json::Number(ts_ms)),
-                        ("timestamp", Json::text("2023-11-14T22:13:20Z")),
-                        ("signer", Json::text(&signer)),
-                        ("content", Json::text("second line")),
-                    ]),
+                    ann_line(1, "match \"quoted\" \\path\t\x1b[31m☃日本語".to_owned()),
+                    ann_line(2, "second line".to_owned()),
                 ]),
             ),
         ]),
@@ -927,33 +940,20 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
     assert_eq!(stdout(&ann_utf8), expected_ann_utf8);
 
     // 3. `ord file annotate --json` on non-UTF-8 content.
-    let ann_non_utf8 = ord.run_in_process(["file", "annotate", "-r", &r, "--json", "non_utf8.txt"]);
-    assert_eq!(
-        ann_non_utf8.status.code(),
-        Some(0),
-        "{}",
-        stderr(&ann_non_utf8)
-    );
-    let expected_ann_non_utf8 = json::success(
+    let ann_raw = ord.run_in_process(["file", "annotate", "-r", &r, "--json", "non_utf8.txt"]);
+    assert_eq!(ann_raw.status.code(), Some(0), "{}", stderr(&ann_raw));
+    let expected_ann_raw = json::success(
         "file annotate",
         Json::Object(vec![
             ("revision", Json::text(&rev_hex)),
             ("path", Json::text("non_utf8.txt")),
             (
                 "lines",
-                Json::Array(vec![Json::Object(vec![
-                    ("line_number", Json::Number(1)),
-                    ("change_id", Json::text(change_id.render())),
-                    ("revision", Json::text(&rev_hex)),
-                    ("time", Json::Number(ts_ms)),
-                    ("timestamp", Json::text("2023-11-14T22:13:20Z")),
-                    ("signer", Json::text(&signer)),
-                    ("content", Json::text(escape(b"match \xff\xfe invalid"))),
-                ])]),
+                Json::Array(vec![ann_line(1, escape(b"match \xff\xfe invalid"))]),
             ),
         ]),
     );
-    assert_eq!(stdout(&ann_non_utf8), expected_ann_non_utf8);
+    assert_eq!(stdout(&ann_raw), expected_ann_raw);
 
     // 4. `ord file search --json` on both UTF-8 and non-UTF-8 paths and lines.
     let search_out = ord.run_in_process(["file", "search", "-r", &r, "-F", "--json", "match"]);

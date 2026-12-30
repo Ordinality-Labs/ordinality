@@ -77,6 +77,58 @@ class SiteAuditTests(unittest.TestCase):
             errors = site_audit.audit_install_parity(site_copy)
             self.assertTrue(any("Homebrew install command" in e for e in errors))
 
+    def test_tablist_aria_passes_on_repo(self) -> None:
+        errors = site_audit.audit_tablist_aria(site_audit.SITE_DIR)
+        self.assertEqual(errors, [])
+
+    def test_rejects_tablist_missing_aria_controls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            workflow = site_copy / "workflow.html"
+            workflow.write_text(
+                workflow.read_text(encoding="utf-8").replace(' aria-controls="wf-lens-panel"', "", 1),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_tablist_aria(site_copy)
+            self.assertTrue(any("missing aria-controls" in e for e in errors), errors)
+
+    def test_rejects_tablist_missing_tabpanel_role(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            workflow = site_copy / "workflow.html"
+            workflow.write_text(
+                workflow.read_text(encoding="utf-8").replace(' role="tabpanel"', "", 1),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_tablist_aria(site_copy)
+            self.assertTrue(any('missing role="tabpanel"' in e for e in errors), errors)
+
+    def test_rejects_tablist_missing_aria_labelledby(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            workflow = site_copy / "workflow.html"
+            workflow.write_text(
+                workflow.read_text(encoding="utf-8").replace(' aria-labelledby="wf-tab-al"', "", 1),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_tablist_aria(site_copy)
+            self.assertTrue(any("missing aria-labelledby" in e for e in errors), errors)
+
+    def test_rejects_tablist_dangling_aria_references(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            workflow = site_copy / "workflow.html"
+            text = workflow.read_text(encoding="utf-8")
+            workflow.write_text(
+                text.replace('aria-controls="wf-lens-panel"', 'aria-controls="missing-panel"', 1).replace(
+                    'aria-labelledby="wf-tab-al"', 'aria-labelledby="missing-tab"', 1
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_tablist_aria(site_copy)
+            self.assertTrue(any('aria-controls="missing-panel"' in e for e in errors), errors)
+            self.assertTrue(any('aria-labelledby="missing-tab"' in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

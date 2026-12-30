@@ -350,10 +350,10 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     test_case.assertEqual(
         shared_action_counts,
         {
-            ".github/workflows/check.yml": 17,
+            ".github/workflows/check.yml": 21,
             ".github/workflows/codeql.yml": 1,
             ".github/workflows/preview-release.yml": 4,
-            ".github/workflows/release.yml": 1,
+            ".github/workflows/release.yml": 2,
             ".github/workflows/nightly.yml": 2,
             ".github/workflows/bencher.yml": 1,
             ".github/workflows/spannercg-scip-index.yml": 1,
@@ -372,10 +372,10 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
         "linux_secondary",
         "linux_sign_action",
         "linux_verify_proof_action",
-        "linux_ord_tui",
-        "linux_vscode_extension",
-        "macos_clippy", "macos_pr_core_build",
-        "macos_secondary",
+        "linux_ord_tui", "linux_vscode_extension",
+        "windows_ord_tui", "windows_vscode_extension",
+        "macos_clippy", "macos_pr_core_build", "macos_secondary",
+        "macos_ord_tui", "macos_vscode_extension",
     }
     for job_name in sorted(save_producers | readonly_consumers):
         with test_case.subTest(check_job=job_name):
@@ -835,12 +835,12 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             ):
                 self.assertNotIn(forbidden, body)
             if job_name == "linux_sign_action":
-                self.assertIn('cache: "true"', body)
+                for sign_tok in ('cache: "true"', "path: ${{ runner.temp }}/pqvcs-sign-target", "pqvcs-sign-target-${{ runner.os }}-${{ runner.arch }}-release-", "hashFiles('.cargo/config.toml')", "hashFiles('Cargo.toml')", '--restore-mtimes --target "${RUNNER_TEMP}/pqvcs-sign-target" --repo .', '--prepare --target "${RUNNER_TEMP}/pqvcs-sign-target" --marker "${RUNNER_TEMP}/pqvcs-sign-target-cache-marker.json"', 'cargo test --locked --target-dir "${RUNNER_TEMP}/pqvcs-sign-target" -p pqvcs-sign --features https-transport --lib --test integration', '--target "${RUNNER_TEMP}/pqvcs-sign-target" --repo . --marker "${RUNNER_TEMP}/pqvcs-sign-target-cache-marker.json"'): self.assertIn(sign_tok, body)
+                for sign_forbid in ("pqvcs-sign-test-target",): self.assertNotIn(sign_forbid, body)
                 next_step = "- name: Run actions/sign"
             else:
                 self.assertEqual(body.count('cache: "false"'), 3)
-                self.assertIn("needs.scope.outputs.cache_bucket", body)
-                self.assertNotIn("${{ github.sha }}", body)
+                self.assertIn("needs.scope.outputs.cache_bucket", body); self.assertNotIn("${{ github.sha }}", body)
                 for hook in ('--restore-mtimes --target "${RUNNER_TEMP}/ord-verify-proof-target" --repo .', '--prepare --target "${RUNNER_TEMP}/ord-verify-proof-target" --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"', '--target "${RUNNER_TEMP}/ord-verify-proof-target" --repo . --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"'):
                     self.assertIn(f"python3 scripts/prune-target-cache.py {hook}", body)
                 save_if = (

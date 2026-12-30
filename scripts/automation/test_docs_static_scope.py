@@ -267,7 +267,6 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "LINUX_STATIC_RESULT": "skipped",
             "LINUX_SECONDARY_RESULT": "skipped",
             "LINUX_SHARD_RESULT": "skipped",
-            "LINUX_REFUSALS_RESULT": "skipped",
             "LINUX_E5_RESULT": "skipped",
             "LINUX_CLI_SMOKE_RESULT": "skipped",
             "LINUX_SIGN_ACTION_RESULT": "skipped",
@@ -288,7 +287,6 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
-                    "LINUX_REFUSALS_RESULT": "success",
                     "LINUX_CLI_SMOKE_RESULT": "success",
                 },
                 0,
@@ -560,6 +558,7 @@ class DocsStaticPrePushHookTest(githooks_test_support.GitHooksTestBase):
                 "doc_honesty_changed:README.md",
                 "cli_docs:--changed-files README.md",
                 "prototype_audit:--readme-anchors-only",
+                "prototype_audit",
             },
         )
         self.assertLess(

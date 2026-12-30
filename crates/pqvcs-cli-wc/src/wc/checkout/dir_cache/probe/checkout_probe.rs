@@ -9,6 +9,7 @@ pub(in crate::wc::checkout) struct Counts {
     pub(in crate::wc::checkout) file_reads: u64,
     pub(in crate::wc::checkout) recheck_hits: u64,
     pub(in crate::wc::checkout) dir_fd_evictions: u64,
+    pub(in crate::wc::checkout) dir_fd_drops: u64,
     pub(in crate::wc::checkout) settled_prepass_hits: u64,
     pub(in crate::wc::checkout) dir_cache_invalidations: u64,
     pub(in crate::wc::checkout) blob_handoff_hits: u64,
@@ -25,6 +26,7 @@ thread_local! {
     static FILE_READS: Cell<u64> = const { Cell::new(0) };
     static RECHECK_HITS: Cell<u64> = const { Cell::new(0) };
     static DIR_FD_EVICTIONS: Cell<u64> = const { Cell::new(0) };
+    static DIR_FD_DROPS: Cell<u64> = const { Cell::new(0) };
     static SETTLED_PREPASS_HITS: Cell<u64> = const { Cell::new(0) };
     static DIR_CACHE_INVALIDATIONS: Cell<u64> = const { Cell::new(0) };
     static BLOB_HANDOFF_HITS: Cell<u64> = const { Cell::new(0) };
@@ -70,6 +72,7 @@ pub(in crate::wc::checkout) fn reset() {
     FILE_READS.with(|c| c.set(0));
     RECHECK_HITS.with(|c| c.set(0));
     DIR_FD_EVICTIONS.with(|c| c.set(0));
+    DIR_FD_DROPS.with(|c| c.set(0));
     SETTLED_PREPASS_HITS.with(|c| c.set(0));
     DIR_CACHE_INVALIDATIONS.with(|c| c.set(0));
     BLOB_HANDOFF_HITS.with(|c| c.set(0));
@@ -99,6 +102,20 @@ pub(in crate::wc::checkout) fn note_recheck_hit() {
 #[cfg(unix)]
 pub(in crate::wc::checkout) fn note_dir_fd_eviction() {
     DIR_FD_EVICTIONS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+#[cfg(unix)]
+impl Drop for super::super::CachedDirFd {
+    fn drop(&mut self) {
+        DIR_FD_DROPS.with(|c| c.set(c.get().saturating_add(1)));
+    }
+}
+
+#[cfg(unix)]
+impl super::super::DirFdCache {
+    pub(in crate::wc::checkout) fn live_slot_count(&self) -> usize {
+        self.slots.iter().filter(|slot| slot.is_some()).count()
+    }
 }
 
 #[cfg(any(unix, windows))]
@@ -205,6 +222,7 @@ pub(in crate::wc::checkout) fn counts() -> Counts {
         file_reads: FILE_READS.with(Cell::get),
         recheck_hits: RECHECK_HITS.with(Cell::get),
         dir_fd_evictions: DIR_FD_EVICTIONS.with(Cell::get),
+        dir_fd_drops: DIR_FD_DROPS.with(Cell::get),
         settled_prepass_hits: SETTLED_PREPASS_HITS.with(Cell::get),
         dir_cache_invalidations: DIR_CACHE_INVALIDATIONS.with(Cell::get),
         blob_handoff_hits: BLOB_HANDOFF_HITS.with(Cell::get),

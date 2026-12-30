@@ -551,6 +551,99 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         self.assertEqual(manifest2["shard_overhead_secs"], {"4": 13.5})
         self.assertNotIn("m7_probe_overhead_secs", manifest2)
 
+    def test_linux_platform_mode_generates_manifest_with_linux_defaults(self) -> None:
+        junit_dir = self.tmp_root / "linux_junits"
+        self._write_junit(
+            "linux_junits/linux-shard-junit-1/junit.xml",
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <testsuites name="nextest-run" tests="2" failures="0" errors="0" time="10.0">
+              <testsuite name="pqvcs-cli::cli_git_integration" tests="2">
+                <testcase name="prop_git_export::exported_history_is_what_git_expects_shard_0" classname="pqvcs-cli::cli_git_integration" time="8.4" />
+                <testcase name="prop_git_export::tiny_case" classname="pqvcs-cli::cli_git_integration" time="0.08" />
+              </testsuite>
+            </testsuites>
+            """,
+        )
+        self._write_junit(
+            "linux_junits/linux-shard-junit-4/junit.xml",
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <testsuites name="nextest-run" tests="1" failures="0" errors="0" time="2.0">
+              <testsuite name="pqvcs-server-sim::sim_kernel" tests="1">
+                <testcase name="m6_journey::m6_journey_offline_bundle" classname="pqvcs-server-sim::sim_kernel" time="1.25" />
+              </testsuite>
+            </testsuites>
+            """,
+        )
+
+        out_path = self.tmp_root / "linux-shard-weights.json"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(UPDATE_SCRIPT),
+                str(junit_dir),
+                "--platform",
+                "linux",
+                "--output",
+                str(out_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        manifest = json.loads(out_path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["schema_version"], 1)
+        self.assertEqual(manifest["default_weight_secs"], 0.05)
+        self.assertEqual(manifest["shard_overhead_secs"], {})
+        self.assertNotIn("m7_probe_overhead_secs", manifest)
+        self.assertEqual(
+            manifest["test_weights_secs"][
+                "pqvcs-cli::cli_git_integration::prop_git_export::exported_history_is_what_git_expects_shard_0"
+            ],
+            8.4,
+        )
+        self.assertEqual(
+            manifest["test_weights_secs"]["pqvcs-server-sim::sim_kernel::m6_journey::m6_journey_offline_bundle"],
+            1.25,
+        )
+        self.assertNotIn("pqvcs-cli::cli_git_integration::prop_git_export::tiny_case", manifest["test_weights_secs"])
+        self.assertIn("pqvcs-server-sim::sim_kernel::m6_journey", manifest["module_weights_secs"])
+
+        # Re-running preserves custom shard_overhead_secs from existing Linux manifest.
+        manifest["shard_overhead_secs"] = {"2": 3.5}
+        out_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        proc2 = subprocess.run(
+            [
+                sys.executable,
+                str(UPDATE_SCRIPT),
+                str(junit_dir),
+                "--platform",
+                "linux",
+                "--output",
+                str(out_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
+        manifest2 = json.loads(out_path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest2["shard_overhead_secs"], {"2": 3.5})
+        self.assertNotIn("m7_probe_overhead_secs", manifest2)
+
+    def test_scheduled_refresh_workflow_linux_contract(self) -> None:
+        self.assertTrue(REFRESH_WORKFLOW.is_file(), f"Missing {REFRESH_WORKFLOW}")
+        text = REFRESH_WORKFLOW.read_text(encoding="utf-8")
+        for needle in (
+            "refresh_linux:",
+            "^linux-shard-junit-[1-4]$",
+            "linux-shard-junit-*",
+            "--platform linux",
+            "--output .config/linux-shard-weights.json",
+            "chore/refresh-linux-shard-weights",
+        ):
+            self.assertIn(needle, text)
+
 
 if __name__ == "__main__":
     unittest.main()

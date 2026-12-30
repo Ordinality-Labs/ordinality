@@ -1,5 +1,6 @@
 //! `ord bundle create <REVSET> -o <PATH>`: exports a self-contained, signed
-//! revision range to an `ordinality-bundle/v1` (`.ordb`) file.
+//! revision range with matching branch and tag ref tables to an
+//! `ordinality-bundle/v2` (`.ordb`) file.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
@@ -17,17 +18,18 @@ use pqvcs_kernel::history::Change;
 use pqvcs_kernel::object::{inspect_object, InspectedObject};
 use pqvcs_kernel::record::{op_type, DelegationRecord, PublicKeyFile, StoredRecord};
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::tag::Tag;
 use pqvcs_kernel::KernelError;
 
 use super::format::{
-    encode_container, object_id_sort_key, BundlePayload, BUNDLE_VERSION, MAX_REVSET_LEN,
+    encode_container, object_id_sort_key, BundlePayload, BUNDLE_VERSION_V2, MAX_REVSET_LEN,
 };
 use super::BundleCreateArgs;
 use crate::commands::save::write_stdout;
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::helpers::read_bounded;
+use crate::helpers::{load_view, read_bounded};
 use crate::json::{self, Json};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::revset;
@@ -128,7 +130,8 @@ pub(super) fn create(args: &BundleCreateArgs, ctx: &RunContext) -> Result<(), Cl
             | InspectedObject::MultiConflict(_)
             | InspectedObject::Blob { .. }
             | InspectedObject::Chunk { .. }
-            | InspectedObject::GitLink(_) => {
+            | InspectedObject::GitLink(_)
+            | InspectedObject::GitPromisorRef(_) => {
                 for child in inspected.child_refs() {
                     queue.push_back(child.id);
                 }
@@ -211,6 +214,51 @@ pub(super) fn create(args: &BundleCreateArgs, ctx: &RunContext) -> Result<(), Cl
         }
     }
 
+    // 4b. Collect matching branches, tags, and annotated/signed Tag objects from the current View.
+    let mut branches: Vec<(Vec<u8>, ObjectId)> = Vec::new();
+    let mut tags: Vec<(Vec<u8>, ObjectId)> = Vec::new();
+    let mut tag_objects: Vec<(Vec<u8>, ObjectId)> = Vec::new();
+    if !args.no_refs
+        && let Some(view_id) = idx.current_view()
+    {
+        let view = load_view(store, view_id)?;
+        for (name, target) in view.branches() {
+            if selected.contains(target) {
+                branches.push((name.clone(), target.clone()));
+            }
+        }
+        if !args.no_tags {
+            let mut included_tags: HashMap<&[u8], &ObjectId> = HashMap::new();
+            for (name, target) in view.tags() {
+                if selected.contains(target) {
+                    tags.push((name.clone(), target.clone()));
+                    included_tags.insert(name.as_slice(), target);
+                }
+            }
+            for (name, tag_obj_id) in view.tag_objects() {
+                let Some(&expected_target) = included_tags.get(name.as_slice()) else {
+                    continue;
+                };
+                let raw = store.get(tag_obj_id)?;
+                let tag = Tag::decode(&raw).map_err(KernelError::from)?;
+                if tag.target != *expected_target {
+                    return Err(CliError::Bundle(format!(
+                        "tag '{}' object {} target {} does not match View target {}",
+                        escape(name),
+                        tag_obj_id.render(),
+                        tag.target.render(),
+                        expected_target.render(),
+                    )));
+                }
+                if let Some(sig) = &tag.signature {
+                    needed_signers.insert(sig.signer);
+                }
+                objects_map.entry(tag_obj_id.clone()).or_insert(raw);
+                tag_objects.push((name.clone(), tag_obj_id.clone()));
+            }
+        }
+    }
+
     let mut signers: Vec<Vec<u8>> = Vec::with_capacity(needed_signers.len());
     for key_id in &needed_signers {
         signers.push(load_signer_file_bytes(&repo, *key_id)?);
@@ -233,6 +281,9 @@ pub(super) fn create(args: &BundleCreateArgs, ctx: &RunContext) -> Result<(), Cl
         operations,
         signers,
         delegations,
+        branches,
+        tags,
+        tag_objects,
     };
 
     let payload_bytes = payload.encode()?;
@@ -248,7 +299,7 @@ pub(super) fn create(args: &BundleCreateArgs, ctx: &RunContext) -> Result<(), Cl
     let payload_len = u64::try_from(payload_bytes.len())
         .map_err(|_| CliError::Bundle("bundle payload length overflow".into()))?;
     let claims = Claims::new(now)
-        .with_name(BUNDLE_VERSION.as_bytes())
+        .with_name(BUNDLE_VERSION_V2.as_bytes())
         .with_source_repository(hex::encode(repo.config().repository).into_bytes());
     let sig_file = SignatureFile::sign(exporter_key, digest.clone(), payload_len, claims)?;
     let sig_file_bytes = sig_file.encode()?;
@@ -262,7 +313,7 @@ pub(super) fn create(args: &BundleCreateArgs, ctx: &RunContext) -> Result<(), Cl
         let out = json::success(
             "bundle create",
             Json::Object(vec![
-                ("version", Json::text(BUNDLE_VERSION)),
+                ("version", Json::text(BUNDLE_VERSION_V2)),
                 (
                     "path",
                     Json::text(escape(output_path.as_os_str().as_encoded_bytes())),
@@ -309,6 +360,14 @@ pub(super) fn create(args: &BundleCreateArgs, ctx: &RunContext) -> Result<(), Cl
                     "delegations",
                     Json::Number(u64::try_from(payload.delegations.len()).unwrap_or(u64::MAX)),
                 ),
+                (
+                    "branches",
+                    Json::Number(u64::try_from(payload.branches.len()).unwrap_or(u64::MAX)),
+                ),
+                (
+                    "tags",
+                    Json::Number(u64::try_from(payload.tags.len()).unwrap_or(u64::MAX)),
+                ),
             ]),
         );
         write_stdout(ctx, &out)
@@ -316,10 +375,12 @@ pub(super) fn create(args: &BundleCreateArgs, ctx: &RunContext) -> Result<(), Cl
         let style = ctx.presentation().style();
         let shown_path = escape(output_path.as_os_str().as_encoded_bytes());
         let msg = format!(
-            "{} bundle {} ({} revision(s), {} object(s), {} base(s), {} byte(s), digest {})\n",
+            "{} bundle {} ({} revision(s), {} branch(es), {} tag(s), {} object(s), {} base(s), {} byte(s), digest {})\n",
             style.ok("created"),
             shown_path,
             revisions.len(),
+            payload.branches.len(),
+            payload.tags.len(),
             payload.objects.len(),
             bases.len(),
             container_bytes.len(),

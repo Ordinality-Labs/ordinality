@@ -25,9 +25,9 @@ use pqvcs_kernel::store::ObjectStore;
 
 use super::integrate::{
     dedup_preserving_order, descendants_of, ensure_no_existing_conflicts, load_change,
-    parents_tree, reachable_children, resolve_revisions, resolve_single, rev_prefix, topo_sort,
+    parents_tree, reachable_children, replay_revision_with_cache, resolve_revisions,
+    resolve_single, rev_prefix, topo_sort,
 };
-use super::rebase::replay_revision;
 use super::reshape::{
     run_reshape_dry_run_with_output, run_reshape_with_output, ReshapePlan, ReshapeSummary,
 };
@@ -40,6 +40,7 @@ use crate::repo::Repo;
 use crate::wc::state::Entry;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 use self::ancestry::{AncestryResolver, TargetScope};
 use self::output::emit_absorb_output;
@@ -254,6 +255,7 @@ fn compute_absorb(
     // Rewrite targeted revisions, intermediate revisions, source, and descendants in topo order.
     let order = topo_sort(store, &affected)?;
     let now = SystemClock.now();
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), false);
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
     let mut rewritten_revisions: Vec<RewrittenRevRecord> = Vec::new();
@@ -285,13 +287,14 @@ fn compute_absorb(
                 if old_parent_tree == new_parent_res.tree {
                     (change.tree.clone(), new_parent_res.conflicts)
                 } else {
-                    let merged = tree_merge::merge_trees_with_cache(
+                    let merged = tree_merge::merge_trees_with_resolution_cache(
                         &mut cache,
                         hash_alg,
                         &old_parent_tree,
                         &new_parent_res.tree,
                         &change.tree,
                         ConflictOrigin::Rebase,
+                        res_cache.as_ref(),
                     )?;
                     (merged.tree, merged.conflicts)
                 }
@@ -336,13 +339,14 @@ fn compute_absorb(
             } else if remaining_source_tree == parent_change.tree {
                 (new_parent_res.tree, new_parent_res.conflicts)
             } else {
-                let merged = tree_merge::merge_trees_with_cache(
+                let merged = tree_merge::merge_trees_with_resolution_cache(
                     &mut cache,
                     hash_alg,
                     &parent_change.tree,
                     &new_parent_res.tree,
                     &remaining_source_tree,
                     ConflictOrigin::Rebase,
+                    res_cache.as_ref(),
                 )?;
                 (merged.tree, merged.conflicts)
             };
@@ -368,8 +372,15 @@ fn compute_absorb(
                 conflicted_revs.push((new_id, conflicts));
             }
         } else {
-            let (new_id, conflicts) =
-                replay_revision(&mut cache, hash_alg, &rev_id, &change, new_parents, now)?;
+            let (new_id, conflicts, _) = replay_revision_with_cache(
+                &mut cache,
+                hash_alg,
+                &rev_id,
+                &change,
+                new_parents,
+                now,
+                res_cache.as_ref(),
+            )?;
             rewritten.insert(rev_id.clone(), new_id.clone());
             created.push(new_id.clone());
             rewritten_revisions.push(RewrittenRevRecord {

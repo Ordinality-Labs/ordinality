@@ -45,6 +45,7 @@ fn tag_table_matches_design() {
         (DomainTag::GIT_SYNC, "pqvcs/gitsync/v1"),
         (DomainTag::GIT_SYNC_V2, "pqvcs/gitsync/v2"),
         (DomainTag::GIT_LINK, "pqvcs/gitlink/v1"),
+        (DomainTag::GIT_PROMISOR, "pqvcs/gitpromisor/v1"),
         (
             DomainTag::AGENT_CHANGE_WARRANT,
             "pqvcs/agent-change-warrant/v1",

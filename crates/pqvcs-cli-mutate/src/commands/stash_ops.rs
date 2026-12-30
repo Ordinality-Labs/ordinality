@@ -753,9 +753,7 @@ pub(crate) fn show(args: &StashShowArgs, ctx: &RunContext) -> Result<(), CliErro
         } else {
             DiffDetail::StatsOnly
         },
-        word_diff: false,
-        find_renames: None,
-        find_copies: None,
+        ..DiffOptions::default()
     };
     let diffs = compute_tree_diffs(
         repo.store(),

@@ -37,6 +37,12 @@
     'data-ttl-step',
     'data-hosted-ret-step',
     'data-hosted-exp-step',
+    'data-branch-switch',
+    'data-branch-set',
+    'data-branch-del',
+    'data-tag-show',
+    'data-tag-verify',
+    'data-tag-del',
   ];
 
   var SINGLE_ATTR_PRIORITY = [
@@ -64,6 +70,12 @@
     'data-ttl-step',
     'data-hosted-ret-step',
     'data-hosted-exp-step',
+    'data-branch-switch',
+    'data-branch-set',
+    'data-branch-del',
+    'data-tag-show',
+    'data-tag-verify',
+    'data-tag-del',
   ];
 
   function escapeAttrValue(value) {

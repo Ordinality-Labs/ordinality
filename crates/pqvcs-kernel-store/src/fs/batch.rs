@@ -3,9 +3,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::super::pack::StreamingPackWriter;
 use super::super::pack_cache::PackIndexSnapshot;
@@ -18,20 +18,12 @@ use super::batch_linux::{
     cleanup_staged, finish_linux, finish_phase1_with_pack_linux, finish_two_phase_same_mount_linux,
     finish_with_same_mount_publish_linux, publish_without_sync_linux,
 };
-#[cfg(not(target_os = "linux"))]
-use super::batch_pack::publish_pack_writer;
 use super::batch_pack::{
-    lookup_in_state, read_staged_or_store_lookup, should_use_direct_pack_for_batch,
-    stage_direct_pack_slice, try_stage_single_direct_pack, BatchPackConfig, StagedLookup,
+    flush_pack_pending, lookup_in_state, materialize_mem_staged, read_staged_or_store_lookup,
+    should_use_direct_pack_for_batch, stage_direct_pack_slice, try_stage_single_direct_pack,
+    BatchPackConfig, StagedLookup,
 };
-#[cfg(debug_assertions)]
-use super::stage_write_hook;
-use super::{
-    check_object_len, create_temp, existing_loose_object_is_valid, object_too_large,
-    record_missing_parents, FsStore,
-};
-#[cfg(not(target_os = "linux"))]
-use super::{publish_immutable_object, run_fs_sync_tasks, sync_dir, sync_dirs, FsSyncTask};
+use super::{check_object_len, existing_loose_object_is_valid, object_too_large, FsStore};
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::object::check_object;
@@ -41,6 +33,8 @@ use pqvcs_kernel::store::{
     try_map_parallel, try_map_parallel_with_bytes, ObjectStore, ObjectWriteBatch, PreparedObject,
     PARALLEL_MIN_BYTES,
 };
+
+mod loose;
 
 /// Maximum number of temporary files held open per staging chunk on non-Linux
 /// platforms.
@@ -90,6 +84,15 @@ pub struct BatchState {
     /// Staged writes awaiting durability flush and rename.
     pub staged: Vec<StagedWrite>,
     pub(super) staged_paths: HashMap<ObjectId, PathBuf>,
+    pub(super) non_preserved_loose_count: u64,
+    pub(super) mem_staged_order: Vec<ObjectId>,
+    pub(super) mem_staged: HashMap<ObjectId, Arc<Vec<u8>>>,
+    pub(super) mem_staged_bytes: u64,
+    pub(super) pack_pending_order: Vec<ObjectId>,
+    pub(super) pack_pending: HashMap<ObjectId, Arc<Vec<u8>>>,
+    pub(super) pack_pending_bytes: usize,
+    pub(super) in_flight_pack: HashMap<ObjectId, Arc<Vec<u8>>>,
+    pub(super) promoted: bool,
     pub(super) known_dirs: HashSet<PathBuf>,
     pub(super) missing_dirs: HashSet<PathBuf>,
     pub(super) touched_dirs: HashSet<PathBuf>,
@@ -101,9 +104,32 @@ pub struct BatchState {
     pub(super) hinted_expected_objects: u64,
     pub(super) hinted_expected_bytes: u64,
     #[cfg(not(target_os = "linux"))]
-    published_loose_count: u64,
+    pub(super) published_loose_count: u64,
     #[cfg(not(target_os = "linux"))]
-    published_loose_bytes: u64,
+    pub(super) published_loose_bytes: u64,
+}
+
+impl BatchState {
+    pub(super) fn non_preserved_count(&self) -> u64 {
+        self.non_preserved_loose_count
+            .saturating_add(u64::try_from(self.mem_staged.len()).unwrap_or(u64::MAX))
+    }
+
+    pub(super) fn contains_staged_or_packed(&self, id: &ObjectId) -> bool {
+        self.staged_paths.contains_key(id)
+            || self.mem_staged.contains_key(id)
+            || self.pack_pending.contains_key(id)
+            || self.in_flight_pack.contains_key(id)
+            || self.pack_writer.as_ref().is_some_and(|pw| pw.contains(id))
+    }
+
+    pub(super) fn lookup_in_memory(&self, id: &ObjectId) -> Option<Arc<Vec<u8>>> {
+        self.mem_staged
+            .get(id)
+            .or_else(|| self.pack_pending.get(id))
+            .or_else(|| self.in_flight_pack.get(id))
+            .cloned()
+    }
 }
 
 /// A batched writer for [`FsStore`] that defers durability barriers until
@@ -129,7 +155,7 @@ pub struct BatchState {
 /// uncommitted temporary files still in the staging buffer.
 #[must_use = "call finish() to flush staged objects before the commit point"]
 pub struct FsStoreBatch<'a> {
-    store: &'a FsStore,
+    pub(super) store: &'a FsStore,
     /// Mutex-protected staging state (test seam).
     #[doc(hidden)]
     pub state: Mutex<BatchState>,
@@ -183,6 +209,11 @@ impl<'a> FsStoreBatch<'a> {
         (state.staged.len(), state.staged_paths.len())
     }
 
+    fn prepare_for_publish(&self) -> Result<(), KernelError> {
+        flush_pack_pending(self, self.store)?;
+        materialize_mem_staged(self, self.store)
+    }
+
     #[cfg(target_os = "linux")]
     fn take_staged_linux(
         &self,
@@ -198,6 +229,7 @@ impl<'a> FsStoreBatch<'a> {
             return (None, Vec::new(), HashSet::new(), Vec::new());
         }
         state.staged_paths.clear();
+        state.non_preserved_loose_count = 0;
         (
             pack_writer,
             std::mem::take(&mut state.staged),
@@ -213,6 +245,7 @@ impl<'a> FsStoreBatch<'a> {
     /// the stored objects.
     #[cfg(target_os = "linux")]
     pub fn finish(self) -> Result<(), KernelError> {
+        self.prepare_for_publish()?;
         let (pack_writer, staged, touched_dirs, parents) = self.take_staged_linux();
         if pack_writer.is_none() && staged.is_empty() {
             return Ok(());
@@ -237,6 +270,7 @@ impl<'a> FsStoreBatch<'a> {
     /// or [`PublishedLooseBatch::sync_targeted`] if it returns `ENOSYS`/`EPERM`.
     #[cfg(target_os = "linux")]
     pub fn publish_without_sync(self) -> Result<PublishedLooseBatch, KernelError> {
+        self.prepare_for_publish()?;
         let (pack_writer, staged, touched_dirs, parents) = self.take_staged_linux();
         publish_without_sync_linux(self.store, pack_writer, staged, touched_dirs, parents)
     }
@@ -262,6 +296,7 @@ impl<'a> FsStoreBatch<'a> {
         E: From<KernelError>,
         F: FnOnce() -> Result<(), E>,
     {
+        self.prepare_for_publish().map_err(E::from)?;
         let (pack_writer, staged, touched_dirs, parents) = self.take_staged_linux();
         if pack_writer.is_none() && staged.is_empty() && !has_extra {
             return Ok(true);
@@ -298,6 +333,7 @@ impl<'a> FsStoreBatch<'a> {
         E: From<KernelError>,
         F: FnOnce() -> Result<(), E>,
     {
+        self.prepare_for_publish().map_err(E::from)?;
         let (pack_writer, staged, touched_dirs, parents) = self.take_staged_linux();
         let finalized = match pack_writer {
             Some(pw) => match pw.finalize_and_rename_pack(false) {
@@ -341,6 +377,7 @@ impl<'a> FsStoreBatch<'a> {
         F1: FnOnce() -> Result<(), E>,
         F2: FnOnce() -> Result<(), E>,
     {
+        self.prepare_for_publish().map_err(E::from)?;
         let (pack_writer, staged, touched_dirs, parents) = self.take_staged_linux();
         finish_two_phase_same_mount_linux(
             self.store,
@@ -363,32 +400,8 @@ impl<'a> FsStoreBatch<'a> {
     /// the stored objects.
     #[cfg(not(target_os = "linux"))]
     pub fn finish(self) -> Result<(), KernelError> {
-        let pack_writer = {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            state.pack_writer.take()
-        };
-        publish_pack_writer(self.store, pack_writer)?;
-        self.flush_staged()?;
-        let (dirs, mut parents, published_count, published_bytes) = {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            (
-                state.touched_dirs.drain().collect::<Vec<_>>(),
-                state.created_parents.drain().collect::<Vec<_>>(),
-                state.published_loose_count,
-                state.published_loose_bytes,
-            )
-        };
-
-        sync_dirs(dirs)?;
-        // Sync lazily created directory parents deepest-first so each new
-        // subdirectory entry is durable in its parent after its own entries.
-        parents.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
-        for parent in &parents {
-            sync_dir(parent)?;
-        }
-        self.store
-            .record_loose_objects_added(published_count, published_bytes);
-        Ok(())
+        self.prepare_for_publish()?;
+        self.finish_non_linux()
     }
 
     pub(super) fn stage_prepared_with_options(
@@ -408,12 +421,7 @@ impl<'a> FsStoreBatch<'a> {
             if state.staged_paths.contains_key(&id) {
                 return Ok(id);
             }
-            if !force_loose
-                && state
-                    .pack_writer
-                    .as_ref()
-                    .is_some_and(|pw| pw.contains(&id))
-            {
+            if !force_loose && state.contains_staged_or_packed(&id) {
                 return Ok(id);
             }
             (
@@ -463,7 +471,6 @@ impl<'a> FsStoreBatch<'a> {
             return Ok(id);
         }
 
-        let raw_len = u64::try_from(encoded.len()).unwrap_or(u64::MAX);
         if !force_loose
             && !replacing_corrupt_loose
             && try_stage_single_direct_pack(
@@ -479,207 +486,16 @@ impl<'a> FsStoreBatch<'a> {
             return Ok(id);
         }
 
-        let mut created_parents = HashSet::new();
-        if !dir_existed {
-            record_missing_parents(&dir, &mut created_parents)?;
-            fs::create_dir_all(&dir)?;
-        }
-
-        let (temp, mut file) = create_temp(&dir)?;
-        #[cfg(debug_assertions)]
-        stage_write_hook::run();
-        let disk_bytes = super::loose::encode_loose_bytes(encoded);
-        if let Err(e) = file.write_all(&disk_bytes) {
-            drop(file);
-            let _ = fs::remove_file(&temp);
-            return Err(e.into());
-        }
-
-        let encoded_len = u64::try_from(disk_bytes.len()).unwrap_or(u64::MAX);
-        #[cfg(target_os = "linux")]
-        {
-            let mut files_to_drop = Vec::new();
-            let mut duplicate_temp: Option<PathBuf> = None;
-            {
-                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                if loaded_snapshot && state.pack_snapshot.is_none() {
-                    state.pack_snapshot = Some(pack_snapshot);
-                }
-                state.missing_dirs.remove(&dir);
-                state.known_dirs.insert(dir.clone());
-                state.created_parents.extend(created_parents);
-                if state.staged_paths.contains_key(&id) {
-                    files_to_drop.push(file);
-                    duplicate_temp = Some(temp);
-                } else {
-                    let next_len = state.staged.len().saturating_add(1);
-                    let retained_file = if next_len < LINUX_SYNCFS_THRESHOLD {
-                        Some(file)
-                    } else {
-                        files_to_drop.push(file);
-                        if next_len == LINUX_SYNCFS_THRESHOLD {
-                            for item in &mut state.staged {
-                                if let Some(retained) = item.file.take() {
-                                    files_to_drop.push(retained);
-                                }
-                            }
-                        }
-                        None
-                    };
-                    state.staged_paths.insert(id.clone(), temp.clone());
-                    if !force_loose {
-                        state.staged_raw_bytes = state.staged_raw_bytes.saturating_add(raw_len);
-                    }
-                    state.staged.push(StagedWrite {
-                        id: id.clone(),
-                        temp,
-                        target,
-                        dir,
-                        len: encoded_len,
-                        raw_len,
-                        file: retained_file,
-                        preserve_loose: force_loose,
-                    });
-                }
-            }
-            drop(files_to_drop);
-            if let Some(dup) = duplicate_temp {
-                let _ = fs::remove_file(&dup);
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let mut duplicate: Option<(File, PathBuf)> = None;
-            let should_flush = {
-                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                if loaded_snapshot && state.pack_snapshot.is_none() {
-                    state.pack_snapshot = Some(pack_snapshot);
-                }
-                state.missing_dirs.remove(&dir);
-                state.known_dirs.insert(dir.clone());
-                state.created_parents.extend(created_parents);
-                if state.staged_paths.contains_key(&id) {
-                    duplicate = Some((file, temp));
-                    false
-                } else {
-                    state.staged_paths.insert(id.clone(), temp.clone());
-                    if !force_loose {
-                        state.staged_raw_bytes = state.staged_raw_bytes.saturating_add(raw_len);
-                    }
-                    state.staged.push(StagedWrite {
-                        id: id.clone(),
-                        temp,
-                        target,
-                        dir,
-                        len: encoded_len,
-                        raw_len,
-                        file: Some(file),
-                        preserve_loose: force_loose,
-                    });
-                    state.staged.len() >= BATCH_CHUNK_SIZE
-                }
-            };
-            if let Some((dup_file, dup_temp)) = duplicate {
-                drop(dup_file);
-                let _ = fs::remove_file(&dup_temp);
-            } else if should_flush {
-                self.flush_staged()?;
-            }
-        }
+        self.stage_loose_to_disk(
+            id.clone(),
+            target,
+            dir,
+            dir_existed,
+            encoded,
+            force_loose,
+            loaded_snapshot.then_some(pack_snapshot),
+        )?;
         Ok(id)
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn flush_staged(&self) -> io::Result<()> {
-        let mut staged = {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if state.staged.is_empty() {
-                return Ok(());
-            }
-            std::mem::take(&mut state.staged)
-        };
-
-        let sync_tasks: Vec<FsSyncTask> = staged
-            .iter_mut()
-            .filter_map(|item| item.file.take().map(FsSyncTask::File))
-            .collect();
-        let sync_result = run_fs_sync_tasks(sync_tasks);
-
-        if let Err(e) = sync_result {
-            {
-                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                for item in &staged {
-                    if state.staged_paths.get(&item.id) == Some(&item.temp) {
-                        state.staged_paths.remove(&item.id);
-                    }
-                }
-            }
-            for item in staged {
-                drop(item.file);
-                let _ = fs::remove_file(&item.temp);
-            }
-            return Err(e);
-        }
-
-        let mut touched_dirs = Vec::with_capacity(staged.len());
-        let mut flushed_keys = Vec::with_capacity(staged.len());
-        let mut published_count: u64 = 0;
-        let mut published_bytes: u64 = 0;
-        let mut iter = staged.into_iter();
-        while let Some(item) = iter.next() {
-            let StagedWrite {
-                id,
-                temp,
-                target,
-                dir,
-                len,
-                raw_len: _,
-                file,
-                preserve_loose: _,
-            } = item;
-            drop(file);
-            if let Err(e) = publish_immutable_object(&temp, &target) {
-                flushed_keys.push((id, temp));
-                let mut remaining_files = Vec::new();
-                for rest in iter {
-                    flushed_keys.push((rest.id, rest.temp.clone()));
-                    remaining_files.push((rest.file, rest.temp));
-                }
-                {
-                    let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                    state.touched_dirs.extend(touched_dirs);
-                    state.published_loose_count =
-                        state.published_loose_count.saturating_add(published_count);
-                    state.published_loose_bytes =
-                        state.published_loose_bytes.saturating_add(published_bytes);
-                    for (flushed_id, flushed_temp) in &flushed_keys {
-                        if state.staged_paths.get(flushed_id) == Some(flushed_temp) {
-                            state.staged_paths.remove(flushed_id);
-                        }
-                    }
-                }
-                for (rest_file, rest_temp) in remaining_files {
-                    drop(rest_file);
-                    let _ = fs::remove_file(&rest_temp);
-                }
-                return Err(e);
-            }
-            published_count = published_count.saturating_add(1);
-            published_bytes = published_bytes.saturating_add(len);
-            flushed_keys.push((id, temp));
-            touched_dirs.push(dir);
-        }
-
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.touched_dirs.extend(touched_dirs);
-        state.published_loose_count = state.published_loose_count.saturating_add(published_count);
-        state.published_loose_bytes = state.published_loose_bytes.saturating_add(published_bytes);
-        for (flushed_id, flushed_temp) in &flushed_keys {
-            if state.staged_paths.get(flushed_id) == Some(flushed_temp) {
-                state.staged_paths.remove(flushed_id);
-            }
-        }
-        Ok(())
     }
 }
 
@@ -689,6 +505,14 @@ impl Drop for FsStoreBatch<'_> {
         if let Some(pw) = state.pack_writer.take() {
             pw.abort();
         }
+        state.mem_staged.clear();
+        state.mem_staged_order.clear();
+        state.mem_staged_bytes = 0;
+        state.pack_pending.clear();
+        state.pack_pending_order.clear();
+        state.pack_pending_bytes = 0;
+        state.in_flight_pack.clear();
+        state.non_preserved_loose_count = 0;
         state.staged_paths.clear();
         for item in state.staged.drain(..) {
             drop(item.file);
@@ -777,9 +601,7 @@ impl ObjectStore for FsStoreBatch<'_> {
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
         {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if state.staged_paths.contains_key(id)
-                || state.pack_writer.as_ref().is_some_and(|pw| pw.contains(id))
-            {
+            if state.contains_staged_or_packed(id) {
                 return Ok(true);
             }
         }
@@ -867,10 +689,9 @@ impl ObjectStore for FsStoreBatch<'_> {
         let pack_snapshot = self.store.pack_cache.read_snapshot()?;
         let fetch = |(id, lookup): &(&ObjectId, StagedLookup)| {
             let owned_lookup = match lookup {
+                StagedLookup::InMemory(bytes) => StagedLookup::InMemory(Arc::clone(bytes)),
                 StagedLookup::Loose(p) => StagedLookup::Loose(p.clone()),
-                StagedLookup::Packed(pack, hit) => {
-                    StagedLookup::Packed(std::sync::Arc::clone(pack), *hit)
-                }
+                StagedLookup::Packed(pack, hit) => StagedLookup::Packed(Arc::clone(pack), *hit),
                 StagedLookup::None => StagedLookup::None,
             };
             read_staged_or_store_lookup(self.store, id, owned_lookup, Some(&pack_snapshot))

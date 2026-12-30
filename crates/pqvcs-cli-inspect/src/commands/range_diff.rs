@@ -15,7 +15,10 @@ use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::diff::{diff_path_entries, FileDiff};
+use super::diff::{
+    diff_planned_entry, DiffChangeKind, DiffDetail, DiffOptions, DiffWhitespaceArgs, FileDiff,
+    PlannedDiffEntry, WhitespaceOptions,
+};
 use super::file_diff::diff_text_lines;
 use super::log::{warn_unreadable_key, Listing};
 use super::rev_order::{ensure_change_cached, order_oldest_first};
@@ -35,6 +38,7 @@ use crate::wc::tree::{EmptyDirs, TreeCache};
 mod render;
 mod summary;
 
+use self::summary::{normalize_revision_patch, patch_edit_cost};
 pub use self::summary::{summarize_compare, summarize_predecessors, RangeDiffSummary};
 
 #[cfg(test)]
@@ -64,6 +68,9 @@ pub struct RangeDiffArgs {
     /// Number of unchanged context lines around each unified diff hunk (defaults to `diff.context` or 3).
     #[arg(short = 'U', long = "context", value_name = "N")]
     pub context: Option<usize>,
+    /// Whitespace-ignoring diff flags.
+    #[command(flatten)]
+    pub(crate) whitespace: DiffWhitespaceArgs,
     /// Either `<RANGE1> <RANGE2>` or `<BASE> <REV1> <REV2>`.
     #[arg(value_name = "SPEC")]
     pub specs: Vec<String>,
@@ -247,6 +254,7 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
     };
 
     let effective_wc = repo.workspace_working_copy(&effective_view)?;
+    let whitespace = args.whitespace.into_options();
     let mut tree_cache = TreeCache::new(&overlay);
     let mut left_revs = Vec::with_capacity(left_ids.len());
     for id in &left_ids {
@@ -261,6 +269,7 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
             used_simulated,
             id,
             context,
+            whitespace,
         )?);
     }
 
@@ -277,6 +286,7 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
             used_simulated,
             id,
             context,
+            whitespace,
         )?);
     }
 
@@ -301,9 +311,16 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
         })
         .collect();
 
-    let raw_pairs = pair_revisions(&left_keys, &right_keys);
+    let raw_pairs = pair_revisions(&left_keys, &right_keys, whitespace);
     let include_patch = !args.no_patch;
-    let entries = build_entries(&left_revs, &right_revs, &raw_pairs, context, include_patch);
+    let entries = build_entries(
+        &left_revs,
+        &right_revs,
+        &raw_pairs,
+        context,
+        include_patch,
+        whitespace,
+    );
 
     if ctx.is_json() {
         return json::print_success_stream(ctx, "range-diff", |w| {
@@ -396,6 +413,7 @@ fn load_revision_data<S: ObjectStore>(
     used_simulated: bool,
     id: &ObjectId,
     context: usize,
+    whitespace: WhitespaceOptions,
 ) -> Result<RevisionData, CliError> {
     ensure_change_cached(store, id, changes)?;
     let change = changes
@@ -433,19 +451,36 @@ fn load_revision_data<S: ObjectStore>(
         None => tree_cache.diff_from_empty_with(&change.tree, EmptyDirs::Keep)?,
     };
 
+    let diff_options = DiffOptions {
+        context,
+        detail: DiffDetail::FullPatch,
+        whitespace: whitespace.mode,
+        ignore_blank_lines: whitespace.ignore_blank_lines,
+        ..DiffOptions::default()
+    };
     let mut diffs = Vec::with_capacity(tree_diff.len());
     for (path, entry) in &tree_diff {
         if entry.old == entry.new {
             continue;
         }
-        diffs.push(diff_path_entries(
-            store,
-            path,
-            entry.old.as_ref(),
-            entry.new.as_ref(),
-            context,
-            true,
-        )?);
+        let change_kind = match (&entry.old, &entry.new) {
+            (None, Some(_)) => DiffChangeKind::Added,
+            (Some(_), None) => DiffChangeKind::Deleted,
+            _ => DiffChangeKind::Modified,
+        };
+        let planned = PlannedDiffEntry {
+            path: path.clone(),
+            old_path: None,
+            similarity: None,
+            change: change_kind,
+            before: entry.old.clone(),
+            after: entry.new.clone(),
+        };
+        let diff = diff_planned_entry(store, &planned, diff_options)?;
+        if whitespace.is_active() && diff.is_empty_text_modification() {
+            continue;
+        }
+        diffs.push(diff);
     }
 
     let normalized_patch = normalize_revision_patch(&diffs);
@@ -462,70 +497,6 @@ fn load_revision_data<S: ObjectStore>(
     })
 }
 
-/// Concatenates per-file patches into one normalized patch string where hunk
-/// line-number headers (`@@ -a,b +c,d @@`) are normalized to `@@` so pure
-/// line-number shifts from rebasing compare equal.
-fn normalize_revision_patch(diffs: &[FileDiff]) -> String {
-    let mut out = String::new();
-    for entry in diffs {
-        let Some(patch) = &entry.patch else {
-            continue;
-        };
-        let trimmed = patch.strip_suffix('\n').unwrap_or(patch);
-        if patch.is_empty() {
-            continue;
-        }
-        for line in trimmed.split('\n') {
-            if line.starts_with("@@ ") && line.ends_with(" @@") {
-                out.push_str("@@\n");
-            } else {
-                out.push_str(line);
-                out.push('\n');
-            }
-        }
-    }
-    out
-}
-
-/// Filters out boilerplate diff lines (`@@`, `new/deleted file mode`,
-/// `--- /dev/null`, `+++ /dev/null`) when scoring patch similarity so two
-/// unrelated one-line file additions are not falsely paired on shared headers.
-fn similarity_lines(normalized_patch: &str) -> String {
-    let mut out = String::with_capacity(normalized_patch.len());
-    for line in normalized_patch.lines() {
-        if line == "@@"
-            || line == "--- /dev/null"
-            || line == "+++ /dev/null"
-            || line.starts_with("new file mode ")
-            || line.starts_with("deleted file mode ")
-            || line.starts_with("old mode ")
-            || line.starts_with("new mode ")
-        {
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
-}
-
-/// Computes the line edit cost `(edit_distance, total_lines)` between two
-/// normalized patches using Myers line diffing after stripping boilerplate
-/// header lines.
-fn patch_edit_cost(old_patch: &str, new_patch: &str) -> (usize, usize) {
-    let old_sig = similarity_lines(old_patch);
-    let new_sig = similarity_lines(new_patch);
-    let old_lines = old_sig.lines().count();
-    let new_lines = new_sig.lines().count();
-    let total = old_lines.saturating_add(new_lines);
-    if old_sig == new_sig {
-        return (0, total);
-    }
-    let td = diff_text_lines(old_sig.as_bytes(), new_sig.as_bytes(), 0);
-    let cost = td.insertions.saturating_add(td.deletions);
-    (cost, total)
-}
-
 /// Pairs revisions across `left` and `right` by `Change_ID` first, then falls
 /// back to patch similarity via [`diff_text_lines`] for unpaired or duplicated
 /// revisions, returning entries ordered naturally along `right` with removed
@@ -533,6 +504,7 @@ fn patch_edit_cost(old_patch: &str, new_patch: &str) -> (usize, usize) {
 fn pair_revisions(
     left: &[(ChangeId, &str, &[u8])],
     right: &[(ChangeId, &str, &[u8])],
+    whitespace: WhitespaceOptions,
 ) -> Vec<RawPair> {
     let mut left_used = vec![false; left.len()];
     let mut right_used = vec![false; right.len()];
@@ -577,7 +549,7 @@ fn pair_revisions(
             for &li in ls {
                 for &ri in rs {
                     if let (Some((_, lp, _)), Some((_, rp, _))) = (left.get(li), right.get(ri)) {
-                        let (cost, _) = patch_edit_cost(lp, rp);
+                        let (cost, _) = patch_edit_cost(lp, rp, whitespace);
                         candidates.push((cost, li, ri));
                     }
                 }
@@ -607,7 +579,7 @@ fn pair_revisions(
             if right_used.get(ri).copied().unwrap_or(true) {
                 continue;
             }
-            let (cost, total) = patch_edit_cost(lp, rp);
+            let (cost, total) = patch_edit_cost(lp, rp, whitespace);
             if total == 0 {
                 if ldesc == rdesc {
                     sim_candidates.push((0, li, ri));
@@ -694,6 +666,7 @@ fn build_entries(
     raw_pairs: &[RawPair],
     context: usize,
     include_patch: bool,
+    whitespace: WhitespaceOptions,
 ) -> Vec<RangeDiffEntry> {
     let mut entries = Vec::with_capacity(raw_pairs.len());
     for pair in raw_pairs {
@@ -702,22 +675,39 @@ fn build_entries(
                 let (Some(old), Some(new)) = (left.get(li), right.get(ri)) else {
                     continue;
                 };
-                let patch_equal = old.normalized_patch == new.normalized_patch;
+                let (patch_equal, interdiff) = if old.normalized_patch == new.normalized_patch {
+                    (true, None)
+                } else if whitespace.is_active() {
+                    let td = diff_text_lines(
+                        old.normalized_patch.as_bytes(),
+                        new.normalized_patch.as_bytes(),
+                        context,
+                        whitespace,
+                    );
+                    if td.hunks.is_empty() {
+                        (true, None)
+                    } else {
+                        (false, include_patch.then_some(td.hunks))
+                    }
+                } else {
+                    let interdiff = if include_patch {
+                        let td = diff_text_lines(
+                            old.normalized_patch.as_bytes(),
+                            new.normalized_patch.as_bytes(),
+                            context,
+                            whitespace,
+                        );
+                        Some(td.hunks)
+                    } else {
+                        None
+                    };
+                    (false, interdiff)
+                };
                 let desc_equal = old.change.description == new.change.description;
                 let status = if patch_equal && desc_equal {
                     PairStatus::Equal
                 } else {
                     PairStatus::Modified
-                };
-                let interdiff = if status == PairStatus::Modified && include_patch && !patch_equal {
-                    let td = diff_text_lines(
-                        old.normalized_patch.as_bytes(),
-                        new.normalized_patch.as_bytes(),
-                        context,
-                    );
-                    Some(td.hunks)
-                } else {
-                    None
                 };
                 let metadata_delta = Some(MetadataDelta {
                     change_id_changed: old.change.id != new.change.id,
