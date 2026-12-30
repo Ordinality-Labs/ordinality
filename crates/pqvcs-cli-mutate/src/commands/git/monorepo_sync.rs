@@ -249,8 +249,12 @@ pub(crate) fn hydrate_in_cone_promisor_tree(
         return Ok(tree_id.clone());
     }
     let skip_worktree: HashSet<Vec<u8>> = sparse_paths(&git, &cfg)?.into_iter().collect();
-    let entries =
-        collect_promisor_entries_in_tree(store, tree_id, |path| !skip_worktree.contains(path))?;
+    let entries = collect_promisor_entries_in_tree(
+        store,
+        tree_id,
+        |path| !skip_worktree.contains(path),
+        |_| true,
+    )?;
     if entries.is_empty() {
         return Ok(tree_id.clone());
     }
