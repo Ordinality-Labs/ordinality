@@ -4,7 +4,9 @@
 //! and `crate::vector_file`.
 
 use pqvcs_kernel::crypto::{KeyId, Profile, SigAlgorithm};
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::object::ObjectKind;
 use pqvcs_kernel::record::SignedHeader;
 
 use crate::reference::encoding::{object_id, Field};
@@ -65,6 +67,39 @@ pub fn check_reference(case: &Case, reference: &[u8]) {
             assert_eq!(digest_by_name(key, reference), case.one(key), "{}", case.id);
         }
     }
+}
+
+/// Checks an object's encoding and both Object_IDs against the case.
+pub fn check_encoding<T: Canonical + PartialEq + std::fmt::Debug>(case: &Case, value: &T) {
+    let encoding = case.one("encoding");
+    assert_eq!(
+        hex::encode(value.encode().unwrap()),
+        hex::encode(encoding),
+        "{}: encoding",
+        case.id
+    );
+    assert_eq!(&T::decode(encoding).unwrap(), value, "{}: decode", case.id);
+    for (alg, key) in [
+        (HashAlgorithm::Sha384, "sha384"),
+        (HashAlgorithm::Sha512, "sha512"),
+    ] {
+        assert_eq!(
+            ObjectId::of(alg, value).unwrap().digest(),
+            case.one(key),
+            "{}: {key}",
+            case.id
+        );
+    }
+}
+
+/// Checks that `check_object` classifies the case's encoding as `kind`.
+pub fn check_object_kind(case: &Case, kind: ObjectKind) {
+    assert_eq!(
+        pqvcs_kernel::object::check_object(case.one("encoding")),
+        Ok(kind),
+        "{}: object kind",
+        case.id
+    );
 }
 
 pub fn header(case: &Case) -> SignedHeader {
