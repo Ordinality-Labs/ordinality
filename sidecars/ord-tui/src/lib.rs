@@ -4,16 +4,20 @@ pub mod app;
 mod app_modal_worker;
 pub mod app_mutations;
 mod app_nav;
+pub mod app_ops;
 mod app_remote;
 mod app_worker;
 pub mod client;
 mod client_args;
+pub mod client_ext;
 mod client_remote;
 #[cfg(test)]
 mod client_tests;
 pub mod graph;
 pub mod modal;
 pub mod model;
+mod model_blame;
+pub mod model_ext;
 mod model_oplog;
 pub mod model_remote;
 mod model_workspaces;
@@ -21,6 +25,7 @@ pub mod sanitize;
 #[cfg(test)]
 mod sanitize_tests;
 pub mod ui;
+mod ui_blame;
 mod ui_conflicts;
 pub mod ui_modals;
 mod ui_oplog;

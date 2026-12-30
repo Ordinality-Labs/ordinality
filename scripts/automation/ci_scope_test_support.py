@@ -182,7 +182,7 @@ def expected_check_outputs(
 
 _WORKSPACE_PR_FIXTURES: tuple[tuple[str, dict[str, str]], ...] = (
     ("sim_tests_only", {"crates/pqvcs-server-sim/tests/pr545.rs": "// change sim_tests_only\n"}),
-    ("sim_tests_plus_ci_scope_fails_closed", {"crates/pqvcs-server-sim/tests/pr545.rs": "// fc\n", "scripts/ci-scope.sh": "# fc\n"}),
+    ("sim_tests_plus_ci_scope_fails_closed", {"crates/pqvcs-server-sim/tests/pr545.rs": "// fc\n", "scripts/ci_scope_graph.py": "# fc\n"}),
     ("root_cargo_toml", {}),  # populated dynamically with root_cargo + "\n# touch\n"
     ("static_only", {"scripts/file-size-ratchet-baseline.json": "{}\n"}),
     ("static_plus_crate", {"scripts/file-size-ratchet-baseline.json": "{}\n", "crates/pqvcs-bench/src/lib.rs": "// bench\n"}),
@@ -843,14 +843,14 @@ elif "jobs" in payload:
     for job in jobs:
         if (job.get("status") or "") != "completed" or job.get("conclusion") not in ("success", "skipped", "neutral"):
             sys.stdout.write(f"{job.get('name') or ''}\\n")
-elif "files" in payload:
-    if endpoint.startswith("repos/") and "/compare/" in endpoint:
-        if os.environ.get("EVENT_NAME") == "push" and payload.get("status") != "ahead":
-            sys.exit(0)
-        for item in payload.get("files") or []:
-            sys.stdout.write(
-                f"{item.get('filename') or ''}\\t{item.get('previous_filename') or ''}\\n"
-            )
+elif endpoint.startswith("repos/") and "/compare/" in endpoint:
+    status, files, commits = payload.get("status") or "", payload.get("files") or [], payload.get("commits") or []
+    bkey = "base_commit" if os.environ.get("EVENT_NAME") == "push" else "merge_base_commit"
+    btree = (((payload.get(bkey) or {}).get("commit") or {}).get("tree") or {}).get("sha") or ""
+    htree = (((commits[-1] if commits else {}).get("commit") or {}).get("tree") or {}).get("sha") or ""
+    sys.stdout.write(f"__META__|{status}|{len(files)}|{btree}|{htree}\\n")
+    if os.environ.get("EVENT_NAME") != "push" or status == "ahead":
+        sys.stdout.writelines(f"{i.get('filename') or ''}\\t{i.get('previous_filename') or ''}\\n" for i in files)
 """,
             encoding="utf-8",
         )

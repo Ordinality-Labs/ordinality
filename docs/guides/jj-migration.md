@@ -84,9 +84,11 @@ verify completely offline.
 
 | Jujutsu (`jj`) | Ordinality (`ord`) | Notes |
 | --- | --- | --- |
-| `jj bookmark list/create/set/rename/delete` | `ord branch <list\|create\|set\|rename\|delete>` | Synced with colocated Git `refs/heads/*`; `ord bookmark` is a built-in alias. `ord branch create --track <upstream>` configures upstream tracking on creation, and `ord branch rename` migrates colocated `.git/config` tracking (`ord undo` restores the signed branch name and `.ord/head`, but does not revert `.git/config` tracking edits). |
-| `jj bookmark track/untrack` | `ord branch track <upstream> [<branch>]` / `ord branch untrack [<branch>]` | Configures or clears `branch.<name>.remote` and `branch.<name>.merge` in colocated `.git/config` (outside the signed oplog; not reverted by `ord undo`). |
-| `jj edit <rev>` / `jj new <branch>` | `ord switch <branch-or-rev>` / `ord switch -c <name> --track <upstream>` | Switches working copy, `.ord/head`, and colocated Git `HEAD` (optionally configuring upstream tracking when creating a branch). |
+| `jj bookmark list/create/set/rename/delete` | `ord branch <list\|create\|set\|rename\|delete>` | Synced with colocated Git `refs/heads/*`; `ord bookmark` is a built-in alias. `ord branch create --track <upstream>` configures upstream tracking on creation, and `ord branch rename` migrates colocated `.git/config` tracking (both record local tracking transitions restored by `ord undo` and `ord redo`). |
+| `jj bookmark track/untrack` | `ord branch track <upstream> [<branch>]` / `ord branch untrack [<branch>]` | Configures or clears `branch.<name>.remote` and `branch.<name>.merge` in colocated `.git/config`, recording a signed branch operation and local tracking transition restored by `ord undo` and `ord redo`. |
+| `jj edit <rev>` | `ord edit <rev>` | Positions `@` directly on `<rev>` for in-place editing; subsequent working-copy snapshots rewrite `<rev>` and auto-replay descendants in one signed operation (refuses immutable revisions unless `--force`). |
+| `jj new <branch>` | `ord switch <branch-or-rev>` / `ord switch -c <name> --track <upstream>` | Switches working copy onto a new child change, updating `.ord/head` and colocated Git `HEAD` (optionally configuring upstream tracking when creating a branch). |
+| `jj next --edit` / `jj prev --edit` | `ord next --edit` / `ord prev --edit` | Steps directly onto the next or previous revision in a stack (combine with `--conflict --edit` to jump directly onto the next or previous conflicted revision). |
 | `jj squash` | `ord squash` | Folds changes from one revision into another. |
 | `jj absorb` | `ord absorb` | Conservatively folds unambiguous hunks into originating ancestor revisions. |
 | `jj fix` | `ord fix` | Formats matching files across mutable revisions in one signed operation. |
@@ -96,7 +98,7 @@ verify completely offline.
 | `jj duplicate <rev>` | `ord duplicate <rev>` | Copies revisions with new Change IDs onto an optional destination. |
 | `jj revert -r <rev>` | `ord revert <rev>` | Creates inverse commit(s) on the active branch without rewriting history (alias `backout`). |
 | `jj abandon <rev>` | `ord abandon <rev>` | Removes revisions from active history and reparents children. |
-| `jj resolve` | `ord resolve` | Inspects and resolves working-copy conflicts. |
+| `jj resolve` / `jj resolve -r <rev>` | `ord resolve` / `ord resolve -r <rev>` | Inspects and resolves conflicts interactively or non-interactively on `@` or any mutable revision (`-r <rev>` replays descendants in one signed operation). |
 | `jj workspace <add\|list\|forget\|update-stale>` | `ord workspace <add\|list\|forget\|update-stale>` | Manages linked working copies sharing one `.ord` store and signed oplog. |
 
 ### Operation log, Git bridge, and Ordinality-only commands

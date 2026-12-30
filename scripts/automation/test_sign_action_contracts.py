@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -124,6 +128,87 @@ class SignActionContractsTest(unittest.TestCase):
             "env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u PQVCS_OIDC_TOKEN",
             guard_block,
         )
+
+    def test_sign_action_deps_env_hash_reacts_to_compiler_env_and_missing_cargo_config(self) -> None:
+        if shutil.which("bash") is None or shutil.which("sha256sum") is None:
+            self.skipTest("bash and sha256sum required")
+        text = (_sign_action_dir() / "action.yml").read_text(encoding="utf-8")
+        steps = {step.name: step for step in extract_steps(text)}
+        cache_keys_step = steps.get("Resolve cache keys (opt-in)")
+        self.assertIsNotNone(cache_keys_step)
+        assert cache_keys_step is not None and cache_keys_step.run is not None
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir) / "repo"
+            action_dir = repo / "actions" / "sign"
+            action_dir.mkdir(parents=True)
+            (repo / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.100.1"\n', encoding="utf-8")
+            (repo / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
+            (repo / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            for crate in ("pqvcs-kernel", "pqvcs-keystore", "pqvcs-path-guard", "pqvcs-platform-signers", "pqvcs-sign"):
+                src = repo / "crates" / crate / "src"
+                src.mkdir(parents=True)
+                (repo / "crates" / crate / "Cargo.toml").write_text(f'[package]\nname = "{crate}"\n', encoding="utf-8")
+                (src / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+
+            runner_temp = Path(tmpdir) / "runner-temp"
+            runner_temp.mkdir()
+
+            def run_resolve(extra_env: dict[str, str] | None = None) -> str:
+                out_file = Path(tmpdir) / "github_output"
+                out_file.write_text("", encoding="utf-8")
+                env = {
+                    "PATH": os.environ.get("PATH", ""),
+                    "GITHUB_ACTION_PATH": str(action_dir),
+                    "GITHUB_OUTPUT": str(out_file),
+                    "RUNNER_TEMP": str(runner_temp),
+                    "RUNNER_OS": "Linux",
+                    "INPUT_BUILD_PROFILE": "release",
+                }
+                if extra_env:
+                    env.update(extra_env)
+                subprocess.run(
+                    ["bash", "-c", cache_keys_step.run],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                outputs = dict(
+                    line.split("=", 1)
+                    for line in out_file.read_text(encoding="utf-8").splitlines()
+                    if "=" in line
+                )
+                digest = outputs["deps-env-hash"]
+                self.assertRegex(digest, r"^[0-9a-f]{64}$")
+                return digest
+
+            # Missing .cargo/config.toml succeeds with empty sentinel.
+            without_config = run_resolve()
+
+            # Adding .cargo/config.toml changes deps-env-hash.
+            (repo / ".cargo").mkdir()
+            (repo / ".cargo" / "config.toml").write_text("[env]\nAWS_LC_SYS_NO_JITTER_ENTROPY = \"1\"\n", encoding="utf-8")
+            baseline = run_resolve()
+            self.assertNotEqual(baseline, without_config)
+            self.assertEqual(baseline, run_resolve())
+
+            # Mutating each tracked compiler env var changes deps-env-hash.
+            for env_override in (
+                {"RUSTFLAGS": "-C target-cpu=native"},
+                {"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-cpu=native"},
+                {"CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS": "-C link-arg=-fuse-ld=mold"},
+                {"RUSTC_WRAPPER": "sccache"},
+                {"CARGO_BUILD_RUSTC_WRAPPER": "sccache"},
+                {"AWS_LC_SYS_STATIC": "1"},
+                {"AWS_LC_SYS_NO_JITTER_ENTROPY": "0"},
+            ):
+                with self.subTest(env_override=env_override):
+                    self.assertNotEqual(run_resolve(env_override), baseline)
+
+            # Mutating Cargo.toml changes deps-env-hash.
+            (repo / "Cargo.toml").write_text("[workspace]\n[profile.release]\nlto = \"thin\"\n", encoding="utf-8")
+            self.assertNotEqual(run_resolve(), baseline)
 
 
 if __name__ == "__main__":

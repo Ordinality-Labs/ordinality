@@ -23,7 +23,7 @@ use crate::error::CliError;
 use crate::keys::delegation_path;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
-use crate::term::{format_utc_time, Style};
+use crate::term::format_utc_time;
 use crate::wc::tree::TreeCache;
 
 /// Graph connector and glyph style for `ord log`.
@@ -50,7 +50,7 @@ pub enum LogFormat {
     Html,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ChangeStatus {
     Added,
     Modified,
@@ -586,63 +586,12 @@ impl<S: ObjectStore> ObjectStore for CachedReadStore<'_, S> {
     }
 }
 
-/// Computes read-only unified diff lines for `change` compared against its
-/// first parent (or an empty tree for root revisions), optionally filtered by
-/// `path_filters`.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn revision_patch_lines(
-    repo: &Repo,
-    store: &dyn ObjectStore,
-    change: &Change,
-    changes: &mut HashMap<ObjectId, Change>,
-    path_filters: &[Vec<u8>],
-    find_renames: Option<u8>,
-    style: Style,
-    patch_mode: super::super::diff::PatchRenderMode,
-) -> Result<Vec<String>, CliError> {
-    let parent_tree = if let Some(parent_id) = change.parents.first() {
-        let tree = if let Some(parent) = changes.get(parent_id) {
-            parent.tree.clone()
-        } else {
-            let bytes = store.get(parent_id)?;
-            let parent = Change::decode(&bytes).map_err(KernelError::from)?;
-            let tree = parent.tree.clone();
-            changes.insert(parent_id.clone(), parent);
-            tree
-        };
-        if tree == change.tree {
-            return Ok(Vec::new());
-        }
-        Some(tree)
-    } else {
-        None
-    };
-
-    let diffs = super::super::diff::compute_tree_diffs(
-        store,
-        parent_tree.as_ref(),
-        &change.tree,
-        path_filters,
-        repo.config().name_folding(),
-        super::super::diff::DiffOptions {
-            find_renames,
-            ..super::super::diff::DiffOptions::default()
-        },
-    )?;
-    if diffs.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut rendered = String::new();
-    super::super::diff::render_patches_styled(&mut rendered, &diffs, style, patch_mode);
-    Ok(rendered.lines().map(str::to_owned).collect())
-}
-
 /// Largest Delegation file read. A composite Delegation is about 6 KB.
 const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
 
 /// The decoded [`DelegationRecord`] in `.ord/runs/<run>/delegation`, only if
 /// its Entry_ID is `named`, the Delegation the Operation says it ran under.
-fn read_delegation_record(repo: &Repo, run: &[u8], named: &[u8]) -> Option<DelegationRecord> {
+pub(crate) fn read_delegation(repo: &Repo, run: &[u8], named: &[u8]) -> Option<DelegationRecord> {
     let run: [u8; 16] = run.try_into().ok()?;
     let BoundedFile::Bytes(bytes) = regular_file::read_bounded_following_symlinks(
         &delegation_path(repo, &run),
@@ -665,7 +614,7 @@ fn read_delegation_record(repo: &Repo, run: &[u8], named: &[u8]) -> Option<Deleg
 /// The workload ID in `.ord/runs/<run>/delegation`, only if its Entry_ID is
 /// `named`, the Delegation the Operation says it ran under.
 pub(crate) fn read_workload(repo: &Repo, run: &[u8], named: &[u8]) -> Option<Vec<u8>> {
-    Some(read_delegation_record(repo, run, named)?.workload)
+    Some(read_delegation(repo, run, named)?.workload)
 }
 
 #[cfg(test)]

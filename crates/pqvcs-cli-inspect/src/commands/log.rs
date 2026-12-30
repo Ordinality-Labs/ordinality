@@ -37,7 +37,7 @@ use pqvcs_kernel::{store::ObjectStore, KernelError};
 use pqvcs_kernel_store::FsStore;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
 
-use super::diff::PatchRenderMode;
+use super::diff::{DiffWhitespaceArgs, PatchRenderMode, WhitespaceOptions};
 #[cfg(test)]
 use super::log_graph::GraphStyle;
 use super::log_graph::{self, GraphNode, RenderOptions};
@@ -45,12 +45,12 @@ use super::sig_verify::{render_trust_and_sig_suffix, OpSigVerifier};
 use super::tree_path;
 use super::RunContext;
 use crate::diff_search::DiffFilter;
-use crate::display::{escape, utf8_or_escape};
+use crate::display::escape;
 use crate::error::CliError;
 use crate::ops::{IndexedOp, OpIndex};
 use crate::prefs::{LogTemplate, PrefKey};
 use crate::repo::{LockMode, Repo};
-use crate::revset::{self, DateBound, RevsetContext};
+use crate::revset::{self, DateBound};
 use crate::term::{
     format_timestamp, format_utc_time, shortest_unique_prefixes, Presentation, Style,
     MIN_UNIQUE_PREFIX,
@@ -71,7 +71,6 @@ use line_range::{
 };
 use template::LOG_AFTER_HELP;
 
-pub(crate) use format::read_workload;
 pub(super) use format::{
     classify_node, collect_conflicts, empty_format_output, render_export_format,
     render_git_operation, resolve_render_options, ExportInput, GitOperationInfo,
@@ -80,6 +79,7 @@ use format::{
     collect_html_export_files, collect_log_ref_maps, normalize_op_type, render_local_operation,
     ChangeStatus, LogRefMaps, ObservedIdentity,
 };
+pub(crate) use format::{read_delegation, read_workload};
 pub use format::{GraphStyleArg, LogFormat};
 
 pub(crate) use crate::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
@@ -94,7 +94,10 @@ pub struct LogArgs {
     #[arg(short = 'n')]
     pub count: Option<u64>,
     /// List Operations instead of Revisions.
-    #[arg(long)]
+    #[arg(
+        long,
+        conflicts_with_all = ["ignore_all_space", "ignore_space_change", "ignore_blank_lines"]
+    )]
     pub ops: bool,
     /// Revision or revset expression to list (defaults to `@`).
     #[arg(
@@ -190,6 +193,9 @@ pub struct LogArgs {
     /// Cryptographically verify each revision's creator operation signature and agent delegation chain.
     #[arg(long = "show-signature", conflicts_with = "ops")]
     pub show_signature: bool,
+    /// Whitespace-ignoring diff flags.
+    #[command(flatten)]
+    pub(crate) whitespace: DiffWhitespaceArgs,
     /// Show only revisions where at least one of these paths changed.
     #[arg(value_name = "PATH", conflicts_with = "ops")]
     pub paths: Vec<PathBuf>,
@@ -203,6 +209,11 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() && args.format != LogFormat::Text {
         return Err(CliError::InvalidUsage(
             "--json cannot be combined with non-text --format".to_owned(),
+        ));
+    }
+    if args.ops && args.whitespace.is_active() {
+        return Err(CliError::InvalidUsage(
+            "whitespace-ignore flags cannot be combined with --ops".to_owned(),
         ));
     }
     validate_line_range_args(args)?;
@@ -327,6 +338,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         patch: args.patch,
         no_patch: args.no_patch,
         patch_mode,
+        whitespace: args.whitespace.into_options(),
         reverse: args.reverse,
         follow: args.follow,
         find_renames: args.find_renames,
@@ -359,6 +371,7 @@ struct RevisionQuery<'a> {
     patch: bool,
     no_patch: bool,
     patch_mode: PatchRenderMode,
+    whitespace: WhitespaceOptions,
     reverse: bool,
     follow: bool,
     find_renames: Option<u8>,
@@ -447,8 +460,8 @@ pub(crate) fn print_paged(text: &str, ctx: &RunContext) -> Result<(), CliError> 
     ctx.print_paged(text)
 }
 
-struct OperationDetails {
-    delegation: Option<Vec<u8>>,
+pub(crate) struct OperationDetails {
+    pub(crate) delegation: Option<Vec<u8>>,
     outputs: Vec<ObjectId>,
 }
 
@@ -461,11 +474,11 @@ enum MappingReaderState {
 /// A repository opened for listing: the replayed Operation_Log, plus lazily
 /// loaded per-operation details (Delegation and outputs) fetched on demand.
 pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
-    repo: &'a Repo,
+    pub(crate) repo: &'a Repo,
     pub(crate) store: &'a S,
     pub(crate) idx: &'a OpIndex,
     /// This computer's Device_Key, when it has one.
-    you: Option<KeyId>,
+    pub(crate) you: Option<KeyId>,
     /// Merged user-global and repo-local signer labels and trust state.
     trust: TrustStore,
     /// Lazy per-operation cryptographic verifier used when `--show-signature` is enabled.
@@ -566,26 +579,26 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
     /// Loads and caches the Delegation Entry_ID and outputs for the operation
     /// at `position` on demand.
-    fn operation_details(&mut self, position: usize) -> Result<&OperationDetails, CliError> {
-        if !self.details.contains_key(&position) {
+    pub(crate) fn operation_details(&mut self, pos: usize) -> Result<&OperationDetails, CliError> {
+        if !self.details.contains_key(&pos) {
             let corrupt = || KernelError::Corrupt {
-                index: u64::try_from(position).unwrap_or(u64::MAX),
+                index: u64::try_from(pos).unwrap_or(u64::MAX),
             };
-            let record = self.idx.operation(position).map_err(|err| match err {
+            let record = self.idx.operation(pos).map_err(|err| match err {
                 KernelError::Io(source) => CliError::Kernel(KernelError::Io(source)),
                 _ => corrupt().into(),
             })?;
             self.details.insert(
-                position,
+                pos,
                 OperationDetails {
                     delegation: record.delegation,
                     outputs: record.outputs,
                 },
             );
         }
-        self.details.get(&position).ok_or_else(|| {
+        self.details.get(&pos).ok_or_else(|| {
             KernelError::Corrupt {
-                index: u64::try_from(position).unwrap_or(u64::MAX),
+                index: u64::try_from(pos).unwrap_or(u64::MAX),
             }
             .into()
         })
@@ -1140,38 +1153,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     pub(crate) fn change(&self, id: &ObjectId) -> Result<Change, CliError> {
         let bytes = self.store.get(id)?;
         Ok(Change::decode(&bytes).map_err(KernelError::from)?)
-    }
-}
-
-impl<S: ObjectStore> RevsetContext for Listing<'_, S> {
-    fn author_fields(&mut self, id: &ObjectId) -> Result<Vec<String>, CliError> {
-        let signer = self.revision_signer(id);
-        let mut fields = vec![signer];
-        if let Some(identity) = self.observed_identity(id)? {
-            fields.push(utf8_or_escape(&identity.author).into_owned());
-        }
-        Ok(fields)
-    }
-
-    fn is_mine(&mut self, id: &ObjectId) -> Result<bool, CliError> {
-        let Some(op) = self.idx.creator(id) else {
-            return Ok(false);
-        };
-        Ok(op.run.is_none() && self.you.as_ref() == Some(&op.signer))
-    }
-
-    fn agent_fields(&mut self, id: &ObjectId) -> Result<Option<Vec<String>>, CliError> {
-        let Some(op) = self.idx.creator(id) else {
-            return Ok(None);
-        };
-        let Some(run) = op.run.clone() else {
-            return Ok(None);
-        };
-        let mut fields = vec![hex::encode(&run), self.signer(op)];
-        if let Some(workload) = self.workload(op, &run) {
-            fields.push(utf8_or_escape(&workload).into_owned());
-        }
-        Ok(Some(fields))
     }
 }
 

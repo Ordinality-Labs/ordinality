@@ -8,7 +8,7 @@
 #   scripts/check.sh --ci-static [--scope-linux-rust <true|false>] [--scope-fault <true|false>] [--scope-no-default <true|false>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-doctests [features]
 #   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|ProductionRefusals|E5> [--archive-file <path>] [--test-list-json <path>] [--evidence-dir <dir>] [--active-units-file <path>] [features]
-#   scripts/check.sh --ci-shard <1-2> [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
+#   scripts/check.sh --ci-shard <1-N> [--ci-shard-count <N>] [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
 #
 #   features         extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   --with-debuginfo opt back into line-tables-only debuginfo (overrides CI default debug=0; local runs inherit Cargo.toml)
@@ -17,7 +17,7 @@
 #   --ci-static      run Linux CI static checks, hosted-client unit tests, experiment-2 selftest, signing action tests, and cargo-deny
 #   --ci-doctests    run workspace doctests (cargo test --doc) for doctest-enabled crates
 #   --ci-lane        run a single Linux CI secondary lane (NoDefaultBackend, FaultInjection, ProductionRefusals, or E5)
-#   --ci-shard       run a Linux CI shard (1-2) of DefaultWorkspace using duration-weighted sharding
+#   --ci-shard       run a Linux CI shard (1-N) of DefaultWorkspace using duration-weighted sharding (--ci-shard-count / ORD_LINUX_SHARD_COUNT, default 4)
 #   --archive-file   path to the nextest .tar.zst archive for --ci-build, --ci-shard, --ci-lane ProductionRefusals, or --ci-lane E5
 #   --test-list-json path to the precomputed nextest list JSON for --ci-build, --ci-shard, or --ci-lane ProductionRefusals
 #   --firewall-graph-json path to the precomputed Cargo.lock-bound firewall graph JSON for --ci-build or --ci-shard
@@ -46,7 +46,7 @@ ci_build=
 ci_static=
 ci_doctests=
 ci_lane=
-ci_shard=
+ci_shard=; ci_shard_count="${ORD_LINUX_SHARD_COUNT:-4}"; ci_shard_count_set=0
 archive_file=
 test_list_json=
 firewall_graph_json=
@@ -114,10 +114,10 @@ else
                 ci_lane="${1#--ci-lane=}"
                 shift
                 ;;
-            --ci-shard)
-                if [[ $# -lt 2 || -z "${2:-}" ]]; then echo "--ci-shard requires a shard index from 1 to 2." >&2; exit 2; fi
-                ci_shard="$2"; shift 2 ;;
+            --ci-shard) [[ $# -lt 2 || -z "${2:-}" ]] && { echo "--ci-shard requires a positive shard index." >&2; exit 2; }; ci_shard="$2"; shift 2 ;;
             --ci-shard=*) ci_shard="${1#--ci-shard=}"; shift ;;
+            --ci-shard-count) [[ $# -lt 2 || -z "${2:-}" ]] && { echo "--ci-shard-count requires a positive integer." >&2; exit 2; }; ci_shard_count="$2"; ci_shard_count_set=1; shift 2 ;;
+            --ci-shard-count=*) ci_shard_count="${1#--ci-shard-count=}"; ci_shard_count_set=1; shift ;;
             --archive-file)
                 if [[ $# -lt 2 || -z "${2:-}" ]]; then echo "--archive-file requires a path." >&2; exit 2; fi
                 archive_file="$(resolve_path "$2")"; shift 2 ;;
@@ -248,25 +248,25 @@ if [[ -n "$ci_lane" ]]; then
             ;;
     esac
 fi
+if [[ "$ci_shard_count_set" -eq 1 && -z "$ci_shard" ]]; then
+    echo "--ci-shard-count requires --ci-shard." >&2; exit 2
+fi
 if [[ -n "$ci_shard" ]]; then
-    case "$ci_shard" in
-        1|2) ;;
-        *)
-            echo "Invalid --ci-shard value '$ci_shard'; expected 1 or 2." >&2
-            exit 2
-            ;;
-    esac
+    if [[ ! "$ci_shard_count" =~ ^[1-9][0-9]*$ ]]; then echo "Invalid --ci-shard-count / ORD_LINUX_SHARD_COUNT value '$ci_shard_count'; expected positive integer." >&2; exit 2; fi
+    if [[ ! "$ci_shard" =~ ^[1-9][0-9]*$ ]] || (( ci_shard < 1 || ci_shard > ci_shard_count )); then
+        echo "Invalid --ci-shard value '$ci_shard'; expected integer between 1 and ${ci_shard_count}." >&2; exit 2
+    fi
 fi
 if [[ -n "$archive_file" && -z "$ci_build" && -z "$ci_shard" && "$ci_lane" != "E5" && "$ci_lane" != "ProductionRefusals" ]]; then
-    echo "--archive-file requires --ci-build, --ci-shard <1-2>, --ci-lane ProductionRefusals, or --ci-lane E5." >&2
+    echo "--archive-file requires --ci-build, --ci-shard <1-N>, --ci-lane ProductionRefusals, or --ci-lane E5." >&2
     exit 2
 fi
 if [[ -n "$test_list_json" && -z "$ci_build" && -z "$ci_shard" && "$ci_lane" != "ProductionRefusals" ]]; then
-    echo "--test-list-json requires --ci-build, --ci-shard <1-2>, or --ci-lane ProductionRefusals." >&2
+    echo "--test-list-json requires --ci-build, --ci-shard <1-N>, or --ci-lane ProductionRefusals." >&2
     exit 2
 fi
 if [[ -n "$firewall_graph_json" && -z "$ci_build" && -z "$ci_shard" ]]; then
-    echo "--firewall-graph-json requires --ci-build or --ci-shard <1-2>." >&2
+    echo "--firewall-graph-json requires --ci-build or --ci-shard <1-N>." >&2
     exit 2
 fi
 if [[ -n "$ci_build" && -z "$archive_file" ]]; then
@@ -283,7 +283,7 @@ if [[ "$ci_static_scope_linux_rust_set" -eq 1 && "$ci_static_scope_linux_rust" !
     exit 2
 fi
 if [[ -n "$evidence_dir" && -z "$ci_shard" && "$ci_lane" != "NoDefaultBackend" && "$ci_lane" != "FaultInjection" && "$ci_lane" != "ProductionRefusals" ]]; then
-    echo "--evidence-dir requires --ci-shard <1-2> or --ci-lane <NoDefaultBackend|FaultInjection|ProductionRefusals>." >&2
+    echo "--evidence-dir requires --ci-shard <1-N> or --ci-lane <NoDefaultBackend|FaultInjection|ProductionRefusals>." >&2
     exit 2
 fi
 
@@ -1128,33 +1128,22 @@ if [[ -n "$ci_lane" ]]; then
         fi
     elif [[ "$ci_lane" == "ProductionRefusals" ]]; then
         target_evidence_dir="${evidence_dir:-${PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR:-}}"
-        if [[ -z "$target_evidence_dir" ]]; then
-            echo "--ci-lane ProductionRefusals requires --evidence-dir <dir> or PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR." >&2
-            exit 2
-        fi
+        if [[ -z "$target_evidence_dir" ]]; then echo "--ci-lane ProductionRefusals requires --evidence-dir <dir> or PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR." >&2; exit 2; fi
         test_list_args=()
         if [[ -n "$test_list_json" ]]; then
-            if [[ ! -f "$test_list_json" ]]; then
-                echo "Precomputed nextest list not found: $test_list_json" >&2
-                exit 1
-            fi
+            [[ -f "$test_list_json" ]] || { echo "Precomputed nextest list not found: $test_list_json" >&2; exit 1; }
             test_list_args=(--test-list-json "$test_list_json")
         fi
+        archive_args=()
         if [[ -n "$archive_file" ]]; then
-            if [[ ! -f "$archive_file" ]]; then
-                echo "Nextest archive not found: $archive_file" >&2
-                exit 1
-            fi
+            [[ -f "$archive_file" ]] || { echo "Nextest archive not found: $archive_file" >&2; exit 1; }
             extract_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
             extract_dir="$(mktemp -d "${extract_base%/}/nextest-extract-XXXXXX")"
             trap 'rm -rf "$extract_dir"' EXIT
-            step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals --archive-file "$archive_file" --extract-to "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --write-evidence "$target_evidence_dir"
-        else
-            step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals ${test_list_args[@]+"${test_list_args[@]}"} --write-evidence "$target_evidence_dir"
+            archive_args=(--archive-file "$archive_file" --extract-to "$extract_dir")
         fi
-        if [[ -n "${EVIDENCE_GATE_ARTIFACTS:-}" ]]; then
-            step "evidence-only gate artifact validation" bash scripts/evidence-gate.sh "$EVIDENCE_GATE_ARTIFACTS"
-        fi
+        step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals ${archive_args[@]+"${archive_args[@]}"} ${test_list_args[@]+"${test_list_args[@]}"} --write-evidence "$target_evidence_dir"
+        if [[ -n "${EVIDENCE_GATE_ARTIFACTS:-}" ]]; then step "evidence-only gate artifact validation" bash scripts/evidence-gate.sh "$EVIDENCE_GATE_ARTIFACTS"; fi
     else
         target_evidence_dir="${evidence_dir:-${PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR:-}}"
         if [[ -z "$target_evidence_dir" ]]; then
@@ -1232,11 +1221,17 @@ if [[ -n "$ci_shard" ]]; then
     shard_weights_file="${ORD_LINUX_SHARD_WEIGHTS_FILE:-.config/linux-shard-weights.json}"
     shard_weights_args=(--shard-weights "$shard_weights_file")
     if [[ -n "$archive_file" ]]; then
-        step "feature qualification lane (DefaultWorkspace shard $ci_shard/2)" run_qualification_adapter --lane DefaultWorkspace --archive-file "$archive_file" --extract-to "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "weighted:${ci_shard}/2" "${shard_weights_args[@]}" --write-evidence "$target_evidence_dir"
+        step "feature qualification lane (DefaultWorkspace shard ${ci_shard}/${ci_shard_count})" run_qualification_adapter --lane DefaultWorkspace --archive-file "$archive_file" --extract-to "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "weighted:${ci_shard}/${ci_shard_count}" "${shard_weights_args[@]}" --write-evidence "$target_evidence_dir"
     else
-        step "feature qualification lane (DefaultWorkspace shard $ci_shard/2)" run_qualification_adapter --lane DefaultWorkspace ${test_list_args[@]+"${test_list_args[@]}"} --partition "weighted:${ci_shard}/2" "${shard_weights_args[@]}" --write-evidence "$target_evidence_dir"
+        step "feature qualification lane (DefaultWorkspace shard ${ci_shard}/${ci_shard_count})" run_qualification_adapter --lane DefaultWorkspace ${test_list_args[@]+"${test_list_args[@]}"} --partition "weighted:${ci_shard}/${ci_shard_count}" "${shard_weights_args[@]}" --write-evidence "$target_evidence_dir"
     fi
-    printf '\033[32mLinux CI shard %s/2 checks passed.\033[0m\n' "$ci_shard"
+    if [[ "$ci_shard" == "1" ]]; then
+        refusal_archive_args=()
+        if [[ -n "$archive_file" ]]; then refusal_archive_args=(--extracted-archive-dir "$extract_dir"); fi
+        step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals ${refusal_archive_args[@]+"${refusal_archive_args[@]}"} ${test_list_args[@]+"${test_list_args[@]}"} --write-evidence "$target_evidence_dir"
+        if [[ -n "${EVIDENCE_GATE_ARTIFACTS:-}" ]]; then step "evidence-only gate artifact validation" bash scripts/evidence-gate.sh "$EVIDENCE_GATE_ARTIFACTS"; fi
+    fi
+    printf '\033[32mLinux CI shard %s/%s checks passed.\033[0m\n' "$ci_shard" "$ci_shard_count"
     exit 0
 fi
 

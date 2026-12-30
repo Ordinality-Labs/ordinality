@@ -19,6 +19,9 @@ Checks:
   6. Worker runtime: verifies GET/HEAD 404 HTML responses, sitemap exclusion of
      404, valid 200 HTML routes with no unexpanded template placeholders, and
      405 for unsupported HTTP methods.
+  7. Tablist ARIA: verifies every role="tablist" has role="tab" elements whose
+     aria-controls IDs target role="tabpanel" elements with valid
+     aria-labelledby references.
 
 Usage:
     python3 site/site_audit.py
@@ -32,6 +35,7 @@ import json
 import re
 import subprocess
 import sys
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -285,6 +289,144 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
     return errors
 
 
+_HTML_VOID_ELEMENTS = frozenset(
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
+)
+
+
+class _TablistAriaParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.elements_by_id: dict[str, dict[str, str]] = {}
+        self.tablists: list[list[dict[str, str]]] = []
+        self._stack: list[tuple[str, int | None]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._process_start(tag, attrs, is_self_closing=tag in _HTML_VOID_ELEMENTS)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._process_start(tag, attrs, is_self_closing=True)
+
+    def _process_start(
+        self,
+        tag: str,
+        attrs: list[tuple[str, str | None]],
+        *,
+        is_self_closing: bool,
+    ) -> None:
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        elem_id = attr_map.get("id", "").strip()
+        if elem_id:
+            self.elements_by_id[elem_id] = {
+                "tag": tag,
+                "role": attr_map.get("role", "").strip(),
+                "aria-labelledby": attr_map.get("aria-labelledby", "").strip(),
+            }
+
+        role = attr_map.get("role", "").strip()
+        current_tablist_idx = self._current_tablist_idx()
+        if role == "tab" and current_tablist_idx is not None:
+            self.tablists[current_tablist_idx].append(
+                {
+                    "tag": tag,
+                    "id": elem_id,
+                    "aria-controls": attr_map.get("aria-controls", "").strip(),
+                }
+            )
+
+        new_tablist_idx: int | None = None
+        if role == "tablist":
+            new_tablist_idx = len(self.tablists)
+            self.tablists.append([])
+
+        if not is_self_closing:
+            self._stack.append((tag, new_tablist_idx))
+
+    def handle_endtag(self, tag: str) -> None:
+        for i in range(len(self._stack) - 1, -1, -1):
+            if self._stack[i][0] == tag:
+                del self._stack[i:]
+                break
+
+    def _current_tablist_idx(self) -> int | None:
+        for _, tablist_idx in reversed(self._stack):
+            if tablist_idx is not None:
+                return tablist_idx
+        return None
+
+
+def audit_tablist_aria(site_dir: Path) -> list[str]:
+    errors: list[str] = []
+    for name in HTML_SOURCE_FILES:
+        path = site_dir / name
+        if not path.is_file():
+            errors.append(f"missing site/{name}")
+            continue
+
+        parser = _TablistAriaParser()
+        parser.feed(path.read_text(encoding="utf-8"))
+        parser.close()
+
+        for tablist_index, tabs in enumerate(parser.tablists, start=1):
+            if not tabs:
+                errors.append(f'site/{name}: role="tablist" #{tablist_index} has no role="tab" elements')
+                continue
+
+            checked_panels: set[str] = set()
+            for tab_index, tab in enumerate(tabs, start=1):
+                tab_label = f"#{tab['id']}" if tab["id"] else f"tab #{tab_index}"
+                controls_id = tab["aria-controls"]
+                if not controls_id:
+                    errors.append(f'site/{name}: role="tab" ({tab_label}) missing aria-controls')
+                    continue
+
+                panel = parser.elements_by_id.get(controls_id)
+                if panel is None:
+                    errors.append(
+                        f'site/{name}: role="tab" ({tab_label}) aria-controls="{controls_id}" '
+                        "does not match any element id"
+                    )
+                    continue
+
+                if controls_id in checked_panels:
+                    continue
+                checked_panels.add(controls_id)
+
+                if panel["role"] != "tabpanel":
+                    errors.append(
+                        f'site/{name}: element #{controls_id} controlled by {tab_label} missing role="tabpanel"'
+                    )
+
+                labelledby = panel["aria-labelledby"]
+                if not labelledby:
+                    errors.append(f"site/{name}: tabpanel #{controls_id} missing aria-labelledby")
+                    continue
+
+                for ref_id in labelledby.split():
+                    if ref_id not in parser.elements_by_id:
+                        errors.append(
+                            f'site/{name}: tabpanel #{controls_id} aria-labelledby="{ref_id}" '
+                            "does not match any element id"
+                        )
+
+    return errors
+
+
 def audit_build_and_worker(site_dir: Path) -> list[str]:
     errors: list[str] = []
     build_script = site_dir / "build.mjs"
@@ -413,6 +555,7 @@ def run_audit(site_dir: Path = SITE_DIR, summary_md: Path | None = None) -> dict
         "install_parity": audit_install_parity(site_dir),
         "docs_links": audit_docs_links(site_dir, summary_md),
         "mobile_css": audit_mobile_css(site_dir),
+        "tablist_aria": audit_tablist_aria(site_dir),
         "build_and_worker": audit_build_and_worker(site_dir),
     }
     all_errors = [err for errs in checks.values() for err in errs]

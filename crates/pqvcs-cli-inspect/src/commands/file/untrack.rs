@@ -111,10 +111,15 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
 
     let mut pending_ops = Vec::with_capacity(2);
     if let Some((ref snap_view, ref snap_rev)) = scan.changed {
+        let snap_created = if scan.created.is_empty() {
+            std::slice::from_ref(snap_rev)
+        } else {
+            scan.created.as_slice()
+        };
         pending_ops.push(PendingOp {
             op_type: op_type::SNAPSHOT,
             view: snap_view,
-            created: std::slice::from_ref(snap_rev),
+            created: snap_created,
             second_input: None,
         });
     }
