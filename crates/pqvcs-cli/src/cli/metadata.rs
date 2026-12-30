@@ -10,7 +10,7 @@ use super::Command;
 
 pub(super) fn supports_json(command: &Command) -> bool {
     match command {
-        Command::Split(_) => false,
+        Command::Split(args) => !args.patch,
         Command::File(FileCommand::Show(_)) | Command::Completions(_) => false,
         Command::Agent(args) if args.subcommand.is_none() => false,
         Command::Git(GitCommand::Lfs(_) | GitCommand::Submodule(_)) => false,

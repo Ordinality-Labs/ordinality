@@ -673,6 +673,13 @@ impl App {
                     Err(err) => self.set_error(Tab::Agents, &err),
                 }
             }
+            payload @ (WorkerPayload::GitColocate(_)
+            | WorkerPayload::GitSyncExt(_)
+            | WorkerPayload::GitFetchExt(_)
+            | WorkerPayload::GitPull { .. }
+            | WorkerPayload::GitPushOpts { .. }) => {
+                self.handle_git_remote_payload(id, payload);
+            }
             WorkerPayload::Workspaces(result) => {
                 if self.latest_tab_req[Tab::Workspaces.index()] != Some(id) {
                     return;
