@@ -253,7 +253,7 @@ impl OpIndex {
 
     /// Adds the next Operation to the index, using its decoded Git_Sync_Record
     /// for the created Revisions of a git import or git export.
-    fn apply(
+    pub(crate) fn apply(
         &mut self,
         id: ObjectId,
         op: LocalOperationRecord,
@@ -773,24 +773,22 @@ pub fn record_batch_coalesced_with_op_ids(
         prepared.push((id, op, item.git_sync));
     }
 
-    let pre_append_offset = idx.eager_mut()?.log.end_offset();
-    let op_ids: Vec<ObjectId> = prepared.iter().map(|(id, _, _)| id.clone()).collect();
-    let syncfs_used = crate::ops_rebase::append_and_sync_oplog_batch(
+    let final_view = rebased_views
+        .as_deref()
+        .and_then(<[View]>::last)
+        .or_else(|| ops.last().map(|spec| spec.view));
+    idx.commit_prepared_batch(
         repo,
-        &mut idx.eager_mut()?.log,
         store,
+        prepared,
         &stored_records,
-        &op_ids,
         previous_view.as_ref(),
         any_view_change,
         pre_sync,
         force_syncfs,
-    )?;
-    for (id, op, git_sync) in prepared {
-        idx.apply(id, op, git_sync);
-    }
-    idx.finish_append(repo, pre_append_offset, &stored_records, checkpoint);
-    Ok((op_ids, syncfs_used))
+        checkpoint,
+        final_view,
+    )
 }
 
 /// Replays the operation log without modifying it, for commands holding
