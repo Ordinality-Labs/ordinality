@@ -20,10 +20,11 @@ use super::diff::{
 };
 use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::log::{
-    classify_node, collect_conflicts, empty_format_output, format_time, prefix, print_paged,
-    render_export_format, resolve_render_options, type_name, warn_unreadable_key, ExportInput,
-    GraphStyleArg, Listing, LogFormat, CHANGE_PREFIX, HEX_PREFIX,
+    classify_node, collect_conflicts, collect_evolog_html_files, empty_format_output, format_time,
+    prefix, print_paged, render_export_format, resolve_render_options, type_name,
+    warn_unreadable_key, ExportInput, GraphStyleArg, Listing, LogFormat, CHANGE_PREFIX, HEX_PREFIX,
 };
+use super::log_export::ExportMode;
 use super::log_graph::{self, GraphNode};
 use super::{open_index_read_only, RunContext};
 use crate::display::escape;
@@ -63,7 +64,7 @@ pub struct EvologArgs {
         default_value_t = GraphStyleArg::Auto,
     )]
     pub graph_style: GraphStyleArg,
-    /// Output format (`text`, `dot`, or `mermaid`).
+    /// Output format (`text`, `dot`, `mermaid`, or `html`).
     #[arg(
         long = "format",
         value_enum,
@@ -209,7 +210,7 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     if ordered.is_empty() {
-        return print_paged(&empty_format_output(args.format), ctx);
+        return print_paged(&empty_format_output(args.format, ExportMode::Evolog), ctx);
     }
 
     let conflict_by_rev = match tree_cache.as_mut() {
@@ -249,9 +250,22 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
                 tag_map.entry(rev.clone()).or_default().push(escape(name));
             }
         }
+        let html_files = if args.format == LogFormat::Html {
+            Some(collect_evolog_html_files(
+                &ordered,
+                &changes,
+                &listing,
+                &diffs_by_rev,
+                tree_cache.as_mut(),
+                args.stat,
+            )?)
+        } else {
+            None
+        };
         let exported = render_export_format(
             &ExportInput {
                 format: args.format,
+                mode: ExportMode::Evolog,
                 ordered: &ordered,
                 displayed_set: &displayed_set,
                 effective_parents: &effective_parents,
@@ -261,7 +275,7 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
                 tag_map: &tag_map,
                 remote_map: &remote_map,
                 working_copy: working_copy.as_ref(),
-                files_by_rev: None,
+                files_by_rev: html_files.as_ref(),
             },
             &mut listing,
         );
