@@ -17,10 +17,10 @@ use super::{
     id_prefix, is_conflict_modified_on_disk, json, load_conflict, load_target_revision,
     load_working_copy, mergetool, not_conflicted_error, op_type, paths_for_repo, prepare_tool_file,
     print_snapshot_warnings, render_conflict_list, render_resolved, resolve_configured_tool,
-    resolve_conflict_path, scan, select_side, write_conflict_summary_fields, write_stdout, Change,
-    CheckoutReport, CliError, ConflictOrigin, ConflictSideArg, Entry, EntryKind, LazySigner,
-    LockMode, ObjectId, PendingOp, ResolutionMode, RunContext, SystemClock, View, WcState,
-    PREVIEW_CONTEXT_LINES, RESOLVE_JSON_SCHEMA,
+    resolve_conflict_path, scan, select_side, write_stdout, Change, CheckoutReport, CliError,
+    ConflictOrigin, ConflictSideArg, Entry, EntryKind, LazySigner, LockMode, ObjectId, PendingOp,
+    ResolutionMode, RunContext, SystemClock, View, WcState, PREVIEW_CONTEXT_LINES,
+    RESOLVE_JSON_SCHEMA,
 };
 
 pub(super) fn resolve_interactive(
@@ -35,7 +35,7 @@ pub(super) fn resolve_interactive(
     resolve_interactive_in(ctx, force, raw_paths, &mut input, &mut output, is_tty)
 }
 
-fn write_out(output: &mut dyn Write, text: &str) -> Result<(), CliError> {
+pub(super) fn write_out(output: &mut dyn Write, text: &str) -> Result<(), CliError> {
     output
         .write_all(text.as_bytes())
         .and_then(|()| output.flush())
@@ -45,7 +45,13 @@ fn write_out(output: &mut dyn Write, text: &str) -> Result<(), CliError> {
         })
 }
 
+#[cfg(test)]
 pub(super) fn wizard_prompt(summary: &conflict::ConflictSummary) -> String {
+    wizard_prompt_with_hunks(summary, false)
+}
+
+fn wizard_prompt_with_hunks(summary: &conflict::ConflictSummary, allow_hunks: bool) -> String {
+    let hunk_opt = if allow_hunks { "h=hunks, " } else { "" };
     if summary.is_multi_sided() {
         let base_opt = match summary.bases.len() {
             0 => String::new(),
@@ -53,17 +59,17 @@ pub(super) fn wizard_prompt(summary: &conflict::ConflictSummary) -> String {
             m => format!(", base-1..=base-{m}"),
         };
         return format!(
-            "Action [p=preview, side-1..=side-{}{base_opt}, m=mergetool, r=mark-resolved, s=skip, q=quit]: ",
+            "Action [p=preview, {hunk_opt}side-1..=side-{}{base_opt}, m=mergetool, r=mark-resolved, s=skip, q=quit]: ",
             summary.adds.len(),
         );
     }
     let (cur, base, oth) = conflict::side_labels(summary.origin);
     match summary.origin {
         ConflictOrigin::UndoRun => format!(
-            "Action [p=preview, c={cur}, a={base}, t={oth}, m=mergetool, r=mark-resolved, s=skip, q=quit]: "
+            "Action [p=preview, {hunk_opt}c={cur}, a={base}, t={oth}, m=mergetool, r=mark-resolved, s=skip, q=quit]: "
         ),
         ConflictOrigin::Merge | ConflictOrigin::Rebase => format!(
-            "Action [p=preview, o={cur}, b={base}, t={oth}, m=mergetool, r=mark-resolved, s=skip, q=quit]: "
+            "Action [p=preview, {hunk_opt}o={cur}, b={base}, t={oth}, m=mergetool, r=mark-resolved, s=skip, q=quit]: "
         ),
     }
 }
@@ -83,7 +89,7 @@ fn unrecognized_action_message(summary: &conflict::ConflictSummary) -> String {
     "unrecognized action; enter p, o/c, b/a, t, m, r, s, or q\n".to_owned()
 }
 
-fn parse_wizard_side(choice: &str) -> Option<ConflictSideArg> {
+pub(super) fn parse_wizard_side(choice: &str) -> Option<ConflictSideArg> {
     match choice {
         "o" | "c" => Some(ConflictSideArg::Current),
         "b" | "a" => Some(ConflictSideArg::After),
@@ -193,8 +199,13 @@ pub(super) fn resolve_interactive_in(
         );
         write_out(output, &header)?;
 
-        let prompt = wizard_prompt(&snapshot.summary);
         loop {
+            let disk_hunks = if snapshot.summary.kind.is_text() {
+                super::interactive_hunk::count_disk_hunks(ctx, path)?
+            } else {
+                0
+            };
+            let prompt = wizard_prompt_with_hunks(&snapshot.summary, disk_hunks > 1);
             write_out(output, &prompt)?;
             let mut line = String::new();
             let read_bytes = input.read_line(&mut line).map_err(|source| CliError::Io {
@@ -217,6 +228,37 @@ pub(super) fn resolve_interactive_in(
                 "p" | "preview" => {
                     let preview = load_wizard_preview(ctx, path)?;
                     write_out(output, &preview)?;
+                }
+                "h" | "hunk" | "hunks" if snapshot.summary.kind.is_text() && disk_hunks > 0 => {
+                    match super::interactive_hunk::run_hunk_stepper(
+                        ctx,
+                        force,
+                        path,
+                        &snapshot.conflict_id,
+                        &snapshot.summary,
+                        input,
+                        output,
+                    ) {
+                        Ok(super::interactive_hunk::HunkStepOutcome::ResolvedFile) => {
+                            resolved_count = resolved_count.saturating_add(1);
+                            break;
+                        }
+                        Ok(super::interactive_hunk::HunkStepOutcome::BackToFileMenu) => {}
+                        Ok(super::interactive_hunk::HunkStepOutcome::Quit) => {
+                            write_out(
+                                output,
+                                &format!(
+                                    "{} {resolved_count} resolved, {skipped_count} skipped\n",
+                                    style.warning("quit:")
+                                ),
+                            )?;
+                            return Ok(());
+                        }
+                        Err(err) if is_conflict_changed_error(&err) => return Err(err),
+                        Err(err) => {
+                            write_out(output, &format!("{} {err}\n", style.conflict("error:")))?
+                        }
+                    }
                 }
                 "r" | "resolve" | "mark-resolved" => {
                     match commit_wizard_resolution(
@@ -386,7 +428,7 @@ fn run_wizard_mergetool(
     ))
 }
 
-fn commit_wizard_resolution(
+pub(super) fn commit_wizard_resolution(
     ctx: &RunContext,
     force: bool,
     path: &[u8],
@@ -535,7 +577,7 @@ fn commit_wizard_resolution(
     Ok((how, checkout_report))
 }
 
-fn verify_expected_conflict<'a>(
+pub(super) fn verify_expected_conflict<'a>(
     flat: &'a BTreeMap<Vec<u8>, Entry>,
     path: &[u8],
     expected_conflict_id: &ObjectId,
@@ -610,52 +652,7 @@ pub(super) fn show_conflicts(
     };
 
     if as_json {
-        let wc_state = if target.is_wc {
-            Some(WcState::load(&repo)?)
-        } else {
-            None
-        };
-        let mut items = Vec::with_capacity(target_paths.len());
-        for path in &target_paths {
-            let entry = conflicts
-                .get(path)
-                .ok_or_else(|| not_conflicted_error(path, &conflicts))?;
-            let conflict = load_conflict(&repo, &entry.target)?;
-            let summary = conflict::summarize_multi(repo.store(), &conflict)?;
-            let modified = match &wc_state {
-                Some(state) => is_conflict_modified_on_disk(&repo, state, path, &conflict)?,
-                None => false,
-            };
-            let preview =
-                conflict::render_preview_multi(repo.store(), &conflict, PREVIEW_CONTEXT_LINES)?;
-            items.push((path.clone(), summary, modified, preview));
-        }
-        let out = json::success_stream(
-            "resolve",
-            256usize.saturating_add(items.len().saturating_mul(512)),
-            |w| {
-                w.object(|obj| {
-                    obj.field_str("schema", RESOLVE_JSON_SCHEMA);
-                    obj.field_str("mode", "show");
-                    obj.field_str("revision", &target.rev_id.render());
-                    obj.field_bool("is_working_copy", target.is_wc);
-                    obj.field_array("conflicts", |arr| {
-                        for (path, summary, modified, preview) in &items {
-                            arr.object(|item| {
-                                write_conflict_summary_fields(
-                                    item,
-                                    path,
-                                    summary,
-                                    *modified,
-                                    Some(preview),
-                                );
-                            });
-                        }
-                    });
-                });
-            },
-        );
-        return write_stdout(ctx, &out);
+        return super::hunk::show_conflicts_json(&repo, ctx, &target, &conflicts, &target_paths);
     }
 
     let style = ctx.presentation().style();

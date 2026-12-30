@@ -194,18 +194,21 @@ test("ConflictCodeLensProvider emits origin-specific lenses for undo-run, merge,
     "src/conflict.ts",
     repoRoot,
     "current",
+    1,
   ]);
   assert.deepEqual(undoLenses[2].command?.arguments, [
     filePath,
     "src/conflict.ts",
     repoRoot,
     "before",
+    1,
   ]);
   assert.deepEqual(undoLenses[3].command?.arguments, [
     filePath,
     "src/conflict.ts",
     repoRoot,
     "after",
+    1,
   ]);
 
   // 2. MERGE_MARKERS (with CRLF)
@@ -236,18 +239,21 @@ test("ConflictCodeLensProvider emits origin-specific lenses for undo-run, merge,
     "src/conflict.ts",
     repoRoot,
     "ours",
+    1,
   ]);
   assert.deepEqual(mergeLenses[2].command?.arguments, [
     filePath,
     "src/conflict.ts",
     repoRoot,
     "theirs",
+    1,
   ]);
   assert.deepEqual(mergeLenses[3].command?.arguments, [
     filePath,
     "src/conflict.ts",
     repoRoot,
     "base",
+    1,
   ]);
 
   // 3. REBASE_MARKERS
@@ -307,6 +313,8 @@ test("ConflictCodeLensProvider emits origin-specific lenses for undo-run, merge,
     filePath,
     "src/conflict.ts",
     repoRoot,
+    undefined,
+    1,
   ]);
 
   provider.dispose();
@@ -343,7 +351,8 @@ test("findConflictBlocks fails closed on partial, unclosed, or mismatched marker
     []
   );
 
-  // Unclosed first block followed by valid second block recovers cleanly
+  // Nested / unclosed first block followed by another block fails closed
+  // so hunk indices never shift silently.
   const blocks = findConflictBlocks(
     [
       "<<<<<<< ours",
@@ -357,7 +366,66 @@ test("findConflictBlocks fails closed on partial, unclosed, or mismatched marker
       ">>>>>>> theirs (rebased)",
     ].join("\n")
   );
-  assert.deepEqual(blocks, [{ kind: "rebase", startLine: 2, endLine: 8 }]);
+  assert.deepEqual(blocks, []);
+});
+
+test("ConflictCodeLensProvider numbers multi-hunk blocks 1-based and omits Take Base when absent", () => {
+  const repoRoot = path.resolve("/tmp/ord-codelens-multi");
+  const filePath = path.join(repoRoot, "multi.txt");
+  const api = createMinimalVscodeApi(true);
+  const provider = new ConflictCodeLensProvider(api, (uri) =>
+    uri?.fsPath.startsWith(repoRoot) ? repoRoot : undefined
+  );
+
+  const doc = createMockDocument(
+    { scheme: "file", fsPath: filePath },
+    [
+      "header",
+      "<<<<<<< ours",
+      "ours 1",
+      "||||||| base",
+      "base 1",
+      "=======",
+      "theirs 1",
+      ">>>>>>> theirs",
+      "manual edit between hunks",
+      "<<<<<<< ours",
+      "ours 2",
+      "=======",
+      "theirs 2",
+      ">>>>>>> theirs",
+    ].join("\n")
+  );
+
+  const lenses = provider.provideCodeLenses(doc);
+  const hunk1Lenses = lenses.filter((l) => l.range.start.line === 1);
+  const hunk2Lenses = lenses.filter((l) => l.range.start.line === 9);
+
+  assert.deepEqual(
+    hunk1Lenses.map((l) => l.command?.title),
+    ["Open 3-Way Merge", "Take Ours", "Take Theirs", "Take Base", "Mark Resolved"]
+  );
+  assert.deepEqual(hunk1Lenses[1].command?.arguments, [
+    filePath,
+    "multi.txt",
+    repoRoot,
+    "ours",
+    1,
+  ]);
+
+  assert.deepEqual(
+    hunk2Lenses.map((l) => l.command?.title),
+    ["Open 3-Way Merge", "Take Ours", "Take Theirs", "Mark Resolved"]
+  );
+  assert.deepEqual(hunk2Lenses[2].command?.arguments, [
+    filePath,
+    "multi.txt",
+    repoRoot,
+    "theirs",
+    2,
+  ]);
+
+  provider.dispose();
 });
 
 test("ConflictCodeLensProvider gates on workspace trust, file scheme, and .ord repo scoping", () => {
@@ -442,7 +510,7 @@ test("activate registers ConflictCodeLensProvider, refreshes on trust grant and 
 
   const logFile = path.join(base, "calls.jsonl");
   const mockOrd = createMockOrdScript(base, logFile, {
-    "resolve --take ours --dry-run -- c1.txt": {
+    "resolve --take ours --hunk 1 --dry-run -- c1.txt": {
       command: "resolve",
       data: {
         schema: "pqvcs/resolve/v1",
@@ -450,12 +518,16 @@ test("activate registers ConflictCodeLensProvider, refreshes on trust grant and 
         dry_run: true,
         revision: "rev1",
         is_working_copy: true,
-        resolved_revision: "rev2",
-        created_revisions: ["rev2"],
-        resolved: [{ path: "c1.txt", action: "took ours" }],
+        resolved_revision: "rev1",
+        created_revisions: [],
+        hunk: 1,
+        remaining_hunks: 0,
+        conflict_open: true,
+        ready_to_mark_resolved: true,
+        resolved: [{ path: "c1.txt", action: "take ours (hunk 1)", hunk: 1 }],
       },
     },
-    "resolve --take ours -- c1.txt": {
+    "resolve --take ours --hunk 1 -- c1.txt": {
       command: "resolve",
       data: {
         schema: "pqvcs/resolve/v1",
@@ -463,10 +535,14 @@ test("activate registers ConflictCodeLensProvider, refreshes on trust grant and 
         dry_run: false,
         revision: "rev1",
         is_working_copy: true,
-        op_id: "op_res_ours",
-        resolved_revision: "rev2",
-        created_revisions: ["rev2"],
-        resolved: [{ path: "c1.txt", action: "took ours" }],
+        op_id: null,
+        resolved_revision: "rev1",
+        created_revisions: [],
+        hunk: 1,
+        remaining_hunks: 0,
+        conflict_open: true,
+        ready_to_mark_resolved: true,
+        resolved: [{ path: "c1.txt", action: "take ours (hunk 1)", hunk: 1 }],
       },
     },
     "resolve --mark-resolved -- c1.txt": {
@@ -580,19 +656,28 @@ test("activate registers ConflictCodeLensProvider, refreshes on trust grant and 
       assert.equal(harness.warningPrompts[0].opts?.modal, true);
       assert.match(
         harness.warningPrompts[0].msg,
-        /ord resolve --take ours -- c1\.txt/
+        /ord resolve --take ours --hunk 1 -- c1\.txt/
       );
       let calls = fs.readFileSync(logFile, "utf8");
-      assert.match(calls, /"resolve","--take","ours","--dry-run","--","c1\.txt"/);
-      assert.doesNotMatch(calls, /"resolve","--take","ours","--","c1\.txt"/);
+      assert.match(
+        calls,
+        /"resolve","--take","ours","--hunk","1","--dry-run","--","c1\.txt"/
+      );
+      assert.doesNotMatch(
+        calls,
+        /"resolve","--take","ours","--hunk","1","--","c1\.txt"/
+      );
 
-      // 2. Confirming modal applies resolution and triggers CodeLens refresh
+      // 2. Confirming modal applies per-hunk resolution and triggers CodeLens refresh
       const beforeApplyRefreshes = lensRefreshCount;
       harness.queueWarnings("Apply Resolution");
       await resolveCmd(...(takeOursLens.command.arguments ?? []));
       assert.equal(quickPickCalls, 0, "preselected side must skip QuickPick");
       calls = fs.readFileSync(logFile, "utf8");
-      assert.match(calls, /"resolve","--take","ours","--","c1\.txt"/);
+      assert.match(
+        calls,
+        /"resolve","--take","ours","--hunk","1","--","c1\.txt"/
+      );
       assert.ok(
         lensRefreshCount > beforeApplyRefreshes,
         "expected onDidChangeCodeLenses after conflict resolution"
