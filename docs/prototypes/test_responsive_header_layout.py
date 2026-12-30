@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Playwright audit for responsive header wrapping, scoped Repo Doctor inset, and mobile icon mode."""
+
+from __future__ import annotations
+
+from playwright.sync_api import Page, sync_playwright
+
+try:
+    from docs.prototypes.browser_test_harness import serve_prototypes
+except ModuleNotFoundError:
+    from browser_test_harness import serve_prototypes
+
+ALL_VIEWS: tuple[str, ...] = (
+    "working-copy",
+    "conflict-resolver",
+    "git-bridge",
+    "offline-proofs",
+    "action-log",
+    "rehearsal-matrix",
+    "agent-guardrails",
+    "op-diff-evolog",
+    "key-trust-blame",
+    "hosted-policy-gates",
+    "pr-workbench",
+)
+
+HEADER_OVERLAP_JS = """() => {
+    const header = document.querySelector('header.unified-header');
+    if (!header) return { error: 'missing header.unified-header' };
+    const hr = header.getBoundingClientRect();
+    const els = Array.from(
+        header.querySelectorAll('a[href], button, select, input, summary')
+    ).filter((el) => {
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+    });
+
+    const items = els.map((el) => {
+        const r = el.getBoundingClientRect();
+        return {
+            label: el.id ? `${el.tagName.toLowerCase()}#${el.id}` : `${el.tagName.toLowerCase()}.${(el.className || '').toString().trim().split(/\\s+/).join('.')}`,
+            left: r.left,
+            right: r.right,
+            top: r.top,
+            bottom: r.bottom,
+            width: r.width,
+            height: r.height,
+        };
+    });
+
+    const overlaps = [];
+    const eps = 0.5;
+    for (let i = 0; i < items.length; i++) {
+        for (let j = i + 1; j < items.length; j++) {
+            const a = items[i];
+            const b = items[j];
+            const dx = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+            const dy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+            if (dx > eps && dy > eps) {
+                overlaps.push({
+                    a: a.label,
+                    b: b.label,
+                    dx: Math.round(dx * 10) / 10,
+                    dy: Math.round(dy * 10) / 10,
+                });
+            }
+        }
+    }
+
+    const rootStyle = window.getComputedStyle(document.documentElement);
+    return {
+        headerWidth: Math.round(hr.width),
+        bodyWidth: Math.round(document.body.clientWidth),
+        headerHeight: Math.round(hr.height),
+        headerBottom: Math.round(hr.bottom),
+        shellHeaderH: rootStyle.getPropertyValue('--shell-header-h').trim(),
+        doctorDrawerTop: rootStyle.getPropertyValue('--doctor-drawer-top').trim(),
+        controlCount: items.length,
+        overlaps,
+    };
+}"""
+
+
+def _assert_no_header_overlaps(page: Page, context: str) -> dict[str, object]:
+    result = page.evaluate(HEADER_OVERLAP_JS)
+    assert "error" not in result, f"{context}: {result}"
+    assert result["controlCount"] >= 4, f"{context}: unexpectedly few visible header controls: {result}"
+    assert not result["overlaps"], f"{context}: header control overlap(s) detected: {result['overlaps']}"
+    return result
+
+
+def run_suite() -> None:
+    with serve_prototypes() as port:
+        base_url = f"http://127.0.0.1:{port}/index.html"
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+
+            # 1. Mobile widths (320px, 356px, 375px): compact 32x32 doctor icon & positive wordmark clearance.
+            for width, height in ((320, 640), (356, 640), (375, 812)):
+                page = browser.new_page(viewport={"width": width, "height": height})
+                page.goto(f"{base_url}#working-copy", wait_until="load")
+                _assert_no_header_overlaps(page, f"mobile {width}x{height} #working-copy")
+
+                mobile_info = page.evaluate(
+                    """() => {
+                        const brand = document.querySelector('a.wordmark.brand');
+                        const cliBtn = document.getElementById('toggle-cli-btn');
+                        const docBtn = document.getElementById('toggle-doctor-btn');
+                        const docSpan = docBtn ? docBtn.querySelector('span') : null;
+                        const br = brand.getBoundingClientRect();
+                        const cr = cliBtn.getBoundingClientRect();
+                        const dr = docBtn.getBoundingClientRect();
+                        return {
+                            clearance: Math.round((cr.left - br.right) * 10) / 10,
+                            docWidth: Math.round(dr.width),
+                            docHeight: Math.round(dr.height),
+                            spanDisplay: docSpan ? window.getComputedStyle(docSpan).display : null,
+                            ariaLabel: docBtn.getAttribute('aria-label') || '',
+                            title: docBtn.getAttribute('title') || '',
+                        };
+                    }"""
+                )
+                assert mobile_info["clearance"] > 0, (
+                    f"mobile {width}x{height}: wordmark collides with #toggle-cli-btn: {mobile_info}"
+                )
+                assert mobile_info["docWidth"] == 32 and mobile_info["docHeight"] == 32, (
+                    f"mobile {width}x{height}: expected 32x32 #toggle-doctor-btn: {mobile_info}"
+                )
+                assert mobile_info["spanDisplay"] == "none", (
+                    f"mobile {width}x{height}: expected hidden label span on #toggle-doctor-btn: {mobile_info}"
+                )
+                assert "Repo Doctor" in mobile_info["ariaLabel"], f"missing aria-label: {mobile_info}"
+                assert "Repo Doctor" in mobile_info["title"], f"missing title: {mobile_info}"
+
+                # Keyboard focus and activation remain intact on mobile.
+                page.locator("#toggle-doctor-btn").focus()
+                assert page.evaluate("() => document.activeElement && document.activeElement.id") == "toggle-doctor-btn"
+                page.close()
+
+            # 2. Narrow desktop widths (961px, 1024px, 1113px) and wide desktop (1440px): zero header overlap & height budget.
+            for width, height in ((961, 768), (1024, 768), (1113, 768), (1440, 900)):
+                page = browser.new_page(viewport={"width": width, "height": height})
+                for view in ALL_VIEWS:
+                    page.goto(f"{base_url}#{view}", wait_until="load")
+                    page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+                    info = _assert_no_header_overlaps(page, f"desktop {width}x{height} #{view}")
+                    assert info["headerWidth"] == info["bodyWidth"] and 0 <= width - info["bodyWidth"] <= 20, (
+                        f"desktop {width}x{height} #{view}: header width {info['headerWidth']} != bodyWidth {info['bodyWidth']} (viewport {width})"
+                    )
+                    header_h_px = int(str(info["shellHeaderH"]).replace("px", "") or "0")
+                    assert abs(header_h_px - int(info["headerHeight"])) <= 2, (
+                        f"desktop {width}x{height} #{view}: --shell-header-h ({info['shellHeaderH']}) != headerHeight ({info['headerHeight']})"
+                    )
+                    budget = page.evaluate(
+                        """() => {
+                            const shell = document.querySelector('.app-shell');
+                            const footer = document.querySelector('footer.shell-footer-disclosure');
+                            const panel = document.querySelector('.view-panel.is-active');
+                            const fr = footer ? footer.getBoundingClientRect() : null;
+                            const sr = shell ? shell.getBoundingClientRect() : null;
+                            return {
+                                shellHeight: sr ? Math.ceil(sr.height) : null,
+                                shellScrollHeight: shell ? shell.scrollHeight : null,
+                                panelOverflowY: panel ? window.getComputedStyle(panel).overflowY : null,
+                                footerBottom: fr ? Math.ceil(fr.bottom) : null,
+                            };
+                        }"""
+                    )
+                    assert budget["shellHeight"] is not None and budget["shellHeight"] <= height, (
+                        f"desktop {width}x{height} #{view}: app-shell height overflow {budget}"
+                    )
+                    assert budget["shellScrollHeight"] is not None and budget["shellScrollHeight"] <= height, (
+                        f"desktop {width}x{height} #{view}: app-shell scroll overflow {budget}"
+                    )
+                    assert budget["panelOverflowY"] in ("auto", "scroll"), (
+                        f"desktop {width}x{height} #{view}: active view panel not scrollable: {budget}"
+                    )
+                    assert budget["footerBottom"] is not None and budget["footerBottom"] <= height, (
+                        f"desktop {width}x{height} #{view}: footer clipped below viewport: {budget}"
+                    )
+                page.close()
+
+            # 3. Repo Doctor drawer open at 1280x800 and 1024x768 across all 11 views.
+            for width, height in ((1280, 800), (1024, 768)):
+                page = browser.new_page(viewport={"width": width, "height": height})
+                for view in ALL_VIEWS:
+                    page.goto(f"{base_url}#{view}", wait_until="load")
+                    if not page.locator("#repo-doctor-drawer.is-open").is_visible():
+                        page.locator("#toggle-doctor-btn").click()
+                    page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+                    assert page.locator("#repo-doctor-drawer.is-open").is_visible()
+                    info = _assert_no_header_overlaps(page, f"drawer-open {width}x{height} #{view}")
+                    assert info["headerWidth"] == info["bodyWidth"] and 0 <= width - info["bodyWidth"] <= 20, (
+                        f"drawer-open {width}x{height} #{view}: header shrunk to {info['headerWidth']}px (bodyWidth {info['bodyWidth']}px)"
+                    )
+                    drawer_geom = page.evaluate(
+                        """() => {
+                            const header = document.querySelector('header.unified-header');
+                            const drawer = document.getElementById('repo-doctor-drawer');
+                            const main = document.querySelector('.app-shell > main');
+                            const footer = document.querySelector('.app-shell > footer.shell-footer-disclosure');
+                            const hr = header.getBoundingClientRect();
+                            const dr = drawer.getBoundingClientRect();
+                            return {
+                                headerBottom: Math.round(hr.bottom),
+                                drawerTop: Math.round(dr.top),
+                                drawerWidth: Math.round(dr.width),
+                                mainPaddingRight: window.getComputedStyle(main).paddingRight,
+                                footerPaddingRight: window.getComputedStyle(footer).paddingRight,
+                            };
+                        }"""
+                    )
+                    assert abs(drawer_geom["drawerTop"] - drawer_geom["headerBottom"]) <= 1, (
+                        f"drawer-open {width}x{height} #{view}: drawer not docked under header: {drawer_geom}"
+                    )
+                    assert drawer_geom["mainPaddingRight"] == "300px", (
+                        f"drawer-open {width}x{height} #{view}: expected main padding-right 300px: {drawer_geom}"
+                    )
+                    assert drawer_geom["footerPaddingRight"] in ("300px", "316px"), (
+                        f"drawer-open {width}x{height} #{view}: expected footer right inset >= 300px: {drawer_geom}"
+                    )
+                page.close()
+
+            # 4. Dynamic viewport resize updates --doctor-drawer-top and --shell-header-h cleanly.
+            resize_page = browser.new_page(viewport={"width": 1280, "height": 800})
+            resize_page.goto(f"{base_url}#working-copy", wait_until="load")
+            resize_page.locator("#toggle-doctor-btn").click()
+            for next_w, next_h in ((1024, 768), (961, 768), (1280, 800)):
+                resize_page.set_viewport_size({"width": next_w, "height": next_h})
+                resize_page.wait_for_timeout(120)
+                info = _assert_no_header_overlaps(resize_page, f"resize->{next_w}x{next_h}")
+                drawer_top = resize_page.evaluate(
+                    "() => Math.round(document.getElementById('repo-doctor-drawer').getBoundingClientRect().top)"
+                )
+                assert abs(drawer_top - int(info["headerBottom"])) <= 1, (
+                    f"resize->{next_w}x{next_h}: drawer top {drawer_top} != header bottom {info['headerBottom']}"
+                )
+            resize_page.close()
+
+            browser.close()
+
+
+if __name__ == "__main__":
+    run_suite()
+    print("PASS: responsive header wrapping, scoped Repo Doctor inset, and mobile compact icon verified.")
