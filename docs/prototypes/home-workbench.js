@@ -435,9 +435,6 @@
           hunkBlock.appendChild(linesWrap);
           diffContainer.appendChild(hunkBlock);
         });
-        if (global.OrdHunkSelection) {
-          global.OrdHunkSelection.updatePatchBarSummary(rev, ws.fileOrder);
-        }
       },
       {
         resolveFallback: function (container, snapshot) {
@@ -456,6 +453,9 @@
         },
       }
     );
+    if (global.OrdHunkSelection) {
+      global.OrdHunkSelection.updatePatchBarSummary(rev, ws.fileOrder, ws);
+    }
   }
 
   function renderDagAndScrubber() {
@@ -884,6 +884,28 @@
   function executeWorkingCopyUndo(parsed, undoParsed) {
     setActiveVerbButton('ord undo');
     const ws = getActiveWorkspace();
+    const cleaned = (parsed && (parsed.normalizedCmd || parsed.cleaned)) || '';
+    if (
+      (!undoParsed || (!undoParsed.explicitTarget && !undoParsed.dryRun)) &&
+      global.OrdHunkSelection &&
+      global.OrdHunkSelection.tryUndoPatch
+    ) {
+      capturedCommandResult = null;
+      const handledPatchUndo = global.OrdHunkSelection.tryUndoPatch(cleaned, {
+        ws: ws,
+        renderDagAndScrubber: renderDagAndScrubber,
+        renderFileTree: renderFileTree,
+        renderDiffPane: renderDiffPane,
+        setCommandOutput: captureSetCommandOutput,
+        notifyChange: notifyChange,
+      });
+      if (handledPatchUndo && capturedCommandResult) {
+        const res = capturedCommandResult;
+        capturedCommandResult = null;
+        reportWcDirty();
+        return res;
+      }
+    }
     let targetIdx = ws.selectedRevIndex;
 
     if (undoParsed && undoParsed.explicitTarget) {
@@ -1032,16 +1054,26 @@
       }
     }
 
-    const patchMatch = cleaned.match(/^ord\s+(save|split|squash)\s+(?:-p|--patch|-i|--interactive)\b/);
-    if (patchMatch && global.OrdHunkSelection) {
-      const patchRes = global.OrdHunkSelection.executePatchCommand(patchMatch[1], { rev: rev, fileOrder: ws.fileOrder });
-      reportWcDirty();
-      return {
-        output: patchRes.output,
-        exitCode: patchRes.exitCode,
-        announcement: patchRes.announcement,
-        isError: patchRes.exitCode !== 0,
-      };
+    if (global.OrdHunkSelection && global.OrdHunkSelection.tryRunPatchCommand) {
+      capturedCommandResult = null;
+      const handledPatch = global.OrdHunkSelection.tryRunPatchCommand(cleaned, {
+        ws: ws,
+        rev: rev,
+        fileOrder: ws.fileOrder,
+        recomputeFileStatusFromHunks: recomputeFileStatusFromHunks,
+        computeSnapshotDigest: computeSnapshotDigest,
+        renderDagAndScrubber: renderDagAndScrubber,
+        renderFileTree: renderFileTree,
+        renderDiffPane: renderDiffPane,
+        setCommandOutput: captureSetCommandOutput,
+        notifyChange: notifyChange,
+      });
+      if (handledPatch && capturedCommandResult) {
+        const res = capturedCommandResult;
+        capturedCommandResult = null;
+        reportWcDirty();
+        return res;
+      }
     }
 
     if (parsed.verb === 'save') {
