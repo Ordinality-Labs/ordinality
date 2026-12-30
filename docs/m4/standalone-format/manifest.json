@@ -3,17 +3,17 @@
     {
       "byteLength": 1829,
       "path": "docs/m4/standalone-format/README.md",
-      "sha256": "da8d5957ae07fbf6637906737d9cea2f878ebc17eabcf70d05c0146ca1f344db"
+      "sha256": "fcc1b431e07c0202b9c838712867743218e29681a04f5912708fc30aab57fed9"
     },
     {
       "byteLength": 7002,
       "path": "docs/m4/standalone-format/error-mapping.json",
-      "sha256": "979282d414d938e9d3a1ab0263e3f7cd8902e4332af32fa6072555d7977a7c3c"
+      "sha256": "2fe824618513374a3c51528df1381e3268325d5e508b4d27c57818bca54346b9"
     },
     {
-      "byteLength": 2409,
+      "byteLength": 2393,
       "path": "docs/m4/standalone-format/independent-fixtures.json",
-      "sha256": "549e6d398ad259851ca8120100fece147ac1be65b8c0ba99150d6e6bdf53c951"
+      "sha256": "dd457eb335b02b6f79bfe6de89466b5c5da4ccff88cc2dc19df7584572fded91"
     },
     {
       "byteLength": 7649,
@@ -26,9 +26,9 @@
       "sha256": "02ff6c7882b5ceecc5626ce0e7932f6fbf2fe6fe24ea30764a8083200c890f62"
     },
     {
-      "byteLength": 24328,
+      "byteLength": 24320,
       "path": "docs/m4/standalone-format/registry.json",
-      "sha256": "2af66152696f6a3e6337b5945ce1d216d0433491e32bd1fb82aebfde27b497ab"
+      "sha256": "ebd64606c8c292fa72ebb8790c5f95f23c579508f7b438cff773eefa125d9c39"
     }
   ],
   "byteChapters": [
@@ -49,20 +49,20 @@
       "startByte": 10592
     },
     {
-      "byteLength": 3860,
-      "endByte": 60324,
+      "byteLength": 3852,
+      "endByte": 60316,
       "id": "supporting-proof-formats",
-      "sha256": "828c247d0ac31c5f4a7919c0dba8adc46be905acf9eee0346964233ca0fb3f7f",
+      "sha256": "1f02ef04464a927d67db9f1e784ff802ed41f350ef9ced39787b32cad72a6527",
       "sourcePath": "docs/m4/approved-wire-table.md",
       "startByte": 56464
     },
     {
       "byteLength": 5679,
-      "endByte": 66003,
+      "endByte": 65995,
       "id": "decisions-open-items",
       "sha256": "c34fc7ccf5e33e4a2658ba26975bd43a86ed86c33508be26dc9d7c39cd05491f",
       "sourcePath": "docs/m4/approved-wire-table.md",
-      "startByte": 60324
+      "startByte": 60316
     }
   ],
   "canonicalErrorCount": 15,
@@ -70,7 +70,7 @@
     "AT-C21",
     "AT-13"
   ],
-  "independentFixtureCaseCount": 144,
+  "independentFixtureCaseCount": 143,
   "notAuthorizedFor": [
     "public-release",
     "profile-activation",
@@ -112,7 +112,7 @@
     ]
   },
   "proofSectionCount": 12,
-  "publicationDigest": "b36d8f180d6a339607721bd2d096e7441ec78283dfd212ae182694477d436e73",
+  "publicationDigest": "4b27f9a89dd31af29b99dae9f2f754c49eab991c73151cc9282ddc29c83220ce",
   "requirements": [
     "2.6",
     "14.3"
@@ -120,19 +120,19 @@
   "schema": "m4-standalone-format-manifest/v1",
   "sourceArtifacts": {
     "independentFixtureManifest": {
-      "byteLength": 436190,
+      "byteLength": 435207,
       "path": "docs/m4/df09-vectors/manifest.json",
-      "sha256": "d55b1425359af6bea50dbd0ea0fc0055a745ea4582858b484cde20c4aab28e26"
+      "sha256": "a361563a5fbed1f486fcbb288940c1cb4ff878b89be785dd2c1547f05bcd0234"
     },
     "wireTableJson": {
-      "byteLength": 107103,
+      "byteLength": 107095,
       "path": "docs/m4/approved-wire-table.json",
-      "sha256": "10ec746cb187c5b07c4ced33cd28521c0423b569ba13e4929d06d00b0a5ef549"
+      "sha256": "b9422c61d3af3ee6fe63d53abe75300caeb4e02896b7c450d03090d8a306c388"
     },
     "wireTableMarkdown": {
-      "byteLength": 66003,
+      "byteLength": 65995,
       "path": "docs/m4/approved-wire-table.md",
-      "sha256": "acc15a937965279cad5de957219fc4f665d7220943f924a1c70e95f4a90bddb1"
+      "sha256": "921fdf7fd37cbb23549ea16659eb53700b8f99ceddc21f507185c0b66eaeb008"
     }
   },
   "status": "private-candidate",

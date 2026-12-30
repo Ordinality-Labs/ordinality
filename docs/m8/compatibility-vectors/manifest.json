@@ -3582,11 +3582,11 @@
   "scrum": "SCRUM-293",
   "sources": {
     "compatibilityManifest": {
-      "bytes": 157873,
+      "bytes": 160955,
       "path": "docs/m8/compatibility-manifest.json",
       "role": "M8-0.1 compatibility inventory",
-      "sha256": "c12f069cfd2130bd11a48f1753a221840ef6fd844f65b23a248d4e8970bea827",
-      "sha384": "6b476ebfcee765494e6e912da107a2eaf5751d5ffb787c82f4035f2c5c4fbd07da6d50e0b15551f92c46c4c534b911f4"
+      "sha256": "34013afb7a76dbb7ff93eaa56a007f8ca704ba7b10aa4c039a00c8dc452e80f2",
+      "sha384": "46b3eef1d1b0397167f4b3def09d3d7e01ce1c400c520109741080f07b62858a77a87012a3bd59b08d1a0cfcc2ee4a05"
     },
     "rosterTransitionVectors": {
       "bytes": 118870,
@@ -3599,8 +3599,8 @@
       "bytes": 1517092,
       "path": "docs/m7/wire-vectors/manifest.json",
       "role": "immutable M7 wire vector manifest",
-      "sha256": "12065caa6b4e52f3e3e93d309868b03c800d6644048f2a36fc9ee2a6e37e1bde",
-      "sha384": "9cf796c41ff2a4110f7b24f5c363d084a679231c57bd7341b1157e337191ca95aec45ee349f135874d713f4919f6c3e6"
+      "sha256": "c0dc4d41fed9892cd9cf2e92da36b5733c95a473543d8958f2b6514382f40a62",
+      "sha384": "3d62c471219212a7ba62fa6831c3e8822ebed2e63b7da6d7476904e7ee1a699a23b0899847ab40c4074187061035a08f"
     }
   },
   "status": "synthetic local independent-reader corpus; not a wire freeze",
