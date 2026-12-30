@@ -296,6 +296,9 @@ pub(crate) fn render_help_modal_with_cache(frame: &mut Frame<'_>, cache: &mut La
         Line::from("  j / k / Up / Down      : Move selection or scroll focused detail pane"),
         Line::from("  g / G                  : Jump to top / bottom of focused pane"),
         Line::from("  Ctrl+d / Ctrl+u        : Scroll half-page down / up (PgUp/PgDn: 10 lines)"),
+        Line::from("  { / }                  : Jump prev / next hunk (Diff) or conflict block (Conflicts)"),
+        Line::from("  h/l / Left/Right/Home  : Pan horizontally / reset col 0 (Diff & Blame, wrap off)"),
+        Line::from("  W (on Diff / Blame)    : Toggle code line wrapping"),
         Line::from("  / / f                  : Filter active list (Log `/`: revset `ord log -r`)"),
         Line::from("  Enter / b / e          : Diff/PR detail/Oplog restore | Blame | Evolog"),
         Line::from(
