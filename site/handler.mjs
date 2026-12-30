@@ -1,6 +1,11 @@
 // build.mjs passes the gzip-compressed data map into createHandler(data).
 const redirects = {
-  '/Home.html': '/workbench/#working-copy', '/HowItWorks.html': '/how-it-works/', '/TryIt.html': '/try/'
+  '/Home.html': '/workbench/#working-copy',
+  '/HowItWorks.html': '/how-it-works/',
+  '/TryIt.html': '/try/',
+  '/workbench/Home.html': '/workbench/#working-copy',
+  '/workbench/HowItWorks.html': '/how-it-works/',
+  '/workbench/TryIt.html': '/try/'
 };
 
 function withSearch(target, search) {
@@ -73,14 +78,24 @@ export function createHandler(data) {
 
   return {
     async fetch(request) {
-      const { pathname, search } = new URL(request.url);
+      const { protocol, hostname, pathname, search } = new URL(request.url);
       const headers = new Headers({
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer'
       });
+      if (protocol === 'https:') {
+        headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+      }
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         headers.set('Allow', 'GET, HEAD');
         return new Response(null, { status: 405, headers });
+      }
+      if (
+        (protocol === 'http:' && (hostname === 'ordinality.dev' || hostname === 'www.ordinality.dev')) ||
+        (protocol === 'https:' && hostname === 'www.ordinality.dev')
+      ) {
+        headers.set('Location', `https://ordinality.dev${pathname}${search}`);
+        return new Response(null, { status: 308, headers });
       }
       if (Object.hasOwn(redirects, pathname) || Object.hasOwn(routes, pathname + '/')) {
         headers.set('Location', withSearch(redirects[pathname] ?? pathname + '/', search));
@@ -94,6 +109,7 @@ export function createHandler(data) {
       headers.set('Content-Type', type);
       headers.set('Cache-Control', found && immutable ? 'public, max-age=31536000, immutable' : 'no-cache');
       headers.set('Vary', 'Accept-Encoding');
+      if (!found) headers.set('X-Robots-Tag', 'noindex');
       if (found) {
         headers.set('ETag', etag);
         if (matchesIfNoneMatch(request.headers.get('If-None-Match'), etag)) {

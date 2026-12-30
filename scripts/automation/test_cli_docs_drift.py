@@ -108,6 +108,50 @@ class CliDocsDriftTests(unittest.TestCase):
                 f"expected stale docs/README.md count error, got: {result.errors}",
             )
 
+    def test_fails_when_docs_index_has_stale_command_count(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli_rs, guide, cmd_ref, docs_readme, readme = _write_minimal_fixture(
+                root,
+                docs_readme_text=(
+                    "# Docs\n\n"
+                    "- [CLI command reference](reference/cli-commands.md) — "
+                    "complete index of all 2 visible `ord` commands.\n"
+                ),
+                readme_text=(
+                    "# Repo\n\n"
+                    "## Command overview\n\n"
+                    "The `ord` CLI ships 2 visible commands.\n\n"
+                    "- [Ref](docs/reference/cli-commands.md)\n"
+                    "- [Guide](docs/m2/README.md)\n"
+                ),
+            )
+            docs_index = root / "docs" / "index.md"
+            docs_index.write_text(
+                "# Docs\n\n"
+                "- [CLI command reference](reference/cli-commands.md) — "
+                "complete index of all 52\n  visible `ord` commands.\n",
+                encoding="utf-8",
+            )
+            result = coverage.check_coverage_details(
+                main_rs=cli_rs,
+                guides=(guide,),
+                readme=readme,
+                root=root,
+                action_readmes=(),
+                command_reference=cmd_ref,
+                docs_readme=docs_readme,
+                docs_index=docs_index,
+                changed_files=["docs/index.md"],
+            )
+            self.assertTrue(
+                any("docs/index.md states 52 visible `ord` commands" in e for e in result.errors),
+                f"expected stale docs/index.md count error, got: {result.errors}",
+            )
+            scope = drift.plan_cli_docs_scope(["docs/index.md"])
+            self.assertTrue(scope.load_ord_top_level)
+            self.assertTrue(scope.check_docs_readme)
+
     def test_fails_when_readme_labels_visible_command_as_hidden(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -628,6 +672,33 @@ Preferences: `core.editor`, `ui.color`, `agent.profile.<name>.<name|ttl>`, `alia
             self.assertFalse(any("README.md `## Command overview`" in e for e in r2.errors), r2.errors)
             self.assertEqual(coverage.main(["--changed-files", "README.md"]), 0)
             self.assertEqual(coverage.main(["--changed-files", "docs/README.md"]), 0)
+
+    def test_reverse_primary_flags_covers_rebase_next_prev_and_edit(self) -> None:
+        for cmd in ("rebase", "next", "prev", "edit"):
+            self.assertIn(cmd, drift.REVERSE_FLAG_PARITY_COMMANDS)
+
+        _, commands = parity.load_clap_cli_schema(
+            (ROOT / "crates" / "pqvcs-cli" / "src" / "cli.rs",),
+            coverage._resolve_command_source_dirs(ROOT / "crates" / "pqvcs-cli" / "src" / "commands"),
+        )
+        for cmd, sample_flag in (
+            ("rebase", "--interactive"),
+            ("rebase", "--insert-after"),
+            ("next", "--edit"),
+            ("prev", "--edit"),
+            ("edit", "--carry"),
+        ):
+            with self.subTest(cmd=cmd, sample_flag=sample_flag):
+                self.assertIn(sample_flag, commands[cmd].primary_longs)
+                errs = drift.check_reverse_primary_flags(
+                    {cmd: [f"### `ord {cmd}`\n\nNo flags documented here.\n"]},
+                    commands,
+                    checked_commands=(cmd,),
+                )
+                self.assertTrue(
+                    any(sample_flag in e for e in errs),
+                    f"Expected missing `{sample_flag}` error for `ord {cmd}`, got: {errs}",
+                )
 
 
 if __name__ == "__main__":
