@@ -52,10 +52,17 @@ docs/m6/**
 docs/m7/**
 docs/m8/**
 docs/m9/**
+scripts/m5-*
+scripts/m6-*
+scripts/m7-*
+scripts/m8-*
 scripts/m7_*
 scripts/m8_*
 scripts/m8_lab/
 scripts/experiment-2/
+scripts/experiment-2.sh
+scripts/qualify_common.py
+scripts/onramp-action-test.sh
 
 # Exclude non-default simulation, qualification, benchmark, adapter, and m8 crates omitted from Cargo.toml default-members.
 crates/pqvcs-server-sim/
