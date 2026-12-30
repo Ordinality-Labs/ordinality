@@ -305,6 +305,23 @@ def _validate_roster_vectors(root: Path, manifest: dict, pins: dict[str, dict]) 
     _expect_equal(counts.get("reject"), 25, "roster classification reject count")
 
 
+def _parse_kernel_domain_tags(root: Path) -> list[str]:
+    encoding_path = root / "crates/pqvcs-kernel/src/encoding.rs"
+    require(encoding_path.is_file(), "missing kernel encoding source: crates/pqvcs-kernel/src/encoding.rs")
+    src = encoding_path.read_text(encoding="utf-8")
+    consts = dict(re.findall(r'pub const ([A-Z0-9_]+): Self = Self\("([^"]+)"\);', src))
+    all_match = re.search(r"pub const ALL: \[Self; (\d+)\] = \[(.*?)\];", src, re.S)
+    require(all_match is not None, "could not parse DomainTag::ALL from crates/pqvcs-kernel/src/encoding.rs")
+    declared_len = int(all_match.group(1))
+    all_names = re.findall(r"Self::([A-Z0-9_]+)", all_match.group(2))
+    _expect_equal(len(all_names), declared_len, "DomainTag::ALL parsed length")
+    tags = []
+    for name in all_names:
+        require(name in consts, f"DomainTag::ALL references unknown constant Self::{name}")
+        tags.append(consts[name])
+    return tags
+
+
 def _validate_tags(root: Path, manifest: dict) -> None:
     entries = manifest["tagInventory"].get("entries", [])
     require(isinstance(entries, list) and entries, "tag inventory must be nonempty")
@@ -328,7 +345,7 @@ def _validate_tags(root: Path, manifest: dict) -> None:
     for wire_tag, owners in by_wire_tag.items():
         if len(owners) > 1:
             _expect_equal(sorted(owners), ["capsule/v1 (kind 2 only)", "inactive-capsule-kinds"], f"unexpected duplicate wire tag {wire_tag}")
-    _expect_equal(len(entries), 103, "tag inventory entry count")
+    _expect_equal(len(entries), 110, "tag inventory entry count")
     actual_counts = {}
     for entry in entries:
         actual_counts[entry["status"]] = actual_counts.get(entry["status"], 0) + 1
@@ -355,7 +372,7 @@ def _validate_tags(root: Path, manifest: dict) -> None:
 
     df09 = load_json(root / "docs/m4/df09-vectors/manifest.json")
     refusal_cases = {case.get("recordType"): case for case in df09.get("cases", []) if case.get("family") == "reserved-refusal"}
-    reserved_names = ("tag/v1", "coauthorattestation/v1", "deppointer/v1", "logfreeze/v1", "segmentgenesis/v1", "hashtranslation/v1", "hashmigration/v1", "workspace/v1", "workattempt/v1", "workcheckpoint/v1", "localop/v2")
+    reserved_names = ("coauthorattestation/v1", "deppointer/v1", "logfreeze/v1", "segmentgenesis/v1", "hashtranslation/v1", "hashmigration/v1", "workspace/v1", "workattempt/v1", "workcheckpoint/v1", "localop/v2")
     unallocated_names = ("review-comments", "artifact-provenance-ref", "namespace-event")
     for name in reserved_names + unallocated_names:
         case = refusal_cases.get(name)
@@ -367,6 +384,17 @@ def _validate_tags(root: Path, manifest: dict) -> None:
         inventory_id = ("reserved-" + name) if name in reserved_names else ("unallocated-" + name)
         require(inventory_id in by_id, f"reserved/unallocated inventory entry missing for {name}")
         _expect_equal(by_id[inventory_id]["wireTag"], "pqvcs/" + name, f"inventory wire name for {name}")
+
+    kernel_tags = _parse_kernel_domain_tags(root)
+    for tag in kernel_tags:
+        owners = by_wire_tag.get(tag)
+        require(bool(owners), f"active kernel DomainTag::ALL entry missing from tagInventory: {tag}")
+        for owner_id in owners:
+            row = by_id[owner_id]
+            require(
+                not row["status"].startswith("disabled-") and row["readReplay"] != "disabled",
+                f"active kernel DomainTag::ALL entry cannot be disabled/refused in tagInventory: {tag} ({owner_id}: {row['status']})",
+            )
 
 
 def _validate_limits_profiles_and_open_points(root: Path, manifest: dict) -> None:
