@@ -2,7 +2,7 @@
 use super::exact_utf16_units;
 use super::{
     is_any_repository_alias, is_hfs_repository_alias, is_windows_reserved_device,
-    portability_warnings, windows_name_problem, Path, PathBuf, Problem,
+    portability_warnings, windows_name_problem, NameFolding, Normalization, Path, PathBuf, Problem,
 };
 
 #[cfg(not(windows))]
@@ -224,4 +224,107 @@ fn any_repository_alias_reexport_covers_all_alias_classes() {
             "expected non-alias for {ordinary:?}"
         );
     }
+}
+
+#[test]
+fn name_folding_path_key_empty_single_multi_and_separators() {
+    let case_only = NameFolding {
+        case: true,
+        normalization: Normalization::None,
+    };
+    let canonical = NameFolding {
+        case: true,
+        normalization: Normalization::Canonical,
+    };
+    let hfs_case_sensitive = NameFolding {
+        case: false,
+        normalization: Normalization::Hfs,
+    };
+    let none = NameFolding::default();
+
+    for folding in [none, case_only, canonical, hfs_case_sensitive] {
+        assert_eq!(folding.path_key(b""), Vec::<u8>::new());
+    }
+
+    // Single segment and multi-segment ASCII case folding.
+    assert_eq!(case_only.path_key(b"Readme.md"), b"README.MD");
+    assert_eq!(
+        case_only.path_key(b"Src/SubDir/File.rs"),
+        b"SRC/SUBDIR/FILE.RS"
+    );
+    assert_eq!(
+        case_only.path_key(b"Src/SubDir/File.rs"),
+        case_only.path_key(b"src/subdir/file.rs")
+    );
+
+    // Leading, trailing, and repeated `/` separators are preserved identically.
+    assert_eq!(case_only.path_key(b"/a//B/"), b"/A//B/");
+    assert_eq!(case_only.path_key(b"///"), b"///");
+    assert_eq!(none.path_key(b"/a//B/"), b"/a//B/");
+}
+
+#[test]
+fn name_folding_path_key_unicode_nfd_hfs_non_utf8_and_identity() {
+    let none = NameFolding::default();
+    let case_only = NameFolding {
+        case: true,
+        normalization: Normalization::None,
+    };
+    let canonical = NameFolding {
+        case: true,
+        normalization: Normalization::Canonical,
+    };
+    let hfs_case_sensitive = NameFolding {
+        case: false,
+        normalization: Normalization::Hfs,
+    };
+    let hfs_case_insensitive = NameFolding {
+        case: true,
+        normalization: Normalization::Hfs,
+    };
+
+    // No-folding identity preserves bytes verbatim across ASCII, Unicode, and non-UTF-8.
+    let nfc = "Caf\u{00e9}/File.txt".as_bytes();
+    let nfd = "Cafe\u{0301}/File.txt".as_bytes();
+    let nfd_lower = "cafe\u{0301}/file.txt".as_bytes();
+    assert_eq!(none.path_key(nfc), nfc);
+    assert_eq!(none.path_key(nfd), nfd);
+    assert_ne!(none.path_key(nfc), none.path_key(nfd));
+
+    // Case-only (NTFS) does not equate NFC and NFD.
+    assert_ne!(case_only.path_key(nfc), case_only.path_key(nfd));
+
+    // Canonical NFD + case folding (APFS) equates NFC/NFD and case variants across segments.
+    assert_eq!(canonical.path_key(nfc), canonical.path_key(nfd_lower));
+
+    // HFS+ normalization equates NFC/NFD while respecting `case`.
+    assert_eq!(
+        hfs_case_sensitive.path_key(nfc),
+        hfs_case_sensitive.path_key(nfd)
+    );
+    assert_ne!(
+        hfs_case_sensitive.path_key(nfc),
+        hfs_case_sensitive.path_key(nfd_lower)
+    );
+    assert_eq!(
+        hfs_case_insensitive.path_key(nfc),
+        hfs_case_insensitive.path_key(nfd_lower)
+    );
+
+    // HFS+ TN1150 excludes U+2000..=U+2FFF (e.g. OHM SIGN U+2126), whereas
+    // Canonical NFD decomposes U+2126 -> U+03A9 (GREEK CAPITAL LETTER OMEGA).
+    let ohm = "dir/\u{2126}.txt".as_bytes();
+    let omega = "dir/\u{03a9}.txt".as_bytes();
+    assert_eq!(canonical.path_key(ohm), canonical.path_key(omega));
+    assert_ne!(
+        hfs_case_insensitive.path_key(ohm),
+        hfs_case_insensitive.path_key(omega)
+    );
+
+    // Non-UTF-8 bytes fold ASCII only when `case` is enabled and preserve `/` separators.
+    let non_utf8 = b"Dir/\xffab/Name\xfe";
+    assert_eq!(case_only.path_key(non_utf8), b"DIR/\xffAB/NAME\xfe");
+    assert_eq!(canonical.path_key(non_utf8), b"DIR/\xffAB/NAME\xfe");
+    assert_eq!(hfs_case_sensitive.path_key(non_utf8), non_utf8);
+    assert_eq!(none.path_key(non_utf8), non_utf8);
 }
