@@ -13,6 +13,73 @@
       .replace(/"/g, '&quot;');
   }
 
+  function escapeAttrValue(value) {
+    return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  }
+
+  function preserveFocus(container, renderFn, options) {
+    if (global.OrdFocusManager && typeof global.OrdFocusManager.preserveFocus === 'function') {
+      return global.OrdFocusManager.preserveFocus(container, renderFn, options);
+    }
+    renderFn();
+    return null;
+  }
+
+  function moveFocusSafely(candidates, options) {
+    if (global.OrdFocusManager && typeof global.OrdFocusManager.moveFocusSafely === 'function') {
+      return global.OrdFocusManager.moveFocusSafely(candidates, options);
+    }
+    var list = Array.isArray(candidates) ? candidates : [candidates];
+    for (var i = 0; i < list.length; i += 1) {
+      var target = list[i];
+      if (target && typeof target.focus === 'function') {
+        target.focus();
+        return target;
+      }
+    }
+    return null;
+  }
+
+  function findFirstFocusable(container) {
+    if (!container) return null;
+    if (global.OrdFocusManager && typeof global.OrdFocusManager.findFirstFocusable === 'function') {
+      return global.OrdFocusManager.findFirstFocusable(container);
+    }
+    return container.querySelector('button:not([disabled]), input:not([disabled]), a[href]');
+  }
+
+  function syncOverlay(id, isOpen, entry) {
+    if (!global.OrdAriaState) return;
+    if (typeof global.OrdAriaState.syncOverlay === 'function') {
+      global.OrdAriaState.syncOverlay(id, isOpen, entry);
+    } else if (isOpen && typeof global.OrdAriaState.pushOverlay === 'function') {
+      global.OrdAriaState.pushOverlay(Object.assign({ id: id }, entry || {}));
+    } else if (!isOpen && typeof global.OrdAriaState.removeOverlay === 'function') {
+      global.OrdAriaState.removeOverlay(id);
+    }
+  }
+
+  function getActiveRowIndex(listEl) {
+    var active = document.activeElement;
+    if (!listEl || !active || !listEl.contains(active) || typeof active.closest !== 'function') {
+      return -1;
+    }
+    var row = active.closest('li.wc-ref-row');
+    if (!row) return -1;
+    var rows = listEl.querySelectorAll('li.wc-ref-row');
+    for (var i = 0; i < rows.length; i += 1) {
+      if (rows[i] === row) return i;
+    }
+    return -1;
+  }
+
+  function adjacentRowFocusCandidate(container, activeRowIdx) {
+    var rows = container.querySelectorAll('li.wc-ref-row');
+    if (!rows.length) return null;
+    var idx = activeRowIdx >= 0 ? Math.min(activeRowIdx, rows.length - 1) : 0;
+    return findFirstFocusable(rows[idx]);
+  }
+
   function ensureRefState(ws) {
     if (!ws) return { branches: [], tags: [], activeBranch: 'main' };
     var revs = Array.isArray(ws.revisions) ? ws.revisions : [];
@@ -222,66 +289,104 @@
     if (bodyEl) bodyEl.hidden = !drawerExpanded;
 
     if (branchList) {
-      branchList.innerHTML = ws.branches.map(function (b) {
-        var isActive = b.name === ws.activeBranch;
-        return (
-          '<li class="wc-ref-row">' +
-            '<span class="wc-ref-name">' + escapeHtml((isActive ? '* ' : '') + b.name + ' (' + b.rev + ')') + '</span>' +
-            '<span class="wc-ref-actions">' +
-              '<button type="button" class="wb-link-btn" data-branch-switch="' + escapeHtml(b.name) + '"' + (isActive ? ' disabled' : '') + '>Switch</button>' +
-              '<button type="button" class="wb-link-btn" data-branch-set="' + escapeHtml(b.name) + '">Set</button>' +
-              '<button type="button" class="wb-link-btn" data-branch-del="' + escapeHtml(b.name) + '"' + (isActive ? ' disabled' : '') + '>Del</button>' +
-            '</span>' +
-          '</li>'
-        );
-      }).join('');
+      var activeBranchRowIdx = getActiveRowIndex(branchList);
+      preserveFocus(
+        branchList,
+        function () {
+          branchList.innerHTML = ws.branches.map(function (b) {
+            var isActive = b.name === ws.activeBranch;
+            return (
+              '<li class="wc-ref-row">' +
+                '<span class="wc-ref-name">' + escapeHtml((isActive ? '* ' : '') + b.name + ' (' + b.rev + ')') + '</span>' +
+                '<span class="wc-ref-actions">' +
+                  '<button type="button" class="wb-link-btn" data-branch-switch="' + escapeHtml(b.name) + '"' + (isActive ? ' disabled' : '') + '>Switch</button>' +
+                  '<button type="button" class="wb-link-btn" data-branch-set="' + escapeHtml(b.name) + '">Set</button>' +
+                  '<button type="button" class="wb-link-btn" data-branch-del="' + escapeHtml(b.name) + '"' + (isActive ? ' disabled' : '') + '>Del</button>' +
+                '</span>' +
+              '</li>'
+            );
+          }).join('');
 
-      branchList.querySelectorAll('[data-branch-switch]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          h.executeCommand('ord switch ' + btn.getAttribute('data-branch-switch'));
-        });
-      });
-      branchList.querySelectorAll('[data-branch-set]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var rev = h.getCurrentRevision();
-          h.executeCommand('ord branch set ' + btn.getAttribute('data-branch-set') + ' -r ' + (rev ? rev.id.replace(/^#/, '') : '4091'));
-        });
-      });
-      branchList.querySelectorAll('[data-branch-del]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          h.executeCommand('ord branch delete ' + btn.getAttribute('data-branch-del'));
-        });
-      });
+          branchList.querySelectorAll('[data-branch-switch]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+              h.executeCommand('ord switch ' + btn.getAttribute('data-branch-switch'));
+            });
+          });
+          branchList.querySelectorAll('[data-branch-set]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+              var rev = h.getCurrentRevision();
+              h.executeCommand('ord branch set ' + btn.getAttribute('data-branch-set') + ' -r ' + (rev ? rev.id.replace(/^#/, '') : '4091'));
+            });
+          });
+          branchList.querySelectorAll('[data-branch-del]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+              h.executeCommand('ord branch delete ' + btn.getAttribute('data-branch-del'));
+            });
+          });
+        },
+        {
+          resolveFallback: function (container, snapshot) {
+            var branchName =
+              snapshot.attrs['data-branch-switch'] ||
+              snapshot.attrs['data-branch-set'] ||
+              snapshot.attrs['data-branch-del'];
+            var candidates = [];
+            if (branchName) {
+              var escaped = escapeAttrValue(branchName);
+              candidates.push(container.querySelector('[data-branch-set="' + escaped + '"]'));
+            }
+            candidates.push(adjacentRowFocusCandidate(container, activeBranchRowIdx));
+            candidates.push(findFirstFocusable(container));
+            candidates.push(document.getElementById('wc-branch-name-input'));
+            return candidates;
+          },
+        }
+      );
     }
 
     if (tagList) {
-      tagList.innerHTML = ws.tags.map(function (t) {
-        return (
-          '<li class="wc-ref-row">' +
-            '<span class="wc-ref-name">' + escapeHtml(t.name + ' (' + t.rev + ')') + '</span>' +
-            '<span class="wc-ref-actions">' +
-              '<button type="button" class="wb-link-btn" data-tag-show="' + escapeHtml(t.name) + '">Show</button>' +
-              '<button type="button" class="wb-link-btn" data-tag-verify="' + escapeHtml(t.name) + '">Verify</button>' +
-              '<button type="button" class="wb-link-btn" data-tag-del="' + escapeHtml(t.name) + '">Del</button>' +
-            '</span>' +
-          '</li>'
-        );
-      }).join('');
-      tagList.querySelectorAll('[data-tag-show]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          h.executeCommand('ord tag show ' + btn.getAttribute('data-tag-show'));
-        });
-      });
-      tagList.querySelectorAll('[data-tag-verify]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          h.executeCommand('ord tag verify ' + btn.getAttribute('data-tag-verify'));
-        });
-      });
-      tagList.querySelectorAll('[data-tag-del]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          h.executeCommand('ord tag delete ' + btn.getAttribute('data-tag-del'));
-        });
-      });
+      var activeTagRowIdx = getActiveRowIndex(tagList);
+      preserveFocus(
+        tagList,
+        function () {
+          tagList.innerHTML = ws.tags.map(function (t) {
+            return (
+              '<li class="wc-ref-row">' +
+                '<span class="wc-ref-name">' + escapeHtml(t.name + ' (' + t.rev + ')') + '</span>' +
+                '<span class="wc-ref-actions">' +
+                  '<button type="button" class="wb-link-btn" data-tag-show="' + escapeHtml(t.name) + '">Show</button>' +
+                  '<button type="button" class="wb-link-btn" data-tag-verify="' + escapeHtml(t.name) + '">Verify</button>' +
+                  '<button type="button" class="wb-link-btn" data-tag-del="' + escapeHtml(t.name) + '">Del</button>' +
+                '</span>' +
+              '</li>'
+            );
+          }).join('');
+          tagList.querySelectorAll('[data-tag-show]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+              h.executeCommand('ord tag show ' + btn.getAttribute('data-tag-show'));
+            });
+          });
+          tagList.querySelectorAll('[data-tag-verify]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+              h.executeCommand('ord tag verify ' + btn.getAttribute('data-tag-verify'));
+            });
+          });
+          tagList.querySelectorAll('[data-tag-del]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+              h.executeCommand('ord tag delete ' + btn.getAttribute('data-tag-del'));
+            });
+          });
+        },
+        {
+          resolveFallback: function (container) {
+            return [
+              adjacentRowFocusCandidate(container, activeTagRowIdx),
+              findFirstFocusable(container),
+              document.getElementById('wc-tag-name-input'),
+            ];
+          },
+        }
+      );
     }
   }
 
@@ -365,10 +470,30 @@
 
       var toggle = document.getElementById('wc-history-actions-toggle');
       var panel = document.getElementById('wc-history-actions-panel');
-      toggle.addEventListener('click', function () {
-        historyPopoverOpen = !historyPopoverOpen;
+      function setHistoryPopoverOpen(isOpen, opts) {
+        var shouldRestore = Boolean(opts && opts.restoreFocus);
+        if (!isOpen && (shouldRestore || panel.contains(document.activeElement))) {
+          moveFocusSafely([toggle]);
+        }
+        historyPopoverOpen = Boolean(isOpen);
         panel.hidden = !historyPopoverOpen;
         toggle.setAttribute('aria-expanded', String(historyPopoverOpen));
+        syncOverlay('wc-history-actions-panel', historyPopoverOpen, {
+          panel: panel,
+          returnFocusEl: toggle,
+          isOpen: function () {
+            return historyPopoverOpen && !panel.hidden;
+          },
+          close: function (info) {
+            setHistoryPopoverOpen(false, {
+              restoreFocus: !info || info.restoreFocus !== false,
+            });
+          },
+        });
+      }
+
+      toggle.addEventListener('click', function () {
+        setHistoryPopoverOpen(!historyPopoverOpen);
       });
 
       panel.querySelectorAll('[data-wc-hist]').forEach(function (btn) {
@@ -384,9 +509,7 @@
           else if (verb === 'describe') host.executeCommand('ord describe -r ' + revToken + ' -m "verified checkpoint"');
           else if (verb === 'restore') host.executeCommand('ord restore --from ' + revToken + ' ' + filePath + ' --dry-run');
           else if (verb === 'verify') host.executeCommand('ord verify --json');
-          historyPopoverOpen = false;
-          panel.hidden = true;
-          toggle.setAttribute('aria-expanded', 'false');
+          setHistoryPopoverOpen(false, { restoreFocus: true });
         });
       });
     }

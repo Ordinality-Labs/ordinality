@@ -16,6 +16,36 @@
       .replace(/"/g, '&quot;');
   }
 
+  function escapeAttrValue(value) {
+    return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  }
+
+  function moveFocusSafely(candidates, options) {
+    if (global.OrdFocusManager && typeof global.OrdFocusManager.moveFocusSafely === 'function') {
+      return global.OrdFocusManager.moveFocusSafely(candidates, options);
+    }
+    var list = Array.isArray(candidates) ? candidates : [candidates];
+    for (var i = 0; i < list.length; i += 1) {
+      var target = list[i];
+      if (target && typeof target.focus === 'function') {
+        target.focus();
+        return target;
+      }
+    }
+    return null;
+  }
+
+  function syncOverlay(id, isOpen, entry) {
+    if (!global.OrdAriaState) return;
+    if (typeof global.OrdAriaState.syncOverlay === 'function') {
+      global.OrdAriaState.syncOverlay(id, isOpen, entry);
+    } else if (isOpen && typeof global.OrdAriaState.pushOverlay === 'function') {
+      global.OrdAriaState.pushOverlay(Object.assign({ id: id }, entry || {}));
+    } else if (!isOpen && typeof global.OrdAriaState.removeOverlay === 'function') {
+      global.OrdAriaState.removeOverlay(id);
+    }
+  }
+
   function bridge() {
     return global.OrdAppBridge || {};
   }
@@ -148,19 +178,41 @@
       '</div>';
     listEl.parentNode.insertBefore(form, listEl);
 
-    btn.addEventListener('click', function () {
-      form.hidden = !form.hidden;
-      btn.setAttribute('aria-expanded', String(!form.hidden));
-      if (!form.hidden) {
-        var inp = document.getElementById('proof-create-msg-input');
-        if (inp) inp.focus();
+    function setProofFormOpen(isOpen, opts) {
+      var shouldOpen = Boolean(isOpen);
+      if (!shouldOpen) {
+        if (opts && opts.focusTarget) {
+          moveFocusSafely(opts.focusTarget);
+        } else if ((opts && opts.restoreFocus) || form.contains(document.activeElement)) {
+          moveFocusSafely([btn]);
+        }
       }
+      form.hidden = !shouldOpen;
+      btn.setAttribute('aria-expanded', String(shouldOpen));
+      syncOverlay('proof-create-form', shouldOpen, {
+        panel: form,
+        returnFocusEl: btn,
+        isOpen: function () {
+          return !form.hidden;
+        },
+        close: function (info) {
+          setProofFormOpen(false, {
+            restoreFocus: !info || info.restoreFocus !== false,
+          });
+        },
+      });
+      if (shouldOpen) {
+        var inp = document.getElementById('proof-create-msg-input');
+        moveFocusSafely([inp]);
+      }
+    }
+
+    btn.addEventListener('click', function () {
+      setProofFormOpen(form.hidden);
     });
 
     document.getElementById('proof-create-cancel-btn').addEventListener('click', function () {
-      form.hidden = true;
-      btn.setAttribute('aria-expanded', 'false');
-      btn.focus();
+      setProofFormOpen(false, { restoreFocus: true });
     });
 
     form.addEventListener('submit', function (e) {
@@ -192,9 +244,6 @@
       st.proofScopeInputs[bundleId] = '';
       st.proofDirty[bundleId] = false;
 
-      form.hidden = true;
-      btn.setAttribute('aria-expanded', 'false');
-
       var cmd = ['$ ord proof create', '-m', '"' + msgText + '"', '--output', filePath, '--json'].join(' ');
       var payload = typeof b.cliEnvelope === 'function'
         ? b.cliEnvelope('proof create', { bundle_id: bundleId, output: filePath, message: msgText })
@@ -204,6 +253,9 @@
       if (fb) fb.textContent = 'Created offline proof bundle ' + filePath + ' via ord proof create.';
       announce('Created proof bundle ' + bundleId + '.');
       if (typeof b.renderOfflineProofs === 'function') b.renderOfflineProofs();
+
+      var createdProofBtn = listEl.querySelector('[data-proof-id="' + escapeAttrValue(bundleId) + '"]');
+      setProofFormOpen(false, { focusTarget: [createdProofBtn, btn] });
     });
   }
 
