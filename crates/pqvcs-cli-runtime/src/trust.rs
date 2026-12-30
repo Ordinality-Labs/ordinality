@@ -670,5 +670,4 @@ fn malformed_line(path: &str, line_no: usize) -> CliError {
 }
 
 #[cfg(test)]
-#[path = "trust_tests.rs"]
 mod tests;

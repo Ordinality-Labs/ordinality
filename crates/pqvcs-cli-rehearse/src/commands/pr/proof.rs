@@ -624,5 +624,4 @@ fn extract_proof_summary(envelope: &ProofEnvelope, display_path: String) -> Proo
 }
 
 #[cfg(test)]
-#[path = "proof_tests.rs"]
 mod tests;

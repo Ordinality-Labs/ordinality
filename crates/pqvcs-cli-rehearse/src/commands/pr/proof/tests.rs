@@ -13,7 +13,7 @@ use super::{check_proof_file_with_options, ProofCheckOutcome};
 use crate::repo::Repo;
 
 const POSITIVE_AGENT_BUNDLE: &[u8] =
-    include_bytes!("../../../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
+    include_bytes!("../../../../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
 
 #[test]
 fn check_proof_file_enforces_warrant_not_before_expiry_and_empty_repo_signers() {
