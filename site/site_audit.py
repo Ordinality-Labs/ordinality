@@ -994,6 +994,11 @@ const worker = workerMod.default;
 const errors = [];
 let statusFaq = null;
 
+const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
+const EXPECTED_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
+const DEFAULT_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+
 async function check(path, method = 'GET') {
   const res = await worker.fetch(new Request('https://ordinality.dev' + path, { method }));
   const text = await res.text();
@@ -1002,10 +1007,37 @@ async function check(path, method = 'GET') {
     ct: res.headers.get('content-type') || '',
     allow: res.headers.get('allow') || '',
     location: res.headers.get('location') || '',
+    hsts: res.headers.get('strict-transport-security') || '',
+    csp: res.headers.get('content-security-policy') || '',
+    permissionsPolicy: res.headers.get('permissions-policy') || '',
+    xfo: res.headers.get('x-frame-options') || '',
     xcto: res.headers.get('x-content-type-options') || '',
+    referrerPolicy: res.headers.get('referrer-policy') || '',
     xRobotsTag: res.headers.get('x-robots-tag') || '',
     text
   };
+}
+
+function checkSecurityHeaders(r, label, isWorkbench = false) {
+  if (r.hsts !== EXPECTED_HSTS) {
+    errors.push(`${label}: expected strict-transport-security ${EXPECTED_HSTS}, got ${r.hsts}`);
+  }
+  const expectedCsp = isWorkbench ? WORKBENCH_CSP : DEFAULT_CSP;
+  if (r.csp !== expectedCsp) {
+    errors.push(`${label}: expected content-security-policy ${expectedCsp}, got ${r.csp}`);
+  }
+  if (r.permissionsPolicy !== EXPECTED_PERMISSIONS_POLICY) {
+    errors.push(`${label}: expected permissions-policy ${EXPECTED_PERMISSIONS_POLICY}, got ${r.permissionsPolicy}`);
+  }
+  if (r.xfo !== 'DENY') {
+    errors.push(`${label}: expected x-frame-options DENY, got ${r.xfo}`);
+  }
+  if (r.xcto !== 'nosniff') {
+    errors.push(`${label}: expected x-content-type-options nosniff, got ${r.xcto}`);
+  }
+  if (r.referrerPolicy !== 'no-referrer') {
+    errors.push(`${label}: expected referrer-policy no-referrer, got ${r.referrerPolicy}`);
+  }
 }
 
 function extractJsonLd(html) {
@@ -1089,6 +1121,7 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   const r = await check(route, 'GET');
   if (r.status !== 200) errors.push(`${route}: expected 200, got ${r.status}`);
   if (r.ct !== 'text/html; charset=utf-8') errors.push(`${route}: unexpected content-type ${r.ct}`);
+  checkSecurityHeaders(r, `GET ${route}`, false);
   if (r.xRobotsTag !== '') errors.push(`${route}: unexpected X-Robots-Tag ${r.xRobotsTag}`);
   if (/\\{\\{\\w+\\}\\}/.test(r.text)) errors.push(`${route}: unexpanded template placeholder`);
   if (!r.text.includes(`<link rel="canonical" href="https://ordinality.dev${route}">`)) errors.push(`${route}: missing canonical link`);
@@ -1107,6 +1140,7 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
 const wbRoot = await check('/workbench/', 'GET');
 if (wbRoot.status !== 200) errors.push(`GET /workbench/: expected 200, got ${wbRoot.status}`);
 if (wbRoot.ct !== 'text/html; charset=utf-8') errors.push(`GET /workbench/: unexpected content-type ${wbRoot.ct}`);
+checkSecurityHeaders(wbRoot, 'GET /workbench/', true);
 if (!wbRoot.text.includes('href="/how-it-works/"')) errors.push('GET /workbench/: missing rewritten /how-it-works/ link');
 if (!wbRoot.text.includes('href="/try/"')) errors.push('GET /workbench/: missing rewritten /try/ link');
 validateRouteJsonLd('/workbench/', wbRoot.text);
@@ -1159,6 +1193,7 @@ const wbSlash = await check('/workbench', 'GET');
 if (wbSlash.status !== 308 || wbSlash.location !== '/workbench/') {
   errors.push(`GET /workbench: expected 308 -> /workbench/, got ${wbSlash.status} -> ${wbSlash.location}`);
 }
+checkSecurityHeaders(wbSlash, 'GET /workbench', true);
 
 const wbIndex = await check('/workbench/index.html', 'GET');
 if (wbIndex.status !== 308 || wbIndex.location !== '/workbench/') {
@@ -1179,6 +1214,7 @@ const homeRedirect = await check('/Home.html', 'GET');
 if (homeRedirect.status !== 308 || homeRedirect.location !== '/workbench/#working-copy') {
   errors.push(`GET /Home.html: expected 308 -> /workbench/#working-copy, got ${homeRedirect.status} -> ${homeRedirect.location}`);
 }
+checkSecurityHeaders(homeRedirect, 'GET /Home.html', false);
 
 for (const [fromPath, expectedLocation] of [
   ['/workbench/Home.html', '/workbench/#working-copy'],
@@ -1190,10 +1226,12 @@ for (const [fromPath, expectedLocation] of [
   if (getRedir.status !== 308 || getRedir.location !== expectedLocation || getRedir.xcto !== 'nosniff') {
     errors.push(`GET ${fromPath}: expected 308 -> ${expectedLocation}, got ${getRedir.status} -> ${getRedir.location}`);
   }
+  checkSecurityHeaders(getRedir, `GET ${fromPath}`, true);
   const headRedir = await check(fromPath, 'HEAD');
   if (headRedir.status !== 308 || headRedir.location !== expectedLocation || headRedir.xcto !== 'nosniff' || headRedir.text.length !== 0) {
     errors.push(`HEAD ${fromPath}: expected 308 -> ${expectedLocation} with empty body, got ${headRedir.status} -> ${headRedir.location} (${headRedir.text.length} bytes)`);
   }
+  checkSecurityHeaders(headRedir, `HEAD ${fromPath}`, true);
 }
 
 const wbStylesheets = wbRoot.text.match(/<link\\b[^>]*rel="stylesheet"[^>]*>/gi) || [];
@@ -1207,6 +1245,7 @@ if (wbScripts.length !== 1 || !/src="\\/workbench\\/workbench-core\\.[0-9a-f]{16
 if (wbRoot.text.includes('./tokens.css') || wbRoot.text.includes('./app.js')) {
   errors.push('GET /workbench/: must not reference unbundled raw prototype assets');
 }
+checkSecurityHeaders(wbCss, 'GET /workbench/tokens.css', true);
 
 const wbCss = await check('/workbench/workbench-core.css', 'GET');
 if (wbCss.status !== 200 || wbCss.ct !== 'text/css; charset=utf-8' || wbCss.xcto !== 'nosniff') {
@@ -1239,10 +1278,12 @@ for (const excluded of ['/workbench/tokens.css', '/workbench/app.js']) {
     errors.push(`GET ${excluded}: expected 404 (excluded raw prototype asset), got ${ex.status}`);
   }
 }
+checkSecurityHeaders(wbJs, 'GET /workbench/app.js', true);
 
 const nfGet = await check('/definitely-not-a-route', 'GET');
 if (nfGet.status !== 404) errors.push(`GET 404: expected 404, got ${nfGet.status}`);
 if (nfGet.ct !== 'text/html; charset=utf-8') errors.push(`GET 404: expected text/html; charset=utf-8, got ${nfGet.ct}`);
+checkSecurityHeaders(nfGet, 'GET 404', false);
 if (nfGet.xRobotsTag !== 'noindex') errors.push(`GET 404: expected X-Robots-Tag: noindex, got ${nfGet.xRobotsTag}`);
 if (!nfGet.text.includes('<!doctype html>')) errors.push('GET 404: response does not use site/layout.html');
 if (/\\{\\{\\w+\\}\\}/.test(nfGet.text)) errors.push('GET 404: unexpanded template placeholder');
@@ -1258,11 +1299,13 @@ if (extractJsonLd(nfGet.text).length !== 0) errors.push('GET 404: must not inclu
 const nfHead = await check('/definitely-not-a-route', 'HEAD');
 if (nfHead.status !== 404) errors.push(`HEAD 404: expected 404, got ${nfHead.status}`);
 if (nfHead.ct !== 'text/html; charset=utf-8') errors.push(`HEAD 404: expected text/html; charset=utf-8, got ${nfHead.ct}`);
+checkSecurityHeaders(nfHead, 'HEAD 404', false);
 if (nfHead.xRobotsTag !== 'noindex') errors.push(`HEAD 404: expected X-Robots-Tag: noindex, got ${nfHead.xRobotsTag}`);
 if (nfHead.text.length !== 0) errors.push(`HEAD 404: expected empty body, got ${nfHead.text.length} bytes`);
 
 const direct404 = await check('/404.html', 'GET');
 if (direct404.status !== 404) errors.push(`GET /404.html: expected 404, got ${direct404.status}`);
+checkSecurityHeaders(direct404, 'GET /404.html', false);
 if (direct404.xRobotsTag !== 'noindex') errors.push(`GET /404.html: expected X-Robots-Tag: noindex, got ${direct404.xRobotsTag}`);
 if (!direct404.text.includes('<meta name="robots" content="noindex">')) errors.push('GET /404.html: missing noindex robots meta tag');
 if (direct404.text.includes('rel="canonical"')) errors.push('GET /404.html: must not emit rel="canonical"');
@@ -1273,6 +1316,7 @@ if (extractJsonLd(direct404.text).length !== 0) errors.push('GET /404.html: must
 
 const sitemap = await check('/sitemap.xml', 'GET');
 if (sitemap.status !== 200) errors.push(`GET /sitemap.xml: expected 200, got ${sitemap.status}`);
+checkSecurityHeaders(sitemap, 'GET /sitemap.xml', false);
 if (sitemap.text.includes('404')) errors.push('GET /sitemap.xml: must not include 404 route');
 
 const tryPage = await check('/try/', 'GET');
@@ -1288,6 +1332,7 @@ if (!siteJs.text.includes('"ordinality.cli.v1"')) errors.push('GET /assets/site.
 
 const method405 = await check('/', 'POST');
 if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);
+checkSecurityHeaders(method405, 'POST /', false);
 
 console.log(JSON.stringify({ errors, statusFaq }));
 """
