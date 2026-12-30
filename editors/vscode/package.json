@@ -37,11 +37,20 @@
     "onCommand:ordinality.stash",
     "onCommand:ordinality.abandon",
     "onCommand:ordinality.toggleInlineBlame",
+    "onCommand:ordinality.gitSync",
     "onCommand:ordinality.gitFetch",
+    "onCommand:ordinality.gitPull",
     "onCommand:ordinality.pull",
     "onCommand:ordinality.pullStack",
     "onCommand:ordinality.gitPush",
-    "onCommand:ordinality.gitSync",
+    "onCommand:ordinality.gitColocate",
+    "onCommand:ordinality.merge",
+    "onCommand:ordinality.split",
+    "onCommand:ordinality.revert",
+    "onCommand:ordinality.clean",
+    "onCommand:ordinality.agentReview",
+    "onCommand:ordinality.agentCheckpoint",
+    "onCommand:ordinality.agentRollback",
     "onCommand:ordinality.prRefresh",
     "onCommand:ordinality.prCheck",
     "onCommand:ordinality.prSync",
@@ -222,6 +231,11 @@
         "icon": "$(comment)"
       },
       {
+        "command": "ordinality.gitSync",
+        "title": "Ordinality: Sync Git Bridge",
+        "icon": "$(sync)"
+      },
+      {
         "command": "ordinality.gitFetch",
         "title": "Ordinality: Fetch from Remote",
         "icon": "$(cloud-download)"
@@ -237,14 +251,54 @@
         "icon": "$(layers)"
       },
       {
+        "command": "ordinality.gitPull",
+        "title": "Ordinality: Preview & Git Pull",
+        "icon": "$(repo-pull)"
+      },
+      {
         "command": "ordinality.gitPush",
         "title": "Ordinality: Push to Remote",
         "icon": "$(cloud-upload)"
       },
       {
-        "command": "ordinality.gitSync",
-        "title": "Ordinality: Sync Git Bridge",
-        "icon": "$(sync)"
+        "command": "ordinality.gitColocate",
+        "title": "Ordinality: Git Colocate",
+        "icon": "$(link)"
+      },
+      {
+        "command": "ordinality.merge",
+        "title": "Ordinality: Preview & Merge Revisions",
+        "icon": "$(git-merge)"
+      },
+      {
+        "command": "ordinality.split",
+        "title": "Ordinality: Preview & Split Revision",
+        "icon": "$(split-horizontal)"
+      },
+      {
+        "command": "ordinality.revert",
+        "title": "Ordinality: Preview & Revert Revision",
+        "icon": "$(history)"
+      },
+      {
+        "command": "ordinality.clean",
+        "title": "Ordinality: Preview & Clean Untracked Files",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "ordinality.agentReview",
+        "title": "Ordinality: Agent Review",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "ordinality.agentCheckpoint",
+        "title": "Ordinality: Agent Checkpoint (List / Create)",
+        "icon": "$(bookmark)"
+      },
+      {
+        "command": "ordinality.agentRollback",
+        "title": "Ordinality: Preview & Agent Rollback",
+        "icon": "$(debug-step-back)"
       },
       {
         "command": "ordinality.prRefresh",
@@ -362,6 +416,26 @@
           "group": "2_history@6"
         },
         {
+          "command": "ordinality.merge",
+          "when": "scmProvider == ordinality",
+          "group": "2_history@7"
+        },
+        {
+          "command": "ordinality.split",
+          "when": "scmProvider == ordinality",
+          "group": "2_history@8"
+        },
+        {
+          "command": "ordinality.revert",
+          "when": "scmProvider == ordinality",
+          "group": "2_history@9"
+        },
+        {
+          "command": "ordinality.clean",
+          "when": "scmProvider == ordinality",
+          "group": "2_history@10"
+        },
+        {
           "command": "ordinality.gitFetch",
           "when": "scmProvider == ordinality",
           "group": "3_remote@1"
@@ -377,14 +451,24 @@
           "group": "3_remote@3"
         },
         {
-          "command": "ordinality.gitPush",
+          "command": "ordinality.gitPull",
           "when": "scmProvider == ordinality",
           "group": "3_remote@4"
         },
         {
-          "command": "ordinality.gitSync",
+          "command": "ordinality.gitPush",
           "when": "scmProvider == ordinality",
           "group": "3_remote@5"
+        },
+        {
+          "command": "ordinality.gitSync",
+          "when": "scmProvider == ordinality",
+          "group": "3_remote@6"
+        },
+        {
+          "command": "ordinality.gitColocate",
+          "when": "scmProvider == ordinality",
+          "group": "3_remote@7"
         }
       ],
       "scm/resourceState/context": [
@@ -524,6 +608,11 @@
           "default": true,
           "description": "Show inline blame annotations and hover details on the active line in editors inside trusted Ordinality repositories."
         },
+        "ordinality.inlineBlame.gutter": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show cryptographic provenance and trust badges in the editor gutter for attributed lines independently from active-line ghost text."
+        },
         "ordinality.fileDecorations.enabled": {
           "type": "boolean",
           "default": true,
@@ -536,7 +625,7 @@
     "compile": "tsc -p ./",
     "compile:test": "tsc -p tsconfig.test.json",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile:test && node --test out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/scmWorkflows.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/remoteAndPr.test.js out-test/test/conflictCodeLens.test.js out-test/test/fileDecorationProvider.test.js",
+    "test": "npm run compile:test && node --test out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/scmWorkflows.test.js out-test/test/inlineBlameProvenance.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/gitAndWorkflowParity.test.js out-test/test/remoteAndPr.test.js out-test/test/conflictCodeLens.test.js out-test/test/fileDecorationProvider.test.js",
     "package": "npm run compile && npx --no-install vsce package"
   },
   "devDependencies": {

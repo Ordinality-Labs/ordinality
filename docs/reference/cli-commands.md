@@ -21,7 +21,7 @@ and [Proof bundles and local hosted-policy guide](../guides/proofs-and-hosted.md
 
 ## Command reference
 
-The `ord` CLI ships 58 local commands covering everyday version control,
+The `ord` CLI ships 59 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -74,9 +74,10 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord duplicate` | Copy revisions with new Change IDs, optionally onto a new destination. |
 | `ord cherry-pick` | Replay revisions linearly onto the active branch or working copy (alias `pick`). |
 | `ord revert` | Create inverse commits that undo the changes of one or more revisions (alias `backout`). |
-| `ord resolve` | Inspect and resolve working-copy conflicts, and list or clear the local resolution cache (`--cache-list`, `--cache-clear`). |
-| `ord next` | Step the working-copy parent forward to a child revision along a linear stack (supports `[OFFSET]` and `--conflict`). |
-| `ord prev` | Step the working-copy parent backward to a parent revision along a linear stack (supports `[OFFSET]` and `--conflict`). |
+| `ord resolve` | Inspect and resolve conflicts on `@` or any mutable revision (`-r <rev>`, interactively or non-interactively), and list or clear the local resolution cache (`--cache-list`, `--cache-clear`). |
+| `ord edit` | Position the working copy `@` directly on a mutable revision for in-place editing (auto-replays descendants on subsequent snapshots; supports `--carry`, `--discard`, `--dry-run`, `--force`, and `--json`). |
+| `ord next` | Step the working-copy parent forward to a child revision along a linear stack (supports `[OFFSET]`, `--conflict`, and `--edit`). |
+| `ord prev` | Step the working-copy parent backward to a parent revision along a linear stack (supports `[OFFSET]`, `--conflict`, and `--edit`). |
 
 ### Agent control, proofs, and verification
 
@@ -84,7 +85,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | --- | --- |
 | `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect, review, compare, promote, and manage recorded runs (`list`, `show`, `diff`, `policy`, `close`, `watch`, `review`, `checkpoint`, `rollback`, `compare`, `promote`). |
 | `ord proof` | Create, warrant, verify, protect, or inspect portable proof bundles (`create`, `warrant`, `verify`, `protect`, `show`). |
-| `ord bundle` | Export, offline-verify, and import self-contained signed history bundles (`.ordb`) across air-gapped repositories (`create`, `verify`, `import`). |
+| `ord bundle` | Export, offline-verify, inspect packaged refs (`list-refs`), and atomically import self-contained signed history bundles (`.ordb`, including branches, lightweight/annotated/signed tags, `--prefix`, and `--no-tags`) across air-gapped repositories (`create`, `verify`, `list-refs`, `import`). |
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |
 | `ord provenance` | Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline). |
 | `ord who` | Show this computer's device key, or who changed a path. |
@@ -104,7 +105,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
 | `ord bisect` | Binary-search revision history with local-only state and offline signer/run attribution (`start`, `good`, `bad`, `skip`, `run`, `status`, `reset`). |
 | `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `remote`, `lfs`, `submodule`, `sparse`, `mapping`, `setup-signing`, and drift handling). |
-| `ord pr` | Check readiness offline, or list, view, inspect/reply/resolve review comments and threads, create (single or stacked with optional verified `.ocp` proof receipts), sync stacks (retargeting bases and refreshing stack links and proof receipts), manage daily lifecycle, inspect stack status and CI checks (with watch/stack/failed-log modes), review (including inline comments), or merge single or stacked pull/merge requests on GitHub or GitLab via `gh`/`glab` (`check`, `list`, `view`, `comments`, `reply`, `resolve-thread`, `create`, `sync`, `checkout`, `checks`, `edit`, `close`, `reopen`, `ready`, `diff`, `status`, `review`, `merge`). |
+| `ord pr` | Check readiness offline, or list, view, inspect/reply/resolve review comments and threads, create (single or stacked with optional verified `.ocp` proof receipts), sync stacks (retargeting bases and refreshing stack links and proof receipts), manage daily lifecycle, inspect stack status and CI checks (with watch/stack/failed-log modes), review (including inline comments), or merge single or stacked pull/merge requests across GitHub (`github` via `gh`, full capabilities), GitLab (`gitlab` via `glab`, full capabilities), Azure DevOps (`azure-devops` via `az` and `az devops invoke`, full capabilities except merge queue), and Gitea / Forgejo (`gitea` / `forgejo` via `tea`, capability-aware lifecycle, reviews, and stack workflows where checks, inline comments, thread actions, draft toggle, diff, edit, and merge queue remain unavailable) (`check`, `list`, `view`, `comments`, `reply`, `resolve-thread`, `create`, `sync`, `checkout`, `checks`, `edit`, `close`, `reopen`, `ready`, `diff`, `status`, `review`, `merge`). |
 | `ord rehearse` | Rehearse candidate branches and pull requests in memory without modifying the working copy or refs (`inventory`, `pairs`, `plan`, `package`). |
 
 ### Hidden and compatibility commands (`ord help --all`)

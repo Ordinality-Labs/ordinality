@@ -36,38 +36,6 @@ pub(super) use timeout::parse_lock_timeout;
 use super::color::{apply_clap_color, resolve_clap_color_choice};
 use super::help::{with_cached_categorized_help, CLI_ABOUT, CLI_LONG_ABOUT, HOSTED_LONG_ABOUT};
 use super::{Cli, Command, GlobalArgs};
-use crate::commands::hosted::HostedCommand;
-use crate::commands::init::InitArgs;
-use crate::commands::key::KeyCommand;
-use crate::commands::log::LogArgs;
-use crate::commands::merge::MergeArgs;
-use crate::commands::op::OpCommand;
-use crate::commands::pr::PrCommand;
-use crate::commands::proof_show::ProofCommand;
-use crate::commands::provenance::ProvenanceArgs;
-use crate::commands::range_diff::RangeDiffArgs;
-use crate::commands::rebase::RebaseArgs;
-use crate::commands::redo::RedoArgs;
-use crate::commands::rehearse::RehearseCommand;
-use crate::commands::resolve::ResolveArgs;
-use crate::commands::restore::RestoreArgs;
-use crate::commands::revert::RevertArgs;
-use crate::commands::save::SaveArgs;
-use crate::commands::shelve::ShelveCommand;
-use crate::commands::show::ShowArgs;
-use crate::commands::sparse::SparseCommand;
-use crate::commands::split::SplitArgs;
-use crate::commands::squash::SquashArgs;
-use crate::commands::stash::StashArgs;
-use crate::commands::status::StatusArgs;
-use crate::commands::step::StepArgs;
-use crate::commands::switch::SwitchArgs;
-use crate::commands::tag::TagCommand;
-use crate::commands::undo::UndoArgs;
-use crate::commands::verify::VerifyArgs;
-use crate::commands::version::{self, VersionArgs};
-use crate::commands::who::WhoArgs;
-use crate::commands::workspace::WorkspaceCommand;
 use crate::commands::{
     abandon::AbandonArgs,
     agent::AgentArgs,
@@ -85,10 +53,43 @@ use crate::commands::{
     diff::DiffArgs,
     doctor::DoctorArgs,
     duplicate::DuplicateArgs,
+    edit::EditArgs,
     evolog::EvologArgs,
     file::{FileAnnotateArgs, FileCommand},
     gc::GcArgs,
     git::{CloneArgs, FetchArgs, GitCommand, PullArgs, PushArgs},
+    hosted::HostedCommand,
+    init::InitArgs,
+    key::KeyCommand,
+    log::LogArgs,
+    merge::MergeArgs,
+    op::OpCommand,
+    pr::PrCommand,
+    proof_show::ProofCommand,
+    provenance::ProvenanceArgs,
+    range_diff::RangeDiffArgs,
+    rebase::RebaseArgs,
+    redo::RedoArgs,
+    rehearse::RehearseCommand,
+    resolve::ResolveArgs,
+    restore::RestoreArgs,
+    revert::RevertArgs,
+    save::SaveArgs,
+    shelve::ShelveCommand,
+    show::ShowArgs,
+    sparse::SparseCommand,
+    split::SplitArgs,
+    squash::SquashArgs,
+    stash::StashArgs,
+    status::StatusArgs,
+    step::StepArgs,
+    switch::SwitchArgs,
+    tag::TagCommand,
+    undo::UndoArgs,
+    verify::VerifyArgs,
+    version::{self, VersionArgs},
+    who::WhoArgs,
+    workspace::WorkspaceCommand,
 };
 use pqvcs_cli_mutate::commands::absorb::AbsorbArgs;
 use pqvcs_cli_mutate::commands::fix::FixArgs;
@@ -108,6 +109,7 @@ pub(super) enum TopCommand {
     Save,
     Branch,
     Switch,
+    Edit,
     Next,
     Prev,
     Stash,
@@ -159,7 +161,7 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
-    pub(super) const ALL: [Self; 60] = [
+    pub(super) const ALL: [Self; 61] = [
         Self::Init,
         Self::Clone,
         Self::Fetch,
@@ -173,6 +175,7 @@ impl TopCommand {
         Self::Save,
         Self::Branch,
         Self::Switch,
+        Self::Edit,
         Self::Next,
         Self::Prev,
         Self::Stash,
@@ -237,6 +240,7 @@ impl TopCommand {
             "save" => Some(Self::Save),
             "branch" | "bookmark" => Some(Self::Branch),
             "switch" | "checkout" => Some(Self::Switch),
+            "edit" => Some(Self::Edit),
             "next" => Some(Self::Next),
             "prev" => Some(Self::Prev),
             "stash" => Some(Self::Stash),
@@ -303,6 +307,7 @@ impl TopCommand {
             Self::Save => "save",
             Self::Branch => "branch",
             Self::Switch => "switch",
+            Self::Edit => "edit",
             Self::Next => "next",
             Self::Prev => "prev",
             Self::Stash => "stash",
@@ -451,6 +456,7 @@ fn build_top_subcommand(
             TopCommand::Save => SaveArgs::augment_args(base),
             TopCommand::Branch => BranchArgs::augment_args(base),
             TopCommand::Switch => SwitchArgs::augment_args(base),
+            TopCommand::Edit => EditArgs::augment_args(base),
             TopCommand::Next => StepArgs::augment_args(base),
             TopCommand::Prev => StepArgs::augment_args(base),
             TopCommand::Stash => StashArgs::augment_args(base),
@@ -610,6 +616,7 @@ fn extract_top_command(
         TopCommand::Save => Command::Save(SaveArgs::from_arg_matches(sub_matches)?),
         TopCommand::Branch => Command::Branch(BranchArgs::from_arg_matches(sub_matches)?),
         TopCommand::Switch => Command::Switch(SwitchArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Edit => Command::Edit(EditArgs::from_arg_matches(sub_matches)?),
         TopCommand::Next => Command::Next(StepArgs::from_arg_matches(sub_matches)?),
         TopCommand::Prev => Command::Prev(StepArgs::from_arg_matches(sub_matches)?),
         TopCommand::Stash => Command::Stash(StashArgs::from_arg_matches(sub_matches)?),

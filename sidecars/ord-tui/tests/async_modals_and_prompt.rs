@@ -1,8 +1,10 @@
 //! Tests for async modal workflows (non-blocking redraws, spinner updates, Esc cancellation,
 //! write-mutation locking, Ctrl+C exit, error surfacing) and UTF-8 / multi-line TextPromptModal.
 
+#[cfg(unix)]
 use std::fs;
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

@@ -1,4 +1,4 @@
-//! Short one-line `about` descriptions for every [`TopCommand`].
+//! Concise top-level subcommand descriptions for [`TopCommand`].
 
 use super::TopCommand;
 use crate::cli::help::HOSTED_ABOUT;
@@ -27,6 +27,7 @@ impl TopCommand {
             Self::Save => "Describe the current change and start a new one",
             Self::Branch => "List, create, move, or delete named branches",
             Self::Switch => "Switch the working copy onto a branch or revision",
+            Self::Edit => "Position the working copy directly on a revision for in-place editing",
             Self::Next => "Step the working-copy parent forward to a child revision",
             Self::Prev => "Step the working-copy parent backward to a parent revision",
             Self::Stash => "Stash, list, pop, or drop uncommitted working-copy edits",

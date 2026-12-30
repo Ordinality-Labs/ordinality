@@ -64,7 +64,9 @@ process.stdout.write(JSON.stringify({
 }) + "\\n");
 `;
   fs.writeFileSync(scriptPath, code, { mode: 0o755 });
-  fs.chmodSync(scriptPath, 0o755);
+  if (process.platform !== "win32") {
+    fs.chmodSync(scriptPath, 0o755);
+  }
   return scriptPath;
 }
 

@@ -65,6 +65,7 @@ CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
     "completions": "Shell completion script generator for bash, zsh, fish, and PowerShell; terminal-only utility.",
     "context": "Read-only budget-capped repository orientation packet for CLI and MCP agents; terminal-first inspection utility.",
     "duplicate": "Revision duplication with new Change_IDs; terminal-first history utility.",
+    "edit": "In-place working-copy editing of an existing revision with automatic descendant replay; terminal-first history editing command.",
     "fetch": "Remote Git fetch transport; non-UI transport sync command.",
     "fix": "Configured code formatter runner across mutable revision stacks; terminal-first formatting utility.",
     "gc": "Loose object packing and repository garbage collection; low-level maintenance CLI utility.",

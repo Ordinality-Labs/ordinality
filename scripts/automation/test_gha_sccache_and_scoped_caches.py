@@ -421,13 +421,13 @@ cat "{caches_file.as_posix()}"
                     job_body.index("- name: Build ord CLI binary"),
                     "linux_ord_tui must configure sccache before building ord CLI binary",
                 )
+            elif job_name == "linux_sign_action":
+                self.assertIn("if: runner.environment == 'github-hosted'\n        continue-on-error: true\n        uses: ./actions/export-gha-cache-env", job_body)
+                self.assertNotIn(f"steps.{cache_id}.outputs.cache-matched-key == ''", job_body)
+                continue
             else:
-                expected_export_if = (
-                    f"if: runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
-                )
-                expected_sccache_if = (
-                    f"if: runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == ''"
-                )
+                expected_export_if = f"if: runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
+                expected_sccache_if = f"if: runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == ''"
             self.assertIn(
                 expected_export_if,
                 job_body,

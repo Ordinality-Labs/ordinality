@@ -8,20 +8,20 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
+try:
+    from docs.prototypes.prototype_border_contrast_audit import audit_control_border_contrast
+except ModuleNotFoundError:
+    from prototype_border_contrast_audit import audit_control_border_contrast  # type: ignore[import-not-found,no-redef]
 
 
 class StructuralA11yParser(HTMLParser):
     """Inspects skip links, landmarks, headings, button phrasing, and div/span section-labels."""
 
     _HEADING_TAGS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
-    _INVALID_BUTTON_CHILDREN = frozenset(
-        {
-            "h1", "h2", "h3", "h4", "h5", "h6",
-            "div", "p", "section", "article", "aside", "header", "footer",
-            "nav", "main", "ul", "ol", "li", "table", "form", "blockquote",
-            "pre", "figure", "figcaption", "dl", "dt", "dd", "hr", "address",
-        }
-    )
+    _INVALID_BUTTON_CHILDREN = frozenset({
+        "h1", "h2", "h3", "h4", "h5", "h6", "div", "p", "section", "article", "aside", "header", "footer",
+        "nav", "main", "ul", "ol", "li", "table", "form", "blockquote", "pre", "figure", "figcaption", "dl", "dt", "dd", "hr", "address",
+    })
     _VALID_TH_SCOPES = {"col", "row", "colgroup", "rowgroup"}
     _STATIC_PRESSED_IDS = {"agent-mode-diff-btn", "agent-mode-stat-btn"}
     _VOID_TAGS = {
@@ -759,55 +759,19 @@ def audit_prototype_html_a11y(prototype_dir: Path = PROTOTYPE_DIR) -> list[str]:
     return errors
 
 
-_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-_PX_VALUE_RE = re.compile(r"^(\d+(?:\.\d+)?)px$", re.IGNORECASE)
-_TARGET_VAR_RE = re.compile(
-    r"^var\(\s*--target-size-min(?:\s*,\s*(\d+(?:\.\d+)?)px)?\s*\)$",
-    re.IGNORECASE,
-)
-
-
-def _extract_css_declarations(css_text: str, selector: str) -> dict[str, str]:
-    """Extract property->value map for exact top-level CSS rule blocks matching selector."""
-    cleaned = _CSS_COMMENT_RE.sub("", css_text)
-    pattern = re.compile(
-        rf"(?:^|[}}\n])\s*{re.escape(selector)}\s*\{{([^}}]*)\}}",
-        re.MULTILINE,
+try:
+    from docs.prototypes.prototype_target_size_audit import (
+        _extract_css_declarations,
+        _resolve_target_px,
+        audit_target_size_rules,
     )
-    declarations: dict[str, str] = {}
-    for match in pattern.finditer(cleaned):
-        body = match.group(1)
-        for decl in body.split(";"):
-            if ":" not in decl:
-                continue
-            prop, val = decl.split(":", 1)
-            declarations[prop.strip().lower()] = val.strip()
-    return declarations
+except ModuleNotFoundError:
+    from prototype_target_size_audit import (  # type: ignore[import-not-found,no-redef]
+        _extract_css_declarations,
+        _resolve_target_px,
+        audit_target_size_rules,
+    )
 
-
-def _resolve_target_px(raw_value: str | None, token_px: float | None) -> float | None:
-    """Resolve a px length or var(--target-size-min) declaration into a float pixel value."""
-    if not raw_value:
-        return None
-    val = raw_value.strip()
-    px_match = _PX_VALUE_RE.match(val)
-    if px_match:
-        return float(px_match.group(1))
-    var_match = _TARGET_VAR_RE.match(val)
-    if var_match:
-        if token_px is not None:
-            return token_px
-        if var_match.group(1) is not None:
-            return float(var_match.group(1))
-    return None
-
-
-_CSS_RULE_BLOCK_RE = re.compile(r"([^{}]+)\{([^{}]*)\}")
-_CHECKBOX_INPUT_SELECTOR_RE = re.compile(
-    r"""input\s*\[\s*type\s*=\s*["']?checkbox["']?\s*\]""",
-    re.IGNORECASE,
-)
-_CHECKBOX_LABEL_SELECTOR_RE = re.compile(r"(?:checkbox[-_]label|\.checkbox-label\b)", re.IGNORECASE)
 _INTERACTIVE_PANEL_TAGS = frozenset({"button", "input", "select", "textarea"})
 _INTERACTIVE_PANEL_ROLES = frozenset(
     {
@@ -829,106 +793,6 @@ _JS_INTERACTIVE_CONTROL_RE = re.compile(
     r"""(?:<button\b|<input\b|<select\b|<textarea\b|role\s*=\s*["']button["']|\baddEventListener\s*\()""",
     re.IGNORECASE,
 )
-
-
-def _is_interactive_checkbox_selector(selector: str) -> bool:
-    sel = " ".join(selector.strip().split())
-    if not sel or sel == ".diff-line-checkbox":
-        # .diff-line-checkbox is explicitly wrapped in 24px <label class="code-line-picker">.
-        return False
-    if _CHECKBOX_INPUT_SELECTOR_RE.search(sel):
-        return True
-    if "checkbox" in sel.lower() and not _CHECKBOX_LABEL_SELECTOR_RE.search(sel):
-        return True
-    return False
-
-
-def audit_target_size_rules(
-    tokens_css_text: str,
-    styles_css_text: str,
-    app_js_text: str | None = None,
-    min_target_px: float = 24.0,
-) -> list[str]:
-    """Verify WCAG 2.2 SC 2.5.8 target-size token and minimum dimensions for workbench controls."""
-    errors: list[str] = []
-
-    cleaned_tokens = _CSS_COMMENT_RE.sub("", tokens_css_text)
-    token_match = re.search(
-        r"--target-size-min\s*:\s*(\d+(?:\.\d+)?)px\s*;",
-        cleaned_tokens,
-        re.IGNORECASE,
-    )
-    token_px: float | None = None
-    if not token_match:
-        errors.append(
-            f"tokens.css: missing required --target-size-min custom property (>= {int(min_target_px)}px)"
-        )
-    else:
-        token_px = float(token_match.group(1))
-        if token_px < min_target_px:
-            errors.append(
-                f"tokens.css: --target-size-min must be at least {int(min_target_px)}px, found {token_px:g}px"
-            )
-
-    required_selectors: tuple[tuple[str, tuple[str, ...]], ...] = (
-        (".code-line-picker", ("min-width", "min-height")),
-        (".json-field-btn", ("min-height",)),
-    )
-    for selector, props in required_selectors:
-        decls = _extract_css_declarations(styles_css_text, selector)
-        if not decls:
-            errors.append(f"styles.css: missing required target-size rule '{selector}'")
-            continue
-        for prop in props:
-            raw_val = decls.get(prop)
-            resolved = _resolve_target_px(raw_val, token_px)
-            if resolved is None:
-                errors.append(
-                    f"styles.css: '{selector}' must declare {prop} >= {int(min_target_px)}px "
-                    f"(found {raw_val!r})"
-                )
-            elif resolved < min_target_px:
-                errors.append(
-                    f"styles.css: '{selector}' {prop} must be at least {int(min_target_px)}px, "
-                    f"found {resolved:g}px ({raw_val})"
-                )
-
-    cleaned_styles = _CSS_COMMENT_RE.sub("", styles_css_text)
-    for selector_group, body in _CSS_RULE_BLOCK_RE.findall(cleaned_styles):
-        selectors = [" ".join(s.strip().split()) for s in selector_group.split(",") if s.strip()]
-        checkbox_selectors = [s for s in selectors if _is_interactive_checkbox_selector(s)]
-        if not checkbox_selectors:
-            continue
-        decls: dict[str, str] = {}
-        for decl in body.split(";"):
-            if ":" not in decl:
-                continue
-            prop, val = decl.split(":", 1)
-            decls[prop.strip().lower()] = val.strip()
-        for sel in checkbox_selectors:
-            for prop in ("width", "height", "min-width", "min-height"):
-                raw_val = decls.get(prop)
-                resolved = _resolve_target_px(raw_val, token_px)
-                if resolved is not None and resolved < min_target_px:
-                    errors.append(
-                        f"styles.css: '{sel}' {prop} must be at least {int(min_target_px)}px, "
-                        f"found {resolved:g}px ({raw_val})"
-                    )
-
-    if app_js_text is not None:
-        if "<label class=\"code-line-picker\">" not in app_js_text and "<label class='code-line-picker'>" not in app_js_text:
-            errors.append(
-                'app.js: interactive .diff-line-checkbox must be wrapped in <label class="code-line-picker">'
-            )
-        if re.search(
-            r"""<span\s+class=["']code-line-picker["']>\s*['"]?\s*\+?\s*['"]?<input[^>]*diff-line-checkbox""",
-            app_js_text,
-        ):
-            errors.append(
-                'app.js: interactive .diff-line-checkbox must not be wrapped in <span class="code-line-picker">'
-            )
-
-    return errors
 
 
 class _PanelInteractiveControlParser(HTMLParser):

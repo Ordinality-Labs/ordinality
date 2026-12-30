@@ -245,9 +245,7 @@ pub(crate) fn collect_context(
             DiffOptions {
                 context: 0,
                 detail: DiffDetail::StatsOnly,
-                word_diff: false,
-                find_renames: None,
-                find_copies: None,
+                ..DiffOptions::default()
             },
         )?;
         let mut insertions = 0usize;

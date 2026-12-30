@@ -1,6 +1,7 @@
 //! Argument parsing and top-level command dispatch shared by the `ord` and
 //! `ord-fault` binaries.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -72,6 +73,7 @@ use crate::commands::describe::{self, DescribeArgs};
 use crate::commands::diff::{self, DiffArgs};
 use crate::commands::doctor::{self, DoctorArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
+use crate::commands::edit::{self, EditArgs};
 use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
 use crate::commands::fix::{self, FixArgs};
@@ -86,6 +88,7 @@ use crate::commands::merge_rehearsal;
 use crate::commands::op::{self, OpCommand};
 use crate::commands::pr::{self, PrCommand};
 use crate::commands::pr_check;
+use crate::commands::pr_provenance;
 use crate::commands::proof_show::{self, ProofCommand};
 use crate::commands::provenance::{self, ProvenanceArgs, ProvenanceFormat};
 use crate::commands::range_diff::{self, RangeDiffArgs};
@@ -250,6 +253,8 @@ enum Command {
     /// Switch the working copy onto a branch or revision.
     #[command(visible_alias = "checkout")]
     Switch(SwitchArgs),
+    /// Position the working copy directly on a revision for in-place editing.
+    Edit(EditArgs),
     /// Step the working-copy parent forward to a child revision.
     Next(StepArgs),
     /// Step the working-copy parent backward to a parent revision.
@@ -535,6 +540,7 @@ fn run_with_sinks(
         Command::Save(a) => save::save(a, &ctx),
         Command::Branch(a) => branch::branch(a, &ctx),
         Command::Switch(a) => switch::switch(a, &ctx),
+        Command::Edit(a) => edit::edit(a, &ctx),
         Command::Next(a) => step::next(a, &ctx),
         Command::Prev(a) => step::prev(a, &ctx),
         Command::Stash(a) => stash::stash(a, &ctx),
@@ -579,10 +585,15 @@ fn run_with_sinks(
         Command::Sparse(command) => sparse::sparse(command, &ctx),
         Command::Pr(command) => match command {
             PrCommand::Check(args) => pr_check::pr_check(args, &ctx),
-            PrCommand::Create(args) if args.check => {
-                pr_check::preflight_for_create(args, &ctx)?;
-                pr::pr(command, &ctx)
+            PrCommand::Create(args) => {
+                let preflight_reports = if args.check {
+                    pr_check::preflight_for_create(args, &ctx)?
+                } else {
+                    BTreeMap::new()
+                };
+                pr_provenance::run_create(args, &ctx, preflight_reports)
             }
+            PrCommand::Sync(args) => pr_provenance::run_sync(args, &ctx),
             _ => pr::pr(command, &ctx),
         },
         Command::File(command) => file::file(command, &ctx),

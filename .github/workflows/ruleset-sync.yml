@@ -25,6 +25,100 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+      - name: Check ruleset-remediation environment prerequisite
+        shell: bash
+        env:
+          RULESET_AUDIT_TOKEN: ${{ secrets.RULESET_AUDIT_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          "${PYTHON:-python3}" - <<'PY'
+          import os
+          import sys
+          import urllib.error
+          import urllib.request
+
+          repo = os.environ.get("GITHUB_REPOSITORY", "").strip() or "Ordinality-Labs/ordinality"
+          api_url = (os.environ.get("GITHUB_API_URL", "").strip() or "https://api.github.com").rstrip("/")
+          token = os.environ.get("RULESET_AUDIT_TOKEN", "").strip() or os.environ.get("GITHUB_TOKEN", "").strip()
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+          env_name = "ruleset-remediation"
+          url = f"{api_url}/repos/{repo}/environments/{env_name}"
+          docs_ref = "docs/github-storefront-and-branch-hygiene.md#one-time-ruleset-remediation-environment-setup"
+
+          def write_summary(markdown: str) -> None:
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as fh:
+                      fh.write(markdown)
+                      if not markdown.endswith("\n"):
+                          fh.write("\n")
+
+          def emit_missing_or_error(headline: str, detail: str) -> None:
+              print(f"::warning::{headline}", file=sys.stderr)
+              guidance = (
+                  f"## Ruleset Remediation Preflight: {headline}\n\n"
+                  f"{detail}\n\n"
+                  "### Prerequisite checklist\n\n"
+                  f"1. Open **Settings -> Environments** and create the `{env_name}` environment.\n"
+                  "2. Configure **Required reviewers** (repository maintainers) to protect live ruleset updates.\n"
+                  f"3. Add the environment-scoped remediation token secret with **Administration (Read and write)** repository permission per `{docs_ref}`.\n"
+                  "4. Alternatively, apply the ruleset contract locally without storing a write token in GitHub Actions:\n"
+                  "   - `python3 scripts/automation/ruleset_sync.py --apply --dry-run`\n"
+                  "   - `python3 scripts/automation/ruleset_sync.py --apply`\n"
+                  "   - `python3 scripts/automation/ruleset_sync.py --verify`\n\n"
+              )
+              print(guidance, file=sys.stderr)
+              write_summary(guidance)
+
+          if not token:
+              emit_missing_or_error(
+                  f"Unable to verify `{env_name}` environment (no read-only API token)",
+                  "Neither `RULESET_AUDIT_TOKEN` nor `GITHUB_TOKEN` was available to query the GitHub Environments API.",
+              )
+              sys.exit(0)
+
+          req = urllib.request.Request(
+              url,
+              headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": f"Bearer {token}",
+                  "User-Agent": "ordinality-ruleset-sync-preflight",
+                  "X-GitHub-Api-Version": "2022-11-28",
+              },
+              method="GET",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  status = resp.status
+          except urllib.error.HTTPError as exc:
+              status = exc.code
+          except urllib.error.URLError as exc:
+              emit_missing_or_error(
+                  f"Unable to query `{env_name}` environment (network error)",
+                  f"GET `{url}` failed with a network error: `{exc.reason}`.",
+              )
+              sys.exit(0)
+
+          if status == 200:
+              note = (
+                  "## Ruleset Remediation Preflight\n\n"
+                  f"- GitHub Environment `{env_name}` is configured.\n\n"
+              )
+              print(f"Verified GitHub Environment '{env_name}' exists in {repo}.")
+              write_summary(note)
+          elif status == 404:
+              emit_missing_or_error(
+                  f"Missing `{env_name}` GitHub Environment (HTTP 404)",
+                  f"The `{env_name}` GitHub Environment was not found via `GET /repos/{repo}/environments/{env_name}` (HTTP 404). "
+                  "The dry-run plan will still run, but dispatching with `apply: true` requires the environment and its remediation token secret.",
+              )
+          else:
+              emit_missing_or_error(
+                  f"Could not verify `{env_name}` GitHub Environment (HTTP {status})",
+                  f"`GET /repos/{repo}/environments/{env_name}` returned HTTP {status}. "
+                  "Confirm the environment exists and that the read-only audit token has permission to inspect repository environments.",
+              )
+          PY
       - name: Generate dry-run ruleset sync plan
         env:
           RULESET_AUDIT_TOKEN: ${{ secrets.RULESET_AUDIT_TOKEN }}
@@ -67,6 +161,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+      - name: Verify RULESET_SYNC_TOKEN is configured
+        shell: bash
+        env:
+          RULESET_SYNC_TOKEN: ${{ secrets.RULESET_SYNC_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RULESET_SYNC_TOKEN//[[:space:]]/}" ]; then
+            echo "::error::RULESET_SYNC_TOKEN is not configured in the 'ruleset-remediation' GitHub Environment." >&2
+            guidance=$(cat <<'EOF'
+          ## Ruleset Sync Blocked: Missing `RULESET_SYNC_TOKEN`
+
+          The `apply` job requires an environment-scoped `RULESET_SYNC_TOKEN` secret in the `ruleset-remediation` GitHub Environment.
+
+          ### Setup steps
+
+          1. Open **Settings -> Environments** and create (or edit) the `ruleset-remediation` environment.
+          2. Configure **Required reviewers** (repository maintainers) to preserve the approval boundary.
+          3. Add an environment secret named `RULESET_SYNC_TOKEN` with **Administration (Read and write)** repository permission for this repository.
+          4. Re-run **Actions -> Ruleset Sync Remediation** (`.github/workflows/ruleset-sync.yml`) with `apply: true`.
+
+          See `docs/github-storefront-and-branch-hygiene.md#one-time-ruleset-remediation-environment-setup` for the full setup guide, or apply locally with `python3 scripts/automation/ruleset_sync.py --apply` using a short-lived maintainer token.
+          EOF
+            )
+            printf '%s\n' "${guidance}" >&2
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              printf '%s\n' "${guidance}" >> "${GITHUB_STEP_SUMMARY}"
+            fi
+            exit 1
+          fi
       - name: Apply ruleset 29454572 updates
         env:
           RULESET_SYNC_TOKEN: ${{ secrets.RULESET_SYNC_TOKEN }}
