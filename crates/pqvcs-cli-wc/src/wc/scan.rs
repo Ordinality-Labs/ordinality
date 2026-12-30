@@ -168,7 +168,7 @@ fn scan_revision_with_store_and_rules_configured(
     let scope_folded: Vec<Vec<u8>> = if folding.any() {
         normalized_scope
             .iter()
-            .map(|p| folded_path_key(folding, p))
+            .map(|p| folding.path_key(p))
             .collect()
     } else {
         Vec::new()
@@ -354,7 +354,7 @@ fn scan_revision_with_store_and_rules_configured(
         git_rules
             .sparse
             .iter()
-            .map(|p| folded_path_key(folding, p))
+            .map(|p| folding.path_key(p))
             .collect()
     } else {
         BTreeSet::new()
@@ -368,7 +368,7 @@ fn scan_revision_with_store_and_rules_configured(
             kept.push(path.clone());
             skip_paths.insert(path.clone());
             if folding.any() {
-                skip_folded.insert(folded_path_key(folding, path));
+                skip_folded.insert(folding.path_key(path));
             }
         }
     }
@@ -552,9 +552,7 @@ use batch::PendingSmallFile;
 #[cfg(test)]
 use batch::SMALL_BATCH_MAX_FILES;
 use input::{ScanInput, ScopeMatch};
-use paths::{
-    ancestors, folded_path_key, has_key_under, keys_under, resolve_include_path, shown_path,
-};
+use paths::{ancestors, has_key_under, keys_under, resolve_include_path, shown_path};
 #[cfg(test)]
 use paths::{iter_under, under};
 
