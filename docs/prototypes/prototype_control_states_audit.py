@@ -57,6 +57,20 @@ REQUIRED_PRIMITIVES: tuple[str, ...] = (
     ".input-control",
 )
 
+CONTROL_STATE_CONTRAST_PAIRS: tuple[tuple[str, str, float], ...] = (
+    ("--control-border-hover", "--control-hover-bg", 3.0),
+    ("--control-border-active", "--control-active-bg", 3.0),
+    ("--control-disabled-border", "--panel", 3.0),
+    ("--control-disabled-border", "--control-disabled-bg", 3.0),
+    ("--focus-ring-color", "--panel", 3.0),
+    ("--focus-ring-color", "--canvas", 3.0),
+    ("--ink", "--control-hover-bg", 4.5),
+    ("--ink", "--control-active-bg", 4.5),
+    ("--control-selected-fg", "--control-selected-bg", 4.5),
+    ("--control-selected-fg", "--control-primary-active-bg", 4.5),
+    ("--control-disabled-fg", "--control-disabled-bg", 4.5),
+)
+
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _ROOT_BLOCK_RE = re.compile(r":root\s*\{([^}]*)\}", re.DOTALL)
 _CUSTOM_PROP_RE = re.compile(r"(--[a-zA-Z0-9-]+)\s*:\s*([^;]+);")

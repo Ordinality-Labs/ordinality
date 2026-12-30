@@ -2,9 +2,7 @@
  * Built strictly on docs/prototypes/tokens.css with flat zero-clutter styling
  * (no gradients, no box-shadow, no backdrop-filter, no animations, WCAG 2.2 AA contrast).
  */
-
 @import "./control-states.css";
-
 /* ── Shared Static-Preview Disclosure Banner & Cross-Page Navigation ──── */
 
 .ord-walkthrough-bar {

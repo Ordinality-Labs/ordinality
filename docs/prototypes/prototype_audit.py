@@ -72,7 +72,7 @@ try:
         CLI_FAMILY_PROTOTYPE_EXCLUSIONS, audit_cli_family_prototype_coverage, run_cli_only_audit,
     )
     from docs.prototypes.prototype_dag_viewer_audit import audit_html_dag_viewer
-    from docs.prototypes.prototype_control_states_audit import audit_control_states
+    from docs.prototypes.prototype_control_states_audit import CONTROL_STATE_CONTRAST_PAIRS, audit_control_states
     from docs.prototypes.prototype_site_audit import audit_site_assets
     from docs.prototypes.prototype_content_audit import (
         CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
@@ -92,7 +92,7 @@ except ModuleNotFoundError:
         CLI_FAMILY_PROTOTYPE_EXCLUSIONS, audit_cli_family_prototype_coverage, run_cli_only_audit,
     )
     from prototype_dag_viewer_audit import audit_html_dag_viewer  # type: ignore[import-not-found,no-redef]
-    from prototype_control_states_audit import audit_control_states  # type: ignore[import-not-found,no-redef]
+    from prototype_control_states_audit import CONTROL_STATE_CONTRAST_PAIRS, audit_control_states  # type: ignore[import-not-found,no-redef]
     from prototype_site_audit import audit_site_assets  # type: ignore[import-not-found,no-redef]
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
@@ -197,17 +197,7 @@ CONTRAST_TOKEN_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--control-border", "--surface", WCAG_NON_TEXT_MIN_CONTRAST),
     ("--control-border", "--panel", WCAG_NON_TEXT_MIN_CONTRAST),
     ("--control-border", "--canvas", WCAG_NON_TEXT_MIN_CONTRAST),
-    ("--control-border-hover", "--control-hover-bg", WCAG_NON_TEXT_MIN_CONTRAST),
-    ("--control-border-active", "--control-active-bg", WCAG_NON_TEXT_MIN_CONTRAST),
-    ("--control-disabled-border", "--panel", WCAG_NON_TEXT_MIN_CONTRAST),
-    ("--control-disabled-border", "--control-disabled-bg", WCAG_NON_TEXT_MIN_CONTRAST),
-    ("--focus-ring-color", "--panel", WCAG_NON_TEXT_MIN_CONTRAST),
-    ("--focus-ring-color", "--canvas", WCAG_NON_TEXT_MIN_CONTRAST),
-    ("--ink", "--control-hover-bg", WCAG_AA_MIN_CONTRAST),
-    ("--ink", "--control-active-bg", WCAG_AA_MIN_CONTRAST),
-    ("--control-selected-fg", "--control-selected-bg", WCAG_AA_MIN_CONTRAST),
-    ("--control-selected-fg", "--control-primary-active-bg", WCAG_AA_MIN_CONTRAST),
-    ("--control-disabled-fg", "--control-disabled-bg", WCAG_AA_MIN_CONTRAST),
+    *CONTROL_STATE_CONTRAST_PAIRS,
     ("--reverted-fg", "--reverted-bg", WCAG_AA_MIN_CONTRAST),
     ("--reverted-num", "--reverted-bg", WCAG_AA_MIN_CONTRAST),
     ("--reverted-label", "--canvas", WCAG_AA_MIN_CONTRAST),
@@ -860,9 +850,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     home_report = audit_home_workbench(PROTOTYPE_DIR)
     contrast_report = audit_token_contrast(PROTOTYPE_DIR / "tokens.css")
     crypto_report = audit_forbidden_crypto(PROTOTYPE_DIR, FIREWALL_RS)
-    cli_report = audit_cli_commands(
-        PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS, exec_ord_bin=exec_ord_bin
-    )
+    cli_report = audit_cli_commands(PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS, exec_ord_bin=exec_ord_bin)
     cli_family_report = audit_cli_family_prototype_coverage(PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS)
     readme_anchor_report = audit_readme_anchors(PROTOTYPE_DIR, README_MD)
     walkthrough_report = audit_walkthrough_pages(PROTOTYPE_DIR)
@@ -891,8 +879,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         "home_workbench": home_report, "token_contrast": contrast_report,
         "forbidden_crypto": crypto_report, "cli_commands": cli_report,
         "cli_family_prototype_coverage": cli_family_report, "readme_anchors": readme_anchor_report,
-        "walkthrough": walkthrough_report, "html_dag_viewer": dag_viewer_report, "site_audit": site_report,
-        "control_states": control_states_report,
+        "walkthrough": walkthrough_report, "html_dag_viewer": dag_viewer_report, "site_audit": site_report, "control_states": control_states_report,
         "legacy_naming_count": len(legacy_hits), "legacy_naming_hits": legacy_hits,
         "honesty_violation_count": len(honesty_hits), "honesty_violations": honesty_hits,
         "decorative_clutter_count": len(clutter_hits), "decorative_clutter_hits": clutter_hits,
@@ -922,8 +909,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cli_only:
         return run_cli_only_audit(
-            PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS, exec_ord_bin=args.exec_ord_bin, emit_json=args.json
-        )
+            PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS, exec_ord_bin=args.exec_ord_bin, emit_json=args.json)
 
     if args.readme_anchors_only:
         report = audit_readme_anchors(PROTOTYPE_DIR, README_MD)
@@ -961,9 +947,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"TOTAL: clutter={total_clutter}, legacy_naming={total_legacy_naming}")
     assert total_clutter == 0, f"Expected total_clutter == 0, found {total_clutter}"
-    assert total_legacy_naming == 0, (
-        f"Expected total_legacy_naming == 0, found {total_legacy_naming}"
-    )
+    assert total_legacy_naming == 0, f"Expected total_legacy_naming == 0, found {total_legacy_naming}"
     assert total_unshipped == 0, f"Expected total_unshipped == 0, found {total_unshipped}"
 
     if any(target.resolve() == PROTOTYPE_DIR for target in targets):
@@ -981,8 +965,7 @@ def main(argv: list[str] | None = None) -> int:
             f"anchors={report['readme_anchor_error_count']}, "
             f"staging={report['staging_violation_count']}, "
             f"walkthrough={report['walkthrough_error_count']}, "
-            f"site={report['site_error_count']}, "
-            f"control_states={report['control_states_error_count']}"
+            f"site={report['site_error_count']}, control_states={report['control_states_error_count']}"
         )
         assert report["passed"], f"Core workflow prototype suite audit failed: {json.dumps(report)}"
 
