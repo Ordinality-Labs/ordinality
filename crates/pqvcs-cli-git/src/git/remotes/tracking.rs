@@ -1,6 +1,7 @@
 //! Git branch upstream-tracking config helpers: validation, setting, clearing,
 //! and renaming `[branch "<name>"]` sections in `.git/config`.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::Path;
 
@@ -9,6 +10,22 @@ use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use crate::git::binary::Git;
 use crate::git::refs::valid_ref_name;
+
+/// Stored `branch.<name>.remote` and `branch.<name>.merge` values from `.git/config`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BranchTrackingConfig {
+    /// Configured `branch.<name>.remote` value, if present.
+    pub remote: Option<String>,
+    /// Configured `branch.<name>.merge` value, if present.
+    pub merge: Option<String>,
+}
+
+impl BranchTrackingConfig {
+    /// Returns `true` when neither `remote` nor `merge` is configured.
+    pub fn is_empty(&self) -> bool {
+        self.remote.is_none() && self.merge.is_none()
+    }
+}
 
 /// A validated remote-tracking upstream target for a local Git branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -218,6 +235,150 @@ pub fn rename_branch_tracking_config(
         b"",
     )?;
     Ok(true)
+}
+
+/// Reads `branch.<branch>.remote` and `branch.<branch>.merge` from local `.git/config`.
+///
+/// Preserves the zero-child-process fast path when `.git/config` has no `[branch ...]`
+/// sections.
+pub fn read_branch_tracking_config(
+    git: &Git,
+    branch: &str,
+) -> Result<BranchTrackingConfig, CliError> {
+    if !has_any_branch_section(git.common_dir()) {
+        return Ok(BranchTrackingConfig::default());
+    }
+    let out = git.run(
+        &[
+            OsStr::new("config"),
+            OsStr::new("--local"),
+            OsStr::new("--list"),
+            OsStr::new("-z"),
+        ],
+        b"",
+    )?;
+    let mut cfg = BranchTrackingConfig::default();
+    for entry in out.split(|&b| b == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let Some(nl) = entry.iter().position(|&b| b == b'\n') else {
+            continue;
+        };
+        let Some(name_bytes) = entry.get(..nl) else {
+            continue;
+        };
+        let Ok(name) = std::str::from_utf8(name_bytes) else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix("branch.") else {
+            continue;
+        };
+        let Some((subsection, key)) = rest.rsplit_once('.') else {
+            continue;
+        };
+        if subsection != branch {
+            continue;
+        }
+        let Some(val_bytes) = entry.get(nl.saturating_add(1)..) else {
+            continue;
+        };
+        let Ok(val) = std::str::from_utf8(val_bytes) else {
+            continue;
+        };
+        if key == "remote" {
+            cfg.remote = Some(val.to_owned());
+        } else if key == "merge" {
+            cfg.merge = Some(val.to_owned());
+        }
+    }
+    Ok(cfg)
+}
+
+/// Restores `branch.<branch>.remote` and `branch.<branch>.merge` in local `.git/config`
+/// to `config`. When `config.is_empty()`, clears both keys and removes the `[branch "<branch>"]`
+/// section if no other keys remain.
+pub fn restore_branch_tracking_config(
+    git: &Git,
+    branch: &str,
+    config: &BranchTrackingConfig,
+) -> Result<(), CliError> {
+    if config.is_empty() {
+        let _ = clear_branch_upstream(git, branch)?;
+        return Ok(());
+    }
+    let remote_key = format!("branch.{branch}.remote");
+    let merge_key = format!("branch.{branch}.merge");
+    match config.remote.as_deref() {
+        Some(remote) => {
+            git.run(
+                &[
+                    OsStr::new("config"),
+                    OsStr::new("--local"),
+                    OsStr::new(remote_key.as_str()),
+                    OsStr::new(remote),
+                ],
+                b"",
+            )?;
+        }
+        None => {
+            let _ = unset_local_config_key(git, &remote_key)?;
+        }
+    }
+    match config.merge.as_deref() {
+        Some(merge) => {
+            git.run(
+                &[
+                    OsStr::new("config"),
+                    OsStr::new("--local"),
+                    OsStr::new(merge_key.as_str()),
+                    OsStr::new(merge),
+                ],
+                b"",
+            )?;
+        }
+        None => {
+            let _ = unset_local_config_key(git, &merge_key)?;
+        }
+    }
+    Ok(())
+}
+
+/// Lists sorted unique branch names that have `branch.<name>.remote` or
+/// `branch.<name>.merge` configured in local `.git/config`.
+///
+/// Preserves the zero-child-process fast path when `.git/config` has no `[branch ...]`
+/// sections.
+pub fn list_configured_branch_tracking_sections(git: &Git) -> Result<Vec<String>, CliError> {
+    if !has_any_branch_section(git.common_dir()) {
+        return Ok(Vec::new());
+    }
+    let out = git.run(
+        &[
+            OsStr::new("config"),
+            OsStr::new("--local"),
+            OsStr::new("--name-only"),
+            OsStr::new("--list"),
+            OsStr::new("-z"),
+        ],
+        b"",
+    )?;
+    let mut branches = BTreeSet::new();
+    for entry in out.split(|&b| b == 0) {
+        let Ok(name) = std::str::from_utf8(entry) else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix("branch.") else {
+            continue;
+        };
+        let Some((subsection, key)) = rest.rsplit_once('.') else {
+            continue;
+        };
+        if (key == "remote" || key == "merge") && !subsection.is_empty() {
+            branches.insert(subsection.to_owned());
+        }
+    }
+    Ok(branches.into_iter().collect())
 }
 
 fn unset_local_config_key(git: &Git, key: &str) -> Result<bool, CliError> {
