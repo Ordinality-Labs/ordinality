@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { showMutationToast } from "./dialogFormatting";
 import { OrdClient } from "./ordClient";
 import { pickOperation } from "./pickers";
 import {
@@ -297,8 +298,10 @@ export function registerRecoveryCommands(
           }
           const applied = await client.undo();
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
-            `Undid ${applied.target_op_type} (${applied.target_op_id?.slice(0, 12) ?? "-"}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`
+          showMutationToast(
+            vscode,
+            `Undid ${applied.target_op_type} (${applied.target_op_id?.slice(0, 12) ?? "-"}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
+            { repoRoot, primaryAction: "redo", showError }
           );
         } catch (err) {
           showError(err);
@@ -336,8 +339,10 @@ export function registerRecoveryCommands(
           }
           const applied = await client.redo();
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
-            `Redid ${applied.target_op_type} (${applied.target_op_id.slice(0, 12)}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`
+          showMutationToast(
+            vscode,
+            `Redid ${applied.target_op_type} (${applied.target_op_id.slice(0, 12)}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
+            { repoRoot, primaryAction: "undo", showError }
           );
         } catch (err) {
           showError(err);
@@ -438,8 +443,10 @@ export function registerRecoveryCommands(
           }
           const applied = await client.restore([relPath]);
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
-            `Discarded changes to '${relPath}' from ${applied.from} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`
+          showMutationToast(
+            vscode,
+            `Discarded changes to '${relPath}' from ${applied.from} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
+            { repoRoot, showError }
           );
         } catch (err) {
           showError(err);
@@ -487,8 +494,10 @@ export function registerRecoveryCommands(
           }
           const applied = await client.opRestore(opId);
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
-            `Restored operation ${applied.target_op_id.slice(0, 12)} (${applied.target_op_type}) as ${applied.op_id?.slice(0, 12) ?? "-"}.`
+          showMutationToast(
+            vscode,
+            `Restored operation ${applied.target_op_id.slice(0, 12)} (${applied.target_op_type}) as ${applied.op_id?.slice(0, 12) ?? "-"}.`,
+            { repoRoot, showError }
           );
         } catch (err) {
           showError(err);
@@ -728,8 +737,14 @@ export function registerRecoveryCommands(
               if (markChoice === "Mark Resolved") {
                 const marked = await client.resolveMarkResolved([relPath]);
                 refreshAll(repoRoot);
-                void vscode.window.showInformationMessage(
-                  `Marked '${relPath}' resolved (op ${marked.op_id?.slice(0, 12) ?? "-"}).`
+                showMutationToast(
+                  vscode,
+                  `Marked '${relPath}' resolved (op ${marked.op_id?.slice(0, 12) ?? "-"}).`,
+                  {
+                    repoRoot,
+                    hasConflicts: (marked.replay_conflicts?.length ?? 0) > 0,
+                    showError,
+                  }
                 );
               }
             } else {
@@ -738,8 +753,14 @@ export function registerRecoveryCommands(
               );
             }
           } else {
-            void vscode.window.showInformationMessage(
-              `Resolved '${relPath}' (${applied.mode}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`
+            showMutationToast(
+              vscode,
+              `Resolved '${relPath}' (${applied.mode}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
+              {
+                repoRoot,
+                hasConflicts: (applied.replay_conflicts?.length ?? 0) > 0,
+                showError,
+              }
             );
           }
         } catch (err) {
