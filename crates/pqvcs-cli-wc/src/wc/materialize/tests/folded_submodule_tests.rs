@@ -485,6 +485,16 @@ fn folded_listing_index_detects_siblings_and_prunes_empty_buckets_on_removal() {
 
     // Case-folding sibling detection, exact-spelling lookup, and stale-bucket pruning.
     let mut mat = Materializer::new(root.path(), case_folding()).unwrap();
+    assert!(mat
+        .ensure_listing(b"")
+        .unwrap()
+        .unwrap()
+        .contains_exact(case_folding(), b"Alpha.txt"));
+    assert!(mat
+        .ensure_listing(b"missing/deep")
+        .unwrap()
+        .unwrap()
+        .is_empty());
     assert!(mat.exact_spelling_exists(b"Alpha.txt").unwrap());
     assert!(!mat.exact_spelling_exists(b"alpha.txt").unwrap());
     assert!(mat.folded_sibling_exists(b"alpha.txt").unwrap());

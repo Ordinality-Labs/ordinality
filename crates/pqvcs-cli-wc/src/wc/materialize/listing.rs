@@ -49,4 +49,9 @@ impl FoldedListing {
             .get(&key)
             .is_some_and(|bucket| !bucket.is_empty())
     }
+
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.buckets.is_empty()
+    }
 }
