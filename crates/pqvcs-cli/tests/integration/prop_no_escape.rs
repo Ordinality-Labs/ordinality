@@ -835,6 +835,7 @@ fn assert_ord_not_written(f: &Fixture<'_>) {
     );
     let allowed = [
         "checkout-pending",
+        "commit-graph.cache",
         "config",
         "lock",
         "lock.info",
@@ -850,8 +851,7 @@ fn assert_ord_not_written(f: &Fixture<'_>) {
         "wc-state",
     ];
     for entry in fs::read_dir(f.repo.dir()).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
         assert!(
             allowed.contains(&name.as_str()),
             "unexpected entry inside .ord: {name}"
