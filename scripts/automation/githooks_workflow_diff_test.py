@@ -76,7 +76,7 @@ def _setup_check_workflow_and_cli_crate(repo: Path) -> str:
 
 class PreCommitWorkflowDiffHooksMixin:
     def test_pre_commit_scopes_non_rust_check_workflow_edits_and_preserves_git_index_file(self):
-        self.init_hook_repo(cargo_env_fails=True, real_action_pins=True)
+        self.init_hook_repo(cargo_env_fails=True)
         _setup_check_workflow_and_cli_crate(self.repo)
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "cargo.log"
@@ -133,7 +133,7 @@ class PreCommitWorkflowDiffHooksMixin:
 
 class PrePushWorkflowDiffHooksMixin:
     def test_pre_push_scopes_check_workflow_only_mixed_and_multi_ref_pushes(self):
-        self.init_hook_repo(real_action_pins=True)
+        self.init_hook_repo()
         base_sha = _setup_check_workflow_and_cli_crate(self.repo)
 
         worker_env_log = self.tmp_root / "worker_env.log"

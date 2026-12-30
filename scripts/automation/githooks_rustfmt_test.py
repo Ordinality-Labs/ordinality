@@ -1,8 +1,12 @@
 """Pre-commit staged rustfmt Edition 2024 and root rustfmt.toml mixin tests."""
 
+import io
 import shutil
+import sys
+from pathlib import Path
 
 try:
+    from scripts import staged_rustfmt
     from scripts.automation.githooks_test_support import (
         git,
         shell_path,
@@ -10,6 +14,10 @@ try:
         write_text,
     )
 except ModuleNotFoundError:
+    _SCRIPTS_DIR = str(Path(__file__).resolve().parents[1])
+    if _SCRIPTS_DIR not in sys.path:
+        sys.path.insert(0, _SCRIPTS_DIR)
+    import staged_rustfmt
     from githooks_test_support import (
         git,
         shell_path,
@@ -19,11 +27,22 @@ except ModuleNotFoundError:
 
 
 class RustfmtPreCommitHooksMixin:
+    def _run_staged_rustfmt_in_process(self, env):
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        rc = staged_rustfmt.main(
+            cwd=self.repo,
+            env=env,
+            stdout=out_buf,
+            stderr=err_buf,
+        )
+        return rc, out_buf.getvalue(), err_buf.getvalue()
+
     def test_pre_commit_fast_path_supports_edition_2024_and_tracked_root_rustfmt_config(self):
         for cfg_name in ("rustfmt.toml", ".rustfmt.toml"):
             with self.subTest(config=cfg_name):
                 self.setUp()
-                self.init_hook_repo()
+                self.init_hook_repo(real_staged_rustfmt=(cfg_name == "rustfmt.toml"))
                 write_text(
                     self.repo / "Cargo.toml",
                     '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2024"\n',
@@ -70,9 +89,9 @@ class RustfmtPreCommitHooksMixin:
                     HOOK_TEST_RUSTFMT_LOG=rustfmt_log,
                     HOOK_TEST_CFG_SEEN_LOG=cfg_seen_log,
                 )
-                res = self.run_hook(".githooks/pre-commit", env)
-                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-                self.assertIn("rustfmt --check (staged .rs)", res.stdout)
+                rc, stdout, stderr = self._run_staged_rustfmt_in_process(env)
+                self.assertEqual(rc, 0, stdout + stderr)
+                self.assertIn("rustfmt --check (staged .rs)", stdout)
                 self.assertEqual(
                     rustfmt_log.read_text(encoding="utf-8").splitlines(),
                     [
@@ -84,28 +103,41 @@ class RustfmtPreCommitHooksMixin:
                     cfg_seen_log.read_text(encoding="utf-8"),
                     'style_edition = "2021"\n',
                 )
-                self.assertNotIn("fmt --all -- --check", cargo_log.read_text(encoding="utf-8"))
+
+                # End-to-end .githooks/pre-commit fast-path smoke check for rustfmt.toml.
+                if cfg_name == "rustfmt.toml":
+                    rustfmt_log.unlink()
+                    cfg_seen_log.unlink()
+                    res = self.run_hook(".githooks/pre-commit", env)
+                    self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                    self.assertIn("rustfmt --check (staged .rs)", res.stdout)
+                    self.assertEqual(
+                        rustfmt_log.read_text(encoding="utf-8").splitlines(),
+                        [
+                            f"--edition 2024 --check --config skip_children=true "
+                            f"--config-path {cfg_name} crates/sample/src/lib.rs"
+                        ],
+                    )
+                    self.assertNotIn("fmt --all -- --check", cargo_log.read_text(encoding="utf-8"))
 
                 # Staging a modification to the root config itself falls back to full fmt.
                 write_text(self.repo / cfg_name, 'style_edition = "2024"\n')
                 git(self.repo, "add", cfg_name)
-                cargo_log.unlink()
+                if cargo_log.exists():
+                    cargo_log.unlink()
                 rustfmt_log.unlink()
-                res_cfg_mod = self.run_hook(".githooks/pre-commit", env)
-                self.assertEqual(res_cfg_mod.returncode, 0, res_cfg_mod.stdout + res_cfg_mod.stderr)
-                self.assertIn("fmt --all -- --check", cargo_log.read_text(encoding="utf-8"))
+                rc_mod, out_mod, err_mod = self._run_staged_rustfmt_in_process(env)
+                self.assertEqual(rc_mod, 2, out_mod + err_mod)
                 self.assertFalse(rustfmt_log.exists())
 
                 # Staging a deletion of the root config also falls back to full fmt.
                 git(self.repo, "rm", "-f", cfg_name)
-                cargo_log.unlink()
-                res_cfg_del = self.run_hook(".githooks/pre-commit", env)
-                self.assertEqual(res_cfg_del.returncode, 0, res_cfg_del.stdout + res_cfg_del.stderr)
-                self.assertIn("fmt --all -- --check", cargo_log.read_text(encoding="utf-8"))
+                rc_del, out_del, err_del = self._run_staged_rustfmt_in_process(env)
+                self.assertEqual(rc_del, 2, out_del + err_del)
                 self.assertFalse(rustfmt_log.exists())
 
     def test_pre_commit_falls_back_on_nested_dual_risky_config_or_invalid_manifests(self):
-        self.init_hook_repo()
+        self.init_hook_repo(real_staged_rustfmt=True)
         write_text(
             self.repo / "Cargo.toml",
             '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2024"\n',
@@ -130,24 +162,28 @@ class RustfmtPreCommitHooksMixin:
             HOOK_TEST_RUSTFMT_LOG=rustfmt_log,
         )
 
-        def assert_fallback(case_name):
+        def assert_fallback(case_name, *, smoke_hook=False):
             if cargo_log.exists():
                 cargo_log.unlink()
             if rustfmt_log.exists():
                 rustfmt_log.unlink()
-            res = self.run_hook(".githooks/pre-commit", env)
-            self.assertEqual(res.returncode, 0, f"{case_name}: {res.stdout}{res.stderr}")
-            self.assertIn(
-                "fmt --all -- --check",
-                cargo_log.read_text(encoding="utf-8"),
-                f"{case_name} did not fall back",
-            )
+            rc, stdout, stderr = self._run_staged_rustfmt_in_process(env)
+            self.assertEqual(rc, 2, f"{case_name}: expected exit 2, got {rc}: {stdout}{stderr}")
             self.assertFalse(rustfmt_log.exists(), f"{case_name} unexpectedly ran rustfmt")
+            if smoke_hook:
+                res = self.run_hook(".githooks/pre-commit", env)
+                self.assertEqual(res.returncode, 0, f"{case_name}: {res.stdout}{res.stderr}")
+                self.assertIn(
+                    "fmt --all -- --check",
+                    cargo_log.read_text(encoding="utf-8"),
+                    f"{case_name} did not fall back",
+                )
+                self.assertFalse(rustfmt_log.exists(), f"{case_name} unexpectedly ran rustfmt")
 
-        # 1. Nested rustfmt.toml triggers fallback.
+        # 1. Nested rustfmt.toml triggers fallback (also smoke-tested end-to-end via pre-commit).
         nested_cfg = self.repo / "crates" / "sample" / "rustfmt.toml"
         write_text(nested_cfg, "max_width = 100\n")
-        assert_fallback("nested rustfmt.toml")
+        assert_fallback("nested rustfmt.toml", smoke_hook=True)
         nested_cfg.unlink()
 
         # 2. Both rustfmt.toml and .rustfmt.toml at root trigger fallback.
@@ -236,11 +272,10 @@ class RustfmtPreCommitHooksMixin:
             HOOK_TEST_CARGO_LOG=cargo_log,
             HOOK_TEST_RUSTFMT_LOG=rustfmt_log,
         )
-        res = self.run_hook(".githooks/pre-commit", env)
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("no staged .rs files; skipping rustfmt", res.stdout)
+        rc, stdout, stderr = self._run_staged_rustfmt_in_process(env)
+        self.assertEqual(rc, 0, stdout + stderr)
+        self.assertIn("no staged .rs files; skipping rustfmt", stdout)
         self.assertFalse(rustfmt_log.exists())
-        self.assertNotIn("fmt --all -- --check", cargo_log.read_text(encoding="utf-8"))
 
     def test_pre_commit_partial_staging_reads_root_rustfmt_toml_from_index(self):
         real_rustfmt = shutil.which("rustfmt")
@@ -280,7 +315,6 @@ class RustfmtPreCommitHooksMixin:
         cargo_log = self.tmp_root / "cargo.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
 
-        res = self.run_hook(".githooks/pre-commit", env)
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("rustfmt --check (staged .rs)", res.stdout)
-        self.assertNotIn("fmt --all -- --check", cargo_log.read_text(encoding="utf-8"))
+        rc, stdout, stderr = self._run_staged_rustfmt_in_process(env)
+        self.assertEqual(rc, 0, stdout + stderr)
+        self.assertIn("rustfmt --check (staged .rs)", stdout)

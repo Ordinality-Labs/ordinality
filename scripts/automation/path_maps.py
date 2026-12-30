@@ -197,6 +197,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_githooks_launcher_env",
         "test_githooks_pre_commit",
     ),
+    "scripts/staged_rustfmt.py": (
+        "test_githooks_guards",
+        "test_githooks_pre_commit",
+    ),
     ".githooks/pre-push": (
         "test_docs_static_scope",
         "test_githooks_guards",
@@ -454,6 +458,15 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/githooks_workflow_diff_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/naming_guard_pre_push_test.py": ("test_naming_guard",),
     "scripts/automation/naming_guard_regex_test.py": ("test_naming_guard",),
+    "scripts/automation/githooks_posix_shim.py": (
+        *GITHOOKS_MODULES,
+        "test_check_ps1",
+        "test_githooks_zero_diff",
+        "test_docs_static_scope",
+        "test_naming_guard",
+        "test_run_tests",
+        "test_worker_overlap",
+    ),
     "scripts/automation/githooks_test_support.py": (
         *GITHOOKS_MODULES,
         "test_check_ps1",
