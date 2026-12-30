@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
+import { runSandboxSmoke } from './sandbox_smoke.mjs';
 
 const workerUrl = new URL('./dist/worker.mjs', import.meta.url);
 assert.ok(
@@ -100,6 +101,8 @@ assert.equal(methodNotAllowedRes.status, 405, 'POST /: expected 405');
 assertSecurityHeaders(methodNotAllowedRes, 'POST /');
 assert.equal(methodNotAllowedRes.headers.get('Allow'), 'GET, HEAD', 'POST /: expected Allow: GET, HEAD');
 
+await runSandboxSmoke(worker, origin);
+
 console.log(
-  `Verified ${expectedRoutes.length} routes, ${expectedRedirects.length} redirects, 404/405 responses, and security headers.`
+  `Verified ${expectedRoutes.length} routes, ${expectedRedirects.length} redirects, 404/405 responses, security headers, and interactive sandbox state machines.`
 );
