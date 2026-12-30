@@ -392,28 +392,10 @@
     if (!state) return;
     var wsName = state.activeWorkspaceName || 'default';
     var revClean = String(state.activeRevId || '').replace(/^#/, '');
-    var label = 'ws: ' + wsName + (revClean ? ' (#' + revClean + ')' : '');
     var panels = document.querySelectorAll('.view-panel[data-view-panel]');
     panels.forEach(function (panel) {
-      var viewId = panel.getAttribute('data-view-panel');
       panel.setAttribute('data-active-workspace', wsName);
       if (revClean) panel.setAttribute('data-active-rev', revClean);
-      if (viewId === 'working-copy') return;
-      var chip = panel.querySelector('.view-ws-context');
-      if (!chip) {
-        var host =
-          panel.querySelector('.panel-header, .card-header, .view-header, .resolver-header, .al-header, .bridge-header') ||
-          panel.firstElementChild;
-        if (host) {
-          chip = document.createElement('span');
-          chip.className = 'view-ws-context';
-          chip.setAttribute('data-purpose', 'view-workspace-context');
-          host.appendChild(chip);
-        }
-      }
-      if (chip) {
-        chip.textContent = label;
-      }
     });
   }
 

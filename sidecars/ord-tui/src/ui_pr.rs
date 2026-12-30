@@ -9,7 +9,9 @@ use ratatui::Frame;
 
 use crate::app::{App, PaneFocus, Tab};
 use crate::sanitize::sanitize_display;
-use crate::ui::{format_list_title, pane_block, record_split_panes, render_tab_list};
+use crate::ui::{
+    format_list_title, pane_block, record_split_panes, render_detail_paragraph, render_tab_list,
+};
 
 pub(crate) fn render_pull_requests(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let panes = Layout::default()
@@ -360,13 +362,12 @@ fn render_pr_detail_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
         )));
     }
 
-    let block = pane_block(
+    render_detail_paragraph(
+        frame,
+        area,
         " PR Details / Stack / Checks / Comments ",
+        lines,
+        app.pr_scroll,
         app.focused_pane == PaneFocus::Right,
     );
-    let widget = Paragraph::new(lines)
-        .block(block)
-        .scroll((app.pr_scroll, 0))
-        .wrap(Wrap { trim: false });
-    frame.render_widget(widget, area);
 }

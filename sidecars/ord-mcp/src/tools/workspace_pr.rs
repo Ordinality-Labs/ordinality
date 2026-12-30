@@ -5,11 +5,12 @@ use serde_json::{json, Map, Value};
 use crate::protocol::ToolDefinition;
 
 use super::{
-    opt_bool, opt_str, opt_str_list, opt_u64, read_only_annotations,
-    read_only_open_world_annotations, ToolArgsError,
+    open_world_mutation_annotations, opt_bool, opt_str, opt_str_list, opt_u64,
+    read_only_annotations, read_only_open_world_annotations, ToolArgsError,
 };
 
 const VALID_FORGES: &[&str] = &["github", "gitlab", "gitea", "forgejo", "azure-devops"];
+const VALID_PR_STATES: &[&str] = &["open", "closed", "merged", "all"];
 
 fn push_forge_overrides(
     map: &Map<String, Value>,
@@ -187,7 +188,94 @@ pub(super) fn read_only_tools() -> Vec<ToolDefinition> {
             }),
             annotations: read_only_open_world_annotations("Inspect PR Checks"),
         },
+        ToolDefinition {
+            name: "ord_pr_list".to_owned(),
+            description: "List pull requests or merge requests on the detected forge (`ord pr list --json`).".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "state": {
+                        "type": "string",
+                        "enum": ["open", "closed", "merged", "all"],
+                        "description": "Filter by request state (default `open`)."
+                    },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Maximum number of requests to list (default 30, max 1000)." },
+                    "author": { "type": "string", "minLength": 1, "description": "Filter by author login/handle." },
+                    "assignee": { "type": "string", "minLength": 1, "description": "Filter by assignee login/handle." },
+                    "labels": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "description": "Filter by label(s) (`--label`)."
+                    },
+                    "base": { "type": "string", "minLength": 1, "description": "Filter by target/base branch name." },
+                    "head": { "type": "string", "minLength": 1, "description": "Filter by source/head branch name." },
+                    "draft": { "type": "boolean", "description": "Filter to draft requests only (`--draft`)." },
+                    "search": { "type": "string", "minLength": 1, "description": "Filter using a free-text search query (`--search`)." },
+                    "forge": {
+                        "type": "string",
+                        "enum": ["github", "gitlab", "gitea", "forgejo", "azure-devops"],
+                        "description": "Override the detected forge."
+                    },
+                    "remote": { "type": "string", "description": "Override the Git remote used to detect the forge repository." },
+                    "repo": { "type": "string", "description": "Override the forge repository (`OWNER/REPO`, etc.)." }
+                },
+                "additionalProperties": false
+            }),
+            annotations: read_only_open_world_annotations("List Pull Requests"),
+        },
     ]
+}
+
+/// Mutating pull request creation tool (`openWorldHint: true`; omits `--web`).
+pub(super) fn mutation_tools() -> Vec<ToolDefinition> {
+    vec![ToolDefinition {
+        name: "ord_pr_create".to_owned(),
+        description: "Create a single or stacked pull request / merge request on the detected forge (`ord pr create --json`).".to_owned(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "title": { "type": "string", "minLength": 1, "description": "Request title (`-t`)." },
+                "body": { "type": "string", "description": "Request description body (`-b`)." },
+                "base": { "type": "string", "minLength": 1, "description": "Target/base branch (`--base`)." },
+                "head": { "type": "string", "minLength": 1, "description": "Source/head branch (`--head`; conflicts with `stack`)." },
+                "stack": { "type": "boolean", "description": "Open or update linked requests for the entire local branch stack (`--stack`)." },
+                "push": { "type": "boolean", "description": "Push unpushed branch(es) to the remote before opening requests (`--push`)." },
+                "draft": { "type": "boolean", "description": "Open the request(s) as draft (`--draft`)." },
+                "reviewers": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 },
+                    "description": "Request review from user(s) or team(s) (`-r`)."
+                },
+                "assignees": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 },
+                    "description": "Assign user(s) to the request (`-a`)."
+                },
+                "labels": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 },
+                    "description": "Add label(s) to the request (`-l`)."
+                },
+                "milestone": { "type": "string", "minLength": 1, "description": "Associate the request with a milestone (`-m`)." },
+                "fill": { "type": "boolean", "description": "Populate title and body from commit history (`-f`)." },
+                "attach_proof": { "type": "boolean", "description": "Attach a verified `.ocp` proof receipt summary (`--attach-proof`)." },
+                "proof": { "type": "string", "minLength": 1, "description": "Explicit path to an `.ocp` proof bundle (implies `--attach-proof`)." },
+                "attach_provenance": { "type": "boolean", "description": "Attach an offline-verified Markdown provenance summary (`--attach-provenance`)." },
+                "local_trust_only": { "type": "boolean", "description": "Evaluate only the repository-local trust store when verifying provenance." },
+                "check": { "type": "boolean", "description": "Run local readiness checks (`ord pr check`) before pushing or contacting the forge." },
+                "dry_run": { "type": "boolean", "description": "Print planned forge operations without contacting the network (`-n`)." },
+                "forge": {
+                    "type": "string",
+                    "enum": ["github", "gitlab", "gitea", "forgejo", "azure-devops"],
+                    "description": "Override the detected forge."
+                },
+                "remote": { "type": "string", "description": "Override the Git remote used to detect the forge repository." },
+                "repo": { "type": "string", "description": "Override the forge repository (`OWNER/REPO`, etc.)." }
+            },
+            "additionalProperties": false
+        }),
+        annotations: open_world_mutation_annotations("Create Pull Request", false, false),
+    }]
 }
 
 pub(super) fn build_workspace_list_args(
@@ -386,5 +474,125 @@ pub(super) fn build_pr_checks_args(map: &Map<String, Value>) -> Result<Vec<Strin
     if let Some(n) = number {
         out.push(n.to_string());
     }
+    Ok(out)
+}
+
+pub(super) fn build_pr_list_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
+    let mut out = vec!["pr".to_owned(), "list".to_owned()];
+    if let Some(state) = opt_str(map, "state")? {
+        if !VALID_PR_STATES.contains(&state) {
+            return Err(ToolArgsError::InvalidParams(format!(
+                "invalid `state` value `{state}` (expected open, closed, merged, or all)"
+            )));
+        }
+        out.push("--state".to_owned());
+        out.push(state.to_owned());
+    }
+    if let Some(limit) = opt_u64(map, "limit")? {
+        if !(1..=1000).contains(&limit) {
+            return Err(ToolArgsError::InvalidParams(
+                "`limit` must be between 1 and 1000".to_owned(),
+            ));
+        }
+        out.push("--limit".to_owned());
+        out.push(limit.to_string());
+    }
+    for (key, flag) in [
+        ("author", "--author"),
+        ("assignee", "--assignee"),
+        ("base", "--base"),
+        ("head", "--head"),
+        ("search", "--search"),
+    ] {
+        if let Some(val) = opt_str(map, key)? {
+            if val.is_empty() {
+                return Err(ToolArgsError::InvalidParams(format!(
+                    "`{key}` must be a non-empty string"
+                )));
+            }
+            out.push(flag.to_owned());
+            out.push(val.to_owned());
+        }
+    }
+    for label in opt_str_list(map, "labels")? {
+        if label.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`labels` elements must be non-empty strings".to_owned(),
+            ));
+        }
+        out.push("--label".to_owned());
+        out.push(label);
+    }
+    if opt_bool(map, "draft")? {
+        out.push("--draft".to_owned());
+    }
+    push_forge_overrides(map, &mut out)?;
+    Ok(out)
+}
+
+pub(super) fn build_pr_create_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
+    let head = opt_str(map, "head")?;
+    let stack = opt_bool(map, "stack")?;
+    if head.is_some() && stack {
+        return Err(ToolArgsError::InvalidParams(
+            "`head` and `stack` are mutually exclusive".to_owned(),
+        ));
+    }
+
+    let mut out = vec!["pr".to_owned(), "create".to_owned()];
+    for (key, flag) in [
+        ("title", "--title"),
+        ("base", "--base"),
+        ("head", "--head"),
+        ("milestone", "--milestone"),
+        ("proof", "--proof"),
+    ] {
+        if let Some(val) = opt_str(map, key)? {
+            if val.is_empty() {
+                return Err(ToolArgsError::InvalidParams(format!(
+                    "`{key}` must be a non-empty string"
+                )));
+            }
+            out.push(flag.to_owned());
+            out.push(val.to_owned());
+        }
+    }
+    if let Some(body) = opt_str(map, "body")? {
+        out.push("--body".to_owned());
+        out.push(body.to_owned());
+    }
+    if stack {
+        out.push("--stack".to_owned());
+    }
+    for (key, flag) in [
+        ("push", "--push"),
+        ("draft", "--draft"),
+        ("fill", "--fill"),
+        ("attach_proof", "--attach-proof"),
+        ("attach_provenance", "--attach-provenance"),
+        ("local_trust_only", "--local-trust-only"),
+        ("check", "--check"),
+        ("dry_run", "--dry-run"),
+    ] {
+        if opt_bool(map, key)? {
+            out.push(flag.to_owned());
+        }
+    }
+    for (key, flag) in [
+        ("reviewers", "--reviewer"),
+        ("assignees", "--assignee"),
+        ("labels", "--label"),
+    ] {
+        for item in opt_str_list(map, key)? {
+            if item.is_empty() {
+                return Err(ToolArgsError::InvalidParams(format!(
+                    "`{key}` elements must be non-empty strings"
+                )));
+            }
+            out.push(flag.to_owned());
+            out.push(item);
+        }
+    }
+    push_forge_overrides(map, &mut out)?;
     Ok(out)
 }

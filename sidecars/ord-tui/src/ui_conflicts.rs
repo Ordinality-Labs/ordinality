@@ -3,12 +3,43 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{ListItem, Paragraph, Wrap};
+use ratatui::widgets::ListItem;
 use ratatui::Frame;
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
+use crate::model::ResolveShowEntry;
 use crate::sanitize::{sanitize_code_line, sanitize_display};
-use crate::ui::{format_list_title, pane_block, record_split_panes, render_tab_list};
+use crate::ui::{
+    format_list_title, pane_block, record_split_panes, render_detail_paragraph, render_tab_list,
+};
+
+/// Number of metadata header lines rendered above `entry.preview` in
+/// [`render_conflicts`].
+pub(crate) fn conflict_preview_header_line_count(entry: &ResolveShowEntry) -> usize {
+    let hunks_section = if entry.hunks.is_empty() {
+        0
+    } else {
+        2 + entry.hunks.len()
+    };
+    10 + entry.sides.len().max(1) + hunks_section
+}
+
+/// Returns the 0-based line indices of conflict marker block starts
+/// (`<<<<<<<` or `%%%%%%%`) in the conflict preview pane, accounting for the
+/// metadata header lines rendered above `entry.preview`.
+pub(crate) fn conflict_block_offsets(entry: &ResolveShowEntry) -> Vec<u16> {
+    if entry.preview.trim().is_empty() {
+        return Vec::new();
+    }
+    let header_lines = conflict_preview_header_line_count(entry);
+    entry
+        .preview
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("<<<<<<<") || line.starts_with("%%%%%%%"))
+        .map(|(idx, _)| header_lines.saturating_add(idx).min(usize::from(u16::MAX)) as u16)
+        .collect()
+}
 
 pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let panes = Layout::default()
@@ -232,12 +263,12 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         " Conflict Preview "
     };
-    let preview = Paragraph::new(preview_lines)
-        .block(pane_block(
-            preview_title,
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.conflict_scroll, 0));
-    frame.render_widget(preview, panes[1]);
+    render_detail_paragraph(
+        frame,
+        panes[1],
+        preview_title,
+        preview_lines,
+        app.conflict_scroll,
+        app.focused_pane == PaneFocus::Right,
+    );
 }
