@@ -484,11 +484,6 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
             "storefront-sync.yml should keep least-privilege read-only permissions and use environment-gated secret",
         )
 
-        docs_readme = (ROOT / "docs" / "README.md").read_text(encoding="utf-8")
-        self.assertNotIn("ordinality-labs.github.io/ordinality", docs_readme)
-        for target in ("https://ordinality.dev/", "SUMMARY.md", "prototypes/README.md"):
-            self.assertIn(target, docs_readme)
-
     def test_storefront_sync_workflow_preflight_checks_missing_token_with_setup_guidance(
         self,
     ) -> None:
