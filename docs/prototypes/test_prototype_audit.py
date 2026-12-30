@@ -271,12 +271,12 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertAlmostEqual(contrast_ratio("#991B1B", "#FEF2F2"), 7.60, places=2)
         checked_pairs = {(pair["fg"], pair["bg"]) for pair in report["pairs"]}
         for required_pair in (
-            ("--reverted-fg", "--reverted-bg"),
-            ("--reverted-num", "--reverted-bg"),
-            ("--reverted-label", "--canvas"),
-            ("--reverted-dot-stroke", "--reverted-dot-bg"),
-            ("--reverted-dot-stroke", "--canvas"),
-            ("--reverted-dot-mark", "--reverted-dot-bg"),
+            ("--control-border", "--surface"),
+            ("--control-border", "--panel"),
+            ("--control-border", "--canvas"),
+            ("--reverted-fg", "--reverted-bg"), ("--reverted-num", "--reverted-bg"),
+            ("--reverted-label", "--canvas"), ("--reverted-dot-stroke", "--reverted-dot-bg"),
+            ("--reverted-dot-stroke", "--canvas"), ("--reverted-dot-mark", "--reverted-dot-bg"),
         ):
             self.assertIn(required_pair, checked_pairs)
 

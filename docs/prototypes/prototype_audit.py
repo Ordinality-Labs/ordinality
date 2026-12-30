@@ -63,10 +63,10 @@ from dataclasses import dataclass
 
 try:
     from docs.prototypes.prototype_audit_a11y import (
-        StructuralA11yParser, _IconAndWordmarkA11yParser, audit_core_suite_structure,
-        audit_html_icon_and_wordmark_a11y, audit_page_structural_a11y, audit_prototype_html_a11y,
-        audit_target_size_rules, audit_walkthrough_chrome_css, audit_walkthrough_structural_a11y,
-        panel_has_interactive_controls,
+        StructuralA11yParser, _IconAndWordmarkA11yParser, audit_control_border_contrast,
+        audit_core_suite_structure, audit_html_icon_and_wordmark_a11y, audit_page_structural_a11y,
+        audit_prototype_html_a11y, audit_target_size_rules, audit_walkthrough_chrome_css,
+        audit_walkthrough_structural_a11y, panel_has_interactive_controls,
     )
     from docs.prototypes.prototype_cli_coverage import (
         CLI_FAMILY_PROTOTYPE_EXCLUSIONS, audit_cli_family_prototype_coverage, run_cli_only_audit,
@@ -82,10 +82,10 @@ try:
     )
 except ModuleNotFoundError:
     from prototype_audit_a11y import (  # type: ignore[import-not-found,no-redef]
-        StructuralA11yParser, _IconAndWordmarkA11yParser, audit_core_suite_structure,
-        audit_html_icon_and_wordmark_a11y, audit_page_structural_a11y, audit_prototype_html_a11y,
-        audit_target_size_rules, audit_walkthrough_chrome_css, audit_walkthrough_structural_a11y,
-        panel_has_interactive_controls,
+        StructuralA11yParser, _IconAndWordmarkA11yParser, audit_control_border_contrast,
+        audit_core_suite_structure, audit_html_icon_and_wordmark_a11y, audit_page_structural_a11y,
+        audit_prototype_html_a11y, audit_target_size_rules, audit_walkthrough_chrome_css,
+        audit_walkthrough_structural_a11y, panel_has_interactive_controls,
     )
     from prototype_cli_coverage import (  # type: ignore[import-not-found,no-redef]
         CLI_FAMILY_PROTOTYPE_EXCLUSIONS, audit_cli_family_prototype_coverage, run_cli_only_audit,
@@ -192,6 +192,9 @@ CONTRAST_TOKEN_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--accent-border", "--accent-tint", WCAG_NON_TEXT_MIN_CONTRAST),
     ("--accent-border", "--accent-fixed", WCAG_NON_TEXT_MIN_CONTRAST),
     ("--accent-border", "--canvas", WCAG_NON_TEXT_MIN_CONTRAST),
+    ("--control-border", "--surface", WCAG_NON_TEXT_MIN_CONTRAST),
+    ("--control-border", "--panel", WCAG_NON_TEXT_MIN_CONTRAST),
+    ("--control-border", "--canvas", WCAG_NON_TEXT_MIN_CONTRAST),
     ("--reverted-fg", "--reverted-bg", WCAG_AA_MIN_CONTRAST),
     ("--reverted-num", "--reverted-bg", WCAG_AA_MIN_CONTRAST),
     ("--reverted-label", "--canvas", WCAG_AA_MIN_CONTRAST),
@@ -787,10 +790,10 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
             a11y_errors.append(f"missing accessibility/semantic token in index.html: {required_token}")
 
     a11y_errors.extend(audit_core_suite_structure(html_text, app_js_text, layout_css_text))
-    tokens_css_path = PROTOTYPE_DIR / "tokens.css"
-    tokens_css_text = tokens_css_path.read_text(encoding="utf-8") if tokens_css_path.exists() else ""
-    styles_css_text = read_prototype_sources(APP_STYLE_FILES)
-    a11y_errors.extend(audit_target_size_rules(tokens_css_text, styles_css_text, app_js_text))
+    tokens_css_text = (PROTOTYPE_DIR / "tokens.css").read_text(encoding="utf-8") if (PROTOTYPE_DIR / "tokens.css").exists() else ""
+    extensions_css_text = (PROTOTYPE_DIR / "workbench-extensions.css").read_text(encoding="utf-8") if (PROTOTYPE_DIR / "workbench-extensions.css").exists() else ""
+    a11y_errors.extend(audit_target_size_rules(tokens_css_text, read_prototype_sources(APP_STYLE_FILES), app_js_text))
+    a11y_errors.extend(audit_control_border_contrast(tokens_css_text, extensions_css_text))
 
     sync_feedback_match = re.search(r'<[^>]*\bid="sync-rail-feedback"[^>]*>', html_text)
     if not sync_feedback_match:
@@ -803,10 +806,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
             )
 
     for feedback_id in (
-        "resolver-save-feedback",
-        "proof-verify-feedback",
-        "undo-feedback",
-        "proof-run-status",
+        "resolver-save-feedback", "proof-verify-feedback", "undo-feedback", "proof-run-status",
     ):
         fb_match = re.search(rf'<[^>]*\bid="{feedback_id}"[^>]*>', html_text)
         if not fb_match:
