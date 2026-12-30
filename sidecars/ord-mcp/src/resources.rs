@@ -5,6 +5,8 @@ use crate::protocol::ResourceDefinition;
 /// MIME type for all JSON envelope resources.
 pub const JSON_MIME_TYPE: &str = "application/json";
 
+/// URI for read-only, budget-capped repository orientation packet.
+pub const URI_CONTEXT: &str = "ord://context";
 /// URI for read-only repository working-copy status.
 pub const URI_STATUS: &str = "ord://status";
 /// URI for local and remote branch listing.
@@ -19,6 +21,12 @@ pub const URI_LOG_RECENT: &str = "ord://log/recent";
 /// Returns the catalog of read-only MCP resources exposed by `ord-mcp`.
 pub fn catalog() -> Vec<ResourceDefinition> {
     vec![
+        ResourceDefinition {
+            uri: URI_CONTEXT.to_owned(),
+            name: "Repository Context".to_owned(),
+            description: "Read-only, budget-capped repository orientation packet (`ord context --json`) containing working-copy status, diffstat counts, branch stack, recent revisions, agent guardrails, and sibling workspaces.".to_owned(),
+            mime_type: JSON_MIME_TYPE.to_owned(),
+        },
         ResourceDefinition {
             uri: URI_STATUS.to_owned(),
             name: "Repository Status".to_owned(),
@@ -55,6 +63,7 @@ pub fn catalog() -> Vec<ResourceDefinition> {
 /// Resolves a resource URI to the read-only `ord` CLI arguments to execute.
 pub fn resolve_uri_args(uri: &str) -> Option<Vec<String>> {
     match uri {
+        URI_CONTEXT => Some(vec!["context".to_owned()]),
         URI_STATUS => Some(vec!["status".to_owned(), "--no-snapshot".to_owned()]),
         URI_BRANCHES => Some(vec!["branch".to_owned(), "list".to_owned()]),
         URI_CONFLICTS => Some(vec!["resolve".to_owned(), "--list".to_owned()]),

@@ -12,5 +12,6 @@ pub mod resources;
 mod resources_tests;
 pub mod server;
 pub mod tools;
+mod tools_context;
 #[cfg(test)]
 mod tools_tests;

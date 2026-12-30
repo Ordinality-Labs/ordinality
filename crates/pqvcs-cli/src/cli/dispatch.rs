@@ -48,6 +48,7 @@ use crate::commands::{
     clean::CleanArgs,
     completions::CompletionsArgs,
     config::ConfigCommand,
+    context::ContextArgs,
     describe::DescribeArgs,
     diff::DiffArgs,
     doctor::DoctorArgs,
@@ -101,6 +102,7 @@ pub(super) enum TopCommand {
     Pull,
     Push,
     Status,
+    Context,
     Diff,
     Show,
     RangeDiff,
@@ -159,13 +161,14 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
-    pub(super) const ALL: [Self; 60] = [
+    pub(super) const ALL: [Self; 61] = [
         Self::Init,
         Self::Clone,
         Self::Fetch,
         Self::Pull,
         Self::Push,
         Self::Status,
+        Self::Context,
         Self::Diff,
         Self::Show,
         Self::RangeDiff,
@@ -230,6 +233,7 @@ impl TopCommand {
             "pull" => Some(Self::Pull),
             "push" => Some(Self::Push),
             "status" => Some(Self::Status),
+            "context" => Some(Self::Context),
             "diff" => Some(Self::Diff),
             "show" => Some(Self::Show),
             "range-diff" => Some(Self::RangeDiff),
@@ -296,6 +300,7 @@ impl TopCommand {
             Self::Pull => "pull",
             Self::Push => "push",
             Self::Status => "status",
+            Self::Context => "context",
             Self::Diff => "diff",
             Self::Show => "show",
             Self::RangeDiff => "range-diff",
@@ -444,6 +449,7 @@ fn build_top_subcommand(
             TopCommand::Pull => PullArgs::augment_args(base),
             TopCommand::Push => PushArgs::augment_args(base),
             TopCommand::Status => StatusArgs::augment_args(base),
+            TopCommand::Context => ContextArgs::augment_args(base),
             TopCommand::Diff => DiffArgs::augment_args(base),
             TopCommand::Show => ShowArgs::augment_args(base),
             TopCommand::RangeDiff => RangeDiffArgs::augment_args(base),
@@ -603,6 +609,7 @@ fn extract_top_command(
         TopCommand::Pull => Command::Pull(PullArgs::from_arg_matches(sub_matches)?),
         TopCommand::Push => Command::Push(PushArgs::from_arg_matches(sub_matches)?),
         TopCommand::Status => Command::Status(StatusArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Context => Command::Context(ContextArgs::from_arg_matches(sub_matches)?),
         TopCommand::Diff => Command::Diff(DiffArgs::from_arg_matches(sub_matches)?),
         TopCommand::Show => Command::Show(ShowArgs::from_arg_matches(sub_matches)?),
         TopCommand::RangeDiff => Command::RangeDiff(RangeDiffArgs::from_arg_matches(sub_matches)?),

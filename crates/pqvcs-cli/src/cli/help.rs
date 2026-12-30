@@ -1,5 +1,4 @@
-//! Built-in CLI help topic text, categorized top-level help rendering, and topic lookup for `ord help <topic>`.
-
+//! Built-in CLI help topics, categorized top-level help, and `ord help <topic>` lookup.
 use super::dispatch::TopCommand;
 use crate::term::{ColorChoice, Style, Verbosity};
 use clap::builder::{StyledStr, Styles as ClapStyles};
@@ -11,11 +10,11 @@ use std::sync::OnceLock;
 
 #[cfg(not(feature = "hosted-client"))]
 pub(super) const CLI_SHORT_AFTER_HELP: &str = "\
-Run `ord --help` for all 58 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 59 commands, or `ord help --all` for hidden commands and additional help topics.
 Companion binaries: run `ord-tui` (interactive terminal UI) or `ord-mcp` (MCP stdio server).";
 #[cfg(feature = "hosted-client")]
 pub(super) const CLI_SHORT_AFTER_HELP: &str = "\
-Run `ord --help` for all 59 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 60 commands, or `ord help --all` for hidden commands and additional help topics.
 Companion binaries: run `ord-tui` (interactive terminal UI) or `ord-mcp` (MCP stdio server).";
 
 pub(super) struct HelpCategory {
@@ -110,6 +109,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
     HelpCategory {
         heading: "Inspection and Git colocation",
         commands: &[
+            "context",
             "show",
             "range-diff",
             "log",

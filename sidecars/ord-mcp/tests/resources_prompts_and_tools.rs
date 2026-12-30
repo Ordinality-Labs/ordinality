@@ -35,7 +35,7 @@ fn resources_list_and_read_work_against_real_repo() {
     assert!(init["result"]["capabilities"]["resources"].is_object());
     assert!(init["result"]["capabilities"]["prompts"].is_object());
 
-    // 2. resources/list returns all 5 read-only URIs
+    // 2. resources/list returns all 6 read-only URIs
     mcp.send(&json!({
         "jsonrpc": "2.0",
         "id": 2,
@@ -45,12 +45,13 @@ fn resources_list_and_read_work_against_real_repo() {
     let resources = list["result"]["resources"]
         .as_array()
         .expect("resources array");
-    assert_eq!(resources.len(), 5);
+    assert_eq!(resources.len(), 6);
     let uris: Vec<&str> = resources
         .iter()
         .map(|r| r["uri"].as_str().expect("uri"))
         .collect();
     for expected in [
+        "ord://context",
         "ord://status",
         "ord://branches",
         "ord://conflicts",
@@ -62,6 +63,7 @@ fn resources_list_and_read_work_against_real_repo() {
 
     // 3. resources/read returns valid ordinality.cli.v1 JSON envelopes for each URI
     for (idx, uri) in [
+        "ord://context",
         "ord://status",
         "ord://branches",
         "ord://conflicts",
@@ -92,7 +94,7 @@ fn resources_list_and_read_work_against_real_repo() {
         assert_eq!(parsed["ok"], true);
     }
 
-    // 4. Unknown resource URI returns INVALID_PARAMS (-32602)
+    // 4. Unknown resource URI returns RESOURCE_NOT_FOUND (-32002)
     mcp.send(&json!({
         "jsonrpc": "2.0",
         "id": 99,
@@ -100,7 +102,7 @@ fn resources_list_and_read_work_against_real_repo() {
         "params": { "uri": "ord://nonexistent" }
     }));
     let err_resp = mcp.recv();
-    assert_eq!(err_resp["error"]["code"], -32602);
+    assert_eq!(err_resp["error"]["code"], -32002);
 
     let (status, stderr) = mcp.close_and_wait();
     assert!(status.success(), "ord-mcp exited abnormally: {stderr}");

@@ -19,13 +19,14 @@ const OPEN_WORLD_TOOLS: &[&str] = &[
 #[test]
 fn catalog_contains_expected_read_and_write_tools_with_valid_schemas() {
     let tools = catalog();
-    assert_eq!(tools.len(), 52);
+    assert_eq!(tools.len(), 53);
 
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
     let unique: HashSet<&str> = names.iter().copied().collect();
     assert_eq!(unique.len(), names.len(), "duplicate tool names in catalog");
 
     for required in [
+        "ord_context",
         "ord_status",
         "ord_diff",
         "ord_log",
@@ -710,4 +711,34 @@ fn history_and_file_arg_builders_validate_and_format() {
         Some(&json!({ "path": "a.rs", "find_renames": 101 }))
     )
     .is_err());
+}
+
+#[test]
+fn context_builds_expected_cli_args() {
+    let args = build_ord_args(
+        "ord_context",
+        Some(&json!({
+            "max_bytes": 4096,
+            "log_limit": 5,
+            "sections": ["status", "diffstat"],
+            "profile": "strict"
+        })),
+    )
+    .unwrap();
+    assert_eq!(
+        args,
+        vec![
+            "context",
+            "--max-bytes",
+            "4096",
+            "--log-limit",
+            "5",
+            "--section",
+            "status",
+            "--section",
+            "diffstat",
+            "--profile",
+            "strict",
+        ]
+    );
 }

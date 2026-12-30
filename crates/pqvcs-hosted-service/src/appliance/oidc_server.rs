@@ -15,6 +15,9 @@ use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{json, Value};
 
 use super::admin_api::{handle_admin_request, AdminAuthConfig, HttpRequestContext, HttpResponse};
+use super::http_safety::{
+    format_validated_http_head, write_response_bytes, INVALID_RESPONSE_HEADER_BODY,
+};
 use super::iam::{exchange_oidc_token, exchange_saml_assertion, load_iam_state};
 use super::jwks_cache::with_allowed_private_jwks_hosts;
 use super::observability::{
@@ -931,31 +934,24 @@ fn extract_header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
-fn write_http_response<S: Write>(stream: &mut S, resp: &HttpResponse) -> Result<(), String> {
-    let mut head = format!(
-        "HTTP/1.1 {} {}\r\n\
-         Content-Type: {}\r\n\
-         Content-Length: {}\r\n",
-        resp.status,
-        resp.reason,
-        resp.content_type,
-        resp.body.len()
-    );
-    for (k, v) in &resp.extra_headers {
-        head.push_str(&format!("{k}: {v}\r\n"));
-    }
-    head.push_str("Connection: close\r\n\r\n");
-    stream
-        .write_all(head.as_bytes())
-        .and_then(|()| {
-            if !resp.body.is_empty() {
-                stream.write_all(&resp.body)
-            } else {
-                Ok(())
-            }
-        })
-        .and_then(|()| stream.flush())
-        .map_err(|err| format!("write HTTP response: {err}"))
+pub(super) fn write_http_response<S: Write>(
+    stream: &mut S,
+    resp: &HttpResponse,
+) -> Result<(), String> {
+    let head = match format_validated_http_head(resp) {
+        Ok(head) => head,
+        Err(err) => {
+            let _ = write_http_text(
+                stream,
+                500,
+                "Internal Server Error",
+                "application/json",
+                INVALID_RESPONSE_HEADER_BODY,
+            );
+            return Err(err);
+        }
+    };
+    write_response_bytes(stream, head.as_bytes(), &resp.body)
 }
 
 fn write_http_text<S: Write>(

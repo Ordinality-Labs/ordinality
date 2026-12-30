@@ -10,12 +10,20 @@ use serde_json::{json, Value};
 use crate::client::{ClientError, OrdClient, ProcessHandle};
 use crate::prompts::{self, PromptError};
 use crate::protocol::{
-    negotiate_protocol_version, IncomingMessage, JsonRpcResponse, ReadResourceResult, RequestId,
-    ResourceContent, ToolCallResult, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST,
-    JSONRPC_VERSION, METHOD_NOT_FOUND, PARSE_ERROR,
+    negotiate_protocol_version, IncomingMessage, JsonRpcResponse, RequestId, ResourceContents,
+    ResourceDefinition, ResourceReadResult, ToolCallResult, INTERNAL_ERROR, INVALID_PARAMS,
+    INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND, PARSE_ERROR, RESOURCE_NOT_FOUND,
 };
 use crate::resources;
 use crate::tools::{build_ord_args, catalog, ToolArgsError};
+
+/// Read-only MCP resource URI backed by `ord context --json`.
+pub const CONTEXT_RESOURCE_URI: &str = resources::URI_CONTEXT;
+
+/// Returns the catalog of read-only MCP resources exposed by `ord-mcp`.
+pub fn resource_catalog() -> Vec<ResourceDefinition> {
+    resources::catalog()
+}
 
 /// Stateful MCP JSON-RPC 2.0 server backed by an [`OrdClient`].
 pub struct McpServer {
@@ -326,10 +334,11 @@ impl McpServer {
         };
 
         let Some(ord_args) = resources::resolve_uri_args(uri) else {
-            let resp = JsonRpcResponse::err(
+            let resp = JsonRpcResponse::err_with_data(
                 Some(id),
-                INVALID_PARAMS,
-                format!("unknown resource URI `{uri}`"),
+                RESOURCE_NOT_FOUND,
+                format!("unknown resource `{uri}`"),
+                Some(json!({ "uri": uri })),
             );
             write_response(writer, &resp)?;
             return Ok(None);
@@ -361,14 +370,14 @@ impl McpServer {
             let resp = match outcome {
                 Ok(success) => {
                     let text = serde_json::to_string(&success).unwrap_or_else(|_| "{}".to_owned());
-                    let payload = ReadResourceResult {
-                        contents: vec![ResourceContent {
+                    let read_result = ResourceReadResult {
+                        contents: vec![ResourceContents {
                             uri: uri_owned,
                             mime_type: resources::JSON_MIME_TYPE.to_owned(),
                             text,
                         }],
                     };
-                    match serde_json::to_value(&payload) {
+                    match serde_json::to_value(&read_result) {
                         Ok(val) => JsonRpcResponse::ok(id, val),
                         Err(err) => JsonRpcResponse::err(
                             Some(id),
@@ -377,11 +386,23 @@ impl McpServer {
                         ),
                     }
                 }
-                Err(err) => JsonRpcResponse::err(
-                    Some(id),
-                    INTERNAL_ERROR,
-                    format!("{}: {}", err.kind(), err.message()),
-                ),
+                Err(err) => {
+                    let mut data = serde_json::Map::new();
+                    data.insert("kind".to_owned(), Value::String(err.kind().to_owned()));
+                    data.insert(
+                        "command".to_owned(),
+                        Value::String(err.command().to_owned()),
+                    );
+                    if let Some(hint) = err.hint() {
+                        data.insert("hint".to_owned(), Value::String(hint.to_owned()));
+                    }
+                    JsonRpcResponse::err_with_data(
+                        Some(id),
+                        INTERNAL_ERROR,
+                        err.message(),
+                        Some(Value::Object(data)),
+                    )
+                }
             };
             if let Err(err) = write_response(&writer_ref, &resp) {
                 eprintln!("ord-mcp: failed to write response: {err}");

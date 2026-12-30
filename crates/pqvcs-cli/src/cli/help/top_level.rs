@@ -1,6 +1,4 @@
-//! Pre-rendered top-level help fast path for `ord`, `ord -h`, `ord --help`, `ord help`, and `ord help --all`.
-//! Serves static plain/ANSI help text before alias expansion and `clap` construction (parity-tested with `build_cli_command()`).
-
+//! Pre-rendered top-level help fast path for `ord`, `-h`, `--help`, `help`, and `help --all` (parity-tested with `build_cli_command()`).
 use crate::cli::{color, parse_lock_timeout};
 use crate::term::ColorChoice;
 use std::ffi::{OsStr, OsString};
@@ -377,7 +375,7 @@ pub(in crate::cli) fn resolve_top_level_help(
 macro_rules! short_after_help {
     () => {
         "\
-Run `ord --help` for all 58 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 59 commands, or `ord help --all` for hidden commands and additional help topics.
 Companion binaries: run `ord-tui` (interactive terminal UI) or `ord-mcp` (MCP stdio server)."
     };
 }
@@ -385,7 +383,7 @@ Companion binaries: run `ord-tui` (interactive terminal UI) or `ord-mcp` (MCP st
 macro_rules! short_after_help {
     () => {
         "\
-Run `ord --help` for all 59 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 60 commands, or `ord help --all` for hidden commands and additional help topics.
 Companion binaries: run `ord-tui` (interactive terminal UI) or `ord-mcp` (MCP stdio server)."
     };
 }
@@ -510,6 +508,7 @@ Agent control, proofs, and verification:
             hosted_category_line!(),
             "
 Inspection and Git colocation:
+  context      Show a read-only, budget-capped repository orientation packet
   show         Show revision metadata, signer provenance, and diff output
   range-diff   Compare two revision ranges or a revision against its predecessor using Change_IDs
   log          List revisions or operations
@@ -704,6 +703,7 @@ macro_rules! long_categories_body_ansi {
             hosted_category_line_ansi!(),
             "
 \x1b[1m\x1b[4mInspection and Git colocation:\x1b[0m
+  \x1b[1mcontext\x1b[0m      Show a read-only, budget-capped repository orientation packet
   \x1b[1mshow\x1b[0m         Show revision metadata, signer provenance, and diff output
   \x1b[1mrange-diff\x1b[0m   Compare two revision ranges or a revision against its predecessor using Change_IDs
   \x1b[1mlog\x1b[0m          List revisions or operations

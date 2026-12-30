@@ -19,6 +19,8 @@ pub const INVALID_REQUEST: i64 = -32600;
 pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
 pub const INTERNAL_ERROR: i64 = -32603;
+/// MCP resource-not-found error code.
+pub const RESOURCE_NOT_FOUND: i64 = -32002;
 
 /// JSON-RPC 2.0 request identifier (string or integer).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -73,6 +75,16 @@ impl JsonRpcResponse {
 
     /// Builds an error JSON-RPC 2.0 response.
     pub fn err(id: Option<RequestId>, code: i64, message: impl Into<String>) -> Self {
+        Self::err_with_data(id, code, message, None)
+    }
+
+    /// Builds an error JSON-RPC 2.0 response with optional structured `data`.
+    pub fn err_with_data(
+        id: Option<RequestId>,
+        code: i64,
+        message: impl Into<String>,
+        data: Option<Value>,
+    ) -> Self {
         Self {
             jsonrpc: JSONRPC_VERSION,
             id,
@@ -80,7 +92,7 @@ impl JsonRpcResponse {
             error: Some(JsonRpcError {
                 code,
                 message: message.into(),
-                data: None,
+                data,
             }),
         }
     }
@@ -163,6 +175,31 @@ impl ToolCallResult {
     }
 }
 
+/// MCP resource definition returned by `resources/list`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceDefinition {
+    pub uri: String,
+    pub name: String,
+    pub description: String,
+    pub mime_type: String,
+}
+
+/// One text content item in an MCP `resources/read` response.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceContents {
+    pub uri: String,
+    pub mime_type: String,
+    pub text: String,
+}
+
+/// MCP `resources/read` result payload.
+#[derive(Debug, Clone, Serialize)]
+pub struct ResourceReadResult {
+    pub contents: Vec<ResourceContents>,
+}
+
 /// Negotiates the MCP protocol version with the client.
 pub fn negotiate_protocol_version(requested: Option<&str>) -> &'static str {
     if let Some(req) = requested {
@@ -173,31 +210,6 @@ pub fn negotiate_protocol_version(requested: Option<&str>) -> &'static str {
         }
     }
     DEFAULT_PROTOCOL_VERSION
-}
-
-/// MCP resource descriptor returned by `resources/list`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ResourceDefinition {
-    pub uri: String,
-    pub name: String,
-    pub description: String,
-    pub mime_type: String,
-}
-
-/// Single text resource content item returned by `resources/read`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ResourceContent {
-    pub uri: String,
-    pub mime_type: String,
-    pub text: String,
-}
-
-/// MCP `resources/read` result payload.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReadResourceResult {
-    pub contents: Vec<ResourceContent>,
 }
 
 /// Argument descriptor for an MCP prompt returned by `prompts/list`.
