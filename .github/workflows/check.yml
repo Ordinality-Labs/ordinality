@@ -5953,14 +5953,47 @@ jobs:
           python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
           echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Lint tested crates with clippy on Apple Silicon macOS
+        env:
+          SCOPE_CLIPPY_PACKAGES: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.static_clippy_packages || 'workspace' }}
+          SCOPE_SIGN_HTTPS: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.sign_https_clippy || 'true' }}
         run: |
           read -r -a macos_pkgs <<< "$MACOS_TESTED_PACKAGES"
-          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
-            cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"
-            cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"
+          if [[ "${SCOPE_CLIPPY_PACKAGES:-workspace}" != "workspace" && "${SCOPE_CLIPPY_PACKAGES:-}" =~ ^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$ ]]; then
+            scoped_pkgs=()
+            i=0
+            while (( i < ${#macos_pkgs[@]} )); do
+              if [[ "${macos_pkgs[$i]}" == "-p" ]] && (( i + 1 < ${#macos_pkgs[@]} )); then
+                pkg="${macos_pkgs[$((i + 1))]}"
+                if [[ ",${SCOPE_CLIPPY_PACKAGES}," == *",${pkg},"* ]]; then
+                  scoped_pkgs+=(-p "$pkg")
+                fi
+                i=$((i + 2))
+              else
+                i=$((i + 1))
+              fi
+            done
+            macos_pkgs=()
+            if (( ${#scoped_pkgs[@]} > 0 )); then
+              macos_pkgs=("${scoped_pkgs[@]}")
+            fi
+          fi
+          if (( ${#macos_pkgs[@]} > 0 )); then
+            if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+              cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"
+            else
+              cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples -- -D warnings
+            fi
           else
-            cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples -- -D warnings
-            cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings
+            echo "==> cargo clippy (macos) (skipped; no MACOS_TESTED_PACKAGES in clippy closure)"
+          fi
+          if [[ "${SCOPE_SIGN_HTTPS:-true}" != "false" ]]; then
+            if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+              cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"
+            else
+              cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings
+            fi
+          else
+            echo "==> cargo clippy (pqvcs-sign https-transport) (skipped; outside sign_https closure)"
           fi
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-macosclippy-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true')) || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
