@@ -29,11 +29,18 @@ fn exact_prefix_is_reserved_and_never_admitted() {
 
 #[test]
 fn prefix_vector_lengths() {
-    assert_eq!(ReservedFamily::Tag.prefix().len(), 13);
     assert_eq!(ReservedFamily::CoAuthorAttestation.prefix().len(), 29);
     assert_eq!(ReservedFamily::DepPointer.prefix().len(), 20);
     assert_eq!(ReservedFamily::LogFreeze.prefix().len(), 19);
     assert_eq!(ReservedFamily::SegmentGenesis.prefix().len(), 24);
+}
+
+#[test]
+fn active_tag_v1_is_not_refused_as_reserved() {
+    let r = refuse_reserved(b"pqvcs/tag/v1\0");
+    assert_eq!(r.kind(), ReservedRefusalKind::UnregisteredType);
+    assert_eq!(r.position(), 6);
+    assert_ne!(r.reason(), RefusalReason::CapabilityUnavailable);
 }
 
 #[test]
@@ -69,11 +76,7 @@ fn named_mutants_refuse_at_exact_position() {
             ReservedRefusalKind::MalformedPrefix,
             14,
         ),
-        (
-            b"pqvcs/tag/v2\0",
-            ReservedRefusalKind::UnknownVersion(ReservedFamily::Tag),
-            11,
-        ),
+        (b"pqvcs/tag/v2\0", ReservedRefusalKind::UnregisteredType, 6),
         (
             b"pqvcs/coauthorattestation/v10\0",
             ReservedRefusalKind::UnknownVersion(ReservedFamily::CoAuthorAttestation),
