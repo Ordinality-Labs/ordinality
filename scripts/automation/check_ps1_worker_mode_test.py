@@ -97,6 +97,7 @@ class CheckPs1WorkerModeMixin:
         self.assertIn("scripts/check_fmt.py", text)
         self.assertIn("scripts/naming-guard.py", text)
         self.assertIn("scripts/check-no-path-attrs.py", text)
+        self.assertIn('Args = (@("scripts/check-test-harness-ratchet.py") + $existingArgs)', text)
         self.assertIn("scripts/check-cli-mldsa-cfg.py", text)
         self.assertIn("scripts/check-file-size-ratchet.py", text)
         self.assertIn("scripts/check-wildcard-reexports.py", text)
@@ -167,6 +168,7 @@ class CheckPs1WorkerModeMixin:
             "internal_feature_forwarding",
             "archive_bin_allowlist",
             "no_path_attrs",
+            "test_harness_ratchet",
             "firewall",
             "feature_parity",
         }
