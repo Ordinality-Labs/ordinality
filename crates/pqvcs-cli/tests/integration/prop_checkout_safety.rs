@@ -12,11 +12,12 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use pqvcs_cli::keys::Signer;
-use pqvcs_cli::ops::{record, OpIndex};
+use pqvcs_cli::ops::{record, OpIndex, PendingOp};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::build_tree;
 use pqvcs_cli::wc::checkout::{
-    begin, checkout, fault, marker_path, resume_report, retry_pending_report, CheckoutReport,
+    begin, checkout, execute_transaction, fault, marker_path, resume_report, retry_pending_report,
+    CheckoutReport, CheckoutTx,
 };
 use pqvcs_cli::wc::scan::snapshot_with;
 use pqvcs_cli::wc::state::Entry;
@@ -156,34 +157,33 @@ fn write_working(root: &Path, path: &[u8], bytes: &[u8]) {
     fs::write(abs, bytes).unwrap();
 }
 
+fn stage_change_view(
+    store: &dyn ObjectStore,
+    predecessors: Vec<ObjectId>,
+    tree: ObjectId,
+) -> (ObjectId, View) {
+    let change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: vec![],
+        predecessors,
+        tree,
+        description: vec![],
+        time: 0,
+    };
+    let rev = store.put(&change.encode().unwrap()).unwrap();
+    let view = View::new(rev.clone(), vec![]).unwrap();
+    store.put(&view.encode().unwrap()).unwrap();
+    (rev, view)
+}
+
 fn init(repo: &Repo, idx: &mut OpIndex, device: &Signer) {
     let (rev, view) = repo
-        .with_store_batch(|batch| {
-            let tree = batch.put(&Tree::empty().encode()?)?;
-            let change = Change {
-                id: ChangeId::random()?,
-                parents: vec![],
-                predecessors: vec![],
-                tree,
-                description: vec![],
-                time: 0,
-            };
-            let rev = batch.put(&change.encode()?)?;
-            let view = View::new(rev.clone(), vec![])?;
-            batch.put(&view.encode()?)?;
-            Ok((rev, view))
+        .with_store_batch(|b| {
+            let tree = b.put(&Tree::empty().encode()?)?;
+            Ok(stage_change_view(b, vec![], tree))
         })
         .unwrap();
-    record(
-        repo,
-        idx,
-        device,
-        op_type::INIT,
-        &view,
-        std::slice::from_ref(&rev),
-        None,
-    )
-    .unwrap();
+    record(repo, idx, device, op_type::INIT, &view, &[rev], None).unwrap();
 }
 
 fn current_tree(f: &Fixture<'_>) -> ObjectId {
@@ -195,19 +195,6 @@ fn current_tree(f: &Fixture<'_>) -> ObjectId {
         .tree
 }
 
-fn file_entry(f: &Fixture<'_>, store: &dyn ObjectStore, bytes: &[u8]) -> Entry {
-    Entry {
-        kind: EntryKind::File,
-        target: store_file(
-            store,
-            f.repo.config().hash,
-            bytes,
-            &ChunkerParams::default(),
-        )
-        .unwrap(),
-    }
-}
-
 fn put_file(
     f: &Fixture<'_>,
     store: &dyn ObjectStore,
@@ -215,8 +202,10 @@ fn put_file(
     path: &[u8],
     bytes: &[u8],
 ) {
-    let entry = file_entry(f, store, bytes);
-    put_path(map, path.to_vec(), entry);
+    let h = f.repo.config().hash;
+    let target = store_file(store, h, bytes, &ChunkerParams::default()).unwrap();
+    let kind = EntryKind::File;
+    put_path(map, path.to_vec(), Entry { kind, target });
 }
 
 fn begin_restore(f: &Fixture<'_>, to: &ObjectId) -> Result<ObjectId, CliError> {
@@ -225,42 +214,49 @@ fn begin_restore(f: &Fixture<'_>, to: &ObjectId) -> Result<ObjectId, CliError> {
 }
 
 fn record_restore_after_begin(f: &mut Fixture<'_>, to: &ObjectId) {
-    let view = View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: vec![],
-        predecessors: vec![view.working_copy.clone()],
-        tree: to.clone(),
-        description: vec![],
-        time: 0,
-    };
+    let prev = View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap())
+        .unwrap()
+        .working_copy;
     let (rev, v) = f
         .repo
-        .with_store_batch(|batch| {
-            let rev = batch.put(&change.encode()?)?;
-            let v = View::new(rev.clone(), vec![])?;
-            batch.put(&v.encode()?)?;
-            Ok((rev, v))
-        })
+        .with_store_batch(|b| Ok(stage_change_view(b, vec![prev], to.clone())))
         .unwrap();
-    record(
-        &f.repo,
-        &mut f.idx,
-        f.device,
-        op_type::RESTORE,
-        &v,
-        std::slice::from_ref(&rev),
-        None,
-    )
-    .unwrap();
+    let op = op_type::RESTORE;
+    record(&f.repo, &mut f.idx, f.device, op, &v, &[rev], None).unwrap();
 }
 
 fn restore_and_checkout(f: &mut Fixture<'_>, to: &ObjectId) -> CheckoutReport {
-    let from = begin_restore(f, to).unwrap();
-    record_restore_after_begin(f, to);
-    let report = checkout(&f.repo, &mut f.idx, f.device, &from, to).unwrap();
+    let store = f.repo.store();
+    let prev = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap())
+        .unwrap()
+        .working_copy;
+    let from = Change::decode(&store.get(&prev).unwrap()).unwrap().tree;
+    let batch = store.batch();
+    let (rev, view) = stage_change_view(&batch, vec![prev], to.clone());
+    let op = PendingOp {
+        op_type: op_type::RESTORE,
+        view: &view,
+        created: std::slice::from_ref(&rev),
+        second_input: None,
+    };
+    let tx_res = execute_transaction(
+        &f.repo,
+        &mut f.idx,
+        f.device,
+        CheckoutTx {
+            from: &from,
+            to,
+            ops: std::slice::from_ref(&op),
+            batch: Some(batch),
+            wc_state: None,
+            cached_trees: None,
+            head_transition: None,
+            skip_checkout: false,
+        },
+    )
+    .unwrap();
     assert!(!marker_path(&f.repo).exists());
-    report
+    tx_res.report
 }
 
 fn collect_disk_files(root: &Path) -> BTreeMap<Vec<u8>, Vec<u8>> {
