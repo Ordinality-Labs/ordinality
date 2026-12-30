@@ -275,44 +275,14 @@ impl App {
                     Err(err) => self.set_active_error(&err),
                 }
             }
-            WorkerPayload::ResolveTakeDryRun { path, side, result } => {
-                if !self.take_modal_read_if_latest(id) {
-                    return;
-                }
-                match result {
-                    Ok(plan) => {
-                        let mut lines = Vec::new();
-                        for resolved_item in &plan.resolved {
-                            lines.push(format!(
-                                "  - [{}] {}",
-                                resolved_item.action, resolved_item.path
-                            ));
-                        }
-                        if plan.replayed_descendants > 0 {
-                            lines.push(format!(
-                                "Replayed descendants: {}",
-                                plan.replayed_descendants
-                            ));
-                        }
-                        if !plan.working_copy_changes.is_empty() {
-                            lines.push("Working-copy actions:".to_owned());
-                            append_file_plan_lines(&mut lines, &plan.working_copy_changes);
-                        }
-                        if lines.is_empty() {
-                            lines.push(format!("Resolve `{path}` by taking `{side}`."));
-                        }
-                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                            title: " Confirm Resolve (--take) ".to_owned(),
-                            header: format!("Dry-Run Preview: ord resolve --take {side} -- {path}"),
-                            lines,
-                            confirm_prompt:
-                                "Press [y] to execute `ord resolve --take --json`, or [n]/[Esc] to cancel."
-                                    .to_owned(),
-                            scroll: 0,
-                            action: ConfirmAction::ResolveTake { path, side },
-                        }));
-                    }
-                    Err(err) => self.set_active_error(&err),
+            WorkerPayload::ResolveTakeDryRun {
+                path,
+                side,
+                hunk,
+                result,
+            } => {
+                if self.take_modal_read_if_latest(id) {
+                    self.handle_resolve_take_dry_run_response(path, side, hunk, result);
                 }
             }
             WorkerPayload::UndoOpDryRun(result) => {
@@ -711,22 +681,14 @@ impl App {
                     Err(err) => self.set_active_error(&err),
                 }
             }
-            WorkerPayload::ResolveTake { path, side, result } => {
-                if !self.take_write_mutation_if_active(id) {
-                    return;
-                }
-                match result {
-                    Ok(res) => {
-                        let op = res.op_id.as_deref().unwrap_or("-");
-                        self.invalidate_and_refresh_active();
-                        self.set_info(format!(
-                            "resolved {} via --take {} (op {})",
-                            path,
-                            side,
-                            short_id(op, 12)
-                        ));
-                    }
-                    Err(err) => self.set_active_error(&err),
+            WorkerPayload::ResolveTake {
+                path,
+                side,
+                hunk,
+                result,
+            } => {
+                if self.take_write_mutation_if_active(id) {
+                    self.handle_resolve_take_apply_response(path, side, hunk, result);
                 }
             }
             WorkerPayload::ResolveMarkResolved { path, result } => {

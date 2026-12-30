@@ -148,19 +148,25 @@ fn enter_probe_frame(
 
     let mut current_attr: Option<(u64, GitId, EntryKind, ObjectId)> = None;
     if let Some(entry) = entries.iter().find(|entry| is_gitattributes_entry(entry)) {
-        let blob = object(reader, &entry.id, GitObjectType::Blob)?;
-        let target = store_file(
-            object_store,
-            repo.config().hash,
-            &blob,
-            &ChunkerParams::default(),
-        )?;
-        let kind = if entry.mode == 0o100755 {
-            EntryKind::Executable
+        let blob_opt = if reader.is_no_lazy_fetch() {
+            reader.try_read_local(&entry.id, GitObjectType::Blob)?
         } else {
-            EntryKind::File
+            Some(object(reader, &entry.id, GitObjectType::Blob)?)
         };
-        current_attr = Some((entry.mode, entry.id.clone(), kind, target));
+        if let Some(blob) = blob_opt {
+            let target = store_file(
+                object_store,
+                repo.config().hash,
+                &blob,
+                &ChunkerParams::default(),
+            )?;
+            let kind = if entry.mode == 0o100755 {
+                EntryKind::Executable
+            } else {
+                EntryKind::File
+            };
+            current_attr = Some((entry.mode, entry.id.clone(), kind, target));
+        }
     }
 
     let mut dir_attr_changed = false;

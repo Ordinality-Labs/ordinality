@@ -674,6 +674,7 @@ fn render_svg(
 pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
     let clusters = build_run_clusters(nodes);
     let conflict_count = nodes.iter().filter(|n| n.has_conflict).count();
+    let has_working_copy = nodes.iter().any(|n| n.kind == NodeKind::WorkingCopy);
     let rev_word = if nodes.len() == 1 {
         "revision"
     } else {
@@ -753,6 +754,9 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
     out.push_str("    <button id=\"zoom-reset\" type=\"button\" title=\"Reset zoom (0)\" aria-label=\"Reset zoom, 100%\"><span id=\"zoom-label\">100%</span></button>\n");
     out.push_str("    <button id=\"zoom-in\" type=\"button\" title=\"Zoom in (+)\" aria-label=\"Zoom in\">+</button>\n");
     out.push_str("    <button id=\"zoom-fit\" type=\"button\" title=\"Fit graph to viewport (f)\" aria-label=\"Fit graph to viewport\">Fit</button>\n");
+    if has_working_copy {
+        out.push_str("    <button id=\"jump-wc\" type=\"button\" title=\"Jump to working copy (@)\" aria-label=\"Jump to working copy\">@</button>\n");
+    }
     out.push_str("    <button id=\"shortcuts-toggle\" type=\"button\" title=\"Toggle single-key shortcuts\" aria-pressed=\"true\">Keys: On</button>\n");
     out.push_str("    <button id=\"theme-toggle\" type=\"button\" title=\"Cycle theme (auto, light, dark)\" aria-label=\"Theme: Auto\">Theme: Auto</button>\n");
     out.push_str("    <button id=\"help-toggle\" type=\"button\" title=\"Keyboard shortcuts (?)\" aria-label=\"Keyboard shortcuts\" aria-expanded=\"false\" aria-controls=\"shortcut-guide\">?</button>\n");
@@ -783,31 +787,11 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
     out.push_str("      <button type=\"button\" class=\"legend-btn\" data-kind=\"conflicted\" aria-pressed=\"false\"><i class=\"dot conflict\"></i>Conflicted (!)</button>\n");
     out.push_str("      <button type=\"button\" class=\"legend-btn\" data-kind=\"regular\" aria-pressed=\"false\"><i class=\"dot regular\"></i>Regular</button>\n");
     out.push_str("    </div>\n");
-    out.push_str("    <div id=\"shortcut-guide\" class=\"shortcut-guide\" role=\"dialog\" aria-label=\"Keyboard shortcuts\" hidden>\n");
-    out.push_str("      <div class=\"shortcut-guide-header\">\n");
-    out.push_str("        <h2 class=\"shortcut-guide-title\">Keyboard Shortcuts</h2>\n");
-    out.push_str("        <button id=\"help-close\" type=\"button\" class=\"copy-btn\" aria-label=\"Close keyboard shortcuts\">Close</button>\n");
-    out.push_str("      </div>\n");
-    out.push_str("      <dl class=\"shortcut-list\">\n");
-    out.push_str("        <div><dt><kbd>/</kbd></dt><dd>Focus search</dd></div>\n");
-    out.push_str("        <div><dt><kbd>j</kbd> / <kbd>ArrowDown</kbd></dt><dd>Select next revision</dd></div>\n");
-    out.push_str("        <div><dt><kbd>k</kbd> / <kbd>ArrowUp</kbd></dt><dd>Select previous revision</dd></div>\n");
-    out.push_str("        <div><dt><kbd>+</kbd> / <kbd>=</kbd></dt><dd>Zoom in</dd></div>\n");
-    out.push_str("        <div><dt><kbd>-</kbd> / <kbd>_</kbd></dt><dd>Zoom out</dd></div>\n");
-    out.push_str("        <div><dt><kbd>0</kbd></dt><dd>Reset zoom</dd></div>\n");
-    out.push_str(
-        "        <div><dt><kbd>f</kbd> / <kbd>F</kbd></dt><dd>Fit graph to viewport</dd></div>\n",
-    );
-    out.push_str("        <div><dt><kbd>?</kbd></dt><dd>Toggle shortcut guide</dd></div>\n");
-    out.push_str(
-        "        <div><dt><kbd>Escape</kbd></dt><dd>Close guide or clear search</dd></div>\n",
-    );
-    out.push_str("      </dl>\n");
-    out.push_str("    </div>\n");
+    out.push_str("    <div id=\"shortcut-guide\" class=\"shortcut-guide\" role=\"dialog\" aria-label=\"Keyboard shortcuts\" hidden>\n      <div class=\"shortcut-guide-header\">\n        <h2 class=\"shortcut-guide-title\">Keyboard Shortcuts</h2>\n        <button id=\"help-close\" type=\"button\" class=\"copy-btn\" aria-label=\"Close keyboard shortcuts\">Close</button>\n      </div>\n      <dl class=\"shortcut-list\">\n        <div><dt><kbd>/</kbd></dt><dd>Focus search</dd></div>\n        <div><dt><kbd>j</kbd> / <kbd>ArrowDown</kbd></dt><dd>Select next revision</dd></div>\n        <div><dt><kbd>k</kbd> / <kbd>ArrowUp</kbd></dt><dd>Select previous revision</dd></div>\n        <div><dt><kbd>+</kbd> / <kbd>=</kbd></dt><dd>Zoom in</dd></div>\n        <div><dt><kbd>-</kbd> / <kbd>_</kbd></dt><dd>Zoom out</dd></div>\n        <div><dt><kbd>0</kbd></dt><dd>Reset zoom</dd></div>\n        <div><dt><kbd>f</kbd> / <kbd>F</kbd></dt><dd>Fit graph to viewport</dd></div>\n        <div><dt><kbd>?</kbd></dt><dd>Toggle shortcut guide</dd></div>\n        <div><dt><kbd>Escape</kbd></dt><dd>Close guide or clear search</dd></div>\n        <div><dt><kbd>Enter</kbd> / <kbd>Shift+Enter</kbd></dt><dd>Next / previous search match</dd></div>\n        <div><dt><kbd>Shift+Click</kbd> / <kbd>Shift+Enter</kbd></dt><dd>Compare revision range</dd></div>\n        <div><dt><kbd>@</kbd></dt><dd>Jump to working copy</dd></div>\n      </dl>\n    </div>\n");
     out.push_str("  </section>\n");
     out.push_str("  <aside id=\"detail-panel\" class=\"sidebar\">\n");
     out.push_str("    <h2 id=\"detail-heading\" tabindex=\"-1\">Revision Details</h2>\n");
-    out.push_str("    <div id=\"detail-body\" class=\"detail-empty\">Click any revision node in the graph to inspect its metadata, changed files, refs, parents, and children.</div>\n");
+    out.push_str("    <div id=\"detail-body\" class=\"detail-empty\">Click any revision node in the graph to inspect its metadata, changed files, refs, parents, and children. Use Compare with... or Shift+Click another node to compare a revision range.</div>\n");
     out.push_str("  </aside>\n</main>\n");
     out.push_str("<div id=\"dag-status\" class=\"sr-only\" role=\"status\" aria-live=\"polite\" aria-atomic=\"true\"></div>\n");
 
