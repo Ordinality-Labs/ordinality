@@ -26,6 +26,10 @@ REDIRECTS = {
     "/Home.html": "/workbench/#working-copy",
     "/HowItWorks.html": "/how-it-works/",
     "/TryIt.html": "/try/",
+    "/workbench/index.html": "/workbench/",
+    "/workbench/Home.html": "/workbench/#working-copy",
+    "/workbench/HowItWorks.html": "/how-it-works/",
+    "/workbench/TryIt.html": "/try/",
 }
 
 
@@ -36,6 +40,15 @@ def _load_worker_assets() -> dict[str, tuple[str, bytes]]:
     start = source.index(marker) + len(marker)
     end = source.index(";\nexport default createHandler(data);", start)
     raw = json.loads(source[start:end])
+    if isinstance(raw, dict) and "blobs" in raw and "routes" in raw:
+        blobs = {
+            digest: gzip.decompress(base64.b64decode(entry[0]))
+            for digest, entry in raw["blobs"].items()
+        }
+        return {
+            route: (entry[0], blobs[entry[1]])
+            for route, entry in raw["routes"].items()
+        }
     return {
         route: (mime, gzip.decompress(base64.b64decode(payload)))
         for route, (mime, payload) in raw.items()

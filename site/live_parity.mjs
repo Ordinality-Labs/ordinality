@@ -123,18 +123,41 @@ function loadPackagedAssets(skipBuild) {
     throw new Error('Could not locate end of packaged asset map in site/dist/worker.mjs');
   }
 
-  const rawMap = JSON.parse(source.slice(jsonStart, endIdx));
+  const rawData = JSON.parse(source.slice(jsonStart, endIdx));
   const assets = new Map();
-  for (const [route, entry] of Object.entries(rawMap)) {
-    const [mime, b64] = entry;
-    const body = gunzipSync(Buffer.from(b64, 'base64'));
-    assets.set(route, {
-      route,
-      mime,
-      bytes: body.byteLength,
-      sha256: sha256Hex(body),
-      body,
-    });
+  if (rawData && typeof rawData === 'object' && rawData.blobs && rawData.routes) {
+    const decodedBlobs = new Map();
+    for (const [route, entry] of Object.entries(rawData.routes)) {
+      const [mime, hash] = entry;
+      let body = decodedBlobs.get(hash);
+      if (!body) {
+        const blobEntry = rawData.blobs[hash];
+        if (!blobEntry) {
+          throw new Error(`Missing blob ${hash} referenced by route ${route}`);
+        }
+        body = gunzipSync(Buffer.from(blobEntry[0], 'base64'));
+        decodedBlobs.set(hash, body);
+      }
+      assets.set(route, {
+        route,
+        mime,
+        bytes: body.byteLength,
+        sha256: sha256Hex(body),
+        body,
+      });
+    }
+  } else {
+    for (const [route, entry] of Object.entries(rawData)) {
+      const [mime, b64] = entry;
+      const body = gunzipSync(Buffer.from(b64, 'base64'));
+      assets.set(route, {
+        route,
+        mime,
+        bytes: body.byteLength,
+        sha256: sha256Hex(body),
+        body,
+      });
+    }
   }
   return assets;
 }
