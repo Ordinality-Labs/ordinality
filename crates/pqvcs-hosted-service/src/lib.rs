@@ -47,6 +47,7 @@ pub mod recovery;
 
 mod control_plane;
 mod control_plane_audit;
+mod daemon_wire;
 mod lifecycle;
 #[doc(hidden)]
 pub mod lifecycle_journal;
