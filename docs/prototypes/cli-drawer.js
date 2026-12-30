@@ -2,6 +2,33 @@
 (function () {
   'use strict';
 
+  function writeClipboardText(text) {
+    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+      return Promise.reject(new Error('Clipboard API unavailable'));
+    }
+    try {
+      return Promise.resolve(navigator.clipboard.writeText(text));
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  }
+
+  function flashCopyButton(btn, nextLabel, durationMs) {
+    if (!btn) return;
+    if (!btn.hasAttribute('data-copy-orig-label')) {
+      btn.setAttribute('data-copy-orig-label', btn.textContent || '');
+    }
+    var orig = btn.getAttribute('data-copy-orig-label') || '';
+    if (btn._ordCopyResetTimer) {
+      window.clearTimeout(btn._ordCopyResetTimer);
+    }
+    btn.textContent = nextLabel;
+    btn._ordCopyResetTimer = window.setTimeout(function () {
+      btn._ordCopyResetTimer = null;
+      if (btn.isConnected) btn.textContent = orig;
+    }, durationMs || 1200);
+  }
+
   function create(ctx) {
     var state;
     var announceAlert = ctx.announceAlert;
@@ -25,21 +52,18 @@
     /* ── CLI Drawer Rendering & Local Command Execution ───────────────────── */
 
     function copyCliText(text, btn) {
-      var done = function () {
-        if (btn) {
-          var orig = btn.textContent;
-          btn.textContent = 'Copied';
-          setTimeout(function () {
-            if (btn.isConnected) btn.textContent = orig;
-          }, 1200);
+      return writeClipboardText(text).then(
+        function () {
+          flashCopyButton(btn, 'Copied', 1200);
+          announceStatus('Copied command: ' + text);
+          return true;
+        },
+        function () {
+          flashCopyButton(btn, 'Copy failed', 2000);
+          announceAlert('Clipboard unavailable. Unable to copy command.');
+          return false;
         }
-        announceStatus('Copied command: ' + text);
-      };
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        navigator.clipboard.writeText(text).then(done, done);
-      } else {
-        done();
-      }
+      );
     }
 
     function findActionLogOpByTarget(token) {
@@ -105,16 +129,33 @@
         var parked = getParkedCount();
         var drift = state.data.repo.uncommittedDrift || 0;
         var wantsJson = args.indexOf('--json') !== -1;
+        var statusConflicts = state.data.conflicts
+          .filter(function (c) { return !c.saved; })
+          .map(function (c) {
+            return { path: c.path, kind: 'content', origin: null, current: 'file', base: 'file', other: 'file' };
+          });
+        var parkedList = (state.data.bridgeRevisions || [])
+          .filter(function (r) { return r.status === 'Parked'; })
+          .map(function (r) {
+            return {
+              name: 'parked:' + r.ordRef,
+              git_ref: r.ordRef,
+              git_oid: r.gitSha,
+              git_oid_prefix: String(r.gitSha || '').slice(0, 12),
+              revision: r.changeId,
+              revision_prefix: String(r.changeId || '').slice(0, 12)
+            };
+          });
         var out =
-          wantsJson && typeof cliEnvelope === 'function'
-            ? cliEnvelope('status', {
-                repo: repoLabel,
-                head: '#' + state.activeRevId,
-                colocated: drift > 0 ? 'drift detected' : 'synced',
-                unresolved_conflicts: unresolvedConflicts,
-                parked_revisions: parked,
-                uncommitted_drift: drift,
-                operations: state.data.actionLog.length
+          wantsJson && window.OrdCliEnvelope
+            ? window.OrdCliEnvelope.buildStatus({
+                working_copy: 'ord-change-' + state.activeRevId,
+                parent: null,
+                branch: state.data.repo.branch,
+                changes: [],
+                conflicts: statusConflicts,
+                parked_branches: parkedList,
+                pending_index: drift > 0
               })
             : 'repo: ' +
               repoLabel +
@@ -498,5 +539,9 @@
     };
   }
 
-  window.OrdCliDrawer = { create: create };
+  window.OrdCliDrawer = {
+    create: create,
+    writeClipboardText: writeClipboardText,
+    flashCopyButton: flashCopyButton
+  };
 })();
