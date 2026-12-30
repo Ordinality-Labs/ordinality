@@ -89,21 +89,12 @@ fn doctor_json_and_quiet_suppress_progress_and_preserve_exit_codes() {
 mod unix_pty_progress_tests {
     use std::ffi::OsStr;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
 
     use pqvcs_cli_test_support::git::{git_ok, init_git, ok_ord_in_process, run_ord_in_process};
-    use pqvcs_cli_test_support::{shared_keys, OrdHarness, TestDir};
+    use pqvcs_cli_test_support::{shared_keys, write_executable, OrdHarness, TestDir};
 
     use super::assert_no_progress_on_stderr;
     use crate::unix_pty::{run_ord_in_pty, run_ord_in_pty_with_env};
-
-    fn write_executable(dir: &TestDir, name: &str, script: &str) -> PathBuf {
-        let path = dir.path().join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    }
 
     fn setup_stacked_repo(name: &str) -> (OrdHarness, TestDir) {
         let remote_dir = TestDir::new(&format!("{name}-remote"));
