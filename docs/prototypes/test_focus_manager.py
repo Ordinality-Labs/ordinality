@@ -630,9 +630,15 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
                 const el = document.querySelector(sel);
                 if (!el) return { found: false };
                 const r = el.getBoundingClientRect();
-                const cx = Math.round(r.left + r.width / 2);
                 const cy = Math.round(r.top + r.height / 2);
-                const topEl = document.elementFromPoint(cx, cy);
+                const sampleXs = [
+                    Math.round(r.left + Math.min(4, r.width / 4)),
+                    Math.round(r.left + r.width / 2),
+                    Math.round(r.right - Math.min(4, r.width / 4)),
+                ];
+                const topEls = sampleXs.map((x) => document.elementFromPoint(x, cy));
+                const obscuringEl = topEls.find((t) => !(t && (t === el || el.contains(t)))) || null;
+                const topEl = obscuringEl || topEls[1];
                 const menuEl = document.getElementById('more-views-menu');
                 const popover = document.querySelector('#more-views-menu .more-views-popover');
                 const popoverHidden = Boolean(menuEl && !menuEl.open) && (
@@ -643,7 +649,7 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
                 return {
                     found: true,
                     visible: r.width > 0 && r.height > 0,
-                    unobscured: Boolean(topEl && (topEl === el || el.contains(topEl))),
+                    unobscured: obscuringEl === null,
                     topTag: topEl ? topEl.tagName : null,
                     topClass: topEl && typeof topEl.className === 'string' ? topEl.className : null,
                     popoverHidden,

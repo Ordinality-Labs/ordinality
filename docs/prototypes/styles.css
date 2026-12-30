@@ -10,8 +10,8 @@
   box-sizing: border-box;
 }
 
-html {
-  scroll-padding-top: 56px;
+:root {
+  --sticky-header-scroll-padding: 100px;
 }
 
 html.cli-drawer-open {
@@ -70,6 +70,7 @@ pre,
   flex-direction: column;
   width: 100%;
   overflow-x: hidden;
+  container-type: inline-size;
 }
 
 /* ── Top Navigation Bar (min 48px) ─────────────────────────────────────── */

@@ -721,7 +721,7 @@
   right: 0;
   bottom: 0;
   width: 300px;
-  max-width: 100vw;
+  max-width: 100%;
   z-index: 35;
   background: var(--panel);
   border-left: 1px solid var(--border-strong);
