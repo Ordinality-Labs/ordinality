@@ -219,13 +219,16 @@ export function buildAgentRollbackArgs(
 export function buildResolveTakeArgs(
   side: string,
   paths: string[],
-  options?: { revision?: string; dryRun?: boolean }
+  options?: { revision?: string; hunk?: number; dryRun?: boolean }
 ): string[] {
   const args = ["resolve"];
   if (options?.revision) {
     args.push("-r", options.revision);
   }
   args.push("--take", side);
+  if (options?.hunk !== undefined) {
+    args.push("--hunk", String(options.hunk));
+  }
   if (options?.dryRun) {
     args.push("--dry-run");
   }

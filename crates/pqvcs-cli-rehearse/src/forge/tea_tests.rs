@@ -2,7 +2,7 @@ use super::tea::{build_reviews_args, parse_tea_pr_list_json, parse_tea_reviews_j
 use super::{
     CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeCapabilities, ForgeKind,
     ForgeTarget, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest,
-    ResolveThreadRequest, ThreadReplyRequest,
+    ResolveThreadRequest, ReviewAction, ReviewRequest, ThreadReplyRequest,
 };
 
 #[test]
@@ -187,4 +187,109 @@ fn parses_tea_pr_list_and_reviews_json() {
     assert_eq!(feedback.comments.len(), 1);
     assert_eq!(feedback.comments[0].author, "carol");
     assert_eq!(feedback.comments[0].body, "Nice work");
+}
+
+#[test]
+fn review_args_terminate_options_before_positional_arguments() {
+    let target = ForgeTarget {
+        kind: ForgeKind::Gitea,
+        host: Some("gitea.corp.example".to_owned()),
+        repo: "owner/repo".to_owned(),
+    };
+    let adapter = TeaAdapter {
+        kind: ForgeKind::Gitea,
+    };
+    let make_request = |action, body: Option<&str>| ReviewRequest {
+        number: 42,
+        action,
+        body: body.map(str::to_owned),
+        path: None,
+        line: None,
+        reply_to: None,
+        resolve: None,
+        unresolve: None,
+    };
+
+    let approve = make_request(ReviewAction::Approve, Some("--repo=injected/target"));
+    assert_eq!(
+        adapter.plan_command(&target, PlannedForgeOp::Review(&approve)),
+        vec![
+            "tea",
+            "pulls",
+            "approve",
+            "--repo",
+            "owner/repo",
+            "--login",
+            "gitea.corp.example",
+            "--",
+            "42",
+            "--repo=injected/target",
+        ]
+    );
+
+    let reject = make_request(ReviewAction::RequestChanges, Some("--repo=injected/target"));
+    assert_eq!(
+        adapter.plan_command(&target, PlannedForgeOp::Review(&reject)),
+        vec![
+            "tea",
+            "pulls",
+            "reject",
+            "--repo",
+            "owner/repo",
+            "--login",
+            "gitea.corp.example",
+            "--",
+            "42",
+            "--repo=injected/target",
+        ]
+    );
+
+    let comment = make_request(ReviewAction::Comment, Some("--repo=injected/target"));
+    assert_eq!(
+        adapter.plan_command(&target, PlannedForgeOp::Review(&comment)),
+        vec![
+            "tea",
+            "comment",
+            "--repo",
+            "owner/repo",
+            "--login",
+            "gitea.corp.example",
+            "--",
+            "42",
+            "--repo=injected/target",
+        ]
+    );
+
+    // Empty and None bodies remain omitted after the PR number.
+    let target_no_host = ForgeTarget {
+        kind: ForgeKind::Gitea,
+        host: None,
+        repo: "owner/repo".to_owned(),
+    };
+    let no_body = make_request(ReviewAction::Approve, None);
+    assert_eq!(
+        adapter.plan_command(&target_no_host, PlannedForgeOp::Review(&no_body)),
+        vec![
+            "tea",
+            "pulls",
+            "approve",
+            "--repo",
+            "owner/repo",
+            "--",
+            "42"
+        ]
+    );
+    let empty_body = make_request(ReviewAction::Approve, Some(""));
+    assert_eq!(
+        adapter.plan_command(&target_no_host, PlannedForgeOp::Review(&empty_body)),
+        vec![
+            "tea",
+            "pulls",
+            "approve",
+            "--repo",
+            "owner/repo",
+            "--",
+            "42"
+        ]
+    );
 }

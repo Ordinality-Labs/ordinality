@@ -486,19 +486,13 @@ fn build_reopen_args(target: &ForgeTarget, request: &ReopenChangeRequest) -> Vec
 
 fn build_review_args(target: &ForgeTarget, request: &ReviewRequest) -> Vec<String> {
     let mut args = match request.action {
-        ReviewAction::Approve => vec![
-            "pulls".to_owned(),
-            "approve".to_owned(),
-            request.number.to_string(),
-        ],
-        ReviewAction::RequestChanges => vec![
-            "pulls".to_owned(),
-            "reject".to_owned(),
-            request.number.to_string(),
-        ],
-        ReviewAction::Comment => vec!["comment".to_owned(), request.number.to_string()],
+        ReviewAction::Approve => vec!["pulls".to_owned(), "approve".to_owned()],
+        ReviewAction::RequestChanges => vec!["pulls".to_owned(), "reject".to_owned()],
+        ReviewAction::Comment => vec!["comment".to_owned()],
     };
     push_repo_flag(&mut args, target);
+    args.push("--".to_owned());
+    args.push(request.number.to_string());
     if let Some(body) = request.body.as_deref().filter(|b| !b.is_empty()) {
         args.push(body.to_owned());
     }

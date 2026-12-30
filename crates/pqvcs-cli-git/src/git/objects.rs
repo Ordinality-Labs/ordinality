@@ -319,6 +319,50 @@ impl CatFile {
         }
         self.read_via_batch(&hex)
     }
+
+    /// Returns `true` when this reader guards against unguarded promisor lazy
+    /// fetches via `GIT_NO_LAZY_FETCH=1`.
+    pub(crate) fn is_no_lazy_fetch(&self) -> bool {
+        self.no_lazy_fetch
+    }
+
+    /// Attempts to read an object of `expected` type from local Git storage
+    /// without triggering any network lazy fetch.
+    ///
+    /// Returns `Ok(None)` when the object is absent locally under
+    /// `GIT_NO_LAZY_FETCH=1` (allowing callers to record a `GitPromisorRef`),
+    /// or `Ok(Some(bytes))` when present locally.
+    pub(crate) fn try_read_local(
+        &mut self,
+        id: &GitId,
+        expected: GitObjectType,
+    ) -> Result<Option<Vec<u8>>, CliError> {
+        if let Some((kind, body)) = self.read_in_process(id) {
+            return if kind == expected {
+                Ok(Some(body))
+            } else {
+                Err(CliError::GitData("Git object has an unexpected type"))
+            };
+        }
+        let hex = hex::encode(id.bytes());
+        let batch = self.ensure_batch()?;
+        writeln!(batch, "{hex}")
+            .and_then(|()| batch.flush())
+            .map_err(|_| CliError::GitData("could not send cat-file request"))?;
+        let response = read_cat_file_response(batch, hex.as_bytes())?;
+        match response {
+            None => Ok(None),
+            Some((kind, body)) => {
+                #[cfg(debug_assertions)]
+                record_cat_file_read(kind);
+                if kind == expected {
+                    Ok(Some(body))
+                } else {
+                    Err(CliError::GitData("Git object has an unexpected type"))
+                }
+            }
+        }
+    }
 }
 
 /// Whether `id` is present as a loose object file, without starting `git cat-file`.

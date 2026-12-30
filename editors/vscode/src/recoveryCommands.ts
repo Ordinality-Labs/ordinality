@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { OrdClient } from "./ordClient";
+import { pickOperation } from "./pickers";
 import {
   ConflictTreeItem,
   OpLogTreeItem,
@@ -16,7 +17,9 @@ export type ResolveConflictSide =
   | "after"
   | "ours"
   | "theirs"
-  | "base";
+  | "base"
+  | `side-${number}`
+  | `base-${number}`;
 
 export type ResolveConflictAction =
   | ResolveConflictSide
@@ -42,6 +45,12 @@ const VALID_RESOLVE_SIDES: ReadonlySet<string> = new Set([
   "base",
 ]);
 
+const MULTI_SIDE_RE = /^(?:side|base)-[1-9]\d*$/;
+
+function isValidResolveSide(side: string): side is ResolveConflictSide {
+  return VALID_RESOLVE_SIDES.has(side) || MULTI_SIDE_RE.test(side);
+}
+
 function normalizePreselectedResolveAction(
   action: ResolveConflictAction | undefined
 ): NormalizedResolveChoice | undefined {
@@ -52,8 +61,8 @@ function normalizePreselectedResolveAction(
     if (action === "merge" || action === "diff" || action === "mark-resolved") {
       return { mode: action };
     }
-    if (VALID_RESOLVE_SIDES.has(action)) {
-      return { mode: "take", side: action as ResolveConflictSide };
+    if (isValidResolveSide(action)) {
+      return { mode: "take", side: action };
     }
     return undefined;
   }
@@ -68,10 +77,21 @@ function normalizePreselectedResolveAction(
     if (
       action.mode === "take" &&
       typeof action.side === "string" &&
-      VALID_RESOLVE_SIDES.has(action.side)
+      isValidResolveSide(action.side)
     ) {
       return { mode: "take", side: action.side };
     }
+  }
+  return undefined;
+}
+
+function normalizeHunkIndex(hunkIndex: unknown): number | undefined {
+  if (
+    typeof hunkIndex === "number" &&
+    Number.isInteger(hunkIndex) &&
+    hunkIndex >= 1
+  ) {
+    return hunkIndex;
   }
   return undefined;
 }
@@ -443,12 +463,7 @@ export function registerRecoveryCommands(
         const opId =
           target instanceof OpLogTreeItem
             ? target.entry.op_id
-            : (
-                await vscode.window.showInputBox({
-                  prompt: "Enter Operation ID prefix to preview restore",
-                  placeHolder: "e.g. a1b2c3d4 or @",
-                })
-              )?.trim();
+            : await pickOperation(client);
         if (!opId) {
           return;
         }
@@ -491,8 +506,10 @@ export function registerRecoveryCommands(
           | string,
         relPathArg?: string,
         repoRootArg?: string,
-        preselectedAction?: ResolveConflictAction
+        preselectedAction?: ResolveConflictAction,
+        hunkIndexArg?: number
       ) => {
+        const validHunk = normalizeHunkIndex(hunkIndexArg);
         let { repoRoot, relPath } = await resolveFileTarget(
           workspaceManager,
           getActiveRoot,
@@ -563,6 +580,10 @@ export function registerRecoveryCommands(
         }
 
         const preselected = normalizePreselectedResolveAction(preselectedAction);
+        const scopeLabel =
+          validHunk !== undefined ? `hunk ${validHunk}` : "whole file";
+        const hunkFlagHint =
+          validHunk !== undefined ? ` --hunk ${validHunk}` : "";
         const picked: NormalizedResolveChoice | undefined =
           preselected ??
           (await vscode.window.showQuickPick(
@@ -580,20 +601,20 @@ export function registerRecoveryCommands(
                 side: undefined,
               },
               {
-                label: "Take current (ours)",
-                description: "ord resolve --take current",
+                label: `Take current (ours) — ${scopeLabel}`,
+                description: `ord resolve --take current${hunkFlagHint}`,
                 mode: "take" as const,
                 side: "current" as const,
               },
               {
-                label: "Take before (theirs)",
-                description: "ord resolve --take before",
+                label: `Take before (theirs) — ${scopeLabel}`,
+                description: `ord resolve --take before${hunkFlagHint}`,
                 mode: "take" as const,
                 side: "before" as const,
               },
               {
-                label: "Take after (base)",
-                description: "ord resolve --take after",
+                label: `Take after (base) — ${scopeLabel}`,
+                description: `ord resolve --take after${hunkFlagHint}`,
                 mode: "take" as const,
                 side: "after" as const,
               },
@@ -604,7 +625,12 @@ export function registerRecoveryCommands(
                 side: undefined,
               },
             ],
-            { placeHolder: `Resolve conflict in ${relPath}` }
+            {
+              placeHolder:
+                validHunk !== undefined
+                  ? `Resolve hunk ${validHunk} in ${relPath}`
+                  : `Resolve whole-file conflict in ${relPath}`,
+            }
           ));
         if (!picked) {
           return;
@@ -634,6 +660,7 @@ export function registerRecoveryCommands(
             picked.mode === "take" && picked.side
               ? await client.resolveTake(picked.side, [relPath], {
                   dryRun: true,
+                  hunk: validHunk,
                 })
               : await client.resolveMarkResolved([relPath], { dryRun: true });
 
@@ -643,6 +670,14 @@ export function registerRecoveryCommands(
           const details: string[] = [];
           if (actionSummary) {
             details.push(actionSummary);
+          }
+          if (
+            validHunk !== undefined &&
+            typeof preview.remaining_hunks === "number"
+          ) {
+            details.push(
+              `Remaining hunks after this edit: ${preview.remaining_hunks}`
+            );
           }
           if (typeof preview.replayed_descendants === "number") {
             details.push(
@@ -663,7 +698,9 @@ export function registerRecoveryCommands(
 
           const cmdLabel =
             picked.mode === "take"
-              ? `ord resolve --take ${picked.side} -- ${relPath}`
+              ? validHunk !== undefined
+                ? `ord resolve --take ${picked.side} --hunk ${validHunk} -- ${relPath}`
+                : `ord resolve --take ${picked.side} -- ${relPath}`
               : `ord resolve --mark-resolved -- ${relPath}`;
           const choice = await vscode.window.showWarningMessage(
             `Dry-run preview for '${cmdLabel}':\n${details.join("\n")}`,
@@ -676,12 +713,35 @@ export function registerRecoveryCommands(
 
           const applied =
             picked.mode === "take" && picked.side
-              ? await client.resolveTake(picked.side, [relPath])
+              ? await client.resolveTake(picked.side, [relPath], {
+                  hunk: validHunk,
+                })
               : await client.resolveMarkResolved([relPath]);
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
-            `Resolved '${relPath}' (${applied.mode}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`
-          );
+          if (picked.mode === "take" && validHunk !== undefined) {
+            const remaining = applied.remaining_hunks;
+            if (applied.ready_to_mark_resolved || remaining === 0) {
+              const markChoice = await vscode.window.showInformationMessage(
+                `Resolved hunk ${validHunk} in '${relPath}' (0 conflict hunks remaining). Mark file resolved?`,
+                "Mark Resolved"
+              );
+              if (markChoice === "Mark Resolved") {
+                const marked = await client.resolveMarkResolved([relPath]);
+                refreshAll(repoRoot);
+                void vscode.window.showInformationMessage(
+                  `Marked '${relPath}' resolved (op ${marked.op_id?.slice(0, 12) ?? "-"}).`
+                );
+              }
+            } else {
+              void vscode.window.showInformationMessage(
+                `Resolved hunk ${validHunk} in '${relPath}' (${remaining ?? "more"} hunk(s) remaining; conflict remains open).`
+              );
+            }
+          } else {
+            void vscode.window.showInformationMessage(
+              `Resolved '${relPath}' (${applied.mode}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`
+            );
+          }
         } catch (err) {
           showError(err);
         }

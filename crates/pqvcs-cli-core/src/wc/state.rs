@@ -70,15 +70,15 @@ pub mod reason {
     pub const READ_ONLY: &[u8] = b"read-only file";
     /// Another program held the file through every retry (Requirement 9.5).
     pub const IN_USE: &[u8] = b"file in use";
+    /// The target is a deferred Git promisor blob outside the active sparse cone.
+    pub const PROMISOR_DEFERRED: &[u8] = b"deferred promisor blob";
 }
 
-/// How far a record's written time must be past a file's modification time
-/// before Snapshot trusts the record without reading the file when strong
-/// sub-second fingerprint metadata is unavailable (Requirement 8.7).
+/// How far `written_ms` must be past mtime before Snapshot trusts the record
+/// without strong sub-second fingerprint metadata (Requirement 8.7).
 pub const FAST_PATH_MARGIN_NS: u64 = 2_000_000_000;
 
-/// Minimum margin (1 ms) that `written_ms` must be past both `mtime_ns` and
-/// `ctime_ns` before Snapshot or Checkout trusts a matching sub-second Unix
+/// Minimum margin (1 ms) `written_ms` must be past mtime/ctime for sub-second Unix
 /// [`WcFingerprint`] without reading the file.
 pub const FINGERPRINT_FAST_PATH_MARGIN_NS: u64 = 1_000_000;
 

@@ -170,11 +170,16 @@ fn check_object_accepts_the_m3_git_kinds() {
         vec![],
     )
     .unwrap();
-    let link = GitLink { id: git_id };
+    let link = GitLink { id: git_id.clone() };
+    let promisor = pqvcs_kernel::git::GitPromisorRef {
+        id: git_id,
+        filter: Some(b"blob:none".to_vec()),
+    };
     for (encoded, kind) in [
         (commit.encode().unwrap(), ObjectKind::GitCommit),
         (sync.encode().unwrap(), ObjectKind::GitSync),
         (link.encode().unwrap(), ObjectKind::GitLink),
+        (promisor.encode().unwrap(), ObjectKind::GitPromisorRef),
     ] {
         assert_eq!(check_object(&encoded), Ok(kind));
     }

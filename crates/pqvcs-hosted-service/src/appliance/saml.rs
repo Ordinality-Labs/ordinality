@@ -10,6 +10,7 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use serde_json::{json, Value};
 
+use super::http_safety::{validate_saml_entity_id, validate_saml_http_url};
 use super::oidc::{parse_hosted_grant, OidcGroupBinding};
 use super::random_bytes;
 use super::saml_xml::{
@@ -55,18 +56,10 @@ pub struct SamlConfig {
 impl SamlConfig {
     /// Validates the SAML 2.0 configuration fail-closed.
     pub fn validate(&self) -> Result<(), String> {
-        if self.sp_entity_id.trim().is_empty() {
-            return Err("SAML sp_entity_id must not be empty".to_owned());
-        }
-        if !self.acs_url.starts_with("https://") && !self.acs_url.starts_with("http://") {
-            return Err("SAML acs_url must be an http(s):// URL".to_owned());
-        }
-        if self.idp_entity_id.trim().is_empty() {
-            return Err("SAML idp_entity_id must not be empty".to_owned());
-        }
-        if !self.idp_sso_url.starts_with("https://") && !self.idp_sso_url.starts_with("http://") {
-            return Err("SAML idp_sso_url must be an http(s):// URL".to_owned());
-        }
+        validate_saml_entity_id("sp_entity_id", &self.sp_entity_id)?;
+        validate_saml_http_url("acs_url", &self.acs_url)?;
+        validate_saml_entity_id("idp_entity_id", &self.idp_entity_id)?;
+        validate_saml_http_url("idp_sso_url", &self.idp_sso_url)?;
         if self.idp_signing_certs_der.is_empty() {
             return Err(
                 "SAML config requires at least one IdP X.509 signing certificate".to_owned(),
@@ -144,12 +137,18 @@ impl SamlConfig {
             .as_object()
             .ok_or_else(|| "SAML config must be a JSON object".to_owned())?;
         let req_str = |k: &str| -> Result<String, String> {
-            obj.get(k)
+            let raw = obj
+                .get(k)
                 .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-                .ok_or_else(|| format!("SAML config missing {k}"))
+                .ok_or_else(|| format!("SAML config missing {k}"))?;
+            if raw.chars().any(char::is_control) {
+                return Err(format!("SAML {k} must not contain control characters"));
+            }
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(format!("SAML config missing {k}"));
+            }
+            Ok(trimmed.to_owned())
         };
 
         let mut certs_der = Vec::new();
@@ -272,6 +271,7 @@ pub(super) fn build_sp_login_redirect(
     relay_state: Option<&str>,
     now_secs: u64,
 ) -> Result<(String, String), String> {
+    validate_saml_http_url("idp_sso_url", &config.idp_sso_url)?;
     let req_id = format!("_ord{}", hex::encode(random_bytes::<16>()?));
     let issue_instant = format_unix_iso8601(now_secs);
     let authn_request_xml = format!(

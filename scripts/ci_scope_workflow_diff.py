@@ -6,8 +6,10 @@ exact top-level `jobs:` IDs touched in both the base and head revisions, and
 emits the minimal CI scope flags required by those jobs.
 
 Fails closed (`fail_closed=true`) on any edit outside `jobs:`, any edit to
-`scope` or required gate jobs (`linux`, `windows`, `macos`), any unmapped job
-ID, any YAML structural ambiguity, or any git error.
+`scope` outside allowlisted `outputs:`, any unmapped job ID, any YAML
+structural ambiguity, or any git error. Edits to platform gate jobs (`linux`,
+`windows`, `macos`) scope to affected lanes when allowlisted or fail closed
+per-platform.
 """
 
 from __future__ import annotations
@@ -18,6 +20,21 @@ import subprocess
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+
+try:
+    from scripts.ci_scope_workflow_subjob import (
+        build_platform_gate_fallback_flags,
+        build_scope_output_flag_map,
+        classify_gate_hunks,
+        classify_scope_hunks,
+    )
+except ModuleNotFoundError:
+    from ci_scope_workflow_subjob import (
+        build_platform_gate_fallback_flags,
+        build_scope_output_flag_map,
+        classify_gate_hunks,
+        classify_scope_hunks,
+    )
 
 DEFAULT_WORKFLOW_PATH = ".github/workflows/check.yml"
 
@@ -121,6 +138,11 @@ _JOBS_KEY_RE = re.compile(r"^jobs:\s*(?:#.*)?$")
 _JOB_ID_RE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$")
 _BLOCK_SCALAR_RE = re.compile(r":\s*[|>](?:[+-][1-9]?|[1-9][+-]?)?\s*(?:#.*)?$")
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+SCOPE_OUTPUT_FLAG_MAP: dict[str, tuple[str, ...]] = build_scope_output_flag_map(VALID_SCOPE_FLAGS)
+PLATFORM_GATE_FALLBACK_FLAGS: dict[str, tuple[str, ...]] = build_platform_gate_fallback_flags(
+    CHECK_WORKFLOW_JOB_SCOPE_MAP
+)
 
 
 @dataclass(frozen=True)
@@ -320,8 +342,11 @@ def classify_workflow_diff_texts(
     base_lines = base_text.splitlines()
     head_lines = head_text.splitlines()
     touched_jobs: set[str] = set()
+    job_hunks: dict[str, list[DiffHunk]] = {}
+    cross_job_touched: set[str] = set()
 
     for hunk in hunks:
+        hunk_jobs: set[str] = set()
         if hunk.old_count > 0:
             for lineno in range(hunk.old_start, hunk.old_start + hunk.old_count):
                 job_id = _find_job_for_line(base_spans, lineno, base_lines)
@@ -333,6 +358,7 @@ def classify_workflow_diff_texts(
                         reason=f"Base line {lineno} is outside mapped job spans",
                     )
                 touched_jobs.add(job_id)
+                hunk_jobs.add(job_id)
         if hunk.new_count > 0:
             for lineno in range(hunk.new_start, hunk.new_start + hunk.new_count):
                 job_id = _find_job_for_line(head_spans, lineno, head_lines)
@@ -344,6 +370,11 @@ def classify_workflow_diff_texts(
                         reason=f"Head line {lineno} is outside mapped job spans",
                     )
                 touched_jobs.add(job_id)
+                hunk_jobs.add(job_id)
+        if len(hunk_jobs) == 1:
+            job_hunks.setdefault(next(iter(hunk_jobs)), []).append(hunk)
+        else:
+            cross_job_touched.update(hunk_jobs)
 
     if not touched_jobs:
         return WorkflowDiffResult(
@@ -353,6 +384,8 @@ def classify_workflow_diff_texts(
             reason="No job spans matched diff hunks",
         )
 
+    base_span_map = {s.job_id: s for s in base_spans}
+    head_span_map = {s.job_id: s for s in head_spans}
     flags: set[str] = set(ALWAYS_ENABLED_FLAGS)
     sorted_jobs = tuple(sorted(touched_jobs))
     for job_id in sorted_jobs:
@@ -365,12 +398,52 @@ def classify_workflow_diff_texts(
             )
         mapped_flags = job_scope_map[job_id]
         if mapped_flags is None:
-            return WorkflowDiffResult(
-                fail_closed=True,
-                touched_jobs=sorted_jobs,
-                flags=frozenset(),
-                reason=f"Fail-closed job ID {job_id!r}",
-            )
+            if job_id == "scope":
+                sub_flags = (
+                    None
+                    if job_id in cross_job_touched
+                    else classify_scope_hunks(
+                        base_lines,
+                        head_lines,
+                        base_span_map.get("scope"),
+                        head_span_map.get("scope"),
+                        job_hunks.get("scope", []),
+                        SCOPE_OUTPUT_FLAG_MAP,
+                    )
+                )
+                if not sub_flags:
+                    return WorkflowDiffResult(
+                        fail_closed=True,
+                        touched_jobs=sorted_jobs,
+                        flags=frozenset(),
+                        reason="Fail-closed edit in 'scope' outside allowlisted outputs",
+                    )
+                mapped_flags = tuple(sorted(sub_flags))
+            elif job_id in PLATFORM_GATE_FALLBACK_FLAGS:
+                sub_flags = (
+                    None
+                    if job_id in cross_job_touched
+                    else classify_gate_hunks(
+                        base_lines,
+                        head_lines,
+                        job_hunks.get(job_id, []),
+                        job_scope_map,
+                        SCOPE_OUTPUT_FLAG_MAP,
+                        VALID_SCOPE_FLAGS,
+                    )
+                )
+                mapped_flags = (
+                    tuple(sorted(sub_flags))
+                    if sub_flags
+                    else PLATFORM_GATE_FALLBACK_FLAGS[job_id]
+                )
+            else:
+                return WorkflowDiffResult(
+                    fail_closed=True,
+                    touched_jobs=sorted_jobs,
+                    flags=frozenset(),
+                    reason=f"Fail-closed job ID {job_id!r}",
+                )
         for flag in mapped_flags:
             if flag not in VALID_SCOPE_FLAGS:
                 return WorkflowDiffResult(

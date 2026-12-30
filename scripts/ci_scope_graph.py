@@ -122,13 +122,10 @@ FAIL_CLOSED_PATTERNS = (
     "supply-chain/*",
     "scripts/check.sh",
     "scripts/check.ps1",
-    "scripts/ci-scope.sh",
     "scripts/ci-scope-graph.py",
     "scripts/ci_scope_graph.py",
     "scripts/ci_scope_graph_cache.py",
     "scripts/ci_scope_fixture_patterns.py",
-    "scripts/ci_scope_helper.py",
-    "scripts/ci_scope_workflow_diff.py",
     CHECK_WORKFLOW_PATH,
 )
 
@@ -163,6 +160,9 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     ".pi/*",
     ".entire/*",
     "scripts/automation/*",
+    "scripts/ci-scope.sh",
+    "scripts/ci_scope_helper.py",
+    "scripts/ci_scope_workflow_*.py",
     "scripts/ci-runner/*",
     "scripts/ci_runner_staleness.py",
     "scripts/m8_lab/*",
