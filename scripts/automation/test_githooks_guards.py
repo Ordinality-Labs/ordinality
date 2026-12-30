@@ -24,6 +24,7 @@ try:
         cargo_stub_script,
         git,
         link_tool,
+        posix_arg_log_stub,
         shell_path,
         write_executable,
         write_text,
@@ -44,6 +45,7 @@ except ModuleNotFoundError:
         cargo_stub_script,
         git,
         link_tool,
+        posix_arg_log_stub,
         shell_path,
         write_executable,
         write_text,
@@ -410,11 +412,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
         )
 
         real_shim = (self.repo / "scripts" / "naming-guard.py").read_text(encoding="utf-8")
-        arg_stub = (
-            "import json, os, sys\n"
-            "with open(os.environ['HOOK_TEST_NAMING_ARGS_LOG'], 'a', encoding='utf-8') as f:\n"
-            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
-        )
+        arg_stub = posix_arg_log_stub("HOOK_TEST_NAMING_ARGS_LOG")
         write_text(self.repo / "scripts" / "naming-guard.py", arg_stub)
         git(
             self.repo,

@@ -234,6 +234,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "Dockerfile": ("test_ci_runner", "test_preview_release"),
     "rust-toolchain.toml": ("test_ci_runner", "test_stitch_loop_sync_hardening"),
     "scripts/cargo-env.sh": ("test_cargo_env_windows_linker", "test_githooks_launcher_env"),
+    "scripts/staged_rustfmt.py": ("test_githooks_guards", "test_githooks_pre_commit"),
     "scripts/cargo-tee-active-units.sh": ("test_cargo_tee_active_units", "test_check_ps1", "test_check_static_workers"),
     "scripts/cargo-tee-active-units.cmd": ("test_cargo_tee_active_units", "test_check_ps1"),
     "scripts/cargo_tee_active_units.py": ("test_cargo_tee_active_units",),
@@ -464,6 +465,14 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/githooks_workflow_diff_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/naming_guard_pre_push_test.py": ("test_naming_guard",),
     "scripts/automation/naming_guard_regex_test.py": ("test_naming_guard",),
+    "scripts/automation/githooks_posix_shim.py": (
+        *GITHOOKS_MODULES,
+        "test_check_ps1",
+        "test_githooks_zero_diff",
+        "test_docs_static_scope",
+        "test_run_tests",
+        "test_worker_overlap",
+    ),
     "scripts/automation/githooks_test_support.py": (
         *GITHOOKS_MODULES,
         "test_check_ps1",

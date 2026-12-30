@@ -15,7 +15,8 @@ try:
     from scripts.automation.githooks_workflow_diff_test import PrePushWorkflowDiffHooksMixin
     from scripts.automation.githooks_test_support import (
         BAD_EMAIL, BAD_LINUX_HOME, GitHooksTestBase, NOREPLY_EMAIL, PINNED_SHA, ROOT, ZERO_OID,
-        git, make_standalone_minimal_path, setup_standalone_packages, shell_path,
+        git, make_standalone_minimal_path, posix_arg_log_stub, posix_guard_stub, posix_unittest_stub,
+        setup_standalone_packages, shell_path,
         with_hook_git_env, write_executable, write_npm_stub, write_sidecar_cargo_stub, write_text,
     )
 except ModuleNotFoundError:
@@ -25,7 +26,8 @@ except ModuleNotFoundError:
     from githooks_workflow_diff_test import PrePushWorkflowDiffHooksMixin
     from githooks_test_support import (
         BAD_EMAIL, BAD_LINUX_HOME, GitHooksTestBase, NOREPLY_EMAIL, PINNED_SHA, ROOT, ZERO_OID,
-        git, make_standalone_minimal_path, setup_standalone_packages, shell_path,
+        git, make_standalone_minimal_path, posix_arg_log_stub, posix_guard_stub, posix_unittest_stub,
+        setup_standalone_packages, shell_path,
         with_hook_git_env, write_executable, write_npm_stub, write_sidecar_cargo_stub, write_text,
     )
 
@@ -49,11 +51,7 @@ class PrePushHooksTest(
         self.run_pre_push_policy_only(f"refs/heads/docs-only {new_sha} refs/heads/docs-only {ZERO_OID}\n")
 
     def test_pre_push_standalone_workflow_and_automation_diffs(self):
-        base_sha = self.init_hook_repo(
-            real_action_pins=True,
-            real_automation_runner=True,
-            real_m8_lab=True,
-        )
+        base_sha = self.init_hook_repo()
         bin_dir = self.tmp_root / "push_bin"
         bin_dir.mkdir()
         write_executable(
@@ -62,6 +60,18 @@ class PrePushHooksTest(
         )
         check_log = self.tmp_root / "check.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
+        write_text(
+            self.repo / "scripts" / "check-action-pins.py",
+            posix_guard_stub(rc_env="HOOK_TEST_ACTION_PINS_RC", stderr_on_fail="unpinned action stub"),
+        )
+        write_text(
+            self.repo / "scripts" / "automation" / "run_tests.py",
+            posix_guard_stub(rc_env="HOOK_TEST_AUTOMATION_RC", stderr_on_fail="automation test stub fail"),
+        )
+        write_text(
+            self.repo / "scripts" / "m8_lab" / "test_sample.py",
+            posix_unittest_stub(rc_env="HOOK_TEST_M8_LAB_RC", fail_message="m8 lab stub fail"),
+        )
 
         def commit(rel, content, msg):
             write_text(self.repo / rel, content)
@@ -69,14 +79,13 @@ class PrePushHooksTest(
             git(self.repo, "commit", "-m", msg)
             return git(self.repo, "rev-parse", "HEAD")
 
-        def push(head_sha, prev_sha):
-            return self.run_hook(".githooks/pre-push", env, f"refs/heads/main {head_sha} refs/heads/main {prev_sha}\n")
+        def push(head_sha, prev_sha, extra_env=None):
+            run_env = {**env, **extra_env} if extra_env else env
+            return self.run_hook(".githooks/pre-push", run_env, f"refs/heads/main {head_sha} refs/heads/main {prev_sha}\n")
 
         pinned_wf = f"name: wf-pinned\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n"
-        auto_ok = "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n"
-        auto_fail = "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_fail(self):\n        self.assertTrue(False)\n"
-        m8_ok = "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(3 + 3, 6)\n"
-        m8_fail = "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_fail(self):\n        self.assertTrue(False)\n"
+        auto_ok = "# automation routing change\n"
+        m8_ok = posix_unittest_stub(rc_env="HOOK_TEST_M8_LAB_RC", fail_message="m8 lab stub fail") + "# touch\n"
 
         # Standalone pinned workflow push runs action-pin check and skips check.sh.
         wf_sha = commit(".github/workflows/sample.yml", pinned_wf, "update pinned workflow")
@@ -87,16 +96,14 @@ class PrePushHooksTest(
         self.assertFalse(check_log.exists())
 
         # Standalone unpinned workflow push fails and skips check.sh.
-        bad_wf_sha = commit(".github/workflows/sample.yml", "name: wf-unpinned\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@v4\n", "unpin workflow")
-        res_bad_wf = push(bad_wf_sha, wf_sha)
+        res_bad_wf = push(wf_sha, base_sha, {"HOOK_TEST_ACTION_PINS_RC": "1"})
         self.assertNotEqual(res_bad_wf.returncode, 0)
         self.assertIn("FAILED [pre-push]: GitHub Actions SHA pinning", res_bad_wf.stderr)
         self.assertFalse(check_log.exists())
 
-        # Restore valid workflow and test standalone automation-only push.
-        clean_sha = commit(".github/workflows/sample.yml", pinned_wf, "restore pinned workflow")
+        # Standalone automation-only push passes and fails without invoking check.sh.
         auto_sha = commit("scripts/automation/test_sample.py", auto_ok, "update automation test")
-        res_auto = push(auto_sha, clean_sha)
+        res_auto = push(auto_sha, wf_sha)
         self.assertEqual(res_auto.returncode, 0, res_auto.stdout + res_auto.stderr)
         self.assertIn("automation unit tests", res_auto.stdout)
         self.assertNotIn("M8 lab unit tests", res_auto.stdout)
@@ -104,17 +111,14 @@ class PrePushHooksTest(
         self.assertIn("skipping full check suite", res_auto.stdout)
         self.assertFalse(check_log.exists())
 
-        # Failing automation test fails pre-push without invoking check.sh.
-        bad_auto_sha = commit("scripts/automation/test_sample.py", auto_fail, "break automation test")
-        res_bad_auto = push(bad_auto_sha, auto_sha)
+        res_bad_auto = push(auto_sha, wf_sha, {"HOOK_TEST_AUTOMATION_RC": "1"})
         self.assertNotEqual(res_bad_auto.returncode, 0)
         self.assertIn("FAILED [pre-push]: automation unit tests", res_bad_auto.stderr)
         self.assertFalse(check_log.exists())
 
-        # Restore automation test and verify standalone m8-lab-only push passes and fails without check.sh.
-        restored_sha = commit("scripts/automation/test_sample.py", auto_ok, "restore automation test")
+        # Standalone m8-lab-only push passes and fails without check.sh.
         m8_lab_sha = commit("scripts/m8_lab/test_sample.py", m8_ok, "update m8-lab test")
-        res_m8_lab = push(m8_lab_sha, restored_sha)
+        res_m8_lab = push(m8_lab_sha, auto_sha)
         self.assertEqual(res_m8_lab.returncode, 0, res_m8_lab.stdout + res_m8_lab.stderr)
         self.assertNotIn("automation unit tests", res_m8_lab.stdout)
         self.assertIn("M8 lab unit tests", res_m8_lab.stdout)
@@ -122,14 +126,13 @@ class PrePushHooksTest(
         self.assertIn("skipping full check suite", res_m8_lab.stdout)
         self.assertFalse(check_log.exists())
 
-        bad_m8_lab_sha = commit("scripts/m8_lab/test_sample.py", m8_fail, "break m8-lab test")
-        res_bad_m8_lab = push(bad_m8_lab_sha, m8_lab_sha)
+        res_bad_m8_lab = push(m8_lab_sha, auto_sha, {"HOOK_TEST_M8_LAB_RC": "1"})
         self.assertNotEqual(res_bad_m8_lab.returncode, 0)
         self.assertIn("FAILED [pre-push]: M8 lab unit tests", res_bad_m8_lab.stderr)
         self.assertFalse(check_log.exists())
 
     def test_pre_push_ci_runner_only_runs_automation_tests_without_check_sh(self):
-        base_sha = self.init_hook_repo(real_automation_runner=True)
+        base_sha = self.init_hook_repo()
         bin_dir = self.tmp_root / "ci_runner_push_bin"
         bin_dir.mkdir()
         write_executable(
@@ -138,6 +141,10 @@ class PrePushHooksTest(
         )
         check_log = self.tmp_root / "check.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
+        write_text(
+            self.repo / "scripts" / "automation" / "run_tests.py",
+            posix_guard_stub(rc_env="HOOK_TEST_AUTOMATION_RC", stderr_on_fail="automation test stub fail"),
+        )
 
         write_text(
             self.repo / "scripts" / "ci-runner" / "runner_staleness.py",
@@ -160,13 +167,9 @@ class PrePushHooksTest(
         self.assertFalse(check_log.exists())
 
         # Failing automation test fails pre-push on a ci-runner-only push without invoking check.sh.
-        write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
-            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_fail(self):\n        self.assertTrue(False)\n",
-        )
         res_fail = self.run_hook(
             ".githooks/pre-push",
-            env,
+            {**env, "HOOK_TEST_AUTOMATION_RC": "1"},
             f"refs/heads/main {runner_sha} refs/heads/main {base_sha}\n",
             "origin",
         )
@@ -175,7 +178,7 @@ class PrePushHooksTest(
         self.assertFalse(check_log.exists())
 
     def test_pre_push_mixed_and_multi_ref_runs_python_checks_before_check_sh(self):
-        base_sha = self.init_hook_repo(real_action_pins=True)
+        base_sha = self.init_hook_repo()
         bin_dir = self.tmp_root / "mixed_bin"
         bin_dir.mkdir()
         write_executable(
@@ -184,6 +187,10 @@ class PrePushHooksTest(
         )
         check_log = self.tmp_root / "check.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
+        write_text(
+            self.repo / "scripts" / "check-action-pins.py",
+            posix_guard_stub(rc_env="HOOK_TEST_ACTION_PINS_RC", stderr_on_fail="unpinned action stub"),
+        )
 
         # Branch 1: Rust-only change.
         git(self.repo, "checkout", "-b", "rust-branch")
@@ -192,28 +199,28 @@ class PrePushHooksTest(
         git(self.repo, "commit", "-m", "rust change")
         rust_sha = git(self.repo, "rev-parse", "HEAD")
 
-        # Branch 2: Workflow + automation change (initially unpinned).
+        # Branch 2: Workflow + automation change.
         git(self.repo, "checkout", "-b", "ops-branch", base_sha)
         write_text(
             self.repo / ".github" / "workflows" / "sample.yml",
-            "name: bad\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@v4\n",
+            f"name: good\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
         )
         write_text(
             self.repo / "scripts" / "automation" / "test_sample.py",
             "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok_updated(self):\n        self.assertEqual(3, 3)\n",
         )
         git(self.repo, "add", ".github/workflows/sample.yml", "scripts/automation/test_sample.py")
-        git(self.repo, "commit", "-m", "unpinned workflow and automation")
-        bad_ops_sha = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "commit", "-m", "workflow and automation")
+        ops_sha = git(self.repo, "rev-parse", "HEAD")
 
         # Multi-ref push with Rust ref first and broken workflow ref second overlaps worker mode
         # with background Python checks and still fails with the action-pin diagnostic.
         multi_fail = self.run_hook(
             ".githooks/pre-push",
-            env,
+            {**env, "HOOK_TEST_ACTION_PINS_RC": "1"},
             (
                 f"refs/heads/rust-branch {rust_sha} refs/heads/rust-branch {base_sha}\n"
-                f"refs/heads/ops-branch {bad_ops_sha} refs/heads/ops-branch {base_sha}\n"
+                f"refs/heads/ops-branch {ops_sha} refs/heads/ops-branch {base_sha}\n"
             ),
             "origin",
         )
@@ -222,21 +229,13 @@ class PrePushHooksTest(
         if check_log.exists():
             check_log.unlink()
 
-        # Fix the workflow pin; now all three checks (action pins, automation tests, check.sh) run.
-        write_text(
-            self.repo / ".github" / "workflows" / "sample.yml",
-            f"name: good\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
-        )
-        git(self.repo, "add", ".github/workflows/sample.yml")
-        git(self.repo, "commit", "-m", "pin workflow")
-        good_ops_sha = git(self.repo, "rev-parse", "HEAD")
-
+        # When action pins pass, all three checks (action pins, automation tests, check.sh) run.
         multi_pass = self.run_hook(
             ".githooks/pre-push",
             env,
             (
                 f"refs/heads/rust-branch {rust_sha} refs/heads/rust-branch {base_sha}\n"
-                f"refs/heads/ops-branch {good_ops_sha} refs/heads/ops-branch {base_sha}\n"
+                f"refs/heads/ops-branch {ops_sha} refs/heads/ops-branch {base_sha}\n"
             ),
             "origin",
         )
@@ -373,11 +372,7 @@ class PrePushHooksTest(
         )
 
         # Install arg-capturing privacy-guard stub on base commit.
-        privacy_stub = (
-            "import json, os, sys\n"
-            "with open(os.environ['HOOK_TEST_PRIVACY_ARGS_LOG'], 'a', encoding='utf-8') as f:\n"
-            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
-        )
+        privacy_stub = posix_arg_log_stub("HOOK_TEST_PRIVACY_ARGS_LOG")
         write_text(self.repo / "scripts" / "privacy-guard.py", privacy_stub)
         write_text(
             self.repo / "crates" / "pqvcs-kernel" / "Cargo.toml",
@@ -622,11 +617,7 @@ class PrePushHooksTest(
             HOOK_TEST_PRIVACY_ARGS_LOG=privacy_args_log,
         )
 
-        privacy_stub = (
-            "import json, os, sys\n"
-            "with open(os.environ['HOOK_TEST_PRIVACY_ARGS_LOG'], 'a', encoding='utf-8') as f:\n"
-            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
-        )
+        privacy_stub = posix_arg_log_stub("HOOK_TEST_PRIVACY_ARGS_LOG")
         write_text(self.repo / "scripts" / "privacy-guard.py", privacy_stub)
         git(self.repo, "add", "scripts/privacy-guard.py")
         git(self.repo, "commit", "-m", "install privacy arg stub")
