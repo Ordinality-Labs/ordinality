@@ -882,18 +882,18 @@ exit 1
         wf_support.assert_release_workflow_publish_isolation(self, release_text)
         wf_support.assert_workflows_have_no_step_local_env_in_if(self, workflows_dir)
         wf_support.assert_release_contract_guards_catch_regressions(self, release_text, preview_text)
-        self.assertIn("--locked --profile release-dist", release_text)
+        self.assertNotIn("outputs.digest != ''", release_text)
         targets = (
-            "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
-            "x86_64-apple-darwin", "aarch64-apple-darwin",
-            "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc",
+            "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin",
+            "aarch64-apple-darwin", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc",
         )
         for target in targets:
             self.assertIn(target, release_text)
         for runner in ("ubuntu-latest", "ubuntu-24.04-arm", "macos-15-intel", "macos-15", "windows-latest", "windows-11-arm"):
             self.assertIn(runner, release_text)
         for token in (
-            "SHA256SUMS", "actions/attest-build-provenance@", "subject-checksums: dist/SHA256SUMS",
+            "uses: ./actions/push-and-attest-ghcr", "--locked --profile release-dist", "SHA256SUMS",
+            "actions/attest-build-provenance@", "subject-checksums: dist/SHA256SUMS",
             "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
             "-C link-arg=-Wl,-z,pack-relative-relocs", "readelf -d", "(RELR)", "(RELRSZ)",
             "readelf -SW", r"\.symtab", r"\.strtab",
