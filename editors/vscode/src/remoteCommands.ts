@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import { OrdClient, OrdClientError } from "./ordClient";
 import { PrTreeItem, PrTreeProvider } from "./prProvider";
-import { WorkspaceManager } from "./workspaceManager";
+import { RepoTargetHint, WorkspaceManager } from "./workspaceManager";
 
 export interface RemoteCommandsDeps {
   workspaceManager: WorkspaceManager;
@@ -80,7 +80,7 @@ export function registerRemoteCommands(
   const { workspaceManager, getClient, refreshAll, prProvider } = deps;
 
   const resolveClient = async (
-    target?: string | vscode.SourceControl
+    target?: RepoTargetHint
   ): Promise<{ repoRoot: string; client: OrdClient } | undefined> => {
     const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
     if (!repoRoot) {
@@ -422,7 +422,9 @@ export function registerRemoteCommands(
         if (!number) {
           return;
         }
-        const resolved = await resolveClient();
+        const resolved = await resolveClient(
+          target instanceof PrTreeItem ? target : undefined
+        );
         if (!resolved) {
           return;
         }
@@ -460,7 +462,9 @@ export function registerRemoteCommands(
         if (!number) {
           return;
         }
-        const resolved = await resolveClient();
+        const resolved = await resolveClient(
+          target instanceof PrTreeItem ? target : undefined
+        );
         if (!resolved) {
           return;
         }
@@ -504,7 +508,9 @@ export function registerRemoteCommands(
         if (!number) {
           return;
         }
-        const resolved = await resolveClient();
+        const resolved = await resolveClient(
+          target instanceof PrTreeItem ? target : undefined
+        );
         if (!resolved) {
           return;
         }
