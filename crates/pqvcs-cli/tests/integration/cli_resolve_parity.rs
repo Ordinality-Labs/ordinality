@@ -41,23 +41,14 @@ fn resolve_all_without_mergetool_and_revision_notice_flag_parity() {
     );
     assert_eq!(text(&all_no_tool.stdout), text(&bare.stdout));
 
-    // `ord resolve -r <REV>` without an action flag prints the conflict list
-    // plus an explicit notice explaining interactive mode targets `@`.
+    // `ord resolve -r <REV>` without an action flag routes to interactive mode
+    // (which off a TTY prints the conflict list and exits 0, matching bare `ord resolve`).
     let rev_out = ord.run_in_process(["resolve", "-r", "@"]);
     assert_eq!(rev_out.status.code(), Some(0), "{}", text(&rev_out.stderr));
     let rev_stdout = text(&rev_out.stdout);
     assert!(rev_stdout.contains("a.txt [text]"), "{rev_stdout}");
     assert!(rev_stdout.contains("b.txt [text]"), "{rev_stdout}");
-    assert!(
-        rev_stdout.contains("interactive resolve targets `@` only"),
-        "{rev_stdout}"
-    );
-    assert!(
-        rev_stdout.contains("--take")
-            && rev_stdout.contains("--show")
-            && rev_stdout.contains("--tool"),
-        "{rev_stdout}"
-    );
+    assert_eq!(rev_stdout, text(&bare.stdout));
 
     // Cross-platform live schema validation for `--list --json` and `--show --json`.
     let list_json_out = ord.run_in_process(["resolve", "--list", "--json"]);
@@ -235,8 +226,5 @@ fn resolve_invalid_tool_fails_fast_without_history_mutation_and_all_unconfigured
     );
     let fallback_out = text(&fallback_rev.stdout);
     assert!(fallback_out.contains("a.txt [text]"), "{fallback_out}");
-    assert!(
-        fallback_out.contains("interactive resolve targets `@` only"),
-        "{fallback_out}"
-    );
+    assert!(fallback_out.contains("b.txt [text]"), "{fallback_out}");
 }

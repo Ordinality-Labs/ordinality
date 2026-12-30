@@ -312,7 +312,8 @@ pub fn register_dead_run_closer(closer: DeadRunCloser) {
     let _ = DEAD_RUN_CLOSER.set(closer);
 }
 
-fn close_dead_runs_via_hook(
+/// Closes any dead agent runs via the registered CLI-facade hook.
+pub fn close_dead_runs_via_hook(
     repo: &Repo,
     idx: &mut OpIndex,
     key_store: &(impl KeyStoreProvider + ?Sized),
@@ -626,7 +627,7 @@ where
         pending_ops.push(PendingOp {
             op_type: op_type::SNAPSHOT,
             view: snap_view,
-            created: std::slice::from_ref(snap_rev),
+            created: scan.created_or_single(snap_rev),
             second_input: None,
         });
     }

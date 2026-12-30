@@ -104,8 +104,7 @@ fn with_args_completer(
     })
 }
 
-/// Attaches dynamic [`ArgValueCompleter`] hooks to `ord`'s subcommand arguments
-/// in place without reordering subcommands or positional arguments.
+/// Attaches dynamic [`ArgValueCompleter`] hooks to `ord`'s subcommand arguments in place.
 pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
     cmd.mut_subcommands(|sub| match sub.get_name() {
         "switch" => {
@@ -145,6 +144,7 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
             }
             _ => nested,
         }),
+        "edit" => with_arg_completer(sub, "target", ArgValueCompleter::new(complete_revisions)),
         "show" | "evolog" | "describe" | "split" => {
             with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions))
         }

@@ -88,6 +88,7 @@ pub(super) fn command_name(command: &Command) -> &'static str {
         Command::Bundle(cmd) => match cmd {
             BundleCommand::Create(_) => "bundle create",
             BundleCommand::Verify(_) => "bundle verify",
+            BundleCommand::ListRefs(_) => "bundle list-refs",
             BundleCommand::Import(_) => "bundle import",
         },
         Command::Version(_) => "version",
@@ -203,6 +204,7 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             Some(BranchCommand::Delete(_)) => "branch delete",
         },
         Command::Switch(_) => "switch",
+        Command::Edit(_) => "edit",
         Command::Next(_) => "next",
         Command::Prev(_) => "prev",
         Command::Stash(args) => match &args.subcommand {
