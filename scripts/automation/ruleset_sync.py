@@ -19,6 +19,7 @@ import os
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 try:
@@ -414,7 +415,38 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="With --apply, print the PUT payload without modifying the live ruleset.",
     )
+    parser.add_argument(
+        "--json-report",
+        type=Path,
+        default=None,
+        help="With --verify, write structured drift findings to this JSON file path.",
+    )
     return parser.parse_args(argv)
+
+
+def write_verify_json_report(
+    report_path: Path,
+    *,
+    repo: str,
+    ruleset_id: int,
+    drift: list[str],
+) -> None:
+    """Write structured ruleset verification findings to JSON for downstream alerting."""
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "repo": repo,
+        "ruleset_id": ruleset_id,
+        "passed": not drift,
+        "drift": drift,
+        "expected_required_checks": expected_status_checks(),
+        "strict_required_status_checks_policy": (
+            EXPECTED_STRICT_REQUIRED_STATUS_CHECKS_POLICY
+        ),
+    }
+    report_path.write_text(
+        json.dumps(payload, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -436,6 +468,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.verify:
         drift = find_ruleset_drift(live_ruleset)
+        if args.json_report is not None:
+            write_verify_json_report(
+                args.json_report,
+                repo=args.repo,
+                ruleset_id=args.ruleset_id,
+                drift=drift,
+            )
         if drift:
             print(
                 format_drift_report(
