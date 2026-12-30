@@ -873,7 +873,7 @@
 
   function runWorkingCopyCommand(cleaned) {
     if (!cleaned) {
-      setCommandOutput('Usage: ord <status|diff|save|undo --run 8f2a|log|proof verify>', 1);
+      setCommandOutput('Usage: ord <status|diff|save|undo --run 8f2a --yes|log|proof verify --trust-anchors .ord/signers bundle.ocp>', 1);
       return;
     }
 
@@ -994,7 +994,13 @@
 
     if (cleaned.indexOf('ord undo --run ') === 0 || cleaned === 'ord undo' || cleaned.indexOf('ord undo ') === 0) {
       if (global.OrdHunkSelection && global.OrdHunkSelection.tryUndoPatch && global.OrdHunkSelection.tryUndoPatch(cleaned, { ws: ws, renderDagAndScrubber: renderDagAndScrubber, renderFileTree: renderFileTree, renderDiffPane: renderDiffPane, setCommandOutput: setCommandOutput, notifyChange: notifyChange })) return;
-      setActiveVerbButton('ord undo --run 8f2a');
+      setActiveVerbButton('ord undo --run 8f2a --yes');
+      const cliBuilders = window.OrdCliBuilders;
+      if (cleaned.indexOf('ord undo --run ') === 0 && cliBuilders) {
+        const undoCheck = cliBuilders.evaluateUndoRunInvocation(cleaned);
+        if (!undoCheck.ok) { setCommandOutput('REFUSED (exit 1): ' + undoCheck.code + ' — ' + undoCheck.message, 1); return; }
+        if (undoCheck.requiresConfirmation) { setCommandOutput(undoCheck.message, 0, undoCheck.message); return; }
+      }
       const explicitTargetId = parseUndoTargetId(cleaned);
       let targetIdx = ws.selectedRevIndex;
 
@@ -1081,29 +1087,17 @@
     }
 
     if (cleaned === 'ord proof verify' || cleaned.indexOf('ord proof verify') === 0) {
-      setActiveVerbButton('ord proof verify');
-      const proofMsg =
-        'Proof OK (offline): ML-DSA-87 + ECDSA P-384 composite signature + SHA-384 tree digest ' +
-        rev.proofDigest +
-        ' verified for ' +
-        rev.id +
-        ' (' +
-        rev.changeId +
-        ', early-preview draft format).';
+      setActiveVerbButton('ord proof verify --trust-anchors .ord/signers bundle.ocp');
+      const proofBuilders = window.OrdCliBuilders;
+      const pre = proofBuilders ? proofBuilders.validateProofVerifyInvocation(cleaned, { warranted: Boolean(rev.warranted) }) : null;
+      if (pre && !pre.ok) { setCommandOutput('REFUSED (exit 1): ' + pre.code + ' (' + pre.field + ') — ' + pre.hint, 1); return; }
+      const proofMsg = 'Proof OK (offline): ML-DSA-87 + ECDSA P-384 composite signature + SHA-384 tree digest ' + rev.proofDigest + ' verified for ' + rev.id + ' (' + rev.changeId + ', early-preview draft format).';
       setCommandOutput(proofMsg, 0, 'ord proof verify exited 0. ' + proofMsg);
       return;
     }
 
-    if (controls && controls.executeControlCommand(cleaned)) {
-      return;
-    }
-
-    setCommandOutput(
-      'Unknown command: "' +
-        cleaned +
-        '". Try: ord status --json, ord diff, ord save, ord undo --run 8f2a, ord log, ord proof verify',
-      1
-    );
+    if (controls && controls.executeControlCommand(cleaned)) return;
+    setCommandOutput('Unknown command: "' + cleaned + '". Try: ord status --json, ord diff, ord save, ord undo --run 8f2a --yes, ord log, ord proof verify --trust-anchors .ord/signers bundle.ocp', 1);
   }
 
   // Event bindings
