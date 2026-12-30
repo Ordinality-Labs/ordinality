@@ -390,6 +390,45 @@ test("switch, squash, and rebase dialogs display conflict counts and affected pa
           /Rebased 2 revision\(s\) onto main \(2 conflict\(s\): c1\.txt, c2\.txt\)\./.test(m)
         )
       );
+      assert.deepEqual(
+        harness.infoPrompts.map((p) => p.actions),
+        [
+          ["Undo", "Show Conflicts"],
+          ["Undo", "Show Conflicts"],
+          ["Undo", "Show Conflicts"],
+        ]
+      );
+
+      // Clicking Show Conflicts dispatches resolveConflict scoped to repoDir
+      harness.queueQuickPicks((items) => items.find((i) => i.label === "feat"));
+      harness.queueWarnings("Switch (Carry Edits)");
+      harness.queueInfoResponses("Show Conflicts");
+      await switchCmd(repoDir);
+      await new Promise((r) => setImmediate(r));
+      assert.deepEqual(harness.executedCommands[harness.executedCommands.length - 1], {
+        command: "ordinality.resolveConflict",
+        args: [undefined, undefined, repoDir],
+      });
+
+      // Rejected command promise from toast callback is surfaced via showError
+      const origExec = harness.vscodeMock.commands.executeCommand;
+      harness.vscodeMock.commands.executeCommand = async () => {
+        throw new Error("simulated undo failure");
+      };
+      try {
+        harness.queueQuickPicks((items) => items.find((i) => i.custom === true));
+        harness.queueInputs("@", "");
+        harness.queueWarnings("Execute Squash");
+        harness.queueInfoResponses("Undo");
+        await squashCmd(repoDir);
+        await new Promise((r) => setImmediate(r));
+        assert.ok(
+          harness.errorMessages.some((m) => m.includes("simulated undo failure")),
+          `expected error message from rejected toast command, got ${JSON.stringify(harness.errorMessages)}`
+        );
+      } finally {
+        harness.vscodeMock.commands.executeCommand = origExec;
+      }
 
       for (const sub of context.subscriptions) {
         sub.dispose?.();

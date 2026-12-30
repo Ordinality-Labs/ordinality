@@ -16,6 +16,16 @@ export type RepoResolutionResult =
   | { status: "no-repo" }
   | { status: "cancelled" };
 
+export interface RepoOwnedItem {
+  readonly repoRoot?: string;
+}
+
+export type RepoTargetHint =
+  | string
+  | vscode.SourceControl
+  | vscode.Uri
+  | RepoOwnedItem;
+
 export interface WorkspaceRefreshCallbacks {
   onWorkingCopyChanged?: (repoRoot: string) => void;
   onRepoStateChanged?: (repoRoot: string) => void;
@@ -226,7 +236,7 @@ export class WorkspaceManager implements vscode.Disposable {
   }
 
   public async resolveTargetRepoRootDetailed(
-    hint?: string | vscode.SourceControl | vscode.Uri
+    hint?: RepoTargetHint
   ): Promise<RepoResolutionResult> {
     if (typeof hint === "string" && hint.trim().length > 0) {
       const resolved = path.resolve(hint);
@@ -236,6 +246,17 @@ export class WorkspaceManager implements vscode.Disposable {
       };
     }
     if (hint && typeof hint === "object") {
+      if (
+        "repoRoot" in hint &&
+        typeof hint.repoRoot === "string" &&
+        hint.repoRoot.trim().length > 0
+      ) {
+        const resolved = path.resolve(hint.repoRoot);
+        return {
+          status: "ready",
+          repoRoot: this.repos.has(resolved) ? resolved : hint.repoRoot,
+        };
+      }
       if ("rootUri" in hint && hint.rootUri?.fsPath) {
         return { status: "ready", repoRoot: path.resolve(hint.rootUri.fsPath) };
       }
@@ -276,7 +297,7 @@ export class WorkspaceManager implements vscode.Disposable {
   }
 
   public async resolveTargetRepoRoot(
-    hint?: string | vscode.SourceControl | vscode.Uri
+    hint?: RepoTargetHint
   ): Promise<string | undefined> {
     const result = await this.resolveTargetRepoRootDetailed(hint);
     return result.status === "ready" ? result.repoRoot : undefined;

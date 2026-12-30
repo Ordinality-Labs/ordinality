@@ -48,7 +48,7 @@ export function registerAgentCommands(
     vscode.commands.registerCommand(
       "ordinality.agentReview",
       async (item?: AgentRunTreeItem) => {
-        const resolved = await resolveRepoClient();
+        const resolved = await resolveRepoClient(item);
         if (!resolved) {
           return;
         }
@@ -107,7 +107,7 @@ export function registerAgentCommands(
     vscode.commands.registerCommand(
       "ordinality.agentCheckpoint",
       async (item?: AgentRunTreeItem) => {
-        const resolved = await resolveRepoClient();
+        const resolved = await resolveRepoClient(item);
         if (!resolved) {
           return;
         }
@@ -188,7 +188,7 @@ export function registerAgentCommands(
     vscode.commands.registerCommand(
       "ordinality.agentRollback",
       async (item?: AgentRunTreeItem) => {
-        const resolved = await resolveRepoClient();
+        const resolved = await resolveRepoClient(item);
         if (!resolved) {
           return;
         }

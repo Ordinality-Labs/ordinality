@@ -1,9 +1,31 @@
 import * as vscode from "vscode";
 import { OrdClient } from "./ordClient";
-import { LogTreeItem, OpLogTreeItem } from "./providers";
-import { WorkspaceManager } from "./workspaceManager";
+import { RepoTargetHint, WorkspaceManager } from "./workspaceManager";
 
+export const DEFAULT_EXECUTABLE_PATH = "ord";
 export const MANAGE_WORKSPACE_TRUST_ACTION = "Manage Workspace Trust";
+
+export interface ExecutablePathResolution {
+  executablePath: string;
+  ignoredWorkspaceOverride: boolean;
+}
+
+export function resolveExecutablePath(
+  config: Pick<vscode.WorkspaceConfiguration, "inspect">
+): ExecutablePathResolution {
+  const inspected = config.inspect<string>("executablePath");
+  const ignoredWorkspaceOverride =
+    inspected?.workspaceValue !== undefined ||
+    inspected?.workspaceFolderValue !== undefined ||
+    inspected?.workspaceLanguageValue !== undefined ||
+    inspected?.workspaceFolderLanguageValue !== undefined;
+  const candidate = inspected?.globalValue ?? inspected?.defaultValue;
+  const executablePath =
+    typeof candidate === "string" && candidate.trim().length > 0
+      ? candidate
+      : DEFAULT_EXECUTABLE_PATH;
+  return { executablePath, ignoredWorkspaceOverride };
+}
 
 export type CommandPreconditionResult =
   | { status: "ready"; repoRoot: string; client: OrdClient }
@@ -11,12 +33,7 @@ export type CommandPreconditionResult =
   | { status: "no-repo" }
   | { status: "cancelled" };
 
-export type CommandTargetHint =
-  | string
-  | vscode.SourceControl
-  | vscode.Uri
-  | LogTreeItem
-  | OpLogTreeItem;
+export type CommandTargetHint = RepoTargetHint;
 
 export type RepoClientResolver = (
   target?: CommandTargetHint
@@ -30,12 +47,8 @@ export async function resolveCommandPrecondition(
   if (!vscode.workspace.isTrusted) {
     return { status: "untrusted" };
   }
-  const repoHint =
-    target instanceof LogTreeItem || target instanceof OpLogTreeItem
-      ? target.repoRoot
-      : target;
   const repoResult =
-    await workspaceManager.resolveTargetRepoRootDetailed(repoHint);
+    await workspaceManager.resolveTargetRepoRootDetailed(target);
   if (repoResult.status !== "ready") {
     return repoResult;
   }

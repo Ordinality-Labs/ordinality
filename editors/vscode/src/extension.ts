@@ -3,6 +3,7 @@ import * as vscode from "vscode";
 import {
   notifyCommandPreconditionFailure,
   resolveCommandPrecondition,
+  resolveExecutablePath,
   type RepoClientResolver,
 } from "./commandPreconditions";
 import { ConflictCodeLensProvider } from "./conflictCodeLens";
@@ -14,6 +15,7 @@ import {
   formatSquashDryRunMessage,
   formatSwitchAppliedMessage,
   formatSwitchDryRunMessage,
+  showMutationToast,
 } from "./dialogFormatting";
 import { OrdinalityFileDecorationProvider } from "./fileDecorationProvider";
 import { registerWorkflowParityCommands } from "./gitCommands";
@@ -45,30 +47,7 @@ import {
 import { registerScmCommands } from "./scmCommands";
 import { WorkspaceManager } from "./workspaceManager";
 
-export const DEFAULT_EXECUTABLE_PATH = "ord";
 export * from "./commandPreconditions";
-
-export interface ExecutablePathResolution {
-  executablePath: string;
-  ignoredWorkspaceOverride: boolean;
-}
-
-export function resolveExecutablePath(
-  config: Pick<vscode.WorkspaceConfiguration, "inspect">
-): ExecutablePathResolution {
-  const inspected = config.inspect<string>("executablePath");
-  const ignoredWorkspaceOverride =
-    inspected?.workspaceValue !== undefined ||
-    inspected?.workspaceFolderValue !== undefined ||
-    inspected?.workspaceLanguageValue !== undefined ||
-    inspected?.workspaceFolderLanguageValue !== undefined;
-  const candidate = inspected?.globalValue ?? inspected?.defaultValue;
-  const executablePath =
-    typeof candidate === "string" && candidate.trim().length > 0
-      ? candidate
-      : DEFAULT_EXECUTABLE_PATH;
-  return { executablePath, ignoredWorkspaceOverride };
-}
 
 let warnedWorkspaceExecutablePath = false;
 
@@ -99,8 +78,13 @@ function showError(err: unknown): void {
   void vscode.window.showErrorMessage(message);
 }
 
+function notifyMutation(msg: string, repoRoot: string, hasConflicts = false): void {
+  showMutationToast(vscode, msg, { repoRoot, hasConflicts, showError });
+}
+
 async function performGuardedSwitch(
   client: OrdClient,
+  repoRoot: string,
   target: string,
   options: { create?: boolean; detach?: boolean } = {}
 ): Promise<boolean> {
@@ -111,7 +95,7 @@ async function performGuardedSwitch(
   });
 
   const choice = await vscode.window.showWarningMessage(
-    formatSwitchDryRunMessage(target, preview, { create: options.create }),
+    formatSwitchDryRunMessage(target, preview, { create: options.create, detach: options.detach }),
     { modal: true },
     "Switch",
     "Switch (Carry Edits)"
@@ -125,7 +109,7 @@ async function performGuardedSwitch(
     detach: options.detach,
     carry: choice === "Switch (Carry Edits)",
   });
-  void vscode.window.showInformationMessage(formatSwitchAppliedMessage(applied));
+  notifyMutation(formatSwitchAppliedMessage(applied), repoRoot, applied.conflicts.length > 0);
   return true;
 }
 
@@ -145,6 +129,7 @@ export function activate(context: vscode.ExtensionContext): void {
   let refreshRepoState = (_repoRoot: string): void => {};
   let refreshActiveRepo = (_repoRoot?: string): void => {};
   let refreshWorkspaceFolders = (): void => {};
+  let removeRepoEvolog = (_repoRoot: string): void => {};
   const workspaceManager = new WorkspaceManager(vscode, createClientForDir, {
     onWorkingCopyChanged: (repoRoot) => refreshWorkingCopy(repoRoot),
     onRepoStateChanged: (repoRoot) => refreshRepoState(repoRoot),
@@ -152,7 +137,10 @@ export function activate(context: vscode.ExtensionContext): void {
     onWorkspaceFoldersChanged: () => refreshWorkspaceFolders(),
     onStatusUpdated: (repoRoot, status) =>
       fileDecorationProvider.updateRepoStatus(repoRoot, status),
-    onRepoRemoved: (repoRoot) => fileDecorationProvider.removeRepo(repoRoot),
+    onRepoRemoved: (repoRoot) => {
+      fileDecorationProvider.removeRepo(repoRoot);
+      removeRepoEvolog(repoRoot);
+    },
   });
 
   const getClient = (repoRoot?: string): OrdClient | undefined =>
@@ -169,14 +157,26 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const contentProvider = new OrdinalityContentProvider(getClient);
-  const statusProvider = new StatusTreeProvider(() => getClient(), getActiveRoot);
-  const logProvider = new LogTreeProvider(() => getClient());
-  const evologProvider = new EvologTreeProvider(() => getClient());
-  const opLogProvider = new OpLogTreeProvider(() => getClient(), getActiveRoot);
-  const conflictsProvider = new ConflictsTreeProvider(() => getClient(), getActiveRoot);
+  const statusProvider = new StatusTreeProvider(
+    () => getClient(),
+    getActiveRoot
+  );
+  const logProvider = new LogTreeProvider(getClient);
+  const evologProvider = new EvologTreeProvider(() => getClient(), getActiveRoot);
+  removeRepoEvolog = (repoRoot: string): void => {
+    evologProvider.removeRepo(repoRoot);
+  };
+  const opLogProvider = new OpLogTreeProvider(
+    () => getClient(),
+    getActiveRoot
+  );
+  const conflictsProvider = new ConflictsTreeProvider(
+    () => getClient(),
+    getActiveRoot
+  );
   const agentsProvider = new AgentsTreeProvider(() => getClient());
   const proofProvider = new ProofTreeProvider(() => getClient(), getActiveRoot);
-  const prProvider = new PrTreeProvider(() => getClient());
+  const prProvider = new PrTreeProvider(getClient);
   const inlineBlame = new InlineBlameController(vscode, (uri) => workspaceManager.getRepoRootForUri(uri), getClient);
   const conflictCodeLensProvider = new ConflictCodeLensProvider(vscode, (uri) => workspaceManager.getRepoRootForUri(uri));
 
@@ -388,7 +388,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     vscode.commands.registerCommand(
       "ordinality.inspectRevision",
-      createInspectRevisionHandler(evologProvider)
+      createInspectRevisionHandler(evologProvider, getActiveRoot)
     ),
     vscode.commands.registerCommand(
       "ordinality.copyChangeId",
@@ -480,8 +480,9 @@ export function activate(context: vscode.ExtensionContext): void {
           const saved = await client.save(message.trim());
           scm?.clearInputBox();
           refreshRepositoryMutation(repoRoot);
-          void vscode.window.showInformationMessage(
-            `Saved ${saved.change_id.slice(0, 8)} (+${saved.summary.added} ~${saved.summary.modified} -${saved.summary.deleted}): ${saved.description}`
+          notifyMutation(
+            `Saved ${saved.change_id.slice(0, 8)} (+${saved.summary.added} ~${saved.summary.modified} -${saved.summary.deleted}): ${saved.description}`,
+            repoRoot
           );
         } catch (err) {
           showError(err);
@@ -519,9 +520,7 @@ export function activate(context: vscode.ExtensionContext): void {
             scm?.clearInputBox();
           }
           refreshRepositoryMutation(repoRoot);
-          void vscode.window.showInformationMessage(
-            formatDescribeAppliedMessage(described)
-          );
+          notifyMutation(formatDescribeAppliedMessage(described), repoRoot, described.conflicts.length > 0);
         } catch (err) {
           showError(err);
         }
@@ -589,10 +588,7 @@ export function activate(context: vscode.ExtensionContext): void {
           }
 
           if (action.action === "switch") {
-            const switched = await performGuardedSwitch(
-              client,
-              picked.branch.name
-            );
+            const switched = await performGuardedSwitch(client, repoRoot, picked.branch.name);
             if (switched) {
               refreshRepositoryMutation(repoRoot);
             }
@@ -630,7 +626,7 @@ export function activate(context: vscode.ExtensionContext): void {
           if (target instanceof LogTreeItem) {
             const branch = target.revision.branches[0];
             const switchTarget = branch || target.revision.revision;
-            const switched = await performGuardedSwitch(client, switchTarget, {
+            const switched = await performGuardedSwitch(client, repoRoot, switchTarget, {
               detach: !branch,
             });
             if (switched) {
@@ -684,12 +680,12 @@ export function activate(context: vscode.ExtensionContext): void {
               return;
             }
             switchTarget = rev.trim();
-            detach = true;
+            detach = !listed.branches.some((b) => b.name === switchTarget);
           }
-          const switched = await performGuardedSwitch(client, switchTarget, {
-            create,
-            detach,
-          });
+          const switched = await performGuardedSwitch(
+            client, repoRoot, switchTarget,
+            { create, detach }
+          );
           if (switched) {
             refreshRepositoryMutation(repoRoot);
           }
@@ -735,9 +731,7 @@ export function activate(context: vscode.ExtensionContext): void {
           if (confirm !== "Execute Squash") { return; }
           const applied = await client.squash(opts);
           refreshRepositoryMutation(repoRoot);
-          void vscode.window.showInformationMessage(
-            formatSquashAppliedMessage(applied)
-          );
+          notifyMutation(formatSquashAppliedMessage(applied), repoRoot, applied.conflicts.length > 0);
         } catch (err) {
           showError(err);
         }
@@ -788,8 +782,10 @@ export function activate(context: vscode.ExtensionContext): void {
             source: source.trim(),
           });
           refreshRepositoryMutation(repoRoot);
-          void vscode.window.showInformationMessage(
-            formatRebaseAppliedMessage(destination.trim(), applied)
+          notifyMutation(
+            formatRebaseAppliedMessage(destination.trim(), applied),
+            repoRoot,
+            applied.conflicts.length > 0
           );
         } catch (err) {
           showError(err);
@@ -803,7 +799,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(
       "ordinality.undoAgentRun",
       async (item?: AgentRunTreeItem) => {
-        const resolved = await resolveRepoClient();
+        const resolved = await resolveRepoClient(item);
         if (!resolved) {
           return;
         }
@@ -837,9 +833,7 @@ export function activate(context: vscode.ExtensionContext): void {
           }
           const applied = await client.undoRunConfirm(runId);
           refreshRepositoryMutation(repoRoot);
-          void vscode.window.showInformationMessage(
-            `Undid agent run ${runId} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`
-          );
+          notifyMutation(`Undid agent run ${runId} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`, repoRoot);
         } catch (err) {
           showError(err);
         }

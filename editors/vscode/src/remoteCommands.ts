@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import type { RepoClientResolver } from "./extension";
 import { OrdClient, OrdClientError } from "./ordClient";
 import { PrTreeItem, PrTreeProvider } from "./prProvider";
-import { WorkspaceManager } from "./workspaceManager";
+import { RepoTargetHint, WorkspaceManager } from "./workspaceManager";
 
 export interface RemoteCommandsDeps {
   workspaceManager: WorkspaceManager;
@@ -81,8 +81,7 @@ export function registerRemoteCommands(
 ): vscode.Disposable[] {
   const { workspaceManager, resolveRepoClient, refreshAll, prProvider } = deps;
 
-  const resolveClient = (target?: string | vscode.SourceControl) =>
-    resolveRepoClient(target);
+  const resolveClient = (target?: RepoTargetHint) => resolveRepoClient(target);
 
   return [
     vscode.commands.registerCommand(
@@ -414,7 +413,9 @@ export function registerRemoteCommands(
     vscode.commands.registerCommand(
       "ordinality.prCheckout",
       async (target?: PrTreeItem | number) => {
-        const resolved = await resolveClient();
+        const resolved = await resolveClient(
+          target instanceof PrTreeItem ? target : undefined
+        );
         if (!resolved) {
           return;
         }
@@ -452,7 +453,9 @@ export function registerRemoteCommands(
     vscode.commands.registerCommand(
       "ordinality.prReady",
       async (target?: PrTreeItem | number) => {
-        const resolved = await resolveClient();
+        const resolved = await resolveClient(
+          target instanceof PrTreeItem ? target : undefined
+        );
         if (!resolved) {
           return;
         }
@@ -520,7 +523,9 @@ export function registerRemoteCommands(
     vscode.commands.registerCommand(
       "ordinality.prViewDetails",
       async (target?: PrTreeItem | number) => {
-        const resolved = await resolveClient();
+        const resolved = await resolveClient(
+          target instanceof PrTreeItem ? target : undefined
+        );
         if (!resolved) {
           return;
         }
