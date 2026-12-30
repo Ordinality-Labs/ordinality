@@ -449,6 +449,179 @@ fn ignorecase_scoped_collisions_absent_attributes_and_exact_case_verification() 
         Err(err) => panic!("unexpected hard_link error: {err}"),
     }
 
+    // Cross-name hard links must verify both link names accurately against
+    // cached directory entries on both Unix (including case-insensitive APFS)
+    // and Windows (NTFS), while still rejecting case-mismatched aliases.
+    fs::hard_link(
+        scratch.work.join("Sub/Item.txt"),
+        scratch.work.join("Sub/Alias.txt"),
+    )
+    .unwrap();
+    let mut cross_name_entries = vec![
+        DircEntry {
+            stat: StatFields::default(),
+            mode: 0o100644,
+            oid: item_oid.clone(),
+            skip_worktree: false,
+            path: b"Sub/Item.txt".to_vec(),
+        },
+        DircEntry {
+            stat: StatFields::default(),
+            mode: 0o100644,
+            oid: item_oid.clone(),
+            skip_worktree: false,
+            path: b"Sub/Alias.txt".to_vec(),
+        },
+    ];
+    let outcome = refresh_dirc_entries(
+        &git,
+        &cfg,
+        &mut cross_name_entries,
+        SystemTime::now() + Duration::from_secs(5),
+        None,
+    );
+    assert_eq!(
+        outcome,
+        TargetedRefresh::Updated,
+        "both cross-name hardlink entries must refresh cleanly under core.ignorecase"
+    );
+    for entry in &cross_name_entries {
+        assert_ne!(
+            entry.stat,
+            StatFields::default(),
+            "cross-name hardlink entry {:?} must receive non-zero stat",
+            String::from_utf8_lossy(&entry.path)
+        );
+    }
+
+    let mut wrong_case_hardlink = vec![DircEntry {
+        stat: StatFields::default(),
+        mode: 0o100644,
+        oid: item_oid.clone(),
+        skip_worktree: false,
+        path: b"Sub/alias.txt".to_vec(),
+    }];
+    let outcome = refresh_dirc_entries(
+        &git,
+        &cfg,
+        &mut wrong_case_hardlink,
+        SystemTime::now() + Duration::from_secs(5),
+        None,
+    );
+    assert_eq!(
+        outcome,
+        TargetedRefresh::Unchanged,
+        "case-mismatched hardlink alias must be rejected under core.ignorecase"
+    );
+    assert_eq!(wrong_case_hardlink[0].stat, StatFields::default());
+    fs::remove_file(scratch.work.join("Sub/Alias.txt")).unwrap();
+
+    // Non-alphabetic Win32 aliases (trailing dot, trailing space, and numeric
+    // 8.3 short names) must be rejected while exact non-alphabetic entries
+    // refresh cleanly.
+    #[cfg(windows)]
+    {
+        fs::write(scratch.work.join("Sub/123"), b"hello\n").unwrap();
+        let mut exact_digits = vec![DircEntry {
+            stat: StatFields::default(),
+            mode: 0o100644,
+            oid: item_oid.clone(),
+            skip_worktree: false,
+            path: b"Sub/123".to_vec(),
+        }];
+        assert_eq!(
+            refresh_dirc_entries(
+                &git,
+                &cfg,
+                &mut exact_digits,
+                SystemTime::now() + Duration::from_secs(5),
+                None,
+            ),
+            TargetedRefresh::Updated,
+            "exact non-alphabetic entry must refresh cleanly under core.ignorecase"
+        );
+        assert_ne!(exact_digits[0].stat, StatFields::default());
+
+        let case_sensitive_cfg = make_cfg();
+        for alias in [
+            b"Sub/123.".as_slice(),
+            b"Sub/123 ".as_slice(),
+            b"Sub./123".as_slice(),
+            b"Sub /123".as_slice(),
+        ] {
+            for (label, test_cfg) in [
+                ("ignorecase=true", &cfg),
+                ("ignorecase=false", &case_sensitive_cfg),
+            ] {
+                let mut entries = vec![DircEntry {
+                    stat: StatFields::default(),
+                    mode: 0o100644,
+                    oid: item_oid.clone(),
+                    skip_worktree: false,
+                    path: alias.to_vec(),
+                }];
+                assert_eq!(
+                    refresh_dirc_entries(
+                        &git,
+                        test_cfg,
+                        &mut entries,
+                        SystemTime::now() + Duration::from_secs(5),
+                        None,
+                    ),
+                    TargetedRefresh::Unchanged,
+                    "Win32 trailing dot/space alias {:?} must be rejected ({label})",
+                    String::from_utf8_lossy(alias)
+                );
+                assert_eq!(entries[0].stat, StatFields::default());
+            }
+        }
+        fs::remove_file(scratch.work.join("Sub/123")).unwrap();
+
+        fs::write(scratch.work.join("Sub/1234567890"), b"hello\n").unwrap();
+        let mut exact_long_digits = vec![DircEntry {
+            stat: StatFields::default(),
+            mode: 0o100644,
+            oid: item_oid.clone(),
+            skip_worktree: false,
+            path: b"Sub/1234567890".to_vec(),
+        }];
+        assert_eq!(
+            refresh_dirc_entries(
+                &git,
+                &cfg,
+                &mut exact_long_digits,
+                SystemTime::now() + Duration::from_secs(5),
+                None,
+            ),
+            TargetedRefresh::Updated,
+            "exact long non-alphabetic entry must refresh cleanly under core.ignorecase"
+        );
+        assert_ne!(exact_long_digits[0].stat, StatFields::default());
+
+        if fs::symlink_metadata(scratch.work.join("Sub/123456~1")).is_ok() {
+            let mut short_alias = vec![DircEntry {
+                stat: StatFields::default(),
+                mode: 0o100644,
+                oid: item_oid.clone(),
+                skip_worktree: false,
+                path: b"Sub/123456~1".to_vec(),
+            }];
+            assert_eq!(
+                refresh_dirc_entries(
+                    &git,
+                    &cfg,
+                    &mut short_alias,
+                    SystemTime::now() + Duration::from_secs(5),
+                    None,
+                ),
+                TargetedRefresh::Unchanged,
+                "numeric 8.3 short-name alias must be rejected under core.ignorecase"
+            );
+            assert_eq!(short_alias[0].stat, StatFields::default());
+        }
+        fs::remove_file(scratch.work.join("Sub/1234567890")).unwrap();
+    }
+
     let non_zero_stat = StatFields {
         ctime_sec: 1,
         mtime_sec: 1,
