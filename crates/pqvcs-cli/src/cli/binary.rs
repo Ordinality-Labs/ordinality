@@ -8,8 +8,9 @@ use pqvcs_cli_runtime::term::UiPreferences;
 
 use super::{
     color, complete, dispatch, early_error, execute_fast_path_binary,
-    expand_cli_aliases_with_state, finish_exit_code, help, json_command, match_fast_path,
-    run_with_sinks, startup_prefs_mode, Command, StartupPrefsMode, StartupState, StartupUiContext,
+    expand_cli_aliases_with_state, finish_exit_code, help, is_directory_free_global_config,
+    json_command, match_fast_path, run_with_sinks, startup_prefs_mode, Command, StartupPrefsMode,
+    StartupState, StartupUiContext,
 };
 use crate::commands::proof_show::ProofCommand;
 use crate::commands::RunContext;
@@ -117,6 +118,8 @@ pub fn run_binary() -> ExitCode {
             ui_prefs: UiPreferences::default(),
             resolved_ctx,
         }
+    } else if prefs_mode == StartupPrefsMode::GlobalOnly && is_directory_free_global_config(&cli) {
+        startup_state.load_global_ui_preferences_without_directory()
     } else {
         startup_state.load_ui_preferences(
             &cli.global.change_dir,
