@@ -619,9 +619,8 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
     page.goto(f"http://127.0.0.1:{port}/index.html#offline-proofs", wait_until="load")
     assert_focus_manager_loaded(page, "index.html#offline-proofs (more-views)")
 
-    menu = page.locator("#more-views-menu")
-    summary = page.locator("#more-views-menu > summary")
-    # .view-context-bar places button#proof-meta-file-btn under #more-views-menu (SC 2.4.11 Note 2).
+    menu, summary = page.locator("#more-views-menu"), page.locator("#more-views-menu > summary")
+    # button#proof-meta-file-btn sits under the open #more-views-menu popover (SC 2.4.11 Note 2).
     proof_target = page.locator("button#proof-meta-file-btn")
     assert proof_target.count() == 1, "Expected button#proof-meta-file-btn on #offline-proofs"
 
@@ -636,10 +635,11 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
                 const topEl = document.elementFromPoint(cx, cy);
                 const menuEl = document.getElementById('more-views-menu');
                 const popover = document.querySelector('#more-views-menu .more-views-popover');
-                const popoverHidden = Boolean(menuEl && !menuEl.open) && (!popover || (
-                    typeof popover.checkVisibility === 'function'
+                const popoverHidden = Boolean(menuEl && !menuEl.open) && (
+                    !popover || (typeof popover.checkVisibility === 'function'
                         ? !popover.checkVisibility()
-                        : popover.getBoundingClientRect().height === 0));
+                        : popover.getBoundingClientRect().height === 0)
+                );
                 return {
                     found: true,
                     visible: r.width > 0 && r.height > 0,
