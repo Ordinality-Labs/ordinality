@@ -276,7 +276,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/sccache-probe.sh",
     "rustfmt.toml",
     "clippy.toml",
-    "scripts/check_fmt.py",
+    "scripts/check_fmt.py", "scripts/staged_rustfmt.py",
     "scripts/test_check_fmt.py",
     "scripts/check-feature-parity.py",
     "scripts/check_feature_parity.py",
