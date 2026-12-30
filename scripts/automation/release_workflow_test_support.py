@@ -216,9 +216,9 @@ def _assert_appliance_buildx_steps(
         f"ghcr.io/ordinality-labs/ordinality-appliance:{secondary_tag}",
         "org.opencontainers.image.revision=${{ github.sha }}",
         "org.opencontainers.image.version=${{ needs.resolve.outputs.tag }}",
-        "cache-from: type=gha,scope=appliance-container",
     ):
         test_case.assertIn(expected, build_step)
+    test_case.assertNotIn("cache-from:", build_step)
     test_case.assertNotIn("cache-to:", build_step)
     test_case.assertNotIn("needs.resolve.outputs.publish == 'true'", build_step)
     smoke_step = extract_step_block(job_body, smoke_step_name)
@@ -232,17 +232,16 @@ def assert_release_workflow_publish_isolation(
     release_text: str,
 ) -> None:
     """Assert release.yml splits read-only dry-run packaging from write-scoped publishing."""
-    resolve_body = extract_job_block(release_text, "resolve")
-    build_body = extract_job_block(release_text, "build")
+    resolve_body, build_body = extract_job_block(release_text, "resolve"), extract_job_block(release_text, "build")
+    build_windows_body = extract_job_block(release_text, "build_windows")
+    verify_windows_repro_body = extract_job_block(release_text, "verify_windows_repro")
     build_vscode_body = extract_job_block(release_text, "build_vscode")
     package_body = extract_job_block(release_text, "package")
     publish_body = extract_job_block(release_text, "publish")
 
     for name, body in (
-        ("resolve", resolve_body),
-        ("build", build_body),
-        ("build_vscode", build_vscode_body),
-        ("package", package_body),
+        ("resolve", resolve_body), ("build", build_body), ("build_windows", build_windows_body),
+        ("verify_windows_repro", verify_windows_repro_body), ("build_vscode", build_vscode_body), ("package", package_body),
     ):
         perms = extract_job_permissions(body)
         test_case.assertEqual(
@@ -253,9 +252,10 @@ def assert_release_workflow_publish_isolation(
         test_case.assertNotIn(": write", body, f"{name} job must not request write permissions")
 
     test_case.assertIn("is_prerelease:", resolve_body)
-    test_case.assertIn("needs: [resolve]", build_body)
-    test_case.assertIn("needs: [resolve]", build_vscode_body)
-    test_case.assertIn("needs: [resolve, build, build_vscode]", package_body)
+    for body in (build_body, build_windows_body, build_vscode_body):
+        test_case.assertIn("needs: [resolve]", body)
+    test_case.assertIn("needs: [build_windows]", verify_windows_repro_body)
+    test_case.assertIn("needs: [resolve, build, verify_windows_repro, build_vscode]", package_body)
     test_case.assertIn("render-homebrew-formula.py", package_body)
     test_case.assertIn("ruby -c dist/ordinality.rb", package_body)
     test_case.assertIn("name: release-dist-bundle", package_body)
