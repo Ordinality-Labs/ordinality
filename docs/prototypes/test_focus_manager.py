@@ -619,10 +619,8 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
     page.goto(f"http://127.0.0.1:{port}/index.html#offline-proofs", wait_until="load")
     assert_focus_manager_loaded(page, "index.html#offline-proofs (more-views)")
 
-    menu = page.locator("#more-views-menu")
-    summary = page.locator("#more-views-menu > summary")
-    # With .view-context-bar at the top of #view-offline-proofs, button#proof-meta-file-btn
-    # sits directly underneath the open #more-views-menu popover (SC 2.4.11 Note 2).
+    menu, summary = page.locator("#more-views-menu"), page.locator("#more-views-menu > summary")
+    # button#proof-meta-file-btn sits under the open #more-views-menu popover (SC 2.4.11 Note 2).
     proof_target = page.locator("button#proof-meta-file-btn")
     assert proof_target.count() == 1, "Expected button#proof-meta-file-btn on #offline-proofs"
 
@@ -731,7 +729,9 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
     )
     assert get_active_info(page)["id"] == "proof-meta-file-btn"
     pre_vis = is_element_unobscured("button#proof-meta-file-btn")
-    assert not pre_vis["unobscured"], f"Expected open #more-views-menu to obscure button#proof-meta-file-btn before Escape: {pre_vis}"
+    assert not pre_vis["unobscured"], (
+        f"Expected open #more-views-menu to obscure button#proof-meta-file-btn before Escape: {pre_vis}"
+    )
     page.keyboard.press("Escape")
     assert not menu.evaluate("el => el.open"), "Expected Escape from outside to close #more-views-menu"
     info = get_active_info(page)
