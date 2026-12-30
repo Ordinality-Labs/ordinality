@@ -79,11 +79,35 @@ for (const name of protoFiles) {
   const ext = name.slice(name.lastIndexOf('.'));
   const mime = mimeByExt[ext];
   let content = readFileSync(new URL(name, protoDir), 'utf8');
-  if (name === 'index.html') {
+  if (ext === '.html') {
+    if (!content.includes('rel="icon"') && content.includes('</title>')) {
+      content = content.replace(
+        '</title>',
+        '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">'
+      );
+    }
     content = content
-      .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
       .replaceAll('href="TryIt.html"', 'href="/try/"');
+    if (name === 'index.html') {
+      content = content.replace(
+        '<a href="/how-it-works/">How It Works</a>\n            <a href="/try/">Try It</a>',
+        '<a href="/">Home</a>\n            <a href="/how-it-works/">How It Works</a>\n            <a href="/try/">Try It</a>\n            <a href="/docs/">Docs</a>\n            <a href="/status/">Status</a>'
+      );
+    } else if (name === 'HowItWorks.html' || name === 'TryIt.html') {
+      content = content
+        .replaceAll('<a href="index.html#working-copy">Home</a>', '<a href="/">Home</a>')
+        .replace(
+          /(<nav aria-label="Mobile Navigation">[\s\S]*?<a href="\/try\/"[^>]*>Try It<\/a>)/,
+          '$1\n        <a href="/docs/">Docs</a>\n        <a href="/status/">Status</a>'
+        )
+        .replace(
+          /(<nav aria-label="Footer Navigation" class="ord-footer-nav">[\s\S]*?<a href="\/try\/">Try It<\/a>)/,
+          '$1\n        <a href="/docs/">Docs</a>\n        <a href="/status/">Status</a>'
+        );
+    }
+  }
+  if (name === 'index.html') {
     add('/workbench/', mime, content);
   } else {
     add(`/workbench/${name}`, mime, content);

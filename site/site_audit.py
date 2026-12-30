@@ -479,8 +479,39 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
 const wbRoot = await check('/workbench/', 'GET');
 if (wbRoot.status !== 200) errors.push(`GET /workbench/: expected 200, got ${wbRoot.status}`);
 if (wbRoot.ct !== 'text/html; charset=utf-8') errors.push(`GET /workbench/: unexpected content-type ${wbRoot.ct}`);
+if (!wbRoot.text.includes('href="/assets/ordinality-icon.svg"')) errors.push('GET /workbench/: missing /assets/ordinality-icon.svg favicon');
+if (!wbRoot.text.includes('class="wordmark-icon"')) errors.push('GET /workbench/: missing Ordinality SVG brand mark');
+if (wbRoot.text.includes('<span class="wordmark-mark" aria-hidden="true">Ø</span>')) errors.push('GET /workbench/: still renders raw Ø text glyph instead of SVG mark');
 if (!wbRoot.text.includes('href="/how-it-works/"')) errors.push('GET /workbench/: missing rewritten /how-it-works/ link');
 if (!wbRoot.text.includes('href="/try/"')) errors.push('GET /workbench/: missing rewritten /try/ link');
+if (wbRoot.text.includes('href="HowItWorks.html"') || wbRoot.text.includes('href="TryIt.html"')) {
+  errors.push('GET /workbench/: contains unrewritten HowItWorks.html or TryIt.html link');
+}
+for (const retHref of ['href="/"', 'href="/docs/"', 'href="/status/"']) {
+  if (!wbRoot.text.includes(retHref)) errors.push(`GET /workbench/: missing site return link ${retHref}`);
+}
+
+for (const wbPage of ['/workbench/HowItWorks.html', '/workbench/TryIt.html']) {
+  const r = await check(wbPage, 'GET');
+  if (r.status !== 200) errors.push(`GET ${wbPage}: expected 200, got ${r.status}`);
+  if (r.ct !== 'text/html; charset=utf-8') errors.push(`GET ${wbPage}: unexpected content-type ${r.ct}`);
+  if (!r.text.includes('href="/assets/ordinality-icon.svg"')) errors.push(`GET ${wbPage}: missing /assets/ordinality-icon.svg favicon`);
+  if (!r.text.includes('href="/how-it-works/"')) errors.push(`GET ${wbPage}: missing rewritten /how-it-works/ link`);
+  if (!r.text.includes('href="/try/"')) errors.push(`GET ${wbPage}: missing rewritten /try/ link`);
+  if (r.text.includes('href="HowItWorks.html"') || r.text.includes('href="TryIt.html"')) {
+    errors.push(`GET ${wbPage}: contains unrewritten HowItWorks.html or TryIt.html link`);
+  }
+  for (const retHref of ['href="/"', 'href="/docs/"', 'href="/status/"']) {
+    if (!r.text.includes(retHref)) errors.push(`GET ${wbPage}: missing site return link ${retHref}`);
+  }
+}
+
+const wbHome = await check('/workbench/Home.html', 'GET');
+if (wbHome.status !== 200) errors.push(`GET /workbench/Home.html: expected 200, got ${wbHome.status}`);
+if (wbHome.ct !== 'text/html; charset=utf-8') errors.push(`GET /workbench/Home.html: unexpected content-type ${wbHome.ct}`);
+if (!wbHome.text.includes('href="/assets/ordinality-icon.svg"')) {
+  errors.push('GET /workbench/Home.html: missing /assets/ordinality-icon.svg favicon');
+}
 
 const wbSlash = await check('/workbench', 'GET');
 if (wbSlash.status !== 308 || wbSlash.location !== '/workbench/') {

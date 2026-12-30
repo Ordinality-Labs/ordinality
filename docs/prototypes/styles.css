@@ -2879,6 +2879,13 @@ textarea.hunk-card-editor:focus-visible {
   flex-shrink: 0;
 }
 
+.wordmark-icon {
+  display: inline-block;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+}
+
 .wordmark-mark {
   display: inline-flex;
   align-items: center;
