@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::PathBuf;
 
@@ -43,6 +43,7 @@ struct BatchSpyStore {
     batch_items: Cell<usize>,
     prepared_batch_puts: Cell<usize>,
     prepared_batch_items: Cell<usize>,
+    hints: RefCell<Vec<(u64, u64)>>,
 }
 
 impl BatchSpyStore {
@@ -57,6 +58,7 @@ impl BatchSpyStore {
             batch_items: Cell::new(0),
             prepared_batch_puts: Cell::new(0),
             prepared_batch_items: Cell::new(0),
+            hints: RefCell::new(Vec::new()),
         }
     }
 }
@@ -98,6 +100,12 @@ impl ObjectStore for BatchSpyStore {
         self.prepared_batch_items
             .set(self.prepared_batch_items.get() + objects.len());
         self.inner.put_prepared_batch(objects)
+    }
+
+    fn hint_expected_size(&self, expected_objects: u64, expected_bytes: u64) {
+        self.hints
+            .borrow_mut()
+            .push((expected_objects, expected_bytes));
     }
 }
 
@@ -539,7 +547,7 @@ fn get_batch_reads_spilled_objects_and_verifies_integrity() {
     // Corrupting the spilled file on disk triggers KernelError::Integrity.
     let spilled_path = {
         let state = overlay.state.borrow();
-        let Some(StagedObject::Spilled { seq }) = state.written.get(&spilled_id) else {
+        let Some(StagedObject::Spilled { seq, .. }) = state.written.get(&spilled_id) else {
             panic!("expected spilled object");
         };
         state.spill_dir.as_ref().unwrap().object_path(*seq)
@@ -562,4 +570,206 @@ fn get_batch_propagates_backing_errors_without_caching_partial_results() {
     assert!(overlay.read_cache.borrow().entries.is_empty());
     assert_eq!(backing.batch_gets.get(), 1);
     assert_eq!(backing.batch_get_items.get(), 2);
+}
+
+#[test]
+fn put_batch_handles_empty_single_multi_duplicates_and_already_backed() {
+    let backing = MemoryStore::new(HashAlgorithm::Sha384);
+    let backed_bytes = encoded_blob(b"already-in-backing-store");
+    let backed_id = backing.put(&backed_bytes).unwrap();
+
+    let overlay = ScanOverlayStore::new(&backing, HashAlgorithm::Sha384);
+
+    // Empty batch short-circuits cleanly.
+    assert!(overlay.put_batch(&[]).unwrap().is_empty());
+    assert!(overlay.state.borrow().written.is_empty());
+
+    // Single-item batch short-circuits cleanly and stages once.
+    let single_bytes = encoded_blob(b"single-batch-item");
+    let single_ids = overlay.put_batch(&[single_bytes.as_slice()]).unwrap();
+    assert_eq!(single_ids.len(), 1);
+    assert_eq!(
+        single_ids[0],
+        ObjectId::of_encoded(HashAlgorithm::Sha384, &single_bytes)
+    );
+    assert_eq!(overlay.state.borrow().written.len(), 1);
+
+    // Multi-item batch exceeding PARALLEL_MIN_BYTES (64 KiB) with duplicates
+    // and an already-backed entry returns exact IDs in input order and only
+    // stages newly seen unbacked objects once.
+    let payload_a = encoded_chunk(&vec![0x11u8; 36 * 1024]);
+    let payload_b = encoded_chunk(&vec![0x22u8; 36 * 1024]);
+    let expected_a = ObjectId::of_encoded(HashAlgorithm::Sha384, &payload_a);
+    let expected_b = ObjectId::of_encoded(HashAlgorithm::Sha384, &payload_b);
+
+    let batch_refs = [
+        payload_a.as_slice(),
+        backed_bytes.as_slice(),
+        payload_b.as_slice(),
+        payload_a.as_slice(),
+        single_bytes.as_slice(),
+    ];
+    let ids = overlay.put_batch(&batch_refs).unwrap();
+    assert_eq!(
+        ids,
+        vec![
+            expected_a.clone(),
+            backed_id.clone(),
+            expected_b.clone(),
+            expected_a.clone(),
+            single_ids[0].clone(),
+        ]
+    );
+
+    // Only single_bytes, payload_a, and payload_b are staged; backed_bytes is not.
+    {
+        let state = overlay.state.borrow();
+        assert_eq!(state.written.len(), 3);
+        assert!(state.written.contains_key(&single_ids[0]));
+        assert!(state.written.contains_key(&expected_a));
+        assert!(state.written.contains_key(&expected_b));
+        assert!(!state.written.contains_key(&backed_id));
+    }
+    assert_eq!(overlay.get(&expected_a).unwrap(), payload_a);
+    assert_eq!(overlay.get(&expected_b).unwrap(), payload_b);
+    assert_eq!(overlay.get(&backed_id).unwrap(), backed_bytes);
+    assert!(!backing.contains(&expected_a).unwrap());
+    assert!(!backing.contains(&expected_b).unwrap());
+}
+
+#[test]
+fn put_batch_reports_lowest_indexed_invalid_item_without_partial_staging() {
+    let backing = MemoryStore::new(HashAlgorithm::Sha384);
+    let overlay = ScanOverlayStore::new(&backing, HashAlgorithm::Sha384);
+
+    let valid_a = encoded_chunk(&vec![0x33u8; 40 * 1024]);
+    let valid_b = encoded_chunk(&vec![0x44u8; 40 * 1024]);
+    // Two distinct invalid inputs so we can verify the lowest-indexed error wins.
+    let invalid_first: &[u8] = b"";
+    let invalid_second: &[u8] = b"not-canonical-object-bytes";
+    let expected_first_err = format!("{:?}", overlay.put(invalid_first).unwrap_err());
+    let expected_second_err = format!("{:?}", overlay.put(invalid_second).unwrap_err());
+    assert_ne!(expected_first_err, expected_second_err);
+
+    let err = overlay
+        .put_batch(&[
+            valid_a.as_slice(),
+            invalid_first,
+            valid_b.as_slice(),
+            invalid_second,
+        ])
+        .unwrap_err();
+    assert!(matches!(err, KernelError::Decode(_)), "got {err:?}");
+    assert_eq!(format!("{err:?}"), expected_first_err);
+    assert!(
+        overlay.state.borrow().written.is_empty(),
+        "failed put_batch must not stage any objects"
+    );
+
+    // Reverse order of the two invalid items to confirm index 1 still wins.
+    let err2 = overlay
+        .put_batch(&[
+            valid_a.as_slice(),
+            invalid_second,
+            valid_b.as_slice(),
+            invalid_first,
+        ])
+        .unwrap_err();
+    assert!(matches!(err2, KernelError::Decode(_)), "got {err2:?}");
+    assert_eq!(format!("{err2:?}"), expected_second_err);
+    assert!(overlay.state.borrow().written.is_empty());
+}
+
+#[test]
+fn put_batch_spills_past_budget_and_persist_hints_include_spilled_bytes() {
+    let backing = MemoryStore::new(HashAlgorithm::Sha384);
+    let backed_bytes = encoded_chunk(&vec![0x99u8; 256]);
+    let backed_id = backing.put(&backed_bytes).unwrap();
+
+    // Budget holds the first 1024-byte object in memory and forces subsequent
+    // objects to spill to disk.
+    let obj_mem = encoded_chunk(&vec![0x01u8; 512]);
+    let obj_spill_1 = encoded_chunk(&vec![0x02u8; 36 * 1024]);
+    let obj_spill_2 = encoded_chunk(&vec![0x03u8; 36 * 1024]);
+    let budget = obj_mem.len() + 64;
+
+    let overlay = ScanOverlayStore::with_memory_budget(&backing, HashAlgorithm::Sha384, budget);
+    let ids = overlay
+        .put_batch(&[
+            obj_mem.as_slice(),
+            backed_bytes.as_slice(),
+            obj_spill_1.as_slice(),
+            obj_spill_2.as_slice(),
+            obj_spill_1.as_slice(),
+        ])
+        .unwrap();
+
+    let id_mem = ObjectId::of_encoded(HashAlgorithm::Sha384, &obj_mem);
+    let id_spill_1 = ObjectId::of_encoded(HashAlgorithm::Sha384, &obj_spill_1);
+    let id_spill_2 = ObjectId::of_encoded(HashAlgorithm::Sha384, &obj_spill_2);
+    assert_eq!(
+        ids,
+        vec![
+            id_mem.clone(),
+            backed_id.clone(),
+            id_spill_1.clone(),
+            id_spill_2.clone(),
+            id_spill_1.clone(),
+        ]
+    );
+
+    {
+        let state = overlay.state.borrow();
+        assert!(state.spill_dir.is_some());
+        assert_eq!(state.written.len(), 3);
+        assert!(matches!(
+            state.written.get(&id_mem),
+            Some(StagedObject::InMemory(_))
+        ));
+        assert!(matches!(
+            state.written.get(&id_spill_1),
+            Some(StagedObject::Spilled { len, .. }) if *len == obj_spill_1.len() as u64
+        ));
+        assert!(matches!(
+            state.written.get(&id_spill_2),
+            Some(StagedObject::Spilled { len, .. }) if *len == obj_spill_2.len() as u64
+        ));
+    }
+
+    assert_eq!(overlay.get(&id_mem).unwrap(), obj_mem);
+    assert_eq!(overlay.get(&id_spill_1).unwrap(), obj_spill_1);
+    assert_eq!(overlay.get(&id_spill_2).unwrap(), obj_spill_2);
+
+    let expected_total_bytes = (obj_mem.len() + obj_spill_1.len() + obj_spill_2.len()) as u64;
+
+    // `ScanOverlayStore::persist_into` passes combined in-memory + spilled bytes.
+    let target = BatchSpyStore::new(HashAlgorithm::Sha384);
+    overlay.persist_into(&target).unwrap();
+    assert_eq!(*target.hints.borrow(), vec![(3, expected_total_bytes)]);
+    assert_eq!(target.get(&id_mem).unwrap(), obj_mem);
+    assert_eq!(target.get(&id_spill_1).unwrap(), obj_spill_1);
+    assert_eq!(target.get(&id_spill_2).unwrap(), obj_spill_2);
+
+    // `DetachedOverlay::persist_into` also passes combined in-memory + spilled bytes.
+    let spill_path = overlay
+        .state
+        .borrow()
+        .spill_dir
+        .as_ref()
+        .unwrap()
+        .path()
+        .to_path_buf();
+    let detached = overlay.into_detached();
+    let detached_target = BatchSpyStore::new(HashAlgorithm::Sha384);
+    detached.persist_into(&detached_target).unwrap();
+    assert_eq!(
+        *detached_target.hints.borrow(),
+        vec![(3, expected_total_bytes)]
+    );
+    assert_eq!(detached_target.get(&id_mem).unwrap(), obj_mem);
+    assert_eq!(detached_target.get(&id_spill_1).unwrap(), obj_spill_1);
+    assert_eq!(detached_target.get(&id_spill_2).unwrap(), obj_spill_2);
+
+    drop(detached);
+    assert!(!spill_path.exists());
 }

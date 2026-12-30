@@ -6,6 +6,10 @@ use pqvcs_cli_core::error::CliError;
 use pqvcs_kernel::chunk::{read_file, store_file_reader_with_prefix};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
+use pqvcs_kernel::object::check_object;
+use pqvcs_kernel::store::{
+    check_object_len, object_too_large, try_map_parallel_with_bytes, PreparedObject,
+};
 use pqvcs_kernel::KernelError;
 
 use crate::wc::conflict;
@@ -15,7 +19,8 @@ use super::helpers::{ReusableBufReader, READ_BUF_CAPACITY};
 use super::parallel::{DirResult, WalkEvent};
 use super::Scan;
 
-/// Maximum number of small-file blobs accumulated before flushing via `put_batch`.
+/// Maximum number of small-file blobs accumulated before flushing via
+/// `put_prepared_batch`.
 pub(super) const SMALL_BATCH_MAX_FILES: usize = 64;
 
 /// Soft byte cap on encoded small-file blob buffers held in RAM before flushing.
@@ -113,7 +118,7 @@ pub(super) struct FileOutcome<'a> {
 }
 
 /// One small file already read into a canonical pre-prefixed `Blob` buffer,
-/// waiting to be staged in `ObjectStore::put_batch`.
+/// waiting to be hashed and staged in `ObjectStore::put_prepared_batch`.
 pub(super) struct PendingSmallFile<'a> {
     pub(super) encoded: Vec<u8>,
     pub(super) outcome: FileOutcome<'a>,
@@ -195,10 +200,23 @@ impl<'a> Scan<'a> {
             return Ok(());
         }
         let items = std::mem::take(&mut self.small_batch);
-        self.small_batch_bytes = 0;
-        let refs: Vec<&[u8]> = items.iter().map(|item| item.encoded.as_slice()).collect();
-        let ids = self.batch.put_batch(&refs)?;
-        if ids.len() != items.len() {
+        let total_bytes = std::mem::take(&mut self.small_batch_bytes);
+        let alg = self.alg;
+        let computed_ids = try_map_parallel_with_bytes(&items, total_bytes, |item| {
+            let bytes = item.encoded.as_slice();
+            let len = u64::try_from(bytes.len()).map_err(|_| object_too_large())?;
+            check_object_len(len)?;
+            check_object(bytes)?;
+            Ok(ObjectId::of_encoded(alg, bytes))
+        })?;
+        let mut prepared = Vec::with_capacity(items.len());
+        let mut outcomes = Vec::with_capacity(items.len());
+        for (item, id) in items.into_iter().zip(computed_ids) {
+            prepared.push(PreparedObject::new_validated(id, item.encoded));
+            outcomes.push(item.outcome);
+        }
+        let ids = self.batch.put_prepared_batch(prepared)?;
+        if ids.len() != outcomes.len() {
             return Err(KernelError::InvalidParams(
                 "the store returned a different number of object IDs than requested",
             )
@@ -212,8 +230,8 @@ impl<'a> Scan<'a> {
                 .into());
             }
         }
-        for (item, id) in items.into_iter().zip(ids) {
-            self.apply_file_outcome(item.outcome, id)?;
+        for (outcome, id) in outcomes.into_iter().zip(ids) {
+            self.apply_file_outcome(outcome, id)?;
         }
         Ok(())
     }
