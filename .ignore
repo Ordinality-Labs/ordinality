@@ -77,6 +77,19 @@ crates/pqvcs-nextest-adapter-common/
 crates/pqvcs-m8-production-adapter/
 crates/pqvcs-m8-production-service/
 crates/pqvcs-test-git-shim/
+crates/pqvcs-server-governance/
+crates/pqvcs-server-admission/
+crates/pqvcs-server-hosted-lifecycle/
+crates/pqvcs-server-ops-workflows/
+crates/pqvcs-build-firewall/
+crates/pqvcs-server-proofs-aux/
+crates/pqvcs-server-hosted-types/
+crates/pqvcs-server-concealment/
+crates/pqvcs-primitive-boundary/
+crates/pqvcs-sign-assets/
+crates/pqvcs-server-ops/
+crates/pqvcs-server-proofs/
+crates/pqvcs-server-hosted/
 
 # Exclude test directories, test-support crates, and standalone test files (pass --no-ignore to search tests).
 crates/*/tests/**
@@ -103,15 +116,8 @@ scripts/automation/harness_helpers.py
 docs/harness_common.py
 **/*.test.ts
 **/*.spec.ts
-**/tests_*.rs
-**/test_*.rs
-**/*_bench.rs
-**/*_harness.rs
-**/*_fixtures.rs
 **/*_oracle.rs
-**/*-test.sh
 **/*_fixtures.py
-docs/harness_common.py
 **/harness_helpers.py
 
 # Exclude static site binary media, icon assets, and generated Worker bundles while keeping HTML/CSS/JS sources searchable.
