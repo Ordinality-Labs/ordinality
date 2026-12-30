@@ -1,15 +1,14 @@
 //! Monorepo sync helpers: opt-in LFS/submodule auto-sync after `ord switch` /
 //! `ord pull`, and batched in-cone `GitPromisorRef` hydration for checkout.
 
-use std::collections::HashSet;
 use std::ffi::OsStr;
 
 use clap::{Args, Subcommand};
 use pqvcs_cli_git::git::config::{find_and_read, find_and_read_read_only, FoundGitConfig};
-use pqvcs_cli_git::git::index::sparse_paths;
 use pqvcs_cli_git::git::promisor::{
     collect_promisor_entries_in_tree, hydrate_promisor_entries, rewrite_tree_with_replacements,
 };
+use pqvcs_cli_git::git::sparse_match::SparseCheckoutMatcher;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -173,12 +172,24 @@ pub(crate) fn hydrate_in_cone_promisor_tree(
     if !cfg.is_partial_clone() {
         return Ok(tree_id.clone());
     }
-    let skip_worktree: HashSet<Vec<u8>> = sparse_paths(&git, &cfg)?.into_iter().collect();
-    let entries =
-        collect_promisor_entries_in_tree(store, tree_id, |path| !skip_worktree.contains(path))?;
+    let matcher = SparseCheckoutMatcher::load(&git, &cfg)?;
+    let entries = collect_promisor_entries_in_tree(store, tree_id, |path| matcher.matches(path))?;
     if entries.is_empty() {
         return Ok(tree_id.clone());
     }
     let replacements = hydrate_promisor_entries(repo, store, &git, &cfg, Some(tree_id), &entries)?;
     rewrite_tree_with_replacements(store, tree_id, &replacements)
+}
+
+pub(crate) fn trees_eq(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    old: &ObjectId,
+    new: &ObjectId,
+) -> Result<bool, CliError> {
+    pqvcs_cli_git::git::promisor::trees_promisor_equivalent(repo, store, old, new)
+}
+
+pub(crate) fn wc_trees_eq(repo: &Repo, old: &ObjectId, new: &ObjectId) -> Result<bool, CliError> {
+    trees_eq(repo, repo.store(), old, new)
 }
