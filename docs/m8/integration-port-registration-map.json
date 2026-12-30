@@ -48,8 +48,8 @@
         "path": "Cargo.lock",
         "role": "lockfile",
         "required": true,
-        "bytes": 58581,
-        "sha384": "sha384:fc9ef6c8947fe1833b9fb11ac1cd820a9d49559691f8dad9377a59d820169292e5252033d5199c43191a65ea24da0bbb",
+        "bytes": 58566,
+        "sha384": "sha384:291898fe450c1b8f5e16fc9dc952a67d2dada72cdd8fb2714f2c9bece7fae9c67db52fc456c132227faa1a12b5bf3cc8",
         "notes": "locked dependency resolution; any mutation requires integrator review"
       },
       {
@@ -564,8 +564,8 @@
         "path": "crates/pqvcs-server-sim-test-support/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 1349,
-        "sha384": "sha384:ebe85a33d8ca9018dcbe71b3cd7e096de89d7473d43b36082d7a9662b1d211660624bf326b5a39c88abddf2f59ebbad2",
+        "bytes": 1321,
+        "sha384": "sha384:50fd2db12f19827b7dd297d36d6e036c5f98ee663554d53ad9fdc4f85152446ac5ad92c856acf1f2aed0fe036a7f71c1",
         "notes": "integrator-owned manifest for pqvcs-server-sim-test-support"
       },
       {
@@ -696,8 +696,8 @@
       "registryPackageCount": 186,
       "pin": {
         "path": "Cargo.lock",
-        "bytes": 58581,
-        "sha384": "sha384:fc9ef6c8947fe1833b9fb11ac1cd820a9d49559691f8dad9377a59d820169292e5252033d5199c43191a65ea24da0bbb"
+        "bytes": 58566,
+        "sha384": "sha384:291898fe450c1b8f5e16fc9dc952a67d2dada72cdd8fb2714f2c9bece7fae9c67db52fc456c132227faa1a12b5bf3cc8"
       }
     },
     "workspaceManifest": {
@@ -1343,15 +1343,15 @@
       "definitionPins": [
         {
           "path": "crates/pqvcs-hosted-net/src/lib.rs",
-          "bytes": 73202,
-          "sha384": "sha384:85f12c422cb3a8ba7b20f14a1db6050f6da92d0b93fd53e8cc46d9d18bc07c1679d6783f49f89c8346d26cabcc1af91e"
+          "bytes": 73190,
+          "sha384": "sha384:8695a2c9a2e329043106a45772b2252931ceed3a9e3287b145291aade40442304d06791f3b1952924fe264fbccf24e1d"
         }
       ],
       "implementationPins": [
         {
           "path": "crates/pqvcs-hosted-net/src/lib.rs",
-          "bytes": 73202,
-          "sha384": "sha384:85f12c422cb3a8ba7b20f14a1db6050f6da92d0b93fd53e8cc46d9d18bc07c1679d6783f49f89c8346d26cabcc1af91e"
+          "bytes": 73190,
+          "sha384": "sha384:8695a2c9a2e329043106a45772b2252931ceed3a9e3287b145291aade40442304d06791f3b1952924fe264fbccf24e1d"
         }
       ],
       "absentSymbols": []

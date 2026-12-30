@@ -337,7 +337,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             # 6. CLI drawer logs all five families & executes commands directly
             page.locator("#toggle-cli-btn").click()
             _assert_cli_logged(page, "ord bisect start")
-            _assert_cli_logged(page, "ord sparse set")
+            _assert_cli_logged(page, "ord git sparse set")
             _assert_cli_logged(page, "ord stash push")
             _assert_cli_logged(page, "ord shelve push")
             _assert_cli_logged(page, "ord workspace list")
