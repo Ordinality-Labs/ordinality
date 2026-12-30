@@ -77,6 +77,7 @@ crates/pqvcs-nextest-adapter-common/
 crates/pqvcs-m8-production-adapter/
 crates/pqvcs-m8-production-service/
 crates/pqvcs-test-git-shim/
+crates/pqvcs-build-firewall/
 crates/pqvcs-primitive-boundary/
 
 # Exclude test directories, test-support crates, benchmark examples, harnesses, fixtures, and standalone test files (pass --no-ignore to search tests).

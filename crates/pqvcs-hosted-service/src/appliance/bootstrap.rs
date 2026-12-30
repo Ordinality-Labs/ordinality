@@ -305,7 +305,6 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
                 Profile::Strict,
             )?;
             let now_ms = current_time_ms();
-            let issued_at_ms = now_ms.min(DEFAULT_TRUSTED_TIME_LO_MS);
             let expires_at_ms = now_ms
                 .max(DEFAULT_TRUSTED_TIME_HI_MS)
                 .saturating_add(DEFAULT_PILOT_VALIDITY_MS);
@@ -314,10 +313,11 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
                 tier: LicenseTier::EnterprisePilot,
                 max_seats: 25,
                 max_repos: 25,
-                issued_at_ms,
+                issued_at_ms: now_ms.min(DEFAULT_TRUSTED_TIME_LO_MS),
                 expires_at_ms,
                 grace_window_ms: DEFAULT_GRACE_WINDOW_MS,
                 entitlements: EnterpriseEntitlement::all_set(),
+                extra_quotas: std::collections::BTreeMap::new(),
             };
             let signed_license =
                 SignedApplianceLicense::sign(license_payload, &license_issuer_pair)

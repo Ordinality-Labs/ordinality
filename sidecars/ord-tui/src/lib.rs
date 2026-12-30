@@ -9,6 +9,7 @@ pub mod app_mutations;
 mod app_nav;
 pub mod app_ops;
 mod app_ops_worker;
+mod app_overlays;
 mod app_remote;
 mod app_worker;
 pub mod cli;
@@ -30,6 +31,7 @@ mod model_workspaces;
 pub mod sanitize;
 #[cfg(test)]
 mod sanitize_tests;
+pub mod terminal;
 pub mod ui;
 mod ui_blame;
 mod ui_conflicts;
