@@ -4,9 +4,11 @@ import { OrdClient } from "./ordClient";
 import { BlameData, BlameLine, BlameProvenance } from "./types";
 
 interface CachedBlame {
-  version: number;
+  snapshotId: number;
   data: BlameData;
 }
+
+const SELECTION_DEBOUNCE_MS = 50;
 
 type GutterBucket =
   | "human-trusted"
@@ -43,7 +45,7 @@ const GUTTER_SPECS: Record<GutterBucket, GutterBadgeSpec> = {
     themeColorId: "charts.blue",
   },
   untrusted: {
-    letter: "?",
+    letter: "U",
     lightFill: "#9a6700",
     darkFill: "#d29922",
     lightText: "#ffffff",
@@ -150,7 +152,13 @@ export class InlineBlameController
   private readonly getRepoRootForUri: (uri?: vscode.Uri) => string | undefined;
   private readonly getClient: (repoRoot?: string) => OrdClient | undefined;
   private readonly cache = new Map<string, CachedBlame>();
-  private readonly inflight = new Map<string, Promise<BlameData | undefined>>();
+  private readonly inflight = new Map<string, Promise<CachedBlame | undefined>>();
+  private readonly keyInvalidationGen = new Map<string, number>();
+  private readonly selectionTimers = new Map<vscode.TextEditor, ReturnType<typeof setTimeout>>();
+  private appliedGutterSnapshot = new WeakMap<vscode.TextEditor, CachedBlame>();
+  private cacheGeneration = 0;
+  private globalInvalidationGen = 0;
+  private nextSnapshotId = 0;
   private readonly disposables: vscode.Disposable[] = [];
   private readonly decorationType?: vscode.TextEditorDecorationType;
   private readonly gutterDecorationTypes = new Map<
@@ -234,10 +242,24 @@ export class InlineBlameController
       );
     }
 
+    if (typeof vscodeApi.window.onDidChangeVisibleTextEditors === "function") {
+      this.disposables.push(
+        vscodeApi.window.onDidChangeVisibleTextEditors((editors) => {
+          if (this.disposed || (!this.enabled && !this.gutterEnabled)) {
+            return;
+          }
+          const targets = Array.isArray(editors) ? editors : this.getTargetEditors();
+          for (const editor of targets) {
+            void this.updateEditor(editor);
+          }
+        })
+      );
+    }
+
     if (typeof vscodeApi.window.onDidChangeTextEditorSelection === "function") {
       this.disposables.push(
         vscodeApi.window.onDidChangeTextEditorSelection((event) => {
-          void this.updateEditor(event.textEditor);
+          this.scheduleSelectionUpdate(event.textEditor);
         })
       );
     }
@@ -246,9 +268,14 @@ export class InlineBlameController
       this.disposables.push(
         vscodeApi.workspace.onDidSaveTextDocument((doc) => {
           this.invalidateDocument(doc.uri);
-          const active = this.vscodeApi.window.activeTextEditor;
-          if (active && active.document.uri.fsPath === doc.uri.fsPath) {
-            void this.updateEditor(active);
+          if (this.disposed || (!this.enabled && !this.gutterEnabled)) {
+            return;
+          }
+          const savedKey = this.cacheKey(doc.uri);
+          for (const editor of this.getTargetEditors()) {
+            if (editor.document?.uri && this.cacheKey(editor.document.uri) === savedKey) {
+              void this.updateEditor(editor);
+            }
           }
         })
       );
@@ -283,8 +310,10 @@ export class InlineBlameController
       );
     }
 
-    if ((this.enabled || this.gutterEnabled) && vscodeApi.window.activeTextEditor) {
-      void this.updateEditor(vscodeApi.window.activeTextEditor);
+    if (this.enabled || this.gutterEnabled) {
+      for (const editor of this.getTargetEditors()) {
+        void this.updateEditor(editor);
+      }
     }
   }
 
@@ -320,6 +349,7 @@ export class InlineBlameController
     this.enabled = enabled;
     const editors = this.getTargetEditors();
     if (!enabled) {
+      this.clearSelectionTimers();
       for (const editor of editors) {
         this.clearInlineDecoration(editor);
         if (!this.gutterEnabled) {
@@ -357,16 +387,58 @@ export class InlineBlameController
 
   public invalidateDocument(uri: vscode.Uri): void {
     const key = this.cacheKey(uri);
+    this.cacheGeneration += 1;
+    this.keyInvalidationGen.set(key, this.cacheGeneration);
     this.cache.delete(key);
     this.inflight.delete(key);
   }
 
   public invalidateAll(): void {
+    this.cacheGeneration += 1;
+    this.globalInvalidationGen = this.cacheGeneration;
+    this.keyInvalidationGen.clear();
     this.cache.clear();
     this.inflight.clear();
-    if (this.enabled || this.gutterEnabled) {
-      void this.updateEditor(this.vscodeApi.window.activeTextEditor);
+    if (this.disposed) {
+      return;
     }
+    if (this.enabled || this.gutterEnabled) {
+      for (const editor of this.getTargetEditors()) {
+        void this.updateEditor(editor);
+      }
+    }
+  }
+
+  private isKeyInvalidatedSince(key: string, gen: number): boolean {
+    return this.globalInvalidationGen > gen || (this.keyInvalidationGen.get(key) ?? 0) > gen;
+  }
+
+  private clearSelectionTimers(): void {
+    for (const timer of this.selectionTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.selectionTimers.clear();
+  }
+
+  private scheduleSelectionUpdate(editor?: vscode.TextEditor): void {
+    if (this.disposed || !this.enabled || !editor || !this.vscodeApi.workspace.isTrusted) {
+      return;
+    }
+    const doc = editor.document;
+    if (!doc?.uri || doc.uri.scheme !== "file" || !doc.uri.fsPath) {
+      return;
+    }
+    const existing = this.selectionTimers.get(editor);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+    }
+    const timer = setTimeout(() => {
+      this.selectionTimers.delete(editor);
+      if (!this.disposed && this.enabled) {
+        void this.updateInlineForEditor(editor);
+      }
+    }, SELECTION_DEBOUNCE_MS);
+    this.selectionTimers.set(editor, timer);
   }
 
   private clearInlineDecoration(editor?: vscode.TextEditor): void {
@@ -376,7 +448,11 @@ export class InlineBlameController
   }
 
   private clearGutterDecorations(editor?: vscode.TextEditor): void {
-    if (!editor || typeof editor.setDecorations !== "function") {
+    if (!editor) {
+      return;
+    }
+    this.appliedGutterSnapshot.delete(editor);
+    if (typeof editor.setDecorations !== "function") {
       return;
     }
     for (const gutterType of this.gutterDecorationTypes.values()) {
@@ -405,17 +481,22 @@ export class InlineBlameController
 
   private applyGutterDecorations(
     editor: vscode.TextEditor,
-    blame: BlameData
+    snapshot: CachedBlame
   ): void {
     if (!this.gutterEnabled) {
-      this.clearGutterDecorations(editor);
+      if (this.appliedGutterSnapshot.has(editor)) {
+        this.clearGutterDecorations(editor);
+      }
+      return;
+    }
+    if (this.appliedGutterSnapshot.get(editor) === snapshot) {
       return;
     }
     const grouped = new Map<GutterBucket, vscode.DecorationOptions[]>();
     for (const bucket of this.gutterDecorationTypes.keys()) {
       grouped.set(bucket, []);
     }
-    for (const lineInfo of blame.lines) {
+    for (const lineInfo of snapshot.data.lines) {
       const bucket = classifyGutterBucket(lineInfo.provenance);
       if (!bucket) {
         continue;
@@ -429,36 +510,18 @@ export class InlineBlameController
       const entries = grouped.get(bucket) ?? [];
       editor.setDecorations(gutterType, entries);
     }
+    this.appliedGutterSnapshot.set(editor, snapshot);
   }
 
-  public async updateEditor(editor?: vscode.TextEditor): Promise<void> {
-    if (this.disposed || !editor || !this.decorationType) {
-      return;
-    }
-    if ((!this.enabled && !this.gutterEnabled) || !this.vscodeApi.workspace.isTrusted) {
-      this.clearEditor(editor);
-      return;
-    }
-    const doc = editor.document;
-    if (!doc?.uri || doc.uri.scheme !== "file" || !doc.uri.fsPath) {
-      this.clearEditor(editor);
-      return;
-    }
-    const blame = await this.getBlameForDocument(doc);
-    if (this.disposed || (!this.enabled && !this.gutterEnabled) || !blame) {
-      this.clearEditor(editor);
-      return;
-    }
-
-    // Apply gutter badges across all attributed lines first, then apply or clear
-    // active-line ghost text last.
-    this.applyGutterDecorations(editor, blame);
-
-    if (!this.enabled) {
+  private applyInlineDecoration(
+    editor: vscode.TextEditor,
+    blame: BlameData
+  ): void {
+    if (!this.decorationType || !this.enabled) {
       this.clearInlineDecoration(editor);
       return;
     }
-
+    const doc = editor.document;
     const activeLine = editor.selection?.active?.line ?? 0;
     const lineInfo = this.findLine(blame, activeLine + 1);
     if (!lineInfo) {
@@ -484,13 +547,65 @@ export class InlineBlameController
     ]);
   }
 
+  private async updateInlineForEditor(editor?: vscode.TextEditor): Promise<void> {
+    if (this.disposed || !editor || !this.decorationType || !this.enabled || !this.vscodeApi.workspace.isTrusted) {
+      return;
+    }
+    const doc = editor.document;
+    if (!doc?.uri || doc.uri.scheme !== "file" || !doc.uri.fsPath) {
+      this.clearInlineDecoration(editor);
+      return;
+    }
+    const key = this.cacheKey(doc.uri);
+    const requestGen = this.cacheGeneration;
+    const snapshot = await this.getBlameSnapshotForDocument(doc);
+    if (this.disposed || !this.enabled || this.isKeyInvalidatedSince(key, requestGen)) {
+      return;
+    }
+    if (!snapshot) {
+      this.clearInlineDecoration(editor);
+      return;
+    }
+    this.applyInlineDecoration(editor, snapshot.data);
+  }
+
+  public async updateEditor(editor?: vscode.TextEditor): Promise<void> {
+    if (this.disposed || !editor || !this.decorationType) {
+      return;
+    }
+    if ((!this.enabled && !this.gutterEnabled) || !this.vscodeApi.workspace.isTrusted) {
+      this.clearEditor(editor);
+      return;
+    }
+    const doc = editor.document;
+    if (!doc?.uri || doc.uri.scheme !== "file" || !doc.uri.fsPath) {
+      this.clearEditor(editor);
+      return;
+    }
+    const key = this.cacheKey(doc.uri);
+    const requestGen = this.cacheGeneration;
+    const snapshot = await this.getBlameSnapshotForDocument(doc);
+    if (this.disposed || this.isKeyInvalidatedSince(key, requestGen)) {
+      return;
+    }
+    if ((!this.enabled && !this.gutterEnabled) || !snapshot) {
+      this.clearEditor(editor);
+      return;
+    }
+
+    // Apply gutter badges across all attributed lines when snapshot/mode changed,
+    // then apply or clear active-line ghost text independently.
+    this.applyGutterDecorations(editor, snapshot);
+    this.applyInlineDecoration(editor, snapshot.data);
+  }
+
   public async provideHover(
     document: vscode.TextDocument,
     position: vscode.Position
   ): Promise<vscode.Hover | undefined> {
     if (
       this.disposed ||
-      !this.enabled ||
+      (!this.enabled && !this.gutterEnabled) ||
       !this.vscodeApi.workspace.isTrusted ||
       document.uri.scheme !== "file"
     ) {
@@ -576,6 +691,13 @@ export class InlineBlameController
   private async getBlameForDocument(
     doc: vscode.TextDocument
   ): Promise<BlameData | undefined> {
+    const snapshot = await this.getBlameSnapshotForDocument(doc);
+    return snapshot?.data;
+  }
+
+  private async getBlameSnapshotForDocument(
+    doc: vscode.TextDocument
+  ): Promise<CachedBlame | undefined> {
     if (!this.vscodeApi.workspace.isTrusted) {
       return undefined;
     }
@@ -588,10 +710,9 @@ export class InlineBlameController
       return undefined;
     }
     const key = this.cacheKey(doc.uri);
-    const version = doc.version ?? 0;
     const cached = this.cache.get(key);
-    if (cached && cached.version === version) {
-      return cached.data;
+    if (cached) {
+      return cached;
     }
 
     const existing = this.inflight.get(key);
@@ -604,17 +725,26 @@ export class InlineBlameController
       return undefined;
     }
 
-    const promise = client
+    const startGen = this.cacheGeneration;
+    let promise: Promise<CachedBlame | undefined>;
+    promise = client
       .blame(relPath)
       .then((data) => {
-        if (!this.disposed) {
-          this.cache.set(key, { version, data });
+        if (this.disposed || this.isKeyInvalidatedSince(key, startGen)) {
+          return undefined;
         }
-        return data;
+        const snapshot: CachedBlame = {
+          snapshotId: ++this.nextSnapshotId,
+          data,
+        };
+        this.cache.set(key, snapshot);
+        return snapshot;
       })
       .catch(() => undefined)
       .finally(() => {
-        this.inflight.delete(key);
+        if (this.inflight.get(key) === promise) {
+          this.inflight.delete(key);
+        }
       });
 
     this.inflight.set(key, promise);
@@ -631,11 +761,14 @@ export class InlineBlameController
 
   public dispose(): void {
     this.disposed = true;
+    this.clearSelectionTimers();
     for (const editor of this.getTargetEditors()) {
       this.clearEditor(editor);
     }
     this.cache.clear();
     this.inflight.clear();
+    this.keyInvalidationGen.clear();
+    this.appliedGutterSnapshot = new WeakMap();
     for (const d of this.disposables) {
       d.dispose();
     }
