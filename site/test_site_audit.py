@@ -265,6 +265,117 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("result" in e for e in errors), errors)
             self.assertTrue(any("non-JSON command must have json: null" in e for e in errors), errors)
 
+    def test_status_and_honesty_covers_site_js(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            site_js = site_copy / "site.js"
+            site_js.write_text(
+                site_js.read_text(encoding="utf-8") + "\n// 1.0 format approved\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_status_and_honesty(site_copy)
+            self.assertTrue(any("site/site.js" in e and "1.0 format approval" in e for e in errors), errors)
+
+    def test_cli_sandbox_parity_passes_on_repo(self) -> None:
+        errors = site_audit.audit_cli_sandbox_parity(site_audit.SITE_DIR, site_audit.REPO_ROOT)
+        self.assertEqual(errors, [])
+
+    def test_rejects_schema_version_and_result_in_sandbox(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            try_html = site_copy / "try.html"
+            try_html.write_text(
+                try_html.read_text(encoding="utf-8").replace(
+                    "{{try_init_json}}",
+                    '{"schema_version": "ordinality.cli.v1", "command": "init", "ok": true, "result": {}}',
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            fixtures_path = site_copy / "try-fixtures.generated.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures["status"]["json"] = {
+                "schema_version": "ordinality.cli.v1",
+                "command": "status",
+                "ok": True,
+                "result": {},
+            }
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
+            self.assertTrue(any("site/try.html" in e and "schema_version" in e for e in errors), errors)
+            self.assertTrue(any("site/try.html" in e and "'result'" in e for e in errors), errors)
+            self.assertTrue(any("fixture 'status'" in e and "schema_version" in e for e in errors), errors)
+            self.assertTrue(any("fixture 'status'" in e and "'result'" in e for e in errors), errors)
+
+    def test_rejects_fabricated_flags_in_sandbox(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fixtures_path = site_copy / "try-fixtures.generated.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures["proof-warrant"]["diff"] = (
+                "Usage: ord proof warrant --run <RUN_ID> --allow <glob> --out allowed.acw"
+            )
+            fixtures["proof-protect"]["diff"] = (
+                "Usage: ord proof protect --bundle change.ocp --out protected.ocp"
+            )
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
+            self.assertTrue(any("fixture 'proof-warrant'" in e and "'--allow'" in e for e in errors), errors)
+            self.assertTrue(any("fixture 'proof-warrant'" in e and "'--out'" in e for e in errors), errors)
+            self.assertTrue(any("fixture 'proof-protect'" in e and "'--bundle'" in e for e in errors), errors)
+
+    def test_rejects_invalid_refs_ord_namespace_in_sandbox(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fixtures_path = site_copy / "try-fixtures.generated.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures["git-mapping"]["diff"] += "\nrefs/ord/heads/main"
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
+            self.assertTrue(
+                any("fixture 'git-mapping'" in e and "refs/ord/heads/main" in e for e in errors),
+                errors,
+            )
+
+    def test_rejects_json_envelope_on_non_json_command(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fixtures_path = site_copy / "try-fixtures.generated.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures["agent"]["json"] = {
+                "schema": "ordinality.cli.v1",
+                "command": "agent",
+                "ok": True,
+                "data": {},
+            }
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
+            self.assertTrue(
+                any("fixture 'agent'" in e and "supports_json is false" in e for e in errors),
+                errors,
+            )
+
+    def test_rejects_invalid_config_key_and_version_field(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fixtures_path = site_copy / "try-fixtures.generated.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures["config"]["json"]["data"]["signature.profile"] = "composite-mldsa87-p384"
+            fixtures["version"]["json"]["data"].pop("commit", None)
+            fixtures["version"]["json"]["data"]["formats_frozen"] = False
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
+            self.assertTrue(any("fixture 'config'" in e and "signature.profile" in e for e in errors), errors)
+            self.assertTrue(any("fixture 'version'" in e and "commit" in e for e in errors), errors)
+            self.assertTrue(any("fixture 'version'" in e and "formats_frozen" in e for e in errors), errors)
+
+    def test_cli_sandbox_parity_reports_missing_rust_source_clearly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, Path(tmp))
+            self.assertTrue(any("proof_create.rs" in e and "proof-warrant" in e for e in errors), errors)
+            self.assertTrue(any("config.rs" in e and "config" in e for e in errors), errors)
+
     def test_rejects_404_missing_noindex_and_leaked_seo_tags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
