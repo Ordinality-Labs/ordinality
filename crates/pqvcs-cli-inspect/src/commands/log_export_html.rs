@@ -14,14 +14,18 @@ use std::fmt::Write as _;
 
 use pqvcs_kernel::hash::ObjectId;
 
-use super::log_export::{build_node_ids, build_run_clusters, ExportNode, RunCluster};
+use super::log_export::{build_node_ids, build_run_clusters, ExportMode, ExportNode, RunCluster};
 use super::log_graph::NodeKind;
 
 mod assets;
 #[cfg(test)]
+mod evolog_tests;
+mod payload;
+#[cfg(test)]
 mod tests;
 
 use assets::{CSS, JS};
+use payload::build_json_payload;
 
 const LANE_WIDTH: usize = 44;
 const ROW_HEIGHT: usize = 74;
@@ -39,7 +43,7 @@ fn lane_color_index(col: usize) -> usize {
     col.checked_rem(LANE_COLOR_COUNT).unwrap_or(0)
 }
 
-fn run_accent_index(cluster_idx: usize) -> usize {
+pub(super) fn run_accent_index(cluster_idx: usize) -> usize {
     cluster_idx.checked_rem(RUN_ACCENT_COUNT).unwrap_or(0)
 }
 
@@ -166,7 +170,7 @@ fn assign_lanes(nodes: &[ExportNode]) -> (Vec<usize>, usize) {
     (node_lanes, max_lanes.max(1))
 }
 
-fn kind_label(kind: NodeKind, has_conflict: bool) -> &'static str {
+pub(super) fn kind_label(kind: NodeKind, has_conflict: bool) -> &'static str {
     match kind {
         NodeKind::WorkingCopy if has_conflict => "Working copy (conflicted)",
         NodeKind::WorkingCopy => "Working copy",
@@ -176,7 +180,7 @@ fn kind_label(kind: NodeKind, has_conflict: bool) -> &'static str {
     }
 }
 
-fn kind_class(kind: NodeKind, has_conflict: bool) -> &'static str {
+pub(super) fn kind_class(kind: NodeKind, has_conflict: bool) -> &'static str {
     match kind {
         NodeKind::WorkingCopy if has_conflict => "conflicted",
         NodeKind::WorkingCopy => "working-copy",
@@ -186,11 +190,11 @@ fn kind_class(kind: NodeKind, has_conflict: bool) -> &'static str {
     }
 }
 
-fn node_center_x(col: usize) -> usize {
+pub(super) fn node_center_x(col: usize) -> usize {
     PAD_X.saturating_add(col.saturating_mul(LANE_WIDTH))
 }
 
-fn node_center_y(row: usize) -> usize {
+pub(super) fn node_center_y(row: usize) -> usize {
     PAD_Y.saturating_add(row.saturating_mul(ROW_HEIGHT))
 }
 
@@ -198,6 +202,18 @@ fn format_refs_summary(node: &ExportNode) -> String {
     let mut parts: Vec<String> = Vec::new();
     if node.has_conflict {
         parts.push("[conflict]".to_owned());
+    }
+    if let Some(op_type) = &node.op_type {
+        parts.push(format!("[{op_type}]"));
+    }
+    if let Some(op_tag) = &node.op_tag {
+        let is_dup = node
+            .op_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case(op_tag));
+        if !is_dup {
+            parts.push(format!("[{op_tag}]"));
+        }
     }
     for b in &node.branches {
         parts.push(format!("[{b}]"));
@@ -214,151 +230,8 @@ fn format_refs_summary(node: &ExportNode) -> String {
     parts.join(" ")
 }
 
-fn write_json_string_array(out: &mut String, items: &[String]) {
-    out.push('[');
-    for (idx, item) in items.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
-        out.push('"');
-        out.push_str(&escape_json_string(item));
-        out.push('"');
-    }
-    out.push(']');
-}
-
-fn build_json_payload(
-    nodes: &[ExportNode],
-    node_ids: &HashMap<ObjectId, String>,
-    index_by_id: &HashMap<&ObjectId, usize>,
-    clusters: &[RunCluster],
-    lanes: &[usize],
-    card_x: usize,
-) -> String {
-    let mut children_by_idx: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
-    for (idx, node) in nodes.iter().enumerate() {
-        for parent in &node.parents {
-            if let Some(&p_idx) = index_by_id.get(parent)
-                && let Some(children) = children_by_idx.get_mut(p_idx)
-            {
-                children.push(idx);
-            }
-        }
-    }
-
-    let mut out = String::from("{\"nodes\":[");
-    for (idx, node) in nodes.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
-        let dom_id = node_ids.get(&node.id).map_or("", String::as_str);
-        let col = lanes.get(idx).copied().unwrap_or(0);
-        let cx = node_center_x(col);
-        let cy = node_center_y(idx);
-        let center_x = cx.saturating_add(card_x.saturating_add(CARD_WIDTH)) / 2;
-        let _ = write!(
-            out,
-            "{{\"idx\":{idx},\"id\":\"{}\",\"x\":{center_x},\"y\":{cy},\"change\":\"{}\",\"rev\":\"{}\",\"kind\":\"{}\",\"kindClass\":\"{}\",\"hasConflict\":{},\"description\":\"{}\",\"signer\":\"{}\",\"timestamp\":\"{}\",\"runId\":",
-            escape_json_string(dom_id),
-            escape_json_string(&node.change_prefix),
-            escape_json_string(&node.rev_prefix),
-            escape_json_string(kind_label(node.kind, node.has_conflict)),
-            escape_json_string(kind_class(node.kind, node.has_conflict)),
-            node.has_conflict,
-            escape_json_string(&node.description),
-            escape_json_string(&node.signer),
-            escape_json_string(&node.timestamp),
-        );
-        match &node.run_id {
-            Some(run_id) => {
-                out.push('"');
-                out.push_str(&escape_json_string(run_id));
-                out.push('"');
-            }
-            None => out.push_str("null"),
-        }
-        out.push_str(",\"branches\":");
-        write_json_string_array(&mut out, &node.branches);
-        out.push_str(",\"tags\":");
-        write_json_string_array(&mut out, &node.tags);
-        out.push_str(",\"remotes\":");
-        write_json_string_array(&mut out, &node.remotes);
-        out.push_str(",\"parents\":[");
-        let mut first_parent = true;
-        for parent in &node.parents {
-            if let Some(&p_idx) = index_by_id.get(parent) {
-                if !first_parent {
-                    out.push(',');
-                }
-                first_parent = false;
-                let p_rev = nodes.get(p_idx).map_or("", |n| n.rev_prefix.as_str());
-                let p_change = nodes.get(p_idx).map_or("", |n| n.change_prefix.as_str());
-                let _ = write!(
-                    out,
-                    "{{\"idx\":{p_idx},\"change\":\"{}\",\"rev\":\"{}\"}}",
-                    escape_json_string(p_change),
-                    escape_json_string(p_rev)
-                );
-            }
-        }
-        out.push_str("],\"children\":[");
-        if let Some(children) = children_by_idx.get(idx) {
-            for (c_pos, &c_idx) in children.iter().enumerate() {
-                if c_pos > 0 {
-                    out.push(',');
-                }
-                let c_rev = nodes.get(c_idx).map_or("", |n| n.rev_prefix.as_str());
-                let c_change = nodes.get(c_idx).map_or("", |n| n.change_prefix.as_str());
-                let _ = write!(
-                    out,
-                    "{{\"idx\":{c_idx},\"change\":\"{}\",\"rev\":\"{}\"}}",
-                    escape_json_string(c_change),
-                    escape_json_string(c_rev)
-                );
-            }
-        }
-        out.push_str("],\"files\":[");
-        for (f_pos, file) in node.files.iter().enumerate() {
-            if f_pos > 0 {
-                out.push(',');
-            }
-            let _ = write!(
-                out,
-                "{{\"path\":\"{}\",\"status\":\"{}\",\"stat\":",
-                escape_json_string(&file.path),
-                escape_json_string(&file.status),
-            );
-            match &file.stat {
-                Some(stat) => {
-                    out.push('"');
-                    out.push_str(&escape_json_string(stat));
-                    out.push('"');
-                }
-                None => out.push_str("null"),
-            }
-            out.push('}');
-        }
-        let _ = write!(out, "],\"filesOverflow\":{}}}", node.files_overflow);
-    }
-    out.push_str("],\"runs\":[");
-    for (c_idx, cluster) in clusters.iter().enumerate() {
-        if c_idx > 0 {
-            out.push(',');
-        }
-        let accent_idx = run_accent_index(c_idx);
-        let _ = write!(
-            out,
-            "{{\"runId\":\"{}\",\"safeId\":\"{}\",\"count\":{},\"accent\":\"var(--run-accent-{accent_idx})\"}}",
-            escape_json_string(&cluster.run_id),
-            escape_json_string(&cluster.safe_id),
-            cluster.node_indices.len(),
-        );
-    }
-    out.push_str("]}");
-    out
-}
-
 fn render_svg(
+    mode: ExportMode,
     nodes: &[ExportNode],
     node_ids: &HashMap<ObjectId, String>,
     index_by_id: &HashMap<&ObjectId, usize>,
@@ -370,6 +243,10 @@ fn render_svg(
     let svg_height = PAD_Y
         .saturating_add(nodes.len().saturating_mul(ROW_HEIGHT))
         .saturating_add(36);
+    let svg_aria_label = match mode {
+        ExportMode::Log => "Ordinality revision DAG",
+        ExportMode::Evolog => "Ordinality evolution DAG",
+    };
 
     let mut run_accent_idx_by_id: HashMap<&str, usize> = HashMap::new();
     for (c_idx, cluster) in clusters.iter().enumerate() {
@@ -379,7 +256,7 @@ fn render_svg(
     let mut svg = String::new();
     let _ = writeln!(
         svg,
-        "<svg id=\"dag-svg\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {svg_width} {svg_height}\" width=\"{svg_width}\" height=\"{svg_height}\" role=\"group\" aria-label=\"Ordinality revision DAG\">"
+        "<svg id=\"dag-svg\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {svg_width} {svg_height}\" width=\"{svg_width}\" height=\"{svg_height}\" role=\"group\" aria-label=\"{svg_aria_label}\">"
     );
     svg.push_str("<g id=\"dag-canvas\">\n");
 
@@ -416,7 +293,8 @@ fn render_svg(
             .saturating_add(20)
             .max(120);
         let pill_x = frame_right.saturating_sub(pill_w).saturating_sub(10);
-        let pill_y = frame_y.saturating_sub(11);
+        let pill_y = frame_y.saturating_sub(12);
+        let escaped_pill_text = escape_html(&pill_text);
 
         let _ = writeln!(
             svg,
@@ -429,15 +307,19 @@ fn render_svg(
         );
         let _ = writeln!(
             svg,
-            "    <rect class=\"run-cluster-pill run-accent-{accent_idx}\" x=\"{pill_x}\" y=\"{pill_y}\" width=\"{pill_w}\" height=\"20\" rx=\"2\"/>"
+            "    <g class=\"run-cluster-pill run-accent-{accent_idx}\" data-run=\"{escaped_run}\" role=\"button\" tabindex=\"0\" aria-pressed=\"false\" aria-label=\"Filter by {escaped_pill_text}\">"
         );
         let _ = writeln!(
             svg,
-            "    <text class=\"run-cluster-pill-text\" x=\"{}\" y=\"{}\" font-size=\"11\" font-weight=\"600\" font-family=\"ui-monospace, SFMono-Regular, Menlo, Consolas, monospace\">{}</text>",
-            pill_x.saturating_add(10),
-            pill_y.saturating_add(14),
-            escape_html(&pill_text)
+            "      <rect class=\"run-cluster-pill-bg\" x=\"{pill_x}\" y=\"{pill_y}\" width=\"{pill_w}\" height=\"24\" rx=\"2\"/>"
         );
+        let _ = writeln!(
+            svg,
+            "      <text class=\"run-cluster-pill-text\" aria-hidden=\"true\" x=\"{}\" y=\"{}\" font-size=\"11\" font-weight=\"600\" font-family=\"ui-monospace, SFMono-Regular, Menlo, Consolas, monospace\">{escaped_pill_text}</text>",
+            pill_x.saturating_add(10),
+            pill_y.saturating_add(16),
+        );
+        svg.push_str("    </g>\n");
         svg.push_str("  </g>\n");
     }
     svg.push_str("</g>\n");
@@ -671,7 +553,14 @@ fn render_svg(
 /// Renders `nodes` (in topological order, children before parents) as a
 /// self-contained, offline HTML5 document with an inline SVG DAG, agent run
 /// clusters, pan/zoom controls, run filtering, and a node detail panel.
+#[cfg(test)]
 pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
+    render_html_with_mode(nodes, ExportMode::Log)
+}
+
+/// Renders `nodes` as a self-contained, offline HTML5 DAG viewer for the given
+/// [`ExportMode`] (`Log` or `Evolog`).
+pub(crate) fn render_html_with_mode(nodes: &[ExportNode], mode: ExportMode) -> String {
     let clusters = build_run_clusters(nodes);
     let conflict_count = nodes.iter().filter(|n| n.has_conflict).count();
     let has_working_copy = nodes.iter().any(|n| n.kind == NodeKind::WorkingCopy);
@@ -689,14 +578,26 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
     let mut out = String::from("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n");
     out.push_str("<meta charset=\"utf-8\">\n");
     out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
-    out.push_str("<title>Ordinality DAG Viewer</title>\n");
+    match mode {
+        ExportMode::Log => out.push_str("<title>Ordinality DAG Viewer</title>\n"),
+        ExportMode::Evolog => out.push_str("<title>Ordinality Evolution DAG Viewer</title>\n"),
+    }
     out.push_str("<style>");
     out.push_str(CSS);
     out.push_str("</style>\n</head>\n<body>\n");
 
     // Top bar.
     out.push_str("<header class=\"topbar\">\n");
-    out.push_str("  <div class=\"brand\"><h1 class=\"brand-title\">Ordinality DAG Viewer</h1>");
+    match mode {
+        ExportMode::Log => {
+            out.push_str(
+                "  <div class=\"brand\"><h1 class=\"brand-title\">Ordinality DAG Viewer</h1>",
+            );
+        }
+        ExportMode::Evolog => {
+            out.push_str("  <div class=\"brand\"><h1 class=\"brand-title\">Ordinality Evolution DAG Viewer</h1>");
+        }
+    }
     let _ = write!(
         out,
         "<span class=\"stats\">{} {rev_word} &middot; {} {run_word}</span>",
@@ -742,7 +643,7 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
     }
     out.push_str("    </select>\n");
     out.push_str(
-        "    <input id=\"search-input\" type=\"search\" placeholder=\"Search rev, ref, file, signer, description...\" title=\"Press / to focus search\" aria-label=\"Search revisions\">\n",
+        "    <input id=\"search-input\" type=\"search\" placeholder=\"Filter rev, ref, file, desc...\" title=\"Press / to focus search\" aria-label=\"Search revisions\">\n",
     );
     let _ = writeln!(
         out,
@@ -750,15 +651,17 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
         nodes.len(),
         nodes.len()
     );
-    out.push_str("    <button id=\"zoom-out\" type=\"button\" title=\"Zoom out (-)\" aria-label=\"Zoom out\">-</button>\n");
-    out.push_str("    <button id=\"zoom-reset\" type=\"button\" title=\"Reset zoom (0)\" aria-label=\"Reset zoom, 100%\"><span id=\"zoom-label\">100%</span></button>\n");
-    out.push_str("    <button id=\"zoom-in\" type=\"button\" title=\"Zoom in (+)\" aria-label=\"Zoom in\">+</button>\n");
-    out.push_str("    <button id=\"zoom-fit\" type=\"button\" title=\"Fit graph to viewport (f)\" aria-label=\"Fit graph to viewport\">Fit</button>\n");
+    out.push_str("    <div class=\"zoom-group\" role=\"group\" aria-label=\"Zoom controls\">\n");
+    out.push_str("      <button id=\"zoom-out\" type=\"button\" title=\"Zoom out (-)\" aria-label=\"Zoom out\">-</button>\n");
+    out.push_str("      <button id=\"zoom-reset\" type=\"button\" title=\"Reset zoom (0)\" aria-label=\"Reset zoom, 100%\"><span id=\"zoom-label\">100%</span></button>\n");
+    out.push_str("      <button id=\"zoom-in\" type=\"button\" title=\"Zoom in (+)\" aria-label=\"Zoom in\">+</button>\n");
+    out.push_str("      <button id=\"zoom-fit\" type=\"button\" title=\"Fit graph to viewport (f)\" aria-label=\"Fit graph to viewport\">Fit</button>\n");
+    out.push_str("    </div>\n");
     if has_working_copy {
         out.push_str("    <button id=\"jump-wc\" type=\"button\" title=\"Jump to working copy (@)\" aria-label=\"Jump to working copy\">@</button>\n");
     }
-    out.push_str("    <button id=\"shortcuts-toggle\" type=\"button\" title=\"Toggle single-key shortcuts\" aria-pressed=\"true\">Keys: On</button>\n");
-    out.push_str("    <button id=\"theme-toggle\" type=\"button\" title=\"Cycle theme (auto, light, dark)\" aria-label=\"Theme: Auto\">Theme: Auto</button>\n");
+    out.push_str("    <button id=\"shortcuts-toggle\" type=\"button\" title=\"Toggle single-key shortcuts\" aria-pressed=\"true\" aria-label=\"Single-key shortcuts: On\">Keys</button>\n");
+    out.push_str("    <button id=\"theme-toggle\" type=\"button\" title=\"Cycle theme (auto, light, dark)\" aria-label=\"Theme: Auto\">Theme</button>\n");
     out.push_str("    <button id=\"help-toggle\" type=\"button\" title=\"Keyboard shortcuts (?)\" aria-label=\"Keyboard shortcuts\" aria-expanded=\"false\" aria-controls=\"shortcut-guide\">?</button>\n");
     out.push_str("  </div>\n");
     out.push_str("</header>\n");
@@ -773,8 +676,24 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
     let card_x = PAD_X
         .saturating_add(num_lanes.saturating_mul(LANE_WIDTH))
         .saturating_add(16);
-    let svg = render_svg(nodes, &node_ids, &index_by_id, &clusters, &lanes, card_x);
-    let json = build_json_payload(nodes, &node_ids, &index_by_id, &clusters, &lanes, card_x);
+    let svg = render_svg(
+        mode,
+        nodes,
+        &node_ids,
+        &index_by_id,
+        &clusters,
+        &lanes,
+        card_x,
+    );
+    let json = build_json_payload(
+        mode,
+        nodes,
+        &node_ids,
+        &index_by_id,
+        &clusters,
+        &lanes,
+        card_x,
+    );
 
     out.push_str("<main class=\"workspace\">\n");
     out.push_str("  <section id=\"dag-viewport\" class=\"viewport\">\n");
@@ -791,7 +710,10 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
     out.push_str("  </section>\n");
     out.push_str("  <aside id=\"detail-panel\" class=\"sidebar\">\n");
     out.push_str("    <h2 id=\"detail-heading\" tabindex=\"-1\">Revision Details</h2>\n");
-    out.push_str("    <div id=\"detail-body\" class=\"detail-empty\">Click any revision node in the graph to inspect its metadata, changed files, refs, parents, and children. Use Compare with... or Shift+Click another node to compare a revision range.</div>\n");
+    match mode {
+        ExportMode::Log => out.push_str("    <div id=\"detail-body\" class=\"detail-empty\">Click any revision node in the graph to inspect its metadata, changed files, refs, parents, and children. Use Compare with... or Shift+Click another node to compare a revision range.</div>\n"),
+        ExportMode::Evolog => out.push_str("    <div id=\"detail-body\" class=\"detail-empty\">Click any revision node in the graph to inspect its metadata, operation, changed files, predecessors, and successors. Use Compare with... or Shift+Click another node to compare a revision range.</div>\n"),
+    }
     out.push_str("  </aside>\n</main>\n");
     out.push_str("<div id=\"dag-status\" class=\"sr-only\" role=\"status\" aria-live=\"polite\" aria-atomic=\"true\"></div>\n");
 

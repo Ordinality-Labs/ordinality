@@ -7,6 +7,11 @@ import re
 import unittest
 from pathlib import Path
 
+try:
+    from scripts.automation import ghcr_attestation_test_support as ghcr_support
+except ModuleNotFoundError:
+    import ghcr_attestation_test_support as ghcr_support
+
 
 def extract_push_tag_filters(workflow_text: str) -> tuple[list[str], list[str]]:
     """Return ``(tags, tags_ignore)`` lists declared under ``on.push``."""
@@ -216,9 +221,9 @@ def _assert_appliance_buildx_steps(
         f"ghcr.io/ordinality-labs/ordinality-appliance:{secondary_tag}",
         "org.opencontainers.image.revision=${{ github.sha }}",
         "org.opencontainers.image.version=${{ needs.resolve.outputs.tag }}",
-        "cache-from: type=gha,scope=appliance-container",
     ):
         test_case.assertIn(expected, build_step)
+    test_case.assertNotIn("cache-from:", build_step)
     test_case.assertNotIn("cache-to:", build_step)
     test_case.assertNotIn("needs.resolve.outputs.publish == 'true'", build_step)
     smoke_step = extract_step_block(job_body, smoke_step_name)
@@ -232,17 +237,16 @@ def assert_release_workflow_publish_isolation(
     release_text: str,
 ) -> None:
     """Assert release.yml splits read-only dry-run packaging from write-scoped publishing."""
-    resolve_body = extract_job_block(release_text, "resolve")
-    build_body = extract_job_block(release_text, "build")
+    resolve_body, build_body = extract_job_block(release_text, "resolve"), extract_job_block(release_text, "build")
+    build_windows_body = extract_job_block(release_text, "build_windows")
+    verify_windows_repro_body = extract_job_block(release_text, "verify_windows_repro")
     build_vscode_body = extract_job_block(release_text, "build_vscode")
     package_body = extract_job_block(release_text, "package")
     publish_body = extract_job_block(release_text, "publish")
 
     for name, body in (
-        ("resolve", resolve_body),
-        ("build", build_body),
-        ("build_vscode", build_vscode_body),
-        ("package", package_body),
+        ("resolve", resolve_body), ("build", build_body), ("build_windows", build_windows_body),
+        ("verify_windows_repro", verify_windows_repro_body), ("build_vscode", build_vscode_body), ("package", package_body),
     ):
         perms = extract_job_permissions(body)
         test_case.assertEqual(
@@ -253,9 +257,10 @@ def assert_release_workflow_publish_isolation(
         test_case.assertNotIn(": write", body, f"{name} job must not request write permissions")
 
     test_case.assertIn("is_prerelease:", resolve_body)
-    test_case.assertIn("needs: [resolve]", build_body)
-    test_case.assertIn("needs: [resolve]", build_vscode_body)
-    test_case.assertIn("needs: [resolve, build, build_vscode]", package_body)
+    for body in (build_body, build_windows_body, build_vscode_body):
+        test_case.assertIn("needs: [resolve]", body)
+    test_case.assertIn("needs: [build_windows]", verify_windows_repro_body)
+    test_case.assertIn("needs: [resolve, build, verify_windows_repro, build_vscode]", package_body)
     test_case.assertIn("render-homebrew-formula.py", package_body)
     test_case.assertIn("ruby -c dist/ordinality.rb", package_body)
     test_case.assertIn("name: release-dist-bundle", package_body)
@@ -353,20 +358,13 @@ def assert_release_workflow_publish_isolation(
     appliance_download_step = extract_step_block(appliance_body, "Download appliance image archive")
     test_case.assertIn("name: release-appliance-image", appliance_download_step)
 
-    appliance_push_step = extract_step_block(appliance_body, "Push appliance image to GHCR")
-    test_case.assertIn("if: needs.resolve.outputs.publish == 'true'", appliance_push_step)
-    test_case.assertIn("TAG: ${{ needs.resolve.outputs.tag }}", appliance_push_step)
-    test_case.assertIn("docker load -i", appliance_push_step)
-
-    appliance_attest_step = extract_step_block(
-        appliance_body,
-        "Attest appliance container provenance",
+    ghcr_support.assert_ghcr_publish_job_uses_shared_action(
+        test_case, appliance_body, step_name="Push and attest appliance image to GHCR",
+        archive_path="${{ runner.temp }}/container-archive/ordinality-appliance-image.tar.gz",
+        image="ghcr.io/ordinality-labs/ordinality-appliance",
+        secondary_tag="${{ needs.resolve.outputs.is_prerelease != 'true' && 'latest' || '' }}",
     )
-    test_case.assertIn(
-        "if: needs.resolve.outputs.publish == 'true' && steps.push.outputs.digest != ''",
-        appliance_attest_step,
-    )
-    test_case.assertIn("actions/attest-build-provenance@", appliance_attest_step)
+    ghcr_support.assert_push_and_attest_ghcr_action_contract(test_case)
 
 
 _BLOCK_SCALAR_RE = re.compile(r"^[|>][+-]?[0-9]*$")
@@ -731,12 +729,12 @@ def assert_preview_workflow_publish_isolation(
         {"contents: read", "packages: write", "id-token: write", "attestations: write"},
     )
     test_case.assertNotIn("docker build", container_body)
-    push_step = extract_step_block(container_body, "Push image to GHCR")
-    test_case.assertIn("if: needs.resolve.outputs.publish == 'true'", push_step)
-    test_case.assertIn("docker load -i", push_step)
-    attest_container = extract_step_block(container_body, "Attest container image provenance")
-    test_case.assertIn("needs.resolve.outputs.publish == 'true'", attest_container)
-    test_case.assertIn("actions/attest-build-provenance@", attest_container)
+    ghcr_support.assert_ghcr_publish_job_uses_shared_action(
+        test_case, container_body, step_name="Push and attest evaluation container image to GHCR",
+        archive_path="${{ runner.temp }}/container-archive/ordinality-image.tar.gz",
+        image="ghcr.io/ordinality-labs/ordinality",
+        secondary_tag="preview",
+    )
 
     build_appliance_body = extract_job_block(preview_text, "build_appliance_container")
     test_case.assertEqual(
@@ -788,12 +786,13 @@ def assert_preview_workflow_publish_isolation(
         {"contents: read", "packages: write", "id-token: write", "attestations: write"},
     )
     test_case.assertNotIn("docker build", appliance_body)
-    appliance_push_step = extract_step_block(appliance_body, "Push appliance image to GHCR")
-    test_case.assertIn("if: needs.resolve.outputs.publish == 'true'", appliance_push_step)
-    test_case.assertIn("docker load -i", appliance_push_step)
-    appliance_attest_step = extract_step_block(appliance_body, "Attest appliance container provenance")
-    test_case.assertIn("needs.resolve.outputs.publish == 'true'", appliance_attest_step)
-    test_case.assertIn("actions/attest-build-provenance@", appliance_attest_step)
+    ghcr_support.assert_ghcr_publish_job_uses_shared_action(
+        test_case, appliance_body, step_name="Push and attest appliance container image to GHCR",
+        archive_path="${{ runner.temp }}/container-archive/ordinality-appliance-image.tar.gz",
+        image="ghcr.io/ordinality-labs/ordinality-appliance",
+        secondary_tag="preview",
+    )
+    ghcr_support.assert_push_and_attest_ghcr_action_contract(test_case)
 
     test_case.assertNotIn("HOMEBREW_TAP_TOKEN", preview_text)
     test_case.assertNotIn("homebrew-tap", preview_text)
@@ -938,8 +937,8 @@ def assert_release_contract_guards_catch_regressions(
         assert_release_workflow_publish_isolation(
             test_case,
             release_text.replace(
-                "      - name: Push appliance image to GHCR\n        id: push\n        if: needs.resolve.outputs.publish == 'true'\n",
-                "      - name: Push appliance image to GHCR\n        id: push\n",
+                "      - name: Push and attest appliance image to GHCR\n        if: needs.resolve.outputs.publish == 'true'\n",
+                "      - name: Push and attest appliance image to GHCR\n",
                 1,
             ),
         )
@@ -948,8 +947,8 @@ def assert_release_contract_guards_catch_regressions(
         assert_release_workflow_publish_isolation(
             test_case,
             release_text.replace(
-                "      - name: Attest appliance container provenance\n        if: needs.resolve.outputs.publish == 'true' && steps.push.outputs.digest != ''\n",
-                "      - name: Attest appliance container provenance\n",
+                "        uses: ./actions/push-and-attest-ghcr\n",
+                "        if: steps.push.outputs.digest != ''\n        uses: ./actions/push-and-attest-ghcr\n",
                 1,
             ),
         )
@@ -982,11 +981,12 @@ def assert_release_contract_guards_catch_regressions(
         assert_preview_workflow_publish_isolation(test_case, mutated_appliance_needs)
 
     mutated_appliance_push = preview_text.replace(
-        "      - name: Push appliance image to GHCR\n        id: push\n        if: needs.resolve.outputs.publish == 'true'\n",
-        "      - name: Push appliance image to GHCR\n        id: push\n",
+        "      - name: Push and attest appliance container image to GHCR\n        if: needs.resolve.outputs.publish == 'true'\n",
+        "      - name: Push and attest appliance container image to GHCR\n",
         1,
     )
     test_case.assertNotEqual(mutated_appliance_push, preview_text)
     with test_case.assertRaises(AssertionError):
         assert_preview_workflow_publish_isolation(test_case, mutated_appliance_push)
+    ghcr_support.assert_push_and_attest_ghcr_regressions(test_case)
 

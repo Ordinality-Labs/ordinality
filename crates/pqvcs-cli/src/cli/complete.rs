@@ -8,30 +8,34 @@ use std::path::Path;
 use clap::Command as ClapCommand;
 use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
 use clap_complete::CompleteEnv;
-use pqvcs_cli_agent::commands::agent::{read_run_checkpoints, CheckpointEntry};
 use pqvcs_cli_core::helpers::{load_change_from_store, load_view};
-use pqvcs_cli_core::keys::AGENT_RUN_VAR;
 use pqvcs_cli_core::ops::OpIndex;
-use pqvcs_cli_core::prefs::PrefKey;
 use pqvcs_cli_core::repo::{LockProbeStatus, Repo};
+use pqvcs_cli_core::wc::tree::{TreeBudget, TreeCache};
 use pqvcs_cli_engine::commands::log_helpers::type_name as op_type_name;
-use pqvcs_cli_inspect::commands::config::storage_key_catalog;
-use pqvcs_cli_runtime::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
-use pqvcs_kernel::encoding::Canonical;
+use pqvcs_cli_runtime::term::{CHANGE_PREFIX, HEX_PREFIX};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, View};
-use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::history::View;
 
+mod agent_stashes;
+mod fix_tools;
 mod in_process;
 mod scope;
+mod static_values;
 mod templates;
 
+use self::agent_stashes::{complete_checkpoints, complete_runs, complete_stashes};
+#[cfg(test)]
+pub(crate) use self::agent_stashes::{complete_checkpoints_in_dir, complete_runs_in_dir};
+use self::fix_tools::complete_fix_tools;
+#[cfg(test)]
+pub(super) use self::fix_tools::complete_fix_tools_in_dir;
 use self::in_process::completion_cwd;
 pub(super) use self::in_process::try_handle_env_completion_in_process;
 pub(super) use self::scope::{build_completion_command, classify_completion_scope};
 #[cfg(test)]
 pub(super) use self::scope::{build_shallow_completion_command, CompletionScope};
+pub(crate) use self::static_values::{complete_config_keys, complete_op_types};
 use self::templates::complete_templates;
 #[cfg(test)]
 pub(super) use self::templates::complete_templates_in_dir;
@@ -54,6 +58,10 @@ const MAX_RECENT_RUN_OPS: usize = 4096;
 
 /// Maximum number of local checkpoints returned during checkpoint completion.
 pub(crate) const MAX_RECENT_CHECKPOINTS: usize = 32;
+
+/// Maximum number of conflicted working-copy paths returned during `ord resolve`
+/// completion so repositories with many conflicts stay responsive.
+pub(crate) const MAX_CONFLICT_PATHS: usize = 64;
 
 /// Maximum character length of a revision description shown in completion help.
 const MAX_HELP_DESC_CHARS: usize = 48;
@@ -129,10 +137,15 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
                 "revision",
                 ArgValueCompleter::new(complete_revisions),
             ),
+            "track" | "untrack" => {
+                with_arg_completer(nested, "branch", ArgValueCompleter::new(complete_branches))
+            }
             _ => nested,
         }),
         "tag" => sub.mut_subcommands(|nested| match nested.get_name() {
-            "delete" => with_arg_completer(nested, "name", ArgValueCompleter::new(complete_tags)),
+            "delete" | "show" | "verify" => {
+                with_arg_completer(nested, "name", ArgValueCompleter::new(complete_tags))
+            }
             "set" => {
                 let nested =
                     with_arg_completer(nested, "name", ArgValueCompleter::new(complete_tags));
@@ -151,7 +164,9 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
         "log" => {
             let sub =
                 with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions));
-            with_arg_completer(sub, "template", ArgValueCompleter::new(complete_templates))
+            let sub =
+                with_arg_completer(sub, "template", ArgValueCompleter::new(complete_templates));
+            with_arg_completer(sub, "op_type", ArgValueCompleter::new(complete_op_types))
         }
         "diff" => with_args_completer(
             sub,
@@ -190,6 +205,9 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
             with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions))
         }
         "op" => sub.mut_subcommands(|nested| match nested.get_name() {
+            "log" => {
+                with_arg_completer(nested, "op_type", ArgValueCompleter::new(complete_op_types))
+            }
             "show" | "restore" => {
                 with_arg_completer(nested, "op", ArgValueCompleter::new(complete_ops))
             }
@@ -239,9 +257,52 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
             _ => nested,
         }),
         "restore" => with_arg_completer(sub, "from", ArgValueCompleter::new(complete_revisions)),
-        "resolve" | "who" => {
-            with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions))
+        "resolve" => {
+            let sub =
+                with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions));
+            with_arg_completer(
+                sub,
+                "paths",
+                ArgValueCompleter::new(complete_conflict_paths),
+            )
         }
+        "fix" => {
+            let sub = with_args_completer(
+                sub,
+                &["source", "revset"],
+                ArgValueCompleter::new(complete_revisions),
+            );
+            with_arg_completer(sub, "tool", ArgValueCompleter::new(complete_fix_tools))
+        }
+        "pr" => sub.mut_subcommands(|nested| match nested.get_name() {
+            "check" => {
+                let nested = with_args_completer(
+                    nested,
+                    &["head", "base"],
+                    ArgValueCompleter::new(complete_branches),
+                );
+                with_args_completer(
+                    nested,
+                    &["against", "compare"],
+                    ArgValueCompleter::new(complete_revisions),
+                )
+            }
+            "list" | "create" => with_args_completer(
+                nested,
+                &["head", "base"],
+                ArgValueCompleter::new(complete_branches),
+            ),
+            "merge" => with_args_completer(
+                nested,
+                &["base", "upto"],
+                ArgValueCompleter::new(complete_branches),
+            ),
+            "checks" | "edit" | "status" | "sync" => {
+                with_arg_completer(nested, "base", ArgValueCompleter::new(complete_branches))
+            }
+            _ => nested,
+        }),
+        "who" => with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions)),
         "range-diff" => with_args_completer(
             sub,
             &["revision", "specs"],
@@ -526,32 +587,6 @@ pub(crate) fn complete_revisions_in_dir(cwd: &Path, current: &OsStr) -> Vec<Comp
     out
 }
 
-/// Completes known repository configuration keys and layered preference keys.
-///
-/// Works even outside a repository (for example, `ord config get --global`).
-pub(crate) fn complete_config_keys(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Some(prefix) = current.to_str() else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for &(key, desc) in PrefKey::KNOWN_KEYS {
-        if key.starts_with(prefix) {
-            out.push(CompletionCandidate::new(key).help(Some(desc.into())));
-        }
-    }
-    for (key, mutable) in storage_key_catalog() {
-        if key.starts_with(prefix) {
-            let help = if mutable {
-                "repo config (local)"
-            } else {
-                "repo config (local, read-only)"
-            };
-            out.push(CompletionCandidate::new(key).help(Some(help.into())));
-        }
-    }
-    out
-}
-
 /// Completes tracked secondary workspace names from the current repository view.
 fn complete_workspaces(current: &OsStr) -> Vec<CompletionCandidate> {
     let Some(cwd) = completion_cwd() else {
@@ -577,147 +612,6 @@ pub(crate) fn complete_workspaces_in_dir(cwd: &Path, current: &OsStr) -> Vec<Com
         }
         let help = describe_target(&repo, rev_id, "workspace");
         out.push(CompletionCandidate::new(name).help(Some(help.into())));
-    }
-    out
-}
-
-/// Completes active signed stashes (both `stash@{N}` and named stashes) plus
-/// legacy `.ord/shelves/*.json` entries without blocking on `.ord/lock`.
-fn complete_stashes(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Some(cwd) = completion_cwd() else {
-        return Vec::new();
-    };
-    let Some(prefix) = current.to_str() else {
-        return Vec::new();
-    };
-    let Ok((repo, lock_status)) = Repo::open_read_only_nonblocking(&cwd) else {
-        return Vec::new();
-    };
-    if lock_status != LockProbeStatus::Available {
-        return Vec::new();
-    }
-    let Ok((idx, _report)) = OpIndex::open_read_only(&repo) else {
-        return Vec::new();
-    };
-    let mut stack = Vec::new();
-    for op in idx.ops() {
-        if op.undone {
-            continue;
-        }
-        match op.op_type {
-            op_type::STASH_PUSH => {
-                if let Some(stashed_rev) = op.created.first() {
-                    stack.push((op.op_id.clone(), stashed_rev.clone()));
-                }
-            }
-            op_type::STASH_POP | op_type::STASH_DROP => {
-                if let Some(target_op) = &op.second_input {
-                    stack.retain(|(op_id, _)| op_id != target_op);
-                }
-            }
-            _ => {}
-        }
-    }
-    stack.reverse();
-
-    let mut out = Vec::new();
-    for (index, (_op_id, stash_id)) in stack.iter().enumerate() {
-        let label = format!("stash@{{{index}}}");
-        let help = repo
-            .store()
-            .get(stash_id)
-            .ok()
-            .and_then(|raw| Change::decode(&raw).ok())
-            .map(|c| {
-                let text = String::from_utf8_lossy(&c.description);
-                text.lines().next().unwrap_or("").trim().to_owned()
-            });
-        if label.starts_with(prefix) {
-            let mut cand = CompletionCandidate::new(label);
-            if let Some(h) = &help
-                && !h.is_empty()
-            {
-                cand = cand.help(Some(h.clone().into()));
-            }
-            out.push(cand);
-        }
-        if let Some(first_line) = help
-            && let Some(named) = first_line.strip_prefix("ord-stash-name: ")
-        {
-            let named = named.trim();
-            if !named.is_empty() && named.starts_with(prefix) {
-                out.push(CompletionCandidate::new(named).help(Some("Named signed stash".into())));
-            }
-        }
-    }
-    let shelves_dir = repo.dir().join("shelves");
-    if let Ok(entries) = std::fs::read_dir(&shelves_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("json")
-                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                && stem.starts_with(prefix)
-            {
-                out.push(CompletionCandidate::new(stem).help(Some("Legacy shelf".into())));
-            }
-        }
-    }
-    out
-}
-
-/// Completes recorded agent run IDs from the operation index without blocking
-/// on `.ord/lock`, bounded by [`MAX_RECENT_RUN_OPS`] and [`MAX_RECENT_RUNS`].
-fn complete_runs(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Some(cwd) = completion_cwd() else {
-        return Vec::new();
-    };
-    complete_runs_in_dir(&cwd, current)
-}
-
-pub(crate) fn complete_runs_in_dir(cwd: &Path, current: &OsStr) -> Vec<CompletionCandidate> {
-    let Some(prefix) = current.to_str() else {
-        return Vec::new();
-    };
-    let Ok((repo, lock_status)) = Repo::open_read_only_nonblocking(cwd) else {
-        return Vec::new();
-    };
-    if lock_status != LockProbeStatus::Available {
-        return Vec::new();
-    }
-    let Ok((idx, _report)) = OpIndex::open_read_only(&repo) else {
-        return Vec::new();
-    };
-
-    let mut seen: HashSet<&[u8]> = HashSet::new();
-    let mut out = Vec::new();
-    for op in idx.ops().iter().rev().take(MAX_RECENT_RUN_OPS) {
-        if out.len() >= MAX_RECENT_RUNS {
-            break;
-        }
-        if op.op_type != op_type::RUN_START {
-            continue;
-        }
-        let Some(run) = op.run.as_deref() else {
-            continue;
-        };
-        if !seen.insert(run) {
-            continue;
-        }
-        let full_hex = hex::encode(run);
-        let value = if prefix.len() > RUN_PREFIX {
-            full_hex.as_str()
-        } else {
-            full_hex.get(..RUN_PREFIX).unwrap_or(&full_hex)
-        };
-        if !value.starts_with(prefix) {
-            continue;
-        }
-        let help = if op.undone {
-            "agent run (undone)"
-        } else {
-            "agent run"
-        };
-        out.push(CompletionCandidate::new(value).help(Some(help.into())));
     }
     out
 }
@@ -780,91 +674,56 @@ pub(crate) fn complete_ops_in_dir(cwd: &Path, current: &OsStr) -> Vec<Completion
     out
 }
 
-fn active_agent_run_from_env() -> Option<[u8; 16]> {
-    let raw = pqvcs_cli_core::env::var_os(AGENT_RUN_VAR)?
-        .into_string()
-        .ok()?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let decoded = hex::decode(trimmed).ok()?;
-    <[u8; 16]>::try_from(decoded.as_slice()).ok()
-}
-
-/// Completes local agent checkpoint names stored under
-/// `.ord/runs/<run_id>/checkpoints` in read-only, non-blocking mode.
-///
-/// Resolves candidate runs from `ORD_AGENT_RUN` when active, or otherwise from
-/// recent `RUN_START` operations via `OpIndex::open_read_only`.
-fn complete_checkpoints(current: &OsStr) -> Vec<CompletionCandidate> {
+/// Completes conflicted paths in the active workspace's working-copy tree
+/// without blocking on `.ord/lock`, bounded by [`MAX_CONFLICT_PATHS`].
+fn complete_conflict_paths(current: &OsStr) -> Vec<CompletionCandidate> {
     let Some(cwd) = completion_cwd() else {
         return Vec::new();
     };
-    complete_checkpoints_in_dir(&cwd, current)
+    complete_conflict_paths_in_dir(&cwd, current)
 }
 
-pub(crate) fn complete_checkpoints_in_dir(cwd: &Path, current: &OsStr) -> Vec<CompletionCandidate> {
+pub(crate) fn complete_conflict_paths_in_dir(
+    cwd: &Path,
+    current: &OsStr,
+) -> Vec<CompletionCandidate> {
     let Some(prefix) = current.to_str() else {
         return Vec::new();
     };
-    let Ok((repo, lock_status)) = Repo::open_read_only_nonblocking(cwd) else {
+    let Some((repo, view)) = open_view_read_only_nonblocking(cwd) else {
         return Vec::new();
     };
-    if lock_status != LockProbeStatus::Available {
+    let Ok(wc_rev_id) = repo.workspace_working_copy(&view) else {
+        return Vec::new();
+    };
+    let Ok(change) = load_change_from_store(repo.store(), wc_rev_id) else {
+        return Vec::new();
+    };
+
+    let mut cache = TreeCache::new(repo.store());
+    let mut budget = TreeBudget::default();
+    let mut paths = Vec::new();
+    if cache
+        .collect_conflict_paths(&change.tree, b"", 0, &mut budget, &mut paths)
+        .is_err()
+    {
         return Vec::new();
     }
-    let Ok((idx, _report)) = OpIndex::open_read_only(&repo) else {
-        return Vec::new();
-    };
+    paths.sort();
+    paths.dedup();
 
-    let candidate_runs: Vec<[u8; 16]> = if let Some(active_run) = active_agent_run_from_env() {
-        vec![active_run]
-    } else {
-        let mut seen_runs: HashSet<[u8; 16]> = HashSet::new();
-        let mut runs = Vec::new();
-        for op in idx.ops().iter().rev().take(MAX_RECENT_RUN_OPS) {
-            if runs.len() >= MAX_RECENT_RUNS {
-                break;
-            }
-            if op.op_type != op_type::RUN_START {
-                continue;
-            }
-            let Some(run) = op.run.as_deref().and_then(|r| <[u8; 16]>::try_from(r).ok()) else {
-                continue;
-            };
-            if seen_runs.insert(run) {
-                runs.push(run);
-            }
-        }
-        runs
-    };
-
-    let mut seen_names: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
-    for run in candidate_runs {
-        if out.len() >= MAX_RECENT_CHECKPOINTS {
+    for path_bytes in paths {
+        if out.len() >= MAX_CONFLICT_PATHS {
             break;
         }
-        let run_prefix = hex_prefix(&run, RUN_PREFIX);
-        let checkpoints: Vec<CheckpointEntry> = read_run_checkpoints(&repo, &run);
-        for cp in checkpoints.into_iter().rev() {
-            if out.len() >= MAX_RECENT_CHECKPOINTS {
-                break;
-            }
-            if !cp.name.starts_with(prefix) || !seen_names.insert(cp.name.clone()) {
-                continue;
-            }
-            let summary = cp
-                .message
-                .as_deref()
-                .and_then(|m| summarize_description(m.as_bytes()));
-            let help = match summary {
-                Some(desc) => format!("checkpoint ({run_prefix}): {desc}"),
-                None => format!("checkpoint ({run_prefix})"),
-            };
-            out.push(CompletionCandidate::new(cp.name).help(Some(help.into())));
+        let Ok(path_str) = std::str::from_utf8(&path_bytes) else {
+            continue;
+        };
+        if !path_str.starts_with(prefix) {
+            continue;
         }
+        out.push(CompletionCandidate::new(path_str).help(Some("conflicted path".into())));
     }
     out
 }

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use pqvcs_cli_engine::commands::diff_core::{
     diff_planned_entry, is_regular_file, render_name_status_styled, render_patches_styled,
     render_stat_entries_styled, render_stat_summary_styled, resolve_rename_source, DiffChangeKind,
-    DiffDetail, DiffOptions, PatchRenderMode, PlannedDiffEntry,
+    DiffDetail, DiffOptions, FileDiff, PatchRenderMode, PlannedDiffEntry,
 };
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -16,12 +16,12 @@ use pqvcs_kernel::history::{Change, EntryKind};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::super::log_export::{ExportFile, MAX_EXPORT_FILES_PER_REV};
+use super::super::log_export::{bound_export_patch, ExportFile, MAX_EXPORT_FILES_PER_REV};
 use super::super::rev_order::ensure_change_cached;
 use super::super::tree_path::{self, TreeEntry};
-use super::format::format_stat_bar;
+use super::format::{format_stat_bar, ExportFilesMap};
 use super::json_output::{compute_stat_counts, StatCounts};
-use super::ChangeStatus;
+use super::{ChangeStatus, Listing};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::repo::Repo;
@@ -580,9 +580,115 @@ pub(super) fn collect_export_files(
                     path: item.path,
                     status: item.status.code().to_string(),
                     stat,
+                    patch: None,
                 }
             })
             .collect();
+        out.insert(id.clone(), (files, overflow));
+    }
+    Ok(out)
+}
+
+/// Collects bounded, deterministic predecessor-diff file lists for `ord evolog --format html`.
+pub(in crate::commands) fn collect_evolog_html_files(
+    ordered: &[ObjectId],
+    changes: &HashMap<ObjectId, Change>,
+    listing: &Listing<'_>,
+    diffs_by_rev: &HashMap<ObjectId, Vec<FileDiff>>,
+    mut tree_cache: Option<&mut TreeCache<'_>>,
+    include_stat: bool,
+) -> Result<ExportFilesMap, CliError> {
+    let mut out: ExportFilesMap = HashMap::with_capacity(ordered.len());
+    for id in ordered {
+        if let Some(diffs) = diffs_by_rev.get(id) {
+            let overflow = diffs.len().saturating_sub(MAX_EXPORT_FILES_PER_REV);
+            let files = diffs
+                .iter()
+                .take(MAX_EXPORT_FILES_PER_REV)
+                .map(|item| {
+                    let status = if item.after_kind == Some(EntryKind::Conflict) {
+                        "C".to_owned()
+                    } else {
+                        item.change.code().to_string()
+                    };
+                    let stat = if include_stat {
+                        if item.binary {
+                            Some("Bin".to_owned())
+                        } else if let (Some(ins), Some(del)) = (item.insertions, item.deletions) {
+                            Some(format!("+{ins} -{del}"))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    let patch = item
+                        .patch
+                        .as_deref()
+                        .filter(|p| !p.is_empty())
+                        .map(bound_export_patch);
+                    ExportFile {
+                        path: escape(&item.path),
+                        status,
+                        stat,
+                        patch,
+                    }
+                })
+                .collect();
+            out.insert(id.clone(), (files, overflow));
+            continue;
+        }
+        let Some(change) = changes.get(id) else {
+            continue;
+        };
+        let Some(pred_id) = change.predecessors.first() else {
+            out.insert(id.clone(), (Vec::new(), 0));
+            continue;
+        };
+        let Some(cache) = tree_cache.as_deref_mut() else {
+            out.insert(id.clone(), (Vec::new(), 0));
+            continue;
+        };
+        let pred_tree = if let Some(pred) = changes.get(pred_id) {
+            pred.tree.clone()
+        } else {
+            listing.change(pred_id)?.tree
+        };
+        if pred_tree == change.tree {
+            out.insert(id.clone(), (Vec::new(), 0));
+            continue;
+        }
+        let diff = cache.diff_trees(&pred_tree, &change.tree)?;
+        let mut files = Vec::new();
+        let mut total = 0usize;
+        for (path, entry) in diff {
+            if entry.old == entry.new || (entry.old.is_none() && entry.new.is_none()) {
+                continue;
+            }
+            total = total.saturating_add(1);
+            if files.len() < MAX_EXPORT_FILES_PER_REV {
+                let status = if entry
+                    .new
+                    .as_ref()
+                    .is_some_and(|e| e.kind == EntryKind::Conflict)
+                {
+                    "C"
+                } else if entry.old.is_none() {
+                    "A"
+                } else if entry.new.is_none() {
+                    "D"
+                } else {
+                    "M"
+                };
+                files.push(ExportFile {
+                    path: escape(&path),
+                    status: status.to_owned(),
+                    stat: None,
+                    patch: None,
+                });
+            }
+        }
+        let overflow = total.saturating_sub(MAX_EXPORT_FILES_PER_REV);
         out.insert(id.clone(), (files, overflow));
     }
     Ok(out)

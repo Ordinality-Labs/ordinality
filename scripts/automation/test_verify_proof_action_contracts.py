@@ -1,9 +1,10 @@
-"""Shell execution contract tests for actions/verify-proof cache key and stamp hardening."""
+"""Shell execution contract tests for actions/verify-proof cache key resolution."""
 
 from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -16,7 +17,7 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parents[2]
 
-VERIFY_PROOF_CRATES: tuple[str, ...] = (
+VERIFY_PROOF_CRATES = (
     "pqvcs-cli",
     "pqvcs-cli-agent",
     "pqvcs-cli-bridge-api",
@@ -50,7 +51,7 @@ def _verify_proof_action_dir() -> Path:
 
 
 class VerifyProofActionContractsTest(unittest.TestCase):
-    def test_verify_proof_action_deps_env_hash_and_stamp_react_to_compiler_env_and_cargo_config(self) -> None:
+    def test_verify_proof_action_deps_env_hash_and_build_stamp_react_to_compiler_env_and_cargo_config(self) -> None:
         if shutil.which("bash") is None or shutil.which("sha256sum") is None:
             self.skipTest("bash and sha256sum required")
         text = (_verify_proof_action_dir() / "action.yml").read_text(encoding="utf-8")
@@ -109,7 +110,7 @@ class VerifyProofActionContractsTest(unittest.TestCase):
             # Missing .cargo/config.toml succeeds with empty sentinel.
             without_config = run_resolve()
 
-            # Adding .cargo/config.toml changes deps-env-hash and build-stamp.
+            # Adding .cargo/config.toml changes both deps-env-hash and build-stamp.
             (repo / ".cargo").mkdir()
             (repo / ".cargo" / "config.toml").write_text(
                 '[env]\nAWS_LC_SYS_NO_JITTER_ENTROPY = "1"\n',
@@ -122,16 +123,18 @@ class VerifyProofActionContractsTest(unittest.TestCase):
             self.assertEqual(baseline["deps-env-hash"], repeat["deps-env-hash"])
             self.assertEqual(baseline["build-stamp"], repeat["build-stamp"])
 
-            # Local ord.cache-stamp hits when matching and invalidates on compiler env changes.
+            # Seed a local ord binary and stamp for baseline, and verify local-bin-hit
+            # matches baseline and invalidates when compiler env vars change.
             profile_dir = runner_temp / "ord-verify-proof-target" / "release"
             profile_dir.mkdir(parents=True)
-            bin_path = profile_dir / "ord"
-            bin_path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            bin_path.chmod(0o755)
+            ord_bin = profile_dir / "ord"
+            ord_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            ord_bin.chmod(ord_bin.stat().st_mode | stat.S_IXUSR)
             (profile_dir / "ord.cache-stamp").write_text(f"{baseline['build-stamp']}\n", encoding="utf-8")
             self.assertEqual(run_resolve()["local-bin-hit"], "true")
 
-            # Mutating each tracked compiler env var changes deps-env-hash, build-stamp, and invalidates local-bin-hit.
+            # Mutating each tracked compiler env var changes deps-env-hash, build-stamp,
+            # and invalidates local-bin-hit.
             for env_override in (
                 {"RUSTFLAGS": "-C target-cpu=native"},
                 {"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-cpu=native"},
@@ -147,12 +150,12 @@ class VerifyProofActionContractsTest(unittest.TestCase):
                     self.assertNotEqual(mutated["build-stamp"], baseline["build-stamp"])
                     self.assertEqual(mutated["local-bin-hit"], "false")
 
-            # Mutating Cargo.toml changes deps-env-hash and build-stamp.
+            # Mutating Cargo.toml changes deps-env-hash, build-stamp, and invalidates local-bin-hit.
             (repo / "Cargo.toml").write_text('[workspace]\n[profile.release]\nlto = "thin"\n', encoding="utf-8")
-            mutated_cargo_toml = run_resolve()
-            self.assertNotEqual(mutated_cargo_toml["deps-env-hash"], baseline["deps-env-hash"])
-            self.assertNotEqual(mutated_cargo_toml["build-stamp"], baseline["build-stamp"])
-            self.assertEqual(mutated_cargo_toml["local-bin-hit"], "false")
+            cargo_toml_mutated = run_resolve()
+            self.assertNotEqual(cargo_toml_mutated["deps-env-hash"], baseline["deps-env-hash"])
+            self.assertNotEqual(cargo_toml_mutated["build-stamp"], baseline["build-stamp"])
+            self.assertEqual(cargo_toml_mutated["local-bin-hit"], "false")
 
 
 if __name__ == "__main__":

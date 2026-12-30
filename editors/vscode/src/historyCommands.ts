@@ -1,4 +1,6 @@
 import * as vscode from "vscode";
+import { showMutationToast } from "./dialogFormatting";
+import type { RepoClientResolver } from "./extension";
 import { OrdClient } from "./ordClient";
 import { pickRevision, pickRevisionFiles, pickRevisions } from "./pickers";
 import { LogTreeItem } from "./providers";
@@ -7,6 +9,7 @@ import { WorkspaceManager } from "./workspaceManager";
 export interface HistoryCommandDeps {
   workspaceManager: WorkspaceManager;
   getClient: (repoRoot?: string) => OrdClient | undefined;
+  resolveRepoClient: RepoClientResolver;
   refreshAll: (repoRoot?: string) => void;
   showError: (err: unknown) => void;
 }
@@ -14,21 +17,17 @@ export interface HistoryCommandDeps {
 export function registerHistoryCommands(
   deps: HistoryCommandDeps
 ): vscode.Disposable[] {
-  const { workspaceManager, getClient, refreshAll, showError } = deps;
+  const { resolveRepoClient, refreshAll, showError } = deps;
 
   return [
     vscode.commands.registerCommand(
       "ordinality.merge",
       async (target?: string | vscode.SourceControl | LogTreeItem) => {
-        const repoHint = target instanceof LogTreeItem ? target.repoRoot : target;
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
-        if (!repoRoot) {
+        const resolved = await resolveRepoClient(target);
+        if (!resolved) {
           return;
         }
-        const client = getClient(repoRoot);
-        if (!client) {
-          return;
-        }
+        const { repoRoot, client } = resolved;
         const revisions =
           target instanceof LogTreeItem
             ? [target.revision.revision]
@@ -78,9 +77,15 @@ export function registerHistoryCommands(
           }
           const applied = await client.merge(revisions, opts);
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
+          showMutationToast(
+            vscode,
             applied.summary ||
-              `Merged ${revisions.join(", ")} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`
+              `Merged ${revisions.join(", ")} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
+            {
+              repoRoot,
+              hasConflicts: applied.conflicts.length > 0,
+              showError,
+            }
           );
         } catch (err) {
           showError(err);
@@ -91,15 +96,11 @@ export function registerHistoryCommands(
     vscode.commands.registerCommand(
       "ordinality.split",
       async (target?: string | vscode.SourceControl | LogTreeItem) => {
-        const repoHint = target instanceof LogTreeItem ? target.repoRoot : target;
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
-        if (!repoRoot) {
+        const resolved = await resolveRepoClient(target);
+        if (!resolved) {
           return;
         }
-        const client = getClient(repoRoot);
-        if (!client) {
-          return;
-        }
+        const { repoRoot, client } = resolved;
         const revision =
           target instanceof LogTreeItem
             ? target.revision.revision
@@ -146,8 +147,14 @@ export function registerHistoryCommands(
           }
           const applied = await client.split(opts);
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
-            `Split ${applied.target_change_prefix} into ${applied.first_change_prefix} and ${applied.second_change_prefix}.`
+          showMutationToast(
+            vscode,
+            `Split ${applied.target_change_prefix} into ${applied.first_change_prefix} and ${applied.second_change_prefix}.`,
+            {
+              repoRoot,
+              hasConflicts: applied.conflicts.length > 0,
+              showError,
+            }
           );
         } catch (err) {
           showError(err);
@@ -158,15 +165,11 @@ export function registerHistoryCommands(
     vscode.commands.registerCommand(
       "ordinality.revert",
       async (target?: string | vscode.SourceControl | LogTreeItem) => {
-        const repoHint = target instanceof LogTreeItem ? target.repoRoot : target;
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
-        if (!repoRoot) {
+        const resolved = await resolveRepoClient(target);
+        if (!resolved) {
           return;
         }
-        const client = getClient(repoRoot);
-        if (!client) {
-          return;
-        }
+        const { repoRoot, client } = resolved;
         const revisions =
           target instanceof LogTreeItem
             ? [target.revision.revision]
@@ -213,9 +216,15 @@ export function registerHistoryCommands(
           }
           const applied = await client.revert(revisions, opts);
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
+          showMutationToast(
+            vscode,
             applied.summary.join("; ") ||
-              `Reverted ${revisions.join(", ")} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`
+              `Reverted ${revisions.join(", ")} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
+            {
+              repoRoot,
+              hasConflicts: applied.conflicts.length > 0,
+              showError,
+            }
           );
         } catch (err) {
           showError(err);
@@ -226,14 +235,11 @@ export function registerHistoryCommands(
     vscode.commands.registerCommand(
       "ordinality.clean",
       async (target?: string | vscode.SourceControl) => {
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
-        if (!repoRoot) {
+        const resolved = await resolveRepoClient(target);
+        if (!resolved) {
           return;
         }
-        const client = getClient(repoRoot);
-        if (!client) {
-          return;
-        }
+        const { repoRoot, client } = resolved;
         const scope = await vscode.window.showQuickPick(
           [
             { label: "Ignored and oversized untracked files (default)", ignored: false, tooLarge: false },

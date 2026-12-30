@@ -16,6 +16,24 @@ use super::log_graph::NodeKind;
 /// Maximum number of changed files embedded per revision in HTML DAG export.
 pub(crate) const MAX_EXPORT_FILES_PER_REV: usize = 50;
 
+/// Maximum UTF-8 byte length of an embedded unified diff patch per file in HTML export.
+pub(crate) const MAX_EXPORT_PATCH_BYTES_PER_FILE: usize = 16 * 1024;
+
+/// Truncates `patch` to [`MAX_EXPORT_PATCH_BYTES_PER_FILE`] on a UTF-8 boundary,
+/// appending a truncation notice when bounded.
+pub(crate) fn bound_export_patch(patch: &str) -> String {
+    if patch.len() <= MAX_EXPORT_PATCH_BYTES_PER_FILE {
+        return patch.to_owned();
+    }
+    let mut end = MAX_EXPORT_PATCH_BYTES_PER_FILE;
+    while end > 0 && !patch.is_char_boundary(end) {
+        end = end.saturating_sub(1);
+    }
+    let prefix = patch.get(..end).unwrap_or("");
+    let trimmed = prefix.trim_end_matches('\n');
+    format!("{trimmed}\n... (patch truncated)")
+}
+
 /// One changed file entry serialized into the HTML DAG viewer payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExportFile {
@@ -25,6 +43,18 @@ pub(crate) struct ExportFile {
     pub status: String,
     /// Optional diffstat summary (e.g. `+4 -1` or `Bin`) when `--stat` is set.
     pub stat: Option<String>,
+    /// Optional bounded unified diff patch when `--patch` is set.
+    pub patch: Option<String>,
+}
+
+/// Rendering mode for DAG exports (`ord log` vs `ord evolog`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ExportMode {
+    /// Standard revision DAG (`ord log`).
+    #[default]
+    Log,
+    /// Predecessor evolution DAG (`ord evolog`).
+    Evolog,
 }
 
 /// One revision node to serialize into DOT, Mermaid, or HTML DAG output.
@@ -60,6 +90,10 @@ pub(crate) struct ExportNode {
     pub files: Vec<ExportFile>,
     /// Number of additional changed files omitted by [`MAX_EXPORT_FILES_PER_REV`].
     pub files_overflow: usize,
+    /// Operation type name that created this revision (populated in `Evolog` mode).
+    pub op_type: Option<String>,
+    /// Operation tag label such as `"rescue"` or `"run closed"` (populated in `Evolog` mode).
+    pub op_tag: Option<String>,
 }
 
 /// Deterministic grouping of revisions sharing an agent `run_id`.
@@ -324,16 +358,21 @@ pub(crate) fn render_mermaid(nodes: &[ExportNode]) -> String {
 
 /// Renders `nodes` (in topological order, children before parents) as a
 /// self-contained offline HTML + inline SVG DAG viewer.
+#[cfg(test)]
 pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
-    log_export_html::render_html(nodes)
+    log_export_html::render_html_with_mode(nodes, ExportMode::Log)
+}
+
+/// Renders `nodes` as an offline HTML + inline SVG DAG viewer using the given [`ExportMode`].
+pub(crate) fn render_html_with_mode(nodes: &[ExportNode], mode: ExportMode) -> String {
+    log_export_html::render_html_with_mode(nodes, mode)
 }
 
 #[cfg(test)]
 mod tests {
-    use pqvcs_kernel::hash::HashAlgorithm;
-
     use super::{render_dot, render_html, render_mermaid, ExportNode, NodeKind, ObjectId};
     use crate::display::escape;
+    use pqvcs_kernel::hash::HashAlgorithm;
 
     fn id(name: &[u8]) -> ObjectId {
         ObjectId::of_encoded(HashAlgorithm::Sha384, name)
@@ -363,6 +402,8 @@ mod tests {
             has_conflict: kind == NodeKind::Conflicted,
             files: Vec::new(),
             files_overflow: 0,
+            op_type: None,
+            op_tag: None,
         }
     }
 
@@ -520,7 +561,6 @@ mod tests {
         assert!(dot.contains("  subgraph cluster_run_cafe1234 {\n"), "{dot}");
         assert!(dot.contains("    label=\"Agent run cafe1234\";\n"), "{dot}");
         assert!(dot.contains("    r_111111111111 ["), "{dot}");
-
         let mermaid = render_mermaid(&nodes);
         assert!(
             mermaid.contains("  subgraph run_cafe1234 [\"Agent run cafe1234\"]\n"),
