@@ -252,10 +252,11 @@ body { display: flex; flex-direction: column; }
 .badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--radius-sm); font-size: 11.5px; font-family: var(--mono); font-weight: 600; }
 .badge.kind-working-copy { background: var(--badge-wc-bg); color: var(--badge-wc-fg); }
 .badge.kind-conflicted { background: var(--badge-conflict-bg); color: var(--badge-conflict-fg); }
-.badge.kind-agent { background: var(--badge-agent-bg); color: var(--badge-agent-fg); border: 1px solid var(--badge-agent-border); }
+.badge.kind-agent, .badge.op-type { background: var(--badge-agent-bg); color: var(--badge-agent-fg); border: 1px solid var(--badge-agent-border); }
 .badge.kind-regular { background: var(--badge-regular-bg); color: var(--badge-regular-fg); }
 .badge.branch { background: var(--badge-branch-bg); color: var(--badge-branch-fg); }
 .badge.tag { background: var(--badge-tag-bg); color: var(--badge-tag-fg); }
+.badge.op-tag { background: var(--badge-tag-bg); color: var(--badge-tag-fg); border: 1px solid var(--control-border); }
 .badge.remote { background: var(--badge-remote-bg); color: var(--badge-remote-fg); }
 .filter-pill {
   display: inline-flex; align-items: center; gap: 6px; min-height: var(--target-size-min); min-width: var(--target-size-min);
@@ -351,8 +352,8 @@ pub(super) const JS: &str = r#"
 (function () {
   var dataEl = document.getElementById('ord-dag-data');
   if (!dataEl) return;
-  var data = JSON.parse(dataEl.textContent || '{"nodes":[],"runs":[]}');
-  var nodes = data.nodes || [];
+  var data = JSON.parse(dataEl.textContent || '{"mode":"log","nodes":[],"runs":[]}');
+  var nodes = data.nodes || [], isEvolog = data.mode === 'evolog';
   var svg = document.getElementById('dag-svg');
   var canvas = document.getElementById('dag-canvas');
   var viewport = document.getElementById('dag-viewport');
@@ -697,6 +698,8 @@ pub(super) const JS: &str = r#"
     var badges = document.createElement('div'); badges.className = 'badges';
     badges.appendChild(makeBadge(node.kind, 'kind-' + node.kindClass));
     if (node.hasConflict) badges.appendChild(makeBadge('conflict', 'kind-conflicted'));
+    if (node.opType) badges.appendChild(makeBadge(node.opType, 'op-type'));
+    if (node.opTag) badges.appendChild(makeBadge(node.opTag, 'op-tag'));
     detailBody.appendChild(badges);
 
     addKv(detailBody, 'Change ID', makeCopyableKvValue(node.change, 'Copy Change ID'));
@@ -736,8 +739,13 @@ pub(super) const JS: &str = r#"
     var desc = document.createElement('pre'); desc.className = 'desc-box';
     desc.textContent = node.description || '(no description)'; addKv(detailBody, 'Description', desc);
 
-    addKv(detailBody, 'Parents', makeLinkButtons(node.parents, 'Root revision (no displayed parents)'));
-    addKv(detailBody, 'Children', makeLinkButtons(node.children, 'Leaf revision (no displayed children)'));
+    if (isEvolog) {
+      addKv(detailBody, 'Predecessors', makeLinkButtons(node.parents, 'Initial revision (no displayed predecessors)'));
+      addKv(detailBody, 'Successors', makeLinkButtons(node.children, 'Latest revision (no displayed successors)'));
+    } else {
+      addKv(detailBody, 'Parents', makeLinkButtons(node.parents, 'Root revision (no displayed parents)'));
+      addKv(detailBody, 'Children', makeLinkButtons(node.children, 'Leaf revision (no displayed children)'));
+    }
 
     var filesWrap = document.createElement('div'); filesWrap.className = 'changed-files-list';
     var nodeFiles = node.files || [];
@@ -827,10 +835,8 @@ pub(super) const JS: &str = r#"
       var okSearch = true;
       if (q) {
         var filePaths = (n.files || []).map(function (f) { return f.path; });
-        var hay = [n.change, n.rev, n.description, n.runId || '', n.signer || '', n.timestamp || '']
-          .concat(n.branches, n.tags, n.remotes, filePaths)
-          .join(' ')
-          .toLowerCase();
+        var hay = [n.change, n.rev, n.description, n.runId || '', n.signer || '', n.timestamp || '', n.opType || '', n.opTag || '']
+          .concat(n.branches, n.tags, n.remotes, filePaths).join(' ').toLowerCase();
         okSearch = hay.indexOf(q) !== -1;
       }
       var isMatch = okRun && okConflict && okKind && okSearch;
@@ -839,9 +845,7 @@ pub(super) const JS: &str = r#"
     });
 
     matchedMap = matched;
-    if (matchCountEl) {
-      matchCountEl.textContent = matchedCount + ' / ' + nodes.length + ' shown';
-    }
+    if (matchCountEl) matchCountEl.textContent = matchedCount + ' / ' + nodes.length + ' shown';
 
     var nodeEls = svg.querySelectorAll('.dag-node');
     for (var i = 0; i < nodeEls.length; i++) {
@@ -943,11 +947,8 @@ pub(super) const JS: &str = r#"
 
   if (conflictBtn) {
     conflictBtn.addEventListener('click', function () {
-      if (runFilter && runFilter.value === 'conflicts' && !conflictOnly) {
-        runFilter.value = 'all';
-      } else {
-        conflictOnly = !conflictOnly;
-      }
+      if (runFilter && runFilter.value === 'conflicts' && !conflictOnly) runFilter.value = 'all';
+      else conflictOnly = !conflictOnly;
       applyFilters();
     });
   }
@@ -969,11 +970,8 @@ pub(super) const JS: &str = r#"
 
   if (runFilter) runFilter.addEventListener('change', applyFilters);
   if (searchInput) searchInput.addEventListener('input', applyFilters);
-
   applyFilters();
-  if (nodes.length > 0) {
-    selectNode(0, false);
-  }
+  if (nodes.length > 0) selectNode(0, false);
   resetView();
 })();
 "#;

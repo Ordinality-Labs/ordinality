@@ -10,11 +10,7 @@ fn id(name: &[u8]) -> ObjectId {
 }
 
 fn rich_nodes() -> Vec<ExportNode> {
-    let r0 = id(b"r0");
-    let a1 = id(b"a1");
-    let a2 = id(b"a2");
-    let b1 = id(b"b1");
-    let wc = id(b"wc");
+    let (r0, a1, a2, b1, wc) = (id(b"r0"), id(b"a1"), id(b"a2"), id(b"b1"), id(b"wc"));
     vec![
         ExportNode {
             id: wc,
@@ -43,6 +39,8 @@ fn rich_nodes() -> Vec<ExportNode> {
                 },
             ],
             files_overflow: 3,
+            op_type: None,
+            op_tag: None,
         },
         ExportNode {
             id: a2,
@@ -64,6 +62,8 @@ fn rich_nodes() -> Vec<ExportNode> {
                 stat: None,
             }],
             files_overflow: 0,
+            op_type: None,
+            op_tag: None,
         },
         ExportNode {
             id: b1,
@@ -85,6 +85,8 @@ fn rich_nodes() -> Vec<ExportNode> {
                 stat: Some("Bin".to_owned()),
             }],
             files_overflow: 0,
+            op_type: None,
+            op_tag: None,
         },
         ExportNode {
             id: a1,
@@ -106,6 +108,8 @@ fn rich_nodes() -> Vec<ExportNode> {
                 stat: None,
             }],
             files_overflow: 0,
+            op_type: None,
+            op_tag: None,
         },
         ExportNode {
             id: r0,
@@ -123,6 +127,8 @@ fn rich_nodes() -> Vec<ExportNode> {
             has_conflict: false,
             files: vec![],
             files_overflow: 0,
+            op_type: None,
+            op_tag: None,
         },
     ]
 }
@@ -139,8 +145,7 @@ fn html_empty_state_is_valid_self_contained_document() {
 #[test]
 fn html_renders_svg_clusters_edges_controls_and_is_deterministic() {
     let nodes = rich_nodes();
-    let html1 = render_html(&nodes);
-    let html2 = render_html(&nodes);
+    let (html1, html2) = (render_html(&nodes), render_html(&nodes));
     assert_eq!(html1, html2, "HTML output must be deterministic");
 
     assert!(html1.contains("<svg id=\"dag-svg\""));
@@ -206,6 +211,8 @@ fn html_escapes_adversarial_markup_and_script_breakout() {
             stat: Some("+1 -0</script>".to_owned()),
         }],
         files_overflow: 0,
+        op_type: None,
+        op_tag: None,
     }];
     let html = render_html(&nodes);
 
@@ -392,8 +399,7 @@ fn relative_luminance(hex: &str) -> f64 {
 }
 
 fn contrast_ratio(fg_hex: &str, bg_hex: &str) -> f64 {
-    let l1 = relative_luminance(fg_hex);
-    let l2 = relative_luminance(bg_hex);
+    let (l1, l2) = (relative_luminance(fg_hex), relative_luminance(bg_hex));
     let (lighter, darker) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
     (lighter + 0.05) / (darker + 0.05)
 }
@@ -707,6 +713,8 @@ fn html_satisfies_wcag_aria_heading_shortcut_and_reflow_invariants() {
         has_conflict: false,
         files: vec![],
         files_overflow: 0,
+        op_type: None,
+        op_tag: None,
     });
     let html = render_html(&nodes);
 

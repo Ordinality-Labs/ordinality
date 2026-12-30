@@ -14,10 +14,11 @@ use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::super::log_export::{self, ExportFile, ExportNode};
+use super::super::log_export::{self, ExportFile, ExportMode, ExportNode};
 use super::super::log_graph::{GraphStyle, NodeKind, RenderOptions};
+pub(in crate::commands) use super::follow::collect_evolog_html_files;
 use super::follow::collect_export_files;
-use super::{hex_prefix, prefix, Listing, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
+use super::{hex_prefix, prefix, type_name, Listing, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::delegation_path;
@@ -102,12 +103,12 @@ pub(in crate::commands) fn resolve_render_options(
     RenderOptions { style, use_color }
 }
 
-pub(in crate::commands) fn empty_format_output(format: LogFormat) -> String {
+pub(in crate::commands) fn empty_format_output(format: LogFormat, mode: ExportMode) -> String {
     match format {
         LogFormat::Text => String::new(),
         LogFormat::Dot => log_export::render_dot(&[]),
         LogFormat::Mermaid => log_export::render_mermaid(&[]),
-        LogFormat::Html => log_export::render_html(&[]),
+        LogFormat::Html => log_export::render_html_with_mode(&[], mode),
     }
 }
 
@@ -148,6 +149,7 @@ pub(in crate::commands) type ExportFilesMap = HashMap<ObjectId, (Vec<ExportFile>
 
 pub(in crate::commands) struct ExportInput<'a> {
     pub format: LogFormat,
+    pub mode: ExportMode,
     pub ordered: &'a [ObjectId],
     pub displayed_set: &'a HashSet<&'a ObjectId>,
     pub effective_parents: &'a HashMap<ObjectId, Vec<ObjectId>>,
@@ -222,12 +224,23 @@ pub(in crate::commands) fn render_export_format<S: ObjectStore>(
         };
         let has_conflict = input.conflict_by_rev.get(id).copied().unwrap_or(false);
         let is_wc = input.working_copy == Some(id);
-        let run_id = listing
-            .idx
-            .creator(id)
+        let creator = listing.idx.creator(id);
+        let run_id = creator
             .and_then(|op| op.run.as_deref())
             .map(|run| hex_prefix(run, RUN_PREFIX));
-        let (time, signer, _tag) = listing.revision_origin(id, change);
+        let op_type = (input.mode == ExportMode::Evolog)
+            .then(|| creator.map(|op| type_name(op.op_type)))
+            .flatten();
+        let (time, signer, raw_tag) = listing.revision_origin(id, change);
+        let op_tag = if input.mode == ExportMode::Evolog {
+            match raw_tag {
+                " [rescue]" => Some("rescue".to_owned()),
+                " [run closed]" => Some("run closed".to_owned()),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let timestamp = format_utc_time(time);
         let is_agent = run_id.is_some();
         let kind = classify_node(is_wc, has_conflict, is_agent);
@@ -261,12 +274,14 @@ pub(in crate::commands) fn render_export_format<S: ObjectStore>(
             has_conflict,
             files,
             files_overflow,
+            op_type,
+            op_tag,
         });
     }
     match input.format {
         LogFormat::Dot => log_export::render_dot(&export_nodes),
         LogFormat::Mermaid => log_export::render_mermaid(&export_nodes),
-        LogFormat::Html => log_export::render_html(&export_nodes),
+        LogFormat::Html => log_export::render_html_with_mode(&export_nodes, input.mode),
         LogFormat::Text => String::new(),
     }
 }
