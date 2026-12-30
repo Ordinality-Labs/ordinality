@@ -167,8 +167,8 @@ pub struct VerifyArgs {
 /// Flags for `pqvcs-sign inspect`.
 #[derive(Debug, PartialEq, Eq, Args)]
 pub struct InspectArgs {
-    /// The signature file to show.
-    #[arg(value_name = "FILE.pqsig")]
+    /// The .pqsig or .pqbundle file to show.
+    #[arg(value_name = "FILE")]
     pub signature: PathBuf,
 }
 

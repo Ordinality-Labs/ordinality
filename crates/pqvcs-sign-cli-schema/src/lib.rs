@@ -94,7 +94,7 @@ pub enum Command {
     Sign(SignArgs),
     /// Verify files against Key_IDs the project publishes.
     Verify(Box<VerifyArgs>),
-    /// Show what a .pqsig file says, without verifying anything.
+    /// Show what a .pqsig or .pqbundle file says, without verifying anything.
     Inspect(InspectArgs),
     /// Show the Key_ID and profile this computer would sign with (creates a laptop key if missing outside CI).
     Key(KeyArgs),
