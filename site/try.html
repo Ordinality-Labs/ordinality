@@ -1,14 +1,14 @@
 <section class="wrap intro">
   <div class="micro">macOS, Linux &amp; Windows &middot; Early developer preview</div>
   <h1>Try <em>Ordinality.</em></h1>
-  <p>Evaluate the <code>0.1.0</code> early developer preview on macOS, Linux, or Windows with prebuilt binaries, Homebrew, installer scripts, the GHCR container, or a local source build&mdash;then initialize a Git-colocated repository, record a signed save, and check a proof offline.</p>
+  <p>Evaluate the <code>0.1.0</code> early developer preview on macOS, Linux, or Windows with prebuilt binaries, installer scripts, the GHCR container, or a local Cargo source build&mdash;then initialize a Git-colocated repository, record a signed save, and check a proof offline.</p>
 </section>
 <section class="wrap narrow panel build" id="build">
   <div class="micro kicker">01 / Setup</div>
   <h2>Choose <em>your install path.</em></h2>
-  <p>Default <code>ord</code> is local-first <code>0.1.0</code> early developer preview software with zero hosted network calls and no background daemon. Install prebuilt <code>v0.1.0-preview.N</code> archives from <a href="{{repo}}/releases">GitHub Releases</a>, use Homebrew or the collision-aware installer scripts, launch the published GHCR container, or build natively from <a href="{{repo}}">Ordinality-Labs/ordinality</a>. Want a zero-install tour first? Launch the <a href="{{walkthrough}}">interactive browser walkthrough</a> or browse the <a href="{{docs}}/">hosted documentation</a>.</p>
-  <div class="setup-tabs switch" role="tablist" aria-label="Setup path" hidden>
-    <button type="button" role="tab" id="tab-prebuilt" aria-selected="true" aria-controls="panel-prebuilt" tabindex="0">Prebuilt &amp; Homebrew</button>
+  <p>Default <code>ord</code> is local-first <code>0.1.0</code> early developer preview software with zero hosted network calls and no background daemon. Install prebuilt <code>v0.1.0-preview.N</code> archives from <a href="{{repo}}/releases">GitHub Releases</a>, use the collision-aware installer scripts, launch the published GHCR container, or build natively with Cargo from <a href="{{repo}}">Ordinality-Labs/ordinality</a>. Want a zero-install tour first? Launch the <a href="{{walkthrough}}">built-in browser walkthrough</a> or browse the <a href="{{docs}}/index.md">repository documentation</a>.</p>
+  <div class="setup-tabs switch js-only" role="tablist" aria-label="Setup path">
+    <button type="button" role="tab" id="tab-prebuilt" aria-selected="true" aria-controls="panel-prebuilt" tabindex="0">Prebuilt &amp; installers</button>
     <button type="button" role="tab" id="tab-container" aria-selected="false" aria-controls="panel-container" tabindex="-1">Container / 5-minute demo</button>
     <button type="button" role="tab" id="tab-source" aria-selected="false" aria-controls="panel-source" tabindex="-1">Build from source</button>
   </div>
@@ -20,14 +20,7 @@
       <li><strong>macOS:</strong> Apple Silicon <code>aarch64-apple-darwin</code> and Intel <code>x86_64-apple-darwin</code> (<code>.tar.gz</code>; ad-hoc signed / unsigned and not Apple Developer notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy &amp; Security).</li>
       <li><strong>Windows:</strong> <code>x86_64-pc-windows-msvc</code>, <code>aarch64-pc-windows-msvc</code> (<code>.zip</code>).</li>
     </ul>
-    <div class="snippet">
-      <div class="row"><span class="micro">Homebrew &middot; macOS &amp; Linux</span><button class="copy" aria-label="Copy Homebrew install commands" hidden>Copy</button></div>
-      <pre><code>brew tap Ordinality-Labs/tap
-brew install ordinality
-ordinality version --json</code></pre>
-      <p role="status"></p>
-    </div>
-    <p>Or use the collision-aware installer scripts from a repository checkout to install the explicit <code>ordinality</code> alias without shadowing an unrelated <code>ord</code> on <code>PATH</code> (verifies <code>SHA256SUMS</code> and <code>ord version --json</code>):</p>
+    <p>Use the collision-aware installer scripts from a repository checkout to install the explicit <code>ordinality</code> alias without shadowing an unrelated <code>ord</code> on <code>PATH</code> (verifies <code>SHA256SUMS</code> and <code>ord version --json</code>):</p>
     <div class="snippet">
       <div class="row"><span class="micro">Collision-aware installer scripts &middot; Linux, macOS &amp; Windows</span><button class="copy" aria-label="Copy installer script commands" hidden>Copy</button></div>
       <pre><code>scripts/install-ord.sh --alias-only       # Linux / macOS
@@ -40,6 +33,7 @@ pwsh scripts/install-ord.ps1 -AliasOnly   # Windows (PowerShell 7)</code></pre>
 gh attestation verify ord-&lt;tag&gt;-&lt;target&gt;.tar.gz --repo Ordinality-Labs/ordinality</code></pre>
       <p role="status"></p>
     </div>
+    <p><strong>Homebrew note:</strong> <code>brew tap Ordinality-Labs/tap</code> applies only to numbered stable releases published via <code>.github/workflows/release.yml</code> and is not populated for <code>v0.1.0-preview.N</code> prereleases.</p>
   </div>
   <div class="setup-panel" role="tabpanel" id="panel-container" aria-labelledby="tab-container">
     <h3>GHCR evaluation container &amp; 5-minute demo</h3>
@@ -81,7 +75,7 @@ rustup toolchain install
 cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
       <p role="status" id="copy-note"></p>
     </div>
-    <p>Start each example below from the repository root (or set <code>ORD=ordinality</code> if installed via Homebrew or prebuilt archive). You can also run <code>bash scripts/m5-demo-contract.sh</code> (Linux / macOS) or <code>pwsh scripts/m5-demo-contract.ps1</code> (Windows) from the repository root.</p>
+    <p>Start each example below from the repository root (or set <code>ORD=ordinality</code> if installed via the collision-aware installer scripts or a prebuilt archive). You can also run <code>bash scripts/m5-demo-contract.sh</code> (Linux / macOS) or <code>pwsh scripts/m5-demo-contract.ps1</code> (Windows) from the repository root.</p>
   </div>
 </section>
 <section class="paper" id="quickstart">
@@ -96,7 +90,7 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
       </figure>
     </div>
     <div>
-      <div class="system-picker switch" role="group" aria-label="Quickstart platform" hidden>
+      <div class="system-picker switch js-only" role="group" aria-label="Quickstart platform">
         <button value="macos" aria-pressed="true">macOS</button>
         <button value="linux" aria-pressed="false">Linux</button>
         <button value="windows" aria-pressed="false">Windows</button>
@@ -183,7 +177,7 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
       </figure>
     </div>
     <div>
-      <div class="system-picker switch" role="group" aria-label="Proof verification platform" hidden>
+      <div class="system-picker switch js-only" role="group" aria-label="Proof verification platform">
         <button value="macos" aria-pressed="true">macOS</button>
         <button value="linux" aria-pressed="false">Linux</button>
         <button value="windows" aria-pressed="false">Windows</button>
@@ -257,15 +251,15 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
 <section class="wrap narrow chapter" id="commands">
   <div class="micro kicker">04 / Interactive CLI sandbox</div>
   <h2>Run <em>ord</em> in your browser.</h2>
-  <p>Select any command family to simulate local fixture output, inspect working-copy diffs and <code>ordinality.cli.v1</code> JSON envelopes, jump into the matching <a href="/workbench/#working-copy">Workbench</a> view, or browse the full <a href="{{docs}}/">hosted CLI documentation</a>.</p>
+  <p>Select any command family to simulate local fixture output, inspect working-copy diffs and <code>ordinality.cli.v1</code> JSON envelopes, jump into the matching <a href="/workbench/#working-copy">Workbench</a> view, or browse the full <a href="{{docs}}/reference/cli-commands.md">CLI documentation</a>.</p>
   <div class="panel explorer" id="try-sandbox">
-    <div class="families" role="group" aria-label="Command family" hidden>
+    <div class="families js-only" role="group" aria-label="Command family">
       <button type="button" aria-pressed="true" data-wb-href="/workbench/#working-copy" data-wb-label="Open Working Copy in Workbench">History</button>
       <button type="button" data-wb-href="/workbench/#action-log" data-wb-label="Open Action Log in Workbench">Agents</button>
       <button type="button" data-wb-href="/workbench/#offline-proofs" data-wb-label="Open Offline Proofs in Workbench">Proofs</button>
       <button type="button" data-wb-href="/workbench/#git-bridge" data-wb-label="Open Git Bridge in Workbench">Setup</button>
     </div>
-    <div class="commands" role="group" aria-label="CLI examples" hidden>
+    <div class="commands js-only" role="group" aria-label="CLI examples">
       <div>
         <button type="button" data-cmd="init" data-example="ord init" data-note="Start a Git-colocated Ordinality repository beside .git. Pass --no-git for a standalone repository without Git.">init</button>
         <button type="button" data-cmd="status" data-example="ord status" data-note="See how the working copy differs from the last saved change.">status</button>
@@ -323,10 +317,10 @@ HEAD: rev_4091 (composite ML-DSA-87 + ECDSA P-384)</code></pre>
             <span class="try-status-pill is-ok" id="cmd-json-pill">ok: true</span>
           </div>
           <pre><code id="cmd-json-output">{
-  "schema_version": "ordinality.cli.v1",
+  "schema": "ordinality.cli.v1",
   "command": "init",
   "ok": true,
-  "result": {
+  "data": {
     "repo_root": ".ord",
     "colocated_git": true,
     "signature_profile": "composite-mldsa87-p384"
@@ -339,6 +333,6 @@ HEAD: rev_4091 (composite ML-DSA-87 + ECDSA P-384)</code></pre>
         <a class="sandbox-open-link" href="/workbench/#working-copy">Open full CLI drawer in Workbench <span aria-hidden="true">&#8599;</span></a>
       </div>
     </div>
-    <noscript><p>Read the <a href="/docs/">command guides</a>, browse the <a href="{{docs}}/">hosted documentation</a>, or open the <a href="/workbench/#working-copy">interactive Workbench</a> for examples without JavaScript.</p></noscript>
+    <noscript><p>Read the <a href="/docs/">command guides</a>, browse the <a href="{{docs}}/index.md">repository documentation</a>, or open the <a href="/workbench/#working-copy">interactive Workbench</a> for examples without JavaScript.</p></noscript>
   </div>
 </section>

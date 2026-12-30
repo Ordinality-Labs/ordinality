@@ -34,7 +34,8 @@ UNHEALTHY_SPANNERCG_STATUSES = frozenset({"error", "failed", "missing", "unavail
 READY_SPANNERCG_STATUSES = frozenset({"ready", "ok", "indexed", "healthy", "complete", "completed"})
 REQUIRED_STATUS_DATA_KEYS = ("working_copy", "changes", "conflicts", "rescues", "portability_warnings")
 _DOC_DRIFT_EXPORTS = frozenset({
-    "parse_architecture_doc_crates", "parse_architecture_doc_sidecars",
+    "_parse_architecture_section", "parse_architecture_doc_crates", "parse_architecture_doc_sidecars",
+    "_match_star_pattern", "_probe_wildcard_segments", "_probe_wildcard_path",
     "_expand_braces", "_is_repo_path_token", "_check_context_doc_paths",
     "_extract_at_includes", "_check_duplicate_agent_includes", "check_context_doc_drift",
 })
@@ -322,64 +323,23 @@ def run_offline_check(
     errors = check_pulumi_fn(repo_root, warnings=warnings)
     crates, doc_hashes = parse_crates_fn(repo_root), collect_doc_hashes_fn(repo_root)
     status_data = {
-        "working_copy": "ord-change:0000000000000000",
-        "working_copy_prefix": "ord-chan",
-        "parent": None,
-        "parent_prefix": None,
-        "changes": [],
-        "conflicts": [],
-        "unmaterialized_paths": [],
-        "pending_paths": [],
-        "too_large": [],
-        "rescues": [],
-        "portability_warnings": [],
-        "git": None,
-        "warnings": [],
+        "working_copy": "ord-change:0000000000000000", "working_copy_prefix": "ord-chan",
+        "parent": None, "parent_prefix": None, "changes": [], "conflicts": [],
+        "unmaterialized_paths": [], "pending_paths": [], "too_large": [],
+        "rescues": [], "portability_warnings": [], "git": None, "warnings": [],
     }
     fixture_payload = {
-        "schema": snapshot_schema,
-        "collectedAt": "2026-12-21T00:00:00+00:00",
-        "repo": default_repo_name,
-        "git": {
-            "branch": "main",
-            "head": "00000000",
-            "head_full": "0" * 40,
-            "dirty_count": 0,
-            "dirty_sample": [],
-            "recent_commits": [],
-        },
-        "crates": crates,
-        "docHashes": doc_hashes,
+        "schema": snapshot_schema, "collectedAt": "2026-12-21T00:00:00+00:00", "repo": default_repo_name,
+        "git": {"branch": "main", "head": "00000000", "head_full": "0" * 40, "dirty_count": 0, "dirty_sample": [], "recent_commits": []},
+        "crates": crates, "docHashes": doc_hashes,
         "ordCli": {
-            "available": True,
-            "binary": "ord",
-            "version": {
-                "schema": cli_schema,
-                "command": "version",
-                "ok": True,
-                "data": {
-                    "product": "Ordinality",
-                    "binary": "ord",
-                    "version": "0.1.0",
-                    "package": "pqvcs-cli",
-                },
-            },
-            "status": {
-                "schema": cli_schema,
-                "command": "status",
-                "ok": True,
-                "data": status_data,
-            },
+            "available": True, "binary": "ord",
+            "version": {"schema": cli_schema, "command": "version", "ok": True, "data": {"product": "Ordinality", "binary": "ord", "version": "0.1.0", "package": "pqvcs-cli"}},
+            "status": {"schema": cli_schema, "command": "status", "ok": True, "data": status_data},
         },
         "spannercg": {
-            "repo": canonical_spannercg_repo,
-            "project": "ordinality-spannercg",
-            "instance": "spannercg-free",
-            "status": "ready",
-            "files": 741,
-            "nodes": 39700,
-            "edges": 195000,
-            "references_resolved_pct": 99.2,
+            "repo": canonical_spannercg_repo, "project": "ordinality-spannercg", "instance": "spannercg-free",
+            "status": "ready", "files": 741, "nodes": 39700, "edges": 195000, "references_resolved_pct": 99.2,
         },
     }
     errors.extend(

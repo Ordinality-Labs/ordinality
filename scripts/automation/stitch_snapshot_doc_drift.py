@@ -66,7 +66,9 @@ def parse_workspace_sidecars(repo_root: str | os.PathLike[str]) -> list[str]:
     return sorted(sidecars)
 
 
-def collect_doc_hashes(repo_root: str | os.PathLike[str]) -> dict[str, dict[str, Any]]:
+def collect_doc_hashes(
+    repo_root: str | os.PathLike[str], *, doc_texts_out: dict[str, str] | None = None
+) -> dict[str, dict[str, Any]]:
     """Compute byte sizes and SHA-256 digests for `AGENTS.md` and `docs/agent-context/*`."""
     import hashlib
 
@@ -84,53 +86,106 @@ def collect_doc_hashes(repo_root: str | os.PathLike[str]) -> dict[str, dict[str,
         with open(full_path, "rb") as fh:
             raw = fh.read()
         hashes[rel] = {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+        if doc_texts_out is not None and rel.endswith(".md"):
+            try:
+                doc_texts_out[rel] = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                pass
     return hashes
 
 
-def parse_architecture_doc_crates(
-    arch_doc: str | os.PathLike[str], *, rx_fn: Callable[[str], Any] = _rx
+def _parse_architecture_section(
+    arch_doc: str | os.PathLike[str],
+    heading: str,
+    rx_name: str,
+    *,
+    rx_fn: Callable[[str], Any] = _rx,
+    text: str | None = None,
 ) -> list[str]:
-    """Extract crate names listed under `## Crates` in `docs/agent-context/architecture.md`."""
-    arch_crate_re = rx_fn("arch_crate")
-    in_crates = False
-    crates: list[str] = []
-    with open(os.fspath(arch_doc), encoding="utf-8") as fh:
-        lines = fh.read().splitlines()
-    for line in lines:
+    item_re = rx_fn(rx_name)
+    in_section, items = False, []
+    if text is None:
+        with open(os.fspath(arch_doc), encoding="utf-8") as fh:
+            text = fh.read()
+    for line in text.splitlines():
         stripped = line.strip()
         if stripped.startswith("## "):
-            if in_crates:
+            if in_section:
                 break
-            in_crates = stripped == "## Crates"
+            in_section = stripped == heading
             continue
-        if in_crates:
-            match = arch_crate_re.match(line)
+        if in_section:
+            match = item_re.match(line)
             if match:
-                crates.append(match.group(1))
-    return sorted(crates)
+                items.append(match.group(1))
+    return sorted(items)
+
+
+def parse_architecture_doc_crates(
+    arch_doc: str | os.PathLike[str], *, rx_fn: Callable[[str], Any] = _rx, text: str | None = None
+) -> list[str]:
+    """Extract crate names listed under `## Crates` in `docs/agent-context/architecture.md`."""
+    return _parse_architecture_section(arch_doc, "## Crates", "arch_crate", rx_fn=rx_fn, text=text)
 
 
 def parse_architecture_doc_sidecars(
-    arch_doc: str | os.PathLike[str], *, rx_fn: Callable[[str], Any] = _rx
+    arch_doc: str | os.PathLike[str], *, rx_fn: Callable[[str], Any] = _rx, text: str | None = None
 ) -> list[str]:
     """Extract sidecar directory names listed under `## Sidecars` in `docs/agent-context/architecture.md`."""
-    arch_sidecar_re = rx_fn("arch_sidecar")
-    in_sidecars = False
-    sidecars: list[str] = []
-    with open(os.fspath(arch_doc), encoding="utf-8") as fh:
-        lines = fh.read().splitlines()
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("## "):
-            if in_sidecars:
-                break
-            in_sidecars = stripped == "## Sidecars"
+    return _parse_architecture_section(arch_doc, "## Sidecars", "arch_sidecar", rx_fn=rx_fn, text=text)
+
+
+def _match_star_pattern(name: str, pat: str) -> bool:
+    """Match a `*`-only glob pattern (no `?` or `[`) without importing `fnmatch`."""
+    if "*" not in pat:
+        return name == pat
+    parts = pat.split("*")
+    if not name.startswith(parts[0]) or not name.endswith(parts[-1]):
+        return False
+    pos, end = len(parts[0]), len(name) - len(parts[-1])
+    if pos > end:
+        return False
+    for part in parts[1:-1]:
+        if not part:
             continue
-        if in_sidecars:
-            match = arch_sidecar_re.match(line)
-            if match:
-                sidecars.append(match.group(1))
-    return sorted(sidecars)
+        found = name.find(part, pos, end)
+        if found == -1:
+            return False
+        pos = found + len(part)
+    return True
+
+
+def _probe_wildcard_segments(base_dir: str, segments: list[str], idx: int, dir_only: bool) -> bool:
+    seg, is_last = segments[idx], idx == len(segments) - 1
+    if "*" not in seg:
+        next_path = os.path.join(base_dir, seg)
+        if is_last:
+            return os.path.isdir(next_path) if dir_only else os.path.exists(next_path)
+        return os.path.isdir(next_path) and _probe_wildcard_segments(next_path, segments, idx + 1, dir_only)
+    allow_hidden = seg.startswith(".")
+    try:
+        with os.scandir(base_dir) as entries:
+            for entry in entries:
+                if (not allow_hidden and entry.name.startswith(".")) or not _match_star_pattern(entry.name, seg):
+                    continue
+                if is_last:
+                    if not dir_only or entry.is_dir():
+                        return True
+                elif entry.is_dir() and _probe_wildcard_segments(entry.path, segments, idx + 1, dir_only):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _probe_wildcard_path(repo_root: str, candidate: str) -> bool | None:
+    """Probe `*`-only path patterns via `os.scandir`; return `None` when `glob` fallback is required."""
+    if "**" in candidate or "?" in candidate or "[" in candidate:
+        return None
+    segments = [seg for seg in candidate.rstrip("/").split("/") if seg]
+    if not segments:
+        return False
+    return _probe_wildcard_segments(repo_root, segments, 0, candidate.endswith("/"))
 
 
 def _expand_braces(pattern: str, *, rx_fn: Callable[[str], Any] = _rx, max_results: int = 256) -> list[str]:
@@ -180,6 +235,7 @@ def _check_context_doc_paths(
     workspace_crates: list[str],
     rx_fn: Callable[[str], Any] = _rx,
     repo_path_roots: frozenset[str] = REPO_PATH_ROOTS,
+    doc_texts: dict[str, str] | None = None,
 ) -> list[str]:
     """Check relative Markdown links, backticked repo paths, and crate tokens in `docs/agent-context/*.md`."""
     errors: list[str] = []
@@ -194,8 +250,12 @@ def _check_context_doc_paths(
         md_entries = sorted((e.name, e.path) for e in entries if e.name.endswith(".md") and e.is_file())
     for md_name, md_path in md_entries:
         rel_md, in_fence = f"docs/agent-context/{md_name}", False
-        with open(md_path, encoding="utf-8") as fh:
-            lines = fh.read().splitlines()
+        cached_text = doc_texts.get(rel_md) if doc_texts is not None else None
+        if cached_text is not None:
+            lines = cached_text.splitlines()
+        else:
+            with open(md_path, encoding="utf-8") as fh:
+                lines = fh.read().splitlines()
         for line_no, line in enumerate(lines, start=1):
             if line.lstrip().startswith("```"):
                 in_fence = not in_fence
@@ -225,13 +285,9 @@ def _check_context_doc_paths(
                     for candidate in (_expand_braces(normalized, rx_fn=rx_fn) if "{" in normalized else (normalized,)):
                         if "*" in candidate or "?" in candidate:
                             if candidate not in glob_cache:
-                                if candidate.endswith("/*") and "*" not in candidate[:-2] and "?" not in candidate[:-2]:
-                                    parent = os.path.join(repo_root, candidate[:-2])
-                                    try:
-                                        with os.scandir(parent) as entries:
-                                            glob_cache[candidate] = any(not e.name.startswith(".") for e in entries)
-                                    except OSError:
-                                        glob_cache[candidate] = False
+                                probed = _probe_wildcard_path(repo_root, candidate)
+                                if probed is not None:
+                                    glob_cache[candidate] = probed
                                 else:
                                     if glob_mod is None:
                                         import glob as glob_mod
@@ -249,22 +305,29 @@ def _check_context_doc_paths(
                 if token.startswith("pqvcs-") and crate_token_re.match(token):
                     candidate = token.rstrip("/")
                     if "*" in candidate or "?" in candidate:
-                        if fnmatch_mod is None:
-                            import fnmatch as fnmatch_mod
-                        if not any(fnmatch_mod.fnmatchcase(crate, candidate) for crate in workspace_crates):
+                        if "?" in candidate or "[" in candidate:
+                            if fnmatch_mod is None:
+                                import fnmatch as fnmatch_mod
+                            matched = any(fnmatch_mod.fnmatchcase(crate, candidate) for crate in workspace_crates)
+                        else:
+                            matched = any(_match_star_pattern(crate, candidate) for crate in workspace_crates)
+                        if not matched:
                             errors.append(f"{rel_md}:{line_no}: unknown workspace crate pattern '{candidate}' (matches no workspace crates)")
                     elif candidate not in crate_set:
                         errors.append(f"{rel_md}:{line_no}: unknown workspace crate '{candidate}'")
     return errors
 
 
-def _extract_at_includes(path: str, *, rx_fn: Callable[[str], Any] = _rx) -> list[tuple[int, str]]:
+def _extract_at_includes(
+    path: str, *, rx_fn: Callable[[str], Any] = _rx, text: str | None = None
+) -> list[tuple[int, str]]:
     """Extract normalized `@`-include targets outside fenced and inline code."""
     inline_code_re, at_include_re = rx_fn("inline_code"), rx_fn("at_include")
     includes, in_fence = [], False
-    with open(path, encoding="utf-8") as fh:
-        lines = fh.read().splitlines()
-    for line_no, line in enumerate(lines, start=1):
+    if text is None:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    for line_no, line in enumerate(text.splitlines(), start=1):
         if line.lstrip().startswith("```"):
             in_fence = not in_fence
             continue
@@ -276,16 +339,19 @@ def _extract_at_includes(path: str, *, rx_fn: Callable[[str], Any] = _rx) -> lis
     return includes
 
 
-def _check_duplicate_agent_includes(repo_root: str, *, rx_fn: Callable[[str], Any] = _rx) -> list[str]:
+def _check_duplicate_agent_includes(
+    repo_root: str, *, rx_fn: Callable[[str], Any] = _rx, doc_texts: dict[str, str] | None = None
+) -> list[str]:
     """Detect duplicate `@`-includes within or across `CLAUDE.md` and `AGENTS.md`."""
     errors: list[str] = []
     seen_by_file: dict[str, dict[str, int]] = {}
     for rel_name in ("CLAUDE.md", "AGENTS.md"):
         doc_path = os.path.join(repo_root, rel_name)
-        if not os.path.isfile(doc_path):
+        cached_text = doc_texts.get(rel_name) if doc_texts is not None else None
+        if cached_text is None and not os.path.isfile(doc_path):
             continue
         seen: dict[str, int] = {}
-        for line_no, target in _extract_at_includes(doc_path, rx_fn=rx_fn):
+        for line_no, target in _extract_at_includes(doc_path, rx_fn=rx_fn, text=cached_text):
             if target in seen:
                 errors.append(f"duplicate @-include '{target}' in {rel_name}:{line_no} (already included at {rel_name}:{seen[target]})")
             else:
@@ -303,6 +369,7 @@ def check_context_doc_drift(
     *,
     workspace_crates: list[str] | None = None,
     actual_hashes: dict[str, dict[str, Any]] | None = None,
+    doc_texts: dict[str, str] | None = None,
     parse_crates_fn: Callable[[Any], list[str]],
     parse_sidecars_fn: Callable[[Any], list[str]] | None = parse_workspace_sidecars,
     collect_doc_hashes_fn: Callable[[Any], dict[str, dict[str, Any]]] = collect_doc_hashes,
@@ -315,26 +382,32 @@ def check_context_doc_drift(
     if workspace_crates is None:
         workspace_crates = parse_crates_fn(root)
     workspace_sidecars = parse_sidecars_fn(root) if parse_sidecars_fn is not None else []
+    arch_rel = "docs/agent-context/architecture.md"
     arch_doc = os.path.join(root, "docs", "agent-context", "architecture.md")
-    if not os.path.isfile(arch_doc):
+    arch_text = doc_texts.get(arch_rel) if doc_texts is not None else None
+    if arch_text is None and os.path.isfile(arch_doc):
+        with open(arch_doc, encoding="utf-8") as fh:
+            arch_text = fh.read()
+    if arch_text is None:
         errors.append("missing docs/agent-context/architecture.md")
     else:
-        doc_crates = parse_architecture_doc_crates(arch_doc, rx_fn=rx_fn)
+        doc_crates = parse_architecture_doc_crates(arch_doc, rx_fn=rx_fn, text=arch_text)
         missing, extra = sorted(set(workspace_crates) - set(doc_crates)), sorted(set(doc_crates) - set(workspace_crates))
         if missing:
             errors.append("docs/agent-context/architecture.md is missing workspace crates: " + ", ".join(missing))
         if extra:
             errors.append("docs/agent-context/architecture.md lists unknown crates not in Cargo.toml: " + ", ".join(extra))
         if parse_sidecars_fn is not None:
-            doc_sidecars = parse_architecture_doc_sidecars(arch_doc, rx_fn=rx_fn)
+            doc_sidecars = parse_architecture_doc_sidecars(arch_doc, rx_fn=rx_fn, text=arch_text)
             missing_sc = sorted(set(workspace_sidecars) - set(doc_sidecars))
             extra_sc = sorted(set(doc_sidecars) - set(workspace_sidecars))
             if missing_sc:
                 errors.append("docs/agent-context/architecture.md is missing standalone sidecars under ## Sidecars: " + ", ".join(missing_sc))
             if extra_sc:
                 errors.append("docs/agent-context/architecture.md lists unknown sidecars not in sidecars/*/Cargo.toml: " + ", ".join(extra_sc))
-    errors.extend(_check_context_doc_paths(root, workspace_crates=workspace_crates, rx_fn=rx_fn, repo_path_roots=repo_path_roots))
-    errors.extend(_check_duplicate_agent_includes(root, rx_fn=rx_fn))
+    effective_texts = doc_texts if doc_texts is not None else ({arch_rel: arch_text} if arch_text is not None else None)
+    errors.extend(_check_context_doc_paths(root, workspace_crates=workspace_crates, rx_fn=rx_fn, repo_path_roots=repo_path_roots, doc_texts=effective_texts))
+    errors.extend(_check_duplicate_agent_includes(root, rx_fn=rx_fn, doc_texts=effective_texts))
     if actual_hashes is None:
         actual_hashes = collect_doc_hashes_fn(root)
     if "AGENTS.md" not in actual_hashes:
