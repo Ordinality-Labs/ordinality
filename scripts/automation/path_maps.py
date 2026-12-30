@@ -57,7 +57,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".entire/agent-guide.md": ("test_agent_navigation_hygiene",),
     ".github/workflows/gitleaks.yml": ("test_required_checks", "test_workflow_concurrency"),
     ".github/workflows/privacy-guard.yml": ("test_required_checks", "test_workflow_concurrency"),
-    ".github/workflows/ruleset-drift.yml": ("test_required_checks",),
+    ".github/workflows/ruleset-drift.yml": (
+        "test_check_action_pins",
+        "test_required_checks",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
+    ),
     ".github/workflows/ruleset-sync.yml": (
         "test_check_action_pins",
         "test_required_checks",
@@ -163,7 +168,16 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_release_distribution",
         "test_workflow_cache_keys",
     ),
+    "scripts/automation/github_token.py": (
+        "test_github_token",
+        "test_required_checks",
+        "test_storefront_audit",
+        "test_storefront_drift_issue",
+        "test_storefront_sync",
+    ),
     "scripts/automation/required_checks_support.py": ("test_required_checks",),
+    "scripts/automation/ruleset_drift_alert_test.py": ("test_required_checks",),
+    "scripts/automation/ruleset_drift_issue.py": ("test_required_checks",),
     "scripts/automation/ruleset_sync.py": ("test_required_checks",),
     ".github/workflows/codeql.yml": (
         "test_ci_scope_workflows",
@@ -458,6 +472,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/prune_target_cache_macos_test.py": ("test_prune_target_cache",),
     "scripts/automation/prune_gha_buildkit_test.py": ("test_prune_gha_target_caches",),
     "scripts/automation/prune_gha_backoff_boundary_test.py": ("test_prune_gha_target_caches",),
+    "scripts/automation/prune_gha_sccache_test.py": ("test_prune_gha_target_caches",),
     "scripts/automation/check_ps1_worker_mode_test.py": ("test_check_ps1",),
     "scripts/automation/check_static_async_metadata_test.py": ("test_check_static_workers",),
     "scripts/automation/check_static_flush_bg_step_test.py": ("test_check_static_workers",),

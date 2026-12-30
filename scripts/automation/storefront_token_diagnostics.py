@@ -7,10 +7,13 @@ re-exporting the public helpers from ``scripts/automation/storefront_audit.py``.
 
 from __future__ import annotations
 
-import os
-import subprocess
 from collections.abc import Sequence
 from pathlib import Path
+
+try:
+    from scripts.automation.github_token import resolve_github_token_with_source
+except ModuleNotFoundError:
+    from github_token import resolve_github_token_with_source  # type: ignore[no-redef]
 
 DEFAULT_TOKEN_ENV_ORDER: tuple[str, ...] = (
     "STOREFRONT_AUDIT_TOKEN",
@@ -26,37 +29,15 @@ def resolve_token_with_source(
     error_cls: type[Exception] = RuntimeError,
 ) -> tuple[str | None, str]:
     """Resolve a read-only GitHub API token and record its source."""
-    if token_env:
-        token = os.environ.get(token_env, "").strip()
-        if not token:
-            raise error_cls(
-                f"Required environment variable {token_env} is not set or empty."
-            )
-        return token, token_env
-
-    for env_name in DEFAULT_TOKEN_ENV_ORDER:
-        token = os.environ.get(env_name, "").strip()
-        if token:
-            return token, env_name
-
-    try:
-        output = subprocess.check_output(
-            ["gh", "auth", "token"],
-            stderr=subprocess.DEVNULL,
-            timeout=10,
-        )
-        token = output.decode("utf-8", errors="replace").strip()
-        if token:
-            return token, "gh_cli"
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-    if allow_anonymous:
-        return None, "anonymous"
-
-    raise error_cls(
-        "No GitHub API token found. Set STOREFRONT_AUDIT_TOKEN, GH_TOKEN, or "
-        "GITHUB_TOKEN (or pass --allow-anonymous for unauthenticated read-only checks)."
+    return resolve_github_token_with_source(
+        token_env,
+        fallback_envs=DEFAULT_TOKEN_ENV_ORDER,
+        allow_anonymous=allow_anonymous,
+        error_cls=error_cls,
+        missing_token_message=(
+            "No GitHub API token found. Set STOREFRONT_AUDIT_TOKEN, GH_TOKEN, or "
+            "GITHUB_TOKEN (or pass --allow-anonymous for unauthenticated read-only checks)."
+        ),
     )
 
 

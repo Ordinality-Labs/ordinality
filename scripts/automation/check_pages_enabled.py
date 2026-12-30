@@ -4,12 +4,11 @@
 Queries ``GET /repos/{owner}/{repo}`` using read-only permissions
 (``contents: read`` or anonymous public GET) and reports whether
 ``has_pages`` is ``true``. When GitHub Pages is disabled, this script writes
-``pages_enabled=false`` to ``$GITHUB_OUTPUT`` and appends a remediation notice
-to ``$GITHUB_STEP_SUMMARY``. On ``push`` events, it emits a ``::warning::``
-annotation and exits ``0`` so post-merge docs validation stays green while
-deployment is skipped cleanly. On ``workflow_dispatch`` (or any non-``push``
-event) and on GitHub API errors, it exits non-zero so explicit deploy checks
-remain fail-closed.
+``pages_enabled=false`` to ``$GITHUB_OUTPUT``, appends a remediation notice
+to ``$GITHUB_STEP_SUMMARY``, prints an error with remediation steps to
+``stderr``, and exits non-zero on all events (including ``push`` and
+``workflow_dispatch``) as well as on GitHub API errors so disabled Pages
+deployments never report green.
 """
 
 from __future__ import annotations
@@ -30,12 +29,14 @@ DEFAULT_API_URL = storefront_audit.DEFAULT_API_URL
 
 
 TRUTHY_FLAG_VALUES: frozenset[str] = frozenset({"1", "true", "yes", "on"})
-FALSY_FLAG_VALUES: frozenset[str] = frozenset({"", "0", "false", "no", "off"})
+FALSY_FLAG_VALUES: frozenset[str] = frozenset({"0", "false", "no", "off"})
 
 
-def parse_bool_flag(raw: str | None) -> bool:
+def parse_bool_flag(raw: str | None, *, default: bool = True) -> bool:
     """Parse an optional boolean expectation flag; fail closed on invalid values."""
     normalized = (raw or "").strip().lower()
+    if not normalized:
+        return default
     if normalized in TRUTHY_FLAG_VALUES:
         return True
     if normalized in FALSY_FLAG_VALUES:
@@ -54,7 +55,7 @@ def format_disabled_summary(
     repo: str,
     event_name: str = "workflow_dispatch",
     *,
-    require_pages_on_push: bool = False,
+    require_pages_on_push: bool = True,
 ) -> str:
     """Build a GitHub step summary notice when Pages is disabled."""
     if event_name == "push" and not require_pages_on_push:
@@ -62,25 +63,26 @@ def format_disabled_summary(
         detail = [
             "GitHub Pages is currently disabled for this repository (`has_pages: false`).",
             "Documentation validation (prototype audit, mdBook build, and local link checks)",
-            "completed cleanly, and `pages.yml` skipped Pages deployment on `push`.",
+            "completed cleanly, and `pages.yml` skipped Pages deployment on `push` because",
+            "`REQUIRE_PAGES_ON_PUSH=false` was explicitly configured.",
             "Manual `workflow_dispatch` runs remain fail-closed until GitHub Pages is enabled.",
-            "Set repository variable `REQUIRE_PAGES_ON_PUSH=true` once Pages is enabled so",
-            "future `push` runs also fail closed if `has_pages` drops to `false`.",
         ]
     elif event_name == "push":
         heading = f"### GitHub Pages deployment blocked ({repo})"
         detail = [
-            "GitHub Pages is disabled for this repository (`has_pages: false`) while",
-            "`REQUIRE_PAGES_ON_PUSH=true` is configured.",
-            "`pages.yml` fails closed on `push` so a disabled Pages site never exits 0",
-            "silently after remediation.",
+            "GitHub Pages is currently disabled for this repository (`has_pages: false`).",
+            "Documentation validation (prototype audit, mdBook build, and local link checks)",
+            "completed before this check, and `pages.yml` fails closed on `push`",
+            "(`REQUIRE_PAGES_ON_PUSH=true` by default) so a disabled Pages site never",
+            "reports green when nothing was published.",
         ]
     else:
         heading = f"### GitHub Pages deployment blocked ({repo})"
         detail = [
             "GitHub Pages is currently disabled for this repository (`has_pages: false`).",
-            f"`pages.yml` fails closed on `{event_name}` so an explicit deploy request never",
-            "appears green when nothing was published.",
+            "Documentation validation (prototype audit, mdBook build, and local link checks)",
+            f"completed before this check, and `pages.yml` fails closed on `{event_name}` so",
+            "a disabled Pages site never reports green when nothing was published.",
         ]
     return "\n".join(
         [
@@ -217,10 +219,9 @@ def main(argv: list[str] | None = None) -> int:
     if event_name == "push":
         print(
             f"::error::GitHub Pages is disabled for {args.repo} (has_pages=false) on push "
-            "while REQUIRE_PAGES_ON_PUSH=true is configured.",
+            "while REQUIRE_PAGES_ON_PUSH=true is active.",
             file=sys.stderr,
         )
-
     print(
         f"ERROR: GitHub Pages is disabled for {args.repo} (has_pages=false) on {event_name}. "
         "Enable GitHub Pages via `.github/workflows/storefront-sync.yml` (`apply: true`) "
