@@ -229,7 +229,12 @@ fn digest_slices_matches_contiguous_digest() {
     for alg in HashAlgorithm::ALL {
         for slices in cases {
             let contiguous: Vec<u8> = slices.iter().flat_map(|s| s.iter().copied()).collect();
-            assert_eq!(alg.digest_slices(slices), alg.digest(&contiguous));
+            let expected = alg.digest(&contiguous);
+            assert_eq!(alg.digest_slices(slices), expected);
+            let mut appended = b"prefix".to_vec();
+            alg.digest_slices_into(slices, &mut appended);
+            assert_eq!(&appended[..6], b"prefix");
+            assert_eq!(&appended[6..], expected.as_slice());
             assert_eq!(
                 ObjectId::of_encoded_slices(alg, slices),
                 ObjectId::of_encoded(alg, &contiguous)
