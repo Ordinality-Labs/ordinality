@@ -375,23 +375,7 @@ fn logging_git(
 ) -> PathBuf {
     #[cfg(not(windows))]
     let unix = format!(
-        "#!/bin/sh\n\
-         sub=\"\"\n\
-         skip=0\n\
-         for arg in \"$@\"; do\n\
-             if [ \"$skip\" = 1 ]; then\n\
-                 skip=0\n\
-                 continue\n\
-             fi\n\
-             case \"$arg\" in\n\
-                 -c|-C) skip=1 ;;\n\
-                 --git-dir=*|--work-tree=*) ;;\n\
-                 -*) ;;\n\
-                 *) sub=\"$arg\"; break ;;\n\
-             esac\n\
-         done\n\
-         printf '%s\\n' \"$sub\" >> {}\n\
-         exec {} \"$@\"\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
         pqvcs_cli_git::git::binary::test_support::shell_quote(log_path),
         pqvcs_cli_git::git::binary::test_support::shell_quote(real)
     );
@@ -401,32 +385,47 @@ fn logging_git(
     let unix = String::new();
     #[cfg(windows)]
     let windows = format!(
-        "@echo off\r\n\
-         setlocal\r\n\
-         set \"SUB=\"\r\n\
-         set \"SKIP=0\"\r\n\
-         for %%A in (%*) do (\r\n\
-           if \"!SKIP!\"==\"1\" (\r\n\
-             set \"SKIP=0\"\r\n\
-           ) else (\r\n\
-             if \"%%~A\"==\"-c\" (\r\n\
-               set \"SKIP=1\"\r\n\
-             ) else if \"%%~A\"==\"-C\" (\r\n\
-               set \"SKIP=1\"\r\n\
-             ) else (\r\n\
-               echo %%~A | findstr /B \"-\" >nul || (\r\n\
-                 if not defined SUB set \"SUB=%%~A\"\r\n\
-               )\r\n\
-             )\r\n\
-           )\r\n\
-         )\r\n\
-         echo %SUB%>>\"{}\"\r\n\
-         \"{}\" %*\r\n\
-         exit /b %ERRORLEVEL%\r\n",
+        "@echo off\r\necho %* >> \"{}\"\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
         super::batch_path(log_path),
         super::batch_path(real)
     );
     pqvcs_cli_git::git::binary::test_support::fake_git(dir, name, &unix, &windows)
+}
+
+fn parse_logged_subcommand(line: &str) -> Option<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    for ch in line.chars() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            c if c.is_whitespace() && !in_quotes => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    let mut skip = false;
+    for token in tokens {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if matches!(token.as_str(), "-c" | "-C") {
+            skip = true;
+            continue;
+        }
+        if token.starts_with('-') {
+            continue;
+        }
+        return Some(token);
+    }
+    None
 }
 
 fn read_logged_subcommands(log_path: &std::path::Path) -> Vec<String> {
@@ -436,9 +435,7 @@ fn read_logged_subcommands(log_path: &std::path::Path) -> Vec<String> {
     fs::read_to_string(log_path)
         .unwrap()
         .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
+        .filter_map(parse_logged_subcommand)
         .collect()
 }
 
