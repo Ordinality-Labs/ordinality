@@ -71,7 +71,7 @@ if (byId('home-preview')) {
       proof: 'Verified (rev_4091)'
     },
     {
-      cmd: '$ ord agent --name agent -- ./update-chart  # run 8f2a',
+      cmd: '$ ord agent --name agent --scope "charts/**" -- ./update-chart  # run 8f2a',
       line1Label: 'Changed: ',
       line1Val: 'charts/Sales.tsx (BarChart -> LineChart)',
       line2Label: 'Preserves: ',
@@ -168,9 +168,9 @@ if (byId('workflow-sandbox')) {
     {
       chart: 'line',
       exportCsv: false,
-      cmd: '$ ord agent --name agent -- ./update-chart',
+      cmd: '$ ord agent --name agent --scope "charts/**" -- ./update-chart',
       reverts: 'none (agent run 8f2a recorded)',
-      preserves: 'signed under run 8f2a (charts/Sales.tsx)',
+      preserves: 'signed under run 8f2a (scope: charts/** · warrant allowed.acw -> change.ocp)',
       diff: [
         'diff --ord a/charts/Sales.tsx b/charts/Sales.tsx',
         '- export const SalesChart = () => <BarChart data={monthlySales} />;',
@@ -285,7 +285,7 @@ if (byId('workflow-sandbox')) {
     }
 
     const cmdText = currentStep === 3 && undoApplied
-      ? '$ ord undo --run 8f2a  # applied as op_94c1a8'
+      ? '$ ord undo --run 8f2a --yes  # applied as op_94c1a8'
       : step.cmd;
     const proofText = proofVerified
       ? (proofCount > 0 ? `Verified (OK, check #${proofCount})` : 'Verified')
@@ -343,7 +343,8 @@ if (byId('workflow-sandbox')) {
           ? 'Verdict:       accepted: false · code: "SCOPE_VIOLATION"'
           : `Verdict:       accepted: true · code: "OK" (${proofText})`;
       const rows = [
-        'Allowed scope: charts/Sales.tsx (warrant allowed.acw)',
+        'Allowed scope: charts/** (ord proof warrant --run 8f2a --output allowed.acw)',
+        'Proof bundle:  change.ocp (ord proof create --warrant allowed.acw)',
         changedLine,
         sigLine,
         verdictLine

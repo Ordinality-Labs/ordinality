@@ -65,7 +65,7 @@
   },
   "restore": {
     "status": "read-only · help",
-    "diff": "Usage: ord restore [--from <REV>] [--dry-run] [--force] [--patch] [PATHS]...\nPreview or restore working-copy files from a signed revision (default @-) without losing history.",
+    "diff": "Usage: ord restore [--from <REV>] [--dry-run] [--force] [--patch] [<PATH>...]\nPreview or restore working-copy files from a signed revision (default --from @-) without losing history.",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "restore",
@@ -133,7 +133,7 @@
   },
   "agent": {
     "status": "run 8f2a · scoped",
-    "diff": "Started delegated run 8f2a (agent-runner-04, scope: src/**)\nCaptured working-copy edit:\n  M src/charts/Sales.tsx (+1 -1)",
+    "diff": "Started delegated run 8f2a (agent-runner-04, scope: charts/**)\nCaptured working-copy edit:\n  M charts/Sales.tsx (+1 -1)",
     "json": null,
     "jsonNotice": "Plain-text output only: `ord agent` does not support `--json`.\nUse `ord agent list --json` or `ord agent show <run-id> --json` for machine-readable output."
   },
@@ -159,7 +159,7 @@
   },
   "agent-show": {
     "status": "run 8f2a · 1 file",
-    "diff": "Run 8f2a (agent-runner-04)\n  M charts/Sales.tsx (+1 -1)\nWarrant: allowed.acw (scope: charts/Sales.tsx)",
+    "diff": "Run 8f2a (agent-runner-04)\n  M charts/Sales.tsx (+1 -1)\nWarrant: allowed.acw (scope: charts/**)",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "agent show",
@@ -167,7 +167,7 @@
       "data": {
         "run_id": "8f2a",
         "scope": [
-          "charts/Sales.tsx"
+          "charts/**"
         ],
         "files_changed": 1
       }
@@ -235,7 +235,7 @@
         "output": "allowed.acw",
         "run": "8f2a",
         "scope_globs": [
-          "src/**"
+          "charts/**"
         ]
       }
     }
@@ -256,7 +256,7 @@
   },
   "proof-show": {
     "status": "bundle · pcc_8f2a9c41",
-    "diff": "Bundle: pcc_8f2a9c41 (change.ocp)\n  Signer: agent-runner-04\n  Scope:  charts/Sales.tsx\n  Parent: 4a91e0c..8f2a",
+    "diff": "Bundle: pcc_8f2a9c41 (change.ocp)\n  Signer: agent-runner-04\n  Scope:  charts/**\n  Parent: 4a91e0c..8f2a",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "proof show",
@@ -265,7 +265,7 @@
         "bundle_id": "pcc_8f2a9c41",
         "signer": "agent-runner-04",
         "allowed": [
-          "charts/Sales.tsx"
+          "charts/**"
         ]
       }
     }
