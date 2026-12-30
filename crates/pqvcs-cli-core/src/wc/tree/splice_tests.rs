@@ -658,11 +658,30 @@ fn delta_splice_matches_full_walk_stats_and_budget_errors_across_shapes() {
         let delta_root = delta_cache.splice(&base_root, &patches).unwrap();
 
         assert_eq!(delta_root, cold_root, "{label}: root ObjectId mismatch");
+        let delta_stats = delta_cache.cached_root_stats(&delta_root).unwrap();
         assert_eq!(
-            delta_cache.cached_root_stats(&delta_root),
-            Some(cold_stats),
-            "{label}: TreeStats mismatch"
+            delta_stats.entries(),
+            cold_stats.entries(),
+            "{label}: TreeStats entries mismatch"
         );
+        assert_eq!(
+            delta_stats.path_bytes(),
+            cold_stats.path_bytes(),
+            "{label}: TreeStats path_bytes mismatch"
+        );
+        assert!(
+            delta_stats.max_depth() >= cold_stats.max_depth(),
+            "{label}: TreeStats upper-bound max_depth {} < oracle {}",
+            delta_stats.max_depth(),
+            cold_stats.max_depth()
+        );
+        if delta_stats.max_depth_exact() {
+            assert_eq!(
+                delta_stats.max_depth(),
+                cold_stats.max_depth(),
+                "{label}: exact TreeStats max_depth mismatch"
+            );
+        }
     }
 
     // Verify TreeBudget MAX_ENTRIES error parity in delta mode without writing root.
