@@ -4,7 +4,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import type * as vscode from "vscode";
-import { createMockOrdScript, createVscodeHarness } from "./scmWorkflowsHarness";
+import {
+  createMockOrdScript,
+  createVscodeHarness,
+} from "./scmWorkflowsHarness";
 import { withMockedVscode } from "./vscodeTestHelpers";
 
 test("mutating commands emit repo-scoped Undo, Redo, and Show Conflicts toast actions and handle rejections", async () => {
