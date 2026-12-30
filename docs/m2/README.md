@@ -1045,7 +1045,7 @@ Flags and forms:
 
 In colocated Git repositories, `ord switch` updates `.git/HEAD` and `refs/heads/*` directly without leaving spurious `refs/ord/parked/*` refs. Subsequent `ord save` commands advance the active branch recorded in `.ord/head` (or leave HEAD detached when detached), and `ord undo` / `ord redo` reconcile `.ord/head` against the restored view.
 
-### `ord next [<offset>] [--conflict] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
+### `ord next [<offset>] [--conflict] [--edit] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
 
 Steps the working-copy parent (`@-`) forward along a linear stack of direct child revisions in the active view graph (default offset `1`; zero or negative offsets are rejected). Re-attaches `.ord/head` when the target revision is a unique local branch tip, or detaches `HEAD` when zero or multiple branches point to it. Refuses without mutating `.ord/` or the working copy when there is no child revision or when a fork has multiple children (printing up to five candidate revisions and suggesting `ord switch --detach <rev>`).
 
@@ -1053,13 +1053,14 @@ Flags:
 
 - `<offset>` (mutually exclusive with `--conflict`): positive integer step count (defaults to `1`).
 - `--conflict` (mutually exclusive with `<offset>`): jumps to the nearest conflicted descendant along a linear path.
+- `--edit`: edit the target revision directly in place without creating a child working-copy change (equivalent to stepping and running `ord edit`; see [`ord edit` in the revision integration and conflict resolution guide](../guides/integration-and-conflicts.md)).
 - `--carry` (mutually exclusive with `--discard`): carries unsaved working-copy edits onto the target revision.
 - `--discard` (mutually exclusive with `--carry`): discards unsaved working-copy edits into an unreferenced snapshot revision before stepping.
 - `-n` / `--dry-run`: previews the planned transition without mutating `.ord/`, `.git/`, or the working copy.
 - `-f` / `--force`: allows stepping during an active Git merge/rebase or onto a branch checked out in another workspace.
 - `--json`: emits the `ordinality.cli.v1` envelope (`"command":"next"`).
 
-### `ord prev [<offset>] [--conflict] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
+### `ord prev [<offset>] [--conflict] [--edit] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
 
 Steps the working-copy parent (`@-`) backward along a linear stack of parent revisions (default offset `1`; zero or negative offsets are rejected). Re-attaches `.ord/head` when the target revision is a unique local branch tip, or detaches `HEAD` when zero or multiple branches point to it. Refuses without mutating `.ord/` or the working copy when at a root commit or when a merge commit has multiple parents (printing up to five candidate parents and suggesting `ord switch --detach <rev>`).
 
@@ -1067,6 +1068,7 @@ Flags:
 
 - `<offset>` (mutually exclusive with `--conflict`): positive integer step count (defaults to `1`).
 - `--conflict` (mutually exclusive with `<offset>`): jumps to the nearest conflicted ancestor along a linear path.
+- `--edit`: edit the target revision directly in place without creating a child working-copy change (equivalent to stepping and running `ord edit`; see [`ord edit` in the revision integration and conflict resolution guide](../guides/integration-and-conflicts.md)).
 - `--carry` (mutually exclusive with `--discard`): carries unsaved working-copy edits onto the target revision.
 - `--discard` (mutually exclusive with `--carry`): discards unsaved working-copy edits into an unreferenced snapshot revision before stepping.
 - `-n` / `--dry-run`: previews the planned transition without mutating `.ord/`, `.git/`, or the working copy.
