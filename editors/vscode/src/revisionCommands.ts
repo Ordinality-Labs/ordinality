@@ -2,7 +2,8 @@ import * as vscode from "vscode";
 import type { EvologTreeProvider, LogTreeItem } from "./providers";
 
 export function createInspectRevisionHandler(
-  evologProvider: Pick<EvologTreeProvider, "setTarget">
+  evologProvider: Pick<EvologTreeProvider, "setTarget">,
+  getDefaultRepoRoot?: () => string | undefined
 ): (item?: LogTreeItem | string) => void {
   return (item) => {
     const revision =
@@ -13,7 +14,11 @@ export function createInspectRevisionHandler(
       );
       return;
     }
-    evologProvider.setTarget(revision);
+    const repoRoot =
+      typeof item === "string"
+        ? getDefaultRepoRoot?.()
+        : item?.repoRoot ?? getDefaultRepoRoot?.();
+    evologProvider.setTarget(revision, repoRoot);
     void vscode.commands.executeCommand("ordinality.evolog.focus");
   };
 }
