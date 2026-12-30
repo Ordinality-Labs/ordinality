@@ -36,6 +36,7 @@ fn cached_probe_exe() -> &'static Path {
 
 pub struct GitProbe {
     pub exe: PathBuf,
+    _exe_dir: Option<TestDir>,
     real_git: PathBuf,
     trace: PathBuf,
 }
@@ -48,6 +49,33 @@ impl GitProbe {
         fs::write(&trace, "").unwrap();
         Self {
             exe,
+            _exe_dir: None,
+            real_git,
+            trace,
+        }
+    }
+
+    /// Like [`Self::new`], but places the probe shim at a unique per-test path
+    /// so process-wide Git version caching never aliases across parallel
+    /// in-process tests.
+    pub fn new_isolated(ord: &OrdHarness) -> Self {
+        let real_git = git_executable().to_path_buf();
+        let exe_dir = TestDir::new_executable("git-probe-isolated");
+        let bin = exe_dir.path().join("probe bin");
+        fs::create_dir(&bin).unwrap();
+        #[cfg(windows)]
+        let exe = bin.join("git.exe");
+        #[cfg(not(windows))]
+        let exe = bin.join("git");
+        let shim = cached_probe_exe();
+        if fs::hard_link(shim, &exe).is_err() {
+            fs::copy(shim, &exe).unwrap();
+        }
+        let trace = ord.dir().join("git-starts");
+        fs::write(&trace, "").unwrap();
+        Self {
+            exe,
+            _exe_dir: Some(exe_dir),
             real_git,
             trace,
         }
@@ -129,11 +157,22 @@ impl GitProbe {
         run_ord_in_process_with_env(ord, cwd, args, &env_entries)
     }
 
-    /// Runs `ord` in-process in `ord.work()` through this probe's Git shim and asserts success.
-    pub fn ok_in_process(&self, ord: &OrdHarness, args: &[&str]) -> Output {
-        let out = self.run_in_process_with_env(ord, &ord.work(), args, &[]);
+    /// Runs `ord` in-process in `ord.work()` through this probe's Git shim with
+    /// optional extra environment overrides and asserts success.
+    pub fn ok_in_process_with_env(
+        &self,
+        ord: &OrdHarness,
+        args: &[&str],
+        extra_env: &[(&str, Option<&OsStr>)],
+    ) -> Output {
+        let out = self.run_in_process_with_env(ord, &ord.work(), args, extra_env);
         assert!(out.status.success(), "probed ord {args:?}: {out:?}");
         out
+    }
+
+    /// Runs `ord` in-process in `ord.work()` through this probe's Git shim and asserts success.
+    pub fn ok_in_process(&self, ord: &OrdHarness, args: &[&str]) -> Output {
+        self.ok_in_process_with_env(ord, args, &[])
     }
 
     /// Runs default `ord init` (colocated Git enabled) in-process through this
