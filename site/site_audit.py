@@ -1332,6 +1332,16 @@ console.log(JSON.stringify({ errors, statusFaq }));
     return errors
 
 
+def audit_control_states_completeness(site_dir: Path) -> list[str]:
+    prototype_dir = site_dir.parent / "docs" / "prototypes"
+    if str(prototype_dir) not in sys.path:
+        sys.path.insert(0, str(prototype_dir))
+    from prototype_control_states_audit import audit_control_states  # type: ignore[import-not-found]
+
+    report = audit_control_states(prototype_dir=prototype_dir, site_dir=site_dir)
+    return list(report["errors"])
+
+
 def _glob_matches(path: str, pattern: str) -> bool:
     """Match a POSIX repo path against a glob pattern supporting **, *, and ?."""
     parts: list[str] = ["^"]
@@ -2212,6 +2222,7 @@ def run_audit(
         "docs_links": audit_docs_links(site_dir, summary_md),
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
+        "control_states": audit_control_states_completeness(site_dir),
         "try_cli_sandbox": audit_try_cli_sandbox(site_dir, repo_root),
         "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
         "cli_fixtures_and_scopes": audit_cli_fixtures_and_scopes(site_dir),
