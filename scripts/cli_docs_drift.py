@@ -662,14 +662,28 @@ def check_revsets_help_paths(help_rs: Path, root: Path) -> list[str]:
     return errors
 
 
-REVERSE_FLAG_PARITY_COMMANDS: tuple[str, ...] = ("doctor", "merge", "agent")
-_EXIT_STATUSES_HEADING_RE = re.compile(r"^###\s+Exit statuses\s*$", re.MULTILINE)
-_AGENT_EXIT_SUBS_RE = re.compile(r"`ord\s+agent\s+<([^>`]+)>`")
-_ON_SCOPE_VIOLATION_ENUM_RE = re.compile(r"\benum\s+OnScopeViolation\s*\{")
-_ON_SCOPE_VIOLATION_BULLET_RE = re.compile(
-    r"^-\s+`--on-scope-violation\b[^\n]*(?:\n(?:  |\t)[^\n]*)*",
-    re.MULTILINE,
-)
+REVERSE_FLAG_PARITY_COMMANDS: tuple[str, ...] = ("doctor", "merge", "agent", "rebase", "next", "prev", "edit", "push")
+
+try:
+    from scripts.cli_docs_guide_checks import (
+        check_agent_base_default,
+        check_agent_exit_status_subcommands,
+        check_agent_readonly_lock_classification,
+        check_agent_scope_violation_modes,
+        check_agent_workflows_shipped_flags,
+        check_context_min_max_bytes,
+        check_m3_git_surface_and_push_flags,
+    )
+except ModuleNotFoundError:
+    from cli_docs_guide_checks import (  # type: ignore[import-not-found,no-redef]
+        check_agent_base_default,
+        check_agent_exit_status_subcommands,
+        check_agent_readonly_lock_classification,
+        check_agent_scope_violation_modes,
+        check_agent_workflows_shipped_flags,
+        check_context_min_max_bytes,
+        check_m3_git_surface_and_push_flags,
+    )
 
 
 def check_reverse_primary_flags(
@@ -693,92 +707,6 @@ def check_reverse_primary_flags(
     return errors
 
 
-def _parse_on_scope_violation_modes(args_text: str) -> list[str]:
-    """Parse `OnScopeViolation` clap ValueEnum variants as lowercase kebab-case modes."""
-    stripped = _strip_comments(args_text)
-    enum_m = _ON_SCOPE_VIOLATION_ENUM_RE.search(stripped)
-    if not enum_m:
-        raise ValueError("could not locate `enum OnScopeViolation` in agent/args.rs")
-    body = _extract_balanced(stripped, enum_m.end() - 1)
-    # Strip attributes like #[value(...)] before reading variant identifiers.
-    no_attrs = re.sub(r"#\[[^\]]*\]", "", body)
-    modes: list[str] = []
-    for raw_part in no_attrs.split(","):
-        part = raw_part.strip()
-        if not part:
-            continue
-        vm = re.match(r"^([A-Z][A-Za-z0-9_]*)\b", part)
-        if not vm:
-            continue
-        ident = vm.group(1)
-        s1 = re.sub(r"(.)([A-Z][a-z]+)", r"\1-\2", ident)
-        kebab = re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", s1).lower()
-        modes.append(kebab)
-    return modes
-
-
-def check_agent_exit_status_subcommands(
-    m2_readme: Path,
-    visible_agent_subcommands: set[str],
-) -> list[str]:
-    """Verify `docs/m2/README.md` `### Exit statuses` lists all visible `ord agent` subcommands."""
-    if not visible_agent_subcommands:
-        return []
-    if not m2_readme.is_file():
-        return [f"M2 user guide not found: {m2_readme.as_posix()}"]
-
-    section = _extract_section(m2_readme.read_text(encoding="utf-8"), _EXIT_STATUSES_HEADING_RE)
-    if section is None:
-        return ["docs/m2/README.md is missing the `### Exit statuses` section."]
-
-    match = _AGENT_EXIT_SUBS_RE.search(section)
-    if not match:
-        return [
-            "docs/m2/README.md `### Exit statuses` is missing the `ord agent <...>` subcommand list."
-        ]
-
-    documented = {
-        tok.strip()
-        for tok in match.group(1).split("|")
-        if tok.strip()
-    }
-    errors: list[str] = []
-    for sub in sorted(visible_agent_subcommands):
-        if sub not in documented:
-            errors.append(
-                f"docs/m2/README.md `### Exit statuses` omits visible `ord agent` subcommand `{sub}`."
-            )
-    return errors
-
-
-def check_agent_scope_violation_modes(
-    args_rs: Path,
-    agent_workflows_md: Path,
-) -> list[str]:
-    """Verify every `OnScopeViolation` enum value appears in `docs/guides/agent-workflows.md`."""
-    if not args_rs.is_file():
-        return [f"Agent CLI args source not found: {args_rs.as_posix()}"]
-    if not agent_workflows_md.is_file():
-        return [f"Agent workflows guide not found: {agent_workflows_md.as_posix()}"]
-
-    modes = _parse_on_scope_violation_modes(args_rs.read_text(encoding="utf-8"))
-    guide_text = agent_workflows_md.read_text(encoding="utf-8")
-    bullet_m = _ON_SCOPE_VIOLATION_BULLET_RE.search(guide_text)
-    if not bullet_m:
-        return [
-            "docs/guides/agent-workflows.md is missing the `--on-scope-violation` flag description."
-        ]
-
-    bullet_text = bullet_m.group(0)
-    errors: list[str] = []
-    for mode in modes:
-        if not re.search(rf"(?<![a-z0-9-]){re.escape(mode)}(?![a-z0-9-])", bullet_text):
-            errors.append(
-                f"docs/guides/agent-workflows.md `--on-scope-violation` omits `OnScopeViolation` mode `{mode}`."
-            )
-    return errors
-
-
 def check_guide_detail_parity(
     root: Path,
     *,
@@ -787,12 +715,17 @@ def check_guide_detail_parity(
     """Run detailed guide and built-in help parity checks against CLI Rust sources."""
     errors: list[str] = []
     m2_readme = root / "docs" / "m2" / "README.md"
+    m3_readme = root / "docs" / "m3" / "README.md"
     agent_workflows_md = root / "docs" / "guides" / "agent-workflows.md"
     metadata_rs = root / "crates" / "pqvcs-cli" / "src" / "cli" / "metadata.rs"
     config_rs = root / "crates" / "pqvcs-cli-inspect" / "src" / "commands" / "config.rs"
+    context_rs = root / "crates" / "pqvcs-cli-inspect" / "src" / "commands" / "context.rs"
     prefs_rs = root / "crates" / "pqvcs-cli-core" / "src" / "prefs.rs"
     help_rs = root / "crates" / "pqvcs-cli" / "src" / "cli" / "help.rs"
-    agent_args_rs = root / "crates" / "pqvcs-cli-agent" / "src" / "commands" / "agent" / "args.rs"
+    agent_dir = root / "crates" / "pqvcs-cli-agent" / "src" / "commands" / "agent"
+    agent_args_rs = agent_dir / "args.rs"
+    agent_close_rs = agent_dir / "close.rs"
+    agent_review_rs = agent_dir / "review.rs"
 
     errors.extend(check_json_exclusions_parity(metadata_rs, m2_readme, commands=commands))
     errors.extend(check_config_and_pref_keys_parity(config_rs, prefs_rs, m2_readme))
@@ -803,7 +736,12 @@ def check_guide_detail_parity(
                 m2_readme, _visible_subcommands_for(commands, "agent")
             )
         )
+        errors.extend(check_m3_git_surface_and_push_flags(m3_readme, commands))
+        errors.extend(check_agent_workflows_shipped_flags(agent_workflows_md, commands))
     errors.extend(check_agent_scope_violation_modes(agent_args_rs, agent_workflows_md))
+    errors.extend(check_context_min_max_bytes(context_rs, m2_readme))
+    errors.extend(check_agent_base_default(agent_args_rs, m2_readme))
+    errors.extend(check_agent_readonly_lock_classification(m2_readme, agent_close_rs, agent_review_rs))
     return errors
 
 
@@ -823,6 +761,7 @@ _FULL_SCOPE_SCRIPTS: frozenset[str] = frozenset({
     "scripts/check_cli_docs_coverage.py",
     "scripts/cli_docs_parity.py",
     "scripts/cli_docs_drift.py",
+    "scripts/cli_docs_guide_checks.py",
 })
 
 
@@ -884,7 +823,7 @@ def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScop
             matched_any = True
             load_ord_top_level = True
             check_readme = True
-        elif p == "docs/README.md":
+        elif p in ("docs/README.md", "docs/index.md"):
             matched_any = True
             load_ord_top_level = True
             check_docs_readme = True
@@ -922,7 +861,7 @@ def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScop
 ACTION_TABLE_ROW_RE = re.compile(r"^\|\s*`([a-z][a-z0-9-]*)`\s*\|", re.MULTILINE)
 YAML_SECTION_RE = re.compile(r"^([A-Za-z0-9_-]+):\s*(?:#.*)?$")
 YAML_ITEM_RE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$")
-ACTION_PARITY_NAMES: tuple[str, ...] = ("sign", "verify-proof")
+ACTION_PARITY_NAMES: tuple[str, ...] = ("sign", "verify-proof", "verify-provenance")
 
 
 def extract_markdown_section_by_heading(

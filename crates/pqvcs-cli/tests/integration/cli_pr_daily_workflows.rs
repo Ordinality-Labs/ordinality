@@ -15,7 +15,7 @@ mod unix_pr_daily_workflow_tests {
     use std::path::{Path, PathBuf};
 
     use pqvcs_cli_test_support::git::{
-        colocated_with_remote, run_ord_in_process, run_ord_in_process_with_env,
+        colocated_with_remote, git_ok, run_ord_in_process, run_ord_in_process_with_env,
     };
     use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
 
@@ -488,6 +488,119 @@ exit 1
             stderr(&queue_az).contains("merge queue"),
             "{}",
             stderr(&queue_az)
+        );
+    }
+
+    #[test]
+    fn cli_pr_gitea_and_forgejo_fail_fast_before_dry_run_and_approval() {
+        let ord = colocated_with_remote("pr-tea-fast-fail", "https://codeberg.org/acme/app.git");
+        git_ok(&ord, &["checkout", "-b", "feat/tea-fail-fast"]);
+        let set_deny = run_ord_with_env(
+            &ord,
+            &["config", "set", "--local", "agent.remote_actions", "deny"],
+            &[],
+        );
+        assert!(set_deny.status.success(), "{set_deny:?}");
+
+        let tools = TestDir::new_executable("pr-tea-fast-fail-tools");
+        let tea_log = tools.path().join("tea.log");
+        let tea = write_executable(
+            &tools,
+            "fake-tea.sh",
+            &format!(
+                r#"#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "{log}"
+echo "tea must not be invoked for unsupported capabilities: $*" >&2
+exit 99
+"#,
+                log = tea_log.display()
+            ),
+        );
+        let env = [
+            ("ORD_TEA", Some(tea.as_os_str())),
+            ("ORD_AGENT_RUN", Some(std::ffi::OsStr::new("1"))),
+        ];
+
+        for forge in ["gitea", "forgejo"] {
+            let cases: &[(&str, Vec<&str>)] = &[
+                (
+                    "pr edit",
+                    vec![
+                        "pr",
+                        "edit",
+                        "--title",
+                        "New title",
+                        "--forge",
+                        forge,
+                        "--repo",
+                        "acme/app",
+                    ],
+                ),
+                (
+                    "pr ready",
+                    vec!["pr", "ready", "--forge", forge, "--repo", "acme/app"],
+                ),
+                (
+                    "pr reply",
+                    vec![
+                        "pr", "reply", "--thread", "t1", "--body", "Done", "--forge", forge,
+                        "--repo", "acme/app",
+                    ],
+                ),
+                (
+                    "pr resolve-thread",
+                    vec![
+                        "pr",
+                        "resolve-thread",
+                        "--thread",
+                        "t1",
+                        "--forge",
+                        forge,
+                        "--repo",
+                        "acme/app",
+                    ],
+                ),
+            ];
+
+            for (op, base_args) in cases {
+                let expected = format!("{op} is not supported by the {forge} adapter");
+                // Dry run must exit non-zero with capability error and emit no placeholder command.
+                let mut dry_args = base_args.clone();
+                dry_args.extend(["--dry-run", "--json"]);
+                let dry_out = run_ord_with_env(&ord, &dry_args, &env);
+                assert!(
+                    !dry_out.status.success(),
+                    "expected dry-run failure for {op} on {forge}: {dry_out:?}"
+                );
+                let dry_combined = format!("{}\n{}", stdout(&dry_out), stderr(&dry_out));
+                assert!(dry_combined.contains(&expected), "{dry_combined}");
+                assert!(
+                    !dry_combined.contains("# unsupported"),
+                    "must not emit placeholder command: {dry_combined}"
+                );
+
+                // Live run must fail with capability error before authorize_remote_action.
+                let mut live_args = base_args.clone();
+                live_args.push("--json");
+                let live_out = run_ord_with_env(&ord, &live_args, &env);
+                assert!(
+                    !live_out.status.success(),
+                    "expected live failure for {op} on {forge}: {live_out:?}"
+                );
+                let live_combined = format!("{}\n{}", stdout(&live_out), stderr(&live_out));
+                assert!(live_combined.contains(&expected), "{live_combined}");
+                assert!(
+                    !live_combined.contains("agent_remote_action_blocked"),
+                    "must fail before authorize_remote_action: {live_combined}"
+                );
+            }
+        }
+
+        assert!(
+            read_log(&tea_log).is_empty(),
+            "tea must not be invoked before capability check: {}",
+            read_log(&tea_log)
         );
     }
 }

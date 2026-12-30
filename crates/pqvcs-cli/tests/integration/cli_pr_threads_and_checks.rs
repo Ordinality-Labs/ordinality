@@ -655,4 +655,125 @@ exit 1
         assert!(gl_json.contains("\"truncated\":true"), "{gl_json}");
         assert!(gl_json.contains("\"returned_bytes\":20"), "{gl_json}");
     }
+
+    #[test]
+    fn cli_pr_reply_and_resolve_thread_infer_pr_number_from_branch() {
+        let ord = make_colocated_with_remote("pr-threads-infer", "git@github.com:acme/widgets.git");
+        git_ok(&ord, &["checkout", "-b", "feat/infer-threads"]);
+        let tools = TestDir::new_executable("pr-threads-infer-tools");
+        let log = tools.path().join("gh.log");
+        let gh = write_executable(
+            &tools,
+            "fake-gh.sh",
+            &format!(
+                r#"#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "{log}"
+if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
+  printf '77\tInfer thread PR\tOPEN\talice\tmain\tfeat/infer-threads\tabcd1234\thttps://github.com/acme/widgets/pull/77\n'
+  exit 0
+fi
+if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
+  printf '%s\n' '{{"data":{{"ok":true}}}}'
+  exit 0
+fi
+echo "unexpected gh args: $*" >&2
+exit 1
+"#,
+                log = log.display()
+            ),
+        );
+
+        let reply_dry = ord_command(
+            &ord,
+            &[
+                "pr",
+                "reply",
+                "--thread",
+                "PRRT_kwDO_inf",
+                "--body",
+                "Inferred reply",
+                "--dry-run",
+                "--json",
+            ],
+        )
+        .env("ORD_GH", &gh)
+        .output()
+        .unwrap();
+        assert!(reply_dry.status.success(), "{reply_dry:?}");
+        let reply_dry_json = stdout(&reply_dry);
+        assert!(reply_dry_json.contains("\"number\":77"), "{reply_dry_json}");
+        assert!(
+            reply_dry_json.contains("\"dry_run\":true"),
+            "{reply_dry_json}"
+        );
+        assert!(
+            reply_dry_json.contains("addPullRequestReviewThreadReply"),
+            "{reply_dry_json}"
+        );
+
+        let reply_live = ord_command(
+            &ord,
+            &[
+                "pr",
+                "reply",
+                "--thread",
+                "PRRT_kwDO_inf",
+                "--body",
+                "Inferred reply",
+                "--json",
+            ],
+        )
+        .env("ORD_GH", &gh)
+        .output()
+        .unwrap();
+        assert!(reply_live.status.success(), "{reply_live:?}");
+        assert!(stdout(&reply_live).contains("\"number\":77"));
+
+        let resolve_live = ord_command(
+            &ord,
+            &[
+                "pr",
+                "resolve-thread",
+                "--thread",
+                "PRRT_kwDO_inf",
+                "--json",
+            ],
+        )
+        .env("ORD_GH", &gh)
+        .output()
+        .unwrap();
+        assert!(resolve_live.status.success(), "{resolve_live:?}");
+        let resolve_json = stdout(&resolve_live);
+        assert!(resolve_json.contains("\"number\":77"), "{resolve_json}");
+        assert!(resolve_json.contains("\"resolved\":true"), "{resolve_json}");
+
+        let unresolve_live = ord_command(
+            &ord,
+            &[
+                "pr",
+                "resolve-thread",
+                "--thread",
+                "PRRT_kwDO_inf",
+                "--undo",
+                "--json",
+            ],
+        )
+        .env("ORD_GH", &gh)
+        .output()
+        .unwrap();
+        assert!(unresolve_live.status.success(), "{unresolve_live:?}");
+        let unresolve_json = stdout(&unresolve_live);
+        assert!(unresolve_json.contains("\"number\":77"), "{unresolve_json}");
+        assert!(
+            unresolve_json.contains("\"resolved\":false"),
+            "{unresolve_json}"
+        );
+
+        let calls = read_log(&log);
+        assert!(calls.contains("--head feat/infer-threads"), "{calls}");
+        assert!(calls.contains("addPullRequestReviewThreadReply"), "{calls}");
+        assert!(calls.contains("resolveReviewThread"), "{calls}");
+        assert!(calls.contains("unresolveReviewThread"), "{calls}");
+    }
 }
