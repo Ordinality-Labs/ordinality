@@ -2,7 +2,7 @@
 
 Signs release files and CI artifacts with post-quantum signatures, verifies every signature, and attaches the `.pqsig` files to the release. By default, it downloads and verifies a prebuilt `pqvcs-sign` binary (pinned SHA-384 binary, or a GitHub Release / `v0.1.0-preview.N` archive verified against `SHA256SUMS` — with fallback to `SHA256SUMS.txt` for earlier `v0.1.0-preview.N` tags — and GitHub build provenance attestation via `gh attestation verify` on standard releases) without invoking `cargo build` or `actions/cache`. Set `build-from-source: "true"` to compile from this repository's source (`cargo build --profile <build-profile> --locked -p pqvcs-sign --features https-transport`, defaulting to `release` with optional `release-dist`) on forks or unreleased commits (the standard release download step also supports `--allow-fallback` to source build when no matching prebuilt binary is available, while checksum or attestation mismatches always fail closed). Both standard prebuilt release archives and `build-from-source: "true"` Action builds enable `https-transport` (`--features https-transport`) for native cloud KMS (plus `PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER` bridges), `--tlog-url`, `--tsa-url`, and online OIDC JWKS discovery (`pqvcs-sign-offline` archives and default `cargo build -p pqvcs-sign` builds remain offline-only for HTTPS). See the [user guide](../../docs/onramp/README.md) for what a signature proves and what it doesn't.
 
-**Availability.** Workflows in other repositories can reference `uses: Ordinality-Labs/ordinality/actions/sign@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1` because this repository is public. A copy-pasteable starter workflow is in [`examples/ci/sign-release.yml`](../../examples/ci/sign-release.yml). This remains an early developer preview with `v0.1.0-preview.N` prereleases, draft unfrozen file formats, local-first default `ord` with zero hosted network calls (an opt-in self-hosted single-tenant governance appliance is packaged separately under [`deploy/appliance/`](../../deploy/appliance/README.md)), and no GitHub Marketplace listings.
+**Availability.** Workflows in other repositories can reference `uses: Ordinality-Labs/ordinality/actions/sign@9b762cca91083515fb0d4bd026b8cb899133de74 # main` because this repository is public. A copy-pasteable starter workflow is in [`examples/ci/sign-release.yml`](../../examples/ci/sign-release.yml). This remains an early developer preview with `v0.1.0-preview.N` prereleases, draft unfrozen file formats, local-first default `ord` with zero hosted network calls (an opt-in self-hosted single-tenant governance appliance is packaged separately under [`deploy/appliance/`](../../deploy/appliance/README.md)), and no GitHub Marketplace listings.
 
 ## Setup
 
@@ -30,7 +30,7 @@ jobs:
         run: make dist
       - name: Sign them
         id: sign
-        uses: Ordinality-Labs/ordinality/actions/sign@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1
+        uses: Ordinality-Labs/ordinality/actions/sign@9b762cca91083515fb0d4bd026b8cb899133de74 # main
         with:
           files: |
             dist/*.tar.gz

@@ -819,16 +819,16 @@ fn audit_query_format_jsonl_reduces_payload_and_limit_stops_early_on_large_log()
     let limit_val: Value = serde_json::from_str(&body_limit).expect("limit json");
     assert_eq!(limit_val["count"].as_u64(), Some(5));
     assert!(limit_val.get("events").is_none());
-    let limit_lines: Vec<&str> = limit_val["jsonl"]
-        .as_str()
-        .expect("jsonl")
-        .lines()
-        .collect();
-    assert_eq!(limit_lines.len(), 5);
-    assert!(
-        dur_limit < dur_both,
-        "expected limit=5 ({dur_limit:?}) to be faster than full default scan ({dur_both:?})"
-    );
+    let limit_jsonl = limit_val["jsonl"].as_str().expect("jsonl");
+    assert_eq!(limit_jsonl.lines().count(), 5);
+    assert!(body_limit.len() * 100 < body_jsonl.len());
+    // Trailing invalid UTF-8 proves `limit=5` stops early without scanning to EOF.
+    let sentinel = [raw_log.as_bytes(), b"\xff\xfe\n"].concat();
+    fs::write(&out.audit_jsonl_path, &sentinel).expect("write sentinel");
+    let (st_early, body_early, _) = fetch_raw("?format=jsonl&limit=5");
+    assert_eq!(st_early, 200);
+    assert_eq!(body_early, body_limit);
+    assert_eq!(fetch_raw("?format=jsonl").0, 500);
 
     // Verify `remote_export_audit` (which requests `format=jsonl`) succeeds on the multi-MiB log.
     fs::write(&out.audit_jsonl_path, &raw_log).expect("rewrite multi-MiB audit log");
