@@ -18,6 +18,7 @@ use std::ffi::OsString;
 use clap::error::ErrorKind;
 use clap::{Args, Command as ClapCommand, FromArgMatches};
 
+mod about;
 mod nested;
 mod nested_extract;
 mod nested_shallow;
@@ -33,29 +34,8 @@ pub(super) use stage_one::{
 pub(super) use timeout::parse_lock_timeout;
 
 use super::color::{apply_clap_color, resolve_clap_color_choice};
-use super::help::{
-    with_cached_categorized_help, CLI_ABOUT, CLI_LONG_ABOUT, HOSTED_ABOUT, HOSTED_LONG_ABOUT,
-};
+use super::help::{with_cached_categorized_help, CLI_ABOUT, CLI_LONG_ABOUT, HOSTED_LONG_ABOUT};
 use super::{Cli, Command, GlobalArgs};
-use crate::commands::abandon::AbandonArgs;
-use crate::commands::agent::AgentArgs;
-use crate::commands::apply::ApplyArgs;
-use crate::commands::bisect::BisectCommand;
-use crate::commands::branch::BranchArgs;
-use crate::commands::bugreport::BugreportArgs;
-use crate::commands::bundle::BundleCommand;
-use crate::commands::cherry_pick::CherryPickArgs;
-use crate::commands::clean::CleanArgs;
-use crate::commands::completions::CompletionsArgs;
-use crate::commands::config::ConfigCommand;
-use crate::commands::describe::DescribeArgs;
-use crate::commands::diff::DiffArgs;
-use crate::commands::doctor::DoctorArgs;
-use crate::commands::duplicate::DuplicateArgs;
-use crate::commands::evolog::EvologArgs;
-use crate::commands::file::{FileAnnotateArgs, FileCommand};
-use crate::commands::gc::GcArgs;
-use crate::commands::git::{CloneArgs, FetchArgs, GitCommand, PullArgs, PushArgs};
 use crate::commands::hosted::HostedCommand;
 use crate::commands::init::InitArgs;
 use crate::commands::key::KeyCommand;
@@ -88,6 +68,28 @@ use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::WhoArgs;
 use crate::commands::workspace::WorkspaceCommand;
+use crate::commands::{
+    abandon::AbandonArgs,
+    agent::AgentArgs,
+    apply::ApplyArgs,
+    bisect::BisectCommand,
+    branch::BranchArgs,
+    bugreport::BugreportArgs,
+    bundle::BundleCommand,
+    cherry_pick::CherryPickArgs,
+    clean::CleanArgs,
+    completions::CompletionsArgs,
+    config::ConfigCommand,
+    context::ContextArgs,
+    describe::DescribeArgs,
+    diff::DiffArgs,
+    doctor::DoctorArgs,
+    duplicate::DuplicateArgs,
+    evolog::EvologArgs,
+    file::{FileAnnotateArgs, FileCommand},
+    gc::GcArgs,
+    git::{CloneArgs, FetchArgs, GitCommand, PullArgs, PushArgs},
+};
 use pqvcs_cli_mutate::commands::absorb::AbsorbArgs;
 use pqvcs_cli_mutate::commands::fix::FixArgs;
 
@@ -99,6 +101,7 @@ pub(super) enum TopCommand {
     Pull,
     Push,
     Status,
+    Context,
     Diff,
     Show,
     RangeDiff,
@@ -156,13 +159,14 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
-    pub(super) const ALL: [Self; 59] = [
+    pub(super) const ALL: [Self; 60] = [
         Self::Init,
         Self::Clone,
         Self::Fetch,
         Self::Pull,
         Self::Push,
         Self::Status,
+        Self::Context,
         Self::Diff,
         Self::Show,
         Self::RangeDiff,
@@ -226,6 +230,7 @@ impl TopCommand {
             "pull" => Some(Self::Pull),
             "push" => Some(Self::Push),
             "status" => Some(Self::Status),
+            "context" => Some(Self::Context),
             "diff" => Some(Self::Diff),
             "show" => Some(Self::Show),
             "range-diff" => Some(Self::RangeDiff),
@@ -291,6 +296,7 @@ impl TopCommand {
             Self::Pull => "pull",
             Self::Push => "push",
             Self::Status => "status",
+            Self::Context => "context",
             Self::Diff => "diff",
             Self::Show => "show",
             Self::RangeDiff => "range-diff",
@@ -385,108 +391,6 @@ impl TopCommand {
         self.is_group() || self.is_hybrid_group()
     }
 
-    pub(super) const fn about(self) -> &'static str {
-        match self {
-            Self::Init => "Create a repository in the current or target directory",
-            Self::Clone => "Clone a Git repository and initialize Ordinality colocation in one step",
-            Self::Fetch => {
-                "Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality"
-            }
-            Self::Pull => {
-                "Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)"
-            }
-            Self::Push => {
-                "Export local changes, push to a Git remote, and sync updated remote-tracking refs"
-            }
-            Self::Status => "Show what changed in the working copy",
-            Self::Diff => "Show line-level changes in the working copy or between revisions",
-            Self::Show => "Show revision metadata, signer provenance, and diff output",
-            Self::RangeDiff => {
-                "Compare two revision ranges or a revision against its predecessor using Change_IDs"
-            }
-            Self::Save => "Describe the current change and start a new one",
-            Self::Branch => "List, create, move, or delete named branches",
-            Self::Switch => "Switch the working copy onto a branch or revision",
-            Self::Next => "Step the working-copy parent forward to a child revision",
-            Self::Prev => "Step the working-copy parent backward to a parent revision",
-            Self::Stash => "Stash, list, pop, or drop uncommitted working-copy edits",
-            Self::Describe => "Update the description of a revision",
-            Self::Squash => "Fold changes from one revision into another",
-            Self::Absorb => {
-                "Conservatively fold unambiguous hunks into their originating ancestor revisions"
-            }
-            Self::Fix => "Format matching files across mutable revisions in one signed operation",
-            Self::Split => "Partition a revision into two sequential revisions by path",
-            Self::Abandon => {
-                "Remove revisions from the active history and reparent their children"
-            }
-            Self::Rebase => "Rebase revisions onto a new destination, preserving conflicts",
-            Self::Merge => "Merge two or more revisions into a multi-parent change",
-            Self::Duplicate => {
-                "Copy revisions with new Change_IDs, optionally onto a new destination"
-            }
-            Self::CherryPick => "Replay revisions linearly onto the active branch or working copy",
-            Self::Revert => "Create inverse commits that undo the changes of one or more revisions",
-            Self::Resolve => "Inspect and resolve working-copy conflicts",
-            Self::Restore => "Take files back from another revision",
-            Self::Clean => {
-                "Preview or remove ignored and oversized untracked artifacts from the working copy"
-            }
-            Self::Shelve => {
-                "Park and reapply uncommitted working-copy edits as named local shelves"
-            }
-            Self::Apply => "Apply unified diff patches to the working copy",
-            Self::Undo => "Take back the last step, files included",
-            Self::Redo => "Redo the last undone step, files included",
-            Self::Log => "List revisions or operations",
-            Self::Evolog => "Show the predecessor evolution history of a change",
-            Self::Op => {
-                "Inspect signed operations and compare repository views between operations"
-            }
-            Self::Who => "Show this computer's key, or who changed a path",
-            Self::Verify => "Check the whole repository offline",
-            Self::Provenance => {
-                "Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline)"
-            }
-            Self::Gc => "Pack loose objects into compressed packfiles and clean up stale files",
-            Self::Doctor => {
-                "Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)"
-            }
-            Self::Config => "Inspect or update repository configuration in `.ord/config`",
-            Self::Proof => "Create, warrant, verify, protect, or show proof bundles",
-            Self::Bundle => "Create, verify, or import signed offline history bundles",
-            Self::Version => "Identify this Ordinality binary",
-            Self::Agent => "Run a command (a coding agent) under its own key",
-            Self::Hosted => HOSTED_ABOUT,
-            Self::Git => {
-                "Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository"
-            }
-            Self::Sparse => "Manage Git sparse-checkout patterns in a colocated repository",
-            Self::Pr => {
-                "Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab"
-            }
-            Self::File => "Inspect files at any revision without modifying the working copy",
-            Self::Blame => {
-                "Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)"
-            }
-            Self::Tag => "Create, list, or delete lightweight tags",
-            Self::Key => "Export, list, label, and manage local trust for signer keys",
-            Self::Rehearse => "Rehearse integrating several candidates without changing anything",
-            Self::Bisect => {
-                "Binary-search revision history to isolate a regression without recording operations"
-            }
-            Self::Workspace => {
-                "Add, list, forget, or update linked workspaces sharing this repository"
-            }
-            Self::Completions => {
-                "Generate shell completion scripts for bash, zsh, fish, or powershell"
-            }
-            Self::Bugreport => {
-                "Generate a sanitized diagnostic bundle for bug reports (read-only)"
-            }
-        }
-    }
-
     pub(super) const fn visible_aliases(self) -> &'static [&'static str] {
         match self {
             Self::Branch => &["bookmark"],
@@ -540,6 +444,7 @@ fn build_top_subcommand(
             TopCommand::Pull => PullArgs::augment_args(base),
             TopCommand::Push => PushArgs::augment_args(base),
             TopCommand::Status => StatusArgs::augment_args(base),
+            TopCommand::Context => ContextArgs::augment_args(base),
             TopCommand::Diff => DiffArgs::augment_args(base),
             TopCommand::Show => ShowArgs::augment_args(base),
             TopCommand::RangeDiff => RangeDiffArgs::augment_args(base),
@@ -698,6 +603,7 @@ fn extract_top_command(
         TopCommand::Pull => Command::Pull(PullArgs::from_arg_matches(sub_matches)?),
         TopCommand::Push => Command::Push(PushArgs::from_arg_matches(sub_matches)?),
         TopCommand::Status => Command::Status(StatusArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Context => Command::Context(ContextArgs::from_arg_matches(sub_matches)?),
         TopCommand::Diff => Command::Diff(DiffArgs::from_arg_matches(sub_matches)?),
         TopCommand::Show => Command::Show(ShowArgs::from_arg_matches(sub_matches)?),
         TopCommand::RangeDiff => Command::RangeDiff(RangeDiffArgs::from_arg_matches(sub_matches)?),
