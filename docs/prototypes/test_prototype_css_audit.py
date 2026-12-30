@@ -61,15 +61,15 @@ class TestPrototypeCssAudit(unittest.TestCase):
     def test_low_contrast_btn_border_fails_border_contrast_audit(self) -> None:
         tokens_text, style_sources = _load_style_sources()
         regressed = dict(style_sources)
-        regressed["workbench-controls.css"] = regressed["workbench-controls.css"].replace(
-            "border-color: var(--danger-border);",
-            "border-color: #fca5a5;",
+        regressed["workbench-extensions.css"] = regressed["workbench-extensions.css"].replace(
+            ".btn.is-sync-gated {\n  border-color: var(--danger-border);",
+            ".btn.is-sync-gated {\n  border-color: #fca5a5;",
             1,
         )
         errors = audit_control_border_contrast(tokens_text, regressed)
         self.assertGreaterEqual(len(errors), 3, errors)
         self.assertTrue(all(".btn.is-sync-gated" in err for err in errors), errors)
-        self.assertTrue(all("workbench-controls.css" in err for err in errors), errors)
+        self.assertTrue(all("workbench-extensions.css" in err for err in errors), errors)
 
     def test_base_rule_overriding_earlier_media_block_fails_cascade_audit(self) -> None:
         bad_css = {
