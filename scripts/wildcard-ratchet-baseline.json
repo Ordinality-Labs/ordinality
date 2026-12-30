@@ -56,7 +56,6 @@
     "crates/pqvcs-cli-hosted/src/hosted/tests.rs": 1,
     "crates/pqvcs-cli-mutate/src/commands/absorb/output/tests.rs": 1,
     "crates/pqvcs-cli-mutate/src/commands/cherry_pick/tests.rs": 1,
-    "crates/pqvcs-cli-mutate/src/commands/git/setup_signing.rs": 1,
     "crates/pqvcs-cli-mutate/src/commands/git/tests.rs": 1,
     "crates/pqvcs-cli-mutate/src/commands/init.rs": 1,
     "crates/pqvcs-cli-mutate/src/commands/rebase/todo.rs": 1,
