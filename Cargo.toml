@@ -152,8 +152,8 @@ unicode-width = "=0.2.3"
 pqvcs-path-guard = { path = "crates/pqvcs-path-guard" }
 pqvcs-kernel = { path = "crates/pqvcs-kernel" }
 pqvcs-kernel-store = { path = "crates/pqvcs-kernel-store", default-features = false }
-pqvcs-kernel-test-support = { path = "crates/pqvcs-kernel-test-support", default-features = false }
-pqvcs-cli-test-support = { path = "crates/pqvcs-cli-test-support", default-features = false }
+pqvcs-kernel-test-support = { path = "crates/pqvcs-kernel-test-support" }
+pqvcs-cli-test-support = { path = "crates/pqvcs-cli-test-support" }
 pqvcs-wire = { path = "crates/pqvcs-wire" }
 pqvcs-wire-proofs = { path = "crates/pqvcs-wire-proofs" }
 pqvcs-wire-test-support = { path = "crates/pqvcs-wire-test-support" }
