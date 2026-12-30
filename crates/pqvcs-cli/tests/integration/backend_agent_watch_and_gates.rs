@@ -2,7 +2,6 @@
 //! `agent.remote_actions` policy reporting, and remote-action approval gates on
 //! `ord git push`, `ord pr create`, and `ord pr merge`.
 
-use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -323,6 +322,7 @@ fn agent_policy_reports_on_scope_violation_and_remote_actions_with_source_layers
 fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_no_verify() {
     use pqvcs_cli_test_support::git::{git_ok, init_git};
     use pqvcs_cli_test_support::TestDir;
+    use std::ffi::OsStr;
     use std::os::unix::fs::PermissionsExt;
 
     let ord = ord_with_private_key_dir("agent-remote-gates");
@@ -568,6 +568,7 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
 fn remote_action_gates_block_all_pr_lifecycle_stack_sync_and_lfs_push() {
     use pqvcs_cli_test_support::git::{git_ok, init_git};
     use pqvcs_cli_test_support::TestDir;
+    use std::ffi::OsStr;
     use std::os::unix::fs::PermissionsExt;
 
     let ord = ord_with_private_key_dir("agent-remote-gates-all");
