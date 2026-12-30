@@ -1,9 +1,91 @@
 //! Formatting helpers shared by CLI diagnostic renderers.
 
 use std::io::ErrorKind;
+use std::path::Path;
 
-use crate::display::escape_controls;
+use pqvcs_kernel::crypto::Profile;
+use pqvcs_kernel::identity::KeyState;
+
+use crate::display::{escape, escape_controls};
 use crate::error::ScopeViolationDisposition;
+
+/// Maximum number of untrusted bytes shown in a diagnostic message.
+const SHOW_LIMIT: usize = 64;
+
+pub(super) fn profile_label(profile: Profile) -> &'static str {
+    match profile {
+        Profile::Default => "default",
+        Profile::Strict => "strict",
+    }
+}
+
+pub(super) fn key_state_label(state: KeyState) -> &'static str {
+    match state {
+        KeyState::Valid => "valid",
+        KeyState::NotYetAdded => "not yet registered",
+        KeyState::Revoked => "revoked",
+        KeyState::Expired => "expired",
+    }
+}
+
+pub(super) fn no_location_hint() -> &'static str {
+    #[cfg(windows)]
+    {
+        "set ORD_KEY_DIR to a private directory (for example: $env:ORD_KEY_DIR = 'C:\\path\\to\\keys') or ensure LOCALAPPDATA is set"
+    }
+    #[cfg(not(windows))]
+    {
+        "set ORD_KEY_DIR to a private directory (for example: export ORD_KEY_DIR=/path/to/keys) or ensure HOME or XDG_DATA_HOME is set"
+    }
+}
+
+pub(super) fn escape_path(path: &Path) -> String {
+    escape(path.as_os_str().as_encoded_bytes())
+}
+
+pub(super) fn escape_truncated(bytes: &[u8]) -> String {
+    let shown = bytes.get(..SHOW_LIMIT).unwrap_or(bytes);
+    let mut out = escape(shown);
+    if bytes.len() > SHOW_LIMIT {
+        out.push_str("...");
+    }
+    out
+}
+
+pub(super) fn containing_dir(path: &Path) -> &Path {
+    path.parent().unwrap_or(path)
+}
+
+pub(super) fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
+    if conflicted.is_empty() {
+        format!("{path} is not conflicted (there are no conflicted paths)")
+    } else {
+        format!(
+            "{path} is not conflicted; conflicted paths: {}",
+            conflicted.join(", ")
+        )
+    }
+}
+
+pub(super) fn is_corrupt_shelf_message(msg: &str) -> bool {
+    msg.contains("damaged shelf")
+        || msg.contains("unsupported shelf manifest")
+        || msg.contains("is not valid UTF-8")
+        || msg.contains("exceeds maximum size")
+        || msg.contains("unexpected non-file entry in shelves")
+        || msg.contains("unexpected non-directory shelves path")
+}
+
+pub(super) fn untrusted_signer_hint(key_ids: &[String]) -> String {
+    match key_ids.first() {
+        Some(first) if key_ids.len() == 1 => {
+            format!("verify the key ID out of band, then run 'ord key trust {first}'")
+        }
+        _ => {
+            "verify each key ID out of band, then trust it with 'ord key trust <key-id>'".to_owned()
+        }
+    }
+}
 
 pub(super) fn format_agent_scope_summary(
     paths: &[String],

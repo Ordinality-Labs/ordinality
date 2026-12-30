@@ -355,6 +355,19 @@ pub enum CliError {
         crate::display::escape(.0.as_bytes())
     )]
     WorkspaceForgotten(String),
+    /// Another workspace updated an overlapping view entry concurrently.
+    #[error(
+        "concurrent update conflict on {category} '{}': {reason}; inspect the latest state and retry",
+        crate::display::escape(.name)
+    )]
+    ConcurrentViewConflict {
+        /// The conflicting view entry category (`working copy`, `branch`, `tag`, `workspace`, or `view`).
+        category: &'static str,
+        /// The raw conflicting entry name (escaped on display).
+        name: Vec<u8>,
+        /// Short plain-language description of the conflict.
+        reason: String,
+    },
     /// `ord branch` failed.
     #[error("{0}")]
     Branch(String),
@@ -694,6 +707,7 @@ impl CliError {
             Self::Workspace(_) => "workspace_error",
             Self::StaleWorkspace { .. } => "stale_workspace",
             Self::WorkspaceForgotten(_) => "workspace_forgotten",
+            Self::ConcurrentViewConflict { .. } => "concurrent_view_conflict",
             Self::Branch(_) => "branch_error",
             Self::Switch(_) => "switch_error",
             Self::Stash(_) => "stash_error",

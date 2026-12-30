@@ -27,6 +27,7 @@ use pqvcs_cli_test_support::git::{ord_command, run_ord_in_process_with_env};
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 mod git_sync;
+mod rebase_conflicts;
 
 #[cfg(unix)]
 fn ord_cmd_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> Command {
