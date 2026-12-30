@@ -102,7 +102,7 @@ class SiteAuditSyntheticTests(unittest.TestCase):
             )
             findings = site_audit.check_site_content(site_dir)
             joined = "\n".join(findings)
-            for expected in ("ord-tui", "editors/vscode", "docs/prototypes/", "hosted GitHub Pages docs link", "hosted /prototypes/ walkthrough link"):
+            for expected in ("ord-tui", "editors/vscode", "docs/prototypes/", "hosted GitHub Pages docs link", "/workbench/ walkthrough link"):
                 self.assertIn(expected, joined)
 
     def test_build_check_executes_build_mjs_in_isolated_copy(self) -> None:
