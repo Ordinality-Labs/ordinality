@@ -13,8 +13,9 @@ use ord_tui::modal::{ActiveModal, ConfirmAction, ConfirmModal};
 use ord_tui::model::{
     AgentListData, AgentRunSummary, AgentShowData, BlameData, BlameLine, DiffData, DiffFile,
     DiffSummary, EvologData, EvologEntry, FileListData, LogRevision, OpEntry, OpLogData,
-    RehearsePlanData, RehearseTotals, ResolveConflict, ResolveListData, ResolveShowData,
-    ResolveShowEntry, ResolveSideSummary, StatusChange, UndoPlanData, VerifyData,
+    RehearsePlanData, RehearseWavePlacement, RehearseWavePlan, RehearseWaveRow, ResolveConflict,
+    ResolveListData, ResolveShowData, ResolveShowEntry, ResolveSideSummary, StatusChange,
+    UndoPlanData, VerifyData,
 };
 use ord_tui::ui;
 use ord_tui::worker::{WorkerPayload, WorkerResponse};
@@ -548,7 +549,40 @@ fn jump_half_page_tab_focus_and_independent_detail_scroll_offsets() {
     app.handle_key(key(KeyCode::Char('[')));
     assert_eq!(app.active_tab, Tab::Status);
 
-    // Verify independent scroll offsets across all 7 detail panes.
+    // Populate > viewport_height detail lines per tab so independent scroll offsets stay valid under clamping.
+    let twenty_lines = (0..20)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.log.revisions = vec![serde_json::from_value(serde_json::json!({
+        "change_id": "chg-1", "revision": "rev-1", "description": twenty_lines
+    }))
+    .expect("log fixture")];
+    app.diff.files = vec![serde_json::from_value(serde_json::json!({
+        "path": "src/lib.rs", "change": "modified", "patch": twenty_lines
+    }))
+    .expect("diff fixture")];
+    app.blame.lines = (1..=20)
+        .map(|n| {
+            serde_json::from_value(serde_json::json!({
+                "line_number": n, "revision": "r", "change_id": "c", "signer": "a", "content": "x"
+            }))
+            .expect("blame fixture")
+        })
+        .collect();
+    app.agent_detail = Some(AgentShowData {
+        run_id: "run-1".to_owned(),
+        changes: (0..15)
+            .map(|i| {
+                serde_json::from_value(
+                    serde_json::json!({"path": format!("f_{i}.rs"), "action": "modified"}),
+                )
+                .expect("agent change fixture")
+            })
+            .collect(),
+        ..AgentShowData::default()
+    });
+
     app.active_tab = Tab::Status;
     app.focused_pane = PaneFocus::Right;
     app.handle_key(key(KeyCode::Char('j')));
@@ -578,15 +612,27 @@ fn jump_half_page_tab_focus_and_independent_detail_scroll_offsets() {
     assert_eq!(app.agent_scroll, 1);
 
     app.active_tab = Tab::ProofAndWaves;
-    app.verify = Some(VerifyData::default());
+    app.verify = Some(VerifyData {
+        warnings: (0..15).map(|i| format!("w {i}")).collect(),
+        ..VerifyData::default()
+    });
     app.rehearse = Some(RehearsePlanData {
-        schema: String::new(),
         stage: "plan".to_owned(),
         complete: true,
-        incomplete_reason: None,
-        candidates: vec![],
-        totals: RehearseTotals::default(),
-        waves: None,
+        waves: Some(RehearseWavePlan {
+            waves: vec![RehearseWaveRow {
+                wave: 1,
+                members: (0..15)
+                    .map(|index| RehearseWavePlacement {
+                        index,
+                        explanation: "m".to_owned(),
+                    })
+                    .collect(),
+                verified: true,
+            }],
+            ..RehearseWavePlan::default()
+        }),
+        ..RehearsePlanData::default()
     });
     app.focused_pane = PaneFocus::Left;
     app.handle_key(key(KeyCode::Char('j')));

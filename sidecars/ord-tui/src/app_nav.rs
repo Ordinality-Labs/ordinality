@@ -451,6 +451,38 @@ impl App {
                     }
                 }
             },
+            (Tab::PullRequests, _) => {
+                let mut count = 0usize;
+                if self.pr_status.is_some() {
+                    count += 1;
+                }
+                if let Some(stack) = &self.pr_stack
+                    && !stack.entries.is_empty()
+                {
+                    count += 2 + stack.entries.len();
+                }
+                if let Some(detail) = &self.pr_detail {
+                    count += 3 + usize::from(!detail.url.is_empty());
+                    if !detail.body.trim().is_empty() {
+                        count += 1 + detail.body.lines().take(12).count();
+                    }
+                } else if self.selected_pr().is_some() {
+                    count += 4;
+                }
+                if let Some(checks) = &self.pr_checks {
+                    count += 2 + checks.checks.len().max(1);
+                }
+                if let Some(comments) = &self.pr_comments {
+                    count += 2 + comments.reviews.len() + comments.comments.len();
+                    for thread in &comments.threads {
+                        count += 1 + thread.comments.len();
+                    }
+                }
+                if let Some(report) = &self.pr_check_report {
+                    count += 2 + report.reasons.len() + report.branches.len();
+                }
+                count.max(1)
+            }
             (Tab::Workspaces, _) => {
                 let events = self.visible_watch_events();
                 let mut count = 2usize;
@@ -467,6 +499,12 @@ impl App {
             },
             _ => 0,
         }
+    }
+
+    fn max_detail_scroll(&self) -> u16 {
+        let total = self.detail_content_lines();
+        let viewport = usize::from(self.viewport_height.get().max(1));
+        total.saturating_sub(viewport).min(usize::from(u16::MAX)) as u16
     }
 
     fn half_page_step(&self) -> usize {
@@ -560,8 +598,9 @@ impl App {
 
     pub(crate) fn move_down(&mut self) {
         if self.is_focused_on_detail() {
+            let max_scroll = self.max_detail_scroll();
             if let Some(scroll) = self.focused_scroll_mut() {
-                *scroll = scroll.saturating_add(1);
+                *scroll = scroll.saturating_add(1).min(max_scroll);
             }
         } else {
             self.move_list_by(1);
@@ -593,9 +632,7 @@ impl App {
 
     pub(crate) fn jump_bottom(&mut self) {
         if self.is_focused_on_detail() {
-            let total = self.detail_content_lines();
-            let viewport = usize::from(self.viewport_height.get().max(1));
-            let target = total.saturating_sub(viewport).min(usize::from(u16::MAX)) as u16;
+            let target = self.max_detail_scroll();
             if let Some(scroll) = self.focused_scroll_mut() {
                 *scroll = target;
             }
@@ -611,8 +648,9 @@ impl App {
         let step = self.half_page_step();
         if self.is_focused_on_detail() {
             let delta = step.min(usize::from(u16::MAX)) as u16;
+            let max_scroll = self.max_detail_scroll();
             if let Some(scroll) = self.focused_scroll_mut() {
-                *scroll = scroll.saturating_add(delta);
+                *scroll = scroll.saturating_add(delta).min(max_scroll);
             }
         } else {
             self.move_list_by(step as isize);
@@ -632,8 +670,9 @@ impl App {
     }
 
     pub(crate) fn scroll_detail_down(&mut self, lines: u16) {
+        let max_scroll = self.max_detail_scroll();
         if let Some(scroll) = self.detail_scroll_mut() {
-            *scroll = scroll.saturating_add(lines);
+            *scroll = scroll.saturating_add(lines).min(max_scroll);
         }
     }
 

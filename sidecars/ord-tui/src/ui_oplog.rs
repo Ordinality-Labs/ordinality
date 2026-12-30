@@ -3,13 +3,13 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{List, ListItem, ListState};
 use ratatui::Frame;
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::short_id;
 use crate::sanitize::sanitize_display;
-use crate::ui::{format_list_title, pane_block};
+use crate::ui::{format_list_title, pane_block, render_scrollable_paragraph};
 
 pub(crate) fn render_oplog(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let panes = Layout::default()
@@ -209,12 +209,13 @@ pub(crate) fn render_oplog(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         " Operation Details "
     };
-    let detail = Paragraph::new(detail_lines)
-        .block(pane_block(
-            detail_title,
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.oplog_scroll, 0));
-    frame.render_widget(detail, panes[1]);
+    render_scrollable_paragraph(
+        frame,
+        panes[1],
+        detail_title,
+        detail_lines,
+        app.oplog_scroll,
+        app.focused_pane == PaneFocus::Right,
+        true,
+    );
 }

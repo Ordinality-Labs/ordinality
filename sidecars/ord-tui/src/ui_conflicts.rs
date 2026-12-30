@@ -3,12 +3,12 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{List, ListItem, ListState};
 use ratatui::Frame;
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::sanitize::{sanitize_code_line, sanitize_display};
-use crate::ui::{format_list_title, pane_block};
+use crate::ui::{format_list_title, pane_block, render_scrollable_paragraph};
 
 pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let panes = Layout::default()
@@ -202,12 +202,13 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         " Conflict Preview "
     };
-    let preview = Paragraph::new(preview_lines)
-        .block(pane_block(
-            preview_title,
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.conflict_scroll, 0));
-    frame.render_widget(preview, panes[1]);
+    render_scrollable_paragraph(
+        frame,
+        panes[1],
+        preview_title,
+        preview_lines,
+        app.conflict_scroll,
+        app.focused_pane == PaneFocus::Right,
+        true,
+    );
 }

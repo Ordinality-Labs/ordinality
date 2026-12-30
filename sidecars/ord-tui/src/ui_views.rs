@@ -3,13 +3,13 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{List, ListItem, ListState};
 use ratatui::Frame;
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::short_id;
 use crate::sanitize::{sanitize_code_line, sanitize_display};
-use crate::ui::{format_list_title, pane_block};
+use crate::ui::{format_list_title, list_highlight_style, pane_block, render_scrollable_paragraph};
 pub(crate) use crate::ui_oplog::render_oplog;
 
 pub(crate) fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -69,11 +69,7 @@ pub(crate) fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
     );
     let list = List::new(items)
         .block(pane_block(list_title, app.focused_pane == PaneFocus::Left))
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        );
+        .highlight_style(list_highlight_style());
     frame.render_stateful_widget(list, panes[0], &mut list_state);
 
     let mut lines = vec![
@@ -141,14 +137,15 @@ pub(crate) fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
         }
     }
 
-    let detail = Paragraph::new(lines)
-        .block(pane_block(
-            " Repository Summary ",
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.status_scroll, 0));
-    frame.render_widget(detail, panes[1]);
+    render_scrollable_paragraph(
+        frame,
+        panes[1],
+        " Repository Summary ",
+        lines,
+        app.status_scroll,
+        app.focused_pane == PaneFocus::Right,
+        true,
+    );
 }
 
 pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -231,11 +228,7 @@ pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
         format_list_title(&base_title, filter, filtered.len(), app.log.revisions.len());
     let list = List::new(items)
         .block(pane_block(list_title, app.focused_pane == PaneFocus::Left))
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        );
+        .highlight_style(list_highlight_style());
     frame.render_stateful_widget(list, panes[0], &mut list_state);
 
     let mut detail_lines = Vec::new();
@@ -274,14 +267,15 @@ pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
         detail_lines.push(Line::from("No revisions found."));
     }
 
-    let detail = Paragraph::new(detail_lines)
-        .block(pane_block(
-            " Revision Details ",
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.log_scroll, 0));
-    frame.render_widget(detail, panes[1]);
+    render_scrollable_paragraph(
+        frame,
+        panes[1],
+        " Revision Details ",
+        detail_lines,
+        app.log_scroll,
+        app.focused_pane == PaneFocus::Right,
+        true,
+    );
 }
 
 pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -337,11 +331,7 @@ pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let list_title = format_list_title(&base_title, filter, filtered.len(), app.diff.files.len());
     let list = List::new(items)
         .block(pane_block(list_title, app.focused_pane == PaneFocus::Left))
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        );
+        .highlight_style(list_highlight_style());
     frame.render_stateful_widget(list, panes[0], &mut list_state);
 
     let patch_lines: Vec<Line<'_>> = match app.selected_diff_file() {
@@ -370,13 +360,15 @@ pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
         None => vec![Line::from("No diff selected.")],
     };
 
-    let patch = Paragraph::new(patch_lines)
-        .block(pane_block(
-            " Unified Patch (Tab: focus, PgUp/PgDn: scroll) ",
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .scroll((app.diff_scroll, 0));
-    frame.render_widget(patch, panes[1]);
+    render_scrollable_paragraph(
+        frame,
+        panes[1],
+        " Unified Patch (Tab: focus, PgUp/PgDn: scroll) ",
+        patch_lines,
+        app.diff_scroll,
+        app.focused_pane == PaneFocus::Right,
+        false,
+    );
 }
 
 pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -415,11 +407,7 @@ pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
     );
     let list = List::new(items)
         .block(pane_block(list_title, app.focused_pane == PaneFocus::Left))
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        );
+        .highlight_style(list_highlight_style());
     frame.render_stateful_widget(list, panes[0], &mut list_state);
 
     let blame_lines: Vec<Line<'_>> = if app.blame.lines.is_empty() {
@@ -456,13 +444,15 @@ pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
             sanitize_display(&app.blame.path)
         }
     );
-    let blame_view = Paragraph::new(blame_lines)
-        .block(pane_block(
-            blame_title,
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .scroll((app.blame_scroll, 0));
-    frame.render_widget(blame_view, panes[1]);
+    render_scrollable_paragraph(
+        frame,
+        panes[1],
+        blame_title,
+        blame_lines,
+        app.blame_scroll,
+        app.focused_pane == PaneFocus::Right,
+        false,
+    );
 }
 
 pub(crate) fn render_evolog(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -530,11 +520,7 @@ pub(crate) fn render_evolog(frame: &mut Frame<'_>, app: &App, area: Rect) {
     );
     let list = List::new(items)
         .block(pane_block(title, true))
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        );
+        .highlight_style(list_highlight_style());
     frame.render_stateful_widget(list, area, &mut list_state);
 }
 
@@ -595,11 +581,7 @@ pub(crate) fn render_agents(frame: &mut Frame<'_>, app: &App, area: Rect) {
     );
     let list = List::new(items)
         .block(pane_block(list_title, app.focused_pane == PaneFocus::Left))
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        );
+        .highlight_style(list_highlight_style());
     frame.render_stateful_widget(list, panes[0], &mut list_state);
 
     let mut detail_lines = Vec::new();
@@ -656,14 +638,15 @@ pub(crate) fn render_agents(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         " Agent Run Details "
     };
-    let detail = Paragraph::new(detail_lines)
-        .block(pane_block(
-            detail_title,
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.agent_scroll, 0));
-    frame.render_widget(detail, panes[1]);
+    render_scrollable_paragraph(
+        frame,
+        panes[1],
+        detail_title,
+        detail_lines,
+        app.agent_scroll,
+        app.focused_pane == PaneFocus::Right,
+        true,
+    );
 }
 
 pub(crate) fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -742,14 +725,15 @@ pub(crate) fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rec
         verify_lines.push(Line::from("Inspecting proof bundle..."));
     }
 
-    let proof_widget = Paragraph::new(verify_lines)
-        .block(pane_block(
-            " Proof & Offline Verification ",
-            app.focused_pane == PaneFocus::Left,
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.proof_scroll, 0));
-    frame.render_widget(proof_widget, panes[0]);
+    render_scrollable_paragraph(
+        frame,
+        panes[0],
+        " Proof & Offline Verification ",
+        verify_lines,
+        app.proof_scroll,
+        app.focused_pane == PaneFocus::Left,
+        true,
+    );
 
     let mut wave_lines = Vec::new();
     if let Some(plan) = &app.rehearse {
@@ -831,12 +815,13 @@ pub(crate) fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rec
         wave_lines.push(Line::from("No M9a rehearsal waves loaded."));
     }
 
-    let waves_widget = Paragraph::new(wave_lines)
-        .block(pane_block(
-            " M9a Rehearsal Waves ",
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.waves_scroll, 0));
-    frame.render_widget(waves_widget, panes[1]);
+    render_scrollable_paragraph(
+        frame,
+        panes[1],
+        " M9a Rehearsal Waves ",
+        wave_lines,
+        app.waves_scroll,
+        app.focused_pane == PaneFocus::Right,
+        true,
+    );
 }
