@@ -30,6 +30,7 @@ DEFAULT_OUTPUT = ROOT / ".config" / "windows-shard-weights.json"
 DEFAULT_MACOS_OUTPUT = ROOT / ".config" / "macos-shard-weights.json"
 DEFAULT_LINUX_OUTPUT = ROOT / ".config" / "linux-shard-weights.json"
 SCHEMA_VERSION = 1
+MIN_EMITTED_WEIGHT_SECS = 0.001
 DEFAULT_WEIGHT_SECS = 0.25
 DEFAULT_MIN_TEST_WEIGHT_SECS = 0.5
 DEFAULT_MIN_MODULE_WEIGHT_SECS = 0.5
@@ -203,6 +204,17 @@ def compute_manifest_drift(
     }
 
 
+def _module_prefix_keys(binary_id: str, test_name: str) -> list[str]:
+    """Return every ``::``-separated module prefix key of ``test_name`` under ``binary_id``."""
+    prefixes: list[str] = []
+    prefix = test_name
+    while "::" in prefix:
+        prefix, _ = prefix.rsplit("::", 1)
+        if prefix:
+            prefixes.append(f"{binary_id}::{prefix}")
+    return prefixes
+
+
 def build_weights_manifest(
     records: Iterable[tuple[str, str, float]],
     *,
@@ -217,26 +229,27 @@ def build_weights_manifest(
     """Aggregate parsed JUnit records into a deterministic weights manifest dict."""
     per_test: dict[str, list[float]] = defaultdict(list)
     per_module: dict[str, list[float]] = defaultdict(list)
+    test_ancestors: dict[str, set[str]] = defaultdict(set)
 
     for binary_id, test_name, duration in records:
         full_key = f"{binary_id}::{test_name}"
         per_test[full_key].append(duration)
-        if "::" in test_name:
-            top_module = test_name.split("::", 1)[0]
-            if top_module:
-                per_module[f"{binary_id}::{top_module}"].append(duration)
-
-    test_weights: dict[str, float] = {}
-    for key in sorted(per_test):
-        agg = round(_aggregate(per_test[key], aggregate_mode), 3)
-        if agg >= min_test_weight_secs:
-            test_weights[key] = agg
+        for mod_key in _module_prefix_keys(binary_id, test_name):
+            per_module[mod_key].append(duration)
+            test_ancestors[full_key].add(mod_key)
 
     module_weights: dict[str, float] = {}
     for key in sorted(per_module):
         agg = round(_aggregate(per_module[key], aggregate_mode), 3)
         if agg >= min_module_weight_secs:
-            module_weights[key] = agg
+            module_weights[key] = max(MIN_EMITTED_WEIGHT_SECS, agg)
+
+    test_weights: dict[str, float] = {}
+    for key in sorted(per_test):
+        agg = round(_aggregate(per_test[key], aggregate_mode), 3)
+        has_weighted_ancestor = any(mod_key in module_weights for mod_key in test_ancestors.get(key, ()))
+        if agg >= min_test_weight_secs or has_weighted_ancestor:
+            test_weights[key] = max(MIN_EMITTED_WEIGHT_SECS, agg)
 
     overhead = {
         str(k): round(float(v), 3)

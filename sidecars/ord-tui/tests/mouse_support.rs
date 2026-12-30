@@ -17,7 +17,8 @@ use ord_tui::modal::{
     PromptAction, TextPromptModal,
 };
 use ord_tui::model::{
-    FileListData, OpEntry, OpLogData, ResolveConflict, ResolveListData, StatusChange,
+    FileListData, OpEntry, OpLogData, RehearseExcluded, RehearsePlanData, RehearseWavePlan,
+    ResolveConflict, ResolveListData, StatusChange, VerifyData,
 };
 use ord_tui::ui;
 
@@ -270,6 +271,12 @@ fn split_pane_wheel_routing_scrolls_hovered_pane_without_changing_focus() {
     app.focused_pane = PaneFocus::Left;
     draw_screen(&app, 100, 24);
 
+    assert!(app.handle_mouse(wheel_down(70, 10)));
+    assert_eq!(app.status_scroll, 0);
+    app.status.warnings = (0..usize::from(app.viewport_height.get()))
+        .map(|i| format!("warning {i}"))
+        .collect();
+
     // Wheel down over right pane (x=70, y=10) scrolls status_scroll while keeping Left focus.
     assert!(app.handle_mouse(wheel_down(70, 10)));
     assert_eq!(app.status_scroll, 3);
@@ -279,6 +286,13 @@ fn split_pane_wheel_routing_scrolls_hovered_pane_without_changing_focus() {
     assert!(app.handle_mouse(wheel_up(70, 10)));
     assert_eq!(app.status_scroll, 0);
     assert_eq!(app.focused_pane, PaneFocus::Left);
+
+    for _ in 0..4 {
+        assert!(app.handle_mouse(wheel_down(70, 10)));
+    }
+    assert_eq!(app.status_scroll, 6);
+    assert!(app.handle_mouse(wheel_up(70, 10)));
+    assert_eq!(app.status_scroll, 3);
 
     // Click right pane focuses Right; wheel down over left pane steps list selection without losing Right focus.
     assert!(app.handle_mouse(left_click(70, 10)));
@@ -290,6 +304,23 @@ fn split_pane_wheel_routing_scrolls_hovered_pane_without_changing_focus() {
     // ProofAndWaves has two independent scrollable Paragraph panes.
     app.active_tab = Tab::ProofAndWaves;
     app.focused_pane = PaneFocus::Left;
+    app.verify = Some(VerifyData {
+        warnings: vec!["proof warning".to_owned(); 20],
+        ..VerifyData::default()
+    });
+    app.rehearse = Some(RehearsePlanData {
+        waves: Some(RehearseWavePlan {
+            excluded: (0..20)
+                .map(|index| RehearseExcluded {
+                    index,
+                    state: "skipped".to_owned(),
+                    reason: None,
+                })
+                .collect(),
+            ..RehearseWavePlan::default()
+        }),
+        ..RehearsePlanData::default()
+    });
     draw_screen(&app, 100, 24);
 
     // Hover right pane (waves) -> scrolls waves_scroll, proof_scroll stays 0, focus stays Left.
