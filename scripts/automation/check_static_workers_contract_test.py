@@ -534,4 +534,4 @@ class CheckStaticWorkersContractMixin:
             ])
             self.assertEqual(len(shard2_calls), 1, shard2_calls)
             self.assertEqual(shard2_calls[0][:2], ["--lane", "DefaultWorkspace"])
-            self.assertIn("weighted:2/2", shard2_calls[0])
+            self.assertIn("weighted:2/4", shard2_calls[0])
