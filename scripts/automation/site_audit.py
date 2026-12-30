@@ -174,6 +174,16 @@ def check_site_content(site_dir: Path = DEFAULT_SITE_DIR) -> list[str]:
                 findings.append(f"site/try.html: missing {desc} ({needle!r})")
         if not re.search(r"git[- ]colocat", try_html, re.IGNORECASE):
             findings.append("site/try.html: missing Git colocation reference")
+        for block in re.findall(r'<div class="snippet">.*?</div>\s*<pre>.*?</pre>|<p\b[^>]*>.*?</p>', try_html, re.IGNORECASE | re.DOTALL):
+            plain = re.sub(r"\s+", " ", HTML_TAG_RE.sub(" ", block)).strip()
+            if (
+                "bash scripts/m5-demo-contract.sh" in plain
+                and re.search(r"\bmacos\b", plain, re.IGNORECASE)
+                and not re.search(r"--offline-runner|ORD_M5_OFFLINE_RUNNER|\bord-demo\b", plain)
+            ):
+                findings.append(
+                    "site/try.html: labels bare `bash scripts/m5-demo-contract.sh` for macOS without `--offline-runner`, `ORD_M5_OFFLINE_RUNNER`, or `ord-demo` guidance"
+                )
         if "{{docs}}" not in try_html and REPO_DOCS_URL not in try_html:
             findings.append("site/try.html: missing repository docs link")
         if "{{walkthrough}}" not in try_html and WALKTHROUGH_URL not in try_html:
@@ -188,6 +198,7 @@ def check_site_content(site_dir: Path = DEFAULT_SITE_DIR) -> list[str]:
             ("Linux", "Linux platform coverage"),
             ("Windows", "Windows platform coverage"),
             ("ord-tui", "ord-tui reference"),
+            ("ord-mcp", "ord-mcp reference"),
             ("editors/vscode", "editors/vscode reference"),
             ("docs/prototypes/", "docs/prototypes/ reference"),
         ):
@@ -205,6 +216,7 @@ def check_site_content(site_dir: Path = DEFAULT_SITE_DIR) -> list[str]:
         docs_html = docs_path.read_text(encoding="utf-8")
         for needle, desc in (
             ("ord-tui", "ord-tui reference"),
+            ("ord-mcp", "ord-mcp reference"),
             ("editors/vscode", "editors/vscode reference"),
             ("docs/prototypes/", "docs/prototypes/ reference"),
         ):
