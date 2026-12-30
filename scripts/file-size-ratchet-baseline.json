@@ -433,7 +433,6 @@
     "crates/pqvcs-cli/tests/integration/cli_file.rs": 993,
     "crates/pqvcs-cli/tests/integration/cli_gc.rs": 997,
     "crates/pqvcs-cli/tests/integration/cli_git_colocate.rs": 996,
-    "crates/pqvcs-cli/tests/integration/cli_git_export.rs": 858,
     "crates/pqvcs-cli/tests/integration/cli_hooks.rs": 879,
     "crates/pqvcs-cli/tests/integration/cli_hosted.rs": 1357,
     "crates/pqvcs-cli/tests/integration/cli_integrate.rs": 1730,
