@@ -643,7 +643,6 @@
     "scripts/automation/test_run_tests.py": 933,
     "scripts/automation/test_stitch_loop_sync.py": 939,
     "scripts/automation/test_stitch_snapshot.py": 995,
-    "scripts/automation/test_storefront_audit.py": 804,
     "scripts/automation/test_workflow_cache_keys.py": 998,
     "scripts/automation/test_workflow_concurrency.py": 991,
     "scripts/experiment-2/selftest.sh": 1164,
