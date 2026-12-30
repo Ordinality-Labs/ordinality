@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::fs;
 
 use pqvcs_cli::term::strip_ansi;
-use pqvcs_cli_test_support::{stderr, stdout, TestDir};
+use pqvcs_cli_test_support::{stderr, stdout};
 
 use crate::cli_clean::{init_no_git, set_max_new_file_size};
 
@@ -159,6 +159,8 @@ fn clean_reports_directory_sizes_totals_and_styled_human_output() {
 #[test]
 fn clean_directory_sizing_does_not_traverse_symlinks() {
     use std::os::unix::fs::symlink;
+
+    use pqvcs_cli_test_support::TestDir;
 
     let ord = init_no_git("clean-dir-sizing-symlink");
     let external = TestDir::new("clean-dir-sizing-external");
