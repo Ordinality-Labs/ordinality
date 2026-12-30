@@ -214,6 +214,7 @@ if (byId('workflow-sandbox')) {
   const openFullLink = byId('wf-open-full');
   const applyUndoBtn = byId('wf-apply-undo');
   const verifyProofBtn = byId('wf-verify-proof');
+  const step4Title = byId('wf-step4-title');
   const step4Badge = byId('wf-step4-badge');
   const proofCard = byId('wf-proof-card');
   const proofChanged = byId('wf-proof-changed');
@@ -225,8 +226,7 @@ if (byId('workflow-sandbox')) {
   let currentStep = 3;
   let currentView = 'action-log';
   let undoApplied = false;
-  let proofVerified = true;
-  let proofCount = 0;
+  let proofVerified = false;
   let proofMode = 'valid';
 
   function renderProofCard() {
@@ -235,6 +235,7 @@ if (byId('workflow-sandbox')) {
     });
     if (proofCard) {
       proofCard.classList.toggle('is-error', proofMode !== 'valid');
+      proofCard.classList.toggle('is-pending', proofMode === 'valid' && !proofVerified);
     }
     if (proofMode === 'tamper') {
       if (proofChanged) proofChanged.textContent = 'charts/Sales.tsx';
@@ -251,13 +252,20 @@ if (byId('workflow-sandbox')) {
     } else {
       if (proofChanged) proofChanged.textContent = 'charts/Sales.tsx';
       if (proofIntact) {
-        proofIntact.textContent = proofCount > 0
-          ? `✓ Intact (SHA-384 PASS · verified offline #${proofCount})`
-          : '✓ Intact (SHA-384 PASS)';
+        proofIntact.textContent = proofVerified
+          ? '✓ Intact (SHA-384 PASS)'
+          : 'Pending offline check';
       }
       if (proofVerdict) {
-        proofVerdict.innerHTML = '<b>&#10003; Verified (<code>accepted: true</code>, <code>code: "OK"</code>)</b> The recorded edit was within the agent&rsquo;s permission.';
+        proofVerdict.innerHTML = proofVerified
+          ? '<b>&#10003; Verified (<code>accepted: true</code>, <code>code: "OK"</code>)</b> The recorded edit was within the agent&rsquo;s permission.'
+          : '<b>Pending offline verification</b> Click <code>Verify change.ocp</code> to check signatures and permission scope offline.';
       }
+    }
+    if (verifyProofBtn) {
+      const verifiedValid = proofVerified && proofMode === 'valid';
+      verifyProofBtn.disabled = verifiedValid;
+      verifyProofBtn.textContent = verifiedValid ? 'change.ocp Verified ✓' : 'Verify change.ocp';
     }
   }
 
@@ -279,24 +287,29 @@ if (byId('workflow-sandbox')) {
       btn.setAttribute('aria-pressed', String(selected));
     });
 
+    if (step4Title) {
+      step4Title.textContent = undoApplied
+        ? '4. Undo run 8f2a (applied)'
+        : '4. Undo run 8f2a (dry-run)';
+    }
+
     if (step4Badge) {
       step4Badge.textContent = undoApplied ? 'Applied' : (currentStep === 3 ? 'Selected' : 'Preview');
-      step4Badge.classList.toggle('is-selected', currentStep === 3 || undoApplied);
+      step4Badge.classList.toggle('is-selected', currentStep === 3);
+      step4Badge.classList.toggle('is-applied', undoApplied && currentStep !== 3);
     }
 
     const cmdText = currentStep === 3 && undoApplied
       ? '$ ord undo --run 8f2a --yes  # applied as op_94c1a8'
       : step.cmd;
-    const proofText = proofVerified
-      ? (proofCount > 0 ? `Verified (OK, check #${proofCount})` : 'Verified')
-      : 'Pending offline check';
+    const proofText = proofVerified ? 'Verified' : 'Pending offline check';
 
     cliOutput.innerHTML = '';
     const lines = [
       ['cli-cmd', cmdText, ''],
       ['cli-val', step.reverts, 'Reverts: '],
       ['cli-val', step.preserves, 'Preserves: '],
-      ['cli-ok', proofText, 'Proof change.ocp: ']
+      [proofVerified ? 'cli-ok' : 'cli-pending', proofText, 'Proof change.ocp: ']
     ];
     for (const [cls, value, prefix] of lines) {
       const row = document.createElement('div');
@@ -316,7 +329,12 @@ if (byId('workflow-sandbox')) {
       head.className = 'lens-head';
       head.textContent = 'Working Copy Diff Summary';
       lensPanel.append(head);
-      for (const line of step.diff) {
+      const diffLines = currentStep === 3 && undoApplied
+        ? step.diff.map((line, idx) =>
+            idx === 0 ? line.replace('(dry-run undo of 8f2a)', '(applied undo of 8f2a)') : line
+          )
+        : step.diff;
+      for (const line of diffLines) {
         const div = document.createElement('div');
         if (line.startsWith('+')) div.className = 'diff-add';
         else if (line.startsWith('-')) div.className = 'diff-del';
@@ -336,12 +354,16 @@ if (byId('workflow-sandbox')) {
         : 'Changed paths: charts/Sales.tsx (run 8f2a)';
       const sigLine = proofMode === 'tamper'
         ? 'Signature:     ML-DSA-87 + ECDSA P-384 · SHA-384 tree MISMATCH'
-        : 'Signature:     ML-DSA-87 + ECDSA P-384 · SHA-384 tree PASS';
+        : proofMode === 'valid' && !proofVerified
+          ? 'Signature:     ML-DSA-87 + ECDSA P-384 · pending offline check'
+          : 'Signature:     ML-DSA-87 + ECDSA P-384 · SHA-384 tree PASS';
       const verdictLine = proofMode === 'tamper'
         ? 'Verdict:       accepted: false · code: "DIGEST_MISMATCH"'
         : proofMode === 'scope'
           ? 'Verdict:       accepted: false · code: "SCOPE_VIOLATION"'
-          : `Verdict:       accepted: true · code: "OK" (${proofText})`;
+          : proofVerified
+            ? 'Verdict:       accepted: true · code: "OK" (Verified)'
+            : 'Verdict:       pending — click "Verify change.ocp" to run offline check';
       const rows = [
         'Allowed scope: charts/** (ord proof warrant --run 8f2a --output allowed.acw)',
         'Proof bundle:  change.ocp (ord proof create --warrant allowed.acw)',
@@ -352,7 +374,9 @@ if (byId('workflow-sandbox')) {
       for (const text of rows) {
         const div = document.createElement('div');
         if (text.startsWith('Verdict:')) {
-          div.className = proofMode === 'valid' ? 'lens-ok' : 'diff-del';
+          div.className = proofMode !== 'valid'
+            ? 'diff-del'
+            : proofVerified ? 'lens-ok' : 'lens-pending';
         }
         div.textContent = text;
         lensPanel.append(div);
@@ -391,14 +415,16 @@ if (byId('workflow-sandbox')) {
   });
 
   verifyProofBtn.addEventListener('click', () => {
+    if (proofVerified && proofMode === 'valid') return;
     proofMode = 'valid';
     proofVerified = true;
-    proofCount += 1;
-    currentView = 'offline-proofs';
     const proofTab = byId('wf-tab-op');
-    if (proofTab) proofTab.click();
-    verifyProofBtn.textContent = 'change.ocp Verified ✓';
-    renderWorkflow();
+    if (proofTab) {
+      proofTab.click();
+    } else {
+      currentView = 'offline-proofs';
+      renderWorkflow();
+    }
   });
 
   proofToggles.forEach(btn => {
@@ -441,6 +467,7 @@ if (byId('commands')) {
 
   const groups = document.querySelectorAll('.commands > div');
   const commands = [...document.querySelectorAll('.commands button')];
+  const outputContainer = byId('try-sandbox-output');
   const diffOutput = byId('cmd-diff-output');
   const jsonOutput = byId('cmd-json-output');
   const statusPill = byId('cmd-status-pill');
@@ -448,13 +475,35 @@ if (byId('commands')) {
   const familyLink = byId('family-workbench-link');
   const runCmdBtn = byId('run-cmd-btn');
   let activeButton = commands[0];
-  let runCounter = 0;
+  const commandState = new Map();
 
   function renderCommand(button) {
     activeButton = button;
+    const cmdId = button.dataset.cmd;
+    const state = commandState.get(cmdId);
+    const hasRun = Boolean(state && state.executed);
     byId('example').textContent = button.dataset.example;
     byId('note').textContent = button.dataset.note;
-    const fx = cliFixtures[button.dataset.cmd] || cliFixtures.init || cliFixtures.status;
+    if (outputContainer) outputContainer.classList.toggle('is-ready', !hasRun);
+    if (!hasRun) {
+      if (statusPill) {
+        statusPill.textContent = 'ready · not run';
+        statusPill.classList.remove('is-ok');
+      }
+      if (diffOutput) {
+        diffOutput.textContent = `Ready to run: $ ${button.dataset.example}\nClick "Run command" to simulate local fixture output.`;
+      }
+      if (jsonOutput) {
+        jsonOutput.textContent = '// Ready — click "Run command" to inspect the ordinality.cli.v1 JSON envelope.';
+      }
+      if (jsonPill) {
+        jsonPill.textContent = 'ready';
+        jsonPill.classList.remove('is-ok');
+      }
+      if (runCmdBtn) runCmdBtn.textContent = 'Run command';
+      return;
+    }
+    const fx = cliFixtures[cmdId] || cliFixtures.init || cliFixtures.status;
     if (!fx) return;
     if (statusPill) statusPill.textContent = fx.status;
     if (diffOutput) diffOutput.textContent = fx.diff;
@@ -462,13 +511,13 @@ if (byId('commands')) {
     if (jsonOutput) {
       jsonOutput.textContent = hasJson
         ? JSON.stringify(fx.json, null, 2)
-        : (fx.json_text || 'Plain-text output (no JSON envelope).');
+        : (fx.json_text || fx.jsonNotice || 'Plain-text output (no JSON envelope).');
     }
     if (jsonPill) {
-      const basePill = fx.json_pill || (hasJson ? 'ok: true' : 'plain text');
-      jsonPill.textContent = runCounter > 0 ? `${basePill} · run #${runCounter}` : basePill;
+      jsonPill.textContent = fx.json_pill || (hasJson ? 'ok: true' : 'plain text');
       jsonPill.classList.toggle('is-ok', hasJson);
     }
+    if (runCmdBtn) runCmdBtn.textContent = 'Run again';
   }
 
   const choose = selector('.commands', (_, button) => {
@@ -484,7 +533,8 @@ if (byId('commands')) {
   });
   if (runCmdBtn) {
     runCmdBtn.addEventListener('click', () => {
-      runCounter += 1;
+      const cmdId = activeButton.dataset.cmd;
+      commandState.set(cmdId, { executed: true });
       renderCommand(activeButton);
     });
   }
