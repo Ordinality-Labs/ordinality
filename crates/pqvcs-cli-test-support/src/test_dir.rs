@@ -84,3 +84,15 @@ impl Drop for TestDir {
         }
     }
 }
+
+/// Writes `path` with an mtime far enough in the past that `wc-state` trusts it
+/// at once, so no later scan rewrites the stat cache.
+pub fn write_backdated(path: &Path, contents: &[u8]) {
+    std::fs::write(path, contents).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+        .unwrap();
+}

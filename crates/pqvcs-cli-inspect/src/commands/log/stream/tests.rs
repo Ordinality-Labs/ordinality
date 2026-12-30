@@ -2,19 +2,15 @@ use std::collections::{BTreeMap, HashMap};
 
 use pqvcs_cli_engine::revset;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
-use pqvcs_kernel::object::Blob;
-use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::{encoding::Canonical, object::Blob, record::op_type, store::ObjectStore};
 use pqvcs_kernel_test_support::CountingStore;
 
-use super::super::super::diff::PatchRenderMode;
-use super::super::super::log_graph::RenderOptions;
+use super::super::super::{diff::PatchRenderMode, log_graph::RenderOptions};
 use super::super::{empty_revisions_output, Listing, LogFormat, RevisionQuery};
-use crate::ops::record;
-use crate::ops::test_support::{fixture, init, Fixture};
+use crate::ops::{record, test_support};
+use test_support::{fixture, init, Fixture};
 
 fn eager_json<S: ObjectStore>(listing: &mut Listing<'_, S>, query: &RevisionQuery<'_>) -> String {
     let view = listing.view().unwrap();
@@ -64,20 +60,15 @@ fn eager_json<S: ObjectStore>(listing: &mut Listing<'_, S>, query: &RevisionQuer
 }
 
 fn store_single_file_tree(store: &impl ObjectStore, name: &[u8], content: &[u8]) -> ObjectId {
-    let manifest = store_file(
-        store,
-        HashAlgorithm::Sha384,
-        content,
-        &ChunkerParams::default(),
-    )
-    .unwrap();
-    let tree = Tree::new(vec![TreeEntry {
+    let params = ChunkerParams::default();
+    let target = store_file(store, HashAlgorithm::Sha384, content, &params).unwrap();
+    let entry = TreeEntry {
         name: name.to_vec(),
         kind: EntryKind::File,
-        target: manifest,
-    }])
-    .unwrap();
-    store.put(&tree.encode().unwrap()).unwrap()
+        target,
+    };
+    let encoded = Tree::new(vec![entry]).unwrap().encode().unwrap();
+    store.put(&encoded).unwrap()
 }
 
 fn change_reads<S: ObjectStore>(store: &CountingStore<S>) -> usize {
@@ -88,7 +79,7 @@ fn change_reads<S: ObjectStore>(store: &CountingStore<S>) -> usize {
             store
                 .inner()
                 .get(id)
-                .is_ok_and(|bytes| Change::decode(&bytes).is_ok())
+                .is_ok_and(|b| Change::decode(&b).is_ok())
         })
         .count()
 }
@@ -111,13 +102,16 @@ fn base_query<'a>(limit: usize, revision: Option<&'a str>) -> RevisionQuery<'a> 
         stat: false,
         name_status: false,
         patch: false,
+        no_patch: false,
         patch_mode: PatchRenderMode::Raw,
+        whitespace: pqvcs_cli_engine::commands::diff_core::WhitespaceOptions::default(),
         reverse: false,
         follow: false,
         find_renames: None,
         show_signature: false,
         json: false,
         paths: &[],
+        line_ranges: &[],
     }
 }
 

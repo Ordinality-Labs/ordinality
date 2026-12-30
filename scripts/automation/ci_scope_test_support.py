@@ -85,7 +85,7 @@ _CLASSIFY_WORKER_FIELDS: tuple[str, ...] = (
     "docs_static", "prototype_browser", "binary_replay", "deps", "actions",
     "action_pins", "automation", "m8_lab", "cache_pruning", "sign_action",
     "verify_proof_action", "action_cold", "sentry_sidecar", "ord_tui",
-    "vscode_extension", "pulumi", "appliance_container", "tier", "affected_crates",
+    "vscode_extension", "pulumi", "site", "appliance_container", "tier", "affected_crates",
 )
 _CLASSIFY_FILTER_KEYS = frozenset({
     "rust", "linux_rust", "windows_rust", "deps", "actions",
@@ -843,14 +843,14 @@ elif "jobs" in payload:
     for job in jobs:
         if (job.get("status") or "") != "completed" or job.get("conclusion") not in ("success", "skipped", "neutral"):
             sys.stdout.write(f"{job.get('name') or ''}\\n")
-elif "files" in payload:
-    if endpoint.startswith("repos/") and "/compare/" in endpoint:
-        if os.environ.get("EVENT_NAME") == "push" and payload.get("status") != "ahead":
-            sys.exit(0)
-        for item in payload.get("files") or []:
-            sys.stdout.write(
-                f"{item.get('filename') or ''}\\t{item.get('previous_filename') or ''}\\n"
-            )
+elif endpoint.startswith("repos/") and "/compare/" in endpoint:
+    status, files, commits = payload.get("status") or "", payload.get("files") or [], payload.get("commits") or []
+    bkey = "base_commit" if os.environ.get("EVENT_NAME") == "push" else "merge_base_commit"
+    btree = (((payload.get(bkey) or {}).get("commit") or {}).get("tree") or {}).get("sha") or ""
+    htree = (((commits[-1] if commits else {}).get("commit") or {}).get("tree") or {}).get("sha") or ""
+    sys.stdout.write(f"__META__|{status}|{len(files)}|{btree}|{htree}\\n")
+    if os.environ.get("EVENT_NAME") != "push" or status == "ahead":
+        sys.stdout.writelines(f"{i.get('filename') or ''}\\t{i.get('previous_filename') or ''}\\n" for i in files)
 """,
             encoding="utf-8",
         )

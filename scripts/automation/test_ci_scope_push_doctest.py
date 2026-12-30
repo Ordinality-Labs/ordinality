@@ -231,7 +231,7 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
             ),
         )
 
-        # Empty commit push fails closed to all secondary lanes.
+        # Verified empty commit push (matching tree hashes) emits all-false lane flags.
         git(repo, "checkout", "-B", "empty-push", head)
         git(repo, "commit", "--allow-empty", "-m", "empty commit")
         empty_head = git(repo, "rev-parse", "HEAD")
@@ -254,13 +254,13 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
         self.assertEqual(
             empty_push_out,
             expected_check_outputs(
-                True,
-                True,
-                cache_pruning=True,
-                fault=True,
-                no_default=True,
-                e5=True,
-                doctest=True,
+                False,
+                False,
+                cache_pruning=False,
+                fault=False,
+                no_default=False,
+                e5=False,
+                doctest=False,
             ),
         )
 
@@ -395,6 +395,7 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
                     "SCOPE_VERIFY_PROOF_ACTION": "false",
                     "SCOPE_SENTRY_SIDECAR": "false",
                     "SCOPE_PULUMI": "false",
+                    "SCOPE_SITE": "false",
                     "SCOPE_APPLIANCE_CONTAINER": "false",
                     "SCOPE_FAULT": "false",
                     "SCOPE_NO_DEFAULT": "false",
@@ -406,6 +407,7 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
                     "LINUX_DOCS_STATIC_RESULT": "skipped",
                     "LINUX_PROTOTYPE_BROWSER_RESULT": "skipped",
                     "LINUX_PULUMI_RESULT": "skipped",
+                    "LINUX_SITE_RESULT": "skipped",
                     "LINUX_APPLIANCE_CONTAINER_RESULT": "skipped",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",

@@ -774,6 +774,20 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
             self.assertEqual(stderr_clean.getvalue(), "")
             self.assertNotIn(canary_secret, stderr_clean.getvalue())
 
+    def test_resolve_ord_binary_prefers_release_over_debug(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            debug_bin = repo / "target" / "debug" / "ord"
+            release_bin = repo / "target" / "release" / "ord"
+            debug_bin.parent.mkdir(parents=True, exist_ok=True)
+            debug_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"PATH": ""}):
+                self.assertEqual(stitch_snapshot.resolve_ord_binary(repo), str(debug_bin))
+                release_bin.parent.mkdir(parents=True, exist_ok=True)
+                release_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+                self.assertEqual(stitch_snapshot.resolve_ord_binary(repo), str(release_bin))
+                self.assertEqual(stitch_snapshot.resolve_ord_binary(repo, ord_bin="/custom/ord"), "/custom/ord")
+
 
 if __name__ == "__main__":
     unittest.main()

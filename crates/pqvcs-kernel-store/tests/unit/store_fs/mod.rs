@@ -153,9 +153,12 @@ fn assert_no_temp_files(root: &Path) {
 
 mod batch_delegation;
 mod batch_tests;
+#[cfg(target_os = "linux")]
+mod direct_pack_linux_tests;
 mod direct_pack_tests;
 mod loose_compression_tests;
 mod loose_counter;
+mod pack_migration_tests;
 mod part_1;
 mod part_2;
 mod snapshot_tests;

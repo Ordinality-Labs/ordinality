@@ -51,7 +51,7 @@ reset_scope_flags() {
     static_scripts=false; conformance_static=false; docs_static=false; prototype_browser=false; binary_replay=false
     deps=false; actions=false; action_pins=false; automation=false; m8_lab=false; cache_pruning=false
     sign_action=false; verify_proof_action=false; action_cold=false
-    sentry_sidecar=false; ord_tui=false; vscode_extension=false; pulumi=false; appliance_container=false
+    sentry_sidecar=false; ord_tui=false; vscode_extension=false; pulumi=false; site=false; appliance_container=false
     tier=docs; affected_crates=""
 }
 
@@ -61,7 +61,7 @@ set_fail_closed_scope_defaults() {
     static_scripts=true; conformance_static=true; docs_static=true; prototype_browser=true; binary_replay=true
     deps=true; actions=true; action_pins=true; automation=true; m8_lab=true; cache_pruning=true
     sign_action=true; verify_proof_action=true; action_cold=true
-    sentry_sidecar=true; ord_tui=true; vscode_extension=true; pulumi=true; appliance_container=true
+    sentry_sidecar=true; ord_tui=true; vscode_extension=true; pulumi=true; site=true; appliance_container=true
     tier=high-risk-core
     affected_crates=""
 }
@@ -114,11 +114,7 @@ classify_paths() {
         path="${path%$'\r'}"
         [[ -z "${path//[[:space:]]/}" ]] && continue
         saw_path=true
-        local path_automation=false
-        local path_static_script=false
-        local path_rust=false
-        local path_local_rust=false
-        local path_deps=false
+        local path_automation=false path_static_script=false path_rust=false path_local_rust=false path_deps=false path_wildcard=false
         case "$path" in .github/workflows/*|.github/actions/*|actions/*) actions=true ;; esac
         case "$path" in .github/workflows/*|.github/actions/*|actions/*/action.yml|actions/*/action.yaml|scripts/check-action-pins.py|scripts/check_action_pins.py) action_pins=true ;; esac
         case "$path" in
@@ -183,7 +179,7 @@ classify_paths() {
                     linux_rust=true; path_rust=true; rust_compile=true ;;
                 scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|.config/nextest-archive-bins.txt)
                     linux_rust=true; windows_rust=true; macos_rust=true; macos_specific=true; path_rust=true; rust_compile=true ;;
-                crates/pqvcs-build-firewall/src/regular_file.rs|crates/pqvcs-cli-git/src/git/worktree_resolver.rs|crates/pqvcs-cli-mutate/src/commands/resolve/extract.rs|crates/pqvcs-cli-mutate/src/commands/resolve/tests/hfs_alias.rs|crates/pqvcs-cli-wc/src/wc/checkout.rs|crates/pqvcs-cli-wc/src/wc/checkout/plan.rs|crates/pqvcs-cli-wc/src/wc/checkout/tests.rs|crates/pqvcs-cli-wc/src/wc/materialize.rs|crates/pqvcs-cli-wc/src/wc/materialize/tests.rs|crates/pqvcs-cli/tests/integration/cli_bisect.rs|crates/pqvcs-cli/tests/integration/prop_unmaterialized.rs|crates/pqvcs-cli/tests/integration/unit_repo.rs|crates/pqvcs-keystore/src/signer.rs|crates/pqvcs-sign/src/oidc_pkce.rs)
+                crates/pqvcs-platform-signers/*|crates/pqvcs-keystore/*|crates/pqvcs-cli-core/*|crates/pqvcs-cli-wc/*|crates/pqvcs-cli-git/*|crates/pqvcs-build-firewall/src/regular_file.rs|crates/pqvcs-cli-mutate/src/commands/resolve/extract.rs|crates/pqvcs-cli-mutate/src/commands/resolve/tests/hfs_alias.rs|crates/pqvcs-cli/tests/integration/cli_bisect.rs|crates/pqvcs-cli/tests/integration/prop_unmaterialized.rs|crates/pqvcs-cli/tests/integration/unit_repo.rs|crates/pqvcs-sign/src/oidc_pkce.rs)
                     linux_rust=true; windows_rust=true; macos_rust=true; macos_specific=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
                 scripts/check.ps1)
                     windows_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
@@ -201,8 +197,10 @@ classify_paths() {
                 scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py|\
                 scripts/experiment-2*|scripts/evidence-gate.*|scripts/final-unresolved-items-register.*|scripts/independent-acceptance.*|scripts/public-release-gate.*|scripts/repro-record.ps1|scripts/verifier-admission-checkpoint.*|\
                 examples/ci/*|examples/parallel-agents-demo/*|actions/compare-repro-records/*|actions/fetch-preview-binary.sh|actions/sign/*|actions/verify-proof/*|actions/verify-provenance/*|deny.toml|supply-chain/*) ;;
-                *)
+                crates/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|.github/actions/*|actions/*/action.yml|actions/*/action.yaml)
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
+                *)
+                    linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; path_local_rust=true; rust_compile=true; automation=true; path_automation=true; path_wildcard=true ;;
             esac
         fi
         case "$path" in
@@ -231,6 +229,7 @@ classify_paths() {
             crates/pqvcs-cli/*|crates/pqvcs-cli-*/*) if [[ ! "$path" =~ ^crates/pqvcs-cli(-[^/]+)?/(tests|benches|examples)/ ]]; then vscode_extension=true; fi ;;
         esac
         case "$path" in infra/pulumi/*|.github/workflows/check.yml) pulumi=true ;; esac
+        case "$path" in site/*|.github/workflows/check.yml) site=true ;; esac
         case "$path" in
             deploy/appliance/*|deploy/helm/*|.dockerignore|rust-toolchain.toml|Cargo.toml|Cargo.lock|.cargo/*|.github/workflows/check.yml|scripts/build-appliance-binaries.sh|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;;
         esac
@@ -274,7 +273,7 @@ classify_paths() {
             fi
         fi
 
-        if [[ "$path_deps" == true ]]; then
+        if [[ "$path_deps" == true || "$path_wildcard" == true ]]; then
             promote_tier "high-risk-core"
         elif [[ "$path" =~ ^crates/[^/]+/(tests|benches|examples)/ ]]; then
             promote_tier "tests-only"
@@ -391,7 +390,7 @@ if [[ "$classify_stdin" == true ]]; then
         if [[ "$check_workflow_scoped" == true ]]; then
             for _flag in ${wf_flags[@]+"${wf_flags[@]}"}; do
                 case "$_flag" in
-                    rust|linux_rust|linux_rust_static|cli_smoke|windows_rust|macos_rust|macos_specific|deps|static_scripts|conformance_static|docs_static|prototype_browser|actions|action_pins|automation|m8_lab|cache_pruning|sign_action|verify_proof_action|action_cold|sentry_sidecar|ord_tui|vscode_extension|pulumi|appliance_container)
+                    rust|linux_rust|linux_rust_static|cli_smoke|windows_rust|macos_rust|macos_specific|deps|static_scripts|conformance_static|docs_static|prototype_browser|actions|action_pins|automation|m8_lab|cache_pruning|sign_action|verify_proof_action|action_cold|sentry_sidecar|ord_tui|vscode_extension|pulumi|site|appliance_container)
                         printf -v "$_flag" '%s' true
                         case "$_flag" in
                             linux_rust) wf_linux_rust=true ;;
@@ -407,8 +406,8 @@ if [[ "$classify_stdin" == true ]]; then
     else
         set_fail_closed_scope_defaults
     fi
-    printf 'rust=%s\nrust_compile=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nlocal_rust=%s\nlocal_rust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nvscode_extension=%s\npulumi=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\ncheck_workflow_scoped=%s\n' \
-        "$rust" "$rust_compile" "$linux_rust" "$linux_rust_static" "$cli_smoke" "$windows_rust" "$macos_rust" "$macos_specific" "$rust_workspace" "$local_rust" "$local_rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$vscode_extension" "$pulumi" "$appliance_container" "$tier" "$affected_crates" "$check_workflow_scoped"
+    printf 'rust=%s\nrust_compile=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nlocal_rust=%s\nlocal_rust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nvscode_extension=%s\npulumi=%s\nsite=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\ncheck_workflow_scoped=%s\n' \
+        "$rust" "$rust_compile" "$linux_rust" "$linux_rust_static" "$cli_smoke" "$windows_rust" "$macos_rust" "$macos_specific" "$rust_workspace" "$local_rust" "$local_rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$vscode_extension" "$pulumi" "$site" "$appliance_container" "$tier" "$affected_crates" "$check_workflow_scoped"
     exit 0
 fi
 
@@ -424,7 +423,7 @@ reset_forced_scope_flags() {
     force_static_scripts=false; force_conformance_static=false; force_docs_static=false; force_deps=false
     force_prototype_browser=false; force_actions=false; force_action_pins=false; force_automation=false; force_m8_lab=false
     force_cache_pruning=false; force_sign_action=false; force_verify_proof_action=false; force_action_cold=false
-    force_sentry_sidecar=false; force_ord_tui=false; force_vscode_extension=false; force_pulumi=false; force_appliance_container=false
+    force_sentry_sidecar=false; force_ord_tui=false; force_vscode_extension=false; force_pulumi=false; force_site=false; force_appliance_container=false
     force_linux_fault=false; force_linux_no_default=false
     force_windows_fault=false; force_windows_no_default=false
     force_macos_fault=false; force_macos_no_default=false
@@ -476,6 +475,7 @@ map_failed_job_to_flags() {
         "check (linux prototype browser)"|linux_prototype_browser) force_prototype_browser=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux docs static)"|linux_docs_static) force_docs_static=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux pulumi)"|linux_pulumi) force_pulumi=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux site)"|linux_site) force_site=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux appliance container)"|linux_appliance_container) force_appliance_container=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux static)"|linux_static) force_rust=true; force_linux_rust=true; force_linux_rust_static=true; force_static_scripts=true; force_doctest=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux FaultInjection)") force_linux_fault=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
@@ -500,7 +500,7 @@ map_failed_job_to_flags() {
         "check (windows)"|windows) saw_windows_gate_failure=true ;;
         "check (macos FaultInjection)") force_macos_fault=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos NoDefaultBackend)") force_macos_no_default=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
-        "check (macos build)"|macos_build|"check (macos clippy)"|macos_clippy|"check (macos shard "*|macos_shard|"check (macos extra checks)"|macos_extra_checks) force_rust=true; force_macos_rust=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (macos build)"|macos_build|"check (macos clippy)"|macos_clippy|"check (macos shard "*|macos_shard|"check (macos pr core build)"|macos_pr_core_build|"check (macos pr core shard "*|macos_pr_core_shard|"check (macos extra checks)"|macos_extra_checks) force_rust=true; force_macos_rust=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos apple silicon)"|macos) saw_macos_gate_failure=true ;;
         "prune target caches"|prune_target_caches|"prune target caches (dry-run)"|prune_target_caches_dry_run) force_cache_pruning=true; saw_mapped_leaf_failure=true ;;
         *) return 1 ;;
@@ -601,54 +601,37 @@ resolve_main_push_base() {
 }
 
 treeless_diff_ready() {
-    local base_sha="$1"
-    local head_sha="$2"
-    local event_name="$3"
-    if ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null || ! git cat-file -e "${head_sha}^{commit}" 2>/dev/null; then
-        return 1
-    fi
+    local base_sha="$1" head_sha="$2" event_name="$3"
+    git cat-file -e "${base_sha}^{commit}" 2>/dev/null && git cat-file -e "${head_sha}^{commit}" 2>/dev/null || return 1
+    if [[ "$event_name" == "pull_request" ]]; then git merge-base "$base_sha" "$head_sha" >/dev/null 2>&1
+    else git merge-base --is-ancestor "$base_sha" "$head_sha" 2>/dev/null; fi
+}
+
+verify_empty_git_diff_trees() {
+    local base_sha="$1" head_sha="$2" event_name="$3" ref_base="$1" base_tree="" head_tree=""
     if [[ "$event_name" == "pull_request" ]]; then
-        git merge-base "$base_sha" "$head_sha" >/dev/null 2>&1
+        ref_base="$(git merge-base "$base_sha" "$head_sha" 2>/dev/null)" || return 1
     else
-        git merge-base --is-ancestor "$base_sha" "$head_sha" 2>/dev/null
+        git merge-base --is-ancestor "$base_sha" "$head_sha" 2>/dev/null || return 1
     fi
+    base_tree="$(git rev-parse --verify "${ref_base}^{tree}" 2>/dev/null)" || return 1
+    head_tree="$(git rev-parse --verify "${head_sha}^{tree}" 2>/dev/null)" || return 1
+    is_valid_oid "$base_tree" && [[ "$base_tree" == "$head_tree" ]]
 }
 
 fetch_treeless_diff() {
-    local base_sha="$1"
-    local head_sha="$2"
-    local event_name="$3"
-
-    if ! is_valid_oid "$base_sha" || ! is_valid_oid "$head_sha"; then
-        return 1
-    fi
-    if ! git remote get-url origin >/dev/null 2>&1; then
-        return 1
-    fi
-
-    if ! GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags --filter=blob:none --depth=1 origin "$base_sha" "$head_sha" 2>/dev/null; then
-        return 1
-    fi
-
+    local base_sha="$1" head_sha="$2" event_name="$3"
+    is_valid_oid "$base_sha" && is_valid_oid "$head_sha" && git remote get-url origin >/dev/null 2>&1 || return 1
+    GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags --filter=blob:none --depth=1 origin "$base_sha" "$head_sha" 2>/dev/null || return 1
     if ! treeless_diff_ready "$base_sha" "$head_sha" "$event_name"; then
         local deepen
         for deepen in 64 256 1024; do
-            if [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" != "true" ]]; then
-                break
-            fi
-            if ! GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags --filter=blob:none --deepen="$deepen" origin "$base_sha" "$head_sha" 2>/dev/null; then
-                return 1
-            fi
-            if treeless_diff_ready "$base_sha" "$head_sha" "$event_name"; then
-                break
-            fi
+            [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" == "true" ]] || break
+            GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags --filter=blob:none --deepen="$deepen" origin "$base_sha" "$head_sha" 2>/dev/null || return 1
+            treeless_diff_ready "$base_sha" "$head_sha" "$event_name" && break
         done
     fi
-
-    if ! treeless_diff_ready "$base_sha" "$head_sha" "$event_name"; then
-        return 1
-    fi
-
+    treeless_diff_ready "$base_sha" "$head_sha" "$event_name" || return 1
     if [[ "$event_name" == "pull_request" ]]; then
         git diff --name-only --no-renames "${base_sha}...${head_sha}" 2>/dev/null
     else
@@ -734,49 +717,42 @@ _helper_call() {
 
 set_fail_closed_scope_defaults
 changed=""
+diff_resolved=false
 can_scope_secondary=false
 resolved_base=""
 reset_forced_scope_flags
 if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; then
     can_diff=true
     repo="${GH_REPO:-${GITHUB_REPOSITORY:-}}"
-
-    if [[ -z "${BASE_SHA:-}" || -z "${HEAD_SHA:-}" ]] || is_zero_oid "${BASE_SHA:-}" || is_zero_oid "${HEAD_SHA:-}"; then
-        can_diff=false
-    fi
-    if [[ "${EVENT_NAME:-}" == "push" && "${EVENT_FORCED:-}" == "true" ]]; then
-        can_diff=false
-    fi
-
+    if [[ -z "${BASE_SHA:-}" || -z "${HEAD_SHA:-}" ]] || is_zero_oid "${BASE_SHA:-}" || is_zero_oid "${HEAD_SHA:-}"; then can_diff=false; fi
+    [[ "${EVENT_NAME:-}" == "push" && "${EVENT_FORCED:-}" == "true" ]] && can_diff=false
     if [[ "$can_diff" == true && "${EVENT_NAME:-}" == "push" && "${REF_NAME:-}" == "main" ]]; then
-        if resolve_main_push_base "$repo"; then
-            BASE_SHA="$resolved_base"
-        else
-            can_diff=false
-        fi
+        if resolve_main_push_base "$repo"; then BASE_SHA="$resolved_base"; else can_diff=false; fi
     fi
-
-    if [[ "$can_diff" == true && "${EVENT_NAME:-}" == "push" && "$BASE_SHA" == "$HEAD_SHA" ]]; then
-        can_diff=false
-    fi
+    [[ "$can_diff" == true && "${EVENT_NAME:-}" == "push" && "$BASE_SHA" == "$HEAD_SHA" ]] && can_diff=false
 
     if [[ "$can_diff" == true ]]; then
         is_shallow=false
-        if [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" == "true" ]]; then
-            is_shallow=true
-        fi
-
+        [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" == "true" ]] && is_shallow=true
         if [[ "${EVENT_NAME:-}" == "pull_request" ]]; then
-            changed="$(git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA" 2>/dev/null || true)"
+            if changed="$(git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA" 2>/dev/null)"; then
+                if [[ -n "${changed//[[:space:]]/}" ]]; then diff_resolved=true
+                elif verify_empty_git_diff_trees "$BASE_SHA" "$HEAD_SHA" "pull_request"; then changed=""; diff_resolved=true; fi
+            else
+                changed=""
+            fi
         else
-            if [[ "$is_shallow" != true ]] && ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-                if git remote get-url origin >/dev/null 2>&1; then
-                    git fetch --no-tags --filter=blob:none origin "$BASE_SHA" >/dev/null 2>&1 || true
-                fi
+            if [[ "$is_shallow" != true ]] && ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null && git remote get-url origin >/dev/null 2>&1; then
+                git fetch --no-tags --filter=blob:none origin "$BASE_SHA" >/dev/null 2>&1 || true
             fi
             if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
                 if git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA" 2>/dev/null; then
-                    changed="$(git diff --name-only --no-renames "$BASE_SHA..$HEAD_SHA" 2>/dev/null || true)"
+                    if changed="$(git diff --name-only --no-renames "$BASE_SHA..$HEAD_SHA" 2>/dev/null)"; then
+                        if [[ -n "${changed//[[:space:]]/}" ]]; then diff_resolved=true
+                        elif verify_empty_git_diff_trees "$BASE_SHA" "$HEAD_SHA" "push"; then changed=""; diff_resolved=true; fi
+                    else
+                        changed=""
+                    fi
                 elif [[ "$is_shallow" != true ]]; then
                     can_diff=false
                 fi
@@ -784,27 +760,40 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         fi
 
         # Secondary fallback when local git history cannot resolve BASE_SHA:
-        # Ask GitHub for the comparison between the event's exact base and head commits;
-        # unlike the pull-request files endpoint, this cannot drift to a newer head on rerun.
-        compare_truncated=false
-        compare_failed=false
-        if [[ "$can_diff" == true && -z "$changed" ]]; then
+        # Ask GitHub for the comparison between exact base and head commits;
+        # unlike the pull-request files endpoint, this cannot drift on rerun.
+        compare_truncated=false; compare_failed=false
+        if [[ "$can_diff" == true && "$diff_resolved" != true ]]; then
             if [[ -n "$repo" ]] && command -v gh >/dev/null 2>&1; then
                 if [[ "${EVENT_NAME:-}" == "push" ]]; then
-                    compare_jq='if .status == "ahead" then .files[] | [(.filename // ""), (.previous_filename // "")] | @tsv else empty end'
+                    compare_jq='"__META__|\(.status // "")|\((.files // []) | length)|\(.base_commit.commit.tree.sha // "")|\((.commits // [])[-1].commit.tree.sha // "")", (if .status == "ahead" then ((.files // [])[] | [(.filename // ""), (.previous_filename // "")] | @tsv) else empty end)'
                 else
-                    compare_jq='.files[] | [(.filename // ""), (.previous_filename // "")] | @tsv'
+                    compare_jq='"__META__|\(.status // "")|\((.files // []) | length)|\(.merge_base_commit.commit.tree.sha // "")|\((.commits // [])[-1].commit.tree.sha // "")", ((.files // [])[] | [(.filename // ""), (.previous_filename // "")] | @tsv)'
                 fi
                 if api_rows="$(gh api "repos/${repo}/compare/${BASE_SHA}...${HEAD_SHA}" --jq "$compare_jq" 2>/dev/null)"; then
-                    if [[ -n "$api_rows" ]]; then
-                        file_count="$(printf '%s\n' "$api_rows" | grep -c . || true)"
-                        # The compare endpoint truncates its file list at 300 entries.
-                        # Fall back to an on-demand treeless git fetch when the ceiling is reached.
-                        if [[ "$file_count" -gt 0 && "$file_count" -lt 300 ]]; then
-                            changed="$(printf '%s\n' "$api_rows" | tr '\t' '\n')"
-                        elif [[ "$file_count" -ge 300 ]]; then
-                            compare_truncated=true
+                    compare_header="${api_rows%%$'\n'*}"; compare_header="${compare_header%$'\r'}"
+                    if [[ "$compare_header" == __META__\|* ]]; then
+                        IFS='|' read -r _ cmp_status file_count cmp_base_tree cmp_head_tree <<< "$compare_header"
+                        cmp_files=""; [[ "$api_rows" == *$'\n'* ]] && cmp_files="${api_rows#*$'\n'}"
+                        if [[ "$file_count" =~ ^[0-9]+$ ]]; then
+                            # The compare endpoint truncates its file list at 300 entries.
+                            if [[ "$file_count" -ge 300 ]]; then
+                                [[ "${EVENT_NAME:-}" != "push" || "$cmp_status" == "ahead" ]] && compare_truncated=true
+                            elif [[ "$file_count" -gt 0 ]]; then
+                                if [[ ( "${EVENT_NAME:-}" != "push" || "$cmp_status" == "ahead" ) && -n "${cmp_files//[[:space:]]/}" ]]; then
+                                    changed="$(printf '%s\n' "$cmp_files" | tr '\t' '\n')"
+                                    diff_resolved=true
+                                fi
+                            elif [[ -z "${cmp_files//[[:space:]]/}" ]] && is_valid_oid "$cmp_base_tree" && [[ "$cmp_base_tree" == "$cmp_head_tree" ]]; then
+                                if [[ "$cmp_status" == "ahead" || ( "${EVENT_NAME:-}" == "pull_request" && "$cmp_status" == "diverged" ) ]]; then
+                                    changed=""; diff_resolved=true
+                                fi
+                            fi
+                        else
+                            compare_failed=true
                         fi
+                    else
+                        compare_failed=true
                     fi
                 else
                     compare_failed=true
@@ -814,47 +803,56 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
             fi
         fi
 
-        if [[ "$can_diff" == true && -z "$changed" && ( "$compare_truncated" == true || ( "$is_shallow" == true && "$compare_failed" == true ) ) ]]; then
-            changed="$(fetch_treeless_diff "$BASE_SHA" "$HEAD_SHA" "${EVENT_NAME:-}" || true)"
+        if [[ "$can_diff" == true && "$diff_resolved" != true && ( "$compare_truncated" == true || ( "$is_shallow" == true && "$compare_failed" == true ) ) ]]; then
+            if changed="$(fetch_treeless_diff "$BASE_SHA" "$HEAD_SHA" "${EVENT_NAME:-}")"; then
+                if [[ -n "${changed//[[:space:]]/}" ]]; then diff_resolved=true
+                elif verify_empty_git_diff_trees "$BASE_SHA" "$HEAD_SHA" "${EVENT_NAME:-}"; then changed=""; diff_resolved=true; fi
+            else
+                changed=""
+            fi
         fi
     fi
 
     script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
     py_bin="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
     check_workflow_scoped=false; check_workflow_changed=false; wf_scope_automation_all=false
-    if [[ -z "$changed" ]]; then
+    if [[ "$diff_resolved" != true ]]; then
         set_fail_closed_scope_defaults
     else
-        classify_input="$changed"
-        if printf '%s\n' "$changed" | grep -Fxq ".github/workflows/check.yml"; then
-            check_workflow_changed=true
-            if [[ "$mode" == "check" && "$can_diff" == true ]]; then
-                _json_esc "$PWD"; _j_root="$_esc_out"; _json_esc "$BASE_SHA"; _j_base="$_esc_out"
-                _json_esc "$HEAD_SHA"; _j_head="$_esc_out"; _json_esc "${EVENT_NAME:-}"; _j_ev="$_esc_out"
-                if _helper_call "{\"op\":\"workflow_diff\",\"repo_root\":\"${_j_root}\",\"base_sha\":\"${_j_base}\",\"head_sha\":\"${_j_head}\",\"event_name\":\"${_j_ev}\"}"; then
-                    wf_fail_closed=true
-                    while IFS='=' read -r k v; do
-                        [[ -z "$k" ]] && continue
-                        if [[ "$k" == "fail_closed" ]]; then wf_fail_closed="$v"
-                        elif [[ "$v" == "true" && "$k" =~ ^[a-z0-9_]+$ ]]; then printf -v "wf_scope_${k}" '%s' true; fi
-                    done <<< "$_helper_kv"
-                    if [[ "$wf_fail_closed" == "false" ]]; then
-                        check_workflow_scoped=true
-                        classify_input="$(printf '%s\n' "$changed" | grep -Fxv ".github/workflows/check.yml" || true)"
+        if [[ -z "${changed//[[:space:]]/}" ]]; then
+            reset_scope_flags
+        else
+            classify_input="$changed"
+            if printf '%s\n' "$changed" | grep -Fxq ".github/workflows/check.yml"; then
+                check_workflow_changed=true
+                if [[ "$mode" == "check" && "$can_diff" == true ]]; then
+                    _json_esc "$PWD"; _j_root="$_esc_out"; _json_esc "$BASE_SHA"; _j_base="$_esc_out"
+                    _json_esc "$HEAD_SHA"; _j_head="$_esc_out"; _json_esc "${EVENT_NAME:-}"; _j_ev="$_esc_out"
+                    if _helper_call "{\"op\":\"workflow_diff\",\"repo_root\":\"${_j_root}\",\"base_sha\":\"${_j_base}\",\"head_sha\":\"${_j_head}\",\"event_name\":\"${_j_ev}\"}"; then
+                        wf_fail_closed=true
+                        while IFS='=' read -r k v; do
+                            [[ -z "$k" ]] && continue
+                            if [[ "$k" == "fail_closed" ]]; then wf_fail_closed="$v"
+                            elif [[ "$v" == "true" && "$k" =~ ^[a-z0-9_]+$ ]]; then printf -v "wf_scope_${k}" '%s' true; fi
+                        done <<< "$_helper_kv"
+                        if [[ "$wf_fail_closed" == "false" ]]; then
+                            check_workflow_scoped=true
+                            classify_input="$(printf '%s\n' "$changed" | grep -Fxv ".github/workflows/check.yml" || true)"
+                        fi
                     fi
                 fi
             fi
-        fi
-        if [[ "$check_workflow_scoped" == true && -z "${classify_input//[[:space:]]/}" ]]; then
-            reset_scope_flags; tier=automation
-        else
-            classify_paths "$classify_input"
-            [[ "$check_workflow_scoped" == true ]] && promote_tier "automation"
+            if [[ "$check_workflow_scoped" == true && -z "${classify_input//[[:space:]]/}" ]]; then
+                reset_scope_flags; tier=automation
+            else
+                classify_paths "$classify_input"
+                [[ "$check_workflow_scoped" == true ]] && promote_tier "automation"
+            fi
         fi
         for _flag in rust linux_rust linux_rust_static cli_smoke windows_rust macos_rust macos_specific deps static_scripts conformance_static \
             docs_static prototype_browser actions action_pins automation m8_lab cache_pruning \
             sign_action verify_proof_action action_cold sentry_sidecar ord_tui vscode_extension \
-            pulumi appliance_container; do
+            pulumi site appliance_container; do
             _force_var="force_${_flag}"; _wf_var="wf_scope_${_flag}"
             [[ "${!_force_var}" == true || ( "$check_workflow_scoped" == true && "${!_wf_var:-}" == true ) ]] && printf -v "$_flag" '%s' true
         done
@@ -902,6 +900,8 @@ if [[ "$mode" == "check" ]]; then
     if [[ "$gha_rust" != "true" ]]; then
         fault=false; no_default=false; e5=false; doctest=false
         [[ "$linux_rust_static" != "true" ]] && { no_default_clippy=false; sign_https_clippy=false; firewall_provenance_clippy=false; }
+    elif [[ "$can_scope_secondary" == true && -z "$changed" ]]; then
+        fault=false; no_default=false; e5=false; doctest=false
     else
         fault=true; no_default=true; e5=true; doctest=true
         graph_scoped=false
@@ -977,12 +977,12 @@ if [[ "${EVENT_NAME:-}" == "push" && "${REF_NAME:-}" == "main" && -n "$resolved_
 fi
 
 if [[ "$mode" == "check" ]]; then
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation automation_modules=$automation_modules m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default linux_fault=$linux_fault linux_no_default=$linux_no_default windows_fault=$windows_fault windows_no_default=$windows_no_default macos_fault=$macos_fault macos_no_default=$macos_no_default e5=$e5 doctest=$doctest static_clippy_packages=$static_clippy_packages no_default_clippy=$no_default_clippy sign_https_clippy=$sign_https_clippy firewall_provenance_clippy=$firewall_provenance_clippy linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation automation_modules=$automation_modules m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi site=$site appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default linux_fault=$linux_fault linux_no_default=$linux_no_default windows_fault=$windows_fault windows_no_default=$windows_no_default macos_fault=$macos_fault macos_no_default=$macos_no_default e5=$e5 doctest=$doctest static_clippy_packages=$static_clippy_packages no_default_clippy=$no_default_clippy sign_https_clippy=$sign_https_clippy firewall_provenance_clippy=$firewall_provenance_clippy linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
 else
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi site=$site appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
 fi
-printf 'rust=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\nactions=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nvscode_extension=%s\npulumi=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\n' \
-    "$gha_rust" "$gha_linux_rust" "$linux_rust_static" "$cli_smoke" "$gha_windows_rust" "$gha_macos_rust" "$macos_specific" "$rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$actions" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$vscode_extension" "$pulumi" "$appliance_container" "$tier" "$affected_crates" >> "$GITHUB_OUTPUT"
+printf 'rust=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\nactions=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nvscode_extension=%s\npulumi=%s\nsite=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\n' \
+    "$gha_rust" "$gha_linux_rust" "$linux_rust_static" "$cli_smoke" "$gha_windows_rust" "$gha_macos_rust" "$macos_specific" "$rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$actions" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$vscode_extension" "$pulumi" "$site" "$appliance_container" "$tier" "$affected_crates" >> "$GITHUB_OUTPUT"
 if [[ "$mode" == "check" ]]; then
     printf 'automation_modules=%s\nfault=%s\nno_default=%s\nlinux_fault=%s\nlinux_no_default=%s\nwindows_fault=%s\nwindows_no_default=%s\nmacos_fault=%s\nmacos_no_default=%s\ne5=%s\ndoctest=%s\nstatic_clippy_packages=%s\nno_default_clippy=%s\nsign_https_clippy=%s\nfirewall_provenance_clippy=%s\nlinux_secondary_lanes=%s\nmacos_secondary_lanes=%s\nwindows_secondary_lanes=%s\n' \
         "$automation_modules" "$fault" "$no_default" "$linux_fault" "$linux_no_default" "$windows_fault" "$windows_no_default" "$macos_fault" "$macos_no_default" "$e5" "$doctest" "$static_clippy_packages" "$no_default_clippy" "$sign_https_clippy" "$firewall_provenance_clippy" "$linux_secondary_lanes" "$macos_secondary_lanes" "$windows_secondary_lanes" >> "$GITHUB_OUTPUT"

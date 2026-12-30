@@ -18,6 +18,8 @@ LINUX_GATE_BASE_ENV = {
     "LINUX_PROTOTYPE_BROWSER_RESULT": "skipped",
     "SCOPE_PULUMI": "false",
     "LINUX_PULUMI_RESULT": "skipped",
+    "SCOPE_SITE": "false",
+    "LINUX_SITE_RESULT": "skipped",
     "SCOPE_APPLIANCE_CONTAINER": "false",
     "LINUX_APPLIANCE_CONTAINER_RESULT": "skipped",
     "SCOPE_ACTION_COLD": "false",
