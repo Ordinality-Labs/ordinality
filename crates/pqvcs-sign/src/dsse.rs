@@ -18,7 +18,6 @@ use pqvcs_kernel::crypto::{KeyId, Profile};
 use crate::base64::{decode_standard_whitespace, encode_standard};
 use crate::bundle::{
     load_verification_material, read_bounded_json_object, write_bundle_atomic, PqBundle,
-    BUNDLE_SUFFIX,
 };
 use crate::display::escape;
 use crate::error::ToolError;
@@ -31,6 +30,8 @@ use crate::output::{BatchOut, OutputFormat, OutputMode};
 use crate::regular_file::open_regular_file;
 use crate::sign::HashArg;
 use crate::verify::parse_key_id;
+
+mod proofs;
 
 /// Standard DSSE payload type for in-toto statements.
 pub const INTOTO_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
@@ -167,6 +168,12 @@ pub struct VerifyAttestationArgs {
     /// Trusted RFC 3161 TSA certificate (PEM or DER) to verify bound timestamp tokens.
     #[arg(long = "tsa-cert", value_name = "PATH")]
     pub tsa_cert: Option<PathBuf>,
+    /// Require and pin this transparency log operator Key_ID (96 hex characters).
+    #[arg(long = "tlog-key", value_name = "KEY_ID", value_parser = parse_key_id)]
+    pub tlog_key: Option<KeyId>,
+    /// Require and pin this transparency log checkpoint Merkle root hash (hex).
+    #[arg(long = "tlog-root", value_name = "HEX")]
+    pub tlog_root: Option<String>,
     /// Signed revocation manifest checked offline (in addition to any manifest embedded in the bundle).
     #[arg(long = "revocation-file", value_name = "PATH")]
     pub revocation_file: Option<PathBuf>,
@@ -225,31 +232,6 @@ fn split_rendered_digest(rendered: &str) -> Result<(&str, &str), ToolError> {
         .ok_or_else(|| ToolError::Attestation("invalid rendered artifact digest".to_owned()))
 }
 
-fn build_default_slsa_predicate(args: &AttestArgs) -> Result<JsonValue, ToolError> {
-    let mut w = JsonWriter::new();
-    w.object(|obj| {
-        obj.field_object("buildDefinition", |bd| {
-            bd.field_str(
-                "buildType",
-                "https://ordinality.dev/buildtypes/pqvcs-sign/v1",
-            );
-            bd.field_object("externalParameters", |ep| {
-                ep.field_opt_str("repository", args.repo.as_deref());
-                ep.field_opt_str("revision", args.revision.as_deref());
-            });
-        });
-        obj.field_object("runDetails", |rd| {
-            rd.field_object("builder", |b| {
-                b.field_str("id", "https://ordinality.dev/pqvcs-sign/v1");
-            });
-            rd.field_object("metadata", |m| {
-                m.field_opt_str("invocationId", args.run.as_deref());
-            });
-        });
-    });
-    parse_json(&w.into_string()).map_err(ToolError::Attestation)
-}
-
 /// `pqvcs-sign attest`: creates a post-quantum signed DSSE / in-toto Statement v1
 /// attestation packaged as a `.pqbundle`.
 pub fn attest_with_mode(args: &AttestArgs, mode: OutputMode) -> Result<(), ToolError> {
@@ -265,7 +247,11 @@ pub(crate) fn attest_with_env_and_mode(
     let predicate_type = resolve_predicate_type(&args.predicate_type)?;
     let predicate_val = match &args.predicate {
         Some(path) => read_bounded_json_object(path, "predicate", MAX_PREDICATE_LEN)?,
-        None if predicate_type == SLSA_PROVENANCE_V1_TYPE => build_default_slsa_predicate(args)?,
+        None if predicate_type == SLSA_PROVENANCE_V1_TYPE => proofs::build_default_slsa_predicate(
+            args.repo.as_deref(),
+            args.revision.as_deref(),
+            args.run.as_deref(),
+        )?,
         None => {
             return Err(ToolError::Attestation(format!(
                 "--predicate <PATH> is required for predicate type '{predicate_type}'"
@@ -469,11 +455,6 @@ pub(crate) fn summarize_dsse_for_inspect(
         subjects,
         signer_key_ids,
     })
-}
-
-#[allow(dead_code)]
-fn _bundle_suffix_used() -> &'static str {
-    BUNDLE_SUFFIX
 }
 
 #[cfg(test)]

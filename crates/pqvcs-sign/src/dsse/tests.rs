@@ -142,6 +142,8 @@ fn make_args(
         offline: true,
         ca_bundle: None,
         tsa_cert: None,
+        tlog_key: None,
+        tlog_root: None,
         revocation_file: revocation_file.map(Path::to_path_buf),
         revocation_authorities: Vec::new(),
     }

@@ -16,6 +16,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use pqvcs_cli::commands::verify::Summary;
 use pqvcs_cli::keys::{signer_path, Signer};
@@ -34,6 +35,7 @@ use pqvcs_kernel_store::FsStore;
 use pqvcs_cli_test_support::fixture::{
     copy_dir_linking_objects, frames, verify_at, write_frames, Hist, Item,
 };
+use pqvcs_cli_test_support::git::RepoTemplate;
 use pqvcs_cli_test_support::TestDir;
 use proptest::prelude::*;
 use proptest::sample::Index;
@@ -286,6 +288,7 @@ struct ShardKeys {
     strict_signer: Option<Signer>,
     default_tamper: PublicKey,
     strict_tamper: PublicKey,
+    templates: [Option<RepoTemplate>; 4],
 }
 
 impl ShardKeys {
@@ -302,6 +305,22 @@ impl ShardKeys {
             strict_signer: Some(strict_signer),
             default_tamper,
             strict_tamper,
+            templates: [None, None, None, None],
+        }
+    }
+
+    fn template_slot(hash: HashAlgorithm, profile: Profile) -> usize {
+        match (hash, profile) {
+            (HashAlgorithm::Sha384, Profile::Default) => 0,
+            (HashAlgorithm::Sha384, Profile::Strict) => 1,
+            (HashAlgorithm::Sha512, Profile::Default) => 2,
+            (HashAlgorithm::Sha512, Profile::Strict) => 3,
+        }
+    }
+
+    fn clear_profile_templates(&mut self, profile: Profile) {
+        for hash in HashAlgorithm::ALL {
+            self.templates[Self::template_slot(hash, profile)] = None;
         }
     }
 
@@ -310,8 +329,11 @@ impl ShardKeys {
             Profile::Default => &mut self.default_signer,
             Profile::Strict => &mut self.strict_signer,
         };
-        slot.take()
-            .unwrap_or_else(|| Signer::Device(KeyPair::generate(profile).unwrap()))
+        if let Some(signer) = slot.take() {
+            return signer;
+        }
+        self.clear_profile_templates(profile);
+        Signer::Device(KeyPair::generate(profile).unwrap())
     }
 
     fn put_signer(&mut self, profile: Profile, signer: Signer) {
@@ -322,6 +344,30 @@ impl ShardKeys {
         *slot = Some(signer);
     }
 
+    fn template_ord(&mut self, hash: HashAlgorithm, profile: Profile) -> PathBuf {
+        let signer_missing = match profile {
+            Profile::Default => self.default_signer.is_none(),
+            Profile::Strict => self.strict_signer.is_none(),
+        };
+        if signer_missing {
+            self.clear_profile_templates(profile);
+        }
+        let slot = Self::template_slot(hash, profile);
+        if self.templates[slot].is_none() {
+            let signer = self.take_signer(profile);
+            let mut reclaimed = None;
+            let template = RepoTemplate::new("prop-verify-template", |ord| {
+                let mut h = Hist::new_with_signer(&ord.work(), hash, profile, signer);
+                h.init();
+                h.close();
+                reclaimed = Some(h.into_signer());
+            });
+            self.put_signer(profile, reclaimed.unwrap());
+            self.templates[slot] = Some(template);
+        }
+        self.templates[slot].as_ref().unwrap().work().join(".ord")
+    }
+
     fn tamper_key(&self, profile: Profile) -> &PublicKey {
         match profile {
             Profile::Default => &self.default_tamper,
@@ -330,19 +376,19 @@ impl ShardKeys {
     }
 }
 
-fn run_case(case: &Case, signer: Signer, tamper_key: &PublicKey) -> Signer {
+fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &PublicKey) -> Signer {
     let (hash, profile, p) = (case.hash, case.profile, &case.picks);
     let dir = TestDir::new("prop-verify");
     let root = dir.path().join("repo");
     std::fs::create_dir(&root).unwrap();
-    let mut h = Hist::new_with_signer(&root, hash, profile, signer);
+    copy_dir_linking_objects(template_ord, &root.join(".ord"));
+    let mut h = Hist::open_with_signer(&root, profile, signer);
 
     // Generate, checking after each Operation that everything it references
     // is stored.
     let mut undos = Vec::new();
     let mut seen = HashSet::new();
     let mut first_reach: HashMap<ObjectId, usize> = HashMap::new();
-    h.init();
     let n_commands = case.cmds.len();
     for k in 0..=n_commands {
         if k > 0 {
@@ -530,9 +576,14 @@ fn prop_operation_histories_verify_and_pinpoint_tampering_shard(
     let mut runner = prop::test_runner::TestRunner::new(verify_config(shard, test_name));
     runner
         .run(&case(), |c| {
-            let signer = keys.borrow_mut().take_signer(c.profile);
-            let tamper_key = keys.borrow().tamper_key(c.profile).clone();
-            let signer = run_case(&c, signer, &tamper_key);
+            let (template_ord, signer, tamper_key) = {
+                let mut k = keys.borrow_mut();
+                let template_ord = k.template_ord(c.hash, c.profile);
+                let signer = k.take_signer(c.profile);
+                let tamper_key = k.tamper_key(c.profile).clone();
+                (template_ord, signer, tamper_key)
+            };
+            let signer = run_case(&c, &template_ord, signer, &tamper_key);
             keys.borrow_mut().put_signer(c.profile, signer);
             Ok(())
         })
@@ -543,6 +594,31 @@ fn prop_operation_histories_verify_and_pinpoint_tampering_shard(
 fn verify_config_carries_the_forked_test_name() {
     let config = verify_config(0, "forked-test");
     assert_eq!(config.test_name, Some("forked-test"));
+}
+
+#[test]
+fn shard_keys_templates_match_each_hash_and_profile() {
+    let mut keys = ShardKeys::new();
+    for hash in HashAlgorithm::ALL {
+        for profile in [Profile::Default, Profile::Strict] {
+            let template_ord = keys.template_ord(hash, profile);
+            let signer = keys.take_signer(profile);
+            let dir = TestDir::new("prop-verify-template-check");
+            let root = dir.path().join("repo");
+            std::fs::create_dir(&root).unwrap();
+            copy_dir_linking_objects(&template_ord, &root.join(".ord"));
+            let h = Hist::open_with_signer(&root, profile, signer);
+            assert_eq!(h.repo().config().hash, hash);
+            assert_eq!(h.repo().config().profile, profile);
+            assert_eq!(h.idx().ops().len(), 1);
+            assert_eq!(h.idx().ops()[0].op_type, op_type::INIT);
+            let summary = h.verify().unwrap();
+            assert_eq!(summary.operations, 1);
+            assert_eq!(summary.signers.len(), 1);
+            assert_eq!(summary.signers[0].key_id, h.device.key().key_id());
+            keys.put_signer(profile, h.into_signer());
+        }
+    }
 }
 
 // Feature: m2-local-daily-driver, Property 14: Operation histories verify and pinpoint tampering

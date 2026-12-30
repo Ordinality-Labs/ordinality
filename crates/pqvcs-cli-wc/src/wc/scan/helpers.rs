@@ -20,7 +20,7 @@ use crate::wc::tree::SnapshotTreeState;
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_core::wc::tree::{TreeStats, TreeStatsIndex};
+use pqvcs_cli_core::wc::tree::{TreeStatsIndex, TreeStatsRecord};
 use pqvcs_cli_core::wc::MAX_EXCLUDE_FILE_BYTES;
 
 use super::meta::{list_dir_std, DirEntryKind};
@@ -142,10 +142,10 @@ pub struct RevisionScan {
     /// tree cache retained from this scan for downstream reuse in the same
     /// command invocation.
     pub(crate) snapshot_tree: Option<SnapshotTreeState>,
-    /// Newly computed verified [`TreeStats`] entries deferred until this scan
-    /// is actually persisted to `.ord/` (never written on read-only or refused
-    /// scans).
-    pub(crate) pending_tree_stats: Vec<(ObjectId, TreeStats)>,
+    /// Newly computed verified [`TreeStatsRecord`] entries (including subtree
+    /// conflict state) deferred until this scan is actually persisted to `.ord/`
+    /// (never written on read-only or refused scans).
+    pub(crate) pending_tree_stats: Vec<(ObjectId, TreeStatsRecord)>,
 }
 
 impl RevisionScan {
@@ -173,7 +173,7 @@ impl RevisionScan {
         self.state
             .save_with_delta(repo, self.state_delta.as_ref())?;
         if !self.pending_tree_stats.is_empty() {
-            TreeStatsIndex::persist_entries(repo, &self.pending_tree_stats);
+            TreeStatsIndex::persist_records(repo, &self.pending_tree_stats);
             self.pending_tree_stats.clear();
         }
         Ok(())

@@ -9,11 +9,11 @@ use super::{
     available_parallelism, provisional_signer_key_id, verify_artifact_file,
     verify_oidc_witnessed_times, FileVerifyOutcome, VerifyArgs, VerifyContext,
 };
-use crate::bundle::{read_bundle_file, BundleContent, PqBundle};
+use crate::bundle::{read_bundle_file, verify_bundle_rfc3161_timestamp, BundleContent, PqBundle};
 use crate::error::ToolError;
 use crate::oidc::{
-    verify_oidc_attestation_text_with_tsa_keys, JwksResolver, VerifiedOidcAttestation,
-    DEFAULT_GITHUB_OIDC_ISSUER,
+    check_witnessed_time_within_oidc_window, verify_oidc_attestation_text_with_tsa_keys,
+    JwksResolver, VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
 };
 use crate::revocation::{parse_and_verify_manifest, RevocationManifest};
 use crate::tlog::{verify_tlog_proof_json, verify_tlog_proof_json_unpinned, VerifiedTlogProof};
@@ -187,40 +187,68 @@ pub(super) fn verify_one_bundle(
 
     let has_oidc = prepared_oidc.is_some();
     let has_tlog = bundle.verification_material.tlog_proof.is_some();
+    let has_bundle_ts = bundle.verification_material.rfc3161_timestamp_b64.is_some();
     let has_embedded_rev = bundle.verification_material.revocation_manifest.is_some();
 
-    let (attested, tlog, embedded_rev, v) = if has_oidc || has_tlog || has_embedded_rev {
+    let (attested, tlog, bundle_ts_secs, embedded_rev, v) = if has_oidc
+        || has_tlog
+        || has_bundle_ts
+        || has_embedded_rev
+    {
         let can_overlap = parallelism_override.unwrap_or_else(available_parallelism) >= 2;
         if can_overlap {
             if let Some(ref prepared) = prepared_oidc {
                 let provisional_key_id = provisional_signer_key_id(sig_bytes);
-                let (oidc_res, tlog_res, rev_res, artifact_res) = std::thread::scope(|scope| {
-                    let artifact_handle = provisional_key_id.map(|pk_id| {
-                        scope.spawn(move || {
-                            verify_artifact_file(input, sig_bytes, &[pk_id], args, Some(true))
-                        })
-                    });
-                    let tlog_handle = has_tlog.then(|| {
-                        scope.spawn(|| verify_bundle_tlog(&bundle, bundle_path, sig_bytes, ctx))
-                    });
-                    let rev_handle = has_embedded_rev.then(|| {
-                        scope.spawn(|| verify_bundle_revocation(&bundle, bundle_path, args))
-                    });
+                let (oidc_res, tlog_res, ts_res, rev_res, artifact_res) =
+                    std::thread::scope(|scope| {
+                        let artifact_handle = provisional_key_id.map(|pk_id| {
+                            scope.spawn(move || {
+                                verify_artifact_file(input, sig_bytes, &[pk_id], args, Some(true))
+                            })
+                        });
+                        let tlog_handle = has_tlog.then(|| {
+                            scope.spawn(|| verify_bundle_tlog(&bundle, bundle_path, sig_bytes, ctx))
+                        });
+                        let ts_handle = has_bundle_ts.then(|| {
+                            scope.spawn(|| {
+                                verify_bundle_rfc3161_timestamp(
+                                    &bundle,
+                                    bundle_path,
+                                    sig_bytes,
+                                    ctx.tsa_keys.as_deref(),
+                                    ctx.oidc_mode,
+                                )
+                            })
+                        });
+                        let rev_handle = has_embedded_rev.then(|| {
+                            scope.spawn(|| verify_bundle_revocation(&bundle, bundle_path, args))
+                        });
 
-                    let oidc_res = verify_bundle_oidc(prepared, ctx, args, true);
-                    let tlog_res = match tlog_handle {
-                        Some(h) => join_or_resume(h),
-                        None => verify_bundle_tlog(&bundle, bundle_path, sig_bytes, ctx),
-                    };
-                    let rev_res = match rev_handle {
-                        Some(h) => join_or_resume(h),
-                        None => Ok(None),
-                    };
-                    let artifact_res = artifact_handle.map(join_or_resume);
-                    (oidc_res, tlog_res, rev_res, artifact_res)
-                });
+                        let oidc_res = verify_bundle_oidc(prepared, ctx, args, true);
+                        let tlog_res = match tlog_handle {
+                            Some(h) => join_or_resume(h),
+                            None => verify_bundle_tlog(&bundle, bundle_path, sig_bytes, ctx),
+                        };
+                        let ts_res = match ts_handle {
+                            Some(h) => join_or_resume(h),
+                            None => verify_bundle_rfc3161_timestamp(
+                                &bundle,
+                                bundle_path,
+                                sig_bytes,
+                                ctx.tsa_keys.as_deref(),
+                                ctx.oidc_mode,
+                            ),
+                        };
+                        let rev_res = match rev_handle {
+                            Some(h) => join_or_resume(h),
+                            None => Ok(None),
+                        };
+                        let artifact_res = artifact_handle.map(join_or_resume);
+                        (oidc_res, tlog_res, ts_res, rev_res, artifact_res)
+                    });
                 let attested = Some(oidc_res?);
                 let tlog = tlog_res?;
+                let bundle_ts_secs = ts_res?;
                 let embedded_rev = rev_res?;
                 let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
                 let effective_pins: &[KeyId] = match &oidc_pin {
@@ -235,11 +263,22 @@ pub(super) fn verify_one_bundle(
                     }
                     _ => verify_artifact_file(input, sig_bytes, effective_pins, args, Some(false))?,
                 };
-                (attested, tlog, embedded_rev, v)
+                (attested, tlog, bundle_ts_secs, embedded_rev, v)
             } else {
-                let (tlog_res, rev_res, artifact_res) = std::thread::scope(|scope| {
+                let (tlog_res, ts_res, rev_res, artifact_res) = std::thread::scope(|scope| {
                     let tlog_handle = has_tlog.then(|| {
                         scope.spawn(|| verify_bundle_tlog(&bundle, bundle_path, sig_bytes, ctx))
+                    });
+                    let ts_handle = has_bundle_ts.then(|| {
+                        scope.spawn(|| {
+                            verify_bundle_rfc3161_timestamp(
+                                &bundle,
+                                bundle_path,
+                                sig_bytes,
+                                ctx.tsa_keys.as_deref(),
+                                ctx.oidc_mode,
+                            )
+                        })
                     });
                     let rev_handle = has_embedded_rev.then(|| {
                         scope.spawn(|| verify_bundle_revocation(&bundle, bundle_path, args))
@@ -251,16 +290,27 @@ pub(super) fn verify_one_bundle(
                         Some(h) => join_or_resume(h),
                         None => verify_bundle_tlog(&bundle, bundle_path, sig_bytes, ctx),
                     };
+                    let ts_res = match ts_handle {
+                        Some(h) => join_or_resume(h),
+                        None => verify_bundle_rfc3161_timestamp(
+                            &bundle,
+                            bundle_path,
+                            sig_bytes,
+                            ctx.tsa_keys.as_deref(),
+                            ctx.oidc_mode,
+                        ),
+                    };
                     let rev_res = match rev_handle {
                         Some(h) => join_or_resume(h),
                         None => Ok(None),
                     };
-                    (tlog_res, rev_res, artifact_res)
+                    (tlog_res, ts_res, rev_res, artifact_res)
                 });
                 let tlog = tlog_res?;
+                let bundle_ts_secs = ts_res?;
                 let embedded_rev = rev_res?;
                 let v = artifact_res?;
-                (None, tlog, embedded_rev, v)
+                (None, tlog, bundle_ts_secs, embedded_rev, v)
             }
         } else {
             let attested = match prepared_oidc {
@@ -268,6 +318,13 @@ pub(super) fn verify_one_bundle(
                 None => None,
             };
             let tlog = verify_bundle_tlog(&bundle, bundle_path, sig_bytes, ctx)?;
+            let bundle_ts_secs = verify_bundle_rfc3161_timestamp(
+                &bundle,
+                bundle_path,
+                sig_bytes,
+                ctx.tsa_keys.as_deref(),
+                ctx.oidc_mode,
+            )?;
             let embedded_rev = verify_bundle_revocation(&bundle, bundle_path, args)?;
             let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
             let effective_pins: &[KeyId] = match &oidc_pin {
@@ -275,15 +332,21 @@ pub(super) fn verify_one_bundle(
                 None => &ctx.pins,
             };
             let v = verify_artifact_file(input, sig_bytes, effective_pins, args, Some(false))?;
-            (attested, tlog, embedded_rev, v)
+            (attested, tlog, bundle_ts_secs, embedded_rev, v)
         }
     } else {
         let tlog = verify_bundle_tlog(&bundle, bundle_path, sig_bytes, ctx)?;
+        let bundle_ts_secs = verify_bundle_rfc3161_timestamp(
+            &bundle,
+            bundle_path,
+            sig_bytes,
+            ctx.tsa_keys.as_deref(),
+            ctx.oidc_mode,
+        )?;
         let allow_concurrent = parallelism_override.map(|p| p >= 2);
         let v = verify_artifact_file(input, sig_bytes, &ctx.pins, args, allow_concurrent)?;
-        (None, tlog, None, v)
+        (None, tlog, bundle_ts_secs, None, v)
     };
-
     if let Some(ref rev) = embedded_rev {
         rev.check_not_revoked(&v.key_id)?;
     }
@@ -291,5 +354,12 @@ pub(super) fn verify_one_bundle(
         rev.check_not_revoked(&v.key_id)?;
     }
     verify_oidc_witnessed_times(&v, attested.as_ref(), tlog.as_ref())?;
+    if let (Some(att), Some(ts_secs)) = (attested.as_ref(), bundle_ts_secs) {
+        check_witnessed_time_within_oidc_window(
+            ts_secs.saturating_mul(1000),
+            att,
+            "bundle RFC 3161 timestamp",
+        )?;
+    }
     Ok((bundle_path.to_path_buf(), v, attested, tlog))
 }

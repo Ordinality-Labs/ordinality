@@ -497,6 +497,7 @@ pub(super) fn verify_attestation_inner(
         Some(raw) => Some(resolve_predicate_type(raw)?),
         None => None,
     };
+    let tlog_root = super::proofs::parse_tlog_root(args.tlog_root.as_deref())?;
 
     let bundle = read_bundle_file(&args.bundle)?;
     let envelope = match &bundle.content {
@@ -641,6 +642,16 @@ pub(super) fn verify_attestation_inner(
         args.name.as_deref(),
         pre_sha384,
         pre_sha512,
+    )?;
+    super::proofs::verify_dsse_embedded_proofs(
+        &bundle,
+        &args.bundle,
+        &payload_bytes,
+        &matched_digest,
+        args.tlog_key.as_ref(),
+        tlog_root.as_deref(),
+        tsa_keys.as_deref(),
+        oidc.as_ref(),
     )?;
 
     Ok(VerifiedDsse {
