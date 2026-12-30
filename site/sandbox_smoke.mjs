@@ -432,7 +432,7 @@ export async function runSandboxSmoke(worker, origin) {
     assert.ok(!jsonPill.classList.contains('is-ok'));
     assert.ok(outputContainer.classList.contains('is-ready'));
     assert.match(diffOutput.textContent, /Ready to run: \$ ord init/);
-    assert.ok(!jsonOutput.textContent.includes('schema_version'), 'Unrun command must not pre-render JSON fixture');
+    assert.ok(!jsonOutput.textContent.includes('"schema"') && !jsonOutput.textContent.includes('schema_version'), 'Unrun command must not pre-render JSON fixture');
 
     // Run init -> reveals init output
     runCmdBtn.click();
@@ -479,6 +479,14 @@ export async function runSandboxSmoke(worker, origin) {
       runCmdBtn.click();
       assert.match(diffOutput.textContent, /--output\s+/, `${cmdName} fixture must print --output`);
       assert.ok(!/--out\s+/.test(diffOutput.textContent), `${cmdName} fixture must not print --out`);
+      if (cmdName === 'proof-protect') {
+        assert.equal(jsonPill.textContent, 'no --json', 'proof-protect must display no --json pill');
+        assert.ok(!jsonPill.classList.contains('is-ok'), 'proof-protect pill must not have is-ok');
+        assert.match(jsonOutput.textContent, /Plain-text output only/, 'proof-protect must display plain-text notice');
+      } else {
+        assert.equal(jsonPill.textContent, 'ok: true', `${cmdName} must display ok: true pill`);
+        assert.ok(jsonPill.classList.contains('is-ok'), `${cmdName} pill must have is-ok`);
+      }
     }
     assert.match(byCmd('proof-warrant').dataset.note, /--output/, 'proof-warrant note must reference --output');
   }
