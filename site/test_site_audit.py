@@ -42,17 +42,49 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("1.0 format approval" in e for e in errors))
             self.assertTrue(any("65a673b8" in e for e in errors))
 
-    def test_rejects_raw_github_blob_for_hosted_mdbook_page(self) -> None:
+    def test_rejects_dead_github_pages_links_and_unknown_docs_targets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, summary_copy = self._copy_site(tmp)
             docs_html = site_copy / "docs.html"
             text = docs_html.read_text(encoding="utf-8")
             docs_html.write_text(
-                text.replace("{{docs}}/m2/index.html", "{{repo}}/blob/main/docs/m2/README.md"),
+                text.replace(
+                    "{{docs}}/m2/README.md",
+                    "https://ordinality-labs.github.io/ordinality/m2/index.html",
+                ).replace(
+                    "{{docs}}/m3/README.md",
+                    "{{docs}}/does-not-exist.md",
+                ),
                 encoding="utf-8",
             )
             errors = site_audit.audit_docs_links(site_copy, summary_copy)
-            self.assertTrue(any("raw GitHub blob" in e for e in errors))
+            self.assertTrue(any("ordinality-labs.github.io" in e for e in errors), errors)
+            self.assertTrue(any("not found in docs/SUMMARY.md" in e for e in errors), errors)
+
+    def test_external_link_check_passes_on_200_and_fails_on_404(self) -> None:
+        build_errors = site_audit.audit_build_and_worker(site_audit.SITE_DIR)
+        self.assertEqual(build_errors, [])
+
+        seen: list[str] = []
+
+        def ok_fetcher(url: str, _timeout: float) -> tuple[int | None, str | None]:
+            seen.append(url)
+            return 200, None
+
+        ok_errors = site_audit.audit_external_links(site_audit.SITE_DIR, fetcher=ok_fetcher)
+        self.assertEqual(ok_errors, [])
+        self.assertTrue(any(u.startswith(site_audit.DOCS_URL + "/") for u in seen), seen)
+        self.assertFalse(any("ordinality-labs.github.io" in u for u in seen), seen)
+
+        def fail_one_fetcher(url: str, _timeout: float) -> tuple[int | None, str | None]:
+            if url.endswith("/docs/index.md"):
+                return 404, "HTTP 404"
+            return 200, None
+
+        fail_errors = site_audit.audit_external_links(site_audit.SITE_DIR, fetcher=fail_one_fetcher)
+        self.assertEqual(len(fail_errors), 1, fail_errors)
+        self.assertIn("HTTP 404", fail_errors[0])
+        self.assertIn("/docs/index.md", fail_errors[0])
 
     def test_rejects_mobile_css_nav_cascade_override(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -143,6 +175,37 @@ class SiteAuditTests(unittest.TestCase):
             )
             errors = site_audit.audit_build_and_worker(site_copy)
             self.assertTrue(any("expected 1 JSON-LD script block, got 0" in e for e in errors), errors)
+
+    def test_rejects_404_missing_noindex_and_leaked_seo_tags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            proto_src = site_audit.REPO_ROOT / "docs" / "prototypes"
+            proto_dst = Path(tmp) / "docs" / "prototypes"
+            for asset in proto_src.iterdir():
+                if asset.suffix in {".html", ".css", ".js"}:
+                    shutil.copy2(asset, proto_dst / asset.name)
+            handler = site_copy / "handler.mjs"
+            handler.write_text(
+                handler.read_text(encoding="utf-8").replace(
+                    "if (!found) headers.set('X-Robots-Tag', 'noindex');\n", ""
+                ),
+                encoding="utf-8",
+            )
+            build = site_copy / "build.mjs"
+            build.write_text(
+                build.read_text(encoding="utf-8").replace(
+                    "id === '404'", "false"
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(any("GET 404: expected X-Robots-Tag: noindex" in e for e in errors), errors)
+            self.assertTrue(any("HEAD 404: expected X-Robots-Tag: noindex" in e for e in errors), errors)
+            self.assertTrue(any("GET /404.html: expected X-Robots-Tag: noindex" in e for e in errors), errors)
+            self.assertTrue(any("GET 404: missing noindex robots meta tag" in e for e in errors), errors)
+            self.assertTrue(any('GET 404: must not emit rel="canonical"' in e for e in errors), errors)
+            self.assertTrue(any("GET 404: must not emit og: tags" in e for e in errors), errors)
+            self.assertTrue(any("GET 404: must not emit twitter: tags" in e for e in errors), errors)
 
 
 if __name__ == "__main__":
