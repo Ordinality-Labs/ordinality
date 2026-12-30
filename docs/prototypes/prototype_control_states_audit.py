@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+"""Automated CSS interactive control state-completeness audit for site/ and docs/prototypes/.
+
+Verifies:
+  1. Canonical interactive state tokens exist in `docs/prototypes/tokens.css`.
+  2. Shared control primitives (`.btn`, `.tab`, `.pill-control`, `.icon-btn`, `.input-control`)
+     are defined in `docs/prototypes/control-states.css` and imported by `site/site.css`,
+     `docs/prototypes/styles.css`, and `docs/prototypes/walkthrough-chrome.css`.
+  3. Every interactive control across `site/site.css` and `docs/prototypes/*.css` defines or
+     inherits all four explicit visual states:
+       - hover (`:hover`)
+       - focus_visible (`:focus-visible`)
+       - active_or_selected (`:active`, `[aria-pressed="true"]`, `[aria-selected="true"]`,
+         `[aria-current="page"]`, `.is-active`, `.is-selected`)
+       - disabled (both `:disabled` and `[aria-disabled="true"]`, with `cursor: not-allowed`)
+
+Usage:
+    python3 docs/prototypes/prototype_control_states_audit.py
+    python3 docs/prototypes/prototype_control_states_audit.py --json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+PROTOTYPE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = PROTOTYPE_DIR.parent.parent
+SITE_DIR = REPO_ROOT / "site"
+
+REQUIRED_STATE_TOKENS: tuple[str, ...] = (
+    "--control-hover-bg",
+    "--control-border-hover",
+    "--control-active-bg",
+    "--control-border-active",
+    "--control-primary-active-bg",
+    "--control-selected-bg",
+    "--control-selected-fg",
+    "--control-selected-border",
+    "--focus-ring-color",
+    "--focus-ring-width",
+    "--focus-ring-offset",
+    "--control-disabled-bg",
+    "--control-disabled-fg",
+    "--control-disabled-border",
+)
+
+REQUIRED_PRIMITIVES: tuple[str, ...] = (
+    ".btn",
+    ".tab",
+    ".pill-control",
+    ".icon-btn",
+    ".input-control",
+)
+
+_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_ROOT_BLOCK_RE = re.compile(r":root\s*\{([^}]*)\}", re.DOTALL)
+_CUSTOM_PROP_RE = re.compile(r"(--[a-zA-Z0-9-]+)\s*:\s*([^;]+);")
+_IMPORT_RE = re.compile(r"""@import\s+(?:url\()?["']([^"']+)["']\)?\s*;""")
+
+# Selectors that identify an interactive control subject (anchored to end of class name).
+_INTERACTIVE_SUBJECT_RE = re.compile(
+    r"^(?:"
+    r"\.[a-z0-9_-]*(?:-btn|-tab|-pill|-chip|-toggle|-picker|-select|-selector|-input|-checkbox|-stepper|-scrubber|-trigger|-summary|-copy|-editor)"
+    r"|\.(?:btn|tab|pill-control|icon-btn|input-control|copy|history-item|pr-list-item|dag-node|log-tree-node|tree-card|tree-node|stage-card|ref-card|action-card-select|ord-sig-profile-card|ord-stage-card|proof-sync-banner-link|affected-file-row|mobile-nav-toggle)"
+    r")$",
+    re.IGNORECASE,
+)
+
+# Non-interactive container, readout, or static badge classes that match broad keywords.
+_NON_INTERACTIVE_CLASSES: frozenset[str] = frozenset({
+    ".bridge-diff-tabs",
+    ".candidate-label",
+    ".card-summary",
+    ".card-summary-muted",
+    ".checkbox-label",
+    ".cli-entry-cmd",
+    ".cli-quick-chips",
+    ".cmd-status-code",
+    ".code-chip",
+    ".dry-run-cmd",
+    ".fault-chip-group",
+    ".filter-pills",
+    ".hosted-pin-summary",
+    ".hunk-patch-summary",
+    ".hunk-select-label",
+    ".hunk-status-pill",
+    ".inline-stepper",
+    ".inspector-tabs",
+    ".lifecycle-inputs-row",
+    ".log-path-tabs",
+    ".log-tree-node-scope",
+    ".ord-badge-chip",
+    ".ord-badge-chip--desktop",
+    ".ord-deck-tabs",
+    ".ord-preview-pill",
+    ".pr-comments-filter-label",
+    ".pr-forge-toggle",
+    ".pr-option-label",
+    ".pr-stack-pill",
+    ".pr-sync-gate-pill",
+    ".repo-pill",
+    ".sandbox-tabs",
+    ".selected-revision-summary",
+    ".setup-tabs",
+    ".shell-footer-copy",
+    ".switch",
+    ".system-picker",
+    ".try-status-pill",
+})
+
+_MODIFIER_CLASSES: frozenset[str] = frozenset({
+    ".is-active",
+    ".is-selected",
+    ".is-disabled",
+    ".is-open",
+    ".is-staged",
+    ".is-reverted",
+    ".is-highlighted",
+    ".is-highlighted-incomplete",
+    ".is-highlighted-refused",
+    ".is-clean",
+    ".is-conflict",
+    ".is-overlap",
+    ".is-error",
+    ".is-ok",
+    ".is-off",
+    ".is-draft",
+    ".is-primary",
+    ".is-revealed",
+    ".is-sync-gated",
+    ".is-enabled",
+    ".is-local-only",
+    ".is-single",
+    ".is-fail",
+    ".has-active",
+    ".active",
+    ".selected",
+    ".disabled",
+    ".ord-text-cobalt",
+})
+
+
+def _split_top_level(text: str, sep: str = ",") -> list[str]:
+    """Split text by sep while respecting balanced parentheses and brackets."""
+    parts: list[str] = []
+    depth_paren = 0
+    depth_bracket = 0
+    start = 0
+    for idx, ch in enumerate(text):
+        if ch == "(":
+            depth_paren += 1
+        elif ch == ")":
+            depth_paren = max(0, depth_paren - 1)
+        elif ch == "[":
+            depth_bracket += 1
+        elif ch == "]":
+            depth_bracket = max(0, depth_bracket - 1)
+        elif ch == sep and depth_paren == 0 and depth_bracket == 0:
+            parts.append(text[start:idx])
+            start = idx + 1
+    parts.append(text[start:])
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _expand_is_where(selector: str) -> list[str]:
+    """Expand :is(...) and :where(...) selector lists into flat equivalent selectors."""
+    match = re.search(r":(?:is|where)\(", selector)
+    if not match:
+        return [selector]
+    open_idx = match.end() - 1
+    depth = 1
+    pos = open_idx + 1
+    while pos < len(selector) and depth > 0:
+        if selector[pos] == "(":
+            depth += 1
+        elif selector[pos] == ")":
+            depth -= 1
+        pos += 1
+    if depth != 0:
+        return [selector]
+    prefix = selector[: match.start()]
+    inner = selector[open_idx + 1 : pos - 1]
+    suffix = selector[pos:]
+    expanded: list[str] = []
+    for branch in _split_top_level(inner, ","):
+        combined = f"{prefix}{branch}{suffix}"
+        expanded.extend(_expand_is_where(combined))
+    return expanded
+
+
+def _parse_css_rules(css_text: str) -> list[tuple[str, str]]:
+    """Parse CSS rules (recursing into @media/@supports) returning (selector_header, body) pairs."""
+    cleaned = _CSS_COMMENT_RE.sub("", css_text)
+    rules: list[tuple[str, str]] = []
+    n = len(cleaned)
+
+    def walk(start: int, end: int) -> None:
+        pos = start
+        while pos < end:
+            while pos < end and cleaned[pos].isspace():
+                pos += 1
+            if pos >= end:
+                break
+            brace = cleaned.find("{", pos, end)
+            semi = cleaned.find(";", pos, end)
+            if semi != -1 and (brace == -1 or semi < brace):
+                pos = semi + 1
+                continue
+            if brace == -1:
+                break
+            header = cleaned[pos:brace].strip()
+            depth = 1
+            j = brace + 1
+            while j < end and depth > 0:
+                if cleaned[j] == "{":
+                    depth += 1
+                elif cleaned[j] == "}":
+                    depth -= 1
+                j += 1
+            if header.startswith("@media") or header.startswith("@supports"):
+                walk(brace + 1, j - 1)
+            elif not header.startswith("@"):
+                rules.append((header, cleaned[brace + 1 : j - 1]))
+            pos = j
+
+    walk(0, n)
+    return rules
+
+
+def _parse_root_tokens(css_text: str) -> dict[str, str]:
+    cleaned = _CSS_COMMENT_RE.sub("", css_text)
+    tokens: dict[str, str] = {}
+    for block in _ROOT_BLOCK_RE.findall(cleaned):
+        for name, value in _CUSTOM_PROP_RE.findall(block):
+            tokens[name.strip()] = value.strip()
+    return tokens
+
+
+def _extract_state_flags(sel: str, body: str) -> set[str]:
+    flags: set[str] = set()
+    if ":hover" in sel:
+        flags.add("hover")
+    if ":focus-visible" in sel:
+        flags.add("focus_visible")
+    if (
+        ":active" in sel
+        or '[aria-pressed="true"]' in sel
+        or "[aria-pressed='true']" in sel
+        or '[aria-selected="true"]' in sel
+        or "[aria-selected='true']" in sel
+        or '[aria-current="page"]' in sel
+        or "[aria-current='page']" in sel
+        or ".is-active" in sel
+        or ".is-selected" in sel
+    ):
+        flags.add("active_or_selected")
+    if ":disabled" in sel:
+        flags.add("disabled_native")
+    if '[aria-disabled="true"]' in sel or "[aria-disabled='true']" in sel:
+        flags.add("disabled_aria")
+    if (":disabled" in sel or "aria-disabled" in sel) and re.search(
+        r"cursor\s*:\s*not-allowed", body, re.IGNORECASE
+    ):
+        flags.add("disabled_cursor")
+    return flags
+
+
+def _normalize_control_key(raw_sel: str) -> str | None:
+    """Return canonical control key for an interactive selector, or None if not an interactive control."""
+    if "::" in raw_sel:
+        return None
+    s = " ".join(raw_sel.strip().split())
+    # Remove :not(...) clauses and state pseudo-classes/attributes
+    s = re.sub(r":not\([^)]*\)", "", s)
+    s = re.sub(
+        r":(?:hover|focus-visible|focus|active|disabled|enabled|checked|first-child|last-child|nth-child\([^)]*\))\b",
+        "",
+        s,
+    )
+    s = re.sub(r"\[(?:aria-(?:pressed|selected|current|disabled|expanded)|hidden)(?:=[^\]]+)?\]", "", s)
+    for mod in _MODIFIER_CLASSES:
+        s = re.sub(rf"{re.escape(mod)}(?![a-zA-Z0-9_-])", "", s)
+    s = " ".join(s.split()).strip()
+    if not s:
+        return None
+
+    # Skip bare tag resets or layout-only combinator selectors
+    if s in {"*", "html", "body", "a", "p", "div", "span", "li", "ul", "ol", "button", "input", "select", "textarea", "summary"}:
+        return None
+
+    parts = [p for p in re.split(r"[\s>+~]+", s) if p]
+    if not parts:
+        return None
+    subject = parts[-1]
+
+    # Strip leading tag qualifier on class subjects like `textarea.hunk-card-editor` or `input[type="range"].timeline-scrubber`
+    cls_matches = re.findall(r"\.[a-zA-Z0-9_-]+", subject)
+    if cls_matches:
+        primary_cls = cls_matches[0]
+        if primary_cls in _NON_INTERACTIVE_CLASSES:
+            return None
+        # Preserve multi-part site selectors where the class is generic (e.g. `.snippet .copy`, `.btn.outline`, `.sandbox-btn.primary`)
+        if primary_cls == ".copy" and ".snippet" in s:
+            return ".snippet .copy"
+        if primary_cls == ".btn" and ".outline" in cls_matches:
+            return ".btn.outline"
+        if primary_cls == ".sandbox-btn" and ".primary" in cls_matches:
+            return ".sandbox-btn.primary"
+        if primary_cls == ".sandbox-btn" and ".outline" in cls_matches:
+            return ".sandbox-btn.outline"
+        if _INTERACTIVE_SUBJECT_RE.search(primary_cls):
+            return primary_cls
+        return None
+
+    # Descendant element controls like `.commands button`, `.families button`, `.switch button`, `.setup-tabs button`, `.system-picker button`, `.sandbox-tabs [role="tab"]`
+    if subject in {"button", '[role="tab"]'} and len(parts) >= 2:
+        parent = parts[-2]
+        if parent in {".commands", ".families", ".switch", ".setup-tabs", ".system-picker", ".sandbox-tabs"}:
+            return f"{parent} {subject}"
+
+    return None
+
+
+def audit_control_states(
+    prototype_dir: Path = PROTOTYPE_DIR,
+    site_dir: Path = SITE_DIR,
+) -> dict[str, Any]:
+    """Audit canonical state tokens, shared primitives, and 100% state slot coverage."""
+    errors: list[str] = []
+
+    tokens_path = prototype_dir / "tokens.css"
+    control_states_path = prototype_dir / "control-states.css"
+    styles_path = prototype_dir / "styles.css"
+    walkthrough_path = prototype_dir / "walkthrough-chrome.css"
+    site_css_path = site_dir / "site.css"
+
+    if not tokens_path.is_file():
+        errors.append(f"missing {tokens_path}")
+    else:
+        tokens = _parse_root_tokens(tokens_path.read_text(encoding="utf-8"))
+        for tok in REQUIRED_STATE_TOKENS:
+            if tok not in tokens:
+                errors.append(f"docs/prototypes/tokens.css: missing required state token {tok}")
+
+    if not control_states_path.is_file():
+        errors.append("missing docs/prototypes/control-states.css")
+
+    for importer_label, importer_path in (
+        ("site/site.css", site_css_path),
+        ("docs/prototypes/styles.css", styles_path),
+        ("docs/prototypes/walkthrough-chrome.css", walkthrough_path),
+    ):
+        if not importer_path.is_file():
+            errors.append(f"missing {importer_label}")
+            continue
+        imports = _IMPORT_RE.findall(_CSS_COMMENT_RE.sub("", importer_path.read_text(encoding="utf-8")))
+        if not any(imp.endswith("control-states.css") for imp in imports):
+            errors.append(f"{importer_label}: must @import shared control-states.css")
+
+    css_files: list[Path] = []
+    if site_css_path.is_file():
+        css_files.append(site_css_path)
+    if prototype_dir.is_dir():
+        css_files.extend(
+            sorted(
+                p for p in prototype_dir.glob("*.css") if p.name != "tokens.css"
+            )
+        )
+
+    control_states: dict[str, set[str]] = {prim: set() for prim in REQUIRED_PRIMITIVES}
+    control_sources: dict[str, set[str]] = {}
+
+    for css_path in css_files:
+        text = css_path.read_text(encoding="utf-8")
+        rel = css_path.relative_to(REPO_ROOT).as_posix() if css_path.is_relative_to(REPO_ROOT) else css_path.name
+        for header, body in _parse_css_rules(text):
+            for raw_sel in _split_top_level(header, ","):
+                for expanded in _expand_is_where(raw_sel):
+                    key = _normalize_control_key(expanded)
+                    if key is None:
+                        continue
+                    flags = _extract_state_flags(expanded, body)
+                    control_states.setdefault(key, set()).update(flags)
+                    control_sources.setdefault(key, set()).add(rel)
+
+    missing_states: list[dict[str, Any]] = []
+    slots_filled = 0
+    controls_complete = 0
+
+    for control in sorted(control_states):
+        flags = control_states[control]
+        has_hover = "hover" in flags
+        has_focus = "focus_visible" in flags
+        has_active = "active_or_selected" in flags
+        has_disabled = (
+            "disabled_native" in flags
+            and "disabled_aria" in flags
+            and "disabled_cursor" in flags
+        )
+        missing: list[str] = []
+        if has_hover:
+            slots_filled += 1
+        else:
+            missing.append("hover")
+        if has_focus:
+            slots_filled += 1
+        else:
+            missing.append("focus-visible")
+        if has_active:
+            slots_filled += 1
+        else:
+            missing.append("active/selected")
+        if has_disabled:
+            slots_filled += 1
+        else:
+            missing.append("disabled(:disabled + [aria-disabled='true'] + cursor:not-allowed)")
+
+        if not missing:
+            controls_complete += 1
+        else:
+            missing_states.append({
+                "control": control,
+                "missing": missing,
+                "sources": sorted(control_sources.get(control, set())),
+            })
+            errors.append(f"control '{control}' missing required state(s): {', '.join(missing)}")
+
+    controls_audited = len(control_states)
+    slots_total = controls_audited * 4
+    completeness_percent = round(100.0 * slots_filled / slots_total, 2) if slots_total else 0.0
+
+    return {
+        "passed": len(errors) == 0 and len(missing_states) == 0,
+        "controls_audited": controls_audited,
+        "controls_complete": controls_complete,
+        "slots_filled": slots_filled,
+        "slots_total": slots_total,
+        "completeness_percent": completeness_percent,
+        "missing_states": missing_states,
+        "error_count": len(errors),
+        "errors": errors,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Audit CSS interactive control state completeness across site/ and docs/prototypes/."
+    )
+    parser.add_argument("--json", action="store_true", help="Emit JSON audit report.")
+    args = parser.parse_args(argv)
+
+    report = audit_control_states()
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(
+            f"CONTROL STATES AUDIT: controls={report['controls_complete']}/{report['controls_audited']}, "
+            f"slots={report['slots_filled']}/{report['slots_total']} ({report['completeness_percent']}%), "
+            f"errors={report['error_count']}"
+        )
+        for err in report["errors"]:
+            print(f"  FAIL: {err}", file=sys.stderr)
+    return 0 if report["passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

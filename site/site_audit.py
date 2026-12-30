@@ -547,6 +547,16 @@ console.log(JSON.stringify({ errors }));
     return errors
 
 
+def audit_control_states_completeness(site_dir: Path) -> list[str]:
+    prototype_dir = site_dir.parent / "docs" / "prototypes"
+    if str(prototype_dir) not in sys.path:
+        sys.path.insert(0, str(prototype_dir))
+    from prototype_control_states_audit import audit_control_states  # type: ignore[import-not-found]
+
+    report = audit_control_states(prototype_dir=prototype_dir, site_dir=site_dir)
+    return list(report["errors"])
+
+
 def run_audit(site_dir: Path = SITE_DIR, summary_md: Path | None = None) -> dict[str, Any]:
     if summary_md is None:
         summary_md = site_dir.parent / "docs" / "SUMMARY.md"
@@ -556,6 +566,7 @@ def run_audit(site_dir: Path = SITE_DIR, summary_md: Path | None = None) -> dict
         "docs_links": audit_docs_links(site_dir, summary_md),
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
+        "control_states": audit_control_states_completeness(site_dir),
         "build_and_worker": audit_build_and_worker(site_dir),
     }
     all_errors = [err for errs in checks.values() for err in errs]

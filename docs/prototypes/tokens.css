@@ -17,8 +17,23 @@
   /* Non-text Contrast Controls & Graph Edges (WCAG 2.2 SC 1.4.11 >= 3:1 on light surfaces) */
   --control-border: #64748B;
   --control-border-hover: #475569;
+  --control-border-active: #334155;
   --track-bg: #64748B;
   --graph-edge: #64748B;
+
+  /* Interactive Control State Tokens (WCAG 2.2 AA >= 4.5:1 text & >= 3:1 non-text borders) */
+  --control-hover-bg: #F1F5F9;
+  --control-active-bg: #E2E8F0;
+  --control-primary-active-bg: #153696;
+  --control-selected-bg: var(--cobalt);
+  --control-selected-fg: #FFFFFF;
+  --control-selected-border: var(--cobalt);
+  --focus-ring-color: var(--cobalt);
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+  --control-disabled-bg: #F8FAFC;
+  --control-disabled-fg: #526075;
+  --control-disabled-border: #78889C;
 
   /* Text & Gutter Inks (WCAG 2.2 SC 1.4.3 Level AA >= 4.5:1 on light surfaces) */
   --ink: #0F172A;
