@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use super::admin_api::{handle_admin_request, AdminAuthConfig, HttpRequestContext, HttpResponse};
 #[cfg(not(unix))]
 use super::http_keepalive::configure_http_socket;
-use super::http_keepalive::{drive_http_session, establish_http_tls_session};
+use super::http_keepalive::{drive_http_session, establish_http_tls_session, HttpTlsSession};
 use super::http_safety::{
     format_validated_http_head, write_response_bytes, INVALID_RESPONSE_HEADER_BODY,
 };
@@ -357,7 +357,7 @@ impl OidcExchangeServer {
             worker_count,
             queue_capacity,
             max_idle_connections,
-            move |work, worker_cancel| {
+            move |work: WorkItem<HttpTlsSession>, worker_cancel| {
                 with_allowed_private_jwks_hosts(&allowed_private_jwks_hosts, || match work {
                     WorkItem::New(stream) => {
                         accepted_connections.fetch_add(1, Ordering::SeqCst);
