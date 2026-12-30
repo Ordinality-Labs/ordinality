@@ -7,9 +7,6 @@ export const redirects = {
   '/workbench/HowItWorks.html': '/how-it-works/',
   '/workbench/TryIt.html': '/try/'
 };
-const aliases = {
-  '/workbench/tokens.css': '/assets/tokens.css'
-};
 
 let cachedArchiveKey = null;
 let cachedArchiveBytes = null;
@@ -131,7 +128,7 @@ export function createHandler(data) {
         return new Response(null, { status: 308, headers });
       }
       const head = request.method === 'HEAD';
-      const assetKey = Object.hasOwn(aliases, pathname) ? aliases[pathname] : pathname;
+      const assetKey = pathname;
       if (assetKey !== '/404.html' && Object.hasOwn(binaryRoutes, assetKey)) {
         const [type, hash, byteLength, immutable] = binaryRoutes[assetKey];
         const etag = `"${hash}"`;

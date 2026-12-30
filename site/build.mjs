@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
+import { minifyCss, minifyJs } from './minify.mjs';
 
 const file = name => new URL(name, import.meta.url);
 const read = name => readFileSync(file(name), 'utf8');
@@ -304,71 +305,6 @@ function buildWorkbenchJsonLd() {
   ]);
 }
 
-function minifyCss(css) {
-  let out = '';
-  let i = 0;
-  const n = css.length;
-  let pendingSpace = false;
-  const isPunct = ch => ch === '{' || ch === '}' || ch === ';' || ch === ',';
-
-  while (i < n) {
-    const ch = css[i];
-    if (ch === '"' || ch === "'") {
-      if (pendingSpace && out.length > 0) {
-        const prev = out[out.length - 1];
-        if (!isPunct(prev) && prev !== ':') out += ' ';
-      }
-      pendingSpace = false;
-      const quote = ch;
-      out += ch;
-      i++;
-      while (i < n) {
-        const c = css[i];
-        out += c;
-        i++;
-        if (c === '\\' && i < n) {
-          out += css[i];
-          i++;
-        } else if (c === quote) {
-          break;
-        }
-      }
-      continue;
-    }
-    if (ch === '/' && css[i + 1] === '*') {
-      i += 2;
-      while (i < n && !(css[i] === '*' && css[i + 1] === '/')) i++;
-      i += 2;
-      pendingSpace = true;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      while (i < n && /\s/.test(css[i])) i++;
-      pendingSpace = true;
-      continue;
-    }
-    if (isPunct(ch)) {
-      if (ch === ';' && pendingSpace && out.endsWith(':')) {
-        out += ' ';
-      } else if (ch === '}' && out.endsWith(';')) {
-        out = out.slice(0, -1);
-      }
-      pendingSpace = false;
-      out += ch;
-      i++;
-      continue;
-    }
-    if (pendingSpace && out.length > 0) {
-      const prev = out[out.length - 1];
-      if (!isPunct(prev) && prev !== ':') out += ' ';
-    }
-    pendingSpace = false;
-    out += ch;
-    i++;
-  }
-  return out;
-}
-
 function hashBuffer(buf) {
   return createHash('sha256').update(buf).digest('hex').slice(0, 16);
 }
@@ -488,34 +424,116 @@ addText('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"
 ${[...pages.map(([path]) => path), '/workbench/'].map(path => `  <url><loc>${origin}${path}</loc></url>`).join('\n')}
 </urlset>`);
 
-// Package active workbench HTML, CSS, and JS assets referenced by docs/prototypes/index.html.
-// Legacy HTML pages (Home.html, HowItWorks.html, TryIt.html) are excluded, and tokens.css is
-// deduplicated via the /workbench/tokens.css -> /assets/tokens.css alias in handler.mjs.
+// Bundle runtime /workbench/ core CSS, deferred core JS, and lazy view/fixture chunks
+// with content-hashed immutable URLs. Legacy standalone prototype HTML files
+// (Home.html, HowItWorks.html, TryIt.html) are excluded from the Worker asset map and
+// handled via 308 redirects in handler.mjs.
 const protoDir = new URL('../docs/prototypes/', import.meta.url);
-const protoIndexUrl = new URL('index.html', protoDir);
-const mimeByExt = {
-  '.css': 'text/css',
-  '.js': 'text/javascript'
+const readProto = name => readFileSync(new URL(name, protoDir), 'utf8');
+
+const workbenchCoreCssFiles = [
+  'tokens.css',
+  'styles.css',
+  'workbench-views.css',
+  'workbench-layout.css',
+  'walkthrough-chrome.css',
+  'pr-workbench.css',
+  'workbench-controls.css',
+  'workbench-extensions.css',
+  'workbench-agent-rehearsal.css',
+  'interactive-readouts.css'
+];
+
+const workbenchCoreJsFiles = [
+  'cli-envelope.js',
+  'live-announcer.js',
+  'focus-manager.js',
+  'aria-state.js',
+  'keyboard-widgets.js',
+  'command-router.js',
+  'home-fixtures.js',
+  'hunk-patch-engine.js',
+  'hunk-selection.js',
+  'workbench-branches-history.js',
+  'workbench-controls.js',
+  'home-workbench.js',
+  'fixtures.js',
+  'repo-fixtures.js',
+  'shell-bus.js',
+  'shell-state-cache.js',
+  'resolver-receipt.js',
+  'action-log-controls.js',
+  'app.js',
+  'workbench-extensions.js'
+];
+
+const workbenchLazyChunks = {
+  'pr-workbench': [
+    'pr-fixtures.js',
+    'pr-workbench-comments.js',
+    'pr-workbench-cli.js',
+    'pr-workbench.js'
+  ],
+  'view-agent-ops': [
+    'view-agent-controls.js',
+    'view-agent-ops.js'
+  ],
+  'view-trust-hosted': [
+    'view-trust-hosted-controls.js',
+    'view-trust-hosted.js'
+  ],
+  'cli-drawer': [
+    'cli-drawer.js'
+  ],
+  'workbench-controls-cmds': [
+    'repo-doctor.js',
+    'workbench-controls-cmds.js'
+  ],
+  'repo-fixtures-auth-v2': [
+    'repo-fixtures-auth-v2.js'
+  ],
+  'repo-fixtures-core-sdk': [
+    'repo-fixtures-core-sdk.js'
+  ]
 };
-if (existsSync(protoIndexUrl)) {
-  const rawIndex = readFileSync(protoIndexUrl, 'utf8');
-  const referencedAssets = new Set();
-  for (const match of rawIndex.matchAll(/(?:href|src)=["'](?:\.\/)?([^"'#?]+\.(?:css|js))["']/g)) {
-    const assetName = match[1];
-    if (assetName.includes('://') || assetName.startsWith('/') || assetName.startsWith('..')) continue;
-    if (assetName === 'tokens.css') continue;
-    referencedAssets.add(assetName);
+if (existsSync(new URL('index.html', protoDir))) {
+  const coreCssRaw = workbenchCoreCssFiles
+    .map(name => readProto(name).replaceAll('@import "./tokens.css";', ''))
+    .join('\n');
+  const coreCssUrl = addStaticText(
+    '/workbench/workbench-core.css',
+    'text/css',
+    coreCssRaw,
+    workbenchAssetUrls
+  );
+
+  const chunkUrlMap = {};
+  for (const [chunkName, files] of Object.entries(workbenchLazyChunks)) {
+    const chunkRaw = files.map(name => `${readProto(name)}\n;`).join('\n');
+    chunkUrlMap[chunkName] = addStaticText(
+      `/workbench/chunks/${chunkName}.js`,
+      'text/javascript',
+      minifyJs(chunkRaw, `chunks/${chunkName}.js`),
+      workbenchAssetUrls
+    );
   }
-  for (const name of [...referencedAssets].sort()) {
-    const assetUrl = new URL(name, protoDir);
-    if (!existsSync(assetUrl)) continue;
-    const ext = name.slice(name.lastIndexOf('.'));
-    let content = readFileSync(assetUrl, 'utf8');
-    if (ext === '.css' && assetUrls.has('/assets/tokens.css')) {
-      content = content.replaceAll('@import "./tokens.css";', `@import "${assetUrls.get('/assets/tokens.css')}";`);
-    }
-    addStaticText(`/workbench/${name}`, mimeByExt[ext], content, workbenchAssetUrls);
-  }
+
+  const chunkLoaderSnippet = `(function(global){'use strict';var CHUNKS=${JSON.stringify(chunkUrlMap)};var inflight=Object.create(null);var loaded=Object.create(null);function loadChunk(name){if(loaded[name])return Promise.resolve();if(inflight[name])return inflight[name];var url=CHUNKS[name];if(!url)return Promise.resolve();inflight[name]=new Promise(function(resolve,reject){var s=document.createElement('script');s.src=url;s.async=true;s.onload=function(){loaded[name]=true;resolve();};s.onerror=function(){delete inflight[name];reject(new Error('Failed to load workbench chunk: '+name));};document.head.appendChild(s);});return inflight[name];}global.OrdWorkbenchLoader={chunks:CHUNKS,loadChunk:loadChunk,isLoaded:function(name){return Boolean(loaded[name]);}};})(window);\n`;
+
+  const coreJsRaw =
+    chunkLoaderSnippet + workbenchCoreJsFiles.map(name => `${readProto(name)}\n;`).join('\n');
+  const coreJsUrl = addStaticText(
+    '/workbench/workbench-core.js',
+    'text/javascript',
+    minifyJs(coreJsRaw, 'workbench-core.js'),
+    workbenchAssetUrls
+  );
+
+  const rawIndexHtml = readProto('index.html');
+  const stylesheetRe = /\s*<link\s+rel="stylesheet"\s+href="\.\/[^"]+\.css"\s*>/g;
+  const scriptRe = /\s*<script\s+src="\.\/[^"]+\.js"><\/script>/g;
+  let coreCssInserted = false;
+  let coreJsInserted = false;
 
   const workbenchTitle = 'Ordinality Workbench | Interactive browser walkthrough';
   const workbenchDescription =
@@ -541,22 +559,31 @@ if (existsSync(protoIndexUrl)) {
     `  <meta name="twitter:image" content="${origin}/assets/social.jpg">`,
     '  <meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">'
   ].join('\n');
-  let rewrittenIndex = rawIndex
-    .replace(/<title>[^<]*<\/title>/, workbenchHead)
-    .replace('</head>', `${buildWorkbenchJsonLd()}</head>`)
-    .replaceAll('href="index.html"', 'href="/workbench/"')
-    .replaceAll('href="index.html#', 'href="/workbench/#')
-    .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
-    .replaceAll('href="TryIt.html"', 'href="/try/"')
-    .replaceAll('href="./tokens.css"', `href="${assetUrls.get('/assets/tokens.css')}"`);
-  rewrittenIndex = rewriteAssetRefs(rewrittenIndex);
-  for (const [unhashed, fingerprinted] of workbenchAssetUrls) {
-    const name = unhashed.slice('/workbench/'.length);
-    rewrittenIndex = rewrittenIndex
-      .replaceAll(`href="./${name}"`, `href="${fingerprinted}"`)
-      .replaceAll(`src="./${name}"`, `src="${fingerprinted}"`);
+
+  const bundledHtml = rewriteAssetRefs(
+    rawIndexHtml
+      .replace(/<title>[^<]*<\/title>/, workbenchHead)
+      .replace('</head>', `${buildWorkbenchJsonLd()}</head>`)
+      .replaceAll('href="index.html"', 'href="/workbench/"')
+      .replaceAll('href="index.html#', 'href="/workbench/#')
+      .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
+      .replaceAll('href="TryIt.html"', 'href="/try/"')
+      .replace(stylesheetRe, () => {
+        if (coreCssInserted) return '';
+        coreCssInserted = true;
+        return `\n  <link rel="stylesheet" href="${coreCssUrl}">`;
+      })
+      .replace(scriptRe, () => {
+        if (coreJsInserted) return '';
+        coreJsInserted = true;
+        return `\n  <script src="${coreJsUrl}" defer></script>`;
+      })
+  );
+
+  if (!coreCssInserted || !coreJsInserted) {
+    throw new Error('Failed to rewrite workbench core stylesheet or script tags in docs/prototypes/index.html');
   }
-  addText('/workbench/', 'text/html', rewrittenIndex);
+  addText('/workbench/', 'text/html', bundledHtml);
 }
 
 const data = {
