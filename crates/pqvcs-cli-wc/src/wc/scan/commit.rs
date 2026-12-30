@@ -97,9 +97,10 @@ pub(super) fn record_scan_returning_context_with_batch(
                 published.sync_targeted()?;
             }
             idx.write_checkpoint(repo);
+            pqvcs_cli_core::commit_graph::CommitGraphCache::persist_view(repo, repo.store(), &view);
             report.op = op_ids.pop();
             state.save_with_delta(repo, state_delta.as_ref())?;
-            TreeStatsIndex::persist_entries(repo, &pending_tree_stats);
+            TreeStatsIndex::persist_records(repo, &pending_tree_stats);
             return Ok((report, state, snapshot_tree));
         }
 
@@ -121,7 +122,7 @@ pub(super) fn record_scan_returning_context_with_batch(
 
     if did_change || save_state {
         state.save_with_delta(repo, state_delta.as_ref())?;
-        TreeStatsIndex::persist_entries(repo, &pending_tree_stats);
+        TreeStatsIndex::persist_records(repo, &pending_tree_stats);
     }
     Ok((report, state, snapshot_tree))
 }
