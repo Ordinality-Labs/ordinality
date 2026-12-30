@@ -7,7 +7,7 @@
     "crates/pqvcs-build-firewall/src/policy.rs": 949,
     "crates/pqvcs-build-firewall/src/provenance.rs": 860,
     "crates/pqvcs-build-firewall/src/qualification.rs": 1162,
-    "crates/pqvcs-cli-agent/src/commands/agent.rs": 1420,
+    "crates/pqvcs-cli-agent/src/commands/agent.rs": 1376,
     "crates/pqvcs-cli-agent/src/commands/agent/close.rs": 978,
     "crates/pqvcs-cli-core/src/diagnostic.rs": 979,
     "crates/pqvcs-cli-core/src/error.rs": 842,
