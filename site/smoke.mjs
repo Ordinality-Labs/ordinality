@@ -161,22 +161,35 @@ for (const [path, expectedType, isHtml] of expectedRoutes) {
       `GET ${path}: unexpected noindex robots meta tag`
     );
     if (path === '/workbench/') {
+      assert.ok(
+        !/<title>[^<]*\(1280px\)[^<]*<\/title>/i.test(html),
+        'GET /workbench/: title must not include (1280px)'
+      );
       for (const expectedTag of [
         '<meta name="description" content="',
+        '<meta name="theme-color" content="#F8FAFC">',
         '<meta property="og:type" content="website">',
         '<meta property="og:site_name" content="Ordinality">',
         '<meta property="og:title" content="',
         '<meta property="og:description" content="',
+        '<meta name="twitter:card" content="summary_large_image">',
         'href="/workbench/"',
         'href="/workbench/#action-log"',
         'href="/workbench/#working-copy"',
       ]) {
         assert.ok(html.includes(expectedTag), `GET /workbench/: missing ${expectedTag}`);
       }
+      assert.match(html, /<meta name="description" content="[^"]+">/, 'GET /workbench/: missing meta description');
+      assert.match(html, /<meta property="og:title" content="[^"]+">/, 'GET /workbench/: missing og:title');
       assert.match(
         html,
         new RegExp(`<meta property="og:image" content="${origin}/assets/social\\.[0-9a-f]{16}\\.jpg">`),
         'GET /workbench/: missing fingerprinted og:image'
+      );
+      assert.match(
+        html,
+        new RegExp(`<meta name="twitter:image" content="${origin}/assets/social\\.[0-9a-f]{16}\\.jpg">`),
+        'GET /workbench/: missing fingerprinted twitter:image'
       );
       assert.ok(!html.includes('href="index.html"'), 'GET /workbench/: unrewritten href="index.html" found');
       assert.ok(!html.includes('href="index.html#'), 'GET /workbench/: unrewritten href="index.html# found');
