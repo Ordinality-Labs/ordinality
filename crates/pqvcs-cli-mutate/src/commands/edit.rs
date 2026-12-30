@@ -13,7 +13,7 @@ use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::store::ObjectStore;
 
 use super::integrate::{
-    dedup_preserving_order, descendants_of_target_cached, load_change, load_change_cached,
+    dedup_preserving_order, descendants_of_target_in_repo_cached, load_change, load_change_cached,
     replay_revision_with_cache, resolve_single, rev_prefix, topo_sort_cached,
 };
 use super::log::{device_key, RepoRevsetContext};
@@ -26,6 +26,7 @@ use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::revset;
 use crate::wc::tree::TreeCache;
+use pqvcs_cli_core::commit_graph::has_strict_descendants_for_repo;
 use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Arguments of `ord edit`.
@@ -90,6 +91,7 @@ pub fn edit(args: &EditArgs, ctx: &RunContext) -> Result<(), CliError> {
 /// (referenced by a branch, a tag, or at least one strict descendant in `view`)
 /// rather than being an unanchored leaf working-copy child.
 pub(crate) fn is_in_place_revision(
+    repo: &Repo,
     store: &dyn ObjectStore,
     view: &View,
     active_wc: &ObjectId,
@@ -99,9 +101,7 @@ pub(crate) fn is_in_place_revision(
     {
         return Ok(true);
     }
-    let mut changes = HashMap::new();
-    let descendants = descendants_of_target_cached(store, view, active_wc, &mut changes)?;
-    Ok(!descendants.is_empty())
+    has_strict_descendants_for_repo(repo, store, view, active_wc, None)
 }
 
 /// Refuses in-place editing of an immutable or protected revision matched by
@@ -180,7 +180,7 @@ pub(crate) fn stage_in_place_edit(
 
     let mut changes: HashMap<ObjectId, Change> = HashMap::new();
     let mut descendants =
-        descendants_of_target_cached(store, view, &plan.target_rev, &mut changes)?;
+        descendants_of_target_in_repo_cached(repo, store, view, &plan.target_rev, &mut changes)?;
     descendants.remove(active_wc);
 
     let mut rewritten: HashMap<ObjectId, ObjectId> =

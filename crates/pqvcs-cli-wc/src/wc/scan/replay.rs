@@ -9,8 +9,9 @@
 //! [`View`] in one atomic update.
 
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
+use pqvcs_cli_core::commit_graph::strict_descendants_for_repo;
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -80,7 +81,8 @@ pub(super) fn store_changed_view_with_replay(
         || view.tags().iter().any(|(_, tip)| tip == ws_rev);
 
     let mut changes: HashMap<ObjectId, Change> = HashMap::new();
-    let descendants = find_strict_descendants(scan_store, view, ws_rev, old_rev, &mut changes)?;
+    let descendants =
+        find_strict_descendants(repo, scan_store, view, ws_rev, old_rev, &mut changes)?;
 
     // Leaf-@ fast path: no strict descendants and no attached branch/tag tips.
     if descendants.is_empty() && !has_ref_at_ws {
@@ -162,78 +164,20 @@ pub(super) fn store_changed_view_with_replay(
     })
 }
 
-/// Finds all strict descendants of `ws_rev` reachable from `view` without
-/// scanning history when every reachability root is `ws_rev` or one of
-/// `old_rev.parents`.
+/// Finds all strict descendants of `ws_rev` reachable from `view` using the
+/// shared generation-pruned commit-graph cache without mutating disk state.
 fn find_strict_descendants(
+    repo: &Repo,
     store: &dyn ObjectStore,
     view: &View,
     ws_rev: &ObjectId,
     old_rev: &Change,
     changes: &mut HashMap<ObjectId, Change>,
 ) -> Result<HashSet<ObjectId>, CliError> {
-    let mut stop_set: HashSet<ObjectId> = old_rev.parents.iter().cloned().collect();
-    stop_set.insert(ws_rev.clone());
-
-    let mut queue: VecDeque<ObjectId> = VecDeque::new();
-    let mut visited: HashSet<ObjectId> = HashSet::new();
-
-    for (_, root) in view.all_working_copies() {
-        if !stop_set.contains(root) && visited.insert(root.clone()) {
-            queue.push_back(root.clone());
-        }
-    }
-    for (_, root) in view.branches() {
-        if !stop_set.contains(root) && visited.insert(root.clone()) {
-            queue.push_back(root.clone());
-        }
-    }
-    for (_, root) in view.tags() {
-        if !stop_set.contains(root) && visited.insert(root.clone()) {
-            queue.push_back(root.clone());
-        }
-    }
-
-    if queue.is_empty() {
-        return Ok(HashSet::new());
-    }
-
-    let mut children: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
-    let mut reached_ws = false;
-
-    while let Some(cur) = queue.pop_front() {
-        let parents = load_change_cached(store, &cur, changes)?.parents.clone();
-        for parent in parents {
-            children
-                .entry(parent.clone())
-                .or_default()
-                .push(cur.clone());
-            if &parent == ws_rev {
-                reached_ws = true;
-                continue;
-            }
-            if !stop_set.contains(&parent) && visited.insert(parent.clone()) {
-                queue.push_back(parent);
-            }
-        }
-    }
-
-    if !reached_ws {
-        return Ok(HashSet::new());
-    }
-
-    let mut out = HashSet::new();
-    let mut desc_queue = VecDeque::from([ws_rev.clone()]);
-    while let Some(cur) = desc_queue.pop_front() {
-        if let Some(kids) = children.get(&cur) {
-            for kid in kids {
-                if out.insert(kid.clone()) {
-                    desc_queue.push_back(kid.clone());
-                }
-            }
-        }
-    }
-    Ok(out)
+    changes
+        .entry(ws_rev.clone())
+        .or_insert_with(|| old_rev.clone());
+    strict_descendants_for_repo(repo, store, view, ws_rev, Some(changes))
 }
 
 fn load_change(store: &dyn ObjectStore, id: &ObjectId) -> Result<Change, CliError> {
