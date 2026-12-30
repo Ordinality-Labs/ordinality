@@ -293,7 +293,7 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{parse_todo_plan, rev_prefix, CliError, ObjectId, TodoStep};
     use pqvcs_kernel::hash::HashAlgorithm;
 
     fn fake_rev(label: &[u8]) -> ObjectId {

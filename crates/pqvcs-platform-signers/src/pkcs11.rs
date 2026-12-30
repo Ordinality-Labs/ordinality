@@ -760,7 +760,7 @@ mod pool_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::parse_slot_id;
 
     #[test]
     fn parse_slot_id_accepts_decimal_and_hex() {
