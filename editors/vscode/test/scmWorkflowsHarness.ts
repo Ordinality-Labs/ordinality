@@ -150,6 +150,7 @@ export function createVscodeHarness({
   }> = [];
   const clipboardWrites: string[] = [];
   const activeEditorListeners: Array<(editor: unknown) => void> = [];
+  const visibleEditorsListeners: Array<(editors: unknown[]) => void> = [];
   const selectionListeners: Array<(event: { textEditor: unknown }) => void> = [];
   const saveListeners: Array<(doc: unknown) => void> = [];
   const closeListeners: Array<(doc: unknown) => void> = [];
@@ -312,6 +313,17 @@ export function createVscodeHarness({
         activeEditorListeners.push(listener);
         return { dispose() {} };
       },
+      onDidChangeVisibleTextEditors: (listener: (editors: unknown[]) => void) => {
+        visibleEditorsListeners.push(listener);
+        return {
+          dispose() {
+            const idx = visibleEditorsListeners.indexOf(listener);
+            if (idx >= 0) {
+              visibleEditorsListeners.splice(idx, 1);
+            }
+          },
+        };
+      },
       onDidChangeTextEditorSelection: (
         listener: (event: { textEditor: unknown }) => void
       ) => {
@@ -416,6 +428,12 @@ export function createVscodeHarness({
     },
     queueQuickPicks(...vals: QuickPickResponse[]) {
       nextQuickPickResponses.push(...vals);
+    },
+    emitVisibleEditorsChange(editors: unknown[]) {
+      vscodeMock.window.visibleTextEditors = editors;
+      for (const l of [...visibleEditorsListeners]) {
+        l(editors);
+      }
     },
     emitSelectionChange(editor: unknown) {
       for (const l of selectionListeners) {
