@@ -24,6 +24,11 @@ class CiScopeWorkflowActionsMixin:
             "helm lint",
             "helm template",
             "docs/prototypes/run_browser_tests.py",
+            "windows_ord_tui",
+            "macos_ord_tui",
+            "windows_vscode_extension",
+            "macos_vscode_extension",
+            "scripts/build-appliance-binaries.sh",
         ):
             self.assertIn(
                 token,
@@ -69,7 +74,14 @@ class CiScopeWorkflowActionsMixin:
         ):
             self.assertNotIn("cache_pruning", job_if_line(gated_job))
 
+        for ord_tui_job in ("windows_ord_tui", "macos_ord_tui"):
+            self.assertIn("needs.scope.outputs.ord_tui == 'true'", job_if_line(ord_tui_job))
+
+        for vscode_job in ("windows_vscode_extension", "macos_vscode_extension"):
+            self.assertIn("needs.scope.outputs.vscode_extension == 'true'", job_if_line(vscode_job))
+
         self.assertIn("python3 docs/prototypes/run_browser_tests.py", check_yml)
         self.assertIn("helm lint deploy/helm/ordinality-appliance", check_yml)
         self.assertIn("scripts/fetch-release-binary.sh", scope_sh)
+        self.assertIn("scripts/build-appliance-binaries.sh", scope_sh)
         self.assertIn("deploy/helm/*", scope_sh)
