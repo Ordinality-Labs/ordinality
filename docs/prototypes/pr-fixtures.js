@@ -2,7 +2,7 @@
  * Keyed by all 3 shell repository IDs (`my-team/app-repo@main`,
  * `my-team/app-repo@feat/auth-v2`, `my-team/core-sdk@main`) with multi-forge
  * GitHub (gh) and GitLab (glab) stacked PR/MR workflows, CI check runs,
- * `.ocp` proof bundles, and read-only `ord rehearse pr` merge rehearsal output.
+ * `.ocp` proof bundles, and read-only `ord pr view` merge rehearsal output.
  */
 (function (global) {
   'use strict';
