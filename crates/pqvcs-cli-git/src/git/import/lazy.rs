@@ -59,7 +59,7 @@ impl<'a> LazyCatFile<'a> {
 ///
 /// Fails fast with actionable recovery guidance naming the remote and missing
 /// object count when offline or when the fetch fails.
-pub fn fetch_promisor_objects_batched(
+pub(crate) fn fetch_promisor_objects_batched(
     git: &Git,
     cfg: &GitConfig,
     oids: &[pqvcs_kernel::git::GitId],
