@@ -201,7 +201,7 @@ pub fn substitute_placeholders(token: &str, replacements: &[(&str, &OsStr)]) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{detect_installed_preset, fs, write_private_file, TempToolDir};
 
     #[test]
     fn detect_installed_preset_finds_executable_preset_on_path() {
