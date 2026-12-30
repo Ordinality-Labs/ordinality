@@ -134,9 +134,8 @@ pub(super) fn save_dry_run(
         let res_cache =
             pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled(repo.dir(), false);
         let staged = stage_amend_with_replay(
+            &repo,
             &overlay,
-            repo.config().hash,
-            repo.workspace_name().as_bytes(),
             &view,
             &working_copy_rev,
             &prev_rev,
