@@ -750,6 +750,9 @@ impl WorktreeResolver {
             let Ok(comp_str) = std::str::from_utf8(comp) else {
                 return Err(DirError::Blocked);
             };
+            if comp_str.ends_with(['.', ' ']) {
+                return Err(DirError::Missing);
+            }
             let mut next_key = Vec::with_capacity(
                 current_key
                     .len()
@@ -822,6 +825,9 @@ impl WorktreeResolver {
         let Ok(leaf_str) = std::str::from_utf8(leaf) else {
             return SafeStat::InvalidPath;
         };
+        if leaf_str.ends_with(['.', ' ']) {
+            return SafeStat::NotFound;
+        }
         let (parent_key, parent_path) = match self.ensure_ancestor_dir_non_unix(ancestors) {
             Ok(dir) => dir,
             Err(DirError::Missing) => return SafeStat::NotFound,
@@ -865,6 +871,9 @@ impl WorktreeResolver {
         let Ok(leaf_str) = std::str::from_utf8(leaf) else {
             return SafeOpen::InvalidPath;
         };
+        if leaf_str.ends_with(['.', ' ']) {
+            return SafeOpen::NotFound;
+        }
         let (parent_key, parent_path) = match self.ensure_ancestor_dir_non_unix(ancestors) {
             Ok(dir) => dir,
             Err(DirError::Missing) => return SafeOpen::NotFound,
@@ -913,7 +922,7 @@ impl WorktreeResolver {
 
 /// Validates and splits a Git `/`-separated relative path into `(ancestors, leaf)`.
 /// Rejects empty paths, leading/trailing/empty segments, `.`, `..`, NUL bytes,
-/// and (on non-Unix) non-UTF-8, trailing `.` / ` `, or non-normal `Path` components.
+/// and (on non-Unix) non-UTF-8 or non-normal `Path` components.
 fn split_validated_components(rel_path: &[u8]) -> Option<(Vec<&[u8]>, &[u8])> {
     if rel_path.is_empty() || rel_path.contains(&0) {
         return None;
@@ -926,9 +935,6 @@ fn split_validated_components(rel_path: &[u8]) -> Option<(Vec<&[u8]>, &[u8])> {
         #[cfg(not(unix))]
         {
             let text = std::str::from_utf8(segment).ok()?;
-            if text.ends_with(['.', ' ']) {
-                return None;
-            }
             let mut comps = Path::new(text).components();
             match (comps.next(), comps.next()) {
                 (Some(std::path::Component::Normal(_)), None) => {}
