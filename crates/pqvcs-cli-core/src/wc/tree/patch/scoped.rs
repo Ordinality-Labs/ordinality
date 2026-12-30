@@ -23,17 +23,6 @@ fn path_under(path: &[u8], prefix: &[u8]) -> bool {
             .is_some_and(|rest| rest.is_empty() || rest.first() == Some(&b'/'))
 }
 
-fn folded_path_key(folding: NameFolding, path: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(path.len());
-    for (i, comp) in path.split(|&b| b == b'/').enumerate() {
-        if i > 0 {
-            out.push(b'/');
-        }
-        out.extend_from_slice(&folding.key(comp));
-    }
-    out
-}
-
 fn classify_scoped_path(
     path: &[u8],
     path_scope: &[Vec<u8>],
@@ -41,7 +30,7 @@ fn classify_scoped_path(
     folding: NameFolding,
 ) -> ScopedPathMatch {
     if folding.any() {
-        let folded = folded_path_key(folding, path);
+        let folded = folding.path_key(path);
         let mut ancestor = false;
         for scope in scope_folded {
             if path_under(&folded, scope) {
@@ -115,10 +104,7 @@ impl TreeCache<'_> {
         budget: &mut TreeBudget,
     ) -> Result<(), CliError> {
         let scope_folded: Vec<Vec<u8>> = if folding.any() {
-            path_scope
-                .iter()
-                .map(|p| folded_path_key(folding, p))
-                .collect()
+            path_scope.iter().map(|p| folding.path_key(p)).collect()
         } else {
             Vec::new()
         };
