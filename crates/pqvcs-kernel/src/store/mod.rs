@@ -370,7 +370,7 @@ pub fn worker_budget(max_workers: usize) -> usize {
 
 /// Returns the bounded parallel worker count for this host.
 #[doc(hidden)]
-pub fn available_parallel_workers() -> usize {
+pub(crate) fn available_parallel_workers() -> usize {
     worker_budget(MAX_PARALLEL_WORKERS)
 }
 
