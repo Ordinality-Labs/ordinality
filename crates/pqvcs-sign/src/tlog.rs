@@ -488,6 +488,31 @@ fn verify_checkpoint_uncached(
     })
 }
 
+/// Verifies a `ordinality.tlog-proof.v1` or `ordinality.rekor-proof.v1` JSON
+/// document offline over raw statement bytes without decoding a `.pqsig` envelope.
+pub(crate) fn verify_tlog_proof_json_for_statement(
+    text: &str,
+    statement_bytes: &[u8],
+    statement_id: &ObjectId,
+    pinned_log_key: Option<&KeyId>,
+    pinned_root_hex: Option<&str>,
+) -> Result<VerifiedTlogProof, ToolError> {
+    let mode = if pinned_log_key.is_some() || pinned_root_hex.is_some() {
+        TlogTrustMode::RequirePinnedAnchor
+    } else {
+        TlogTrustMode::AllowUnpinnedOnlineSubmission
+    };
+    verify_tlog_proof_json_inner(
+        text,
+        statement_bytes,
+        statement_id,
+        pinned_log_key,
+        pinned_root_hex,
+        mode,
+        None,
+    )
+}
+
 fn verify_tlog_proof_json_with_mode(
     text: &str,
     sig_bytes: &[u8],
@@ -811,29 +836,4 @@ pub fn render_tlog_proof_json(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{verify_tlog_proof_file, verify_tlog_proof_json, Path};
-
-    #[test]
-    fn offline_tlog_verification_requires_pinned_trust_anchor() {
-        let err = verify_tlog_proof_json("{}", b"", None, None).unwrap_err();
-        assert_eq!(err.stable_kind(), "tlog_verification_failed");
-        assert!(err.to_string().contains("pinned trust anchor"), "{err}");
-
-        let err_empty = verify_tlog_proof_json("{}", b"", None, Some("")).unwrap_err();
-        assert_eq!(err_empty.stable_kind(), "tlog_verification_failed");
-        assert!(err_empty.to_string().contains("--tlog-root"), "{err_empty}");
-
-        let err_ws = verify_tlog_proof_json("{}", b"", None, Some("   \t\n")).unwrap_err();
-        assert_eq!(err_ws.stable_kind(), "tlog_verification_failed");
-        assert!(err_ws.to_string().contains("--tlog-root"), "{err_ws}");
-
-        let err_file = verify_tlog_proof_file(Path::new("/nonexistent.tlog.json"), b"", None, None)
-            .unwrap_err();
-        assert_eq!(err_file.stable_kind(), "tlog_verification_failed");
-        assert!(
-            err_file.to_string().contains("pinned trust anchor"),
-            "{err_file}"
-        );
-    }
-}
+mod tests;
