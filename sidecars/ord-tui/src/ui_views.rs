@@ -1,24 +1,23 @@
 //! Per-tab pane renderers for `ord-tui`.
 
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{ListItem, Paragraph, Wrap};
+use ratatui::widgets::ListItem;
 use ratatui::Frame;
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::short_id;
 use crate::sanitize::sanitize_display;
-use crate::ui::{format_list_title, pane_block, record_split_panes, render_tab_list};
-use crate::ui_diff::{build_code_paragraph, code_view_mode_indicator, style_patch_lines};
+use crate::ui::{
+    format_list_title, pane_block, record_split_panes, render_scrollable_code_paragraph,
+    render_scrollable_paragraph, render_tab_list, split_detail_panes,
+};
+use crate::ui_diff::{code_view_mode_indicator, style_patch_lines};
 pub(crate) use crate::ui_oplog::render_oplog;
 
 pub(crate) fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let panes = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
-        .split(area);
-    record_split_panes(app, panes[0], Some(panes[1]));
+    let panes = split_detail_panes(app, area, 45);
 
     let filtered = app.filtered_status_indices();
     let filter = app.filter_for(Tab::Status);
@@ -140,22 +139,19 @@ pub(crate) fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
         }
     }
 
-    let detail = Paragraph::new(lines)
-        .block(pane_block(
-            " Repository Summary ",
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.status_scroll, 0));
-    frame.render_widget(detail, panes[1]);
+    render_scrollable_paragraph(
+        frame,
+        panes[1],
+        " Repository Summary ",
+        lines,
+        app.status_scroll,
+        app.focused_pane == PaneFocus::Right,
+        true,
+    );
 }
 
 pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let panes = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
-        .split(area);
-    record_split_panes(app, panes[0], Some(panes[1]));
+    let panes = split_detail_panes(app, area, 60);
 
     let filtered = app.filtered_log_indices();
     let filter = app.filter_for(Tab::Log);
@@ -271,22 +267,19 @@ pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
         detail_lines.push(Line::from("No revisions found."));
     }
 
-    let detail = Paragraph::new(detail_lines)
-        .block(pane_block(
-            " Revision Details ",
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.log_scroll, 0));
-    frame.render_widget(detail, panes[1]);
+    render_scrollable_paragraph(
+        frame,
+        panes[1],
+        " Revision Details ",
+        detail_lines,
+        app.log_scroll,
+        app.focused_pane == PaneFocus::Right,
+        true,
+    );
 }
 
 pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let panes = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(30), Constraint::Percentage(70)])
-        .split(area);
-    record_split_panes(app, panes[0], Some(panes[1]));
+    let panes = split_detail_panes(app, area, 30);
 
     let filtered = app.filtered_diff_indices();
     let filter = app.filter_for(Tab::Diff);
@@ -353,22 +346,19 @@ pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
     let mode = code_view_mode_indicator(app.wrap_code, app.diff_hscroll);
     let patch_title = format!(" Unified Patch{mode} (Tab: focus, {{/}}: hunk, h/l: pan, W: wrap) ");
-    let patch = build_code_paragraph(
+    render_scrollable_code_paragraph(
+        frame,
+        panes[1],
+        patch_title,
         patch_lines,
-        pane_block(patch_title, app.focused_pane == PaneFocus::Right),
-        app.diff_scroll,
-        app.diff_hscroll,
+        (app.diff_scroll, app.diff_hscroll),
+        app.focused_pane == PaneFocus::Right,
         app.wrap_code,
     );
-    frame.render_widget(patch, panes[1]);
 }
 
 pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let panes = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(28), Constraint::Percentage(72)])
-        .split(area);
-    record_split_panes(app, panes[0], Some(panes[1]));
+    let panes = split_detail_panes(app, area, 28);
 
     let filtered = app.filtered_blame_file_indices();
     let filter = app.filter_for(Tab::Blame);
@@ -439,14 +429,15 @@ pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
             sanitize_display(&app.blame.path)
         }
     );
-    let blame_view = build_code_paragraph(
+    render_scrollable_code_paragraph(
+        frame,
+        panes[1],
+        blame_title,
         blame_lines,
-        pane_block(blame_title, app.focused_pane == PaneFocus::Right),
-        app.blame_scroll,
-        app.blame_hscroll,
+        (app.blame_scroll, app.blame_hscroll),
+        app.focused_pane == PaneFocus::Right,
         app.wrap_code,
     );
-    frame.render_widget(blame_view, panes[1]);
 }
 
 pub(crate) fn render_evolog(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -521,11 +512,7 @@ pub(crate) fn render_evolog(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 pub(crate) fn render_agents(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let panes = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
-        .split(area);
-    record_split_panes(app, panes[0], Some(panes[1]));
+    let panes = split_detail_panes(app, area, 48);
 
     let filtered = app.filtered_agent_indices();
     let filter = app.filter_for(Tab::Agents);
@@ -636,22 +623,19 @@ pub(crate) fn render_agents(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         " Agent Run Details "
     };
-    let detail = Paragraph::new(detail_lines)
-        .block(pane_block(
-            detail_title,
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.agent_scroll, 0));
-    frame.render_widget(detail, panes[1]);
+    render_scrollable_paragraph(
+        frame,
+        panes[1],
+        detail_title,
+        detail_lines,
+        app.agent_scroll,
+        app.focused_pane == PaneFocus::Right,
+        true,
+    );
 }
 
 pub(crate) fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let panes = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(area);
-    record_split_panes(app, panes[0], Some(panes[1]));
+    let panes = split_detail_panes(app, area, 50);
 
     let mut verify_lines = Vec::new();
     if let Some(v) = &app.verify {
@@ -723,14 +707,15 @@ pub(crate) fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rec
         verify_lines.push(Line::from("Inspecting proof bundle..."));
     }
 
-    let proof_widget = Paragraph::new(verify_lines)
-        .block(pane_block(
-            " Proof & Offline Verification ",
-            app.focused_pane == PaneFocus::Left,
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.proof_scroll, 0));
-    frame.render_widget(proof_widget, panes[0]);
+    render_scrollable_paragraph(
+        frame,
+        panes[0],
+        " Proof & Offline Verification ",
+        verify_lines,
+        app.proof_scroll,
+        app.focused_pane == PaneFocus::Left,
+        true,
+    );
 
     let mut wave_lines = Vec::new();
     if let Some(plan) = &app.rehearse {
@@ -812,12 +797,13 @@ pub(crate) fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rec
         wave_lines.push(Line::from("No M9a rehearsal waves loaded."));
     }
 
-    let waves_widget = Paragraph::new(wave_lines)
-        .block(pane_block(
-            " M9a Rehearsal Waves ",
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.waves_scroll, 0));
-    frame.render_widget(waves_widget, panes[1]);
+    render_scrollable_paragraph(
+        frame,
+        panes[1],
+        " M9a Rehearsal Waves ",
+        wave_lines,
+        app.waves_scroll,
+        app.focused_pane == PaneFocus::Right,
+        true,
+    );
 }
