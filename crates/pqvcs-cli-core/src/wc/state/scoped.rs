@@ -31,17 +31,6 @@ fn path_under(path: &[u8], prefix: &[u8]) -> bool {
             .is_some_and(|rest| rest.is_empty() || rest.first() == Some(&b'/'))
 }
 
-fn folded_path_key(folding: NameFolding, path: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(path.len());
-    for (i, comp) in path.split(|&b| b == b'/').enumerate() {
-        if i > 0 {
-            out.push(b'/');
-        }
-        out.extend_from_slice(&folding.key(comp));
-    }
-    out
-}
-
 fn matches_scoped_record(
     path: &[u8],
     code: u64,
@@ -50,7 +39,7 @@ fn matches_scoped_record(
     folding: NameFolding,
 ) -> bool {
     if folding.any() {
-        let folded = folded_path_key(folding, path);
+        let folded = folding.path_key(path);
         scope_folded
             .iter()
             .any(|scope| path_under(&folded, scope) || (code == 2 && path_under(scope, &folded)))
@@ -102,10 +91,7 @@ impl WcState {
         };
         let canonical = decode_wc_state_bytes(&disk_bytes).map_err(|e| e.into_cli_error(file))?;
         let scope_folded: Vec<Vec<u8>> = if folding.any() {
-            path_scope
-                .iter()
-                .map(|p| folded_path_key(folding, p))
-                .collect()
+            path_scope.iter().map(|p| folding.path_key(p)).collect()
         } else {
             Vec::new()
         };
