@@ -15,10 +15,12 @@ try:
     from scripts.automation.harness_helpers import write_executable
     from scripts.automation.prune_gha_backoff_boundary_test import PruneGhaBackoffBoundaryMixin
     from scripts.automation.prune_gha_buildkit_test import PruneGhaBuildkitMixin
+    from scripts.automation.prune_gha_sccache_test import PruneGhaSccacheMixin
 except ModuleNotFoundError:
     from harness_helpers import write_executable
     from prune_gha_backoff_boundary_test import PruneGhaBackoffBoundaryMixin
     from prune_gha_buildkit_test import PruneGhaBuildkitMixin
+    from prune_gha_sccache_test import PruneGhaSccacheMixin
 
 from scripts import prune_gha_api as _prune_gha_api
 from scripts import prune_gha_target_caches as _prune_gha_target_caches
@@ -28,7 +30,7 @@ SCRIPT = ROOT / "scripts" / "prune-gha-target-caches.py"
 def _load_prune_gha_module():
     return _prune_gha_target_caches
 
-class PruneGhaTargetCachesTest(PruneGhaBackoffBoundaryMixin, PruneGhaBuildkitMixin, unittest.TestCase):
+class PruneGhaTargetCachesTest(PruneGhaBackoffBoundaryMixin, PruneGhaBuildkitMixin, PruneGhaSccacheMixin, unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -748,29 +750,6 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
         self.assertIn("family=cargo-registry-packed: keeping 3 (", live.stdout)
         self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"8201", "8211", "8221"})
-
-    def test_sccache_classification_budget_eviction_and_pr_cleanup(self) -> None:
-        mod, mib = _load_prune_gha_module(), 1024 * 1024
-        self.assertEqual(mod.classify_cache_key("sccache/a/b/obj1"), ("sccache-gha", "sccache/"))
-        for tool in ("sccache-Linux-X64-0.21.0", "sccache-Windows-X64-0.21.0", "sccache-macOS-ARM64-0.21.0"):
-            self.assertIsNone(mod.classify_cache_key(tool), tool)
-        caches = [
-            self._cache_entry(9001, "refs/heads/main", "sccache/expired", "2026-12-10T00:00:00Z", "2026-12-10T00:00:00Z", 4 * mib),
-            self._cache_entry(9002, "refs/heads/main", "sccache/lru", "2026-12-22T00:00:00Z", "2026-12-22T01:00:00Z", 4 * mib),
-            self._cache_entry(9003, "refs/heads/main", "sccache/mru", "2026-12-21T00:00:00Z", "2026-12-23T06:00:00Z", 4 * mib),
-            self._cache_entry(9004, "refs/heads/main", "sccache-macOS-ARM64-0.21.0", "2026-11-01T00:00:00Z", "2026-11-01T00:00:00Z", 20 * mib),
-            self._cache_entry(9005, "refs/pull/1885/merge", "sccache/pr-closed", "2026-12-23T11:00:00Z", "2026-12-23T11:00:00Z", 4 * mib),
-            self._cache_entry(9006, "refs/pull/1887/merge", "sccache/pr-open", "2026-12-23T11:55:00Z", "2026-12-23T11:55:00Z", 4 * mib),
-            self._cache_entry(9007, "refs/pull/1887/merge", "cargo-nextest-Linux-X64-0.9.152", "2026-12-23T11:55:00Z", "2026-12-23T11:55:00Z", 10 * mib),
-        ]
-        env, deleted_log = self.make_gh_stub(caches, pr_states={1885: "closed", 1887: "open"})
-        self.assertEqual(self.run_script(env, "--sccache-max-mib", "-1").returncode, 2)
-        self.assertEqual((self.run_script(env, "--sccache-max-mib", "0", "--now", "2026-12-23T12:00:00Z").returncode, set(deleted_log.read_text(encoding="utf-8").splitlines())), (0, {"9001", "9005", "9006"}))
-        deleted_log.write_text("", encoding="utf-8")
-        proc = self.run_script(env, "--sccache-max-mib", "5", "--now", "2026-12-23T12:00:00Z")
-        self.assertEqual((proc.returncode, set(deleted_log.read_text(encoding="utf-8").splitlines())), (0, {"9001", "9002", "9005", "9006"}), proc.stdout + proc.stderr)
-        default_env, default_deleted = self.make_gh_stub([self._cache_entry(9101, "refs/heads/main", "sccache/old", "2026-12-22T00:00:00Z", "2026-12-22T01:00:00Z", 300 * mib), self._cache_entry(9102, "refs/heads/main", "sccache/new", "2026-12-22T02:00:00Z", "2026-12-23T06:00:00Z", 300 * mib)])
-        self.assertEqual((self.run_script(default_env, "--now", "2026-12-23T12:00:00Z").returncode, set(default_deleted.read_text(encoding="utf-8").splitlines())), (0, {"9101"}))
 
     def test_classify_and_prune_sentry_sidecar_caches(self) -> None:
         mod = _load_prune_gha_module()
