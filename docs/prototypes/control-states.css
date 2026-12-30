@@ -53,8 +53,15 @@
 }
 
 .btn:focus-visible,
+.btn.outline:focus-visible,
+.snippet .copy:focus-visible,
+.sandbox-btn.primary:focus-visible,
+.sandbox-btn.outline:focus-visible,
+.commands button:focus-visible,
+.switch button:focus-visible,
+.system-picker button:focus-visible,
 :is(
-  .btn-primary, .btn.outline, .btn-sm, .btn-xs, .btn-full, .btn-confirm, .btn-ghost, .btn-outline,
+  .btn-primary, .btn-sm, .btn-xs, .btn-full, .btn-confirm, .btn-ghost, .btn-outline,
   .btn-hunk, .btn-hunk-revert, .btn-hunk-stage, .btn-graph-cmd, .btn-patch-cmd, .btn-patch-cmd-primary,
   .al-btn-primary, .command-run-btn, .doctor-toggle-btn, .doctor-cmd-btn, .workspace-selector-btn,
   .workspace-switch-btn, .reset-repo-btn, .pr-checks-summary-btn, .pr-line-comment-btn,
@@ -65,8 +72,7 @@
   .receipt-row-btn, .hunk-nav-btn, .header-toggle-btn, .drift-toggle-btn, .patch-shelf-toggle,
   .patch-shelf-name-btn, .wc-branches-toggle, .hiw-detail-toggle, .hosted-client-toggle,
   .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
-  .json-field-btn, .snippet .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.primary,
-  .sandbox-btn.outline, .commands button, .switch button, .system-picker button
+  .json-field-btn, .export-csv-btn, .run-cmd-btn, .sandbox-btn
 ):focus-visible {
   outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--cobalt, #2151DA));
   outline-offset: var(--focus-ring-offset, 2px);
