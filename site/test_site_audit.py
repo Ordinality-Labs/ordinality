@@ -30,6 +30,10 @@ class SiteAuditTests(unittest.TestCase):
         tokens_copy = root / "docs" / "prototypes" / "tokens.css"
         tokens_copy.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / "tokens.css", tokens_copy)
+        wb_layout_copy = root / "docs" / "prototypes" / "workbench-layout.css"
+        shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / "workbench-layout.css", wb_layout_copy)
+        wb_ext_copy = root / "docs" / "prototypes" / "workbench-extensions.css"
+        shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / "workbench-extensions.css", wb_ext_copy)
         return site_copy, summary_copy
 
     def test_rejects_false_1_0_claim_and_stale_commit_hash(self) -> None:
@@ -98,6 +102,21 @@ class SiteAuditTests(unittest.TestCase):
             errors = site_audit.audit_mobile_css(site_copy)
             self.assertTrue(any("overriding narrow mobile navigation" in e for e in errors))
 
+    def test_rejects_workbench_mobile_css_missing_file_tree_height_reservation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            wb_css = site_copy.parent / "docs" / "prototypes" / "workbench-extensions.css"
+            text = wb_css.read_text(encoding="utf-8")
+            wb_css.write_text(
+                text + "\n@media (max-width: 960px) { .file-tree-panel { height: auto; min-height: auto; } }\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any("missing explicit height reservation for .file-tree-panel" in e for e in errors),
+                errors,
+            )
+
     def test_rejects_unwrapped_try_output_head(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
@@ -148,11 +167,40 @@ class SiteAuditTests(unittest.TestCase):
             site_copy, _ = self._copy_site(tmp)
             try_html = site_copy / "try.html"
             try_html.write_text(
-                try_html.read_text(encoding="utf-8").replace("brew install ordinality", ""),
+                try_html.read_text(encoding="utf-8").replace("scripts/install-ord.sh", ""),
                 encoding="utf-8",
             )
             errors = site_audit.audit_install_parity(site_copy)
-            self.assertTrue(any("Homebrew install command" in e for e in errors))
+            self.assertTrue(any("POSIX collision-aware installer script" in e for e in errors), errors)
+
+    def test_rejects_preview_homebrew_snippet_and_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            try_html = site_copy / "try.html"
+            try_html.write_text(
+                try_html.read_text(encoding="utf-8")
+                + "\n<pre><code>brew tap Ordinality-Labs/tap\nbrew install ordinality</code></pre>\n",
+                encoding="utf-8",
+            )
+            build_mjs = site_copy / "build.mjs"
+            build_mjs.write_text(
+                build_mjs.read_text(encoding="utf-8").replace("installers, container", "Homebrew, container"),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_install_parity(site_copy)
+            self.assertTrue(any("copyable Homebrew commands" in e for e in errors), errors)
+            self.assertTrue(any("must not advertise Homebrew" in e for e in errors), errors)
+
+    def test_rejects_unqualified_homebrew_mention_in_try_page(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            try_html = site_copy / "try.html"
+            try_html.write_text(
+                try_html.read_text(encoding="utf-8").replace("numbered stable releases", "releases"),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_install_parity(site_copy)
+            self.assertTrue(any("scoped to numbered stable releases" in e for e in errors), errors)
 
     def test_tablist_aria_passes_on_repo(self) -> None:
         errors = site_audit.audit_tablist_aria(site_audit.SITE_DIR)
@@ -205,6 +253,203 @@ class SiteAuditTests(unittest.TestCase):
             errors = site_audit.audit_tablist_aria(site_copy)
             self.assertTrue(any('aria-controls="missing-panel"' in e for e in errors), errors)
             self.assertTrue(any('aria-labelledby="missing-tab"' in e for e in errors), errors)
+
+    def test_cli_fixtures_and_scopes_passes_on_repo(self) -> None:
+        errors = site_audit.audit_cli_fixtures_and_scopes(site_audit.SITE_DIR)
+        self.assertEqual(errors, [])
+
+    def test_rejects_invalid_proof_warrant_and_protect_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            js_path = site_copy / "site.js"
+            text = js_path.read_text(encoding="utf-8")
+            text = text.replace(
+                "Usage: ord proof warrant (--run <RUN_ID> | --latest) --output <PATH>",
+                "Usage: ord proof warrant --run <full-run-id> --allow <glob> --out allowed.acw",
+                1,
+            ).replace(
+                "Usage: ord proof protect <PROOF> --descriptor <PATH> --reconciliation <PATH> --evaluation-time <MS> --trust-anchors <PATH> --output <PATH>",
+                "Usage: ord proof protect --bundle change.ocp --out protected.ocp",
+                1,
+            )
+            js_path.write_text(text, encoding="utf-8")
+            errors = site_audit.audit_cli_fixtures_and_scopes(site_copy)
+            self.assertTrue(any("proof-warrant fixture uses nonexistent --allow" in e for e in errors), errors)
+            self.assertTrue(any("proof-warrant fixture uses nonexistent --out" in e for e in errors), errors)
+            self.assertTrue(any("proof-protect fixture uses nonexistent --bundle" in e for e in errors), errors)
+            self.assertTrue(any("proof-protect fixture uses nonexistent --out" in e for e in errors), errors)
+
+    def test_rejects_restore_head_default_source_and_required_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            js_path = site_copy / "site.js"
+            text = js_path.read_text(encoding="utf-8")
+            text = text.replace("default_source: '@-'", "default_source: 'HEAD'", 1).replace(
+                "[<PATH>...]", "<path>...", 1
+            )
+            js_path.write_text(text, encoding="utf-8")
+            errors = site_audit.audit_cli_fixtures_and_scopes(site_copy)
+            self.assertTrue(any("default_source to 'HEAD'" in e for e in errors), errors)
+            self.assertTrue(any("marks <path>... required" in e for e in errors), errors)
+
+    def test_rejects_out_of_scope_agent_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            try_path = site_copy / "try.html"
+            try_path.write_text(
+                try_path.read_text(encoding="utf-8").replace(
+                    "--scope &quot;charts/**&quot;", "--scope &quot;src/**&quot;", 1
+                ),
+                encoding="utf-8",
+            )
+            js_path = site_copy / "site.js"
+            js_path.write_text(
+                js_path.read_text(encoding="utf-8").replace(
+                    "agent-runner-04, scope: charts/**", "agent-runner-04, scope: src/**", 1
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_cli_fixtures_and_scopes(site_copy)
+            self.assertTrue(any("agent fixture diff scope" in e for e in errors), errors)
+            self.assertTrue(any("site/try.html: agent example --scope" in e for e in errors), errors)
+
+    def test_rejects_unscoped_workflow_step2_and_unconfirmed_undo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            js_path = site_copy / "site.js"
+            text = js_path.read_text(encoding="utf-8")
+            text = text.replace(
+                '$ ord agent --name agent --scope "charts/**" -- ./update-chart',
+                "$ ord agent --name agent -- ./update-chart",
+                1,
+            ).replace(
+                "$ ord undo --run 8f2a --yes  # applied as op_94c1a8",
+                "$ ord undo --run 8f2a  # applied as op_94c1a8",
+                1,
+            )
+            js_path.write_text(text, encoding="utf-8")
+            errors = site_audit.audit_cli_fixtures_and_scopes(site_copy)
+            self.assertTrue(any("workflow agent command missing --scope" in e for e in errors), errors)
+            self.assertTrue(any("unconfirmed 'ord undo --run'" in e for e in errors), errors)
+
+    def test_status_and_honesty_covers_site_js(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            site_js = site_copy / "site.js"
+            site_js.write_text(
+                site_js.read_text(encoding="utf-8") + "\n// 1.0 format approved\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_status_and_honesty(site_copy)
+            self.assertTrue(any("site/site.js" in e and "1.0 format approval" in e for e in errors), errors)
+
+    def test_cli_sandbox_parity_passes_on_repo(self) -> None:
+        errors = site_audit.audit_cli_sandbox_parity(site_audit.SITE_DIR, site_audit.REPO_ROOT)
+        self.assertEqual(errors, [])
+
+    def test_rejects_schema_version_and_result_in_sandbox(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            try_html = site_copy / "try.html"
+            try_html.write_text(
+                try_html.read_text(encoding="utf-8")
+                .replace('"schema": "ordinality.cli.v1"', '"schema_version": "ordinality.cli.v1"', 1)
+                .replace('"data": {', '"result": {', 1),
+                encoding="utf-8",
+            )
+            site_js = site_copy / "site.js"
+            site_js.write_text(
+                site_js.read_text(encoding="utf-8")
+                .replace("schema: 'ordinality.cli.v1', command: 'status', ok: true, data:",
+                         "schema_version: 'ordinality.cli.v1', command: 'status', ok: true, result:", 1),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
+            self.assertTrue(any("site/try.html" in e and "schema_version" in e for e in errors), errors)
+            self.assertTrue(any("site/try.html" in e and "'result'" in e for e in errors), errors)
+            self.assertTrue(any("fixture 'status'" in e and "schema_version" in e for e in errors), errors)
+            self.assertTrue(any("fixture 'status'" in e and "'result'" in e for e in errors), errors)
+
+    def test_rejects_fabricated_flags_in_sandbox(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            site_js = site_copy / "site.js"
+            text = site_js.read_text(encoding="utf-8")
+            text = text.replace(
+                "Usage: ord proof warrant (--run <RUN_ID> | --latest) --output <PATH>",
+                "Usage: ord proof warrant --run <RUN_ID> --allow <glob> --out allowed.acw",
+                1,
+            ).replace(
+                "Usage: ord proof protect <PROOF> --descriptor <PATH> --reconciliation <PATH> --evaluation-time <MS> --trust-anchors <PATH> --output <PATH>",
+                "Usage: ord proof protect --bundle change.ocp --out protected.ocp",
+                1,
+            )
+            site_js.write_text(text, encoding="utf-8")
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
+            self.assertTrue(any("fixture 'proof-warrant'" in e and "'--allow'" in e for e in errors), errors)
+            self.assertTrue(any("fixture 'proof-warrant'" in e and "'--out'" in e for e in errors), errors)
+            self.assertTrue(any("fixture 'proof-protect'" in e and "'--bundle'" in e for e in errors), errors)
+
+    def test_rejects_invalid_refs_ord_namespace_in_sandbox(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            site_js = site_copy / "site.js"
+            text = site_js.read_text(encoding="utf-8")
+            text = text.replace(
+                "refs/ord/parked/main/1",
+                "refs/ord/heads/main",
+                1,
+            )
+            site_js.write_text(text, encoding="utf-8")
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
+            self.assertTrue(
+                any("fixture 'git-mapping'" in e and "refs/ord/heads/main" in e for e in errors),
+                errors,
+            )
+
+    def test_rejects_json_envelope_on_non_json_command(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            site_js = site_copy / "site.js"
+            text = site_js.read_text(encoding="utf-8")
+            text = text.replace(
+                "      json: null,\n      jsonNotice: 'Plain-text output only: `ord agent`",
+                "      json: { schema: 'ordinality.cli.v1', command: 'agent', ok: true, data: {} },\n      jsonNotice: 'Plain-text output only: `ord agent`",
+                1,
+            )
+            site_js.write_text(text, encoding="utf-8")
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
+            self.assertTrue(
+                any("fixture 'agent'" in e and "supports_json is false" in e for e in errors),
+                errors,
+            )
+
+    def test_rejects_invalid_config_key_and_version_field(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            site_js = site_copy / "site.js"
+            text = site_js.read_text(encoding="utf-8")
+            text = text.replace(
+                "profile: 'default'",
+                "'signature.profile': 'composite-mldsa87-p384'",
+                1,
+            ).replace(
+                "commit: 'dev'",
+                "formats_frozen: false",
+                1,
+            )
+            site_js.write_text(text, encoding="utf-8")
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
+            self.assertTrue(any("fixture 'config'" in e and "signature.profile" in e for e in errors), errors)
+            self.assertTrue(any("fixture 'version'" in e and "commit" in e for e in errors), errors)
+            self.assertTrue(any("fixture 'version'" in e and "formats_frozen" in e for e in errors), errors)
+
+    def test_cli_sandbox_parity_reports_missing_rust_source_clearly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, Path(tmp))
+            self.assertTrue(any("proof_create.rs" in e and "proof-warrant" in e for e in errors), errors)
+            self.assertTrue(any("config.rs" in e and "config" in e for e in errors), errors)
 
     def test_rejects_404_missing_noindex_and_leaked_seo_tags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
