@@ -596,6 +596,12 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   if (r.text.includes('/404.html')) errors.push(`${route}: nav or page references /404.html`);
   if (r.text.toLowerCase().includes('ordinality-labs.github.io')) errors.push(`${route}: references disabled GitHub Pages host`);
   if (!r.text.includes('href="/workbench/"')) errors.push(`${route}: missing Workbench nav link`);
+  if (!r.text.includes(`<meta property="og:url" content="https://ordinality.dev${route}">`)) {
+    errors.push(`${route}: missing og:url meta tag`);
+  }
+  if (r.text.includes('name="robots" content="noindex"')) {
+    errors.push(`${route}: indexable route must not emit noindex`);
+  }
 }
 
 const wbRoot = await check('/workbench/', 'GET');
@@ -603,10 +609,44 @@ if (wbRoot.status !== 200) errors.push(`GET /workbench/: expected 200, got ${wbR
 if (wbRoot.ct !== 'text/html; charset=utf-8') errors.push(`GET /workbench/: unexpected content-type ${wbRoot.ct}`);
 if (!wbRoot.text.includes('href="/how-it-works/"')) errors.push('GET /workbench/: missing rewritten /how-it-works/ link');
 if (!wbRoot.text.includes('href="/try/"')) errors.push('GET /workbench/: missing rewritten /try/ link');
+for (const expectedTag of [
+  '<link rel="canonical" href="https://ordinality.dev/workbench/">',
+  '<meta name="description" content="',
+  '<meta property="og:type" content="website">',
+  '<meta property="og:site_name" content="Ordinality">',
+  '<meta property="og:url" content="https://ordinality.dev/workbench/">',
+  '<meta property="og:title" content="',
+  '<meta property="og:description" content="',
+  'href="/workbench/"',
+  'href="/workbench/#action-log"',
+  'href="/workbench/#working-copy"',
+]) {
+  if (!wbRoot.text.includes(expectedTag)) errors.push(`GET /workbench/: missing ${expectedTag}`);
+}
+if (!/<meta property="og:image" content="https:\\/\\/ordinality\\.dev\\/assets\\/social\\.[0-9a-f]{16}\\.jpg">/.test(wbRoot.text)) {
+  errors.push('GET /workbench/: missing fingerprinted og:image meta tag');
+}
+if (wbRoot.text.includes('href="index.html"')) errors.push('GET /workbench/: unrewritten href="index.html"');
+if (wbRoot.text.includes('href="index.html#')) errors.push('GET /workbench/: unrewritten href="index.html#');
 
 const wbSlash = await check('/workbench', 'GET');
 if (wbSlash.status !== 308 || wbSlash.location !== '/workbench/') {
   errors.push(`GET /workbench: expected 308 -> /workbench/, got ${wbSlash.status} -> ${wbSlash.location}`);
+}
+
+const wbIndex = await check('/workbench/index.html', 'GET');
+if (wbIndex.status !== 308 || wbIndex.location !== '/workbench/') {
+  errors.push(`GET /workbench/index.html: expected 308 -> /workbench/, got ${wbIndex.status} -> ${wbIndex.location}`);
+}
+
+const wbIndexQuery = await check('/workbench/index.html?foo=bar', 'GET');
+if (wbIndexQuery.status !== 308 || wbIndexQuery.location !== '/workbench/?foo=bar') {
+  errors.push(`GET /workbench/index.html?foo=bar: expected 308 -> /workbench/?foo=bar, got ${wbIndexQuery.status} -> ${wbIndexQuery.location}`);
+}
+
+const wbIndexHead = await check('/workbench/index.html', 'HEAD');
+if (wbIndexHead.status !== 308 || wbIndexHead.location !== '/workbench/' || wbIndexHead.text.length !== 0) {
+  errors.push(`HEAD /workbench/index.html: expected 308 -> /workbench/ with empty body, got ${wbIndexHead.status} -> ${wbIndexHead.location} (${wbIndexHead.text.length} bytes)`);
 }
 
 const homeRedirect = await check('/Home.html', 'GET');
@@ -645,6 +685,7 @@ if (nfGet.status !== 404) errors.push(`GET 404: expected 404, got ${nfGet.status
 if (nfGet.ct !== 'text/html; charset=utf-8') errors.push(`GET 404: expected text/html; charset=utf-8, got ${nfGet.ct}`);
 if (nfGet.xRobotsTag !== 'noindex') errors.push(`GET 404: expected X-Robots-Tag: noindex, got ${nfGet.xRobotsTag}`);
 if (!nfGet.text.includes('<!doctype html>')) errors.push('GET 404: response does not use site/layout.html');
+if (/\\{\\{\\w+\\}\\}/.test(nfGet.text)) errors.push('GET 404: unexpanded template placeholder');
 if (!nfGet.text.includes('<meta name="robots" content="noindex">')) errors.push('GET 404: missing noindex robots meta tag');
 if (nfGet.text.includes('rel="canonical"')) errors.push('GET 404: must not emit rel="canonical"');
 if (nfGet.text.includes('og:')) errors.push('GET 404: must not emit og: tags');
