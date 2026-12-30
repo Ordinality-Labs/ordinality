@@ -61,7 +61,7 @@ ORD_MCP_README_REL_PATH = Path("sidecars/ord-mcp/README.md")
 ORD_MCP_ENTRY_POINT_FILES = (Path("README.md"), Path("docs/README.md"), Path("CONTRIBUTING.md"))
 INTERNAL_M8_SERVICE_RE = re.compile(r"\bpqvcs-m8-[a-z0-9-]*\b", re.IGNORECASE)
 LEGACY_PQVCS_KEY_DIR_RE = re.compile(r"\bPQVCS_KEY_DIR\b")
-BREW_INSTALL_ORDINALITY_RE = re.compile(r"\bbrew\s+install\s+ordinality\b", re.IGNORECASE)
+BREW_INSTALL_ORDINALITY_RE = re.compile(r"\bbrew\s+install\s+ordinality(?![-/\w])", re.IGNORECASE)
 BREW_TAP_ORDINALITY_RE = re.compile(r"\bbrew\s+tap\s+Ordinality-Labs/tap\b", re.IGNORECASE)
 
 
@@ -565,6 +565,11 @@ def make_appliance_honesty_test_case(scan_repository):
                 )
                 tui_readme.write_text(
                     "```bash\nbrew tap Ordinality-Labs/tap\nbrew install ordinality\n```\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(scan_repository(root), [])
+                tui_readme.write_text(
+                    "```bash\nbrew install Ordinality-Labs/tap/ordinality\n```\n",
                     encoding="utf-8",
                 )
                 self.assertEqual(scan_repository(root), [])

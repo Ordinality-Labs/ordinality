@@ -43,30 +43,29 @@ except ModuleNotFoundError:
 
 REPO = Path(__file__).resolve().parents[1]
 
-PUBLIC_DOC_FILES = tuple(
-    Path(p)
-    for p in ("README.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md", "CLAUDE.md", "SUPPORT.md", "LICENSE-COMMERCIAL")
-)
+PUBLIC_DOC_FILES = tuple(Path(p) for p in ("README.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md", "CLAUDE.md", "SUPPORT.md", "LICENSE-COMMERCIAL"))
+TOP_LEVEL_DOCS_DIR = Path("docs")
+EXCLUDED_TOP_LEVEL_DOCS = frozenset({Path("docs/decisions-log.md"), Path("docs/github-storefront-and-branch-hygiene.md")})
 PUBLIC_HTML_FILES = tuple(
-    Path(p)
-    for p in (
-        "docs/prototypes/TryIt.html", "docs/prototypes/index.html",
-        "docs/prototypes/Home.html", "docs/prototypes/HowItWorks.html",
-        "site/home.html", "site/workflow.html", "site/try.html",
-        "site/docs.html", "site/status.html", "site/layout.html", "site/404.html",
+    Path(p) for p in (
+        "docs/prototypes/TryIt.html", "docs/prototypes/index.html", "docs/prototypes/Home.html", "docs/prototypes/HowItWorks.html",
+        "site/home.html", "site/workflow.html", "site/try.html", "site/docs.html", "site/status.html", "site/layout.html", "site/404.html",
     )
 )
 APPLIANCE_README_REL_PATH = Path("deploy/appliance/README.md")
 PUBLIC_ENTRY_POINT_FILES = (Path("README.md"), Path("docs/README.md"))
 PUBLIC_DOC_DIRS = tuple(
-    Path(p)
-    for p in (
+    Path(p) for p in (
         "docs/format-spec", "docs/onramp", "docs/guides", "docs/reference", "docs/prototypes",
         "docs/m2", "docs/m3", "docs/m4", "docs/m5", "docs/m6", "docs/m7",
         "docs/m8", "docs/m9", "actions", "deploy", "examples", "infra", "sidecars", "site",
     )
 )
-RUST_CLI_DOC_DIRS = (Path("crates/pqvcs-sign/src"),)
+RUST_CLI_DOC_DIRS = (
+    Path("crates/pqvcs-sign/src"),
+    Path("crates/pqvcs-cli/src"),
+    *sorted(p.relative_to(REPO) for p in (REPO / "crates").glob("pqvcs-cli-*/src") if p.is_dir()),
+)
 ISSUE_TEMPLATE_DIR = Path(".github/ISSUE_TEMPLATE")
 BUG_REPORT_TEMPLATE_REL_PATH = ISSUE_TEMPLATE_DIR / "bug_report.yml"
 LOCK_MODE_RE = re.compile(r"\bLockMode::\w+")
@@ -501,6 +500,12 @@ def extract_html_text_lines(html_text: str) -> str:
 def iter_public_markdown_files(repo_root: Path) -> list[Path]:
     """Return sorted public markdown paths relative to repo_root."""
     files = [rel for rel in PUBLIC_DOC_FILES if (repo_root / rel).is_file()]
+    top_docs_dir = repo_root / TOP_LEVEL_DOCS_DIR
+    if top_docs_dir.is_dir():
+        files.extend(
+            rel for p in sorted(top_docs_dir.glob("*.md"))
+            if (rel := p.relative_to(repo_root)) not in EXCLUDED_TOP_LEVEL_DOCS
+        )
     for rel_dir in PUBLIC_DOC_DIRS:
         abs_dir = repo_root / rel_dir
         if abs_dir.is_dir():
@@ -513,17 +518,17 @@ def iter_issue_template_files(repo_root: Path) -> list[Path]:
     abs_dir = repo_root / ISSUE_TEMPLATE_DIR
     if not abs_dir.is_dir():
         return []
-    return [
-        p.relative_to(repo_root)
-        for p in sorted(abs_dir.iterdir())
-        if p.is_file() and p.suffix.lower() in (".yml", ".yaml", ".md")
-    ]
+    return [p.relative_to(repo_root) for p in sorted(abs_dir.iterdir()) if p.is_file() and p.suffix.lower() in (".yml", ".yaml", ".md")]
 
 
 def iter_rust_cli_files(repo_root: Path) -> list[Path]:
     """Return sorted Rust CLI source paths relative to repo_root."""
+    dirs = [Path("crates/pqvcs-sign/src"), Path("crates/pqvcs-cli/src")]
+    crates_dir = repo_root / "crates"
+    if crates_dir.is_dir():
+        dirs.extend(p.relative_to(repo_root) for p in sorted(crates_dir.glob("pqvcs-cli-*/src")) if p.is_dir())
     files: list[Path] = []
-    for rel_dir in RUST_CLI_DOC_DIRS:
+    for rel_dir in dirs:
         abs_dir = repo_root / rel_dir
         if abs_dir.is_dir():
             files.extend(p.relative_to(repo_root) for p in sorted(abs_dir.rglob("*.rs")))
@@ -651,26 +656,36 @@ def _scan_signer_backend_claims(
     return violations
 
 
-def scan_rust_cli_doc_comments(rel_path: str, text: str) -> list[str]:
-    """Scan `///` CLI doc comments in a Rust file for unqualified signer backend claims."""
-    violations: list[str] = []
-    for block in iter_rust_doc_comment_blocks(text):
-        joined = " ".join(line for _, line in block)
-        violations.extend(
-            _scan_signer_backend_claims(rel_path, block, joined, in_non_goal_section=False)
-        )
-    return violations
+def scan_rust_cli_doc_comments(
+    rel_path: str,
+    text: str,
+    *,
+    macos_ci_manual_only: bool = False,
+    release_distribution_present: bool = False,
+    homebrew_formula_present: bool = False,
+    release_targets: set[str] | frozenset[str] = frozenset(),
+) -> list[str]:
+    """Scan `///` CLI doc comments in a Rust file with the full honesty rule set."""
+    blocks = iter_rust_doc_comment_blocks(text)
+    if not blocks:
+        return []
+    aligned = [""] * len(text.splitlines())
+    for block in blocks:
+        for lineno, body in block:
+            aligned[lineno - 1] = body
+    return scan_markdown_text(
+        rel_path, "\n".join(aligned),
+        macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_distribution_present,
+        homebrew_formula_present=homebrew_formula_present, release_targets=release_targets,
+    )
 
 
 def _is_public_entry_or_guide(rel_path: str) -> bool:
-    return rel_path in ("README.md", "docs/README.md") or rel_path.startswith("docs/guides/")
+    return rel_path in ("README.md", "docs/README.md", "docs/index.md") or rel_path.startswith("docs/guides/")
 
 
 def _is_public_user_guide_or_onramp(rel_path: str) -> bool:
-    return (
-        rel_path in ("README.md", "SUPPORT.md", "docs/prototypes/README.md", "docs/m2/README.md", "docs/m3/README.md")
-        or rel_path.startswith(("docs/guides/", "docs/onramp/"))
-    )
+    return rel_path in ("README.md", "SUPPORT.md", "docs/prototypes/README.md", "docs/m2/README.md", "docs/m3/README.md") or rel_path.startswith(("docs/guides/", "docs/onramp/"))
 
 
 def scan_hygiene_lines(rel_path: str, text: str) -> list[str]:
@@ -678,9 +693,10 @@ def scan_hygiene_lines(rel_path: str, text: str) -> list[str]:
     violations: list[str] = []
     check_entry_or_guide = _is_public_entry_or_guide(rel_path)
     check_user_guide = _is_public_user_guide_or_onramp(rel_path)
+    check_action_readme = rel_path.startswith("actions/") and rel_path.endswith("/README.md") and rel_path.count("/") == 2
 
     for lineno, line in enumerate(text.splitlines(), start=1):
-        if (check_user_guide or check_entry_or_guide) and LOCK_MODE_RE.search(line):
+        if (check_user_guide or check_entry_or_guide or check_action_readme) and LOCK_MODE_RE.search(line):
             violations.append(f"{rel_path}:{lineno}: exposes internal Rust identifier `LockMode::`; use plain-English lock descriptions")
         if MERGE_CONFLICT_MARKER_RE.match(line):
             violations.append(f"{rel_path}:{lineno}: stray merge conflict marker")
@@ -717,7 +733,7 @@ def scan_markdown_text(
         platform_patterns.append(UNQUALIFIED_HOMEBREW_DIST_RE)
 
     for block in iter_logical_blocks(text):
-        joined = " ".join(line.strip() for _, line in block)
+        joined = " ".join(line.lstrip().lstrip(">").strip() for _, line in block)
         first_line = block[0][1].lstrip()
 
         if first_line.startswith("#"):
@@ -839,15 +855,7 @@ def scan_repository(repo_root: Path) -> list[str]:
     for rel in (*iter_public_markdown_files(repo_root), *iter_issue_template_files(repo_root)):
         scanned.add(rel)
         content = (repo_root / rel).read_text(encoding="utf-8")
-        violations.extend(
-            scan_markdown_text(
-                rel.as_posix(), content,
-                macos_ci_manual_only=macos_ci_manual_only,
-                release_distribution_present=release_dist,
-                homebrew_formula_present=homebrew_present,
-                release_targets=release_targets,
-            )
-        )
+        violations.extend(scan_markdown_text(rel.as_posix(), content, macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, release_targets=release_targets))
         if not macos_ci_manual_only and rel == BUG_REPORT_TEMPLATE_REL_PATH and not APPLE_SILICON_MACOS_RE.search(content):
             violations.append(f"{rel.as_posix()}:1: omits Apple Silicon macOS option while .github/workflows/check.yml runs macos CI continuously")
     for rel in PUBLIC_HTML_FILES:
@@ -855,15 +863,7 @@ def scan_repository(repo_root: Path) -> list[str]:
         if abs_path.is_file():
             scanned.add(rel)
             extracted = extract_html_text_lines(abs_path.read_text(encoding="utf-8"))
-            violations.extend(
-                scan_markdown_text(
-                    rel.as_posix(), extracted,
-                    macos_ci_manual_only=macos_ci_manual_only,
-                    release_distribution_present=release_dist,
-                    homebrew_formula_present=homebrew_present,
-                    release_targets=release_targets,
-                )
-            )
+            violations.extend(scan_markdown_text(rel.as_posix(), extracted, macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, release_targets=release_targets))
     appliance_readme_present = (repo_root / APPLIANCE_README_REL_PATH).is_file()
     for rel in PUBLIC_ENTRY_POINT_FILES:
         abs_path = repo_root / rel
@@ -876,7 +876,7 @@ def scan_repository(repo_root: Path) -> list[str]:
                     f"{rel.as_posix()}:1: omits link to `deploy/appliance/README.md` while the self-hosted governance appliance is present"
                 )
     for rel in iter_rust_cli_files(repo_root):
-        violations.extend(scan_rust_cli_doc_comments(rel.as_posix(), (repo_root / rel).read_text(encoding="utf-8")))
+        violations.extend(scan_rust_cli_doc_comments(rel.as_posix(), (repo_root / rel).read_text(encoding="utf-8"), macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, release_targets=release_targets))
     violations.extend(_appliance.scan_appliance_and_hosted(repo_root))
     return violations
 def _normalize_repo_rel_path(repo_root: Path, raw: str | Path) -> Path | None:
@@ -905,6 +905,7 @@ def scan_paths(repo_root: Path, paths: Sequence[str | Path]) -> list[str]:
     violations: list[str] = []
     seen: set[Path] = set()
     check_dockerfile_pin = False
+    check_appliance_preview = False
     check_cli_help = False
     for raw in paths:
         rel = _normalize_repo_rel_path(repo_root, raw)
@@ -916,18 +917,18 @@ def scan_paths(repo_root: Path, paths: Sequence[str | Path]) -> list[str]:
             continue
         if rel in (_appliance.APPLIANCE_DOCKERFILE_REL_PATH, _appliance.RUST_TOOLCHAIN_REL_PATH):
             check_dockerfile_pin = True
-        if rel == _appliance.APPLIANCE_README_REL_PATH:
-            violations.extend(_appliance.check_appliance_preview_disclaimer(repo_root))
+        if rel in _appliance.APPLIANCE_PREVIEW_README_REL_PATHS:
+            check_appliance_preview = True
         if rel == _appliance.PROTOTYPE_INDEX_REL_PATH or rel in _appliance.CLI_HELP_SOURCE_FILES:
             check_cli_help = True
         if rel == _appliance.DEMO_CONTRACT_REL_PATH:
             violations.extend(_appliance.scan_demo_contract_stdout(repo_root))
         rel_posix = rel.as_posix()
         suffix = rel.suffix.lower()
-        is_public_md = rel in PUBLIC_DOC_FILES or (suffix == ".md" and _is_under_any(rel, PUBLIC_DOC_DIRS))
+        is_public_md = rel in PUBLIC_DOC_FILES or (suffix == ".md" and (_is_under_any(rel, PUBLIC_DOC_DIRS) or (rel.parent == TOP_LEVEL_DOCS_DIR and rel not in EXCLUDED_TOP_LEVEL_DOCS)))
         is_issue_tpl = rel.parent == ISSUE_TEMPLATE_DIR and suffix in (".yml", ".yaml", ".md")
         is_spec_md = rel in SPEC_PATH_CHECK_FILES or (suffix == ".md" and _is_under_any(rel, SPEC_PATH_CHECK_DIRS))
-        is_rust_cli = suffix == ".rs" and _is_under_any(rel, RUST_CLI_DOC_DIRS)
+        is_rust_cli = suffix == ".rs" and (_is_under_any(rel, RUST_CLI_DOC_DIRS) or (len(rel.parts) >= 4 and rel.parts[0] == "crates" and (rel.parts[1] == "pqvcs-cli" or rel.parts[1].startswith("pqvcs-cli-")) and rel.parts[2] == "src"))
         is_public_html = rel in PUBLIC_HTML_FILES
         is_entry_point = rel in PUBLIC_ENTRY_POINT_FILES
         if not (is_public_md or is_issue_tpl or is_spec_md or is_rust_cli or is_public_html or is_entry_point):
@@ -936,36 +937,22 @@ def scan_paths(repo_root: Path, paths: Sequence[str | Path]) -> list[str]:
         scanned_honesty = False
         if is_public_md or is_issue_tpl:
             scanned_honesty = True
-            violations.extend(
-                scan_markdown_text(
-                    rel_posix, content,
-                    macos_ci_manual_only=macos_ci_manual_only,
-                    release_distribution_present=release_dist,
-                    homebrew_formula_present=homebrew_present,
-                    release_targets=release_targets,
-                )
-            )
+            violations.extend(scan_markdown_text(rel_posix, content, macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, release_targets=release_targets))
             if not macos_ci_manual_only and rel == BUG_REPORT_TEMPLATE_REL_PATH and not APPLE_SILICON_MACOS_RE.search(content):
                 violations.append(f"{rel_posix}:1: omits Apple Silicon macOS option while .github/workflows/check.yml runs macos CI continuously")
         elif is_public_html:
             scanned_honesty = True
-            violations.extend(
-                scan_markdown_text(
-                    rel_posix, extract_html_text_lines(content),
-                    macos_ci_manual_only=macos_ci_manual_only,
-                    release_distribution_present=release_dist,
-                    homebrew_formula_present=homebrew_present,
-                    release_targets=release_targets,
-                )
-            )
+            violations.extend(scan_markdown_text(rel_posix, extract_html_text_lines(content), macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, release_targets=release_targets))
         if is_entry_point and not scanned_honesty:
             violations.extend(scan_hygiene_lines(rel_posix, content))
         if is_rust_cli:
-            violations.extend(scan_rust_cli_doc_comments(rel_posix, content))
+            violations.extend(scan_rust_cli_doc_comments(rel_posix, content, macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, release_targets=release_targets))
         if is_spec_md:
             violations.extend(scan_spec_paths_in_text(repo_root, rel, content))
     if check_dockerfile_pin:
         violations.extend(_appliance.check_appliance_dockerfile_rust_pin(repo_root))
+    if check_appliance_preview:
+        violations.extend(_appliance.check_appliance_preview_disclaimer(repo_root))
     if check_cli_help:
         violations.extend(_appliance.scan_cli_help_and_prototype_sources(repo_root))
     return violations
