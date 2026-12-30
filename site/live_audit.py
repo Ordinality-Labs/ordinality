@@ -3,15 +3,17 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import subprocess
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Callable
 
 LIVE_SITE_ORIGIN = "https://ordinality.dev"
 LIVE_ROUTES: tuple[str, ...] = (
@@ -272,3 +274,31 @@ def audit_live_site(
                 findings.append(f"live external link {url} (on {route_list}) returned non-2xx: {detail}")
 
     return findings
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Run live-site drift and external link checks against ordinality.dev."
+    )
+    parser.add_argument(
+        "--origin",
+        default=LIVE_SITE_ORIGIN,
+        help=f"Site origin to audit (default: {LIVE_SITE_ORIGIN}).",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit findings as a JSON array on stdout.",
+    )
+    args = parser.parse_args(argv)
+    findings = audit_live_site(origin=args.origin)
+    if args.json:
+        print(json.dumps(findings))
+    else:
+        for finding in findings:
+            print(finding, file=sys.stderr)
+    return 0 if not findings else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

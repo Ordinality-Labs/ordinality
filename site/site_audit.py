@@ -577,8 +577,6 @@ def run_audit(
         "build_and_worker": audit_build_and_worker(site_dir),
     }
     if check_links or check_live:
-        if str(SITE_DIR) not in sys.path:
-            sys.path.insert(0, str(SITE_DIR))
         import live_audit
 
         if check_links:

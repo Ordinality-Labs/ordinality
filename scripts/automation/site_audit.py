@@ -16,6 +16,7 @@ Verifies that the ordinality.dev Cloudflare Worker source under `site/`:
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shutil
 import subprocess
@@ -299,12 +300,24 @@ def check_site_build(
 
 def find_live_site_drift(origin: str = "https://ordinality.dev") -> list[str]:
     """Run live-site drift and external link checks against ordinality.dev."""
-    site_dir_str = str(DEFAULT_SITE_DIR)
-    if site_dir_str not in sys.path:
-        sys.path.insert(0, site_dir_str)
-    import live_audit
-
-    return live_audit.audit_live_site(origin=origin)
+    live_audit_script = DEFAULT_SITE_DIR / "live_audit.py"
+    proc = subprocess.run(
+        [sys.executable, str(live_audit_script), "--origin", origin, "--json"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    try:
+        parsed = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        detail = (proc.stderr or proc.stdout).strip()
+        return [
+            f"site/live_audit.py: failed to parse JSON output (exit {proc.returncode}): {detail}"
+        ]
+    if not isinstance(parsed, list) or not all(isinstance(item, str) for item in parsed):
+        return [f"site/live_audit.py: unexpected JSON output shape: {parsed!r}"]
+    return parsed
 
 
 def find_site_drift(
