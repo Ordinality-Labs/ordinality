@@ -203,7 +203,7 @@ impl CapabilityManifest {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{BuildProfile, Capability, CapabilityManifest, StartupRefusal};
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Effect {
