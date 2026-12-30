@@ -167,6 +167,13 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_release_distribution",
         "test_workflow_cache_keys",
     ),
+    "scripts/automation/github_token.py": (
+        "test_github_token",
+        "test_required_checks",
+        "test_storefront_audit",
+        "test_storefront_drift_issue",
+        "test_storefront_sync",
+    ),
     "scripts/automation/required_checks_support.py": ("test_required_checks",),
     "scripts/automation/ruleset_drift_alert_test.py": ("test_required_checks",),
     "scripts/automation/ruleset_drift_issue.py": ("test_required_checks",),
