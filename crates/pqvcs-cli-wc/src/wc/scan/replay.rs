@@ -58,13 +58,14 @@ pub(super) struct StoredChangedView {
 /// mid-stack and remapping attached branch/tag tips.
 pub(super) fn store_changed_view_with_replay(
     repo: &Repo,
-    scan_store: &dyn ObjectStore,
+    tree_cache: &mut TreeCache<'_>,
     view: &View,
     ws_rev: &ObjectId,
     old_rev: &Change,
     root: ObjectId,
     change_time: Option<u64>,
 ) -> Result<StoredChangedView, CliError> {
+    let scan_store = tree_cache.store();
     let now = change_time.unwrap_or_else(|| SystemClock.now());
     let change = Change {
         id: old_rev.id,
@@ -116,7 +117,6 @@ pub(super) fn store_changed_view_with_replay(
 
     let desc_order = topo_sort_cached(scan_store, &descendants, &mut changes)?;
     let hash_alg = repo.config().hash;
-    let mut cache = TreeCache::new(scan_store);
     let res_cache = open_resolution_cache_if_enabled(repo.dir(), false);
 
     let mut rewritten: HashMap<ObjectId, ObjectId> =
@@ -136,7 +136,7 @@ pub(super) fn store_changed_view_with_replay(
                 .collect(),
         );
         let new_id = replay_descendant(
-            &mut cache,
+            tree_cache,
             hash_alg,
             &desc_id,
             &desc_change,
