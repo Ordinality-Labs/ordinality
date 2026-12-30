@@ -10,9 +10,9 @@ from pathlib import Path
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
 try:
-    from docs.prototypes.prototype_border_contrast_audit import audit_control_border_contrast, audit_mobile_grid_collapse_css
+    from docs.prototypes.prototype_border_contrast_audit import audit_control_border_contrast, audit_mobile_grid_collapse_css, audit_prototype_css
 except ModuleNotFoundError:
-    from prototype_border_contrast_audit import audit_control_border_contrast, audit_mobile_grid_collapse_css  # type: ignore[import-not-found,no-redef]
+    from prototype_border_contrast_audit import audit_control_border_contrast, audit_mobile_grid_collapse_css, audit_prototype_css  # type: ignore[import-not-found,no-redef]
 
 
 class StructuralA11yParser(HTMLParser):
