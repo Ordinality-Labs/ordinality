@@ -458,8 +458,8 @@ if (byId('commands')) {
     },
     restore: {
       status: 'read-only · help',
-      diff: 'Usage: ord restore [--from <rev>] [--dry-run] <path>...\nPreview or restore working-copy files from a signed revision without losing history.',
-      json: { schema: 'ordinality.cli.v1', command: 'restore', ok: true, data: { dry_run_supported: true, default_source: 'HEAD' } }
+      diff: 'Usage: ord restore [--from <rev>] [--force] [--dry-run] [--patch] [path]...\nPreview or restore working-copy files from a signed revision (default --from @-) without losing history.',
+      json: { schema: 'ordinality.cli.v1', command: 'restore', ok: true, data: { dry_run_supported: true, default_source: '@-' } }
     },
     log: {
       status: '3 revisions · signed',
@@ -480,7 +480,7 @@ if (byId('commands')) {
       status: 'run 8f2a · scoped',
       diff: 'Started delegated run 8f2a (agent-runner-04, scope: src/**)\nCaptured working-copy edit:\n  M charts/Sales.tsx (+1 -1)',
       json: null,
-      jsonNote: 'Plain-text command: the wrapped agent runner streams command output and does not emit an ordinality.cli.v1 --json envelope. Use `ord agent list --json` or `ord agent show <run-id> --json` for structured output.'
+      jsonNotice: 'Plain-text output only: `ord agent` does not support `--json`.\nUse `ord agent list --json` or `ord agent show <run-id> --json` for machine-readable output.'
     },
     'agent-list': {
       status: '1 recorded run',
@@ -509,8 +509,8 @@ if (byId('commands')) {
     },
     'proof-warrant': {
       status: 'warrant · allowed.acw',
-      diff: 'Usage: ord proof warrant --run <full-run-id> --output allowed.acw\nIssues a device-signed capability warrant authorizing an agent run.',
-      json: { schema: 'ordinality.cli.v1', command: 'proof warrant', ok: true, data: { output: 'allowed.acw', scope_globs: ['charts/Sales.tsx'] } }
+      diff: 'Usage: ord proof warrant (--run <RUN_ID> | --latest) --output <PATH>\nIssues a device-signed .acw capability warrant authorizing an agent run.',
+      json: { schema: 'ordinality.cli.v1', command: 'proof warrant', ok: true, data: { output: 'allowed.acw', run_id: '8f2a', scope_globs: ['charts/Sales.tsx'] } }
     },
     'proof-create': {
       status: 'created · change.ocp',
@@ -524,34 +524,34 @@ if (byId('commands')) {
     },
     'proof-protect': {
       status: 'read-only · help',
-      diff: 'Usage: ord proof protect change.ocp --descriptor witness.desc --reconciliation state.rec --evaluation-time 1700000000000 --trust-anchors .ord/signers --output protected.ocp\nWraps local proof evidence into a protected v2 proof for policy-checked sharing.',
+      diff: 'Usage: ord proof protect <PROOF> --descriptor <PATH> --reconciliation <PATH> --evaluation-time <MS> --trust-anchors <PATH> --output <PATH>\nComposes an offline protected v2 proof from local witness evidence.',
       json: null,
-      jsonNote: 'Plain-text command: proof protection writes the protected v2 proof file and does not emit an ordinality.cli.v1 --json envelope.'
+      jsonNotice: 'Plain-text output only: `ord proof protect` does not support `--json`.\nVerify the resulting bundle with `ord proof verify <bundle> --trust-anchors <path> --json`.'
     },
     config: {
       status: 'local · .ord/config',
-      diff: 'signature.profile = composite-mldsa87-p384\ngit.colocated     = true\nnetwork.enabled   = false',
-      json: { schema: 'ordinality.cli.v1', command: 'config list', ok: true, data: { 'signature.profile': 'composite-mldsa87-p384', 'git.colocated': true, 'network.enabled': false } }
+      diff: 'format                  = 1\nhash                    = sha384\nprofile                 = default\ngit_provenance_trailers = false',
+      json: { schema: 'ordinality.cli.v1', command: 'config list', ok: true, data: { format: 1, hash: 'sha384', profile: 'default', git_provenance_trailers: false } }
     },
     version: {
-      status: '0.1.0 preview',
-      diff: 'Ordinality 0.1.0 (early developer preview)\nLocal-first CLI · draft unfrozen formats · no daemon',
-      json: { schema: 'ordinality.cli.v1', command: 'version', ok: true, data: { product: 'Ordinality', version: '0.1.0-preview', formats_frozen: false } }
+      status: 'ord 0.1.0',
+      diff: 'ord 0.1.0 (dev, Ordinality)\nLocal-first CLI · early developer preview · draft unfrozen formats · no daemon',
+      json: { schema: 'ordinality.cli.v1', command: 'version', ok: true, data: { product: 'Ordinality', binary: 'ord', version: '0.1.0', package: 'pqvcs-cli', commit: 'dev' } }
     },
     'git-colocate': {
       status: '.ord <-> .git linked',
-      diff: 'Colocated .ord/ with existing .git/ repository.\nTracked refs/ord/heads/main <-> refs/heads/main',
-      json: { schema: 'ordinality.cli.v1', command: 'git colocate', ok: true, data: { colocated: true, ord_ref: 'refs/ord/heads/main', git_ref: 'refs/heads/main' } }
+      diff: 'Colocated .ord/ with existing .git/ repository.\nTracked refs/heads/main (divergent imports park under refs/ord/parked/<branch>/<n>)',
+      json: { schema: 'ordinality.cli.v1', command: 'git colocate', ok: true, data: { colocated: true, tracked_refs: ['refs/heads/main'] } }
     },
     'git-sync': {
       status: 'synced · 0 drift',
-      diff: 'Synced .ord/ <-> .git/ on local machine.\n  refs/ord/heads/main -> refs/heads/main (fast-forward)\n  Uncommitted drift: 0 files',
-      json: { schema: 'ordinality.cli.v1', command: 'git sync', ok: true, data: { synced_refs: 1, uncommitted_drift: 0 } }
+      diff: 'Synced .ord/ <-> .git/ on local machine.\n  refs/heads/main (fast-forward)\n  Parked refs: 0 · Uncommitted drift: 0 files',
+      json: { schema: 'ordinality.cli.v1', command: 'git sync', ok: true, data: { synced_refs: 1, parked_refs: [], uncommitted_drift: 0 } }
     },
     'git-mapping': {
       status: '2 mapped refs',
-      diff: 'ORD REF               GIT REF          STATE\nrefs/ord/heads/main   refs/heads/main  synced\nrefs/ord/runs/8f2a    HEAD~1           ephemeral',
-      json: { schema: 'ordinality.cli.v1', command: 'git mapping', ok: true, data: { mappings: [{ ord_ref: 'refs/ord/heads/main', git_ref: 'refs/heads/main', state: 'synced' }] } }
+      diff: 'GIT REF                 ORD REVISION  STATE\nrefs/heads/main         rev_4093      synced\nrefs/ord/parked/main/1  rev_4092      parked',
+      json: { schema: 'ordinality.cli.v1', command: 'git mapping', ok: true, data: { mappings: [{ git_ref: 'refs/heads/main', revision: 'rev_4093', state: 'synced' }, { git_ref: 'refs/ord/parked/main/1', revision: 'rev_4092', state: 'parked' }] } }
     }
   };
 
@@ -573,14 +573,18 @@ if (byId('commands')) {
     const fx = cliFixtures[button.dataset.cmd] || cliFixtures.status;
     if (statusPill) statusPill.textContent = fx.status;
     if (diffOutput) diffOutput.textContent = fx.diff;
-    if (jsonOutput) {
-      jsonOutput.textContent = fx.json
-        ? JSON.stringify(fx.json, null, 2)
-        : (fx.jsonNote || 'Plain-text output (no --json envelope).');
-    }
-    if (jsonPill) {
-      const baseLabel = fx.json ? 'ok: true' : 'text-only';
-      jsonPill.textContent = runCounter > 0 ? `${baseLabel} · run #${runCounter}` : baseLabel;
+    if (fx.json != null) {
+      if (jsonOutput) jsonOutput.textContent = JSON.stringify(fx.json, null, 2);
+      if (jsonPill) {
+        jsonPill.textContent = runCounter > 0 ? `ok: true · run #${runCounter}` : 'ok: true';
+        jsonPill.classList.add('is-ok');
+      }
+    } else {
+      if (jsonOutput) jsonOutput.textContent = fx.jsonNotice || 'Plain-text output only: `--json` is not supported for this command.';
+      if (jsonPill) {
+        jsonPill.textContent = runCounter > 0 ? `no --json · run #${runCounter}` : 'no --json';
+        jsonPill.classList.remove('is-ok');
+      }
     }
   }
 

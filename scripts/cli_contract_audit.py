@@ -89,12 +89,13 @@ def _expand_help_brackets(cmd: str) -> list[str]:
         nxt: list[str] = []
         changed = False
         for variant in variants:
-            bm = re.search(r"\[([^\[\]]+)\]", variant)
+            bm = re.search(r"\[([^\[\]]+)\]|\(([^()]*\|[^()]*)\)", variant)
             if not bm:
                 nxt.append(variant)
                 continue
             changed = True
-            parts = [p.strip() for p in bm.group(1).split("|") if p.strip()]
+            inner = bm.group(1) if bm.group(1) is not None else bm.group(2)
+            parts = [p.strip() for p in inner.split("|") if p.strip()]
             choices = parts if len(parts) > 1 and any(p.startswith(("-", "<")) for p in parts[1:]) else parts[:1] or [""]
             nxt.extend(variant[: bm.start()] + c + variant[bm.end() :] for c in choices)
         variants = nxt
@@ -272,13 +273,11 @@ def _parse_js_concat_chain(text: str, start: int) -> tuple[str, int, bool]:
     return "".join(parts), pos, had_concat
 
 
+_HTML_TAG_RE = re.compile(r"</?(?:div|p|pre|li|tr|td|th|ul|ol|span|code|button|a|br|strong|em|small|h[1-6]|section|article|header|footer|nav|main|label|input|select|option|form|table|thead|tbody|svg)\b", re.IGNORECASE)
+
+
 def _strip_html_to_lines(raw: str) -> str:
-    decoded = re.sub(
-        r"</(?:div|p|pre|li|tr|button|span|code|td|th)>|<br\s*/?>",
-        "\n",
-        raw,
-        flags=re.IGNORECASE,
-    )
+    decoded = re.sub(r"</(?:div|p|pre|li|tr|button|span|code|td|th)>|<br\s*/?>", "\n", raw, flags=re.IGNORECASE)
     return re.sub(r"<[^>]+>", "", decoded)
 
 
@@ -318,7 +317,7 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
                 continue
             if re.search(r"\bexited\s+\d+\b", seg):
                 continue
-            if second.startswith("<") or second.startswith("..."):
+            if second.startswith(("<", "...")) or re.match(r"^\d+\.\d+", second):
                 continue
             key = (line_no, seg)
             if key not in seen:
@@ -403,7 +402,7 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
             before = text[max(0, lit_start - 30) : lit_start].rstrip()
             stripped_lit = assembled.strip()
             if re.match(r"^(?:\$\s*)?ord\s+", stripped_lit):
-                candidate = _strip_html_to_lines(assembled) if ("<" in assembled and ">" in assembled) else assembled
+                candidate = _strip_html_to_lines(assembled) if _HTML_TAG_RE.search(assembled) else assembled
                 tokens_so_far = re.sub(r"^\$\s*", "", candidate.strip()).split()
                 if (
                     had_concat
@@ -425,22 +424,24 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
                         record(line_no + offset, sub_s, preserve_resolve_hunk_comment=True)
             elif re.search(r"(?:commands|try|executed|usage)\s*:\s*(?:\$\s*)?ord\s+|\s\|\s+ord\s+", assembled, flags=re.IGNORECASE):
                 first_line = assembled.splitlines()[0]
-                for part in re.split(r"\s+\|\s+|,\s+(?=ord\s+)", first_line):
+                for part in re.split(r"\s+\|\s+(?=ord\s+)|,\s+(?=ord\s+)", first_line):
                     om = re.search(r"\bord\s+.+$", part)
                     if om:
                         seg = re.sub(r"\s*\([^)]*\)\s*$", "", om.group(0)).strip()
                         for expanded in _expand_help_brackets(seg):
                             record(line_no, expanded)
             else:
-                clean_lit = _strip_html_to_lines(assembled) if ("<" in assembled and ">" in assembled) else assembled
+                clean_lit = _strip_html_to_lines(assembled) if _HTML_TAG_RE.search(assembled) else assembled
                 for sub_line in clean_lit.splitlines():
                     for pm in re.finditer(r"(?<![A-Za-z0-9_.-])(?:\$\s*)?(ord\s+[a-z][a-z0-9-]*[^\n]*)", sub_line):
                         frag = pm.group(1)
                         stop = _PROSE_ORD_STOP_RE.search(frag)
                         if stop:
                             frag = frag[: stop.start()]
+                        if re.match(r"^`\s+does\s+not\s+support\b", sub_line[pm.start(1) + len(frag) :]):
+                            continue
                         frag = frag.strip()
-                        if frag and "[" not in frag and "<" not in frag:
+                        if frag and "[" not in frag:
                             record(line_no, frag)
 
     elif ext == ".md":
