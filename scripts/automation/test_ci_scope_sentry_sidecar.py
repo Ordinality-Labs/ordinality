@@ -418,6 +418,10 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
             "WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT": "skipped",
             "WINDOWS_SHARD_RESULT": "skipped",
             "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped",
+            "SCOPE_ORD_TUI": "false",
+            "WINDOWS_ORD_TUI_RESULT": "skipped",
+            "SCOPE_VSCODE_EXTENSION": "false",
+            "WINDOWS_VSCODE_EXTENSION_RESULT": "skipped",
         }
         windows_cases = (
             ("sidecar_only_passes", {"SCOPE_SENTRY_SIDECAR": "true", "WINDOWS_SENTRY_SIDECAR_RESULT": "success"}, 0),

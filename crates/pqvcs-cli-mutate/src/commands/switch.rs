@@ -1,7 +1,4 @@
-//! `ord switch <target> [-c|--create] [--detach] [-r|--revision <REV>] [--carry | --discard] [-n|--dry-run] [-f|--force] [--json]`:
-//! switch the active branch or detach HEAD, guarding unsaved working-copy
-//! edits unless `--carry` or `--discard` is passed, checking out the target
-//! tree crash-safely, updating `.ord/head`, and syncing colocated Git `HEAD`.
+//! `ord switch <target> [-c|--create] [--detach] [-r|--revision <REV>] [--carry | --discard] [-n|--dry-run] [-f|--force] [--json]`.
 
 use std::fmt::Write as _;
 
@@ -39,6 +36,7 @@ use crate::wc::scan::scan_revision_with_store_and_context;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 use pqvcs_cli_wc::wc::checkout::{execute_transaction_with_hooks, CheckoutTx};
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Arguments of `ord switch`.
 #[derive(Debug, Args)]
@@ -735,13 +733,15 @@ fn finish_switch_plan(
         } else {
             let mut cache = TreeCache::new(store);
             cache.load_local_stats(repo);
-            let merged = tree_merge::merge_trees_with_cache(
+            let res_cache = open_resolution_cache_if_enabled(repo.dir(), false);
+            let merged = tree_merge::merge_trees_with_resolution_cache(
                 &mut cache,
                 repo.config().hash,
                 &parent_tree,
                 &target_change.tree,
                 &current.tree,
                 ConflictOrigin::Rebase,
+                res_cache.as_ref(),
             )?;
             if persist_stats {
                 cache.persist_local_stats(repo);

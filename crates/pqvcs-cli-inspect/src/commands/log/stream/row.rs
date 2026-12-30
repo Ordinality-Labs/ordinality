@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use pqvcs_cli_engine::commands::log_graph::{GraphNode, GraphRenderer};
+use pqvcs_cli_engine::revset::RevsetContext;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Change;
 use pqvcs_kernel::store::ObjectStore;
@@ -12,11 +13,13 @@ use super::super::follow::{
     follow_rename_detail_line, follow_revision_file_details, follow_revision_patch_lines,
     FollowRevInfo,
 };
-use super::super::format::{classify_node, revision_patch_lines};
+use super::super::format::classify_node;
+use super::super::json_output::revision_patch_lines;
 use super::super::line_range::{render_line_range_patch_lines, LineRangeRevInfo};
 use super::super::template::TemplateState;
 use super::super::{revision_file_details, Listing, RevisionQuery, RowDecorations};
 use super::StreamDecorations;
+use crate::display::utf8_or_escape;
 use crate::error::CliError;
 use crate::prefs::LogPlaceholder;
 use crate::term::{Style, MIN_UNIQUE_PREFIX};
@@ -49,6 +52,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                     folding,
                     query.name_status,
                     query.stat,
+                    query.whitespace,
                     style,
                 )?
             } else {
@@ -59,6 +63,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                     tree_cache,
                     query.name_status,
                     query.stat,
+                    query.whitespace,
                     style,
                 )?
             }
@@ -82,6 +87,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                     tree_cache,
                     info,
                     folding,
+                    query.whitespace,
                     style,
                     query.patch_mode,
                 )?
@@ -93,6 +99,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                     changes,
                     patch_filters,
                     query.find_renames,
+                    query.whitespace,
                     style,
                     query.patch_mode,
                 )?
@@ -230,5 +237,37 @@ impl<S: ObjectStore> Listing<'_, S> {
             }
         }
         Ok(())
+    }
+}
+
+impl<S: ObjectStore> RevsetContext for Listing<'_, S> {
+    fn author_fields(&mut self, id: &ObjectId) -> Result<Vec<String>, CliError> {
+        let signer = self.revision_signer(id);
+        let mut fields = vec![signer];
+        if let Some(identity) = self.observed_identity(id)? {
+            fields.push(utf8_or_escape(&identity.author).into_owned());
+        }
+        Ok(fields)
+    }
+
+    fn is_mine(&mut self, id: &ObjectId) -> Result<bool, CliError> {
+        let Some(op) = self.idx.creator(id) else {
+            return Ok(false);
+        };
+        Ok(op.run.is_none() && self.you.as_ref() == Some(&op.signer))
+    }
+
+    fn agent_fields(&mut self, id: &ObjectId) -> Result<Option<Vec<String>>, CliError> {
+        let Some(op) = self.idx.creator(id) else {
+            return Ok(None);
+        };
+        let Some(run) = op.run.clone() else {
+            return Ok(None);
+        };
+        let mut fields = vec![hex::encode(&run), self.signer(op)];
+        if let Some(workload) = self.workload(op, &run) {
+            fields.push(utf8_or_escape(&workload).into_owned());
+        }
+        Ok(Some(fields))
     }
 }
