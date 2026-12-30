@@ -3489,7 +3489,7 @@ textarea.hunk-card-editor:focus-visible {
   white-space: pre-wrap;
   line-height: 1.45;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 12px; max-height: 120px; overflow-y: auto;
 }
 
 .action-graph-timeline {
