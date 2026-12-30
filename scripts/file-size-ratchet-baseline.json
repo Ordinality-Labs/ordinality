@@ -475,7 +475,7 @@
     "crates/pqvcs-cli/tests/integration/prop_git_import.rs": 1245,
     "crates/pqvcs-cli/tests/integration/prop_git_index.rs": 807,
     "crates/pqvcs-cli/tests/integration/prop_git_no_panic.rs": 841,
-    "crates/pqvcs-cli/tests/integration/prop_git_smudge.rs": 987,
+    "crates/pqvcs-cli/tests/integration/prop_git_smudge.rs": 977,
     "crates/pqvcs-cli/tests/integration/prop_git_verify.rs": 996,
     "crates/pqvcs-cli/tests/integration/prop_no_escape.rs": 990,
     "crates/pqvcs-cli/tests/integration/prop_roundtrip.rs": 1000,
