@@ -639,7 +639,6 @@ fn forwarder_loop(
                     state.byte_offset,
                     &err,
                 );
-                metrics.set_last_error(Some(err));
                 sleep_interruptible(config.poll_interval, stop);
             }
         }
@@ -711,7 +710,6 @@ fn deliver_batch_with_retries(
             Err(DeliveryError::Retryable { status, message }) => {
                 checkpoints.flush(state, &config.state_file);
                 metrics.inc_retryable_errors();
-                metrics.set_last_error(Some(message.clone()));
                 retries = retries.saturating_add(1);
                 emit_stderr_log(
                     "warn",
@@ -771,7 +769,6 @@ fn commit_delivered(
     }
     checkpoints.record_progress(count, state, &config.state_file);
     metrics.inc_delivered(count);
-    metrics.set_last_error(None);
 }
 
 fn format_batch_payload(format: SiemPayloadFormat, host: &str, batch: &[QueuedRecord]) -> String {
@@ -829,7 +826,6 @@ fn route_to_dead_letter(
     metrics: &SiemMetrics,
 ) {
     metrics.inc_dead_letter();
-    metrics.set_last_error(Some(reason.to_owned()));
     emit_stderr_log(
         "error",
         "delivery_dead_lettered",
