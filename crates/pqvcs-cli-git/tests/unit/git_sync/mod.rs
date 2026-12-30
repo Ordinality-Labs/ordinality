@@ -560,5 +560,6 @@ mod part_4;
 mod pending_export_tests;
 mod recovery_baseline_tests;
 mod rescue_reuse_tests;
+mod tag_demotion_tests;
 #[cfg(target_os = "linux")]
 mod two_barrier_export_tests;
