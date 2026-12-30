@@ -12,8 +12,6 @@ use pqvcs_cli_test_support::git::{
 };
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
-use crate::git_commands::{git_in, setup_colocated_with_bare_remote};
-
 fn assert_single_recorded_then_failed_json(out: &Output, expected_cmd: &str) {
     assert!(
         !out.status.success(),
@@ -107,6 +105,8 @@ fn git_file_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> String {
 fn auto_sync_lfs_defers_output_wraps_failures_resyncs_and_skips_noop_pulls() {
     use std::ffi::OsStr;
     use std::os::unix::fs::PermissionsExt;
+
+    use crate::git_commands::{git_in, setup_colocated_with_bare_remote};
 
     const OID_A: &str = "aaaaaaaaaaaa1111111111111111111111111111111111111111222222222222";
     const OID_B: &str = "bbbbbbbbbbbb1111111111111111111111111111111111111111222222222222";
