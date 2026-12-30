@@ -22,37 +22,21 @@ use pqvcs_cli::wc::scan::snapshot_with;
 use pqvcs_cli::wc::state::Entry;
 use pqvcs_cli::CliError;
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::{default_composite_algorithm, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_keystore::{device_entry_name, KeyStore};
 
 use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
+use pqvcs_cli_test_support::git::RepoTemplate;
 use pqvcs_cli_test_support::{self as common, join, Rng, TestDir};
 
 struct FixtureTemplate {
-    _dir: TestDir,
-    root: PathBuf,
-    device: &'static Signer,
-}
-
-impl FixtureTemplate {
-    fn new(name: &str, device: &'static Signer) -> Self {
-        let dir = TestDir::new(name);
-        let root = dir.path().to_path_buf();
-        {
-            let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
-            let (mut idx, _) = OpIndex::open(&repo).unwrap();
-            init(&repo, &mut idx, device);
-        }
-        Self {
-            _dir: dir,
-            root,
-            device,
-        }
-    }
+    template: RepoTemplate,
+    device: Signer,
 }
 
 struct Fixture<'a> {
@@ -64,14 +48,14 @@ struct Fixture<'a> {
 
 fn fixture<'a>(template: &'a FixtureTemplate) -> Fixture<'a> {
     let dir = TestDir::new("checkout-safety");
-    copy_dir_linking_objects(&template.root, dir.path());
+    copy_dir_linking_objects(&template.template.work(), dir.path());
     let repo = Repo::open(dir.path(), LockMode::Write).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
     Fixture {
         _dir: dir,
         repo,
         idx,
-        device: template.device,
+        device: &template.device,
     }
 }
 
@@ -795,10 +779,23 @@ fn run_case(case: u64, template: &FixtureTemplate) {
 
 const CHECKOUT_SAFETY_SHARDS: usize = 8;
 
-static SHARED_SIGNER: OnceLock<Signer> = OnceLock::new();
+static FIXTURE_TEMPLATE: OnceLock<FixtureTemplate> = OnceLock::new();
 
-fn shared_signer() -> &'static Signer {
-    SHARED_SIGNER.get_or_init(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()))
+fn shared_template() -> &'static FixtureTemplate {
+    FIXTURE_TEMPLATE.get_or_init(|| {
+        let entry = device_entry_name(default_composite_algorithm());
+        let template = RepoTemplate::cached("prop-checkout-safety", |ord| {
+            let (key, _) = common::key_store(ord)
+                .load_or_create_key_pair(entry, Profile::Default)
+                .unwrap();
+            let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+            let (mut idx, _) = OpIndex::open(&repo).unwrap();
+            init(&repo, &mut idx, &Signer::Device(key));
+        });
+        let ks = KeyStore::file(template.key_dir());
+        let device = Signer::Device(ks.load_key_pair(entry).unwrap().unwrap());
+        FixtureTemplate { template, device }
+    })
 }
 
 fn checkout_never_loses_bytes_that_arent_stored_shard(shard: usize) {
@@ -811,13 +808,12 @@ fn checkout_never_loses_bytes_that_arent_stored_shard(shard: usize) {
     if cases.is_empty() {
         return;
     }
-    let device = shared_signer();
-    let template = FixtureTemplate::new("checkout-safety-template", device);
+    let template = shared_template();
     common::run_parallel(
         &cases,
         |case| format!("checkout safety case seed {case} failed"),
         |&case| {
-            run_case(case, &template);
+            run_case(case, template);
             Ok(())
         },
     )
