@@ -38,6 +38,12 @@ RULES = (
         "Use a tracked helper such as GitProbe or the test-support command builders.",
     ),
 )
+FUNCTION_IMPORTS = {
+    ("std", "thread", "sleep"): "thread::sleep",
+    ("tokio", "time", "sleep"): "tokio::time::sleep",
+    ("std", "env", "set_var"): "env::set_var",
+    ("std", "env", "remove_var"): "env::remove_var",
+}
 ALLOW_COMMENT = re.compile(
     r"//[ \t]*test-harness-allow:[ \t]*(real-sleep|wall-clock)[ \t]+"
     r"(?:—|--)[ \t]+(\S.*)$"
@@ -66,18 +72,58 @@ def _allowances(source: str) -> dict[tuple[int, str], int]:
     }
 
 
+def _function_imports(tokens: list[tuple[str, str, int]]) -> dict[str, list[int]]:
+    values = [value for _, value, _ in tokens]
+    imports: dict[str, list[int]] = {}
+
+    def parse_tree(index: int, prefix: tuple[str, ...]) -> int:
+        if index < len(values) and values[index] == "::":
+            index += 1
+        while index < len(values):
+            kind, value, line = tokens[index]
+            index += 1
+            if value == "{":
+                while index < len(values) and values[index] != "}":
+                    index = parse_tree(index, prefix)
+                    if index >= len(values) or values[index] != ",":
+                        break
+                    index += 1
+                return index + 1 if index < len(values) and values[index] == "}" else index
+            if kind != "IDENT":
+                return index
+            prefix += (value,)
+            if index < len(values) and values[index] == "::":
+                index += 1
+                continue
+            pattern = FUNCTION_IMPORTS.get(prefix)
+            if pattern is not None:
+                imports.setdefault(pattern, []).append(line)
+            if index + 1 < len(values) and values[index] == "as":
+                index += 2
+            return index
+        return index
+
+    for index, value in enumerate(values):
+        if value == "use":
+            parse_tree(index + 1, ())
+    return imports
+
+
 def check_source(path: Path, source: str) -> list[str]:
     tokens = tokenize_rust(source)
     values = [value for _, value, _ in tokens]
     allowances = _allowances(source)
+    imports = _function_imports(tokens)
     violations = []
     for patterns, rule, hint in RULES:
         for pattern in patterns:
             parts = [part for part in re.split(r"(::)", pattern) if part] + ["("]
-            for index, value in enumerate(values):
-                if value != parts[0] or values[index : index + len(parts)] != parts:
-                    continue
-                line = tokens[index][2]
+            call_lines = [
+                tokens[index][2]
+                for index, value in enumerate(values)
+                if value == parts[0] and values[index : index + len(parts)] == parts
+            ]
+            for line in sorted(call_lines + imports.get(pattern, [])):
                 key = (line, rule)
                 if allowances.pop(key, 0):
                     continue
