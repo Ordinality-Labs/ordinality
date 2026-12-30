@@ -175,7 +175,7 @@ where
             let current = load_change(&overlay, active_wc)?;
             let parent_tree = parent_tree_of(&repo, &overlay, &current)?;
             if current.tree != parent_tree
-                && !is_in_place_revision(&overlay, &effective_view, active_wc)?
+                && !is_in_place_revision(&repo, &overlay, &effective_view, active_wc)?
             {
                 return Err(dirty_switch_error(carry_suggestion));
             }
@@ -508,7 +508,7 @@ fn plan_switch(
     let current = load_change(store, active_wc)?;
     let parent_tree = parent_tree_of(repo, store, &current)?;
     let has_unsaved_edits =
-        current.tree != parent_tree && !is_in_place_revision(store, view, active_wc)?;
+        current.tree != parent_tree && !is_in_place_revision(repo, store, view, active_wc)?;
 
     if has_unsaved_edits && !args.carry && !args.discard {
         return Err(dirty_switch_error(carry_suggestion));
@@ -681,7 +681,7 @@ pub(crate) fn plan_target_switch(
     let parent_tree = parent_tree_of(repo, store, &current)?;
     let has_unsaved_edits = current.tree != parent_tree
         && target_rev != *active_wc
-        && !is_in_place_revision(store, view, active_wc)?;
+        && !is_in_place_revision(repo, store, view, active_wc)?;
 
     if has_unsaved_edits && !opts.carry && !opts.discard {
         return Err(dirty_switch_error(carry_suggestion));
