@@ -80,6 +80,19 @@ pub(super) fn check_args(args: &AgentArgs) -> Result<(), CliError> {
             "--message must be 1 to 4096 UTF-8 bytes",
         ));
     }
+    if !args.isolated && (args.workspace.is_some() || args.base.is_some()) {
+        return Err(CliError::BadAgentArgs(
+            "--workspace and --base require --isolated",
+        ));
+    }
+    if let Some(workspace) = args.workspace.as_deref() {
+        if workspace == "default" {
+            return Err(CliError::BadAgentArgs(
+                "--workspace cannot be the primary workspace 'default'",
+            ));
+        }
+        Repo::validate_workspace_name(workspace)?;
+    }
     if args.command.is_empty() {
         return Err(CliError::BadAgentArgs("the command is empty"));
     }

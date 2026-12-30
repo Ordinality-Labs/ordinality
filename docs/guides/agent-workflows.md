@@ -241,7 +241,9 @@ alignment, separates shared paths from per-run unique paths, and emits
 deterministic `ordinality.cli.v1` JSON when `--json` is passed. `ord agent promote`
 refuses active or dead runs, keeps all losing runs intact in the signed
 operation log (recording `--discard` only in local `.ord/runs/<run_id>/metadata`),
-and never deletes secondary workspaces automatically.
+automatically removes ephemeral workspaces created by `ord agent --isolated`
+for the promoted and `--discard` runs (unless `--keep-workspaces` is passed),
+and never deletes user-managed workspaces created with `ord workspace add`.
 
 ---
 
@@ -249,15 +251,35 @@ and never deletes secondary workspaces automatically.
 
 A single working copy can only hold one set of edits at a time. To run multiple
 coding agents in parallel against the same repository without lock contention
-or mixed attribution, create secondary linked workspaces with `ord workspace`.
+or mixed attribution, either pass `--isolated` directly to `ord agent` or
+create persistent linked workspaces with `ord workspace`.
 
 Each workspace keeps its own working-copy lock and state (`wc-state`,
 `wc-rev`, `checkout-pending`) while sharing the primary repository's object
 store (`.ord/objects`), signed operation log (`.ord/oplog`), signers, and run
-records. In a colocated Git repository, `ord workspace add` also creates or
-attaches a linked Git worktree.
+records. In a colocated Git repository, both `ord agent --isolated` and
+`ord workspace add` also create or attach a linked Git worktree.
 
-### Creating and listing workspaces
+### Single-flag isolated runs
+
+For one-off or competing agent attempts, pass `--isolated` to provision a
+managed ephemeral workspace under `.ord/agent-workspaces/<name>`, execute the
+agent inside it, and leave your primary working copy untouched:
+
+```console
+$ ord agent --isolated --name attempt-a -- ./run-agent-a.sh
+$ ord agent --isolated --workspace exp-b --base @- --name attempt-b -- ./run-agent-b.sh
+$ ord agent compare <run-a> <run-b>
+$ ord agent promote <run-a> --save -m "Adopt winning fix" --discard <run-b>
+```
+
+When `ord agent promote` succeeds, it automatically removes the ephemeral
+workspaces belonging to the promoted run and any `--discard` runs (pass
+`--keep-workspaces` to retain them, or `--dry-run` to preview what will be
+removed). Manually created `ord workspace add` workspaces are never removed
+automatically.
+
+### Creating and listing persistent workspaces
 
 ```console
 $ ord workspace add ../agent-docs --name docs
