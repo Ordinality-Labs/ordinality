@@ -216,7 +216,7 @@ fn diff_trees_matches_flatten_oracle_for_added_modified_deleted_and_empty_dirs()
         (added, modified, deleted)
     };
 
-    let diff = diff_trees(store, Some(&old_root), &new_root, &empty_tree).unwrap();
+    let diff = diff_trees(&f.repo, store, Some(&old_root), &new_root, &empty_tree).unwrap();
     let (exp_add, exp_mod, exp_del) = oracle(Some(&old_root), &new_root);
     assert_eq!(diff.added, exp_add);
     assert_eq!(diff.modified, exp_mod);
@@ -226,7 +226,7 @@ fn diff_trees_matches_flatten_oracle_for_added_modified_deleted_and_empty_dirs()
     assert_eq!(diff.deleted, vec![b"dir/del.txt".to_vec()]);
 
     // Initial commit (parent = None)
-    let init_diff = diff_trees(store, None, &new_root, &empty_tree).unwrap();
+    let init_diff = diff_trees(&f.repo, store, None, &new_root, &empty_tree).unwrap();
     let (exp_add, exp_mod, exp_del) = oracle(None, &new_root);
     assert_eq!(init_diff.added, exp_add);
     assert_eq!(init_diff.modified, exp_mod);
@@ -368,7 +368,8 @@ fn build_verbose_diff_renders_text_patch_and_hides_binary_bytes() {
     new_map.insert(b"bin.dat".to_vec(), file(&[0x00, 0x01, 0x02, 0xff]));
     let new_root = build_tree(store, &new_map).unwrap();
 
-    let patch = build_verbose_diff(store, Some(&old_root), &new_root, &empty_tree).unwrap();
+    let patch =
+        build_verbose_diff(&f.repo, store, Some(&old_root), &new_root, &empty_tree).unwrap();
     assert!(patch.contains("note.txt"), "{patch}");
     assert!(patch.contains("+line two"), "{patch}");
     assert!(patch.contains("bin.dat"), "{patch}");

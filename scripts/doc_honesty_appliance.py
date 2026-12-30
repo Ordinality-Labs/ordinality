@@ -63,6 +63,19 @@ INTERNAL_M8_SERVICE_RE = re.compile(r"\bpqvcs-m8-[a-z0-9-]*\b", re.IGNORECASE)
 LEGACY_PQVCS_KEY_DIR_RE = re.compile(r"\bPQVCS_KEY_DIR\b")
 BREW_INSTALL_ORDINALITY_RE = re.compile(r"\bbrew\s+install\s+ordinality(?![-/\w])", re.IGNORECASE)
 BREW_TAP_ORDINALITY_RE = re.compile(r"\bbrew\s+tap\s+Ordinality-Labs/tap\b", re.IGNORECASE)
+FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})\s*([A-Za-z0-9_-]*)\s*$")
+SHELL_FENCE_LANGS = frozenset({"", "sh", "bash", "shell", "zsh"})
+ORD_HOSTED_ENROLL_RE = re.compile(r"\bord\s+hosted\s+enroll\b")
+CLIENT_CREDENTIALS_FLAG_RE = re.compile(r"(?:^|\s)--client-credentials(?:\s+|=)\S+")
+HELM_UPGRADE_RE = re.compile(r"\bhelm\s+upgrade\b")
+HELM_REUSE_VALUES_RE = re.compile(r"(?:^|\s)--reuse-values(?:\s|$)")
+HELM_VALUES_FILE_RE = re.compile(r"(?:^|\s)(?:-f|--values)(?:\s+|=)\S+")
+HELM_SET_POSTGRES_RE = re.compile(
+    r"--set(?:-(?:string|file|json))?(?:\s+|=)[\"']?postgres\.[A-Za-z0-9_.-]+="
+)
+HELM_SET_LICENSE_RE = re.compile(
+    r"--set(?:-(?:string|file|json))?(?:\s+|=)[\"']?license\.[A-Za-z0-9_.-]+="
+)
 
 
 def check_hosted_markdown_block(
@@ -118,6 +131,116 @@ def check_appliance_preview_disclaimer(repo_root: Path) -> list[str]:
             violations.append(
                 f"{rel_path.as_posix()}:1: missing explicit early-preview disclaimer"
             )
+    return violations
+
+
+def _iter_shell_commands(markdown_text: str) -> list[tuple[int, str]]:
+    """Extract logical shell commands (joining backslash continuations) from fenced code blocks."""
+    commands: list[tuple[int, str]] = []
+    fence_marker: str | None = None
+    in_shell_fence = False
+    cmd_start_line: int | None = None
+    cmd_parts: list[str] = []
+
+    def flush() -> None:
+        nonlocal cmd_start_line, cmd_parts
+        if cmd_start_line is not None and cmd_parts:
+            commands.append((cmd_start_line, " ".join(cmd_parts)))
+        cmd_start_line = None
+        cmd_parts = []
+
+    for lineno, raw_line in enumerate(markdown_text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if fence_marker is None:
+            match = FENCE_OPEN_RE.match(raw_line)
+            if match:
+                fence_marker = match.group(1)
+                in_shell_fence = match.group(2).lower() in SHELL_FENCE_LANGS
+            continue
+
+        if stripped.startswith(fence_marker) and set(stripped) == {fence_marker[0]}:
+            flush()
+            fence_marker = None
+            in_shell_fence = False
+            continue
+
+        if not in_shell_fence:
+            continue
+
+        if not stripped or stripped.startswith("#"):
+            flush()
+            continue
+
+        if cmd_start_line is None:
+            cmd_start_line = lineno
+
+        if stripped.endswith("\\"):
+            part = stripped[:-1].rstrip()
+            if part:
+                cmd_parts.append(part)
+        else:
+            cmd_parts.append(stripped)
+            flush()
+
+    flush()
+    return commands
+
+
+def check_appliance_enroll_credentials(repo_root: Path) -> list[str]:
+    """Verify deploy/appliance/README.md passes --client-credentials in ord hosted enroll snippets."""
+    readme_path = repo_root / APPLIANCE_README_REL_PATH
+    if not readme_path.is_file():
+        return []
+    text = readme_path.read_text(encoding="utf-8")
+    violations: list[str] = []
+    for lineno, cmd in _iter_shell_commands(text):
+        if ORD_HOSTED_ENROLL_RE.search(cmd) and not CLIENT_CREDENTIALS_FLAG_RE.search(cmd):
+            violations.append(
+                f"{APPLIANCE_README_REL_PATH.as_posix()}:{lineno}: "
+                "`ord hosted enroll` snippet omits `--client-credentials`; "
+                "pass `--client-credentials ./client-credentials.conf` so subsequent "
+                "`ord hosted` sync commands have mTLS credentials"
+            )
+    return violations
+
+
+def check_helm_upgrade_commands(repo_root: Path) -> list[str]:
+    """Verify every helm upgrade snippet in the Helm README sets required upgrade/install flags."""
+    readme_path = repo_root / HELM_APPLIANCE_README_REL_PATH
+    if not readme_path.is_file():
+        return []
+    text = readme_path.read_text(encoding="utf-8")
+    violations: list[str] = []
+    for lineno, cmd in _iter_shell_commands(text):
+        if not HELM_UPGRADE_RE.search(cmd):
+            continue
+        has_reuse = bool(HELM_REUSE_VALUES_RE.search(cmd))
+        has_values_file = bool(HELM_VALUES_FILE_RE.search(cmd))
+        has_explicit_guards = bool(
+            HELM_SET_POSTGRES_RE.search(cmd) and HELM_SET_LICENSE_RE.search(cmd)
+        )
+        if not (has_reuse or has_values_file or has_explicit_guards):
+            violations.append(
+                f"{HELM_APPLIANCE_README_REL_PATH.as_posix()}:{lineno}: "
+                "`helm upgrade` snippet must set `--reuse-values`, `-f`/`--values`, "
+                "or both `postgres.*` and `license.*` overrides to satisfy fail-closed chart guards"
+            )
+    return violations
+
+
+def check_appliance_readme_path(repo_root: Path, rel_path: Path) -> list[str]:
+    """Run disclaimer and command honesty checks for a single appliance README path."""
+    readme_path = repo_root / rel_path
+    if not readme_path.is_file():
+        return []
+    violations: list[str] = []
+    text = readme_path.read_text(encoding="utf-8")
+    if not EARLY_PREVIEW_DISCLAIMER_RE.search(text):
+        violations.append(f"{rel_path.as_posix()}:1: missing explicit early-preview disclaimer")
+    if rel_path == APPLIANCE_README_REL_PATH:
+        violations.extend(check_appliance_enroll_credentials(repo_root))
+    elif rel_path == HELM_APPLIANCE_README_REL_PATH:
+        violations.extend(check_helm_upgrade_commands(repo_root))
     return violations
 
 
@@ -350,6 +473,8 @@ def scan_appliance_and_hosted(repo_root: Path) -> list[str]:
     return [
         *check_appliance_dockerfile_rust_pin(repo_root),
         *check_appliance_preview_disclaimer(repo_root),
+        *check_appliance_enroll_credentials(repo_root),
+        *check_helm_upgrade_commands(repo_root),
         *scan_cli_help_and_prototype_sources(repo_root),
         *scan_demo_contract_stdout(repo_root),
         *check_ord_mcp_entry_points(repo_root),
@@ -481,11 +606,7 @@ def make_appliance_honesty_test_case(scan_repository):
             self.assertTrue((REPO_ROOT / ORD_MCP_README_REL_PATH).is_file())
             for rel in ORD_MCP_ENTRY_POINT_FILES:
                 content = (REPO_ROOT / rel).read_text(encoding="utf-8")
-                self.assertIn(
-                    "sidecars/ord-mcp/README.md",
-                    content,
-                    f"{rel.as_posix()} must link to sidecars/ord-mcp/README.md",
-                )
+                self.assertIn("sidecars/ord-mcp/README.md", content, f"{rel.as_posix()} must link to sidecars/ord-mcp/README.md")
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 (root / "sidecars/ord-mcp").mkdir(parents=True)
@@ -496,13 +617,7 @@ def make_appliance_honesty_test_case(scan_repository):
                 (root / "CONTRIBUTING.md").write_text("# Contributing\n", encoding="utf-8")
                 violations = scan_repository(root)
                 for rel in ORD_MCP_ENTRY_POINT_FILES:
-                    self.assertTrue(
-                        any(
-                            v.startswith(f"{rel.as_posix()}:1:") and "sidecars/ord-mcp/README.md" in v
-                            for v in violations
-                        ),
-                        violations,
-                    )
+                    self.assertTrue(any(v.startswith(f"{rel.as_posix()}:1:") and "sidecars/ord-mcp/README.md" in v for v in violations), violations)
 
         def test_rejects_internal_milestone_labels_and_pqvcs_key_dir_in_public_docs(self) -> None:
             with tempfile.TemporaryDirectory() as tmp:
@@ -515,17 +630,14 @@ def make_appliance_honesty_test_case(scan_repository):
                     encoding="utf-8",
                 )
                 (root / "docs/prototypes/README.md").write_text(
-                    "Built for M9 with `pqvcs-m8-production-service` and `PQVCS_KEY_DIR`.\n",
-                    encoding="utf-8",
+                    "Built for M9 with `pqvcs-m8-production-service` and `PQVCS_KEY_DIR`.\n", encoding="utf-8"
                 )
                 (root / "docs/guides/five-minute-demo.md").write_text(
-                    "Points `PQVCS_KEY_DIR` at a temporary directory.\n",
-                    encoding="utf-8",
+                    "Points `PQVCS_KEY_DIR` at a temporary directory.\n", encoding="utf-8"
                 )
                 # Archived internal milestone docs remain unaffected.
                 (root / "docs/m8/notes.md").write_text(
-                    "M8 gate notes for `pqvcs-m8-production-service` and `PQVCS_KEY_DIR`.\n",
-                    encoding="utf-8",
+                    "M8 gate notes for `pqvcs-m8-production-service` and `PQVCS_KEY_DIR`.\n", encoding="utf-8"
                 )
                 violations = scan_repository(root)
                 for prefix, needle in (
@@ -537,14 +649,8 @@ def make_appliance_honesty_test_case(scan_repository):
                     ("docs/prototypes/README.md:1:", "PQVCS_KEY_DIR"),
                     ("docs/guides/five-minute-demo.md:1:", "PQVCS_KEY_DIR"),
                 ):
-                    self.assertTrue(
-                        any(v.startswith(prefix) and needle in v for v in violations),
-                        f"expected {prefix} containing {needle!r} in {violations}",
-                    )
-                self.assertFalse(
-                    any(v.startswith("docs/m8/") for v in violations),
-                    violations,
-                )
+                    self.assertTrue(any(v.startswith(prefix) and needle in v for v in violations), f"expected {prefix} containing {needle!r} in {violations}")
+                self.assertFalse(any(v.startswith("docs/m8/") for v in violations), violations)
 
         def test_rejects_brew_install_ordinality_without_preceding_tap(self) -> None:
             with tempfile.TemporaryDirectory() as tmp:
@@ -555,23 +661,110 @@ def make_appliance_honesty_test_case(scan_repository):
                 tui_readme = root / "sidecars/ord-tui/README.md"
                 tui_readme.write_text("```bash\nbrew install ordinality\n```\n", encoding="utf-8")
                 violations = scan_repository(root)
-                self.assertTrue(
-                    any(
-                        v.startswith("sidecars/ord-tui/README.md:2:")
-                        and "brew tap Ordinality-Labs/tap" in v
-                        for v in violations
-                    ),
-                    violations,
-                )
-                tui_readme.write_text(
-                    "```bash\nbrew tap Ordinality-Labs/tap\nbrew install ordinality\n```\n",
-                    encoding="utf-8",
-                )
+                self.assertTrue(any(v.startswith("sidecars/ord-tui/README.md:2:") and "brew tap Ordinality-Labs/tap" in v for v in violations), violations)
+                tui_readme.write_text("```bash\nbrew tap Ordinality-Labs/tap\nbrew install ordinality\n```\n", encoding="utf-8")
                 self.assertEqual(scan_repository(root), [])
-                tui_readme.write_text(
-                    "```bash\nbrew install Ordinality-Labs/tap/ordinality\n```\n",
+                tui_readme.write_text("```bash\nbrew install Ordinality-Labs/tap/ordinality\n```\n", encoding="utf-8")
+                self.assertEqual(scan_repository(root), [])
+
+        def test_requires_client_credentials_in_appliance_enroll_snippet(self) -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "deploy/appliance").mkdir(parents=True)
+                readme = root / "deploy/appliance/README.md"
+                readme.write_text(
+                    "# Appliance\n\n> **Early developer preview.**\n\n"
+                    "4. Enroll a repository:\n\n"
+                    "   ```sh\n"
+                    "   ord hosted enroll \\\n"
+                    "     --from-bundle ./enrollment-bundle.txt \\\n"
+                    "     --approve-digest <DIGEST>\n"
+                    "   ```\n",
                     encoding="utf-8",
                 )
+                violations = check_appliance_enroll_credentials(root)
+                self.assertEqual(len(violations), 1, violations)
+                self.assertIn("deploy/appliance/README.md:8:", violations[0])
+                self.assertIn("--client-credentials", violations[0])
+
+                readme.write_text(
+                    "# Appliance\n\n> **Early developer preview.**\n\n"
+                    "4. Enroll a repository:\n\n"
+                    "   ```sh\n"
+                    "   ord hosted enroll \\\n"
+                    "     --from-bundle ./enrollment-bundle.txt \\\n"
+                    "     --client-credentials ./client-credentials.conf \\\n"
+                    "     --approve-digest <DIGEST>\n"
+                    "   ```\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(check_appliance_enroll_credentials(root), [])
+                self.assertEqual(scan_repository(root), [])
+
+        def test_requires_safe_helm_upgrade_flags_in_helm_readme(self) -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "deploy/helm/ordinality-appliance").mkdir(parents=True)
+                readme = root / "deploy/helm/ordinality-appliance/README.md"
+                readme.write_text(
+                    "# Helm Chart\n\n> **Early developer preview.**\n\n"
+                    "```sh\n"
+                    "helm upgrade --install ordinality deploy/helm/ordinality-appliance \\\n"
+                    "  --namespace ordinality-system \\\n"
+                    "  --set admin.existingTokenSecret=ordinality-admin-tokens\n"
+                    "```\n",
+                    encoding="utf-8",
+                )
+                violations = check_helm_upgrade_commands(root)
+                self.assertEqual(len(violations), 1, violations)
+                self.assertIn("deploy/helm/ordinality-appliance/README.md:6:", violations[0])
+                self.assertIn("--reuse-values", violations[0])
+
+                # Only postgres.* without license.* must still fail.
+                readme.write_text(
+                    "# Helm Chart\n\n> **Early developer preview.**\n\n"
+                    "```sh\n"
+                    "helm upgrade --install ordinality deploy/helm/ordinality-appliance \\\n"
+                    "  --set postgres.password=secret\n"
+                    "```\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(len(check_helm_upgrade_commands(root)), 1)
+
+                # Valid forms: --reuse-values, -f / --values, or both postgres.* and license.*.
+                readme.write_text(
+                    "# Helm Chart\n\n> **Early developer preview.**\n\n"
+                    "```sh\n"
+                    "helm upgrade ordinality deploy/helm/ordinality-appliance \\\n"
+                    "  --reuse-values \\\n"
+                    "  --set admin.existingTokenSecret=ordinality-admin-tokens\n"
+                    "\n"
+                    "helm upgrade --install ordinality deploy/helm/ordinality-appliance \\\n"
+                    "  -f values.yaml\n"
+                    "\n"
+                    "helm upgrade --install ordinality deploy/helm/ordinality-appliance \\\n"
+                    "  --values=values.yaml\n"
+                    "\n"
+                    "helm upgrade --install ordinality deploy/helm/ordinality-appliance \\\n"
+                    "  --set postgres.password=secret \\\n"
+                    "  --set license.existingSecret=ordinality-license\n"
+                    "```\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(check_helm_upgrade_commands(root), [])
                 self.assertEqual(scan_repository(root), [])
 
     return ApplianceAndHostedHonestyTests
+
+
+def main() -> int:
+    violations = scan_appliance_and_hosted(REPO_ROOT)
+    if violations:
+        for violation in violations:
+            print(violation, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
