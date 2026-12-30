@@ -637,7 +637,7 @@
     "scripts/automation/test_release_distribution.py": 977,
     "scripts/automation/test_required_checks.py": 829,
     "scripts/automation/test_run_tests.py": 890,
-    "scripts/automation/test_stitch_loop_sync.py": 939,
+    "scripts/automation/test_stitch_loop_sync.py": 933,
     "scripts/automation/test_stitch_snapshot.py": 995,
     "scripts/automation/test_storefront_audit.py": 804,
     "scripts/automation/test_workflow_cache_keys.py": 998,
