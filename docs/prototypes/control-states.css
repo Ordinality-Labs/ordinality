@@ -75,7 +75,7 @@
   .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
   .json-field-btn, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .hero-dry-run-btn, .proof-toggle
 ):focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--cobalt, #2151DA));
+  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, #2151DA);
   outline-offset: var(--focus-ring-offset, 2px);
 }
 
@@ -125,8 +125,8 @@
   .sandbox-btn.outline, .hero-dry-run-btn, .proof-toggle, .commands button, .switch button,
   .system-picker button
 ):is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active):not(:disabled):not([aria-disabled="true"]) {
-  background-color: var(--control-selected-bg, var(--cobalt, #2151DA));
-  border-color: var(--control-selected-border, var(--cobalt, #2151DA));
+  background-color: var(--control-selected-bg, #2151DA);
+  border-color: var(--control-selected-border, #2151DA);
   color: var(--control-selected-fg, #FFFFFF);
 }
 
@@ -147,7 +147,7 @@
   .nav-tab, .inspector-tab, .bridge-diff-tab, .log-path-tab, .ord-tab-btn, .qs-tab,
   .pr-forge-btn, .families button, .setup-tabs button, .sandbox-tabs [role="tab"]
 ):focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--cobalt, #2151DA));
+  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, #2151DA);
   outline-offset: var(--focus-ring-offset, 2px);
 }
 
@@ -197,7 +197,7 @@
   .action-card-select, .pr-list-item, .ord-sig-profile-card, .ord-stage-card, .stage-card,
   .ref-card, .history-item
 ):focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--cobalt, #2151DA));
+  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, #2151DA);
   outline-offset: var(--focus-ring-offset, 2px);
 }
 
@@ -242,7 +242,7 @@
 
 .icon-btn:focus-visible,
 :is(.mobile-nav-toggle, .ord-mobile-btn):focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--cobalt, #2151DA));
+  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, #2151DA);
   outline-offset: var(--focus-ring-offset, 2px);
 }
 
@@ -279,7 +279,7 @@
   .pr-inline-comment-input, .pr-output-filter-input, .wc-ref-input, .hunk-card-editor,
   .diff-line-checkbox, .hunk-select-checkbox, .timeline-scrubber, .code-line-picker
 ):focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--cobalt, #2151DA));
+  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, #2151DA);
   outline-offset: var(--focus-ring-offset, 2px);
   border-color: var(--cobalt, #2151DA);
 }

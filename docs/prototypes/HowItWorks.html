@@ -331,6 +331,7 @@
     </div>
   </footer>
 
+  <script src="./cli-envelope.js"></script>
   <script src="./live-announcer.js"></script>
   <script src="./aria-state.js"></script>
   <script>
@@ -558,14 +559,17 @@
       if (verifyCmdEl) verifyCmdEl.textContent = cfg.verifyCmd;
       if (sizesEl) sizesEl.textContent = cfg.sizes;
       if (outEl) {
-        var payload = {
+        var verifyInput = {
+          accepted: true,
+          status: 'accepted',
+          code: 'OK',
           profile: cfg.alg,
-          verdict: 'accepted',
-          exitCode: 0,
-          networkCalls: 0
+          resource_budget: { max_envelope_bytes: 1048576, network_calls: 0 },
+          input: { version: 'v1', profile: cfg.alg, verified_checks: verified ? sigVerifyCount : 0 }
         };
-        if (verified) payload.verifiedChecks = sigVerifyCount;
-        outEl.textContent = JSON.stringify(payload);
+        outEl.textContent = window.OrdCliEnvelope
+          ? window.OrdCliEnvelope.buildProofVerify(verifyInput)
+          : JSON.stringify({ schema: 'ordinality.cli.v1', command: 'proof verify', ok: true, data: verifyInput });
       }
     }
     sigProfileCards.forEach(function (card) {
