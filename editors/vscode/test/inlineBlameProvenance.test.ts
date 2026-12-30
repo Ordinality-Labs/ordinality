@@ -293,3 +293,448 @@ test("InlineBlameController renders gutter badges per provenance state, toggles 
     controller.dispose();
   });
 });
+
+interface TrackedDecorationType {
+  id: number;
+  options: Record<string, unknown>;
+  dispose: () => void;
+}
+
+type AppliedDeco = {
+  range: { start: { line: number } };
+  renderOptions?: { after?: { contentText?: string } };
+};
+
+interface TrackedEditor {
+  document: {
+    uri: ReturnType<ReturnType<typeof createVscodeHarness>["vscodeMock"]["Uri"]["file"]>;
+    version: number;
+    lineAt: () => { range: { end: { character: number } } };
+  };
+  selection: { active: { line: number; character: number } };
+  setDecorations: (type: { id: number }, decos: AppliedDeco[]) => void;
+  byType: Map<number, AppliedDeco[]>;
+  callCounts: Map<number, number>;
+  gutterCallCount: () => number;
+  populatedGutterLines: () => number[];
+}
+
+function setupProvenanceTestEnv(
+  repoRoot: string,
+  { inlineBlameEnabled = true, gutterEnabled = true } = {}
+) {
+  const harness = createVscodeHarness({ folders: [repoRoot], inlineBlameEnabled });
+  let gutterSetting = gutterEnabled;
+  const origGetConfig = harness.vscodeMock.workspace.getConfiguration;
+  harness.vscodeMock.workspace.getConfiguration = (section = "ordinality") => {
+    const baseCfg = origGetConfig(section);
+    return {
+      ...baseCfg,
+      get: (key: string, defaultValue?: unknown) =>
+        key === "inlineBlame.gutter" ? gutterSetting : baseCfg.get(key, defaultValue),
+    };
+  };
+
+  const createdTypes: TrackedDecorationType[] = [];
+  (
+    harness.vscodeMock.window as unknown as {
+      createTextEditorDecorationType: (options: Record<string, unknown>) => TrackedDecorationType;
+    }
+  ).createTextEditorDecorationType = (options: Record<string, unknown>) => {
+    const entry: TrackedDecorationType = { id: createdTypes.length, options, dispose() {} };
+    createdTypes.push(entry);
+    return entry;
+  };
+
+  const makeEditor = (filePath: string, initialLine = 0): TrackedEditor => {
+    const byType = new Map<number, AppliedDeco[]>();
+    const callCounts = new Map<number, number>();
+    const doc = {
+      uri: harness.vscodeMock.Uri.file(filePath),
+      version: 1,
+      lineAt: () => ({ range: { end: { character: 20 } } }),
+    };
+    return {
+      document: doc,
+      selection: { active: { line: initialLine, character: 0 } },
+      setDecorations: (type, decos) => {
+        byType.set(type.id, decos);
+        callCounts.set(type.id, (callCounts.get(type.id) ?? 0) + 1);
+      },
+      byType,
+      callCounts,
+      gutterCallCount: () =>
+        createdTypes.slice(1).reduce((sum, t) => sum + (callCounts.get(t.id) ?? 0), 0),
+      populatedGutterLines: () =>
+        createdTypes
+          .slice(1)
+          .flatMap((t) => (byType.get(t.id) ?? []).map((d) => d.range.start.line))
+          .sort((a, b) => a - b),
+    };
+  };
+
+  return {
+    harness,
+    createdTypes,
+    makeEditor,
+    setGutterSetting(value: boolean) {
+      gutterSetting = value;
+    },
+  };
+}
+
+function extractBadgeLetter(type: TrackedDecorationType): string | undefined {
+  const light = type.options.light as { gutterIconPath?: { path?: string } | string } | undefined;
+  const raw =
+    typeof light?.gutterIconPath === "string"
+      ? light.gutterIconPath
+      : light?.gutterIconPath?.path ?? String(light?.gutterIconPath ?? "");
+  return decodeURIComponent(raw).match(/<text[^>]*>([^<]+)<\/text>/)?.[1];
+}
+
+test("InlineBlameController supports gutter-only hover on any attributed line and keeps active-line restriction when gutter is disabled", async () => {
+  const repoRoot = path.join(os.tmpdir(), "ord-inline-blame-gutter-hover");
+  const filePath = path.join(repoRoot, "src", "app.ts");
+  const env = setupProvenanceTestEnv(repoRoot, { inlineBlameEnabled: false, gutterEnabled: true });
+
+  await withMockedVscode(env.harness.vscodeMock, async ({ inlineBlame }) => {
+    const fakeClient = {
+      blame: async () => SAMPLE_PROVENANCE_BLAME,
+    } as unknown as OrdClientModule.OrdClient;
+    const editor = env.makeEditor(filePath, 0);
+    env.harness.vscodeMock.window.activeTextEditor = editor;
+    env.harness.vscodeMock.window.visibleTextEditors = [editor];
+
+    const controller = new inlineBlame.InlineBlameController(
+      env.harness.vscodeMock as unknown as typeof vscode,
+      () => repoRoot,
+      () => fakeClient
+    );
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.equal(controller.isEnabled(), false);
+    assert.equal(controller.isGutterEnabled(), true);
+    assert.deepEqual(editor.populatedGutterLines(), [0, 1, 2, 3]);
+
+    // Hover on non-active attributed line (line 1) works in gutter-only mode.
+    const hover = await controller.provideHover(
+      editor.document as unknown as vscode.TextDocument,
+      { line: 1, character: 0 } as unknown as vscode.Position
+    );
+    assert.ok(hover, "expected full provenance hover in gutter-only mode");
+    const md = (hover.contents[0] as { value: string }).value;
+    assert.match(md, /Signer Kind:.*`agent`/);
+    assert.match(md, /Workload:.*`ci-refactor`/);
+
+    // Turning off gutter as well suppresses hover completely.
+    env.setGutterSetting(false);
+    env.harness.emitConfigurationChange("ordinality.inlineBlame.gutter");
+    assert.equal(
+      await controller.provideHover(
+        editor.document as unknown as vscode.TextDocument,
+        { line: 0, character: 0 } as unknown as vscode.Position
+      ),
+      undefined
+    );
+
+    // Inline-only mode (enabled=true, gutter=false) restricts hover to active line.
+    env.harness.setInlineBlameEnabled(true);
+    env.harness.emitConfigurationChange("ordinality.inlineBlame.enabled");
+    assert.ok(
+      await controller.provideHover(
+        editor.document as unknown as vscode.TextDocument,
+        { line: 0, character: 0 } as unknown as vscode.Position
+      )
+    );
+    assert.equal(
+      await controller.provideHover(
+        editor.document as unknown as vscode.TextDocument,
+        { line: 1, character: 0 } as unknown as vscode.Position
+      ),
+      undefined
+    );
+
+    controller.dispose();
+  });
+});
+
+test("GUTTER_SPECS assigns distinct single-character glyphs to all six buckets including U for untrusted and ? for unknown", async () => {
+  const repoRoot = path.join(os.tmpdir(), "ord-inline-blame-glyphs");
+  const filePath = path.join(repoRoot, "src", "glyphs.ts");
+  const env = setupProvenanceTestEnv(repoRoot, { inlineBlameEnabled: false, gutterEnabled: true });
+
+  const allBucketsBlame: BlameData = {
+    revision: "rev_glyphs",
+    path: "src/glyphs.ts",
+    lines: [
+      ...SAMPLE_PROVENANCE_BLAME.lines,
+      {
+        line_number: 5,
+        change_id: "chg_5555eeee",
+        revision: "rev_5555",
+        time: 5000,
+        timestamp: "2026-05-05T00:00:00Z",
+        signer: "untrusted human",
+        provenance: {
+          signer_kind: "human",
+          key_id: "eeee111122223333",
+          key_id_prefix: "eeee11112222",
+          is_local_device: false,
+          label: null,
+          trusted: false,
+          revoked: false,
+          revocation_reason: null,
+          trust_status: "untrusted",
+          operation_tag: null,
+          run_id: null,
+          run_id_prefix: null,
+          workload: null,
+          delegator: null,
+        },
+        content: "const untrustedHuman = 5;",
+      },
+      {
+        line_number: 6,
+        change_id: "chg_6666ffff",
+        revision: "rev_6666",
+        time: 6000,
+        timestamp: "2026-05-06T00:00:00Z",
+        signer: "legacy unknown",
+        provenance: {
+          signer_kind: "unknown",
+          key_id: null,
+          key_id_prefix: null,
+          is_local_device: false,
+          label: null,
+          trusted: false,
+          revoked: false,
+          revocation_reason: null,
+          trust_status: "untrusted",
+          operation_tag: null,
+          run_id: null,
+          run_id_prefix: null,
+          workload: null,
+          delegator: null,
+        },
+        content: "const unknownProv = 6;",
+      },
+    ],
+  };
+
+  await withMockedVscode(env.harness.vscodeMock, async ({ inlineBlame }) => {
+    const fakeClient = { blame: async () => allBucketsBlame } as unknown as OrdClientModule.OrdClient;
+    const editor = env.makeEditor(filePath, 0);
+    env.harness.vscodeMock.window.activeTextEditor = editor;
+    env.harness.vscodeMock.window.visibleTextEditors = [editor];
+
+    const controller = new inlineBlame.InlineBlameController(
+      env.harness.vscodeMock as unknown as typeof vscode,
+      () => repoRoot,
+      () => fakeClient
+    );
+    await new Promise((r) => setTimeout(r, 15));
+
+    const gutterTypes = env.createdTypes.slice(1);
+    assert.equal(gutterTypes.length, 6);
+    const letters = gutterTypes.map((t) => extractBadgeLetter(t));
+    assert.deepEqual(new Set(letters), new Set(["H", "A", "U", "!", "W", "?"]));
+    assert.equal(new Set(letters).size, 6);
+
+    const lineToLetter = new Map<number, string>();
+    for (const t of gutterTypes) {
+      const letter = extractBadgeLetter(t);
+      assert.ok(letter);
+      for (const d of editor.byType.get(t.id) ?? []) {
+        lineToLetter.set(d.range.start.line, letter);
+      }
+    }
+    assert.deepEqual(
+      [0, 1, 2, 3, 4, 5].map((i) => lineToLetter.get(i)),
+      ["H", "A", "!", "W", "U", "?"]
+    );
+    controller.dispose();
+  });
+});
+
+test("InlineBlameController caches blame across unsaved edits, avoids redundant gutter redraws on cursor moves, debounces selection updates, and guards in-flight invalidations", async () => {
+  const repoRoot = path.join(os.tmpdir(), "ord-inline-blame-cache-debounce");
+  const filePath = path.join(repoRoot, "src", "app.ts");
+  const env = setupProvenanceTestEnv(repoRoot, { inlineBlameEnabled: true, gutterEnabled: true });
+
+  await withMockedVscode(env.harness.vscodeMock, async ({ inlineBlame }) => {
+    let blameCalls = 0;
+    let deferredResolve: ((data: BlameData) => void) | undefined;
+    let useDeferred = false;
+    let currentBlame: BlameData = SAMPLE_PROVENANCE_BLAME;
+    const fakeClient = {
+      blame: async () => {
+        blameCalls += 1;
+        if (useDeferred) {
+          return new Promise<BlameData>((resolve) => {
+            deferredResolve = resolve;
+          });
+        }
+        return currentBlame;
+      },
+    } as unknown as OrdClientModule.OrdClient;
+
+    const editor = env.makeEditor(filePath, 0);
+    env.harness.vscodeMock.window.activeTextEditor = editor;
+    env.harness.vscodeMock.window.visibleTextEditors = [editor];
+
+    const controller = new inlineBlame.InlineBlameController(
+      env.harness.vscodeMock as unknown as typeof vscode,
+      () => repoRoot,
+      () => fakeClient
+    );
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.equal(blameCalls, 1);
+    const initialGutterCalls = editor.gutterCallCount();
+    assert.equal(initialGutterCalls, 6);
+
+    // Unsaved edits increment doc.version and emit rapid selection events.
+    editor.document.version = 2;
+    editor.selection = { active: { line: 1, character: 3 } };
+    env.harness.emitSelectionChange(editor);
+    editor.document.version = 3;
+    editor.selection = { active: { line: 2, character: 1 } };
+    env.harness.emitSelectionChange(editor);
+    editor.document.version = 4;
+    editor.selection = { active: { line: 1, character: 5 } };
+    env.harness.emitSelectionChange(editor);
+
+    // Before debounce elapses, active-line ghost text has not updated yet.
+    assert.match(editor.byType.get(0)?.[0]?.renderOptions?.after?.contentText ?? "", /\[human · trusted\]/);
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.equal(blameCalls, 1, "unsaved edits must invoke client.blame zero additional times");
+    assert.equal(editor.gutterCallCount(), initialGutterCalls, "cursor moves must not redraw gutters");
+    assert.match(editor.byType.get(0)?.[0]?.renderOptions?.after?.contentText ?? "", /\[agent · trusted\]/);
+
+    // Selection events are skipped when inlineBlame.enabled is false.
+    env.harness.setInlineBlameEnabled(false);
+    env.harness.emitConfigurationChange("ordinality.inlineBlame.enabled");
+    const inlineCallsWhenDisabled = editor.callCounts.get(0) ?? 0;
+    editor.selection = { active: { line: 2, character: 0 } };
+    env.harness.emitSelectionChange(editor);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(editor.callCounts.get(0) ?? 0, inlineCallsWhenDisabled);
+    assert.equal(editor.gutterCallCount(), initialGutterCalls);
+
+    // In-flight blame request started before invalidation never populates stale cache or decorations.
+    env.harness.setInlineBlameEnabled(true);
+    env.harness.emitConfigurationChange("ordinality.inlineBlame.enabled");
+    await new Promise((r) => setTimeout(r, 15));
+
+    controller.invalidateDocument(editor.document.uri as unknown as vscode.Uri);
+    useDeferred = true;
+    const staleUpdatePromise = controller.updateEditor(editor as unknown as vscode.TextEditor);
+    assert.ok(deferredResolve);
+    const resolveStale = deferredResolve;
+
+    useDeferred = false;
+    currentBlame = {
+      revision: "rev_fresh",
+      path: "src/app.ts",
+      lines: [{ ...SAMPLE_PROVENANCE_BLAME.lines[0], change_id: "chg_fresh999", signer: "fresh-signer" }],
+    };
+    editor.selection = { active: { line: 0, character: 0 } };
+    env.harness.emitSave(editor.document);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.match(editor.byType.get(0)?.[0]?.renderOptions?.after?.contentText ?? "", /fresh-signer/);
+
+    resolveStale(SAMPLE_PROVENANCE_BLAME);
+    await staleUpdatePromise;
+    await new Promise((r) => setTimeout(r, 15));
+    assert.match(editor.byType.get(0)?.[0]?.renderOptions?.after?.contentText ?? "", /fresh-signer/);
+    const hoverAfterStale = await controller.provideHover(
+      editor.document as unknown as vscode.TextDocument,
+      { line: 0, character: 0 } as unknown as vscode.Position
+    );
+    assert.match((hoverAfterStale?.contents[0] as { value: string })?.value ?? "", /fresh-signer/);
+
+    // Dispose cancels pending selection debounce timers cleanly.
+    editor.selection = { active: { line: 1, character: 0 } };
+    env.harness.emitSelectionChange(editor);
+    controller.dispose();
+    const callsAtDispose = editor.callCounts.get(0) ?? 0;
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(editor.callCounts.get(0) ?? 0, callsAtDispose);
+  });
+});
+
+test("InlineBlameController refreshes all visible split editors on startup, visible editor changes, save, and invalidateAll", async () => {
+  const repoRoot = path.join(os.tmpdir(), "ord-inline-blame-split");
+  const fileA = path.join(repoRoot, "src", "a.ts");
+  const fileB = path.join(repoRoot, "src", "b.ts");
+  const env = setupProvenanceTestEnv(repoRoot, { inlineBlameEnabled: false, gutterEnabled: true });
+
+  await withMockedVscode(env.harness.vscodeMock, async ({ inlineBlame }) => {
+    const blameCallsByPath = new Map<string, number>();
+    let revCounter = 1;
+    const fakeClient = {
+      blame: async (relPath: string): Promise<BlameData> => {
+        blameCallsByPath.set(relPath, (blameCallsByPath.get(relPath) ?? 0) + 1);
+        return { revision: `rev_${revCounter}`, path: relPath, lines: SAMPLE_PROVENANCE_BLAME.lines };
+      },
+    } as unknown as OrdClientModule.OrdClient;
+
+    const editorA1 = env.makeEditor(fileA, 0);
+    const editorB = env.makeEditor(fileB, 0);
+    env.harness.vscodeMock.window.activeTextEditor = editorA1;
+    env.harness.vscodeMock.window.visibleTextEditors = [editorA1, editorB];
+
+    // 1. Startup populates gutter badges across all visible editors.
+    const controller = new inlineBlame.InlineBlameController(
+      env.harness.vscodeMock as unknown as typeof vscode,
+      () => repoRoot,
+      () => fakeClient
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(blameCallsByPath.get("src/a.ts"), 1);
+    assert.equal(blameCallsByPath.get("src/b.ts"), 1);
+    assert.deepEqual(editorA1.populatedGutterLines(), [0, 1, 2, 3]);
+    assert.deepEqual(editorB.populatedGutterLines(), [0, 1, 2, 3]);
+
+    // 2. Opening a new split pane populates its gutter immediately without redrawing existing panes.
+    const editorA2 = env.makeEditor(fileA, 1);
+    const a1BeforeSplit = editorA1.gutterCallCount();
+    const bBeforeSplit = editorB.gutterCallCount();
+    env.harness.emitVisibleEditorsChange([editorA1, editorB, editorA2]);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(blameCallsByPath.get("src/a.ts"), 1);
+    assert.deepEqual(editorA2.populatedGutterLines(), [0, 1, 2, 3]);
+    assert.equal(editorA1.gutterCallCount(), a1BeforeSplit);
+    assert.equal(editorB.gutterCallCount(), bBeforeSplit);
+
+    // 3. Saving fileA refreshes every visible split editor showing fileA even when editorB is active.
+    revCounter = 2;
+    env.harness.vscodeMock.window.activeTextEditor = editorB;
+    const a1BeforeSave = editorA1.gutterCallCount();
+    const a2BeforeSave = editorA2.gutterCallCount();
+    const bBeforeSave = editorB.gutterCallCount();
+    env.harness.emitSave(editorA1.document);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(blameCallsByPath.get("src/a.ts"), 2);
+    assert.equal(blameCallsByPath.get("src/b.ts"), 1);
+    assert.ok(editorA1.gutterCallCount() > a1BeforeSave);
+    assert.ok(editorA2.gutterCallCount() > a2BeforeSave);
+    assert.equal(editorB.gutterCallCount(), bBeforeSave);
+
+    // 4. invalidateAll refreshes all visible split editors.
+    revCounter = 3;
+    const a1BeforeInv = editorA1.gutterCallCount();
+    const a2BeforeInv = editorA2.gutterCallCount();
+    const bBeforeInv = editorB.gutterCallCount();
+    controller.invalidateAll();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(blameCallsByPath.get("src/a.ts"), 3);
+    assert.equal(blameCallsByPath.get("src/b.ts"), 2);
+    assert.ok(editorA1.gutterCallCount() > a1BeforeInv);
+    assert.ok(editorA2.gutterCallCount() > a2BeforeInv);
+    assert.ok(editorB.gutterCallCount() > bBeforeInv);
+
+    controller.dispose();
+  });
+});
