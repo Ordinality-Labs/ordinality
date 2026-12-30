@@ -1,7 +1,7 @@
 <section class="wrap intro">
   <div class="micro">Documentation</div>
   <h1>Ordinality <em>docs.</em></h1>
-  <p>Browse the <a href="{{docs}}/">hosted searchable documentation</a>, try the <a href="{{walkthrough}}">zero-install browser walkthrough</a>, or jump straight to the CLI reference, companion tools, and draft specifications below.</p>
+  <p>Browse the <a href="{{docs}}/index.md">repository documentation</a>, try the <a href="{{walkthrough}}">built-in browser walkthrough</a>, or jump straight to the CLI reference, companion tools, and draft specifications below.</p>
 </section>
 <div class="paper directory">
   <section class="wrap split" id="history">
@@ -12,11 +12,11 @@
       <figure class="reference-example"><code>ord who charts/Sales.tsx</code><figcaption>Shows the revisions and signers for this file.</figcaption></figure>
     </div>
     <ul>
-      <li><a href="{{docs}}/">Hosted searchable documentation <span aria-hidden="true">&#8599;</span></a></li>
-      <li><a href="{{docs}}/guides/tutorial.html">Five-minute onboarding tutorial <span aria-hidden="true">&#8599;</span></a></li>
-      <li><a href="{{docs}}/m2/index.html">Local CLI guide <span aria-hidden="true">&#8599;</span></a></li>
-      <li><a href="{{docs}}/reference/cli-commands.html">CLI command reference <span aria-hidden="true">&#8599;</span></a></li>
-      <li><a href="{{docs}}/guides/agent-workflows.html">Agent workflows and parallel workspaces <span aria-hidden="true">&#8599;</span></a></li>
+      <li><a href="{{docs}}/index.md">Repository documentation index <span aria-hidden="true">&#8599;</span></a></li>
+      <li><a href="{{docs}}/guides/tutorial.md">Five-minute onboarding tutorial <span aria-hidden="true">&#8599;</span></a></li>
+      <li><a href="{{docs}}/m2/README.md">Local CLI guide <span aria-hidden="true">&#8599;</span></a></li>
+      <li><a href="{{docs}}/reference/cli-commands.md">CLI command reference <span aria-hidden="true">&#8599;</span></a></li>
+      <li><a href="{{docs}}/guides/agent-workflows.md">Agent workflows and parallel workspaces <span aria-hidden="true">&#8599;</span></a></li>
       <li><a href="/how-it-works/">Walk through an agent run <span aria-hidden="true">&#8594;</span></a></li>
       <li><a href="/try/#commands">Command examples <span aria-hidden="true">&#8594;</span></a></li>
     </ul>
@@ -29,8 +29,8 @@
       <figure class="reference-example"><code>ord proof verify change.ocp --trust-anchors signers</code><figcaption>Checks the evidence inside the file against copied public signer keys.</figcaption></figure>
     </div>
     <ul>
-      <li><a href="{{docs}}/guides/five-minute-demo.html">Five-minute proof demo guide <span aria-hidden="true">&#8599;</span></a></li>
-      <li><a href="{{docs}}/guides/proofs-and-hosted.html">Proof bundles and hosted controls <span aria-hidden="true">&#8599;</span></a></li>
+      <li><a href="{{docs}}/guides/five-minute-demo.md">Five-minute proof demo guide <span aria-hidden="true">&#8599;</span></a></li>
+      <li><a href="{{docs}}/guides/proofs-and-hosted.md">Proof bundles and hosted controls <span aria-hidden="true">&#8599;</span></a></li>
       <li><a href="/how-it-works/#trust">What signatures tell you <span aria-hidden="true">&#8594;</span></a></li>
       <li><a href="/try/#verify">Verify a copied proof bundle <span aria-hidden="true">&#8594;</span></a></li>
       <li><a href="{{repo}}/blob/main/docs/m5/verifier-contract.md">Verifier contract <span aria-hidden="true">&#8599;</span></a></li>
@@ -44,9 +44,9 @@
       <figure class="reference-example"><b>Build + signature + trusted key ID</b><figcaption>Get the key ID separately from the publisher.</figcaption></figure>
     </div>
     <ul>
-      <li><a href="{{docs}}/onramp/index.html">Signing and verification guide <span aria-hidden="true">&#8599;</span></a></li>
+      <li><a href="{{docs}}/onramp/README.md">Signing and verification guide <span aria-hidden="true">&#8599;</span></a></li>
       <li><a href="{{repo}}/blob/main/actions/sign/README.md">GitHub signing Action <span aria-hidden="true">&#8599;</span></a></li>
-      <li><a href="{{docs}}/onramp/format.html">Signature and key file formats <span aria-hidden="true">&#8599;</span></a></li>
+      <li><a href="{{docs}}/onramp/format.md">Signature and key file formats <span aria-hidden="true">&#8599;</span></a></li>
     </ul>
   </section>
   <section class="wrap split ruled" id="formats">
@@ -60,8 +60,8 @@
       </figure>
     </div>
     <ul>
-      <li><a href="{{docs}}/format-spec/index.html">Core format specification (DRAFT) <span aria-hidden="true">&#8599;</span></a></li>
-      <li><a href="{{docs}}/m2/format.html">Local history format (DRAFT) <span aria-hidden="true">&#8599;</span></a></li>
+      <li><a href="{{docs}}/format-spec/README.md">Core format specification (DRAFT) <span aria-hidden="true">&#8599;</span></a></li>
+      <li><a href="{{docs}}/m2/format.md">Local history format (DRAFT) <span aria-hidden="true">&#8599;</span></a></li>
       <li><a href="/status/">Preview status &amp; limitations <span aria-hidden="true">&#8594;</span></a></li>
     </ul>
   </section>
@@ -73,8 +73,8 @@
       <figure class="reference-example"><code>ord git mapping --json</code><figcaption>Lists the matching revision and commit IDs.</figcaption></figure>
     </div>
     <ul>
-      <li><a href="{{docs}}/m3/index.html">Git colocation user guide <span aria-hidden="true">&#8599;</span></a></li>
-      <li><a href="{{docs}}/m3/format.html">Git bridge records (DRAFT) <span aria-hidden="true">&#8599;</span></a></li>
+      <li><a href="{{docs}}/m3/README.md">Git colocation user guide <span aria-hidden="true">&#8599;</span></a></li>
+      <li><a href="{{docs}}/m3/format.md">Git bridge records (DRAFT) <span aria-hidden="true">&#8599;</span></a></li>
     </ul>
   </section>
   <section class="wrap split ruled" id="tools">
@@ -82,9 +82,10 @@
       <div class="micro kicker">06 / Visual tools &amp; prototypes</div>
       <h2>TUI, editor &amp; <em>walkthrough.</em></h2>
       <p>Inspect agent runs and proofs in the terminal with <code>ord-tui</code>, integrate Source Control in VS Code with <code>editors/vscode</code>, or explore the zero-install browser walkthrough built from <code>docs/prototypes/</code>.</p>
-      <figure class="reference-example"><b>No install required</b><figcaption>The hosted browser walkthrough runs completely client-side on simulated fixtures with zero backend requests.</figcaption></figure>
+      <figure class="reference-example"><b>No install required</b><figcaption>The built-in browser walkthrough runs completely client-side on simulated fixtures with zero backend requests.</figcaption></figure>
     </div>
     <ul>
+      <li><a href="{{walkthrough}}">Interactive browser walkthrough (<code>docs/prototypes/</code>) <span aria-hidden="true">&#8594;</span></a></li>
       <li><a href="{{repo}}/blob/main/sidecars/ord-tui/README.md">Interactive TUI (<code>ord-tui</code>) <span aria-hidden="true">&#8599;</span></a></li>
       <li><a href="{{repo}}/blob/main/editors/vscode/README.md">VS Code extension (<code>editors/vscode</code> / <code>ordinality-vscode</code>) <span aria-hidden="true">&#8599;</span></a></li>
       <li><a href="/workbench/">Interactive 12-view browser workbench <span aria-hidden="true">&#8594;</span></a></li>
