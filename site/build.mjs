@@ -6,11 +6,12 @@ const read = name => readFileSync(file(name), 'utf8');
 const origin = 'https://ordinality.dev';
 const repo = 'https://github.com/Ordinality-Labs/ordinality';
 const docs = 'https://ordinality-labs.github.io/ordinality';
-const walkthrough = 'https://ordinality-labs.github.io/ordinality/prototypes/';
+const walkthrough = '/workbench/';
 const navItems = [
   ['/how-it-works/', 'How it works'],
   ['/try/', 'Try it'],
   ['/docs/', 'Docs'],
+  ['/status/', 'Status'],
   ['/workbench/', 'Workbench']
 ];
 const pages = [
@@ -31,9 +32,19 @@ function add(path, type, content) {
   const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
   assets[path] = [mime, gzipSync(content, { level: 9 }).toString('base64')];
 }
+function renderNav(activePath) {
+  return navItems.map(([href, label]) =>
+    `<li><a href="${href}"${activePath === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
+}
+function renderMasthead(activePath) {
+  const match = layout.match(/<header class="masthead sticky">[\s\S]*?<\/header>/);
+  if (!match) throw new Error('Missing canonical <header class="masthead sticky"> in site/layout.html');
+  return match[0]
+    .replaceAll('{{nav}}', renderNav(activePath))
+    .replaceAll('{{repo}}', repo);
+}
 function renderPage(path, id, title, description) {
-  const nav = navItems.map(([href, label]) =>
-    `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
+  const nav = renderNav(path);
   const bodyClass = id === '404' ? 'not-found' : id;
   const mainHtml = read(`${id}.html`)
     .replaceAll('{{repo}}', repo)
@@ -75,16 +86,49 @@ const protoFiles = existsSync(protoDir)
       .filter(name => /\.(html|css|js)$/.test(name))
       .sort()
   : [];
+add('/workbench/site-masthead.css', 'text/css', read('workbench-masthead.css'));
+
+function packageWorkbenchIndex(rawHtml) {
+  const headerRe = /<header class="topbar unified-header wb-topbar"[^>]*>([\s\S]*?)<\/header>/;
+  const headerMatch = rawHtml.match(headerRe);
+  if (!headerMatch) {
+    throw new Error('Missing expected workbench header in docs/prototypes/index.html');
+  }
+  let subbarInner = headerMatch[1]
+    .replace(/<div class="header-row-1-left wb-topbar-group">[\s\S]*?<\/div>\s*/, '')
+    .replace(/\s*<a href="HowItWorks\.html">[^<]*<\/a>/g, '')
+    .replace(/\s*<a href="TryIt\.html">[^<]*<\/a>/g, '');
+
+  const subbarHtml = `<div class="workbench-subbar unified-header wb-topbar" data-purpose="workbench-subbar" role="region" aria-label="Workbench controls">${subbarInner}</div>`;
+  const mastheadHtml = renderMasthead('/workbench/');
+
+  let content = rawHtml
+    .replace('<html lang="en">', '<html lang="en" class="has-sticky-header">')
+    .replace(
+      '</title>',
+      '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">\n  <link rel="stylesheet" href="/workbench/site-masthead.css">'
+    )
+    .replace(headerRe, mastheadHtml)
+    .replace(
+      '<main id="main-content" tabindex="-1">',
+      `<main id="main-content" tabindex="-1">\n      ${subbarHtml}`
+    )
+    .replace(/href="index\.html(#[^"]*)?"/g, (_, hash = '') => `href="/workbench/${hash}"`)
+    .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
+    .replaceAll('href="TryIt.html"', 'href="/try/"')
+    .replace(
+      '<div class="shell-footer-links">',
+      '<div class="shell-footer-links">\n          <a href="/">Home</a>\n          <a href="/docs/">Docs</a>\n          <a href="/status/">Project status</a>'
+    );
+  return content;
+}
+
 for (const name of protoFiles) {
   const ext = name.slice(name.lastIndexOf('.'));
   const mime = mimeByExt[ext];
   let content = readFileSync(new URL(name, protoDir), 'utf8');
   if (name === 'index.html') {
-    content = content
-      .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
-      .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
-      .replaceAll('href="TryIt.html"', 'href="/try/"');
-    add('/workbench/', mime, content);
+    add('/workbench/', mime, packageWorkbenchIndex(content));
   } else {
     add(`/workbench/${name}`, mime, content);
   }

@@ -290,123 +290,612 @@ if (byId('commands')) {
     button.addEventListener('click', () => selectSystem(button.value));
   }
 
-  const cliFixtures = {
-    init: {
-      status: 'clean · Git-colocated',
-      diff: 'Initialized Git-colocated repository in .ord/ beside .git/\nWorking copy: clean (0 modified, 0 conflicted)\nHEAD: rev_4091 (composite ML-DSA-87 + ECDSA P-384)',
-      json: { schema_version: 'ordinality.cli.v1', command: 'init', ok: true, result: { repo_root: '.ord', colocated_git: true, signature_profile: 'composite-mldsa87-p384' } }
-    },
-    'init-no-git': {
-      status: 'clean · standalone',
-      diff: 'Initialized standalone repository in .ord/\nWorking copy: clean (0 modified, 0 conflicted)\nHEAD: rev_4091 (composite ML-DSA-87 + ECDSA P-384)',
-      json: { schema_version: 'ordinality.cli.v1', command: 'init', ok: true, result: { repo_root: '.ord', colocated_git: false, signature_profile: 'composite-mldsa87-p384' } }
-    },
-    status: {
-      status: '2 modified · rev_4092',
-      diff: 'On branch main (HEAD rev_4092)\n M charts/Sales.tsx   (+1 -1, run 8f2a)\n A toolbar/Export.tsx (+24 -0, human)\n\n@@ -14,3 +14,3 @@ export function SalesChart()\n-  return <BarChart data={monthlySales} />;\n+  return <LineChart data={monthlySales} />;',
-      json: { schema_version: 'ordinality.cli.v1', command: 'status', ok: true, result: { head: 'rev_4092', modified: ['charts/Sales.tsx'], added: ['toolbar/Export.tsx'], conflicted: [] } }
-    },
-    save: {
-      status: 'saved · rev_4093',
-      diff: 'Recorded signed revision rev_4093 ("Add CSV export")\n  A toolbar/Export.tsx (+24 -0)\nSigner: device-key-01 (ML-DSA-87 + ECDSA P-384)',
-      json: { schema_version: 'ordinality.cli.v1', command: 'save', ok: true, result: { revision: 'rev_4093', message: 'Add CSV export', paths: ['toolbar/Export.tsx'], signed: true } }
-    },
-    restore: {
-      status: 'read-only · help',
-      diff: 'Usage: ord restore [--from <rev>] [--dry-run] <path>...\nPreview or restore working-copy files from a signed revision without losing history.',
-      json: { schema_version: 'ordinality.cli.v1', command: 'restore', ok: true, result: { dry_run_supported: true, default_source: 'HEAD' } }
-    },
-    log: {
-      status: '3 revisions · signed',
-      diff: 'rev_4093  You          Add CSV export         (toolbar/Export.tsx)\nrev_4092  Agent [8f2a] Try line chart         (charts/Sales.tsx)\nrev_4091  You          Save dashboard         (charts/Sales.tsx)',
-      json: { schema_version: 'ordinality.cli.v1', command: 'log', ok: true, result: { revisions: ['rev_4093', 'rev_4092', 'rev_4091'], total: 3 } }
-    },
-    who: {
-      status: '2 signers · Sales.tsx',
-      diff: 'charts/Sales.tsx\n  rev_4092  agent-runner-04  run 8f2a  ✓ composite sig\n  rev_4091  device-key-01    human     ✓ composite sig',
-      json: { schema_version: 'ordinality.cli.v1', command: 'who', ok: true, result: { path: 'charts/Sales.tsx', signers: [{ rev: 'rev_4092', run: '8f2a', verified: true }, { rev: 'rev_4091', actor: 'human', verified: true }] } }
-    },
-    verify: {
-      status: '3/3 intact · offline',
-      diff: 'Checked 3 signed revisions and 3 SHA-384 tree digests offline.\nAll signatures valid under local trust store.',
-      json: { schema_version: 'ordinality.cli.v1', command: 'verify', ok: true, result: { checked_revisions: 3, invalid: 0, mode: 'offline' } }
-    },
-    agent: {
-      status: 'run 8f2a · scoped',
-      diff: 'Started delegated run 8f2a (agent-runner-04, scope: src/**)\nCaptured working-copy edit:\n  M charts/Sales.tsx (+1 -1)',
-      json: { schema_version: 'ordinality.cli.v1', command: 'agent', ok: true, result: { run_id: '8f2a', actor: 'agent-runner-04', scope: ['src/**'], touched_paths: ['charts/Sales.tsx'] } }
-    },
-    'agent-list': {
-      status: '1 recorded run',
-      diff: 'RUN ID  STATUS  ACTOR            PATHS\n8f2a    ended   agent-runner-04  charts/Sales.tsx',
-      json: { schema_version: 'ordinality.cli.v1', command: 'agent list', ok: true, result: { runs: [{ id: '8f2a', status: 'ended', paths: ['charts/Sales.tsx'] }] } }
-    },
-    'agent-show': {
-      status: 'run 8f2a · 1 file',
-      diff: 'Run 8f2a (agent-runner-04)\n  M charts/Sales.tsx (+1 -1)\nWarrant: allowed.acw (scope: charts/Sales.tsx)',
-      json: { schema_version: 'ordinality.cli.v1', command: 'agent show', ok: true, result: { run_id: '8f2a', scope: ['charts/Sales.tsx'], files_changed: 1 } }
-    },
-    undo: {
-      status: 'dry-run · 1 revert',
-      diff: 'Selective undo plan for run 8f2a (dry-run):\n  Reverts:   charts/Sales.tsx (LineChart -> BarChart)\n  Preserves: toolbar/Export.tsx (human rev_4093)',
-      json: { schema_version: 'ordinality.cli.v1', command: 'undo', ok: true, result: { dry_run: true, run_id: '8f2a', reverts: ['charts/Sales.tsx'], preserves: ['toolbar/Export.tsx'] } }
-    },
-    resolve: {
-      status: '1 conflict · token.rs',
-      diff: 'Conflicted paths:\n  src/auth/token.rs  (2 hunks: Ours #4092 vs Theirs run 8f2a)\nRun `ord resolve --show src/auth/token.rs` or open Conflict Resolver.',
-      json: { schema_version: 'ordinality.cli.v1', command: 'resolve', ok: true, result: { conflicted_paths: [{ path: 'src/auth/token.rs', hunks: 2 }] } }
-    },
-    'proof-verify': {
-      status: 'accepted · OK',
-      diff: 'Offline verification of change.ocp:\n  Allowed: charts/Sales.tsx\n  Changed: charts/Sales.tsx\n  Result:  ✓ Verified (ML-DSA-87 + ECDSA P-384, SHA-384 PASS)',
-      json: { schema_version: 'ordinality.cli.v1', command: 'proof verify', ok: true, result: { accepted: true, code: 'OK', bundle: 'change.ocp', scope_match: true } }
-    },
-    'proof-warrant': {
-      status: 'warrant · allowed.acw',
-      diff: 'Usage: ord proof warrant --run <full-run-id> --allow <glob> --out allowed.acw\nIssues a device-signed capability warrant scoping an agent run.',
-      json: { schema_version: 'ordinality.cli.v1', command: 'proof warrant', ok: true, result: { output: 'allowed.acw', scope_globs: ['charts/Sales.tsx'] } }
-    },
-    'proof-create': {
-      status: 'created · change.ocp',
-      diff: 'Composed portable proof bundle change.ocp from run 8f2a + allowed.acw\n  SHA-384 tree digest attached · offline-verifiable',
-      json: { schema_version: 'ordinality.cli.v1', command: 'proof create', ok: true, result: { bundle: 'change.ocp', run_id: '8f2a', warrant: 'allowed.acw' } }
-    },
-    'proof-show': {
-      status: 'bundle · pcc_8f2a9c41',
-      diff: 'Bundle: pcc_8f2a9c41 (change.ocp)\n  Signer: agent-runner-04\n  Scope:  charts/Sales.tsx\n  Parent: 4a91e0c..8f2a',
-      json: { schema_version: 'ordinality.cli.v1', command: 'proof show', ok: true, result: { bundle_id: 'pcc_8f2a9c41', signer: 'agent-runner-04', allowed: ['charts/Sales.tsx'] } }
-    },
-    'proof-protect': {
-      status: 'read-only · help',
-      diff: 'Usage: ord proof protect --bundle change.ocp --out protected.ocp\nWraps local proof evidence for policy-checked sharing.',
-      json: { schema_version: 'ordinality.cli.v1', command: 'proof protect', ok: true, result: { local_only: true, requires_bundle: true } }
-    },
-    config: {
-      status: 'local · .ord/config',
-      diff: 'signature.profile = composite-mldsa87-p384\ngit.colocated     = true\nnetwork.enabled   = false',
-      json: { schema_version: 'ordinality.cli.v1', command: 'config list', ok: true, result: { 'signature.profile': 'composite-mldsa87-p384', 'git.colocated': true, 'network.enabled': false } }
-    },
-    version: {
-      status: '0.1.0 preview',
-      diff: 'Ordinality 0.1.0 (early developer preview)\nLocal-first CLI · draft unfrozen formats · no daemon',
-      json: { schema_version: 'ordinality.cli.v1', command: 'version', ok: true, result: { product: 'Ordinality', version: '0.1.0-preview', formats_frozen: false } }
-    },
-    'git-colocate': {
-      status: '.ord <-> .git linked',
-      diff: 'Colocated .ord/ with existing .git/ repository.\nTracked refs/ord/heads/main <-> refs/heads/main',
-      json: { schema_version: 'ordinality.cli.v1', command: 'git colocate', ok: true, result: { colocated: true, ord_ref: 'refs/ord/heads/main', git_ref: 'refs/heads/main' } }
-    },
-    'git-sync': {
-      status: 'synced · 0 drift',
-      diff: 'Synced .ord/ <-> .git/ on local machine.\n  refs/ord/heads/main -> refs/heads/main (fast-forward)\n  Uncommitted drift: 0 files',
-      json: { schema_version: 'ordinality.cli.v1', command: 'git sync', ok: true, result: { synced_refs: 1, uncommitted_drift: 0 } }
-    },
-    'git-mapping': {
-      status: '2 mapped refs',
-      diff: 'ORD REF               GIT REF          STATE\nrefs/ord/heads/main   refs/heads/main  synced\nrefs/ord/runs/8f2a    HEAD~1           ephemeral',
-      json: { schema_version: 'ordinality.cli.v1', command: 'git mapping', ok: true, result: { mappings: [{ ord_ref: 'refs/ord/heads/main', git_ref: 'refs/heads/main', state: 'synced' }] } }
+  function createInitialSandboxState() {
+    return {
+      colocatedGit: true,
+      nextRevNum: 4093,
+      nextRunSeq: 1,
+      head: 'rev_4092',
+      branch: 'main',
+      signer: 'device-key-01',
+      signatureProfile: 'composite-mldsa87-p384',
+      revisions: [
+        { id: 'rev_4092', actor: 'Agent [8f2a]', signer: 'agent-runner-04', runId: '8f2a', message: 'Try line chart', paths: ['charts/Sales.tsx'], verified: true },
+        { id: 'rev_4091', actor: 'You', signer: 'device-key-01', runId: null, message: 'Save dashboard', paths: ['charts/Sales.tsx'], verified: true }
+      ],
+      workingCopy: {
+        modified: [],
+        added: [{ path: 'toolbar/Export.tsx', added: 24, deleted: 0, author: 'human', diff: '+ A toolbar/Export.tsx (+24 -0)' }],
+        conflicted: [{ path: 'src/auth/token.rs', hunks: 2, ours: '#4092', theirs: 'run 8f2a' }]
+      },
+      agentRuns: [
+        { id: '8f2a', status: 'ended', actor: 'agent-runner-04', scope: ['src/**', 'charts/**'], paths: ['charts/Sales.tsx'], reverted: false }
+      ],
+      warrants: [
+        { file: 'allowed.acw', runId: '8f2a', scope: ['charts/Sales.tsx'] }
+      ],
+      proofBundles: [
+        { id: 'pcc_8f2a9c41', file: 'change.ocp', runId: '8f2a', warrant: 'allowed.acw', signer: 'agent-runner-04', allowed: ['charts/Sales.tsx'], changed: ['charts/Sales.tsx'], verified: true, protected: false }
+      ],
+      gitSyncedHead: 'rev_4092',
+      gitDrift: 0,
+      runCounter: 0
+    };
+  }
+
+  let state = createInitialSandboxState();
+  const agentRunIds = ['9b3c', 'a4d1', 'c7e2', 'd8f5', 'e1a9'];
+  const agentEdits = [
+    { path: 'charts/Sales.tsx', added: 3, deleted: 1, before: 'return <BarChart data={monthlySales} />;', after: 'return <LineChart data={monthlySales} showTrend />;' },
+    { path: 'src/metrics/query.ts', added: 8, deleted: 2, before: 'export const windowDays = 30;', after: 'export const windowDays = 90;' },
+    { path: 'src/filters/date.ts', added: 5, deleted: 1, before: 'return range.slice(0, 6);', after: 'return range.slice(0, 12);' }
+  ];
+
+  function latestActiveRun() {
+    return state.agentRuns.find(r => !r.reverted) || state.agentRuns[0];
+  }
+
+  function workingCopySummary() {
+    const m = state.workingCopy.modified.length;
+    const a = state.workingCopy.added.length;
+    const c = state.workingCopy.conflicted.length;
+    if (m === 0 && a === 0 && c === 0) return 'Working copy: clean (0 modified, 0 conflicted)';
+    return `Working copy: ${m} modified, ${a} added, ${c} conflicted`;
+  }
+
+  function evaluateCommand(cmd, execute) {
+    if (execute) state.runCounter += 1;
+    const run = latestActiveRun();
+    const latestProof = state.proofBundles[0];
+
+    switch (cmd) {
+      case 'init': {
+        if (execute) {
+          state.colocatedGit = true;
+          state.gitSyncedHead = state.head;
+          state.gitDrift = 0;
+        }
+        return {
+          status: execute ? `initialized · Git-colocated (${state.head})` : `preview · ${state.colocatedGit ? 'Git-colocated' : 'standalone'}`,
+          diff: execute
+            ? `Initialized Git-colocated repository in .ord/ beside .git/\n${workingCopySummary()}\nHEAD: ${state.head} (${state.signatureProfile})`
+            : `Current repository mode: ${state.colocatedGit ? 'Git-colocated (.ord/ + .git/)' : 'standalone (.ord/)'}\nRun command to ensure Git colocation alongside .git/\nHEAD: ${state.head}`,
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'init',
+            ok: true,
+            executed: execute,
+            result: { repo_root: '.ord', colocated_git: state.colocatedGit, head: state.head, signature_profile: state.signatureProfile }
+          }
+        };
+      }
+      case 'init-no-git': {
+        if (execute) {
+          state.colocatedGit = false;
+          state.gitDrift = 0;
+          state.workingCopy.modified = [];
+          state.workingCopy.added = [];
+          state.workingCopy.conflicted = [];
+        }
+        return {
+          status: execute ? `standalone · no .git (${state.head})` : `preview · ${state.colocatedGit ? 'Git-colocated' : 'standalone'}`,
+          diff: execute
+            ? `Initialized standalone repository in .ord/ (Git colocation disabled)\n${workingCopySummary()}\nHEAD: ${state.head} (${state.signatureProfile})`
+            : `Current repository mode: ${state.colocatedGit ? 'Git-colocated' : 'standalone'}\nRun command to initialize standalone .ord/ without .git/ colocation.\nHEAD: ${state.head}`,
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'init',
+            ok: true,
+            executed: execute,
+            result: { repo_root: '.ord', colocated_git: state.colocatedGit, mode: state.colocatedGit ? 'colocated' : 'standalone', head: state.head, signature_profile: state.signatureProfile }
+          }
+        };
+      }
+      case 'status': {
+        const modLines = state.workingCopy.modified.map(f => ` M ${f.path} (+${f.added} -${f.deleted}, ${f.author})`);
+        const addLines = state.workingCopy.added.map(f => ` A ${f.path} (+${f.added} -${f.deleted}, ${f.author})`);
+        const totalDirty = modLines.length + addLines.length;
+        const diffLines = [...modLines, ...addLines];
+        const firstMod = state.workingCopy.modified[0];
+        const hunk = firstMod
+          ? `\n\n@@ -14,2 +14,2 @@ ${firstMod.path}\n-  ${firstMod.before}\n+  ${firstMod.after}`
+          : '';
+        return {
+          status: totalDirty > 0 ? `${totalDirty} pending · ${state.head}` : `clean · ${state.head}`,
+          diff: `On branch ${state.branch} (HEAD ${state.head}, ${state.colocatedGit ? 'Git-colocated' : 'standalone'})\n` +
+            (diffLines.length ? diffLines.join('\n') : 'Working copy: clean (0 modified, 0 added)') + hunk,
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'status',
+            ok: true,
+            executed: execute,
+            result: {
+              head: state.head,
+              colocated_git: state.colocatedGit,
+              modified: state.workingCopy.modified.map(f => f.path),
+              added: state.workingCopy.added.map(f => f.path),
+              conflicted: state.workingCopy.conflicted.map(f => f.path)
+            }
+          }
+        };
+      }
+      case 'save': {
+        const pendingFiles = [
+          ...state.workingCopy.added.map(f => ({ kind: 'A', path: f.path, added: f.added, deleted: f.deleted })),
+          ...state.workingCopy.modified.map(f => ({ kind: 'M', path: f.path, added: f.added, deleted: f.deleted }))
+        ];
+        if (execute) {
+          const newRev = `rev_${state.nextRevNum++}`;
+          const savedPaths = pendingFiles.length ? pendingFiles.map(f => f.path) : ['toolbar/Export.tsx'];
+          const savedSummary = pendingFiles.length
+            ? pendingFiles.map(f => `+ ${f.kind} ${f.path} (+${f.added} -${f.deleted})`).join('\n')
+            : '+ A toolbar/Export.tsx (+24 -0)';
+          state.head = newRev;
+          state.revisions.unshift({
+            id: newRev,
+            actor: 'You',
+            signer: state.signer,
+            runId: null,
+            message: 'Add CSV export',
+            paths: savedPaths,
+            verified: true
+          });
+          state.workingCopy.modified = [];
+          state.workingCopy.added = [];
+          if (state.colocatedGit) state.gitDrift += 1;
+          return {
+            status: `saved · ${newRev}`,
+            diff: `Recorded signed revision ${newRev} ("Add CSV export")\n${savedSummary}\n${workingCopySummary()}\nSigner: ${state.signer} (ML-DSA-87 + ECDSA P-384)`,
+            json: {
+              schema_version: 'ordinality.cli.v1',
+              command: 'save',
+              ok: true,
+              executed: true,
+              result: {
+                revision: newRev,
+                head: state.head,
+                message: 'Add CSV export',
+                paths: savedPaths,
+                working_copy_clean: state.workingCopy.modified.length === 0 && state.workingCopy.added.length === 0,
+                signed: true
+              }
+            }
+          };
+        }
+        const previewLines = pendingFiles.length
+          ? pendingFiles.map(f => `  ${f.kind} ${f.path} (+${f.added} -${f.deleted})`).join('\n')
+          : '  (working copy clean — click Run command to record a signed checkpoint)';
+        return {
+          status: `ready · ${pendingFiles.length} pending (HEAD ${state.head})`,
+          diff: `Ready to record signed revision rev_${state.nextRevNum} ("Add CSV export")\n${previewLines}\n${workingCopySummary()}\nSigner: ${state.signer} (ML-DSA-87 + ECDSA P-384)`,
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'save',
+            ok: true,
+            executed: false,
+            result: {
+              head: state.head,
+              next_revision: `rev_${state.nextRevNum}`,
+              pending_paths: pendingFiles.map(f => f.path),
+              signed: true
+            }
+          }
+        };
+      }
+      case 'restore': {
+        const cleared = state.workingCopy.modified.length + state.workingCopy.added.length;
+        if (execute) {
+          state.workingCopy.modified = [];
+          state.workingCopy.added = [];
+        }
+        return {
+          status: execute ? `restored · ${state.head}` : `read-only · ${cleared} pending`,
+          diff: execute
+            ? `Restored working copy to ${state.head} (cleared ${cleared} uncommitted file(s))\n${workingCopySummary()}`
+            : `Usage: ord restore [--from <rev>] [--dry-run] <path>...\nRun command to restore ${cleared} pending working-copy file(s) back to ${state.head}.`,
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'restore',
+            ok: true,
+            executed: execute,
+            result: { head: state.head, restored_count: execute ? cleared : 0, dry_run_supported: true }
+          }
+        };
+      }
+      case 'log': {
+        const rows = state.revisions.slice(0, 5).map(r =>
+          `${r.id}  ${r.actor.padEnd(12)} ${r.message.padEnd(20)} (${r.paths.join(', ')})`
+        );
+        return {
+          status: `${state.revisions.length} revisions · HEAD ${state.head}`,
+          diff: rows.join('\n'),
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'log',
+            ok: true,
+            executed: execute,
+            result: { head: state.head, revisions: state.revisions.map(r => r.id), total: state.revisions.length }
+          }
+        };
+      }
+      case 'who': {
+        const matching = state.revisions.filter(r => r.paths.includes('charts/Sales.tsx'));
+        const rows = matching.map(r =>
+          `  ${r.id}  ${r.signer.padEnd(15)} ${(r.runId ? `run ${r.runId}` : 'human').padEnd(9)} ✓ composite sig`
+        );
+        return {
+          status: `${matching.length} signers · Sales.tsx`,
+          diff: `charts/Sales.tsx\n${rows.join('\n')}`,
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'who',
+            ok: true,
+            executed: execute,
+            result: {
+              path: 'charts/Sales.tsx',
+              signers: matching.map(r => ({ rev: r.id, signer: r.signer, run: r.runId, verified: r.verified }))
+            }
+          }
+        };
+      }
+      case 'verify': {
+        const total = state.revisions.length;
+        return {
+          status: `${total}/${total} intact · offline`,
+          diff: `Checked ${total} signed revisions and ${total} SHA-384 tree digests offline (HEAD ${state.head}).\nAll signatures valid under local trust store.`,
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'verify',
+            ok: true,
+            executed: execute,
+            result: { head: state.head, checked_revisions: total, invalid: 0, mode: 'offline' }
+          }
+        };
+      }
+      case 'agent': {
+        if (execute) {
+          const edit = agentEdits[(state.nextRunSeq - 1) % agentEdits.length];
+          const newRunId = agentRunIds[(state.nextRunSeq - 1) % agentRunIds.length] || `r${state.nextRunSeq}f2`;
+          state.nextRunSeq += 1;
+          state.agentRuns.unshift({
+            id: newRunId,
+            status: 'ended',
+            actor: 'agent-runner-04',
+            scope: ['src/**', 'charts/**'],
+            paths: [edit.path],
+            reverted: false
+          });
+          const existing = state.workingCopy.modified.find(f => f.path === edit.path);
+          if (existing) {
+            existing.added += edit.added;
+            existing.deleted += edit.deleted;
+            existing.author = `run ${newRunId}`;
+          } else {
+            state.workingCopy.modified.push({
+              path: edit.path,
+              added: edit.added,
+              deleted: edit.deleted,
+              author: `run ${newRunId}`,
+              before: edit.before,
+              after: edit.after
+            });
+          }
+          return {
+            status: `run ${newRunId} · ${state.workingCopy.modified.length} modified`,
+            diff: `Started delegated run ${newRunId} (agent-runner-04, scope: src/**)\nCaptured working-copy edit:\n  M ${edit.path} (+${edit.added} -${edit.deleted})\n- ${edit.before}\n+ ${edit.after}`,
+            json: {
+              schema_version: 'ordinality.cli.v1',
+              command: 'agent',
+              ok: true,
+              executed: true,
+              result: {
+                run_id: newRunId,
+                actor: 'agent-runner-04',
+                scope: ['src/**', 'charts/**'],
+                touched_paths: [edit.path],
+                modified_count: state.workingCopy.modified.length,
+                head: state.head
+              }
+            }
+          };
+        }
+        return {
+          status: `ready · ${state.agentRuns.length} recorded run(s)`,
+          diff: `Ready to launch delegated agent run under scope "src/**"\nCurrent recorded runs: ${state.agentRuns.map(r => r.id).join(', ')}\n${workingCopySummary()}`,
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'agent',
+            ok: true,
+            executed: false,
+            result: {
+              active_runs: state.agentRuns.length,
+              scope: ['src/**'],
+              modified_count: state.workingCopy.modified.length,
+              head: state.head
+            }
+          }
+        };
+      }
+      case 'agent-list': {
+        const rows = state.agentRuns.map(r =>
+          `${r.id.padEnd(7)} ${(r.reverted ? 'undone' : r.status).padEnd(7)} ${r.actor.padEnd(16)} ${r.paths.join(', ')}`
+        );
+        return {
+          status: `${state.agentRuns.length} recorded run(s)`,
+          diff: `RUN ID  STATUS  ACTOR            PATHS\n${rows.join('\n')}`,
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'agent list',
+            ok: true,
+            executed: execute,
+            result: { runs: state.agentRuns.map(r => ({ id: r.id, status: r.reverted ? 'undone' : r.status, paths: r.paths })) }
+          }
+        };
+      }
+      case 'agent-show': {
+        return {
+          status: `run ${run.id} · ${run.paths.length} file(s)`,
+          diff: `Run ${run.id} (${run.actor}, ${run.reverted ? 'undone' : run.status})\n  M ${run.paths.join(', ')}\nScope: ${run.scope.join(', ')}`,
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'agent show',
+            ok: true,
+            executed: execute,
+            result: { run_id: run.id, status: run.reverted ? 'undone' : run.status, scope: run.scope, files_changed: run.paths.length }
+          }
+        };
+      }
+      case 'undo': {
+        const preservedPaths = state.workingCopy.added.map(f => f.path);
+        const preservedLabel = preservedPaths.length ? preservedPaths.join(', ') : 'toolbar/Export.tsx (human save)';
+        if (execute) {
+          const targetRun = latestActiveRun();
+          targetRun.reverted = true;
+          state.workingCopy.modified = state.workingCopy.modified.filter(f => !targetRun.paths.includes(f.path));
+          const undoRev = `rev_${state.nextRevNum++}`;
+          state.head = undoRev;
+          state.revisions.unshift({
+            id: undoRev,
+            actor: 'You',
+            signer: state.signer,
+            runId: null,
+            message: `Selective undo run ${targetRun.id}`,
+            paths: targetRun.paths,
+            verified: true
+          });
+          if (state.colocatedGit) state.gitDrift += 1;
+          return {
+            status: `undone · ${undoRev} (run ${targetRun.id})`,
+            diff: `Applied selective undo for run ${targetRun.id} as ${undoRev}:\n  Reverted:  ${targetRun.paths.join(', ')}\n  Preserved: ${preservedLabel}\n${workingCopySummary()}`,
+            json: {
+              schema_version: 'ordinality.cli.v1',
+              command: 'undo',
+              ok: true,
+              executed: true,
+              result: { dry_run: false, applied: true, head: state.head, run_id: targetRun.id, reverts: targetRun.paths, preserves: preservedPaths.length ? preservedPaths : ['toolbar/Export.tsx'] }
+            }
+          };
+        }
+        return {
+          status: `dry-run · run ${run.id}`,
+          diff: `Selective undo plan for run ${run.id} (dry-run):\n  Reverts:   ${run.paths.join(', ')}\n  Preserves: ${preservedLabel}\nClick Run command to apply selective undo.`,
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'undo',
+            ok: true,
+            executed: false,
+            result: { dry_run: true, applied: false, head: state.head, run_id: run.id, reverts: run.paths, preserves: preservedPaths.length ? preservedPaths : ['toolbar/Export.tsx'] }
+          }
+        };
+      }
+      case 'resolve': {
+        const countBefore = state.workingCopy.conflicted.length;
+        if (execute) {
+          state.workingCopy.conflicted = [];
+        }
+        const remaining = state.workingCopy.conflicted;
+        return {
+          status: remaining.length ? `${remaining.length} conflict · ${remaining[0].path}` : '0 conflicts · resolved',
+          diff: remaining.length
+            ? `Conflicted paths:\n  ${remaining[0].path} (${remaining[0].hunks} hunks: Ours ${remaining[0].ours} vs Theirs ${remaining[0].theirs})\nClick Run command to mark resolved in sandbox.`
+            : `Resolved ${countBefore} conflicted path(s).\n${workingCopySummary()}`,
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'resolve',
+            ok: true,
+            executed: execute,
+            result: { conflicted_paths: remaining.map(c => ({ path: c.path, hunks: c.hunks })), remaining: remaining.length }
+          }
+        };
+      }
+      case 'proof-verify': {
+        return {
+          status: `accepted · OK (${latestProof.file})`,
+          diff: `Offline verification of ${latestProof.file} (${latestProof.id}):\n  Allowed: ${latestProof.allowed.join(', ')}\n  Changed: ${latestProof.changed.join(', ')}\n  Result:  ✓ Verified (ML-DSA-87 + ECDSA P-384, SHA-384 PASS)`,
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'proof verify',
+            ok: true,
+            executed: execute,
+            result: { accepted: true, code: 'OK', bundle: latestProof.file, bundle_id: latestProof.id, scope_match: true }
+          }
+        };
+      }
+      case 'proof-warrant': {
+        if (execute) {
+          const warrantFile = `allowed-${state.warrants.length + 1}.acw`;
+          state.warrants.unshift({ file: warrantFile, runId: run.id, scope: run.paths });
+        }
+        const activeWarrant = state.warrants[0];
+        return {
+          status: `warrant · ${activeWarrant.file}`,
+          diff: execute
+            ? `Issued device-signed warrant ${activeWarrant.file} for run ${activeWarrant.runId}\n  Allowed scope: ${activeWarrant.scope.join(', ')}\n  Total warrants: ${state.warrants.length}`
+            : `Usage: ord proof warrant --run <full-run-id> --allow <glob> --out allowed.acw\nActive warrant: ${activeWarrant.file} (run ${activeWarrant.runId})`,
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'proof warrant',
+            ok: true,
+            executed: execute,
+            result: { output: activeWarrant.file, run_id: activeWarrant.runId, scope_globs: activeWarrant.scope, total_warrants: state.warrants.length }
+          }
+        };
+      }
+      case 'proof-create': {
+        if (execute) {
+          const num = state.proofBundles.length + 1;
+          const file = `change-${num}.ocp`;
+          const id = `pcc_${run.id}0${num}e4`;
+          const warrant = state.warrants[0];
+          const bundle = {
+            id,
+            file,
+            runId: run.id,
+            warrant: warrant.file,
+            signer: run.actor,
+            allowed: run.paths,
+            changed: run.paths,
+            verified: true,
+            protected: false
+          };
+          state.proofBundles.unshift(bundle);
+          return {
+            status: `created · ${file}`,
+            diff: `Composed portable proof bundle ${file} (${id}) from run ${run.id} + ${warrant.file}\n  SHA-384 tree digest attached · offline-verifiable\n  Total proof bundles: ${state.proofBundles.length}`,
+            json: {
+              schema_version: 'ordinality.cli.v1',
+              command: 'proof create',
+              ok: true,
+              executed: true,
+              result: { bundle: file, bundle_id: id, run_id: run.id, warrant: warrant.file, total_bundles: state.proofBundles.length, head: state.head }
+            }
+          };
+        }
+        return {
+          status: `ready · ${state.proofBundles.length} bundle(s)`,
+          diff: `Ready to compose portable proof bundle from run ${run.id} + ${state.warrants[0].file}\nLatest bundle: ${latestProof.file} (${latestProof.id})\nClick Run command to generate a new .ocp bundle.`,
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'proof create',
+            ok: true,
+            executed: false,
+            result: { latest_bundle: latestProof.file, run_id: run.id, warrant: state.warrants[0].file, total_bundles: state.proofBundles.length }
+          }
+        };
+      }
+      case 'proof-show': {
+        return {
+          status: `bundle · ${latestProof.id}`,
+          diff: `Bundle: ${latestProof.id} (${latestProof.file})\n  Signer:    ${latestProof.signer}\n  Scope:     ${latestProof.allowed.join(', ')}\n  Protected: ${latestProof.protected ? 'yes' : 'no'}`,
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'proof show',
+            ok: true,
+            executed: execute,
+            result: { bundle_id: latestProof.id, file: latestProof.file, signer: latestProof.signer, allowed: latestProof.allowed, protected: latestProof.protected }
+          }
+        };
+      }
+      case 'proof-protect': {
+        if (execute) latestProof.protected = true;
+        return {
+          status: latestProof.protected ? `protected · ${latestProof.file}` : 'read-only · help',
+          diff: execute
+            ? `Wrapped ${latestProof.file} (${latestProof.id}) as policy-checked protected proof.\nLocal-only composition complete (0 network calls).`
+            : `Usage: ord proof protect --bundle ${latestProof.file} --out protected.ocp\nWraps local proof evidence for policy-checked sharing.`,
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'proof protect',
+            ok: true,
+            executed: execute,
+            result: { bundle: latestProof.file, protected: latestProof.protected, local_only: true }
+          }
+        };
+      }
+      case 'config': {
+        return {
+          status: `local · ${state.colocatedGit ? 'colocated' : 'standalone'}`,
+          diff: `signature.profile = ${state.signatureProfile}\ngit.colocated     = ${state.colocatedGit}\nnetwork.enabled   = false`,
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'config list',
+            ok: true,
+            executed: execute,
+            result: { 'signature.profile': state.signatureProfile, 'git.colocated': state.colocatedGit, 'network.enabled': false }
+          }
+        };
+      }
+      case 'version': {
+        return {
+          status: '0.1.0 preview',
+          diff: 'Ordinality 0.1.0 (early developer preview)\nLocal-first CLI · draft unfrozen formats · no daemon',
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'version',
+            ok: true,
+            executed: execute,
+            result: { product: 'Ordinality', version: '0.1.0-preview', formats_frozen: false }
+          }
+        };
+      }
+      case 'git-colocate': {
+        if (execute) {
+          state.colocatedGit = true;
+        }
+        return {
+          status: state.colocatedGit ? '.ord <-> .git linked' : 'standalone · unlinked',
+          diff: state.colocatedGit
+            ? `Colocated .ord/ with existing .git/ repository.\nTracked refs/ord/heads/${state.branch} <-> refs/heads/${state.branch}`
+            : 'Repository is currently standalone (.ord/ only).\nClick Run command to colocate with .git/.',
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'git colocate',
+            ok: true,
+            executed: execute,
+            result: { colocated: state.colocatedGit, ord_ref: `refs/ord/heads/${state.branch}`, git_ref: `refs/heads/${state.branch}` }
+          }
+        };
+      }
+      case 'git-sync': {
+        if (execute && state.colocatedGit) {
+          state.gitSyncedHead = state.head;
+          state.gitDrift = 0;
+        }
+        return {
+          status: state.colocatedGit ? `synced · ${state.gitDrift} drift` : 'standalone · git disabled',
+          diff: state.colocatedGit
+            ? `Synced .ord/ <-> .git/ on local machine.\n  refs/ord/heads/${state.branch} -> refs/heads/${state.branch} (${state.gitSyncedHead})\n  Uncommitted drift: ${state.gitDrift} revision(s)`
+            : 'Git colocation is disabled (standalone mode). Run `ord git colocate` first.',
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'git sync',
+            ok: true,
+            executed: execute,
+            result: { colocated_git: state.colocatedGit, synced_head: state.gitSyncedHead, uncommitted_drift: state.gitDrift }
+          }
+        };
+      }
+      case 'git-mapping': {
+        const syncState = !state.colocatedGit ? 'standalone' : (state.gitDrift === 0 ? 'synced' : `${state.gitDrift} ahead`);
+        return {
+          status: `${state.agentRuns.length + 1} mapped refs · ${syncState}`,
+          diff: `ORD REF               GIT REF          STATE\nrefs/ord/heads/${state.branch}   refs/heads/${state.branch}  ${syncState} (${state.head})\nrefs/ord/runs/${run.id}    HEAD~1           ephemeral`,
+          json: {
+            schema_version: 'ordinality.cli.v1',
+            command: 'git mapping',
+            ok: true,
+            executed: execute,
+            result: {
+              colocated_git: state.colocatedGit,
+              mappings: [{ ord_ref: `refs/ord/heads/${state.branch}`, git_ref: `refs/heads/${state.branch}`, head: state.head, state: syncState }]
+            }
+          }
+        };
+      }
+      default:
+        return evaluateCommand('status', execute);
     }
-  };
+  }
 
   const groups = document.querySelectorAll('.commands > div');
   const commands = [...document.querySelectorAll('.commands button')];
@@ -416,22 +905,26 @@ if (byId('commands')) {
   const jsonPill = byId('cmd-json-pill');
   const familyLink = byId('family-workbench-link');
   const runCmdBtn = byId('run-cmd-btn');
-  let activeButton = commands[0];
-  let runCounter = 0;
+  const resetSandboxBtn = byId('reset-sandbox-btn');
+  let activeButton = commands.find(btn => btn.dataset.cmd === 'save') || commands[0];
 
-  function renderCommand(button) {
+  function renderCommand(button, execute = false) {
     activeButton = button;
     byId('example').textContent = button.dataset.example;
     byId('note').textContent = button.dataset.note;
-    const fx = cliFixtures[button.dataset.cmd] || cliFixtures.status;
-    if (statusPill) statusPill.textContent = fx.status;
-    if (diffOutput) diffOutput.textContent = fx.diff;
-    if (jsonOutput) jsonOutput.textContent = JSON.stringify(fx.json, null, 2);
-    if (jsonPill) jsonPill.textContent = runCounter > 0 ? `ok: true · run #${runCounter}` : 'ok: true';
+    const out = evaluateCommand(button.dataset.cmd, execute);
+    if (statusPill) statusPill.textContent = out.status;
+    if (diffOutput) diffOutput.textContent = out.diff;
+    if (jsonOutput) jsonOutput.textContent = JSON.stringify(out.json, null, 2);
+    if (jsonPill) {
+      jsonPill.textContent = state.runCounter > 0
+        ? `ok: true · HEAD ${state.head} · run #${state.runCounter}`
+        : `ok: true · HEAD ${state.head}`;
+    }
   }
 
   const choose = selector('.commands', (_, button) => {
-    renderCommand(button);
+    renderCommand(button, false);
   });
   selector('.families', (index, button, initial) => {
     groups.forEach((group, i) => group.hidden = i !== index);
@@ -441,10 +934,18 @@ if (byId('commands')) {
     }
     if (!initial) choose(commands.indexOf(groups[index].querySelector('button')));
   });
+  const saveIndex = commands.findIndex(btn => btn.dataset.cmd === 'save');
+  if (saveIndex >= 0) choose(saveIndex, true);
+
   if (runCmdBtn) {
     runCmdBtn.addEventListener('click', () => {
-      runCounter += 1;
-      renderCommand(activeButton);
+      renderCommand(activeButton, true);
+    });
+  }
+  if (resetSandboxBtn) {
+    resetSandboxBtn.addEventListener('click', () => {
+      state = createInitialSandboxState();
+      renderCommand(activeButton, false);
     });
   }
 }
