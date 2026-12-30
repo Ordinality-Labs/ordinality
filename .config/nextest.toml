@@ -21,24 +21,20 @@ store-failure-output = true
 # never occupy the last runner slots alone.
 # Overrides are evaluated in order (first match wins).
 [[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(export|import|index))::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(export|import|index)|prop_roundtrip|prop_undo_run)::/)'
 priority = 100
 
 [[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift|smudge|undo))::/)'
+filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift|smudge|undo)|prop_verify)::/)'
 priority = 95
 
 [[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_checkout_safety|prop_git_(clean|objects|verify|wc)|prop_roundtrip|prop_unmaterialized|prop_verify)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_checkout_safety|prop_git_(objects|verify|wc)|prop_undo|prop_unmaterialized)::/)'
 priority = 90
 
 [[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(prop_git_(ignore|no_panic)|prop_no_escape)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(prop_git_(clean|ignore|no_panic)|prop_no_escape|prop_undo_revision)::/)'
 priority = 85
-
-[[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_ignore|prop_portable|prop_undo|prop_undo_revision|prop_undo_run)::/)'
-priority = 80
 
 [[profile.default.overrides]]
 filter = 'package(=pqvcs-bench) & test(/^harness_integration::/)'
@@ -87,11 +83,11 @@ slow-timeout = { period = "30s", terminate-after = 10, grace-period = "10s" }
 leak-timeout = "500ms"
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(export|import|index))::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(export|import|index)|prop_roundtrip|prop_undo_run)::/)'
 priority = 100
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift|smudge|undo))::/)'
+filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift|smudge|undo)|prop_verify)::/)'
 priority = 95
 
 # Schedule M6 offline integration tests, slow pqvcs-server-sim tail modules,
@@ -106,7 +102,7 @@ filter = 'package(=pqvcs-server-sim) & test(/^(at09_group_hwm|at15_floor_custody
 priority = 90
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_checkout_safety|prop_git_(clean|objects|verify|wc)|prop_roundtrip|prop_unmaterialized|prop_verify)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_checkout_safety|prop_git_(objects|verify|wc)|prop_undo|prop_unmaterialized)::/)'
 priority = 90
 
 [[profile.ci.overrides]]
@@ -114,12 +110,8 @@ filter = 'package(=pqvcs-kernel) & test(/^(backend_prop_oplog|backend_prop_log|b
 priority = 85
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(prop_git_(ignore|no_panic)|prop_no_escape)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(prop_git_(clean|ignore|no_panic)|prop_no_escape|prop_undo_revision)::/)'
 priority = 85
-
-[[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_ignore|prop_portable|prop_undo|prop_undo_revision|prop_undo_run)::/)'
-priority = 80
 
 [[profile.ci.overrides]]
 filter = 'package(=pqvcs-bench) & test(/^harness_integration::/)'
@@ -195,6 +187,26 @@ filter = 'package(=pqvcs-bench) & test(/^harness_integration::/)'
 priority = 80
 
 [[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-hosted-service) & test(/^unit::appliance_siem_forwarder_perf::/)'
+priority = 80
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-kernel-store) & test(/^store_pack::locality::/)'
+priority = 80
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(cli_resolution_cache_commands|cli_branch_rename_track|cli_sparse_partial|cli_auto_pack_counter)::/)'
+priority = 80
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli-rehearse) & test(/^rehearse::saved_tests::/)'
+priority = 80
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli-inspect) & test(/^commands::(status::lfs_tests|log::git_tests::v3_cache_tests)::/)'
+priority = 80
+
+[[profile.ci-windows-shard.overrides]]
 filter = 'package(=pqvcs-cli-git) & test(/^(git_objects_pack|git_tree_summary_cache)::/)'
 priority = 75
 
@@ -203,7 +215,7 @@ filter = 'package(=pqvcs-cli) & test(/^(cli_git_(colocate|export|import|push|res
 priority = 75
 
 [[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(cli_daily_vcs|cli_gc|cli_git_stale_gating|cli_rehearse_workspace_merge|cli_tag|cli_workspace|m8_protected|unit_proof)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(cli_daily_vcs|cli_gc(_[a-z0-9_]+)?|cli_git_stale_gating|cli_rehearse_workspace_merge|cli_tag(_[a-z0-9_]+)?|cli_workspace(_[a-z0-9_]+)?|m8_protected|unit_proof)::/)'
 priority = 75
 
 [[profile.ci-windows-shard.overrides]]
@@ -250,6 +262,30 @@ priority = 75
 
 [[profile.ci-windows-shard.overrides]]
 filter = 'package(=pqvcs-cli-core) & test(/^wc::tree::budget_memo_tests::/)'
+priority = 75
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-hosted-service) & test(/^unit::appliance_jwks_rotation::/)'
+priority = 75
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(cli_bisect|cli_apply|cli_branch_tracking_undo|cli_fix|cli_bundle)::/)'
+priority = 75
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli-git) & test(/^(git_attributes|git_index_refresh_safety)::/)'
+priority = 75
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli-rehearse) & test(/^rehearse::pairs_tests::/)'
+priority = 75
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli-wc) & test(/^(wc::checkout::plan_tests::budget_tests|wc::scan::tests::batch)::/)'
+priority = 75
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-bench) & test(/^output::tests::/)'
 priority = 75
 
 # Bound concurrent subprocess-heavy non-property Git integration tests to three

@@ -153,9 +153,9 @@ def serialize_workspace_graph(
     }
 
 
-def load_workspace_graph_from_cache(
+def load_workspace_graph_from_cache_with_fingerprint(
     repo_root: Path, cache_path: Path
-) -> WorkspaceGraph | None:
+) -> tuple[WorkspaceGraph, str] | None:
     if not (repo_root / "Cargo.toml").is_file() or not cache_path.is_file():
         return None
     try:
@@ -206,8 +206,18 @@ def load_workspace_graph_from_cache(
         if not isinstance(pkg, str) or not isinstance(rdeps, list) or not all(isinstance(x, str) for x in rdeps):
             return None
         reverse_deps_with_dev[pkg] = frozenset(rdeps)
-    return WorkspaceGraph(
-        member_dir_to_pkg=dict(raw_members),
-        closures=closures,
-        reverse_deps_with_dev=reverse_deps_with_dev,
+    return (
+        WorkspaceGraph(
+            member_dir_to_pkg=dict(raw_members),
+            closures=closures,
+            reverse_deps_with_dev=reverse_deps_with_dev,
+        ),
+        actual_fp,
     )
+
+
+def load_workspace_graph_from_cache(
+    repo_root: Path, cache_path: Path
+) -> WorkspaceGraph | None:
+    loaded = load_workspace_graph_from_cache_with_fingerprint(repo_root, cache_path)
+    return None if loaded is None else loaded[0]

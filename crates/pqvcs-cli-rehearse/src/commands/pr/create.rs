@@ -382,8 +382,9 @@ pub(super) fn create(
         let outcomes: Vec<CreateOutcome> = planned
             .iter()
             .map(|item| {
-                let command = adapter.plan_command(&target, PlannedForgeOp::Create(&item.request));
-                CreateOutcome {
+                let command =
+                    adapter.plan_command(&target, PlannedForgeOp::Create(&item.request))?;
+                Ok(CreateOutcome {
                     action: "would-create",
                     number: 0,
                     head_ref: item.request.head_ref.clone(),
@@ -394,9 +395,9 @@ pub(super) fn create(
                     proof_digest: item.proof_digest.clone(),
                     provenance_attached: item.provenance_markdown.is_some(),
                     command: Some(command),
-                }
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, CliError>>()?;
         progress.finish();
         return render_create_output(
             ctx,

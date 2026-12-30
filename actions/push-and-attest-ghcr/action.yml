@@ -1,0 +1,87 @@
+name: Push and attest GHCR container image
+description: Load a smoke-tested container image archive, push it to GHCR, validate the pushed sha256 digest fail-closed, and attest build provenance unconditionally.
+
+inputs:
+  archive-path:
+    description: Path to the container image archive exported by docker save.
+    required: true
+  image:
+    description: GHCR repository name (for example ghcr.io/ordinality-labs/ordinality-appliance).
+    required: true
+  tag:
+    description: Primary version tag to push and attest.
+    required: true
+  secondary-tag:
+    description: Optional secondary tag to push (for example latest or preview).
+    required: false
+    default: ""
+  ghcr-token:
+    description: GitHub token with packages:write used to authenticate to ghcr.io.
+    required: true
+  ghcr-actor:
+    description: GitHub actor username used to authenticate to ghcr.io.
+    required: true
+
+outputs:
+  digest:
+    description: Verified sha256 digest of the pushed GHCR container image.
+    value: ${{ steps.push.outputs.digest }}
+
+runs:
+  using: composite
+  steps:
+    - name: Load, push, and verify GHCR image digest
+      id: push
+      shell: bash
+      env:
+        ARCHIVE_PATH: ${{ inputs.archive-path }}
+        IMAGE: ${{ inputs.image }}
+        TAG: ${{ inputs.tag }}
+        SECONDARY_TAG: ${{ inputs.secondary-tag }}
+        GHCR_TOKEN: ${{ inputs.ghcr-token }}
+        GHCR_ACTOR: ${{ inputs.ghcr-actor }}
+      run: |
+        set -euo pipefail
+        if [[ -z "${ARCHIVE_PATH:-}" || ! -f "$ARCHIVE_PATH" ]]; then
+          echo "::error::Container image archive not found: '${ARCHIVE_PATH:-}'" >&2
+          exit 1
+        fi
+        if [[ -z "${IMAGE:-}" || -z "${TAG:-}" ]]; then
+          echo "::error::Both image and tag inputs must be non-empty" >&2
+          exit 1
+        fi
+        if [[ -z "${GHCR_TOKEN:-}" || -z "${GHCR_ACTOR:-}" ]]; then
+          echo "::error::Both ghcr-token and ghcr-actor inputs must be non-empty" >&2
+          exit 1
+        fi
+
+        docker load -i "$ARCHIVE_PATH"
+        printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
+
+        push_out="$(docker push "${IMAGE}:${TAG}")"
+        printf '%s\n' "$push_out"
+
+        if [[ -n "${SECONDARY_TAG:-}" ]]; then
+          docker push "${IMAGE}:${SECONDARY_TAG}"
+        fi
+
+        digest="$(
+          docker inspect --format='{{range .RepoDigests}}{{println .}}{{end}}' "${IMAGE}:${TAG}" \
+            | tr -d '\r' \
+            | awk -v prefix="${IMAGE}@sha256:" 'index($0, prefix) == 1 { print "sha256:" substr($0, length(prefix) + 1); exit }'
+        )"
+        if [[ -z "$digest" ]]; then
+          digest="$(printf '%s\n' "$push_out" | tr -d '\r' | sed -nE 's/.*digest:[[:space:]]*(sha256:[0-9a-f]{64}).*/\1/p' | tail -n 1)"
+        fi
+        if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+          echo "::error::Failed to resolve a valid sha256 digest for ${IMAGE}:${TAG} (got '${digest}')" >&2
+          exit 1
+        fi
+        echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+    - name: Attest container build provenance
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-name: ${{ inputs.image }}
+        subject-digest: ${{ steps.push.outputs.digest }}
+        push-to-registry: true

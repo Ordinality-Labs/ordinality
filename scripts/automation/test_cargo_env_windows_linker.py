@@ -375,3 +375,125 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
             '#!/bin/sh\nprintf \'{"effective_cache_mode":null}\\n\'\n',
         )
         self.assertEqual(self._source_cc_vars(bin_dir), ("<unset>", "<unset>"))
+
+    def _run_cargo_env_with_counting_uname(
+        self,
+        name,
+        *,
+        uname_script,
+        pre_source_shell="",
+        with_lld_link=True,
+        extra_env=None,
+    ):
+        bin_dir = self.tmp_root / name
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        count_file = self.tmp_root / f"{name}_uname.log"
+        write_executable(
+            bin_dir / "uname",
+            f'#!/bin/sh\nprintf "1\\n" >> "{shell_path(count_file)}"\n{uname_script}\n',
+        )
+        if with_lld_link:
+            write_executable(bin_dir / "lld-link", "#!/bin/sh\nexit 0\n")
+        env = {"PATH": str(bin_dir)}
+        if extra_env:
+            env.update(extra_env)
+        script = (
+            "set -eu\n"
+            f"{pre_source_shell}\n"
+            f'. "{shell_path(ROOT / "scripts" / "cargo-env.sh")}"\n'
+            'printf \'LINKER=%s\\n\' "${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER-<unset>}"\n'
+            'printf \'MSVC_RUSTFLAGS=%s\\n\' "${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS-<unset>}"\n'
+            'printf \'CACHED=%s\\n\' "${hook_host_uname_s-<unset>}"\n'
+            "if command -v _cargo_env_sccache_live >/dev/null 2>&1; then\n"
+            "  printf 'LEAKED_FN=_cargo_env_sccache_live\\n'\n"
+            "fi\n"
+            "printf '===VARS===\\n'\n"
+            "set\n"
+        )
+        result = subprocess.run(
+            [self.sh, "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        header, _, vars_dump = result.stdout.partition("===VARS===\n")
+        values = {}
+        for line in header.splitlines():
+            self.assertFalse(line.startswith("LEAKED_FN="), f"leaked helper function: {line}")
+            if "=" in line:
+                key, val = line.split("=", 1)
+                values[key] = val
+        leaked_vars = [
+            line.split("=", 1)[0]
+            for line in vars_dump.splitlines()
+            if line.startswith("_cargo_env_")
+        ]
+        self.assertEqual(leaked_vars, [], f"leaked temporary variables: {leaked_vars}")
+        uname_calls = len(count_file.read_text(encoding="utf-8").splitlines()) if count_file.exists() else 0
+        return values, uname_calls
+
+    def test_reuses_caller_cached_hook_host_uname_s_without_forking_uname(self):
+        # Cached Windows value skips uname even when PATH uname would return Linux.
+        win_vals, win_calls = self._run_cargo_env_with_counting_uname(
+            "bin_cached_win",
+            uname_script="printf 'Linux\\n'",
+            pre_source_shell="hook_host_uname_s='MINGW64_NT-10.0'",
+            extra_env={"CARGO_PROFILE_DEV_DEBUG": "0"},
+        )
+        self.assertEqual(win_calls, 0)
+        self.assertEqual(win_vals["LINKER"], "lld-link")
+        self.assertEqual(
+            win_vals["MSVC_RUSTFLAGS"],
+            "-C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF",
+        )
+        self.assertEqual(win_vals["CACHED"], "MINGW64_NT-10.0")
+
+        # Cached Linux value skips uname even when PATH uname would return MINGW64_NT-10.0.
+        linux_vals, linux_calls = self._run_cargo_env_with_counting_uname(
+            "bin_cached_linux",
+            uname_script="printf 'MINGW64_NT-10.0\\n'",
+            pre_source_shell="hook_host_uname_s='Linux'",
+            extra_env={"CARGO_PROFILE_DEV_DEBUG": "0"},
+        )
+        self.assertEqual(linux_calls, 0)
+        self.assertEqual(linux_vals["LINKER"], "<unset>")
+        self.assertEqual(linux_vals["MSVC_RUSTFLAGS"], "<unset>")
+        self.assertEqual(linux_vals["CACHED"], "Linux")
+
+        # Empty cached value (e.g. caller uname failed) falls back to OS without re-forking uname.
+        empty_vals, empty_calls = self._run_cargo_env_with_counting_uname(
+            "bin_cached_empty",
+            uname_script="printf 'Linux\\n'",
+            pre_source_shell="hook_host_uname_s=''",
+            extra_env={"OS": "Windows_NT"},
+        )
+        self.assertEqual(empty_calls, 0)
+        self.assertEqual(empty_vals["LINKER"], "lld-link")
+
+    def test_standalone_sourcing_invokes_uname_once_and_falls_back_to_os(self):
+        # Standalone sourcing invokes uname once.
+        standalone_vals, standalone_calls = self._run_cargo_env_with_counting_uname(
+            "bin_standalone_win",
+            uname_script="printf 'MINGW64_NT-10.0\\n'",
+        )
+        self.assertEqual(standalone_calls, 1)
+        self.assertEqual(standalone_vals["LINKER"], "lld-link")
+
+        # Failing uname falls back to OS=Windows_NT.
+        fail_vals, fail_calls = self._run_cargo_env_with_counting_uname(
+            "bin_standalone_fail",
+            uname_script="exit 1",
+            extra_env={"OS": "Windows_NT"},
+        )
+        self.assertEqual(fail_calls, 1)
+        self.assertEqual(fail_vals["LINKER"], "lld-link")
+
+        # Empty uname output also falls back to OS=Windows_NT.
+        empty_vals, empty_calls = self._run_cargo_env_with_counting_uname(
+            "bin_standalone_empty",
+            uname_script="exit 0",
+            extra_env={"OS": "Windows_NT"},
+        )
+        self.assertEqual(empty_calls, 1)
+        self.assertEqual(empty_vals["LINKER"], "lld-link")

@@ -796,7 +796,7 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
         resolve: resolve.clone(),
         unresolve: unresolve.clone(),
     };
-    let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Review(&request));
+    let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Review(&request))?;
 
     if !args.dry_run {
         let repo_dir = ctx.discover_repo_dir()?;
@@ -909,7 +909,7 @@ fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
         auto: args.auto,
         queue: args.queue,
     };
-    let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Merge(&options));
+    let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Merge(&options))?;
 
     if !args.dry_run {
         let repo_dir = ctx.discover_repo_dir()?;

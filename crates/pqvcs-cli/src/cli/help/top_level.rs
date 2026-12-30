@@ -1,10 +1,8 @@
-//! Pre-rendered top-level help fast path for `ord`, `-h`, `--help`, `help`, and `help --all`.
-//! Serves static plain/ANSI help before `clap` construction (parity tested in `cli/tests.rs`).
-use std::ffi::{OsStr, OsString};
-use std::path::Path;
-
+//! Pre-rendered top-level help fast path for `ord`, `-h`, `--help`, `help`, and `help --all` (parity-tested with `build_cli_command()`).
 use crate::cli::{color, parse_lock_timeout};
 use crate::term::ColorChoice;
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::cli) enum TopLevelHelpStream {
@@ -378,7 +376,7 @@ macro_rules! short_after_help {
     () => {
         "\
 Run `ord --help` for all 59 commands, or `ord help --all` for hidden commands and additional help topics.
-Interactive terminal UI: run the opt-in `ord-tui` companion binary."
+Companion binaries: run `ord-tui` (interactive terminal UI) or `ord-mcp` (MCP stdio server)."
     };
 }
 #[cfg(feature = "hosted-client")]
@@ -386,7 +384,7 @@ macro_rules! short_after_help {
     () => {
         "\
 Run `ord --help` for all 60 commands, or `ord help --all` for hidden commands and additional help topics.
-Interactive terminal UI: run the opt-in `ord-tui` companion binary."
+Companion binaries: run `ord-tui` (interactive terminal UI) or `ord-mcp` (MCP stdio server)."
     };
 }
 
@@ -465,7 +463,7 @@ macro_rules! long_categories_body {
   branch       List, create, move, or delete named branches [aliases: bookmark]
   switch       Switch the working copy onto a branch or revision [aliases: checkout]
   stash        Stash, list, pop, or drop uncommitted working-copy edits
-  tag          Create, list, or delete lightweight tags
+  tag          Create, list, inspect, verify, or delete lightweight, annotated, and signed tags
   restore      Take files back from another revision
   shelve       Park and reapply uncommitted working-copy edits as named local shelves
   apply        Apply unified diff patches to the working copy
@@ -579,8 +577,9 @@ Additional help topics:
   ord help templates      Complete log template placeholders, combinators, and styling rules
   ord help git-migration  Git-to-ord command equivalence table and mental-model guide
 
-Interactive terminal UI:
-  ord-tui              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)\n"
+Companion binaries:
+  ord-tui              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)
+  ord-mcp              Opt-in MCP stdio server over `ord --json` for coding agents (standalone companion binary)\n"
     };
 }
 
@@ -659,7 +658,7 @@ macro_rules! long_categories_body_ansi {
   \x1b[1mbranch\x1b[0m       List, create, move, or delete named branches [aliases: bookmark]
   \x1b[1mswitch\x1b[0m       Switch the working copy onto a branch or revision [aliases: checkout]
   \x1b[1mstash\x1b[0m        Stash, list, pop, or drop uncommitted working-copy edits
-  \x1b[1mtag\x1b[0m          Create, list, or delete lightweight tags
+  \x1b[1mtag\x1b[0m          Create, list, inspect, verify, or delete lightweight, annotated, and signed tags
   \x1b[1mrestore\x1b[0m      Take files back from another revision
   \x1b[1mshelve\x1b[0m       Park and reapply uncommitted working-copy edits as named local shelves
   \x1b[1mapply\x1b[0m        Apply unified diff patches to the working copy
@@ -773,8 +772,9 @@ macro_rules! long_options_ansi {
   \x1b[1mord help templates\x1b[0m      Complete log template placeholders, combinators, and styling rules
   \x1b[1mord help git-migration\x1b[0m  Git-to-ord command equivalence table and mental-model guide
 
-\x1b[1m\x1b[4mInteractive terminal UI:\x1b[0m
-  \x1b[1mord-tui\x1b[0m              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)\n"
+\x1b[1m\x1b[4mCompanion binaries:\x1b[0m
+  \x1b[1mord-tui\x1b[0m              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)
+  \x1b[1mord-mcp\x1b[0m              Opt-in MCP stdio server over `ord --json` for coding agents (standalone companion binary)\n"
     };
 }
 
