@@ -39,24 +39,30 @@
         { key: 'parentChain', name: 'Parent chain continuity', status: 'PASS', detail: 'parent ' + cfg.parent.split('..')[0] + ' present in .ord/objects' }
       ],
       showJson: {
+        diagnostic_only: true,
         schema: 'pqvcs/change-proof/v1',
-        diagnosticOnly: true,
-        bundleId: cfg.bundleId,
-        changeId: cfg.changeId,
-        signerDevice: cfg.signer,
-        verificationMode: 'local_offline',
-        evidenceStatuses: {
-          envelope: 'present_unverified',
-          signature: 'present_unverified',
-          treeHash: 'present_unverified',
-          warrant: 'present_unverified',
-          parentChain: 'present_unverified'
+        ids: {
+          bundle_id: cfg.bundleId,
+          proof_digest: cfg.treeDigest,
+          repository_id: '9a40f1c8e2b74d3a1c92f8015a3b6e2d',
+          change_id: cfg.changeId,
+          proposal_digest: cfg.treeDigest,
+          warrant_id: cfg.acwId || null
         },
-        warrantScope: { present: true, paths: [cfg.warrantScope] },
-        treeHash: cfg.treeDigest,
-        signatureAlgorithm: 'id-MLDSA87-ECDSA-P384-SHA512',
-        parentObject: cfg.parentObjectId,
-        firstRefusal: null
+        evidence_statuses: {
+          repository: 'present_unverified',
+          proposal: 'present_unverified',
+          policy: 'present_unverified',
+          warrant: 'present_unverified',
+          authorization: 'present_unverified',
+          integration: 'present_unverified',
+          durability: 'present_unverified',
+          publication: 'present_unverified'
+        },
+        producer_status_claim: 'accepted',
+        warrant_scope: { present: true, paths: [cfg.warrantScope] },
+        publication: { kind: 'git_colocated', target_ref: 'refs/heads/main', git_tree: cfg.treeDigest, ordinal_head: cfg.parentObjectId, reread: true, producer_status: 'published' },
+        first_refusal: null
       }
     };
   }

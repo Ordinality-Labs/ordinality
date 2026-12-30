@@ -620,7 +620,7 @@
           tls.last_sync = 'mTLS issued';
           appendCliLog(
             '$ ord hosted login --endpoint ' + tls.endpoint + ' --json',
-            cliEnvelope('hosted login', {
+            window.OrdCliEnvelope.buildHosted('login', {
               endpoint: tls.endpoint,
               credentials_file: tls.credentials_file,
               subject: tls.subject,
@@ -647,7 +647,7 @@
           tls.last_sync = 'policy v' + st.active_policy_version + ' pulled';
           appendCliLog(
             '$ ord hosted policy-pull --json',
-            cliEnvelope('hosted policy-pull', {
+            window.OrdCliEnvelope.buildHosted('policy-pull', {
               target: st.target,
               active_policy_version: st.active_policy_version,
               verified: true
@@ -667,7 +667,7 @@
           tls.last_sync = tls.pushed_proofs + ' proof(s) pushed';
           appendCliLog(
             '$ ord hosted proof-push ' + tls.proof_file + ' --json',
-            cliEnvelope('hosted proof-push', {
+            window.OrdCliEnvelope.buildHosted('proof-push', {
               proof: tls.proof_file,
               accepted: true,
               pushed_proofs: tls.pushed_proofs
@@ -682,7 +682,7 @@
           tls.last_sync = 'checked v' + st.active_policy_version + '/v' + tls.remote_policy_version;
           appendCliLog(
             '$ ord hosted sync-status --json',
-            cliEnvelope('hosted sync-status', {
+            window.OrdCliEnvelope.buildHosted('sync-status', {
               enrolled: st.enrolled,
               sync_enabled: st.sync_enabled,
               local_policy_version: st.active_policy_version,

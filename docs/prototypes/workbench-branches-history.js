@@ -548,7 +548,9 @@
         else if (verb === 'abandon') cmd = '$ ord abandon ' + rev + ' --dry-run --json';
         else if (verb === 'describe') cmd = '$ ord describe -r ' + rev + ' -m "updated change summary" --json';
         else if (verb === 'restore') cmd = '$ ord restore --from ' + rev + ' src/auth/token.rs --dry-run --json';
-        var out = JSON.stringify({ schema: 'ordinality.cli.v1', command: verb, ok: true, data: { revision: rev, dry_run: true } });
+        var out = global.OrdCliEnvelope
+          ? global.OrdCliEnvelope.cliEnvelope(verb, { revision: rev, dry_run: true })
+          : JSON.stringify({ schema: 'ordinality.cli.v1', command: verb, ok: true, data: { revision: rev, dry_run: true } });
         logCli(cmd, out);
         var fb = document.getElementById('opdiff-feedback');
         var msg = 'Executed ' + cmd.replace(/^\$\s*/, '') + '.';
