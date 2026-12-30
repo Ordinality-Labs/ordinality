@@ -171,10 +171,10 @@ class StorefrontAuditLogicTests(unittest.TestCase):
         )
 
     def test_has_pages_and_walkthrough_url_drift(self) -> None:
-        self.assertEqual(
-            storefront_audit.extract_readme_walkthrough_url(),
-            "https://ordinality-labs.github.io/ordinality/",
-        )
+        self.assertIsNone(storefront_audit.extract_readme_walkthrough_url())
+        self.assertTrue(storefront_audit.has_offline_walkthrough_fallback())
+        # Offline README fallback still probes DEFAULT_WALKTHROUGH_URL until Pages is enabled.
+        self.assertEqual(storefront_audit.DEFAULT_WALKTHROUGH_URL, "https://ordinality-labs.github.io/ordinality/")
 
         probed_urls: list[str] = []
 
@@ -747,13 +747,13 @@ class StorefrontRepositoryContractTests(unittest.TestCase):
         self.assertTrue((template_dir / "feature_request.yml").is_file())
 
         root_md_template = ROOT / ".github" / "ISSUE_TEMPLATE.md"
-        self.assertTrue(
-            root_md_template.is_file(),
-            ".github/ISSUE_TEMPLATE.md is required so GitHub /community/profile reports non-null issue_template",
-        )
+        self.assertTrue(root_md_template.is_file(), ".github/ISSUE_TEMPLATE.md is required for /community/profile")
         root_md_text = root_md_template.read_text(encoding="utf-8")
         self.assertIn("Ordinality-Labs/ordinality/security/advisories/new", root_md_text)
-        self.assertIn("Ordinality-Labs/ordinality/discussions", root_md_text)
+        self.assertIn("Ordinality-Labs/ordinality/issues/new/choose", root_md_text)
+        self.assertNotIn("Ordinality-Labs/ordinality/discussions", root_md_text)
+        self.assertNotIn("ordinality-labs.github.io/ordinality", storefront_audit.DEFAULT_README_PATH.read_text(encoding="utf-8"))
+        self.assertNotIn("Ordinality-Labs/ordinality/discussions", storefront_audit.DEFAULT_CONTACT_DOC_PATHS[0].read_text(encoding="utf-8"))
 
         md_templates = sorted(template_dir.glob("*.md"))
         self.assertTrue(

@@ -25,9 +25,8 @@ use pqvcs_kernel::store::ObjectStore;
 
 use super::integrate::{
     dedup_preserving_order, descendants_of, load_change, parents_tree, reachable_children,
-    resolve_revisions, rev_prefix, topo_sort,
+    replay_revision_with_cache, resolve_revisions, rev_prefix, topo_sort,
 };
-use super::rebase::replay_revision;
 use super::reshape::{
     run_reshape_dry_run_with_output, run_reshape_with_output, ReshapePlan, ReshapeSummary,
 };
@@ -36,6 +35,7 @@ use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::wc::tree_merge;
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 use self::output::emit_fix_output;
 use self::runner::{FormatterCache, ToolRunOutcome};
@@ -387,6 +387,7 @@ fn compute_fix(
     let order = topo_sort(store, &affected)?;
 
     let now = SystemClock.now();
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), false);
     let mut tree_cache = TreeCache::new(store);
     let mut fmt_cache = FormatterCache::new();
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
@@ -411,13 +412,14 @@ fn compute_fix(
             if !parents_changed {
                 continue;
             }
-            let (new_id, conflicts) = replay_revision(
+            let (new_id, conflicts, _) = replay_revision_with_cache(
                 &mut tree_cache,
                 hash_alg,
                 &rev_id,
                 &change,
                 new_parents,
                 now,
+                res_cache.as_ref(),
             )?;
             rewritten.insert(rev_id.clone(), new_id.clone());
             created.push(new_id.clone());
@@ -464,13 +466,14 @@ fn compute_fix(
             if old_pt == new_parent_res.tree {
                 (change.tree.clone(), new_parent_res.conflicts)
             } else {
-                let merged = tree_merge::merge_trees_with_cache(
+                let merged = tree_merge::merge_trees_with_resolution_cache(
                     &mut tree_cache,
                     hash_alg,
                     &old_pt,
                     &new_parent_res.tree,
                     &change.tree,
                     ConflictOrigin::Rebase,
+                    res_cache.as_ref(),
                 )?;
                 (merged.tree, merged.conflicts)
             }

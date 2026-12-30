@@ -64,7 +64,7 @@ VALID_SCOPE_FLAGS: frozenset[str] = frozenset(
     }
 )
 
-# Explicit mapping for all 42 top-level job IDs in `.github/workflows/check.yml`.
+# Explicit mapping for all 48 top-level job IDs in `.github/workflows/check.yml`.
 # `None` denotes a fail-closed job (the `scope` router or a required gate job).
 CHECK_WORKFLOW_JOB_SCOPE_MAP: dict[str, tuple[str, ...] | None] = {
     "scope": None,
@@ -99,13 +99,19 @@ CHECK_WORKFLOW_JOB_SCOPE_MAP: dict[str, tuple[str, ...] | None] = {
     "windows_secondary_no_default_shard": ("windows_no_default",),
     "windows_shard": ("windows_rust",),
     "windows_sentry_sidecar": ("sentry_sidecar",),
+    "windows_ord_tui": ("ord_tui",),
+    "windows_vscode_extension": ("vscode_extension",),
     "windows_pr_core_build": ("windows_rust",),
     "windows_pr_core_shard": ("windows_rust",),
     "windows": None,
     "macos_build": ("macos_rust", "macos_specific"),
-    "macos_clippy": ("macos_rust", "macos_specific"),
+    "macos_clippy": ("macos_rust",),
+    "macos_pr_core_build": ("macos_rust",),
+    "macos_pr_core_shard": ("macos_rust",),
     "macos_secondary": ("macos_specific", "macos_fault", "macos_no_default"),
     "macos_shard": ("macos_rust", "macos_specific"),
+    "macos_ord_tui": ("ord_tui",),
+    "macos_vscode_extension": ("vscode_extension",),
     "macos": None,
     "prune_target_caches": ("cache_pruning",),
     "prune_target_caches_dry_run": ("cache_pruning",),

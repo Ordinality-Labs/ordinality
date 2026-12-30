@@ -98,6 +98,9 @@ pub struct RebaseState {
     pub created: Vec<ObjectId>,
     /// Remaining todo steps to execute on `--continue`.
     pub remaining: VecDeque<TodoStep>,
+    /// Whether automatic replay of cached conflict resolutions is disabled for
+    /// this rebase (set by `--no-reuse-resolutions`, defaults to `false`).
+    pub no_reuse_resolutions: bool,
 }
 
 fn state_path(repo: &Repo) -> PathBuf {
@@ -161,6 +164,7 @@ fn parse_state_str(path: &Path, raw: &str) -> Result<RebaseState, CliError> {
     let mut rewritten = HashMap::new();
     let mut created = Vec::new();
     let mut remaining = VecDeque::new();
+    let mut no_reuse_resolutions = false;
 
     for line in raw.lines() {
         if line.is_empty() {
@@ -220,6 +224,8 @@ fn parse_state_str(path: &Path, raw: &str) -> Result<RebaseState, CliError> {
             })?);
         } else if let Some(val) = line.strip_prefix("step=") {
             remaining.push_back(TodoStep::decode_state_line(path, val)?);
+        } else if let Some(val) = line.strip_prefix("no_reuse_resolutions=") {
+            no_reuse_resolutions = val == "true";
         }
     }
 
@@ -241,6 +247,7 @@ fn parse_state_str(path: &Path, raw: &str) -> Result<RebaseState, CliError> {
         rewritten,
         created,
         remaining,
+        no_reuse_resolutions,
     })
 }
 
@@ -253,6 +260,9 @@ pub fn save_state(repo: &Repo, state: &RebaseState) -> Result<(), CliError> {
     let _ = writeln!(out, "had_commit_step={}", state.had_commit_step);
     if let Some(wc) = &state.trailing_empty_wc {
         let _ = writeln!(out, "trailing_empty_wc={}", wc.render());
+    }
+    if state.no_reuse_resolutions {
+        let _ = writeln!(out, "no_reuse_resolutions=true");
     }
     let mut rewritten_pairs: Vec<(&ObjectId, &ObjectId)> = state.rewritten.iter().collect();
     rewritten_pairs.sort_by_key(|a| a.0.render());
