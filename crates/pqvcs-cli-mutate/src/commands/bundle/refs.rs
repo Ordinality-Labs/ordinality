@@ -11,7 +11,6 @@ use pqvcs_kernel::object::InspectedObject;
 
 use super::format::BundlePayload;
 use super::verify::{signers_to_json, BundleSignerRole, VerifiedBundle};
-use crate::commands::branch::find_branch_conflict;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::refs::valid_ref_name;
@@ -135,20 +134,22 @@ pub(super) fn validate_ref_table(
         }
         prev = Some(name.as_slice());
     }
-    for (idx, (name, _)) in entries.iter().enumerate() {
-        let rest = entries.get(idx.saturating_add(1)..).unwrap_or(&[]);
-        let conflict = if is_branch {
-            find_branch_conflict(rest, name)
-        } else {
-            find_tag_conflict(rest, name)
-        };
-        if let Some(other) = conflict {
-            return Err(CliError::Bundle(format!(
-                "bundle {field} contains conflicting ref hierarchy: '{}' and '{}'",
-                escape(name),
-                escape(other),
-            )));
+    let mut seen: HashSet<&[u8]> = HashSet::with_capacity(entries.len());
+    for (name, _) in entries {
+        let name_bytes = name.as_slice();
+        for (slash_idx, &byte) in name_bytes.iter().enumerate() {
+            if byte == b'/'
+                && let Some(prefix) = name_bytes.get(..slash_idx)
+                && seen.contains(prefix)
+            {
+                return Err(CliError::Bundle(format!(
+                    "bundle {field} contains conflicting ref hierarchy: '{}' and '{}'",
+                    escape(prefix),
+                    escape(name_bytes),
+                )));
+            }
         }
+        seen.insert(name_bytes);
     }
     Ok(())
 }
