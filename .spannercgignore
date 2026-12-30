@@ -98,6 +98,16 @@ scripts/automation/harness_helpers.py
 docs/harness_common.py
 **/*.test.ts
 **/*.spec.ts
+**/tests_*.rs
+**/test_*.rs
+**/*_bench.rs
+**/*_harness.rs
+**/*_fixtures.rs
+**/*_oracle.rs
+**/*-test.sh
+**/*_fixtures.py
+docs/harness_common.py
+**/harness_helpers.py
 
 # Static site binary media, icon assets, and generated Worker bundles while keeping HTML/CSS/JS sources searchable (mirrored from .ignore).
 site/dist/**
