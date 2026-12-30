@@ -660,4 +660,120 @@ mod tests {
             "missing .git/config must abort rebase_config_cache_paths"
         );
     }
+
+    #[test]
+    fn rebase_config_cache_paths_rebases_git_probe_executable_paths() {
+        use pqvcs_cli::git::config::{read_cache, write_cache};
+        use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
+        use pqvcs_cli_test_support::git::{
+            init_default_in_process, init_git, rebase_config_cache_paths, GitProbe,
+        };
+
+        let base = OrdHarness::shared("config-cache-probe-base");
+        init_git(&base, "false");
+        let base_probe = GitProbe::new(&base);
+        base_probe.init_default_in_process(&base);
+
+        let copied = OrdHarness::shared("config-cache-probe-copied");
+        copy_dir_linking_objects(&base.work(), &copied.work());
+
+        let foreign_bin = base
+            .dir()
+            .join("pqvcs-cli-git-probe-999999-99")
+            .join("probe bin");
+        let foreign_exe = if cfg!(windows) {
+            foreign_bin.join("git.exe")
+        } else {
+            foreign_bin.join("git")
+        };
+
+        let copied_cache_path = copied.work().join(".ord/git/config-cache");
+        let mut foreign_cache = read_cache(&copied_cache_path)
+            .expect("GitProbe init should populate .ord/git/config-cache");
+        foreign_cache.binary.path = foreign_exe.clone();
+        foreign_cache.binary.size = 0;
+        foreign_cache.binary.mtime_ns = 0;
+        foreign_cache.ord_git = Some(foreign_exe.as_os_str().as_encoded_bytes().to_vec());
+        let current_path = std::env::var_os("PATH").unwrap();
+        let foreign_path = std::env::join_paths(
+            std::iter::once(foreign_bin.clone()).chain(std::env::split_paths(&current_path)),
+        )
+        .unwrap();
+        foreign_cache.path = Some(foreign_path.as_encoded_bytes().to_vec());
+        write_cache(&copied_cache_path, &foreign_cache).unwrap();
+
+        rebase_config_cache_paths(&base.work(), &copied.work(), base.dir(), copied.dir());
+
+        let rebased = read_cache(&copied_cache_path)
+            .expect("rebased probe copy should retain a valid config-cache");
+        assert_eq!(rebased.binary.path, base_probe.exe);
+        assert_ne!(rebased.binary.size, 0);
+        assert_eq!(
+            rebased.ord_git.as_deref(),
+            Some(base_probe.exe.as_os_str().as_encoded_bytes())
+        );
+        let expected_path = std::env::join_paths(
+            std::iter::once(base_probe.exe.parent().unwrap().to_path_buf())
+                .chain(std::env::split_paths(&current_path)),
+        )
+        .unwrap();
+        assert_eq!(
+            rebased.path.as_deref(),
+            Some(expected_path.as_encoded_bytes())
+        );
+
+        let copied_probe = GitProbe::new(&copied);
+        copied_probe.status_in_process(&copied);
+        assert_eq!(
+            copied_probe.starts(),
+            "",
+            "rebased foreign-PID probe cache must hit warm cache with zero GitProbe starts"
+        );
+
+        // Mismatched ORD_GIT vs binary.path must abort without overwriting the cache.
+        let mismatched = OrdHarness::shared("config-cache-probe-mismatch");
+        copy_dir_linking_objects(&base.work(), &mismatched.work());
+        let mismatched_cache_path = mismatched.work().join(".ord/git/config-cache");
+        let mut mismatched_cache = read_cache(&mismatched_cache_path).unwrap();
+        mismatched_cache.binary.path = foreign_exe;
+        mismatched_cache.ord_git = None;
+        write_cache(&mismatched_cache_path, &mismatched_cache).unwrap();
+        let before_mismatch = fs::read(&mismatched_cache_path).unwrap();
+        rebase_config_cache_paths(
+            &base.work(),
+            &mismatched.work(),
+            base.dir(),
+            mismatched.dir(),
+        );
+        assert_eq!(
+            fs::read(&mismatched_cache_path).unwrap(),
+            before_mismatch,
+            "mismatched probe binary.path and ORD_GIT must abort rebase_config_cache_paths"
+        );
+
+        // Non-probe caches must keep their original executable fields unchanged.
+        let non_probe_base = OrdHarness::shared("config-cache-non-probe-base");
+        init_git(&non_probe_base, "false");
+        init_default_in_process(&non_probe_base);
+        let non_probe_orig = read_cache(&non_probe_base.work().join(".ord/git/config-cache"))
+            .expect("non-probe init should populate .ord/git/config-cache");
+
+        let non_probe_copied = OrdHarness::shared("config-cache-non-probe-copied");
+        copy_dir_linking_objects(&non_probe_base.work(), &non_probe_copied.work());
+        rebase_config_cache_paths(
+            &non_probe_base.work(),
+            &non_probe_copied.work(),
+            non_probe_base.dir(),
+            non_probe_copied.dir(),
+        );
+        let non_probe_rebased = read_cache(&non_probe_copied.work().join(".ord/git/config-cache"))
+            .expect("rebased non-probe copy should retain a valid config-cache");
+        assert_eq!(
+            non_probe_rebased.git_dir,
+            non_probe_copied.work().join(".git")
+        );
+        assert_eq!(non_probe_rebased.binary, non_probe_orig.binary);
+        assert_eq!(non_probe_rebased.ord_git, non_probe_orig.ord_git);
+        assert_eq!(non_probe_rebased.path, non_probe_orig.path);
+    }
 }
