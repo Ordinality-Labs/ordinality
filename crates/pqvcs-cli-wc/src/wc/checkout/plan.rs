@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_kernel::hash::ObjectId;
@@ -66,6 +67,45 @@ fn has_at_or_below(set: &BTreeSet<Vec<u8>>, path: &[u8]) -> bool {
         .is_some_and(|k| k.starts_with(&prefix))
 }
 
+enum TreeRef<'a> {
+    Borrowed(&'a Tree),
+    Owned(Rc<Tree>),
+}
+
+impl TreeRef<'_> {
+    fn as_tree(&self) -> &Tree {
+        match self {
+            Self::Borrowed(tree) => tree,
+            Self::Owned(tree) => tree,
+        }
+    }
+}
+
+fn record_removed_from_leaf(
+    entry: &TreeEntry,
+    path: Vec<u8>,
+    in_sub: bool,
+    record_diff: bool,
+    plan: &mut Plan,
+) {
+    if record_diff {
+        let old = Entry {
+            kind: entry.kind,
+            target: entry.target.clone(),
+        };
+        plan.diff.insert(
+            path.clone(),
+            TreeDiffEntry {
+                old: Some(old),
+                new: None,
+            },
+        );
+    }
+    if !in_sub {
+        plan.removal_candidates.insert(path);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_from_tree_leaves(
     cache: &mut TreeCache<'_>,
@@ -76,22 +116,59 @@ fn collect_from_tree_leaves(
     record_diff: bool,
     plan: &mut Plan,
 ) -> Result<(), CliError> {
-    plan.from_budget.enter_raw(
-        depth,
-        prefix.len(),
-        tree.entries().iter().map(|entry| entry.name.len()),
-    )?;
-    let to_prefetch: Vec<&ObjectId> = tree
-        .entries()
-        .iter()
-        .filter(|e| e.kind == EntryKind::Directory && !cache.is_inspected(&e.target))
-        .map(|e| &e.target)
-        .collect();
-    if !to_prefetch.is_empty() {
-        cache.prefetch_objects(&to_prefetch);
+    fn enter<'a>(
+        cache: &mut TreeCache<'_>,
+        tree: TreeRef<'a>,
+        prefix: Vec<u8>,
+        depth: usize,
+        in_submodule: bool,
+        plan: &mut Plan,
+    ) -> Result<(TreeRef<'a>, Vec<u8>, usize, bool, usize), CliError> {
+        let entries = tree.as_tree().entries();
+        plan.from_budget
+            .enter_raw(depth, prefix.len(), entries.iter().map(|e| e.name.len()))?;
+        let to_prefetch: Vec<&ObjectId> = entries
+            .iter()
+            .filter(|e| e.kind == EntryKind::Directory && !cache.is_inspected(&e.target))
+            .map(|e| &e.target)
+            .collect();
+        if !to_prefetch.is_empty() {
+            cache.prefetch_objects(&to_prefetch);
+        }
+        Ok((tree, prefix, depth, in_submodule, 0))
     }
-    for entry in tree.entries() {
-        collect_from_entry_leaves(cache, entry, prefix, depth, in_submodule, record_diff, plan)?;
+    let mut stack = vec![enter(
+        cache,
+        TreeRef::Borrowed(tree),
+        prefix.to_vec(),
+        depth,
+        in_submodule,
+        plan,
+    )?];
+    while let Some((cur, cur_prefix, cur_depth, cur_in_sub, idx)) = stack.last_mut() {
+        let Some(entry) = cur.as_tree().entries().get(*idx) else {
+            stack.pop();
+            continue;
+        };
+        *idx = idx.saturating_add(1);
+        let path = join(cur_prefix, &entry.name);
+        let entry_in_sub = *cur_in_sub || entry.kind == EntryKind::Submodule;
+        let child_depth = cur_depth.saturating_add(1);
+        if entry.kind == EntryKind::Directory
+            && let Some(sub) = cache.try_load(&entry.target)?
+        {
+            let child = enter(
+                cache,
+                TreeRef::Owned(sub),
+                path,
+                child_depth,
+                entry_in_sub,
+                plan,
+            )?;
+            stack.push(child);
+            continue;
+        }
+        record_removed_from_leaf(entry, path, entry_in_sub, record_diff, plan);
     }
     Ok(())
 }
@@ -121,22 +198,73 @@ fn collect_from_entry_leaves(
             plan,
         );
     }
-    if record_diff {
-        plan.diff.insert(
-            path.clone(),
-            TreeDiffEntry {
-                old: Some(Entry {
-                    kind: entry.kind,
-                    target: entry.target.clone(),
-                }),
-                new: None,
-            },
-        );
-    }
-    if !entry_in_sub {
-        plan.removal_candidates.insert(path);
-    }
+    record_removed_from_leaf(entry, path, entry_in_sub, record_diff, plan);
     Ok(())
+}
+
+struct PlanFrame<'a> {
+    from: Option<TreeRef<'a>>,
+    to: TreeRef<'a>,
+    prefix: Vec<u8>,
+    depth: usize,
+    losers: BTreeSet<usize>,
+    in_unmat: bool,
+    in_from_submodule: bool,
+    in_to_submodule: bool,
+    from_idx: usize,
+    to_idx: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enter_plan_frame<'a>(
+    cache: &mut TreeCache<'_>,
+    from: Option<TreeRef<'a>>,
+    to: TreeRef<'a>,
+    prefix: Vec<u8>,
+    depth: usize,
+    folding: NameFolding,
+    prior_unmat: &BTreeSet<Vec<u8>>,
+    in_unmat: bool,
+    in_from_submodule: bool,
+    in_to_submodule: bool,
+    plan: &mut Plan,
+) -> Result<PlanFrame<'a>, CliError> {
+    if let Some(from_tree) = from.as_ref().map(TreeRef::as_tree) {
+        plan.from_budget.enter(from_tree, &prefix)?;
+    }
+    plan.to_budget.enter(to.as_tree(), &prefix)?;
+    let losers = if folding.any() {
+        let names: Vec<&[u8]> = to
+            .as_tree()
+            .entries()
+            .iter()
+            .map(|e| e.name.as_slice())
+            .collect();
+        clash_losers(&names, folding)
+    } else {
+        BTreeSet::new()
+    };
+    prefetch_target_objects(
+        cache,
+        from.as_ref().map(TreeRef::as_tree),
+        to.as_tree(),
+        &losers,
+        &prefix,
+        prior_unmat,
+        in_unmat,
+    );
+    Ok(PlanFrame {
+        from,
+        to,
+        prefix,
+        depth,
+        losers,
+        in_unmat,
+        in_from_submodule,
+        in_to_submodule,
+        from_idx: 0,
+        to_idx: 0,
+    })
 }
 
 /// Walks the source Tree `from` and target Tree `to` together in one pass,
@@ -161,108 +289,87 @@ pub(super) fn plan_and_diff_trees(
     in_to_submodule: bool,
     plan: &mut Plan,
 ) -> Result<(), CliError> {
-    if let Some(from) = from {
-        plan.from_budget.enter(from, prefix)?;
-    }
-    plan.to_budget.enter(to, prefix)?;
-    let names: Vec<&[u8]> = to.entries().iter().map(|e| e.name.as_slice()).collect();
-    let losers: BTreeSet<usize> = if folding.any() {
-        clash_losers(&names, folding)
-    } else {
-        BTreeSet::new()
-    };
-    let child_depth = depth.saturating_add(1);
-    prefetch_target_objects(cache, from, to, &losers, prefix, prior_unmat, in_unmat);
-    let mut from_iter = from.into_iter().flat_map(|t| t.entries().iter()).peekable();
-    let mut to_iter = to.entries().iter().enumerate().peekable();
+    let mut stack = vec![enter_plan_frame(
+        cache,
+        from.map(TreeRef::Borrowed),
+        TreeRef::Borrowed(to),
+        prefix.to_vec(),
+        depth,
+        folding,
+        prior_unmat,
+        in_unmat,
+        in_from_submodule,
+        in_to_submodule,
+        plan,
+    )?];
 
-    loop {
-        match (from_iter.peek(), to_iter.peek()) {
-            (Some(&from_e), Some(&(i, to_e))) => match from_e.name.cmp(&to_e.name) {
+    while let Some(frame) = stack.last_mut() {
+        let from_e = frame
+            .from
+            .as_ref()
+            .and_then(|t| t.as_tree().entries().get(frame.from_idx));
+        let to_e = frame.to.as_tree().entries().get(frame.to_idx);
+        let (from_only, to_step) = match (from_e, to_e) {
+            (Some(fe), Some(te)) => match fe.name.cmp(&te.name) {
                 Ordering::Less => {
-                    from_iter.next();
-                    collect_from_entry_leaves(
-                        cache,
-                        from_e,
-                        prefix,
-                        depth,
-                        in_from_submodule || in_to_submodule,
-                        true,
-                        plan,
-                    )?;
+                    frame.from_idx = frame.from_idx.saturating_add(1);
+                    (Some(fe), None)
                 }
                 Ordering::Greater => {
-                    to_iter.next();
-                    plan_to_entry(
-                        cache,
-                        None,
-                        to_e,
-                        i,
-                        &losers,
-                        prefix,
-                        depth,
-                        child_depth,
-                        folding,
-                        prior_unmat,
-                        in_unmat,
-                        in_from_submodule,
-                        in_to_submodule,
-                        plan,
-                    )?;
+                    let i = frame.to_idx;
+                    frame.to_idx = frame.to_idx.saturating_add(1);
+                    (None, Some((None, i, te)))
                 }
                 Ordering::Equal => {
-                    from_iter.next();
-                    to_iter.next();
-                    plan_to_entry(
-                        cache,
-                        Some(from_e),
-                        to_e,
-                        i,
-                        &losers,
-                        prefix,
-                        depth,
-                        child_depth,
-                        folding,
-                        prior_unmat,
-                        in_unmat,
-                        in_from_submodule,
-                        in_to_submodule,
-                        plan,
-                    )?;
+                    let i = frame.to_idx;
+                    frame.from_idx = frame.from_idx.saturating_add(1);
+                    frame.to_idx = frame.to_idx.saturating_add(1);
+                    (None, Some((Some(fe), i, te)))
                 }
             },
-            (Some(&from_e), None) => {
-                from_iter.next();
-                collect_from_entry_leaves(
-                    cache,
-                    from_e,
-                    prefix,
-                    depth,
-                    in_from_submodule || in_to_submodule,
-                    true,
-                    plan,
-                )?;
+            (Some(fe), None) => {
+                frame.from_idx = frame.from_idx.saturating_add(1);
+                (Some(fe), None)
             }
-            (None, Some(&(i, to_e))) => {
-                to_iter.next();
-                plan_to_entry(
-                    cache,
-                    None,
-                    to_e,
-                    i,
-                    &losers,
-                    prefix,
-                    depth,
-                    child_depth,
-                    folding,
-                    prior_unmat,
-                    in_unmat,
-                    in_from_submodule,
-                    in_to_submodule,
-                    plan,
-                )?;
+            (None, Some(te)) => {
+                let i = frame.to_idx;
+                frame.to_idx = frame.to_idx.saturating_add(1);
+                (None, Some((None, i, te)))
             }
-            (None, None) => break,
+            (None, None) => {
+                stack.pop();
+                continue;
+            }
+        };
+        if let Some(from_e) = from_only {
+            collect_from_entry_leaves(
+                cache,
+                from_e,
+                &frame.prefix,
+                frame.depth,
+                frame.in_from_submodule || frame.in_to_submodule,
+                true,
+                plan,
+            )?;
+        } else if let Some((from_e, i, to_e)) = to_step
+            && let Some(child) = plan_to_entry(
+                cache,
+                from_e,
+                to_e,
+                i,
+                &frame.losers,
+                &frame.prefix,
+                frame.depth,
+                frame.depth.saturating_add(1),
+                folding,
+                prior_unmat,
+                frame.in_unmat,
+                frame.in_from_submodule,
+                frame.in_to_submodule,
+                plan,
+            )?
+        {
+            stack.push(child);
         }
     }
     Ok(())
@@ -358,7 +465,7 @@ fn prefetch_target_objects(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn plan_to_entry(
+fn plan_to_entry<'a>(
     cache: &mut TreeCache<'_>,
     from_e: Option<&TreeEntry>,
     to_e: &TreeEntry,
@@ -373,7 +480,7 @@ fn plan_to_entry(
     in_from_submodule: bool,
     in_to_submodule: bool,
     plan: &mut Plan,
-) -> Result<(), CliError> {
+) -> Result<Option<PlanFrame<'a>>, CliError> {
     let path = join(prefix, &to_e.name);
     let entry = Entry {
         kind: to_e.kind,
@@ -389,12 +496,12 @@ fn plan_to_entry(
         if let Some(from_e) = from_e {
             collect_from_entry_leaves(cache, from_e, prefix, depth, any_sub, !same_entry, plan)?;
         }
-        return Ok(());
+        return Ok(None);
     }
 
     let revisit = in_unmat || has_at_or_below(prior_unmat, &path);
     if !revisit && same_entry {
-        return Ok(());
+        return Ok(None);
     }
 
     match cache.inspect_object(&to_e.target)? {
@@ -407,26 +514,14 @@ fn plan_to_entry(
                 _ => None,
             };
             if let (Some(h), None) = (from_e, &from_sub) {
-                plan.diff.insert(
-                    path.clone(),
-                    TreeDiffEntry {
-                        old: Some(Entry {
-                            kind: h.kind,
-                            target: h.target.clone(),
-                        }),
-                        new: None,
-                    },
-                );
-                if !any_sub {
-                    plan.removal_candidates.insert(path.clone());
-                }
+                record_removed_from_leaf(h, path.clone(), any_sub, true, plan);
             }
             let child_in_unmat = in_unmat || prior_unmat.contains(&path);
-            plan_and_diff_trees(
+            let child = enter_plan_frame(
                 cache,
-                from_sub.as_deref(),
-                &to_sub,
-                &path,
+                from_sub.map(TreeRef::Owned),
+                TreeRef::Owned(to_sub),
+                path,
                 child_depth,
                 folding,
                 prior_unmat,
@@ -434,7 +529,8 @@ fn plan_to_entry(
                 sub_in_from,
                 sub_in_to,
                 plan,
-            )
+            )?;
+            Ok(Some(child))
         }
         inspected => {
             let mut is_unmat = false;
@@ -550,7 +646,7 @@ fn plan_to_entry(
                     }
                 }
             }
-            Ok(())
+            Ok(None)
         }
     }
 }

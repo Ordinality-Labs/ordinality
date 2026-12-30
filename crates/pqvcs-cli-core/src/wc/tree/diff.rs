@@ -2,6 +2,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Tree, TreeEntry};
@@ -11,6 +12,36 @@ use crate::error::CliError;
 use super::{
     join, tree_entry_to_entry, EmptyDirs, EntryClass, TreeBudget, TreeCache, TreeDiffEntry,
 };
+
+enum TreeRef<'a> {
+    Borrowed(&'a Tree),
+    Owned(Rc<Tree>),
+}
+
+impl TreeRef<'_> {
+    fn as_tree(&self) -> &Tree {
+        match self {
+            Self::Borrowed(tree) => tree,
+            Self::Owned(tree) => tree,
+        }
+    }
+}
+
+struct CollectFrame<'a> {
+    tree: TreeRef<'a>,
+    prefix: Vec<u8>,
+    depth: usize,
+    idx: usize,
+}
+
+struct DiffFrame<'a> {
+    old: TreeRef<'a>,
+    new: TreeRef<'a>,
+    prefix: Vec<u8>,
+    depth: usize,
+    old_idx: usize,
+    new_idx: usize,
+}
 
 impl TreeCache<'_> {
     /// Structurally diffs two root trees under [`EmptyDirs::Keep`] semantics,
@@ -144,6 +175,30 @@ impl TreeCache<'_> {
         )
     }
 
+    fn enter_collect_frame<'a>(
+        &mut self,
+        tree: TreeRef<'a>,
+        prefix: Vec<u8>,
+        depth: usize,
+        budget: &mut TreeBudget,
+    ) -> Result<CollectFrame<'a>, CliError> {
+        budget.enter_raw(
+            depth,
+            prefix.len(),
+            tree.as_tree()
+                .entries()
+                .iter()
+                .map(|entry| entry.name.len()),
+        )?;
+        self.prefetch_dir_entries(tree.as_tree().entries());
+        Ok(CollectFrame {
+            tree,
+            prefix,
+            depth,
+            idx: 0,
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(in crate::wc) fn collect_tree_leaves<F>(
         &mut self,
@@ -158,26 +213,28 @@ impl TreeCache<'_> {
     where
         F: FnMut(Vec<u8>, TreeDiffEntry),
     {
-        budget.enter_raw(
+        let mut stack = vec![self.enter_collect_frame(
+            TreeRef::Borrowed(tree),
+            prefix.to_vec(),
             depth,
-            prefix.len(),
-            tree.entries().iter().map(|entry| entry.name.len()),
-        )?;
-        self.prefetch_dir_entries(tree.entries());
-        let child_depth = depth.saturating_add(1);
-        for entry in tree.entries() {
-            let path = join(prefix, &entry.name);
+            budget,
+        )?];
+        while let Some(frame) = stack.last_mut() {
+            let Some(entry) = frame.tree.as_tree().entries().get(frame.idx) else {
+                stack.pop();
+                continue;
+            };
+            frame.idx = frame.idx.saturating_add(1);
+            let path = join(&frame.prefix, &entry.name);
             match self.classify_entry_with(entry, empty_dirs)? {
                 EntryClass::ExpandedDir(sub) => {
-                    self.collect_tree_leaves(
-                        &sub,
-                        &path,
-                        child_depth,
-                        is_new,
-                        empty_dirs,
+                    let child = self.enter_collect_frame(
+                        TreeRef::Owned(sub),
+                        path,
+                        frame.depth.saturating_add(1),
                         budget,
-                        emit,
                     )?;
+                    stack.push(child);
                 }
                 EntryClass::Leaf => {
                     let leaf = tree_entry_to_entry(entry);
@@ -243,6 +300,28 @@ impl TreeCache<'_> {
         }
     }
 
+    fn enter_diff_frame<'a>(
+        &mut self,
+        old: TreeRef<'a>,
+        new: TreeRef<'a>,
+        prefix: Vec<u8>,
+        depth: usize,
+        old_budget: &mut TreeBudget,
+        new_budget: &mut TreeBudget,
+    ) -> Result<DiffFrame<'a>, CliError> {
+        old_budget.check_depth(depth)?;
+        new_budget.check_depth(depth)?;
+        self.prefetch_diff_trees(old.as_tree(), new.as_tree());
+        Ok(DiffFrame {
+            old,
+            new,
+            prefix,
+            depth,
+            old_idx: 0,
+            new_idx: 0,
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn diff_trees_at<F>(
         &mut self,
@@ -258,130 +337,177 @@ impl TreeCache<'_> {
     where
         F: FnMut(Vec<u8>, TreeDiffEntry),
     {
-        old_budget.check_depth(depth)?;
-        new_budget.check_depth(depth)?;
-        self.prefetch_diff_trees(old, new);
-        let child_depth = depth.saturating_add(1);
-        let mut old_entries = old.entries().iter().peekable();
-        let mut new_entries = new.entries().iter().peekable();
+        let mut stack = vec![self.enter_diff_frame(
+            TreeRef::Borrowed(old),
+            TreeRef::Borrowed(new),
+            prefix.to_vec(),
+            depth,
+            old_budget,
+            new_budget,
+        )?];
 
-        while let (Some(&old_entry), Some(&new_entry)) = (old_entries.peek(), new_entries.peek()) {
-            match old_entry.name.cmp(&new_entry.name) {
-                Ordering::Less => {
-                    old_entries.next();
+        while let Some(frame) = stack.last_mut() {
+            let old_entry = frame.old.as_tree().entries().get(frame.old_idx);
+            let new_entry = frame.new.as_tree().entries().get(frame.new_idx);
+            match (old_entry, new_entry) {
+                (Some(old_entry), Some(new_entry)) => match old_entry.name.cmp(&new_entry.name) {
+                    Ordering::Less => {
+                        frame.old_idx = frame.old_idx.saturating_add(1);
+                        old_budget.enter_raw(
+                            frame.depth,
+                            frame.prefix.len(),
+                            std::iter::once(old_entry.name.len()),
+                        )?;
+                        self.collect_entry_leaves(
+                            old_entry,
+                            &frame.prefix,
+                            frame.depth,
+                            false,
+                            empty_dirs,
+                            old_budget,
+                            emit,
+                        )?;
+                    }
+                    Ordering::Greater => {
+                        frame.new_idx = frame.new_idx.saturating_add(1);
+                        new_budget.enter_raw(
+                            frame.depth,
+                            frame.prefix.len(),
+                            std::iter::once(new_entry.name.len()),
+                        )?;
+                        self.collect_entry_leaves(
+                            new_entry,
+                            &frame.prefix,
+                            frame.depth,
+                            true,
+                            empty_dirs,
+                            new_budget,
+                            emit,
+                        )?;
+                    }
+                    Ordering::Equal => {
+                        frame.old_idx = frame.old_idx.saturating_add(1);
+                        frame.new_idx = frame.new_idx.saturating_add(1);
+                        old_budget.enter_raw(
+                            frame.depth,
+                            frame.prefix.len(),
+                            std::iter::once(old_entry.name.len()),
+                        )?;
+                        new_budget.enter_raw(
+                            frame.depth,
+                            frame.prefix.len(),
+                            std::iter::once(new_entry.name.len()),
+                        )?;
+                        if old_entry.kind == new_entry.kind && old_entry.target == new_entry.target
+                        {
+                            continue;
+                        }
+                        let path = join(&frame.prefix, &old_entry.name);
+                        let child_depth = frame.depth.saturating_add(1);
+                        match (
+                            self.classify_entry_with(old_entry, empty_dirs)?,
+                            self.classify_entry_with(new_entry, empty_dirs)?,
+                        ) {
+                            (
+                                EntryClass::ExpandedDir(old_sub),
+                                EntryClass::ExpandedDir(new_sub),
+                            ) => {
+                                let child = self.enter_diff_frame(
+                                    TreeRef::Owned(old_sub),
+                                    TreeRef::Owned(new_sub),
+                                    path,
+                                    child_depth,
+                                    old_budget,
+                                    new_budget,
+                                )?;
+                                stack.push(child);
+                            }
+                            (EntryClass::ExpandedDir(old_sub), EntryClass::Leaf) => {
+                                emit(
+                                    path.clone(),
+                                    TreeDiffEntry {
+                                        old: None,
+                                        new: Some(tree_entry_to_entry(new_entry)),
+                                    },
+                                );
+                                self.collect_tree_leaves(
+                                    &old_sub,
+                                    &path,
+                                    child_depth,
+                                    false,
+                                    empty_dirs,
+                                    old_budget,
+                                    emit,
+                                )?;
+                            }
+                            (EntryClass::Leaf, EntryClass::ExpandedDir(new_sub)) => {
+                                emit(
+                                    path.clone(),
+                                    TreeDiffEntry {
+                                        old: Some(tree_entry_to_entry(old_entry)),
+                                        new: None,
+                                    },
+                                );
+                                self.collect_tree_leaves(
+                                    &new_sub,
+                                    &path,
+                                    child_depth,
+                                    true,
+                                    empty_dirs,
+                                    new_budget,
+                                    emit,
+                                )?;
+                            }
+                            (EntryClass::Leaf, EntryClass::Leaf) => {
+                                emit(
+                                    path,
+                                    TreeDiffEntry {
+                                        old: Some(tree_entry_to_entry(old_entry)),
+                                        new: Some(tree_entry_to_entry(new_entry)),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                },
+                (Some(old_entry), None) => {
+                    frame.old_idx = frame.old_idx.saturating_add(1);
                     old_budget.enter_raw(
-                        depth,
-                        prefix.len(),
+                        frame.depth,
+                        frame.prefix.len(),
                         std::iter::once(old_entry.name.len()),
                     )?;
                     self.collect_entry_leaves(
-                        old_entry, prefix, depth, false, empty_dirs, old_budget, emit,
+                        old_entry,
+                        &frame.prefix,
+                        frame.depth,
+                        false,
+                        empty_dirs,
+                        old_budget,
+                        emit,
                     )?;
                 }
-                Ordering::Greater => {
-                    new_entries.next();
+                (None, Some(new_entry)) => {
+                    frame.new_idx = frame.new_idx.saturating_add(1);
                     new_budget.enter_raw(
-                        depth,
-                        prefix.len(),
+                        frame.depth,
+                        frame.prefix.len(),
                         std::iter::once(new_entry.name.len()),
                     )?;
                     self.collect_entry_leaves(
-                        new_entry, prefix, depth, true, empty_dirs, new_budget, emit,
+                        new_entry,
+                        &frame.prefix,
+                        frame.depth,
+                        true,
+                        empty_dirs,
+                        new_budget,
+                        emit,
                     )?;
                 }
-                Ordering::Equal => {
-                    old_entries.next();
-                    new_entries.next();
-                    old_budget.enter_raw(
-                        depth,
-                        prefix.len(),
-                        std::iter::once(old_entry.name.len()),
-                    )?;
-                    new_budget.enter_raw(
-                        depth,
-                        prefix.len(),
-                        std::iter::once(new_entry.name.len()),
-                    )?;
-                    if old_entry.kind == new_entry.kind && old_entry.target == new_entry.target {
-                        continue;
-                    }
-                    let path = join(prefix, &old_entry.name);
-                    match (
-                        self.classify_entry_with(old_entry, empty_dirs)?,
-                        self.classify_entry_with(new_entry, empty_dirs)?,
-                    ) {
-                        (EntryClass::ExpandedDir(old_sub), EntryClass::ExpandedDir(new_sub)) => {
-                            self.diff_trees_at(
-                                &old_sub,
-                                &new_sub,
-                                &path,
-                                child_depth,
-                                empty_dirs,
-                                old_budget,
-                                new_budget,
-                                emit,
-                            )?;
-                        }
-                        (EntryClass::ExpandedDir(old_sub), EntryClass::Leaf) => {
-                            emit(
-                                path.clone(),
-                                TreeDiffEntry {
-                                    old: None,
-                                    new: Some(tree_entry_to_entry(new_entry)),
-                                },
-                            );
-                            self.collect_tree_leaves(
-                                &old_sub,
-                                &path,
-                                child_depth,
-                                false,
-                                empty_dirs,
-                                old_budget,
-                                emit,
-                            )?;
-                        }
-                        (EntryClass::Leaf, EntryClass::ExpandedDir(new_sub)) => {
-                            emit(
-                                path.clone(),
-                                TreeDiffEntry {
-                                    old: Some(tree_entry_to_entry(old_entry)),
-                                    new: None,
-                                },
-                            );
-                            self.collect_tree_leaves(
-                                &new_sub,
-                                &path,
-                                child_depth,
-                                true,
-                                empty_dirs,
-                                new_budget,
-                                emit,
-                            )?;
-                        }
-                        (EntryClass::Leaf, EntryClass::Leaf) => {
-                            emit(
-                                path,
-                                TreeDiffEntry {
-                                    old: Some(tree_entry_to_entry(old_entry)),
-                                    new: Some(tree_entry_to_entry(new_entry)),
-                                },
-                            );
-                        }
-                    }
+                (None, None) => {
+                    stack.pop();
                 }
             }
-        }
-        for old_entry in old_entries {
-            old_budget.enter_raw(depth, prefix.len(), std::iter::once(old_entry.name.len()))?;
-            self.collect_entry_leaves(
-                old_entry, prefix, depth, false, empty_dirs, old_budget, emit,
-            )?;
-        }
-        for new_entry in new_entries {
-            new_budget.enter_raw(depth, prefix.len(), std::iter::once(new_entry.name.len()))?;
-            self.collect_entry_leaves(
-                new_entry, prefix, depth, true, empty_dirs, new_budget, emit,
-            )?;
         }
         Ok(())
     }
