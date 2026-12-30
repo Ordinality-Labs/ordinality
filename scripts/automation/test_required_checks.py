@@ -11,6 +11,7 @@ AUTOMATION_DIR = Path(__file__).resolve().parent
 
 try:
     from scripts.automation import ruleset_sync
+    from scripts.automation.ruleset_drift_alert_test import RulesetDriftAlertTestMixin
     from scripts.automation import test_workflow_concurrency as wf_concurrency
     from scripts.automation import test_workflow_permissions as wf_permissions
     from scripts.automation.harness_helpers import strip_yaml_scalar
@@ -52,6 +53,7 @@ except ModuleNotFoundError:
         sample_compliant_ruleset as _sample_compliant_ruleset,
     )
     import ruleset_sync
+    from ruleset_drift_alert_test import RulesetDriftAlertTestMixin
     from ruleset_sync import EXPECTED_REQUIRED_CHECKS
     import test_workflow_concurrency as wf_concurrency
     import test_workflow_permissions as wf_permissions
@@ -430,7 +432,7 @@ class RequiredChecksContractTest(unittest.TestCase):
         )
 
 
-class RulesetSyncContractTest(unittest.TestCase):
+class RulesetSyncContractTest(RulesetDriftAlertTestMixin, unittest.TestCase):
     def test_compliant_ruleset_has_no_drift(self) -> None:
         ruleset = _sample_compliant_ruleset()
         self.assertEqual(ruleset_sync.find_ruleset_drift(ruleset), [])
@@ -668,42 +670,6 @@ class RulesetSyncContractTest(unittest.TestCase):
                     negated_failures,
                     f".mergify.yml {section} must block auto-merge when {check_name!r} fails",
                 )
-
-    def test_ruleset_drift_workflow_is_read_only_and_uses_audit_token(self) -> None:
-        text = RULESET_DRIFT_WORKFLOW.read_text(encoding="utf-8")
-        push_block = extract_trigger_block(text, "push")
-        self.assertEqual(extract_trigger_branches(push_block), ["main"])
-        self.assertEqual(
-            extract_trigger_paths(push_block),
-            [
-                "scripts/automation/ruleset_sync.py",
-                ".github/workflows/ruleset-drift.yml",
-                ".mergify.yml",
-                ".github/workflows/check.yml",
-                ".github/workflows/gitleaks.yml",
-                ".github/workflows/privacy-guard.yml",
-            ],
-        )
-        self.assertIn("schedule:", text)
-        self.assertIn("workflow_dispatch:", text)
-        self.assertIn("contents: read", text)
-        self.assertIsNone(
-            re.search(r":\s*write\b", text),
-            "ruleset-drift.yml must remain strictly read-only",
-        )
-        self.assertNotIn("administration: write", text)
-        self.assertNotIn("--apply", text)
-        self.assertIn("secrets.RULESET_AUDIT_TOKEN", text)
-        self.assertIn(
-            "python3 scripts/automation/ruleset_sync.py --verify --token-env RULESET_AUDIT_TOKEN",
-            text,
-        )
-        self.assertIn("if: failure() && steps.verify-ruleset.outcome == 'failure'", text)
-        self.assertIn("GITHUB_STEP_SUMMARY", text)
-        self.assertIn("Ruleset Sync Remediation", text)
-        self.assertIn(".github/workflows/ruleset-sync.yml", text)
-        self.assertIn("ruleset-remediation", text)
-        self.assertIn("docs/github-storefront-and-branch-hygiene.md", text)
 
     def test_contributing_lists_all_expected_required_checks(self) -> None:
         text = CONTRIBUTING_DOC.read_text(encoding="utf-8")
