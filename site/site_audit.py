@@ -644,22 +644,47 @@ if (wbRoot.status !== 200) errors.push(`GET /workbench/: expected 200, got ${wbR
 if (wbRoot.ct !== 'text/html; charset=utf-8') errors.push(`GET /workbench/: unexpected content-type ${wbRoot.ct}`);
 if (!wbRoot.text.includes('href="/how-it-works/"')) errors.push('GET /workbench/: missing rewritten /how-it-works/ link');
 if (!wbRoot.text.includes('href="/try/"')) errors.push('GET /workbench/: missing rewritten /try/ link');
-for (const expectedTag of [
-  '<link rel="canonical" href="https://ordinality.dev/workbench/">',
-  '<meta name="description" content="',
+if (/<title>[^<]*\\(1280px\\)[^<]*<\\/title>/i.test(wbRoot.text)) {
+  errors.push('GET /workbench/: title still includes (1280px)');
+}
+if (!wbRoot.text.includes('<title>Ordinality Workbench | Interactive browser walkthrough</title>')) {
+  errors.push('GET /workbench/: missing cleaned workbench title');
+}
+if (!/<meta name="description" content="[^"]+">/.test(wbRoot.text)) {
+  errors.push('GET /workbench/: missing meta description');
+}
+if (!wbRoot.text.includes('<meta name="theme-color" content="#F8FAFC">')) {
+  errors.push('GET /workbench/: missing theme-color meta tag');
+}
+if (!wbRoot.text.includes('<link rel="canonical" href="https://ordinality.dev/workbench/">')) {
+  errors.push('GET /workbench/: missing canonical link');
+}
+for (const tag of [
   '<meta property="og:type" content="website">',
   '<meta property="og:site_name" content="Ordinality">',
   '<meta property="og:url" content="https://ordinality.dev/workbench/">',
-  '<meta property="og:title" content="',
+  '<meta property="og:title" content="Ordinality Workbench | Interactive browser walkthrough">',
   '<meta property="og:description" content="',
+  '<meta property="og:image:width" content="1200">',
+  '<meta property="og:image:height" content="630">',
+  '<meta property="og:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
+  '<meta name="twitter:card" content="summary_large_image">',
+  '<meta name="twitter:title" content="Ordinality Workbench | Interactive browser walkthrough">',
+  '<meta name="twitter:description" content="',
+  '<meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
   'href="/workbench/"',
   'href="/workbench/#action-log"',
   'href="/workbench/#working-copy"',
 ]) {
-  if (!wbRoot.text.includes(expectedTag)) errors.push(`GET /workbench/: missing ${expectedTag}`);
+  if (!wbRoot.text.includes(tag)) {
+    errors.push(`GET /workbench/: missing metadata tag ${tag}`);
+  }
 }
 if (!/<meta property="og:image" content="https:\\/\\/ordinality\\.dev\\/assets\\/social\\.[0-9a-f]{16}\\.jpg">/.test(wbRoot.text)) {
   errors.push('GET /workbench/: missing fingerprinted og:image meta tag');
+}
+if (!/<meta name="twitter:image" content="https:\\/\\/ordinality\\.dev\\/assets\\/social\\.[0-9a-f]{16}\\.jpg">/.test(wbRoot.text)) {
+  errors.push('GET /workbench/: missing fingerprinted twitter:image meta tag');
 }
 if (wbRoot.text.includes('href="index.html"')) errors.push('GET /workbench/: unrewritten href="index.html"');
 if (wbRoot.text.includes('href="index.html#')) errors.push('GET /workbench/: unrewritten href="index.html#');
