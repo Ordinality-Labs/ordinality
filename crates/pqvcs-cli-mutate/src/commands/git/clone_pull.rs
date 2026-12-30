@@ -391,7 +391,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
         Some(parent) => load_change(repo.store(), parent)?.tree,
         None => empty_tree,
     };
-    if current_wc.tree != parent_tree && !args.force {
+    if !args.force && !super::monorepo_sync::wc_trees_eq(&repo, &parent_tree, &current_wc.tree)? {
         return Err(CliError::Integrate(
             "working copy has unsaved changes; run 'ord save', 'ord stash push', or pass --force"
                 .to_owned(),
