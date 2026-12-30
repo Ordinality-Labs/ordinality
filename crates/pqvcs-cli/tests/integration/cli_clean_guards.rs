@@ -210,3 +210,94 @@ fn clean_preserves_nested_hfs_and_windows_repository_aliases() {
     assert!(ord.work().join("GIT~1/HEAD").exists());
     assert!(ord.work().join(".\u{200c}git/HEAD").exists());
 }
+
+#[test]
+fn clean_deep_ignored_tree_collapses_siblings_and_preserves_nested_repos_and_unreadable_dirs() {
+    let ord = init_no_git("clean-deep-nested-memo");
+    fs::write(ord.work().join(".gitignore"), "ignored_root/\n").unwrap();
+    let save = ord.run_in_process(["save", "-m", "gitignore"]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    let depth = 25usize;
+    let mut spine = ord.work().join("ignored_root");
+    let mut clean_siblings = Vec::new();
+    for level in 0..depth {
+        spine = spine.join(format!("d{level:02}"));
+        let sibling = spine.join("clean_sibling");
+        let nested_junk = sibling.join("sub");
+        fs::create_dir_all(&nested_junk).unwrap();
+        fs::write(nested_junk.join("artifact.tmp"), "junk\n").unwrap();
+        clean_siblings.push(sibling);
+    }
+
+    // Deeply nested `.git` repository and HFS/Windows aliases at the leaf.
+    let deep_git = spine.join("leaf_git/.git");
+    fs::create_dir_all(&deep_git).unwrap();
+    fs::write(deep_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(spine.join("leaf_git/keep.txt"), "keep\n").unwrap();
+
+    let deep_hfs = spine.join("leaf_hfs/.\u{200c}git");
+    fs::create_dir_all(&deep_hfs).unwrap();
+    fs::write(deep_hfs.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+    let deep_win = spine.join("leaf_win/GIT~1");
+    fs::create_dir_all(&deep_win).unwrap();
+    fs::write(deep_win.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+    // Dry-run JSON should report each collapsed `clean_sibling` directory rather than its files.
+    let dry = ord.run_in_process(["clean", "--dry-run", "--ignored", "--json"]);
+    assert_eq!(dry.status.code(), Some(0), "{}", stderr(&dry));
+    let dry_json = stdout(&dry);
+    assert!(dry_json.contains("\"kind\":\"directory\""), "{dry_json}");
+    assert!(!dry_json.contains("artifact.tmp"), "{dry_json}");
+    assert!(!dry_json.contains("leaf_git"), "{dry_json}");
+    assert!(!dry_json.contains("leaf_hfs"), "{dry_json}");
+    assert!(!dry_json.contains("leaf_win"), "{dry_json}");
+
+    // `--force` removes every collapsed sibling directory while preserving all nested repos.
+    let clean = ord.run_in_process(["clean", "--force", "--ignored", "--json"]);
+    assert_eq!(clean.status.code(), Some(0), "{}", stderr(&clean));
+    let clean_json = stdout(&clean);
+    assert!(
+        clean_json.contains(&format!("\"removed\":{depth}")),
+        "{clean_json}"
+    );
+    for sibling in &clean_siblings {
+        assert!(
+            !sibling.exists(),
+            "expected clean sibling {} to be removed",
+            sibling.display()
+        );
+    }
+    assert!(deep_git.join("HEAD").exists());
+    assert!(spine.join("leaf_git/keep.txt").exists());
+    assert!(deep_hfs.join("HEAD").exists());
+    assert!(deep_win.join("HEAD").exists());
+
+    // Fail-closed check: an unreadable directory under an ignored tree must cause `ord clean`
+    // to surface an I/O error instead of collapsing and deleting its parent directory.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let unreadable_parent = ord.work().join("ignored_root/unreadable_branch/mid");
+        let unreadable = unreadable_parent.join("locked");
+        fs::create_dir_all(&unreadable).unwrap();
+        fs::write(unreadable.join("secret.txt"), "secret\n").unwrap();
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+
+        if fs::read_dir(&unreadable).is_err() {
+            let out = ord.run_in_process(["clean", "--force", "--ignored", "--json"]);
+            assert_ne!(
+                out.status.code(),
+                Some(0),
+                "expected I/O error on unreadable dir"
+            );
+            assert!(
+                unreadable.exists(),
+                "expected unreadable directory to be preserved on fail-closed error"
+            );
+        }
+        let _ = fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o700));
+    }
+}
