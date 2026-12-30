@@ -155,6 +155,7 @@ fn collect_live_conflicts_reports_live_conflicted_revisions_and_skips_superseded
             live_conflicted_rev.clone(),
         ],
         remaining: VecDeque::new(),
+        no_reuse_resolutions: false,
     };
 
     let conflicts = collect_live_conflicts(&store, &state, &live_conflicted_rev).unwrap();
