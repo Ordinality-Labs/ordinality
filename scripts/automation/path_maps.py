@@ -401,8 +401,15 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/installed_tool.py": ("test_repair_worker",),
     "scripts/automation/macos_weighted_shard.py": ("test_macos_weighted_shard",),
     "scripts/automation/resolve_registry.py": ("test_resolve_registry",),
+    "scripts/automation/stitch_module_loader.py": (
+        "test_stitch_loop_sync",
+        "test_stitch_loop_sync_hardening",
+        "test_stitch_loop_sync_perf",
+        "test_stitch_snapshot",
+    ),
     "scripts/automation/stitch_snapshot.py": ("test_stitch_snapshot",),
     "scripts/automation/stitch_snapshot_cli.py": ("test_stitch_snapshot",),
+    "scripts/automation/stitch_snapshot_doc_drift.py": ("test_stitch_snapshot",),
     "scripts/automation/stitch_snapshot_support.py": ("test_stitch_snapshot",),
     "scripts/automation/stitch_workspace_map.py": ("test_stitch_snapshot",),
     "scripts/automation/stitch_workspace_map_test.py": ("test_stitch_snapshot",),
@@ -417,6 +424,11 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync_hardening",
         "test_stitch_loop_sync_perf",
         "test_stitch_loop_sync_workflow",
+    ),
+    "scripts/automation/stitch_loop_sync_cli.py": (
+        "test_stitch_loop_sync",
+        "test_stitch_loop_sync_hardening",
+        "test_stitch_loop_sync_perf",
     ),
     "scripts/automation/stitch_loop_sync_http.py": (
         "test_stitch_loop_sync",

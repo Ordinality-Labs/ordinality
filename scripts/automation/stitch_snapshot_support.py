@@ -9,6 +9,43 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from typing import Any
 
+for _loader_path in (
+    ("stitch_module_loader", "scripts.automation.stitch_module_loader", "automation.stitch_module_loader")
+    if not __package__
+    else ("scripts.automation.stitch_module_loader", "automation.stitch_module_loader", "stitch_module_loader")
+):
+    try:
+        load_stitch_module = __import__(_loader_path, fromlist=("load_stitch_module",)).load_stitch_module
+        break
+    except ModuleNotFoundError:
+        continue
+
+SNAPSHOT_SCHEMA = "ordinality.stitch.snapshot.v1"
+CLI_SCHEMA = "ordinality.cli.v1"
+DEFAULT_REPO_NAME = "ordinality"
+CANONICAL_SPANNERCG_REPO = "Ordinality-Labs/ordinality"
+RETIRED_SPANNERCG_REPOS = frozenset({"danielrwhitaker/ordinality"})
+PULUMI_ESC_DEV_REL_PATH = "infra/pulumi/esc/ordinality-dev.yaml"
+PLACEHOLDER_API_KEYS = frozenset({"PASTE_STITCH_API_KEY_HERE", "YOUR_STITCH_API_KEY"})
+PLACEHOLDER_URL_HOSTS = frozenset({"example", "example.com", "example.net", "example.org"})
+PLACEHOLDER_URL_HOST_SUFFIXES = (".example", ".example.com", ".example.net", ".example.org")
+FORBIDDEN_SPANNERCG_KEYS = frozenset({"token", "api_key", "apikey", "secret", "password", "authorization", "credentials"})
+UNHEALTHY_SPANNERCG_STATUSES = frozenset({"error", "failed", "missing", "unavailable"})
+READY_SPANNERCG_STATUSES = frozenset({"ready", "ok", "indexed", "healthy", "complete", "completed"})
+REQUIRED_STATUS_DATA_KEYS = ("working_copy", "changes", "conflicts", "rescues", "portability_warnings")
+_DOC_DRIFT_EXPORTS = frozenset({
+    "parse_architecture_doc_crates", "parse_architecture_doc_sidecars",
+    "_expand_braces", "_is_repo_path_token", "_check_context_doc_paths",
+    "_extract_at_includes", "_check_duplicate_agent_includes", "check_context_doc_drift",
+})
+
+
+def __getattr__(name: str) -> Any:
+    if name in _DOC_DRIFT_EXPORTS:
+        mod = load_stitch_module("stitch_snapshot_doc_drift", package=__package__, prefer_direct=True)
+        return getattr(mod, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 def parse_yaml_scalar(raw: str) -> str:
     value = raw.strip()
@@ -37,13 +74,26 @@ def _is_placeholder_url(
 
 
 def check_pulumi_esc_spannercg_repo(
-    repo_root: str | os.PathLike[str], *, esc_rel_path: str | os.PathLike[str], spannercg_re: Any,
-    canonical_repo: str, retired_repos: frozenset[str], spannercg_api_url_re: Any = None,
-    stitch_api_key_re: Any = None, placeholder_url_hosts: frozenset[str] = frozenset(),
-    placeholder_url_suffixes: tuple[str, ...] = (), placeholder_api_keys: frozenset[str] = frozenset(),
+    repo_root: str | os.PathLike[str],
+    *,
+    esc_rel_path: str | os.PathLike[str] = PULUMI_ESC_DEV_REL_PATH,
+    spannercg_re: Any = None,
+    canonical_repo: str = CANONICAL_SPANNERCG_REPO,
+    retired_repos: frozenset[str] = RETIRED_SPANNERCG_REPOS,
+    spannercg_api_url_re: Any = None,
+    stitch_api_key_re: Any = None,
+    placeholder_url_hosts: frozenset[str] = PLACEHOLDER_URL_HOSTS,
+    placeholder_url_suffixes: tuple[str, ...] = PLACEHOLDER_URL_HOST_SUFFIXES,
+    placeholder_api_keys: frozenset[str] = PLACEHOLDER_API_KEYS,
     warnings: list[str] | None = None,
 ) -> list[str]:
     """Validate `SPANNERCG_REPO_ID` and detect placeholder credentials in `infra/pulumi/esc/ordinality-dev.yaml`."""
+    if spannercg_re is None or spannercg_api_url_re is None or stitch_api_key_re is None:
+        import re
+
+        spannercg_re = spannercg_re or re.compile(r"^\s*SPANNERCG_REPO_ID\s*:\s*(.*?)\s*$")
+        spannercg_api_url_re = spannercg_api_url_re or re.compile(r"^\s*SPANNERCG_API_URL\s*:\s*(.*?)\s*$")
+        stitch_api_key_re = stitch_api_key_re or re.compile(r"^\s*STITCH_API_KEY\s*:\s*(.*?)\s*$")
     rel = os.fspath(esc_rel_path).replace("\\", "/")
     esc_path = os.path.join(os.fspath(repo_root), os.fspath(esc_rel_path))
     if not os.path.isfile(esc_path):
@@ -96,9 +146,14 @@ def check_pulumi_esc_spannercg_repo(
 
 
 def validate_spannercg_block(
-    spannercg: Any, *, expected_commit_sha: str | None = None, forbidden_keys: frozenset[str],
-    canonical_repo: str, retired_repos: frozenset[str], unhealthy_statuses: frozenset[str],
-    ready_statuses: frozenset[str],
+    spannercg: Any,
+    *,
+    expected_commit_sha: str | None = None,
+    forbidden_keys: frozenset[str] = FORBIDDEN_SPANNERCG_KEYS,
+    canonical_repo: str = CANONICAL_SPANNERCG_REPO,
+    retired_repos: frozenset[str] = RETIRED_SPANNERCG_REPOS,
+    unhealthy_statuses: frozenset[str] = UNHEALTHY_SPANNERCG_STATUSES,
+    ready_statuses: frozenset[str] = READY_SPANNERCG_STATUSES,
 ) -> list[str]:
     """Validate the `spannercg` status block in a snapshot payload."""
     if not isinstance(spannercg, dict) or not spannercg:
@@ -210,8 +265,8 @@ def validate_ord_cli_envelope(
     expected_command: str,
     *,
     allow_no_repo_error: bool = False,
-    cli_schema: str,
-    required_status_data_keys: tuple[str, ...],
+    cli_schema: str = CLI_SCHEMA,
+    required_status_data_keys: tuple[str, ...] = REQUIRED_STATUS_DATA_KEYS,
 ) -> list[str]:
     """Validate an `ordinality.cli.v1` envelope from `ord <cmd> --json`."""
     parsed, parse_err = parse_cli_envelope(raw)
@@ -257,10 +312,10 @@ def run_offline_check(
     parse_crates_fn: Callable[[Any], list[str]],
     collect_doc_hashes_fn: Callable[[Any], dict[str, dict[str, Any]]],
     validate_snapshot_fn: Callable[..., list[str]],
-    snapshot_schema: str,
-    default_repo_name: str,
-    cli_schema: str,
-    canonical_spannercg_repo: str,
+    snapshot_schema: str = SNAPSHOT_SCHEMA,
+    default_repo_name: str = DEFAULT_REPO_NAME,
+    cli_schema: str = CLI_SCHEMA,
+    canonical_spannercg_repo: str = CANONICAL_SPANNERCG_REPO,
     warnings: list[str] | None = None,
 ) -> list[str]:
     """Run offline context-doc drift and snapshot contract checks (no network calls)."""
@@ -335,263 +390,29 @@ def run_offline_check(
     return errors
 
 
-def parse_architecture_doc_crates(
-    arch_doc: str | os.PathLike[str], *, rx_fn: Callable[[str], Any]
-) -> list[str]:
-    """Extract crate names listed under `## Crates` in `docs/agent-context/architecture.md`."""
-    arch_crate_re = rx_fn("arch_crate")
-    in_crates = False
-    crates: list[str] = []
-    with open(os.fspath(arch_doc), encoding="utf-8") as fh:
-        lines = fh.read().splitlines()
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("## "):
-            if in_crates:
-                break
-            in_crates = stripped == "## Crates"
-            continue
-        if in_crates:
-            match = arch_crate_re.match(line)
-            if match:
-                crates.append(match.group(1))
-    return sorted(crates)
+def summarize_crates(crates: list[str]) -> dict[str, Any]:
+    import hashlib
+
+    digest = hashlib.sha256("\n".join(sorted(crates)).encode("utf-8")).hexdigest()
+    return {"count": len(crates), "sha256": digest}
 
 
-def parse_architecture_doc_sidecars(
-    arch_doc: str | os.PathLike[str], *, rx_fn: Callable[[str], Any]
-) -> list[str]:
-    """Extract sidecar directory names listed under `## Sidecars` in `docs/agent-context/architecture.md`."""
-    arch_sidecar_re = rx_fn("arch_sidecar")
-    in_sidecars = False
-    sidecars: list[str] = []
-    with open(os.fspath(arch_doc), encoding="utf-8") as fh:
-        lines = fh.read().splitlines()
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("## "):
-            if in_sidecars:
-                break
-            in_sidecars = stripped == "## Sidecars"
-            continue
-        if in_sidecars:
-            match = arch_sidecar_re.match(line)
-            if match:
-                sidecars.append(match.group(1))
-    return sorted(sidecars)
-
-
-def _expand_braces(pattern: str, *, rx_fn: Callable[[str], Any], max_results: int = 256) -> list[str]:
-    """Expand shell-style `{a,b}` brace expressions in a repository path."""
-    match = rx_fn("brace_group").search(pattern)
-    if not match:
-        return [pattern]
-    prefix, suffix = pattern[: match.start()], pattern[match.end() :]
-    expanded: list[str] = []
-    for option in match.group(1).split(","):
-        for item in _expand_braces(f"{prefix}{option}{suffix}", rx_fn=rx_fn, max_results=max_results):
-            expanded.append(item)
-            if len(expanded) >= max_results:
-                return expanded
-    return expanded
-
-
-def _is_repo_path_token(
-    token: str, repo_root: str, *, repo_path_roots: frozenset[str], isdir_cache: dict[str, bool] | None = None
-) -> bool:
-    if "/" not in token or token[0] in "/-~#" or "<" in token or ">" in token or ":" in token or "=" in token or len(token.split()) != 1:
-        return False
-    normalized = token[2:] if token.startswith("./") else token
-    slash = normalized.find("/")
-    if slash <= 0:
-        return False
-    first = normalized[:slash]
-    if first in (".", ".."):
-        return False
-    if first in repo_path_roots:
-        return True
-    target = os.path.join(repo_root, first)
-    if isdir_cache is None:
-        return os.path.isdir(target)
-    if target not in isdir_cache:
-        isdir_cache[target] = os.path.isdir(target)
-    return isdir_cache[target]
-
-
-def _check_context_doc_paths(
-    repo_root: str, *, workspace_crates: list[str], rx_fn: Callable[[str], Any], repo_path_roots: frozenset[str]
-) -> list[str]:
-    """Check relative Markdown links, backticked repo paths, and crate tokens in `docs/agent-context/*.md`."""
-    errors: list[str] = []
-    context_dir = os.path.join(repo_root, "docs", "agent-context")
-    if not os.path.isdir(context_dir):
-        return errors
-    crate_set = set(workspace_crates)
-    md_link_re, inline_code_re, crate_token_re = rx_fn("md_link"), rx_fn("inline_code"), rx_fn("crate_token")
-    exists_cache, isdir_cache, link_cache, glob_cache = {}, {}, {}, {}
-    glob_mod = fnmatch_mod = None
-    with os.scandir(context_dir) as entries:
-        md_entries = sorted((e.name, e.path) for e in entries if e.name.endswith(".md") and e.is_file())
-    for md_name, md_path in md_entries:
-        rel_md, in_fence = f"docs/agent-context/{md_name}", False
-        with open(md_path, encoding="utf-8") as fh:
-            lines = fh.read().splitlines()
-        for line_no, line in enumerate(lines, start=1):
-            if line.lstrip().startswith("```"):
-                in_fence = not in_fence
-                continue
-            if in_fence:
-                continue
-            if "](" in line:
-                for match in md_link_re.finditer(line):
-                    raw_target = match.group(1).strip()
-                    if not raw_target:
-                        continue
-                    target = raw_target.split()[0].strip("<>")
-                    if target.startswith(("http://", "https://", "mailto:", "#")):
-                        continue
-                    target_path = target.split("#", 1)[0].split("?", 1)[0]
-                    if target_path:
-                        if target_path not in link_cache:
-                            link_cache[target_path] = os.path.exists(os.path.realpath(os.path.join(context_dir, target_path)))
-                        if not link_cache[target_path]:
-                            errors.append(f"{rel_md}:{line_no}: broken relative link '{raw_target}' (target does not exist)")
-            if "`" not in line:
-                continue
-            for match in inline_code_re.finditer(line):
-                token = match.group(1).strip()
-                if _is_repo_path_token(token, repo_root, repo_path_roots=repo_path_roots, isdir_cache=isdir_cache):
-                    normalized = token[2:] if token.startswith("./") else token
-                    for candidate in (_expand_braces(normalized, rx_fn=rx_fn) if "{" in normalized else (normalized,)):
-                        if "*" in candidate or "?" in candidate:
-                            if candidate not in glob_cache:
-                                if candidate.endswith("/*") and "*" not in candidate[:-2] and "?" not in candidate[:-2]:
-                                    parent = os.path.join(repo_root, candidate[:-2])
-                                    try:
-                                        with os.scandir(parent) as entries:
-                                            glob_cache[candidate] = any(not e.name.startswith(".") for e in entries)
-                                    except OSError:
-                                        glob_cache[candidate] = False
-                                else:
-                                    if glob_mod is None:
-                                        import glob as glob_mod
-                                    glob_cache[candidate] = next(glob_mod.iglob(os.path.join(repo_root, candidate), recursive=True), None) is not None
-                            if not glob_cache[candidate]:
-                                errors.append(f"{rel_md}:{line_no}: broken path pattern '{candidate}' (no matching files or directories)")
-                        else:
-                            target = os.path.join(repo_root, candidate.rstrip("/"))
-                            cache, probe = (isdir_cache, os.path.isdir) if candidate.endswith("/") else (exists_cache, os.path.exists)
-                            if target not in cache:
-                                cache[target] = probe(target)
-                            if not cache[target]:
-                                errors.append(f"{rel_md}:{line_no}: missing repository path '{candidate}'")
-                    continue
-                if token.startswith("pqvcs-") and crate_token_re.match(token):
-                    candidate = token.rstrip("/")
-                    if "*" in candidate or "?" in candidate:
-                        if fnmatch_mod is None:
-                            import fnmatch as fnmatch_mod
-                        if not any(fnmatch_mod.fnmatchcase(crate, candidate) for crate in workspace_crates):
-                            errors.append(f"{rel_md}:{line_no}: unknown workspace crate pattern '{candidate}' (matches no workspace crates)")
-                    elif candidate not in crate_set:
-                        errors.append(f"{rel_md}:{line_no}: unknown workspace crate '{candidate}'")
-    return errors
-
-
-def _extract_at_includes(path: str, *, rx_fn: Callable[[str], Any]) -> list[tuple[int, str]]:
-    """Extract normalized `@`-include targets outside fenced and inline code."""
-    inline_code_re, at_include_re = rx_fn("inline_code"), rx_fn("at_include")
-    includes, in_fence = [], False
-    with open(path, encoding="utf-8") as fh:
-        lines = fh.read().splitlines()
-    for line_no, line in enumerate(lines, start=1):
-        if line.lstrip().startswith("```"):
-            in_fence = not in_fence
-            continue
-        if in_fence or "@" not in line:
-            continue
-        for match in at_include_re.finditer(inline_code_re.sub("", line)):
-            raw_target = match.group(1)
-            includes.append((line_no, raw_target[2:] if raw_target.startswith("./") else raw_target))
-    return includes
-
-
-def _check_duplicate_agent_includes(repo_root: str, *, rx_fn: Callable[[str], Any]) -> list[str]:
-    """Detect duplicate `@`-includes within or across `CLAUDE.md` and `AGENTS.md`."""
-    errors: list[str] = []
-    seen_by_file: dict[str, dict[str, int]] = {}
-    for rel_name in ("CLAUDE.md", "AGENTS.md"):
-        doc_path = os.path.join(repo_root, rel_name)
-        if not os.path.isfile(doc_path):
-            continue
-        seen: dict[str, int] = {}
-        for line_no, target in _extract_at_includes(doc_path, rx_fn=rx_fn):
-            if target in seen:
-                errors.append(f"duplicate @-include '{target}' in {rel_name}:{line_no} (already included at {rel_name}:{seen[target]})")
-            else:
-                seen[target] = line_no
-        seen_by_file[rel_name] = seen
-    claude_includes, agents_includes = seen_by_file.get("CLAUDE.md", {}), seen_by_file.get("AGENTS.md", {})
-    for target in sorted(set(claude_includes) & set(agents_includes)):
-        errors.append(f"duplicate @-include '{target}' across CLAUDE.md:{claude_includes[target]} and AGENTS.md:{agents_includes[target]}")
-    return errors
-
-
-def check_context_doc_drift(
-    repo_root: str | os.PathLike[str], expected_hashes: dict[str, dict[str, Any]] | None = None, *,
-    workspace_crates: list[str] | None = None, actual_hashes: dict[str, dict[str, Any]] | None = None,
-    parse_crates_fn: Callable[[Any], list[str]], parse_sidecars_fn: Callable[[Any], list[str]] | None = None,
-    collect_doc_hashes_fn: Callable[[Any], dict[str, dict[str, Any]]], rx_fn: Callable[[str], Any],
-    repo_path_roots: frozenset[str],
-) -> list[str]:
-    """Verify `docs/agent-context/architecture.md` crate/sidecar coverage, doc links/paths, and hashes."""
-    errors: list[str] = []
-    root = os.fspath(repo_root)
-    if workspace_crates is None:
-        workspace_crates = parse_crates_fn(root)
-    workspace_sidecars = parse_sidecars_fn(root) if parse_sidecars_fn is not None else []
-    arch_doc = os.path.join(root, "docs", "agent-context", "architecture.md")
-    if not os.path.isfile(arch_doc):
-        errors.append("missing docs/agent-context/architecture.md")
-    else:
-        doc_crates = parse_architecture_doc_crates(arch_doc, rx_fn=rx_fn)
-        missing, extra = sorted(set(workspace_crates) - set(doc_crates)), sorted(set(doc_crates) - set(workspace_crates))
-        if missing:
-            errors.append("docs/agent-context/architecture.md is missing workspace crates: " + ", ".join(missing))
-        if extra:
-            errors.append("docs/agent-context/architecture.md lists unknown crates not in Cargo.toml: " + ", ".join(extra))
-        if parse_sidecars_fn is not None:
-            doc_sidecars = parse_architecture_doc_sidecars(arch_doc, rx_fn=rx_fn)
-            missing_sc = sorted(set(workspace_sidecars) - set(doc_sidecars))
-            extra_sc = sorted(set(doc_sidecars) - set(workspace_sidecars))
-            if missing_sc:
-                errors.append("docs/agent-context/architecture.md is missing standalone sidecars under ## Sidecars: " + ", ".join(missing_sc))
-            if extra_sc:
-                errors.append("docs/agent-context/architecture.md lists unknown sidecars not in sidecars/*/Cargo.toml: " + ", ".join(extra_sc))
-    errors.extend(_check_context_doc_paths(root, workspace_crates=workspace_crates, rx_fn=rx_fn, repo_path_roots=repo_path_roots))
-    errors.extend(_check_duplicate_agent_includes(root, rx_fn=rx_fn))
-    if actual_hashes is None:
-        actual_hashes = collect_doc_hashes_fn(root)
-    if "AGENTS.md" not in actual_hashes:
-        errors.append("missing AGENTS.md")
-    if not any(path.startswith("docs/agent-context/") for path in actual_hashes):
-        errors.append("missing docs/agent-context/ files")
-    if expected_hashes is not None:
-        if not isinstance(expected_hashes, dict):
-            return [*errors, "docHashes must be an object mapping relative paths to byte/sha256"]
-        expected_paths, actual_paths = set(expected_hashes), set(actual_hashes)
-        errors.extend(f"context doc drift: expected {p} is missing from checkout" for p in sorted(expected_paths - actual_paths))
-        errors.extend(f"context doc drift: {p} is missing from snapshot docHashes" for p in sorted(actual_paths - expected_paths))
-        for rel in sorted(expected_paths & actual_paths):
-            exp, act = expected_hashes[rel], actual_hashes[rel]
-            if not isinstance(exp, dict):
-                errors.append(f"context doc drift: invalid hash entry for {rel}")
-            elif exp.get("bytes") != act["bytes"] or exp.get("sha256") != act["sha256"]:
-                errors.append(
-                    f"context doc drift in {rel}: snapshot has bytes={exp.get('bytes')} "
-                    f"sha256={exp.get('sha256')}, checkout has bytes={act['bytes']} sha256={act['sha256']}"
-                )
-    return errors
+def compact_ord_cli(ord_cli: Any) -> Any:
+    if not isinstance(ord_cli, dict) or ord_cli.get("available") is not True:
+        return ord_cli
+    status = ord_cli.get("status")
+    if not isinstance(status, dict) or status.get("ok") is not True:
+        return ord_cli
+    data = status.get("data")
+    if not isinstance(data, dict):
+        return ord_cli
+    required = frozenset(REQUIRED_STATUS_DATA_KEYS)
+    pruned_data = {
+        k: v for k, v in data.items() if k in required or (v is not None and v != [])
+    }
+    if len(pruned_data) == len(data):
+        return ord_cli
+    return {**ord_cli, "status": {**status, "data": pruned_data}}
 
 
 def validate_snapshot(
@@ -604,10 +425,10 @@ def validate_snapshot(
     workspace_crates: list[str] | None = None,
     doc_hashes: dict[str, dict[str, Any]] | None = None,
     doc_drift_errors: list[str] | None = None,
-    snapshot_schema: str,
+    snapshot_schema: str = SNAPSHOT_SCHEMA,
     parse_crates_fn: Callable[[Any], list[str]],
-    validate_spannercg_fn: Callable[..., list[str]],
-    validate_ord_cli_fn: Callable[..., list[str]],
+    validate_spannercg_fn: Callable[..., list[str]] = validate_spannercg_block,
+    validate_ord_cli_fn: Callable[..., list[str]] = validate_ord_cli_envelope,
     check_doc_drift_fn: Callable[..., list[str]],
 ) -> list[str]:
     """Validate an `ordinality.stitch.snapshot.v1` payload."""
