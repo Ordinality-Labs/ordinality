@@ -314,7 +314,8 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
 
     def test_single_pass_cli_coverage_matches_legacy_regex_on_live_prototypes(self) -> None:
         _, commands = load_ord_cli_schema()
-        live_commands = sorted(commands.keys())
+        visible_commands = {name: spec for name, spec in commands.items() if not spec.hidden}
+        live_commands = sorted(visible_commands.keys())
         interactive_texts: list[tuple[str, str]] = []
         static_texts: list[tuple[str, str]] = []
         for path in collect_prototype_files(PROTOTYPE_DIR, CLI_SCAN_EXTENSIONS):
@@ -344,9 +345,13 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
 
         expected_sub_covered: dict[str, list[str]] = {}
         expected_doc_only_sub_sources: dict[str, list[str]] = {}
-        for family in sorted(name for name in expected_covered_sources if commands[name].subcommands):
+        for family in sorted(name for name in expected_covered_sources if visible_commands[name].subcommands):
             covered_subs: list[str] = []
-            for sub in sorted(commands[family].subcommands.keys()):
+            for sub in sorted(
+                sub_name
+                for sub_name, sub_spec in visible_commands[family].subcommands.items()
+                if not sub_spec.hidden
+            ):
                 sub_pattern = re.compile(rf"\bord\s+{re.escape(family)}\s+{re.escape(sub)}\b")
                 if any(sub_pattern.search(text) for _, text in interactive_texts):
                     covered_subs.append(sub)
@@ -444,6 +449,44 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
             self.assertTrue(report["passed"], report)
             self.assertEqual(mock_index.call_count, 1)
             self.assertEqual(mock_parser.call_count, 1)
+
+    def test_hidden_commands_rejected_in_interactive_prototypes_only(self) -> None:
+        global_flags, commands = load_ord_cli_schema()
+        self.assertTrue(commands["sparse"].hidden)
+        self.assertTrue(commands["rehearse"].subcommands["pr"].hidden)
+        self.assertFalse(commands["hosted"].hidden)
+        self.assertFalse(commands["git"].subcommands["sparse"].hidden)
+        self.assertFalse(commands["pr"].subcommands["view"].hidden)
+
+        self.assertIsNotNone(
+            validate_ord_command("ord sparse list", global_flags, commands, reject_hidden=True)
+        )
+        self.assertIsNotNone(
+            validate_ord_command("ord rehearse pr 1786", global_flags, commands, reject_hidden=True)
+        )
+        self.assertIsNone(
+            validate_ord_command("ord git sparse list", global_flags, commands, reject_hidden=True)
+        )
+        self.assertIsNone(
+            validate_ord_command("ord pr view 1786", global_flags, commands, reject_hidden=True)
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "controls.js").write_text(
+                "host.executeCommand('ord sparse list');\n"
+                "host.executeCommand('ord rehearse pr 1786');\n",
+                encoding="utf-8",
+            )
+            (tmp / "README.md").write_text(
+                "Legacy shims `ord sparse list` and `ord rehearse pr 1786` are deprecated.\n",
+                encoding="utf-8",
+            )
+            report = audit_cli_commands(tmp)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["error_count"], 2, report)
+            err_files = {e["file"] for e in report["errors"]}
+            self.assertEqual(err_files, {"controls.js"}, report)
 
 
 if __name__ == "__main__":
