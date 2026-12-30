@@ -21,15 +21,18 @@
 use pqvcs_kernel::crypto::{KeyId, Signature};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
-    ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType, GitPromisorRef, GitSyncRecord,
-    HeadState, ObjectFormat, Origin,
+    ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType, GitSyncRecord, HeadState,
+    ObjectFormat, Origin,
 };
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::object::ObjectKind;
 use pqvcs_kernel::record::{op_id, op_type, LocalOperationRecord, Payload, SignedRecord};
 
-use crate::golden::{check_reference, header, ids, one_spec_id, spec_header, spec_ids, Out};
+use crate::golden::{
+    check_encoding, check_object_kind, check_reference, header, ids, one_spec_id, spec_header,
+    spec_ids, Out,
+};
 use crate::reference::encoding::{object_id, Field};
 use crate::reference::git as spec;
 use crate::reference::hash::digest_by_name;
@@ -39,18 +42,17 @@ use crate::vector_file::{self, parse, Case};
 const COMMIT_RECORDS: &str = include_str!("../../vectors/git/commit-records.txt");
 const SYNC_RECORDS: &str = include_str!("../../vectors/git/sync-records.txt");
 const LINKS: &str = include_str!("../../vectors/git/links.txt");
-const PROMISORS: &str = include_str!("../../vectors/git/promisors.txt");
 const SUBMODULE_TREE: &str = include_str!("../../vectors/git/tree-submodule.txt");
 const OPERATIONS: &str = include_str!("../../vectors/git/operations.txt");
 const OBJECT_IDS: &str = include_str!("../../vectors/git/object-ids.txt");
 
 // ---- Reading cases ------------------------------------------------------------
 
-fn spec_format(code: u64) -> spec::ObjectFormat {
+pub(crate) fn spec_format(code: u64) -> spec::ObjectFormat {
     spec::ObjectFormat::from_code(code).unwrap()
 }
 
-fn production_format(code: u64) -> ObjectFormat {
+pub(crate) fn production_format(code: u64) -> ObjectFormat {
     ObjectFormat::from_code(code).unwrap()
 }
 
@@ -62,38 +64,6 @@ fn one_id(case: &Case, prefix: &str) -> ObjectId {
     let mut all = present_ids(case, prefix);
     assert_eq!(all.len(), 1, "{}: {prefix}", case.id);
     all.remove(0)
-}
-
-/// Checks an object's encoding and both Object_IDs against the case.
-fn check_encoding<T: Canonical + PartialEq + std::fmt::Debug>(case: &Case, value: &T) {
-    let encoding = case.one("encoding");
-    assert_eq!(
-        hex::encode(value.encode().unwrap()),
-        hex::encode(encoding),
-        "{}: encoding",
-        case.id
-    );
-    assert_eq!(&T::decode(encoding).unwrap(), value, "{}: decode", case.id);
-    for (alg, key) in [
-        (HashAlgorithm::Sha384, "sha384"),
-        (HashAlgorithm::Sha512, "sha512"),
-    ] {
-        assert_eq!(
-            ObjectId::of(alg, value).unwrap().digest(),
-            case.one(key),
-            "{}: {key}",
-            case.id
-        );
-    }
-}
-
-fn check_object_kind(case: &Case, kind: ObjectKind) {
-    assert_eq!(
-        pqvcs_kernel::object::check_object(case.one("encoding")),
-        Ok(kind),
-        "{}: object kind",
-        case.id
-    );
 }
 
 fn foreign_parts(case: &Case) -> Vec<(Vec<u8>, u64, Vec<u8>)> {
@@ -277,28 +247,6 @@ fn git_link_vectors() {
 }
 
 #[test]
-fn git_promisor_vectors() {
-    let cases = parse(PROMISORS);
-    assert_eq!(cases.len(), 2);
-    for case in &cases {
-        let filter = opt(case.one("filter"));
-        let format = spec_format(case.u64("format"));
-        check_reference(
-            case,
-            &spec::git_promisor(format, case.one("git_id"), filter.as_deref()),
-        );
-
-        let format = production_format(case.u64("format"));
-        let promisor = GitPromisorRef {
-            id: GitId::new(format, case.one("git_id")).unwrap(),
-            filter,
-        };
-        check_encoding(case, &promisor);
-        check_object_kind(case, ObjectKind::GitPromisorRef);
-    }
-}
-
-#[test]
 fn submodule_tree_vector() {
     let cases = parse(SUBMODULE_TREE);
     assert_eq!(cases.len(), 1);
@@ -346,7 +294,7 @@ fn submodule_tree_vector() {
 
 // ---- Operation vectors ----------------------------------------------------------
 
-fn opt(b: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn opt(b: &[u8]) -> Option<Vec<u8>> {
     (!b.is_empty()).then(|| b.to_vec())
 }
 
@@ -495,11 +443,11 @@ fn id_of(alg: &'static str, encoding: &[u8]) -> RefId {
     (alg, digest_by_name(alg, encoding))
 }
 
-fn hex_bytes(text: &str) -> Vec<u8> {
+pub(crate) fn hex_bytes(text: &str) -> Vec<u8> {
     hex::decode(text).unwrap()
 }
 
-const FORMAT_NOTE: &str = "Format: `key = lowercasehex`; each case starts with tcId. Text fields are their ASCII bytes.
+pub(crate) const FORMAT_NOTE: &str = "Format: `key = lowercasehex`; each case starts with tcId. Text fields are their ASCII bytes.
 Integers are 8-byte big-endian. Repeated keys are list items in order. An Object_ID is two keys,
 <name>_alg (the algorithm name) and <name>_digest (the raw digest); both are empty when it is absent.
 `encoding` is the canonical bytes; `sha384` and `sha512` are its Object_ID digests.
@@ -776,39 +724,6 @@ commits of the same object format.
     out.write("vectors/git", "links.txt");
 }
 
-fn write_promisors() {
-    let mut out = Out::new(&format!(
-        "Golden vectors for Git_Promisor_Ref objects (pqvcs/gitpromisor/v1). Part of the open file-format spec.
-Fields after the domain tag: object format (u64), Git_ID (bytes), optional filter (bytes; empty when absent).
-{FORMAT_NOTE}"
-    ));
-    let rows = [
-        (
-            "sha1_blob_none",
-            "A Git_Promisor_Ref in the sha1 object format with partial-clone filter \"blob:none\".",
-            spec::ObjectFormat::Sha1,
-            hex_bytes("64ae1fb64118eb18ff1b9ba6924a86923bcf276e"),
-            Some(&b"blob:none"[..]),
-        ),
-        (
-            "sha256_no_filter",
-            "A Git_Promisor_Ref in the sha256 object format with no filter metadata.",
-            spec::ObjectFormat::Sha256,
-            hex_bytes("7e998dcf5805813c48774ec4a3b9cfc712418bdf699ad84a4aa1ff41d8e0fc6a"),
-            None,
-        ),
-    ];
-    for (name, comment, format, id, filter) in rows {
-        let encoding = spec::git_promisor(format, &id, filter);
-        out.case(name, comment);
-        out.kv("format", &format.code().to_be_bytes());
-        out.kv("git_id", &id);
-        out.kv("filter", filter.unwrap_or(b""));
-        out.ids_of(&encoding);
-    }
-    out.write("vectors/git", "promisors.txt");
-}
-
 fn write_submodule_tree() {
     let link_encoding = spec::git_link(
         spec::ObjectFormat::Sha1,
@@ -1033,7 +948,7 @@ fn write_git_vectors() {
     write_commit_records();
     write_sync_records();
     write_links();
-    write_promisors();
+    crate::golden_git_promisor::write_promisors();
     write_submodule_tree();
     write_operations();
     write_object_ids();
