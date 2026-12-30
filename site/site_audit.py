@@ -24,14 +24,19 @@ Checks:
   7. Tablist ARIA: verifies every role="tablist" has role="tab" elements whose
      aria-controls IDs target role="tabpanel" elements with valid
      aria-labelledby references.
-  8. CLI sandbox parity: verifies site/try.html and site/site.js fixtures match
+  8. Try CLI sandbox contract: validates site/cli-fixtures.json envelopes
+     (`ordinality.cli.v1` with `schema`, `command`, `ok`, `data`/`error`),
+     forbids `schema_version` and top-level `result`, verifies site/try.html
+     initial output parity, checks `agent` scope consistency, and validates all
+     `ord` commands against Rust Clap definitions via `load_ord_cli_schema`.
+  9. CLI sandbox parity: verifies site/try.html and site/cli-fixtures.json match
      the Rust CLI ordinality.cli.v1 envelope, supports_json rules, clap flags,
      config keys, version fields, restore defaults, and refs/ord/parked rules.
-  9. CLI fixtures & scopes: verifies interactive CLI fixtures and workflow
-     steps in site/site.js, site/try.html, and site/workflow.html match real
-     ord CLI flags, defaults, agent scopes, proof provenance, and undo
-     confirmation requirements.
-  10. External links (opt-in via `--check-external-links`): verifies every
+ 10. CLI fixtures & scopes: verifies interactive CLI fixtures and workflow
+     steps in site/cli-fixtures.json, site/site.js, site/try.html, and
+     site/workflow.html match real ord CLI flags, defaults, agent scopes,
+     proof provenance, and undo confirmation requirements.
+ 11. External links (opt-in via `--check-external-links`): verifies every
      external HTTP(S) anchor rendered in `site/dist/worker.mjs` returns HTTP 200.
 
 Usage:
@@ -43,8 +48,10 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -387,6 +394,41 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
                 "site/site.css: @media (max-width: 38rem) must stack .availability table rows with display: block"
             )
 
+    wb_css_paths = [
+        site_dir.parent / "docs" / "prototypes" / "workbench-layout.css",
+        site_dir.parent / "docs" / "prototypes" / "workbench-extensions.css",
+    ]
+    missing_wb = [p for p in wb_css_paths if not p.is_file()]
+    if missing_wb:
+        for p in missing_wb:
+            errors.append(f"missing docs/prototypes/{p.name}")
+    else:
+        mobile_wb_found = False
+        file_tree_height_reserved = False
+        for wb_css_path in wb_css_paths:
+            wb_blocks = _extract_media_blocks(wb_css_path.read_text(encoding="utf-8"))
+            for query, body in wb_blocks:
+                if "(max-width: 960px)" not in query:
+                    continue
+                mobile_wb_found = True
+                for rule_match in re.finditer(r"([^{}]+)\{([^{}]*)\}", body):
+                    selectors = [s.strip() for s in rule_match.group(1).split(",")]
+                    if ".file-tree-panel" not in selectors:
+                        continue
+                    decls = re.sub(r"\s+", " ", rule_match.group(2)).strip()
+                    if re.search(r"\b(?:min-)?height\s*:\s*(?:auto|0(?:[a-z%]+)?)\b", decls):
+                        file_tree_height_reserved = False
+                    elif re.search(r"\b(?:min-)?height\s*:\s*[1-9]\d*(?:\.\d+)?(?:px|rem|em|vh|dvh|svh)\b", decls):
+                        file_tree_height_reserved = True
+        if not mobile_wb_found:
+            errors.append(
+                "docs/prototypes/workbench-*.css: missing @media (max-width: 960px) mobile breakpoint"
+            )
+        elif not file_tree_height_reserved:
+            errors.append(
+                "docs/prototypes/workbench-*.css: @media (max-width: 960px) missing explicit height reservation for .file-tree-panel"
+            )
+
     return errors
 
 
@@ -528,6 +570,361 @@ def audit_tablist_aria(site_dir: Path) -> list[str]:
     return errors
 
 
+_PROTO_CLI_AUDIT_CACHE: dict[Path, Any] = {}
+_TRY_INIT_PLACEHOLDERS = {
+    "cmd-status-pill": "{{try_init_status}}",
+    "cmd-diff-output": "{{try_init_diff}}",
+    "cmd-json-pill": "{{try_init_ok}}",
+    "cmd-json-output": "{{try_init_json}}",
+}
+
+
+def _load_prototype_cli_audit(repo_root: Path) -> Any:
+    resolved = repo_root.resolve()
+    cached = _PROTO_CLI_AUDIT_CACHE.get(resolved)
+    if cached is not None:
+        return cached
+    module_path = resolved / "docs" / "prototypes" / "prototype_content_audit.py"
+    if not module_path.is_file():
+        raise FileNotFoundError(f"missing {module_path}")
+    spec = importlib.util.spec_from_file_location("_ord_prototype_content_audit", module_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"unable to load module spec from {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    proto_dir_str = str(module_path.parent)
+    added_path = proto_dir_str not in sys.path
+    if added_path:
+        sys.path.insert(0, proto_dir_str)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        if added_path and proto_dir_str in sys.path:
+            sys.path.remove(proto_dir_str)
+    _PROTO_CLI_AUDIT_CACHE[resolved] = module
+    return module
+
+
+def _path_matches_scope_glob(path: str, pattern: str) -> bool:
+    norm_path = path.replace("\\", "/").lstrip("./")
+    norm_pat = pattern.replace("\\", "/").lstrip("./")
+    regex_parts: list[str] = ["^"]
+    idx = 0
+    length = len(norm_pat)
+    while idx < length:
+        if norm_pat.startswith("**/", idx):
+            regex_parts.append("(?:.*/)?")
+            idx += 3
+        elif norm_pat.startswith("/**", idx) and idx + 3 == length:
+            regex_parts.append("/.*")
+            idx += 3
+        elif norm_pat.startswith("**", idx):
+            regex_parts.append(".*")
+            idx += 2
+        elif norm_pat[idx] == "*":
+            regex_parts.append("[^/]*")
+            idx += 1
+        elif norm_pat[idx] == "?":
+            regex_parts.append("[^/]")
+            idx += 1
+        else:
+            regex_parts.append(re.escape(norm_pat[idx]))
+            idx += 1
+    regex_parts.append("$")
+    return re.match("".join(regex_parts), norm_path) is not None
+
+
+class _TrySandboxParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.buttons: list[dict[str, str]] = []
+        self.elements: dict[str, str] = {}
+        self._capture_ids = frozenset(
+            {"example", "cmd-status-pill", "cmd-diff-output", "cmd-json-pill", "cmd-json-output"}
+        )
+        self._active_capture: list[tuple[str, str, list[str]]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if tag == "button" and "data-cmd" in attr_map:
+            self.buttons.append(
+                {
+                    "cmd": attr_map.get("data-cmd", "").strip(),
+                    "example": attr_map.get("data-example", "").strip(),
+                    "note": attr_map.get("data-note", "").strip(),
+                }
+            )
+        elem_id = attr_map.get("id", "").strip()
+        if elem_id in self._capture_ids and tag not in _HTML_VOID_ELEMENTS:
+            self._active_capture.append((tag, elem_id, []))
+
+    def handle_data(self, data: str) -> None:
+        if self._active_capture:
+            self._active_capture[-1][2].append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        for i in range(len(self._active_capture) - 1, -1, -1):
+            if self._active_capture[i][0] == tag:
+                _, elem_id, chunks = self._active_capture.pop(i)
+                self.elements[elem_id] = "".join(chunks)
+                break
+
+
+def _validate_cli_v1_envelope(payload: Any, label: str) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(payload, dict):
+        return [f"{label}: JSON payload must be an object"]
+
+    if "schema_version" in payload:
+        errors.append(f"{label}: forbidden legacy key 'schema_version' (use 'schema')")
+    if "result" in payload:
+        errors.append(f"{label}: forbidden legacy top-level key 'result' (use 'data' or 'error')")
+
+    if payload.get("schema") != "ordinality.cli.v1":
+        errors.append(
+            f"{label}: expected schema='ordinality.cli.v1', got {payload.get('schema')!r}"
+        )
+
+    command = payload.get("command")
+    if not isinstance(command, str) or not command.strip():
+        errors.append(f"{label}: 'command' must be a non-empty string")
+
+    ok = payload.get("ok")
+    if not isinstance(ok, bool):
+        errors.append(f"{label}: 'ok' must be a boolean")
+        return errors
+
+    expected_keys = {"schema", "command", "ok", "data" if ok else "error"}
+    actual_keys = set(payload.keys())
+    extra = sorted(actual_keys - expected_keys - {"schema_version", "result"})
+    missing = sorted(expected_keys - actual_keys)
+    if missing:
+        errors.append(f"{label}: missing required envelope key(s): {', '.join(missing)}")
+    if extra:
+        errors.append(f"{label}: unexpected top-level envelope key(s): {', '.join(extra)}")
+
+    if ok:
+        if "data" in payload and not isinstance(payload["data"], dict):
+            errors.append(f"{label}: 'data' must be an object when ok is true")
+    else:
+        err_obj = payload.get("error")
+        if not isinstance(err_obj, dict):
+            errors.append(f"{label}: 'error' must be an object when ok is false")
+        else:
+            if not isinstance(err_obj.get("kind"), str) or not err_obj["kind"].strip():
+                errors.append(f"{label}: error.kind must be a non-empty string")
+            if not isinstance(err_obj.get("message"), str) or not err_obj["message"].strip():
+                errors.append(f"{label}: error.message must be a non-empty string")
+
+    return errors
+
+
+def _extract_fixture_diff_commands(diff_text: str) -> list[str]:
+    commands: list[str] = []
+    for raw_line in diff_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        usage_match = re.match(r"^Usage:\s*(ord\s+.+)$", line, flags=re.IGNORECASE)
+        if usage_match:
+            commands.append(usage_match.group(1).strip())
+            continue
+        if re.match(r"^(?:\$\s*)?ord\s+[a-z-]", line):
+            commands.append(re.sub(r"^\$\s*", "", line).strip())
+            continue
+        for backtick in re.finditer(r"`([^`\n]+)`", line):
+            inner = backtick.group(1).strip()
+            if re.match(r"^(?:\$\s*)?ord\s+[a-z-]", inner):
+                commands.append(re.sub(r"^\$\s*", "", inner).strip())
+    return commands
+
+
+def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
+    errors: list[str] = []
+    fixtures_path = site_dir / "cli-fixtures.json"
+    try_path = site_dir / "try.html"
+    site_js_path = site_dir / "site.js"
+    build_path = site_dir / "build.mjs"
+
+    for name, path in (
+        ("cli-fixtures.json", fixtures_path),
+        ("try.html", try_path),
+        ("site.js", site_js_path),
+    ):
+        if not path.is_file():
+            errors.append(f"missing site/{name}")
+    if errors:
+        return errors
+
+    fixtures_text = fixtures_path.read_text(encoding="utf-8")
+    try_text = try_path.read_text(encoding="utf-8")
+    site_js_text = site_js_path.read_text(encoding="utf-8")
+
+    for name, text in (
+        ("cli-fixtures.json", fixtures_text),
+        ("try.html", try_text),
+        ("site.js", site_js_text),
+    ):
+        if re.search(r"\bschema_version\b", text):
+            errors.append(f"site/{name}: contains forbidden legacy key 'schema_version'")
+
+    if re.search(r"""(?:"result"|\bresult)\s*:""", site_js_text):
+        errors.append("site/site.js: contains forbidden legacy 'result:' fixture key")
+    if "/*__CLI_FIXTURES__*/ {}" not in site_js_text:
+        errors.append("site/site.js: missing /*__CLI_FIXTURES__*/ {} build injection marker")
+
+    try:
+        fixtures = json.loads(fixtures_text)
+    except json.JSONDecodeError as exc:
+        return errors + [f"site/cli-fixtures.json: invalid JSON ({exc})"]
+
+    if not isinstance(fixtures, dict) or not fixtures:
+        return errors + ["site/cli-fixtures.json: root must be a non-empty JSON object"]
+
+    parser = _TrySandboxParser()
+    parser.feed(try_text)
+    parser.close()
+
+    button_cmds = [b["cmd"] for b in parser.buttons if b["cmd"]]
+    button_cmd_set = set(button_cmds)
+    fixture_keys = set(fixtures.keys())
+
+    missing_fixtures = sorted(button_cmd_set - fixture_keys)
+    extra_fixtures = sorted(fixture_keys - button_cmd_set)
+    if missing_fixtures:
+        errors.append(
+            f"site/cli-fixtures.json: missing fixture(s) for try.html buttons: {', '.join(missing_fixtures)}"
+        )
+    if extra_fixtures:
+        errors.append(
+            f"site/cli-fixtures.json: unused fixture(s) not referenced in try.html: {', '.join(extra_fixtures)}"
+        )
+
+    cli_audit = _load_prototype_cli_audit(repo_root)
+    global_flags, commands = cli_audit.load_ord_cli_schema()
+
+    agent_example_scopes: list[str] = []
+    for btn in parser.buttons:
+        example = btn["example"]
+        if not example:
+            errors.append(f"site/try.html: button data-cmd={btn['cmd']!r} missing data-example")
+            continue
+        cmd_err = cli_audit.validate_ord_command(example, global_flags, commands)
+        if cmd_err is not None:
+            errors.append(f"site/try.html: button {btn['cmd']!r} invalid CLI example: {cmd_err}")
+        if btn["cmd"] == "agent":
+            try:
+                tokens = shlex.split(example)
+            except ValueError:
+                tokens = example.split()
+            for idx, tok in enumerate(tokens):
+                if tok == "--scope" and idx + 1 < len(tokens):
+                    agent_example_scopes.append(tokens[idx + 1])
+                elif tok.startswith("--scope="):
+                    agent_example_scopes.append(tok.split("=", 1)[1])
+
+    initial_example = parser.elements.get("example", "").strip()
+    if initial_example:
+        cmd_err = cli_audit.validate_ord_command(initial_example, global_flags, commands)
+        if cmd_err is not None:
+            errors.append(f"site/try.html: #example invalid CLI command: {cmd_err}")
+
+    for key, fx in fixtures.items():
+        label = f"site/cli-fixtures.json[{key}]"
+        if not isinstance(fx, dict):
+            errors.append(f"{label}: fixture entry must be an object")
+            continue
+        for field in ("status", "diff"):
+            if not isinstance(fx.get(field), str) or not fx[field].strip():
+                errors.append(f"{label}: {field!r} must be a non-empty string")
+        payload = fx.get("json")
+        if payload is None:
+            notice = fx.get("jsonNotice")
+            if not isinstance(notice, str) or not notice.strip():
+                errors.append(f"{label}: json is null without non-empty 'jsonNotice'")
+        else:
+            errors.extend(_validate_cli_v1_envelope(payload, label))
+
+        if isinstance(fx.get("diff"), str):
+            for raw_cmd in _extract_fixture_diff_commands(fx["diff"]):
+                for expanded in cli_audit._expand_help_brackets(raw_cmd):
+                    cmd_err = cli_audit.validate_ord_command(expanded, global_flags, commands)
+                    if cmd_err is not None:
+                        errors.append(f"{label}: invalid CLI command in diff: {cmd_err}")
+
+        if isinstance(payload, dict) and payload.get("ok") is True and isinstance(payload.get("data"), dict):
+            data = payload["data"]
+            if key == "git-mapping":
+                if "mappings" in data:
+                    errors.append(f"{label}: use data.entries instead of data.mappings for ord git mapping")
+                if not isinstance(data.get("entries"), list):
+                    errors.append(f"{label}: ord git mapping must emit data.entries list")
+            elif key == "restore":
+                default_source = data.get("default_source")
+                if default_source is not None and default_source != "@-":
+                    errors.append(
+                        f"{label}: restore default_source must be '@-', got {default_source!r}"
+                    )
+            elif key == "agent":
+                scopes = data.get("scope")
+                touched = data.get("touched_paths")
+                if not isinstance(scopes, list) or not scopes or not all(isinstance(s, str) for s in scopes):
+                    errors.append(f"{label}: agent ok:true fixture must include non-empty data.scope list")
+                if not isinstance(touched, list) or not touched or not all(isinstance(p, str) for p in touched):
+                    errors.append(
+                        f"{label}: agent ok:true fixture must include non-empty data.touched_paths list"
+                    )
+                if isinstance(scopes, list) and isinstance(touched, list):
+                    for expected_scope in agent_example_scopes:
+                        if expected_scope not in scopes:
+                            errors.append(
+                                f"{label}: data.scope {scopes!r} missing scope {expected_scope!r} from site/try.html"
+                            )
+                    for path in touched:
+                        if not any(_path_matches_scope_glob(path, glob) for glob in scopes):
+                            errors.append(
+                                f"{label}: ok:true reports out-of-scope path {path!r} outside {scopes!r}"
+                            )
+
+    init_fx = fixtures.get("init")
+    if isinstance(init_fx, dict):
+        build_text = build_path.read_text(encoding="utf-8") if build_path.is_file() else ""
+        uses_placeholders = False
+        expected_literal = {
+            "cmd-status-pill": init_fx.get("status", ""),
+            "cmd-diff-output": init_fx.get("diff", ""),
+            "cmd-json-pill": "ok: true" if isinstance(init_fx.get("json"), dict) and init_fx["json"].get("ok") else "ok: false",
+        }
+        for elem_id, placeholder in _TRY_INIT_PLACEHOLDERS.items():
+            if elem_id not in parser.elements:
+                errors.append(f"site/try.html: missing #{elem_id} initial sandbox element")
+                continue
+            actual = parser.elements[elem_id].strip()
+            if actual == placeholder:
+                uses_placeholders = True
+                if placeholder not in build_text:
+                    errors.append(f"site/build.mjs: does not expand {placeholder} for site/try.html")
+            elif elem_id == "cmd-json-output":
+                try:
+                    parsed_initial = json.loads(actual)
+                except json.JSONDecodeError as exc:
+                    errors.append(f"site/try.html: #cmd-json-output is not valid JSON ({exc})")
+                else:
+                    errors.extend(_validate_cli_v1_envelope(parsed_initial, "site/try.html#cmd-json-output"))
+                    if parsed_initial != init_fx.get("json"):
+                        errors.append(
+                            "site/try.html: #cmd-json-output does not match site/cli-fixtures.json[init]"
+                        )
+            elif actual != expected_literal[elem_id]:
+                errors.append(
+                    f"site/try.html: #{elem_id} does not match site/cli-fixtures.json[init]"
+                )
+        if uses_placeholders and "cli-fixtures.json" not in build_text:
+            errors.append("site/build.mjs: must read cli-fixtures.json to populate try.html placeholders")
+
+    return errors
+
+
 def audit_build_and_worker(site_dir: Path) -> list[str]:
     errors: list[str] = []
     build_script = site_dir / "build.mjs"
@@ -609,22 +1006,47 @@ if (wbRoot.status !== 200) errors.push(`GET /workbench/: expected 200, got ${wbR
 if (wbRoot.ct !== 'text/html; charset=utf-8') errors.push(`GET /workbench/: unexpected content-type ${wbRoot.ct}`);
 if (!wbRoot.text.includes('href="/how-it-works/"')) errors.push('GET /workbench/: missing rewritten /how-it-works/ link');
 if (!wbRoot.text.includes('href="/try/"')) errors.push('GET /workbench/: missing rewritten /try/ link');
-for (const expectedTag of [
-  '<link rel="canonical" href="https://ordinality.dev/workbench/">',
-  '<meta name="description" content="',
+if (/<title>[^<]*\\(1280px\\)[^<]*<\\/title>/i.test(wbRoot.text)) {
+  errors.push('GET /workbench/: title still includes (1280px)');
+}
+if (!wbRoot.text.includes('<title>Ordinality Workbench | Interactive browser walkthrough</title>')) {
+  errors.push('GET /workbench/: missing cleaned workbench title');
+}
+if (!/<meta name="description" content="[^"]+">/.test(wbRoot.text)) {
+  errors.push('GET /workbench/: missing meta description');
+}
+if (!wbRoot.text.includes('<meta name="theme-color" content="#F8FAFC">')) {
+  errors.push('GET /workbench/: missing theme-color meta tag');
+}
+if (!wbRoot.text.includes('<link rel="canonical" href="https://ordinality.dev/workbench/">')) {
+  errors.push('GET /workbench/: missing canonical link');
+}
+for (const tag of [
   '<meta property="og:type" content="website">',
   '<meta property="og:site_name" content="Ordinality">',
   '<meta property="og:url" content="https://ordinality.dev/workbench/">',
-  '<meta property="og:title" content="',
+  '<meta property="og:title" content="Ordinality Workbench | Interactive browser walkthrough">',
   '<meta property="og:description" content="',
+  '<meta property="og:image:width" content="1200">',
+  '<meta property="og:image:height" content="630">',
+  '<meta property="og:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
+  '<meta name="twitter:card" content="summary_large_image">',
+  '<meta name="twitter:title" content="Ordinality Workbench | Interactive browser walkthrough">',
+  '<meta name="twitter:description" content="',
+  '<meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
   'href="/workbench/"',
   'href="/workbench/#action-log"',
   'href="/workbench/#working-copy"',
 ]) {
-  if (!wbRoot.text.includes(expectedTag)) errors.push(`GET /workbench/: missing ${expectedTag}`);
+  if (!wbRoot.text.includes(tag)) {
+    errors.push(`GET /workbench/: missing metadata tag ${tag}`);
+  }
 }
 if (!/<meta property="og:image" content="https:\\/\\/ordinality\\.dev\\/assets\\/social\\.[0-9a-f]{16}\\.jpg">/.test(wbRoot.text)) {
   errors.push('GET /workbench/: missing fingerprinted og:image meta tag');
+}
+if (!/<meta name="twitter:image" content="https:\\/\\/ordinality\\.dev\\/assets\\/social\\.[0-9a-f]{16}\\.jpg">/.test(wbRoot.text)) {
+  errors.push('GET /workbench/: missing fingerprinted twitter:image meta tag');
 }
 if (wbRoot.text.includes('href="index.html"')) errors.push('GET /workbench/: unrewritten href="index.html"');
 if (wbRoot.text.includes('href="index.html#')) errors.push('GET /workbench/: unrewritten href="index.html#');
@@ -711,6 +1133,17 @@ const sitemap = await check('/sitemap.xml', 'GET');
 if (sitemap.status !== 200) errors.push(`GET /sitemap.xml: expected 200, got ${sitemap.status}`);
 if (sitemap.text.includes('404')) errors.push('GET /sitemap.xml: must not include 404 route');
 
+const tryPage = await check('/try/', 'GET');
+if (tryPage.text.includes('schema_version')) errors.push('GET /try/: contains legacy schema_version');
+if (tryPage.text.includes('"result":')) errors.push('GET /try/: contains legacy top-level "result"');
+if (!tryPage.text.includes('"schema": "ordinality.cli.v1"')) errors.push('GET /try/: missing ordinality.cli.v1 initial JSON');
+
+const siteJs = await check('/assets/site.js', 'GET');
+if (siteJs.status !== 200) errors.push(`GET /assets/site.js: expected 200, got ${siteJs.status}`);
+if (siteJs.text.includes('__CLI_FIXTURES__')) errors.push('GET /assets/site.js: unexpanded __CLI_FIXTURES__ placeholder');
+if (siteJs.text.includes('schema_version')) errors.push('GET /assets/site.js: contains legacy schema_version');
+if (!siteJs.text.includes('"ordinality.cli.v1"')) errors.push('GET /assets/site.js: missing injected cli-fixtures.json payload');
+
 const method405 = await check('/', 'POST');
 if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);
 
@@ -793,7 +1226,7 @@ def _extract_js_object(text: str, key_pattern: str) -> str | None:
 
 
 def _extract_js_string_list(block: str, field: str) -> list[str]:
-    match = re.search(rf"\b{re.escape(field)}\s*:\s*\[([^\]]*)\]", block)
+    match = re.search(rf"""(?:['"]?{re.escape(field)}['"]?)\s*:\s*\[([^\]]*)\]""", block)
     if not match:
         return []
     return re.findall(r"""['"]([^'"]+)['"]""", match.group(1))
@@ -839,76 +1272,82 @@ def audit_cli_fixtures_and_scopes(site_dir: Path) -> list[str]:
     try_text = try_path.read_text(encoding="utf-8")
     workflow_text = workflow_path.read_text(encoding="utf-8")
 
-    # 1. Check cliFixtures entries in site/site.js.
-    fixtures_block = _extract_js_object(js_text, r"\bconst\s+cliFixtures\s*=")
-    if fixtures_block is None:
-        return ["site/site.js: missing cliFixtures object"]
+    # 1. Check cliFixtures entries in site/cli-fixtures.json (when injected) or site/site.js.
+    fixtures_json_path = site_dir / "cli-fixtures.json"
+    if "/*__CLI_FIXTURES__*/ {}" in js_text and fixtures_json_path.is_file():
+        fixtures_source = "site/cli-fixtures.json"
+        fixtures_block = fixtures_json_path.read_text(encoding="utf-8")
+    else:
+        fixtures_source = "site/site.js"
+        fixtures_block = _extract_js_object(js_text, r"\bconst\s+cliFixtures\s*=")
+        if fixtures_block is None:
+            return ["site/site.js: missing cliFixtures object"]
 
     warrant_block = _extract_js_object(fixtures_block, r"""['"]proof-warrant['"]\s*:""")
     if warrant_block is None:
-        errors.append("site/site.js: missing 'proof-warrant' fixture")
+        errors.append(f"{fixtures_source}: missing 'proof-warrant' fixture")
     else:
         if re.search(r"(?:^|[\s'\"])--allow(?=$|[\s'\"=])", warrant_block):
-            errors.append("site/site.js: proof-warrant fixture uses nonexistent --allow flag")
+            errors.append(f"{fixtures_source}: proof-warrant fixture uses nonexistent --allow flag")
         if re.search(r"(?:^|[\s'\"])--out(?=$|[\s'\"=])", warrant_block):
-            errors.append("site/site.js: proof-warrant fixture uses nonexistent --out flag (use -o/--output)")
+            errors.append(f"{fixtures_source}: proof-warrant fixture uses nonexistent --out flag (use -o/--output)")
         for required_flag in ("--run", "--latest", "--output"):
             if required_flag not in warrant_block:
-                errors.append(f"site/site.js: proof-warrant fixture missing {required_flag}")
+                errors.append(f"{fixtures_source}: proof-warrant fixture missing {required_flag}")
 
     protect_block = _extract_js_object(fixtures_block, r"""['"]proof-protect['"]\s*:""")
     if protect_block is None:
-        errors.append("site/site.js: missing 'proof-protect' fixture")
+        errors.append(f"{fixtures_source}: missing 'proof-protect' fixture")
     else:
         if re.search(r"(?:^|[\s'\"])--bundle(?=$|[\s'\"=])", protect_block):
-            errors.append("site/site.js: proof-protect fixture uses nonexistent --bundle flag")
+            errors.append(f"{fixtures_source}: proof-protect fixture uses nonexistent --bundle flag")
         if re.search(r"(?:^|[\s'\"])--out(?=$|[\s'\"=])", protect_block):
-            errors.append("site/site.js: proof-protect fixture uses nonexistent --out flag (use -o/--output)")
+            errors.append(f"{fixtures_source}: proof-protect fixture uses nonexistent --out flag (use -o/--output)")
         for required_flag in ("--descriptor", "--reconciliation", "--evaluation-time", "--output"):
             if required_flag not in protect_block:
-                errors.append(f"site/site.js: proof-protect fixture missing {required_flag}")
+                errors.append(f"{fixtures_source}: proof-protect fixture missing {required_flag}")
         if not re.search(r"<proof>", protect_block, re.IGNORECASE):
-            errors.append("site/site.js: proof-protect fixture missing positional <PROOF> argument")
+            errors.append(f"{fixtures_source}: proof-protect fixture missing positional <PROOF> argument")
 
     restore_block = _extract_js_object(fixtures_block, r"""(?:\brestore|['"]restore['"])\s*:""")
     if restore_block is None:
-        errors.append("site/site.js: missing 'restore' fixture")
+        errors.append(f"{fixtures_source}: missing 'restore' fixture")
     else:
-        if re.search(r"""default_source\s*:\s*['"]HEAD['"]""", restore_block):
-            errors.append("site/site.js: restore fixture sets default_source to 'HEAD' instead of '@-'")
-        if not re.search(r"""default_source\s*:\s*['"]@-['"]""", restore_block):
-            errors.append("site/site.js: restore fixture missing default_source: '@-'")
+        if re.search(r"""['"]?default_source['"]?\s*:\s*['"]HEAD['"]""", restore_block):
+            errors.append(f"{fixtures_source}: restore fixture sets default_source to 'HEAD' instead of '@-'")
+        if not re.search(r"""['"]?default_source['"]?\s*:\s*['"]@-['"]""", restore_block):
+            errors.append(f"{fixtures_source}: restore fixture missing default_source: '@-'")
         if re.search(r"(?<!\[)<path>\.\.\.", restore_block, re.IGNORECASE):
-            errors.append("site/site.js: restore fixture marks <path>... required instead of optional [<PATH>...]")
+            errors.append(f"{fixtures_source}: restore fixture marks <path>... required instead of optional [<PATH>...]")
         elif not re.search(r"\[<path>\.\.\.\]", restore_block, re.IGNORECASE):
-            errors.append("site/site.js: restore fixture missing optional [<PATH>...] argument")
+            errors.append(f"{fixtures_source}: restore fixture missing optional [<PATH>...] argument")
 
-    # 2. Check /try/ agent scope consistency between site/try.html and site/site.js.
+    # 2. Check /try/ agent scope consistency between site/try.html and cliFixtures.
     agent_block = _extract_js_object(fixtures_block, r"""(?:\bagent|['"]agent['"])\s*:""")
     touched_paths: list[str] = []
     if agent_block is None:
-        errors.append("site/site.js: missing 'agent' fixture")
+        errors.append(f"{fixtures_source}: missing 'agent' fixture")
     else:
         touched_paths = _extract_js_string_list(agent_block, "touched_paths")
         if not touched_paths:
             touched_paths = re.findall(r"(?:^|\\n)\s*[AMDR]\s+([^\s\\'\"]+)", agent_block)
         if not touched_paths:
-            errors.append("site/site.js: agent fixture missing captured paths")
+            errors.append(f"{fixtures_source}: agent fixture missing captured paths")
         fixture_scopes = _extract_js_string_list(agent_block, "scope")
         for path in touched_paths:
             if fixture_scopes and not any(_glob_matches(path, glob) for glob in fixture_scopes):
                 errors.append(
-                    f"site/site.js: agent fixture touched path {path!r} is outside declared scope {fixture_scopes}"
+                    f"{fixtures_source}: agent fixture touched path {path!r} is outside declared scope {fixture_scopes}"
                 )
         diff_scope_match = re.search(r"scope:\s*([^\s),'\"]+)", agent_block)
         if not diff_scope_match:
-            errors.append("site/site.js: agent fixture diff missing scope glob")
+            errors.append(f"{fixtures_source}: agent fixture diff missing scope glob")
         else:
             diff_glob = diff_scope_match.group(1)
             for path in touched_paths:
                 if not _glob_matches(path, diff_glob):
                     errors.append(
-                        f"site/site.js: agent fixture diff scope {diff_glob!r} does not match touched path {path!r}"
+                        f"{fixtures_source}: agent fixture diff scope {diff_glob!r} does not match touched path {path!r}"
                     )
 
     agent_show_block = _extract_js_object(fixtures_block, r"""['"]agent-show['"]\s*:""")
@@ -917,7 +1356,7 @@ def audit_cli_fixtures_and_scopes(site_dir: Path) -> list[str]:
         for path in touched_paths or ["charts/Sales.tsx"]:
             if show_scopes and not any(_glob_matches(path, glob) for glob in show_scopes):
                 errors.append(
-                    f"site/site.js: agent-show fixture scope {show_scopes} does not match touched path {path!r}"
+                    f"{fixtures_source}: agent-show fixture scope {show_scopes} does not match touched path {path!r}"
                 )
 
     try_parser = _TryCommandsParser()
@@ -975,7 +1414,7 @@ def audit_cli_fixtures_and_scopes(site_dir: Path) -> list[str]:
     return errors
 
 
-class _TrySandboxParser(HTMLParser):
+class _CliSandboxParityParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.buttons: dict[str, dict[str, str]] = {}
@@ -1004,7 +1443,18 @@ class _TrySandboxParser(HTMLParser):
 
 
 def _extract_cli_fixtures(site_js_path: Path) -> tuple[dict[str, Any] | None, list[str]]:
-    """Extract `cliFixtures` from site/site.js using Node.js vm without browser globals."""
+    """Load `cliFixtures` from site/cli-fixtures.json when injected, or extract inline from site/site.js."""
+    site_js_text = site_js_path.read_text(encoding="utf-8")
+    fixtures_json_path = site_js_path.parent / "cli-fixtures.json"
+    if "/*__CLI_FIXTURES__*/ {}" in site_js_text and fixtures_json_path.is_file():
+        try:
+            parsed = json.loads(fixtures_json_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            return None, [f"site/cli-fixtures.json: invalid JSON ({exc})"]
+        if not isinstance(parsed, dict):
+            return None, ["site/cli-fixtures.json: cliFixtures must be an object"]
+        return parsed, []
+
     node_extract = """
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -1269,9 +1719,9 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
                 f"{git_path}: expected `refs/ord/parked/` namespace definition for git-* fixtures"
             )
 
-    # 2. Parse site/try.html and site/site.js.
+    # 2. Parse site/try.html and site/cli-fixtures.json (or inline site/site.js).
     try_html_text = try_path.read_text(encoding="utf-8")
-    try_parser = _TrySandboxParser()
+    try_parser = _CliSandboxParityParser()
     try_parser.feed(try_html_text)
     try_parser.close()
 
@@ -1283,18 +1733,26 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
     # 3. Verify every data-cmd button has a matching fixture.
     for cmd in try_parser.buttons:
         if cmd not in fixtures:
-            errors.append(f"site/try.html: data-cmd={cmd!r} has no matching fixture in site/site.js")
+            errors.append(f"site/try.html: data-cmd={cmd!r} has no matching fixture in site/cli-fixtures.json")
 
     # 4. Validate initial JSON block in site/try.html.
     initial_json_text = "".join(try_parser.initial_json_parts).strip()
     if not initial_json_text:
         errors.append("site/try.html: missing initial JSON block inside #cmd-json-output")
     else:
-        try:
-            initial_payload = json.loads(initial_json_text)
-        except json.JSONDecodeError as exc:
-            errors.append(f"site/try.html: #cmd-json-output is not valid JSON ({exc})")
+        initial_payload: Any = None
+        if initial_json_text == "{{try_init_json}}":
+            init_fx = fixtures.get("init")
+            if isinstance(init_fx, dict):
+                initial_payload = init_fx.get("json")
+            else:
+                errors.append("site/cli-fixtures.json: missing 'init' fixture for {{try_init_json}}")
         else:
+            try:
+                initial_payload = json.loads(initial_json_text)
+            except json.JSONDecodeError as exc:
+                errors.append(f"site/try.html: #cmd-json-output is not valid JSON ({exc})")
+        if initial_payload is not None:
             if not isinstance(initial_payload, dict):
                 errors.append("site/try.html: #cmd-json-output must be a JSON object")
             else:
@@ -1589,6 +2047,7 @@ def run_audit(
         "docs_links": audit_docs_links(site_dir, summary_md),
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
+        "try_cli_sandbox": audit_try_cli_sandbox(site_dir, repo_root),
         "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
         "cli_fixtures_and_scopes": audit_cli_fixtures_and_scopes(site_dir),
         "build_and_worker": audit_build_and_worker(site_dir),
