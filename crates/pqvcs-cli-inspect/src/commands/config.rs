@@ -30,7 +30,9 @@ use crate::repo::{
 };
 use crate::term::Style;
 
+mod prefs_cache;
 mod validate;
+use prefs_cache::{load_global_preferences, load_local_preferences};
 use validate::validate_pref_value;
 
 /// Subcommands of `ord config`.
@@ -468,8 +470,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let style = ctx.presentation().style();
     match scope {
         ConfigScope::Global => {
-            let global_path = global_preferences_path()?;
-            let prefs = read_preferences_if_exists(&global_path)?;
+            let prefs = load_global_preferences(ctx)?;
             if ctx.is_json() {
                 json::print_success_stream(ctx, "config list", |w| {
                     w.object(|obj| {
@@ -500,7 +501,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
         ConfigScope::Local => {
             let repo = ctx.open_repo_without_oplog_check(LockMode::Read)?;
             let cfg = repo.config();
-            let local_prefs = read_preferences_if_exists(&local_preferences_path(repo.dir()))?;
+            let local_prefs = load_local_preferences(ctx, repo.dir())?;
             if ctx.is_json() {
                 json::print_success_stream(ctx, "config list", |w| {
                     w.object(|obj| {
@@ -597,8 +598,7 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
     let pref_key = PrefKey::parse(&args.key)?;
     let (value, active_scope) = match scope {
         ConfigScope::Global => {
-            let global_path = global_preferences_path()?;
-            let prefs = read_preferences_if_exists(&global_path)?;
+            let prefs = load_global_preferences(ctx)?;
             let value = prefs
                 .get(&pref_key)
                 .ok_or_else(|| bad(&args.key, "not set"))?
@@ -607,7 +607,7 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         ConfigScope::Local => {
             let repo_dir = ctx.discover_repo_dir()?.ok_or(CliError::NoRepository)?;
-            let prefs = read_preferences_if_exists(&local_preferences_path(&repo_dir))?;
+            let prefs = load_local_preferences(ctx, &repo_dir)?;
             let value = prefs
                 .get(&pref_key)
                 .ok_or_else(|| bad(&args.key, "not set"))?

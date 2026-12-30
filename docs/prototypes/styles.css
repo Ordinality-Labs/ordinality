@@ -4,14 +4,12 @@
 
 @import "./tokens.css";
 
-*,
-*::before,
-*::after {
+*, *::before, *::after {
   box-sizing: border-box;
 }
 
-html {
-  scroll-padding-top: 56px;
+:root {
+  --sticky-header-scroll-padding: 100px;
 }
 
 html.cli-drawer-open {
@@ -22,8 +20,7 @@ html.cli-drawer-open .app-shell {
   padding-bottom: 296px;
 }
 
-html,
-body {
+html, body {
   margin: 0;
   padding: 0;
   background-color: var(--canvas);
@@ -70,6 +67,7 @@ pre,
   flex-direction: column;
   width: 100%;
   overflow-x: hidden;
+  container-type: inline-size;
 }
 
 /* ── Top Navigation Bar (min 48px) ─────────────────────────────────────── */

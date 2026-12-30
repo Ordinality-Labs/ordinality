@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import threading
 
 from playwright.sync_api import sync_playwright
 
@@ -48,8 +51,9 @@ def _check_reverse_tab_obscuration(
     )
 
     assert meta["hasClass"], f"{rel_path}: expected html.has-sticky-header class"
-    assert meta["scrollPaddingTop"] == "80px", (
-        f"{rel_path} @ {width}x{height}: expected scroll-padding-top 80px, got {meta['scrollPaddingTop']}"
+    expected_scroll_padding = "80px" if expect_sticky else "0px"
+    assert meta["scrollPaddingTop"] == expected_scroll_padding, (
+        f"{rel_path} @ {width}x{height}: expected scroll-padding-top {expected_scroll_padding}, got {meta['scrollPaddingTop']}"
     )
     expected_position = "sticky" if expect_sticky else "static"
     assert meta["headerPosition"] == expected_position, (
@@ -447,28 +451,177 @@ def _check_tryit_install_pre_keyboard(
         page.close()
 
 
-def _check_non_sticky_pages_unaffected(browser, port: int) -> None:
-    expected_padding = {
-        "index.html": "56px",
+@contextmanager
+def _serve_site_try_page():
+    repo_root = Path(__file__).resolve().parents[2]
+    site_dir = repo_root / "site"
+    prototypes_dir = Path(__file__).resolve().parent
+
+    nav_items = [
+        ("/how-it-works/", "How it works"),
+        ("/try/", "Try it"),
+        ("/docs/", "Docs"),
+        ("/workbench/", "Workbench"),
+    ]
+    nav_html = "\n".join(
+        f'<li><a href="{href}"{" aria-current=\"page\"" if href == "/try/" else ""}>{label}</a></li>'
+        for href, label in nav_items
+    )
+    layout_html = (site_dir / "layout.html").read_text(encoding="utf-8")
+    try_main = (
+        (site_dir / "try.html")
+        .read_text(encoding="utf-8")
+        .replace("{{repo}}", "https://github.com/Ordinality-Labs/ordinality")
+        .replace("{{docs}}", "https://ordinality-labs.github.io/ordinality")
+        .replace("{{walkthrough}}", "https://ordinality-labs.github.io/ordinality/prototypes/")
+    )
+    try_html = (
+        layout_html.replace("{{id}}", "try")
+        .replace("{{nav}}", nav_html)
+        .replace("{{title}}", "Try Ordinality")
+        .replace("{{description}}", "Try Ordinality")
+        .replace("{{path}}", "/try/")
+        .replace("{{origin}}", "https://ordinality.dev")
+        .replace("{{repo}}", "https://github.com/Ordinality-Labs/ordinality")
+        .replace("{{main}}", try_main)
+    )
+    routes: dict[str, tuple[str, bytes]] = {
+        "/try/": ("text/html; charset=utf-8", try_html.encode("utf-8")),
+        "/assets/tokens.css": ("text/css; charset=utf-8", (prototypes_dir / "tokens.css").read_bytes()),
+        "/assets/site.css": ("text/css; charset=utf-8", (site_dir / "site.css").read_bytes()),
+        "/assets/site.js": ("text/javascript; charset=utf-8", (site_dir / "site.js").read_bytes()),
+        "/assets/ordinality-icon.svg": ("image/svg+xml", (site_dir / "ordinality-icon.svg").read_bytes()),
     }
-    for rel_path, expected_scroll_padding in expected_padding.items():
-        page = browser.new_page(viewport={"width": 1280, "height": 720})
-        page.goto(f"http://127.0.0.1:{port}/{rel_path}", wait_until="domcontentloaded")
+
+    class _SiteHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            path = self.path.split("?", 1)[0]
+            if path in routes:
+                ctype, body = routes[path]
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _SiteHandler)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield port
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5.0)
+
+
+def _check_workbench_sticky_header(browser, port: int) -> None:
+    cases = (
+        (1280, 720, "100px", "sticky"),
+        (1280, 400, "0px", "static"),
+        (800, 600, "0px", "static"),
+    )
+    for width, height, expected_padding, expected_position in cases:
+        page = browser.new_page(viewport={"width": width, "height": height})
+        page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="domcontentloaded")
         info = page.evaluate(
-            """() => ({
-                hasClass: document.documentElement.classList.contains('has-sticky-header'),
-                offsetVar: document.documentElement.style.getPropertyValue('--sticky-header-offset').trim(),
-                scrollPaddingTop: window.getComputedStyle(document.documentElement).scrollPaddingTop,
-            })"""
+            """() => {
+                const html = document.documentElement;
+                const hdr = document.querySelector('.unified-header');
+                const hs = hdr ? window.getComputedStyle(hdr) : null;
+                const htmlStyle = window.getComputedStyle(html);
+                return {
+                    hasClass: html.classList.contains('has-sticky-header'),
+                    offsetVar: html.style.getPropertyValue('--sticky-header-offset').trim(),
+                    scrollPaddingTop: htmlStyle.scrollPaddingTop,
+                    scrollbarGutter: htmlStyle.scrollbarGutter,
+                    headerPosition: hs ? hs.position : null,
+                };
+            }"""
         )
-        assert not info["hasClass"], f"{rel_path}: must not opt into has-sticky-header"
+        assert info["hasClass"], f"index.html @ {width}x{height}: expected has-sticky-header class"
         assert info["offsetVar"] == "", (
-            f"{rel_path}: must not set --sticky-header-offset, got {info['offsetVar']!r}"
+            f"index.html @ {width}x{height}: must not set --sticky-header-offset, got {info['offsetVar']!r}"
         )
-        assert info["scrollPaddingTop"] == expected_scroll_padding, (
-            f"{rel_path}: expected scroll-padding-top {expected_scroll_padding}, got {info['scrollPaddingTop']}"
+        assert info["scrollPaddingTop"] == expected_padding, (
+            f"index.html @ {width}x{height}: expected scroll-padding-top {expected_padding}, got {info['scrollPaddingTop']}"
+        )
+        assert info["headerPosition"] == expected_position, (
+            f"index.html @ {width}x{height}: expected .unified-header position {expected_position}, got {info['headerPosition']}"
+        )
+        assert info["scrollbarGutter"] == "stable", (
+            f"index.html @ {width}x{height}: expected scrollbar-gutter stable, got {info['scrollbarGutter']}"
         )
         page.close()
+
+
+def _check_site_masthead_scroll_padding_and_unstick(
+    browser,
+    screenshots_dir: Path | None = None,
+) -> None:
+    with _serve_site_try_page() as site_port:
+        # 1. /try/#commands at 375x812 must clear the two-row sticky .masthead
+        page = browser.new_page(viewport={"width": 375, "height": 812})
+        page.goto(f"http://127.0.0.1:{site_port}/try/#commands", wait_until="load")
+        page.wait_for_timeout(100)
+        mobile_info = page.evaluate(
+            """() => {
+                const html = document.documentElement;
+                const hdr = document.querySelector('.masthead');
+                const target = document.getElementById('commands');
+                const hr = hdr.getBoundingClientRect();
+                const tr = target.getBoundingClientRect();
+                return {
+                    hasClass: html.classList.contains('has-sticky-header'),
+                    scrollPaddingTop: window.getComputedStyle(html).scrollPaddingTop,
+                    headerPosition: window.getComputedStyle(hdr).position,
+                    headerBottom: hr.bottom,
+                    targetTop: tr.top,
+                };
+            }"""
+        )
+        assert mobile_info["hasClass"], "/try/#commands @ 375x812: expected has-sticky-header"
+        assert mobile_info["scrollPaddingTop"] == "120px", (
+            f"/try/#commands @ 375x812: expected scroll-padding-top 120px, got {mobile_info}"
+        )
+        assert mobile_info["headerPosition"] == "sticky", (
+            f"/try/#commands @ 375x812: expected sticky .masthead, got {mobile_info}"
+        )
+        assert mobile_info["targetTop"] >= mobile_info["headerBottom"], (
+            f"/try/#commands @ 375x812: #commands overlapped by .masthead: {mobile_info}"
+        )
+        if screenshots_dir is not None:
+            page.screenshot(path=str(screenshots_dir / "site-try-commands-375x812.png"))
+        page.close()
+
+        # 2. Short viewports (<= 400px height) must unstick .masthead and reset scroll-padding-top
+        for width, height in ((1280, 400), (375, 400)):
+            short_page = browser.new_page(viewport={"width": width, "height": height})
+            short_page.goto(f"http://127.0.0.1:{site_port}/try/", wait_until="load")
+            short_info = short_page.evaluate(
+                """() => {
+                    const html = document.documentElement;
+                    const hdr = document.querySelector('.masthead');
+                    return {
+                        scrollPaddingTop: window.getComputedStyle(html).scrollPaddingTop,
+                        headerPosition: window.getComputedStyle(hdr).position,
+                    };
+                }"""
+            )
+            assert short_info["headerPosition"] == "static", (
+                f"/try/ @ {width}x{height}: expected static .masthead, got {short_info}"
+            )
+            assert short_info["scrollPaddingTop"] == "0px", (
+                f"/try/ @ {width}x{height}: expected scroll-padding-top 0px, got {short_info}"
+            )
+            short_page.close()
 
 
 def run_verification(screenshots_dir: Path | None = None) -> None:
@@ -504,8 +657,11 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             _check_tryit_install_pre_keyboard(browser, port, screenshots_dir)
             print("PASS TryIt.html @ 320x640 & 375x812: pre.ord-pre Tab focus, :focus-visible ring, and ArrowRight scroll verified")
 
-            _check_non_sticky_pages_unaffected(browser, port)
-            print("PASS index.html: unaffected (no has-sticky-header / --sticky-header-offset)")
+            _check_workbench_sticky_header(browser, port)
+            print("PASS index.html: sticky-header scroll-padding (100px desktop, 0px @ <=960px & <=400px height) and .unified-header unstick verified")
+
+            _check_site_masthead_scroll_padding_and_unstick(browser, screenshots_dir)
+            print("PASS site /try/#commands @ 375x812 clears .masthead (120px) and .masthead unsticks at <=400px height")
 
             browser.close()
 
