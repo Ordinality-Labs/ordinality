@@ -6,14 +6,14 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::chunk::ChunkerParams;
-#[cfg(test)]
-use pqvcs_kernel::chunk::CHUNK_THRESHOLD;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, EntryKind, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
+#[cfg(test)]
+use pqvcs_kernel::{chunk::CHUNK_THRESHOLD, record::op_type};
 
 use crate::wc::ignore::{ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings_for_added, NameFolding};
@@ -32,11 +32,10 @@ use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::tree::TreeAttrSummary;
 use pqvcs_cli_core::wc::GitWcRules;
-#[cfg(test)]
-use pqvcs_kernel::record::op_type;
 
 mod api;
 mod commit;
+mod dir_fd;
 mod helpers;
 mod meta;
 mod old_tree;
