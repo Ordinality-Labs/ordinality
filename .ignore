@@ -77,15 +77,15 @@ crates/pqvcs-nextest-adapter-common/
 crates/pqvcs-m8-production-adapter/
 crates/pqvcs-m8-production-service/
 crates/pqvcs-test-git-shim/
+crates/pqvcs-build-firewall/
+crates/pqvcs-primitive-boundary/
 crates/pqvcs-server-governance/
 crates/pqvcs-server-admission/
 crates/pqvcs-server-hosted-lifecycle/
 crates/pqvcs-server-ops-workflows/
-crates/pqvcs-build-firewall/
 crates/pqvcs-server-proofs-aux/
 crates/pqvcs-server-hosted-types/
 crates/pqvcs-server-concealment/
-crates/pqvcs-primitive-boundary/
 crates/pqvcs-sign-assets/
 crates/pqvcs-server-ops/
 crates/pqvcs-server-proofs/
