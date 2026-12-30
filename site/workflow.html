@@ -10,9 +10,9 @@
   <div class="panel workflow-sandbox" id="workflow-sandbox">
     <div class="sandbox-topbar">
       <div class="sandbox-tabs" role="tablist" aria-label="Sandbox views" data-sandbox-tabs="workflow">
-        <button type="button" role="tab" id="wf-tab-wc" data-wf-view="working-copy" data-wf-href="/workbench/#working-copy" aria-selected="false" tabindex="-1">Working Copy</button>
-        <button type="button" role="tab" id="wf-tab-al" data-wf-view="action-log" data-wf-href="/workbench/#action-log" aria-selected="true" tabindex="0">Action Log</button>
-        <button type="button" role="tab" id="wf-tab-op" data-wf-view="offline-proofs" data-wf-href="/workbench/#offline-proofs" aria-selected="false" tabindex="-1">Offline Proofs</button>
+        <button type="button" role="tab" id="wf-tab-wc" data-wf-view="working-copy" data-wf-href="/workbench/#working-copy" aria-selected="false" aria-controls="wf-lens-panel" tabindex="-1">Working Copy</button>
+        <button type="button" role="tab" id="wf-tab-al" data-wf-view="action-log" data-wf-href="/workbench/#action-log" aria-selected="true" aria-controls="wf-lens-panel" tabindex="0">Action Log</button>
+        <button type="button" role="tab" id="wf-tab-op" data-wf-view="offline-proofs" data-wf-href="/workbench/#offline-proofs" aria-selected="false" aria-controls="wf-lens-panel" tabindex="-1">Offline Proofs</button>
       </div>
       <a class="sandbox-open-link" id="wf-open-full" href="/workbench/#action-log">Open full view <span aria-hidden="true">&#8599;</span></a>
     </div>
@@ -105,7 +105,7 @@
           </svg>
           <p class="sales-note" id="wf-sales-note" aria-live="polite" hidden></p>
         </div>
-        <div class="sandbox-lens-panel" id="wf-lens-panel" hidden></div>
+        <div class="sandbox-lens-panel" role="tabpanel" id="wf-lens-panel" aria-labelledby="wf-tab-al" hidden></div>
         <div class="sandbox-cli" id="wf-cli-output" aria-live="polite" aria-atomic="true">
           <div class="cli-cmd">$ ord undo --run 8f2a --dry-run</div>
           <div>Reverts: <span class="cli-val">charts/Sales.tsx</span></div>
