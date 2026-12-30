@@ -559,12 +559,7 @@
   display: none;
 }
 
-/* Card Header Wrap & View Context Sub-Bar (moved from baselined stylesheets) */
-.card-header {
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
+/* View Context Sub-Bar */
 .view-context-bar {
   display: flex;
   align-items: center;
@@ -590,10 +585,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.view-ws-context {
-  line-height: 16px;
 }
 
 @media (max-width: 960px) {
