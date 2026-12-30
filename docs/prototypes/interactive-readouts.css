@@ -437,8 +437,3 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
-
-.card-header {
-  flex-wrap: wrap;
-  min-width: 0;
-}
