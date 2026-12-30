@@ -795,12 +795,8 @@ body {
     max-width: 100%;
   }
 
-  .left-rail,
-  .center-stream,
-  .right-inspector,
-  #view-action-log .left-rail,
-  #view-action-log .center-stream,
-  #view-action-log .right-inspector {
+  .left-rail, .center-stream, .right-inspector,
+  #view-action-log .left-rail, #view-action-log .center-stream, #view-action-log .right-inspector {
     padding: var(--space-3);
   }
 

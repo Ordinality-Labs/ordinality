@@ -3580,8 +3580,7 @@ input[type="range"].timeline-scrubber {
 }
 
 input[type="range"].timeline-scrubber::-webkit-slider-runnable-track {
-  height: 2px;
-  background: var(--track-bg);
+  height: 2px; background: var(--track-bg);
 }
 
 input[type="range"].timeline-scrubber::-webkit-slider-thumb {
@@ -3597,8 +3596,7 @@ input[type="range"].timeline-scrubber::-webkit-slider-thumb {
 }
 
 input[type="range"].timeline-scrubber::-moz-range-track {
-  height: 2px;
-  background: var(--track-bg);
+  height: 2px; background: var(--track-bg);
 }
 
 input[type="range"].timeline-scrubber::-moz-range-thumb {
