@@ -1,14 +1,5 @@
-//! M7 hosted transport substrate.
-//!
-//! The crate deliberately uses a small synchronous socket protocol.  The wire
-//! records are length-prefixed, bounded, canonical and independent of HTTP so
-//! the same authenticated exchange can be used by the client and operator
-//! processes.  A service adapter can sit behind [`ServiceListener`] without
-//! taking a dependency on a database or on a runtime.
-//!
-//! This is the frame, challenge, chunk, deadline and cancellation substrate
-//! for qualification. It is not the TLS 1.3 HTTPS reference transport in the
-//! M7 design and must not be presented as a production encrypted endpoint.
+//! M7 hosted transport substrate: length-prefixed, bounded, canonical synchronous socket protocol
+//! (not the TLS 1.3 HTTPS reference transport; must not be presented as a production encrypted endpoint).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -28,16 +19,13 @@ mod wire_codec;
 
 #[cfg(test)]
 pub(crate) use crate::accept_poll::serve_accept_loop;
-pub use crate::accept_poll::CancellationToken;
-pub(crate) use crate::accept_poll::{
-    serve_accept_loop_with_reactor, ParkedSession, WorkItem, WorkerOutcome,
+pub use crate::accept_poll::{
+    serve_accept_loop_with_reactor, CancellationToken, ParkedSession, WorkItem, WorkerOutcome,
 };
-pub(crate) use crate::client::{
-    client_framed_exchange_retryable, ConnectionPool, ExchangeFailure, PooledEntry,
-};
+pub(crate) use crate::client::{client_framed_exchange_retryable, ExchangeFailure};
 pub use crate::client::{
-    AuthenticatedClient, ClientPoolConfig, HostedTransport, KeepAliveConfig, OperatorClient,
-    OperatorTransport,
+    AuthenticatedClient, ClientPoolConfig, ConnectionPool, HostedTransport, KeepAliveConfig,
+    OperatorClient, OperatorTransport, PooledEntry,
 };
 pub(crate) use crate::framing::descriptor_from_bytes;
 #[cfg(test)]
@@ -105,7 +93,7 @@ pub const DEFAULT_SERVER_MAX_REQUESTS: usize = 256;
 /// Default maximum total lifetime of one persistent server connection.
 pub const DEFAULT_SERVER_MAX_LIFETIME: Duration = Duration::from_secs(60);
 /// Default maximum number of idle keep-alive connections parked in the server reactor.
-pub(crate) const DEFAULT_SERVER_MAX_IDLE_CONNECTIONS: usize = 256;
+pub const DEFAULT_SERVER_MAX_IDLE_CONNECTIONS: usize = 256;
 /// Default maximum number of idle connections retained per client pool.
 pub const DEFAULT_CLIENT_MAX_IDLE: usize = 8;
 /// Default client-side idle TTL for pooled connections (shorter than server idle timeout).

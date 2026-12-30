@@ -365,6 +365,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "docs/onramp/README.md": ("test_preview_release",),
     "examples/ci/sign-release.yml": ("test_preview_release",),
     "examples/ci/verify-proofs.yml": ("test_preview_release",),
+    "examples/ci/verify-provenance.yml": ("test_ci_scope_action_cold", "test_cli_docs_coverage"),
     ".cargo/config.toml": ("test_githooks_launcher_env", "test_preview_release"),
     ".cargo/linux-x86_64-linker.sh": ("test_githooks_launcher_env",),
     "Cargo.toml": (
@@ -514,6 +515,7 @@ PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (".github/workflows/", ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys", "test_workflow_defender_shell")),
     (".githooks/", (*GITHOOKS_MODULES, "test_githooks_zero_diff")),
     ("actions/export-gha-cache-env/", ("test_gha_sccache_and_scoped_caches", "test_workflow_cache_keys")),
+    ("actions/verify-provenance/", ("test_ci_scope_action_cold", "test_cli_docs_coverage")),
     ("crates/pqvcs-cli/src/cli/", ("test_cli_docs_coverage", "test_cli_docs_drift")),
     ("crates/pqvcs-cli/src/commands/", ("test_cli_docs_coverage", "test_cli_docs_drift")),
     ("deploy/appliance/", ("test_ci_runner",)),

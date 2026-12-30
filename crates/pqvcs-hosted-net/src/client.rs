@@ -87,14 +87,17 @@ impl ClientPoolConfig {
     }
 }
 
-pub(crate) struct PooledEntry<T> {
-    pub(crate) conn: T,
+/// A pooled client connection together with its creation and last-use timestamps.
+pub struct PooledEntry<T> {
+    /// Underlying pooled connection.
+    pub conn: T,
     pub(crate) created_at: Instant,
     pub(crate) last_used: Instant,
 }
 
 impl<T> PooledEntry<T> {
-    pub(crate) fn new(conn: T, now: Instant) -> Self {
+    /// Wraps a newly established connection with `now` as both creation and last-use time.
+    pub fn new(conn: T, now: Instant) -> Self {
         Self {
             conn,
             created_at: now,
@@ -108,7 +111,8 @@ impl<T> PooledEntry<T> {
     }
 }
 
-pub(crate) struct ConnectionPool<T> {
+/// Bounded LIFO idle connection pool with idle TTL and max-age eviction.
+pub struct ConnectionPool<T> {
     config: ClientPoolConfig,
     idle: VecDeque<PooledEntry<T>>,
 }
@@ -123,7 +127,8 @@ impl<T> fmt::Debug for ConnectionPool<T> {
 }
 
 impl<T> ConnectionPool<T> {
-    pub(crate) fn new(config: ClientPoolConfig) -> Self {
+    /// Creates a new bounded idle connection pool using `config`.
+    pub fn new(config: ClientPoolConfig) -> Self {
         Self {
             config,
             idle: VecDeque::with_capacity(config.max_idle.min(16)),
@@ -135,7 +140,8 @@ impl<T> ConnectionPool<T> {
         self.idle.retain(|entry| !entry.is_expired(config, now));
     }
 
-    pub(crate) fn checkout(&mut self, now: Instant) -> Option<PooledEntry<T>> {
+    /// Checks out the most recently used non-expired connection, if any.
+    pub fn checkout(&mut self, now: Instant) -> Option<PooledEntry<T>> {
         if self.config.max_idle == 0 {
             self.idle.clear();
             return None;
@@ -145,7 +151,8 @@ impl<T> ConnectionPool<T> {
         self.idle.pop_back()
     }
 
-    pub(crate) fn checkin(&mut self, mut entry: PooledEntry<T>, now: Instant) {
+    /// Returns a reusable connection to the pool unless it has exceeded `max_age`.
+    pub fn checkin(&mut self, mut entry: PooledEntry<T>, now: Instant) {
         if self.config.max_idle == 0 {
             return;
         }
