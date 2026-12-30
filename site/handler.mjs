@@ -31,6 +31,7 @@ export function createHandler(data) {
       const [type, payload] = found ? data[assetKey] : data['/404.html'];
       headers.set('Content-Type', type);
       headers.set('Cache-Control', 'no-cache');
+      if (!found) headers.set('X-Robots-Tag', 'noindex');
       const body = head ? null : new Response(Uint8Array.from(atob(payload), ch => ch.charCodeAt(0)))
         .body.pipeThrough(new DecompressionStream('gzip'));
       return new Response(body, { status: found ? 200 : 404, headers });

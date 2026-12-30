@@ -54,6 +54,11 @@ for (const [path, expectedType, isHtml] of expectedRoutes) {
     'no-cache',
     `GET ${path}: expected Cache-Control: no-cache`
   );
+  assert.equal(
+    getRes.headers.get('X-Robots-Tag'),
+    null,
+    `GET ${path}: unexpected X-Robots-Tag header`
+  );
 
   const bytes = new Uint8Array(await getRes.arrayBuffer());
   assert.ok(bytes.byteLength > 0, `GET ${path}: expected non-empty body`);
@@ -62,12 +67,21 @@ for (const [path, expectedType, isHtml] of expectedRoutes) {
     const html = new TextDecoder().decode(bytes);
     assert.match(html, /<!doctype html>/i, `GET ${path}: missing <!doctype html>`);
     assert.ok(!/\{\{\w+\}\}/.test(html), `GET ${path}: unresolved template placeholder found`);
+    assert.ok(
+      html.includes(`<link rel="canonical" href="${origin}${path}">`),
+      `GET ${path}: missing canonical link`
+    );
+    assert.ok(
+      !html.includes('<meta name="robots" content="noindex">'),
+      `GET ${path}: unexpected noindex robots meta tag`
+    );
   }
 
   const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }));
   assert.equal(headRes.status, 200, `HEAD ${path}: expected 200`);
   assertSecurityHeaders(headRes, `HEAD ${path}`);
   assert.equal(headRes.headers.get('Content-Type'), expectedType, `HEAD ${path}: unexpected Content-Type`);
+  assert.equal(headRes.headers.get('X-Robots-Tag'), null, `HEAD ${path}: unexpected X-Robots-Tag header`);
   const headBytes = new Uint8Array(await headRes.arrayBuffer());
   assert.equal(headBytes.byteLength, 0, `HEAD ${path}: expected empty body`);
 }
@@ -91,9 +105,36 @@ for (const [fromPath, expectedLocation] of expectedRedirects) {
   );
 }
 
-const notFoundRes = await worker.fetch(new Request(`${origin}/no-such-route`, { method: 'GET' }));
-assert.equal(notFoundRes.status, 404, 'GET /no-such-route: expected 404');
-assertSecurityHeaders(notFoundRes, 'GET /no-such-route');
+for (const notFoundPath of ['/no-such-route', '/404.html']) {
+  const notFoundRes = await worker.fetch(new Request(`${origin}${notFoundPath}`, { method: 'GET' }));
+  assert.equal(notFoundRes.status, 404, `GET ${notFoundPath}: expected 404`);
+  assertSecurityHeaders(notFoundRes, `GET ${notFoundPath}`);
+  assert.equal(
+    notFoundRes.headers.get('X-Robots-Tag'),
+    'noindex',
+    `GET ${notFoundPath}: expected X-Robots-Tag: noindex`
+  );
+  const notFoundHtml = await notFoundRes.text();
+  assert.ok(!/\{\{\w+\}\}/.test(notFoundHtml), `GET ${notFoundPath}: unresolved template placeholder found`);
+  assert.ok(
+    notFoundHtml.includes('<meta name="robots" content="noindex">'),
+    `GET ${notFoundPath}: missing noindex robots meta tag`
+  );
+  assert.ok(!notFoundHtml.includes('rel="canonical"'), `GET ${notFoundPath}: must not emit rel="canonical"`);
+  assert.ok(!notFoundHtml.includes('og:'), `GET ${notFoundPath}: must not emit og: tags`);
+  assert.ok(!notFoundHtml.includes('twitter:'), `GET ${notFoundPath}: must not emit twitter: tags`);
+}
+
+const notFoundHeadRes = await worker.fetch(new Request(`${origin}/no-such-route`, { method: 'HEAD' }));
+assert.equal(notFoundHeadRes.status, 404, 'HEAD /no-such-route: expected 404');
+assertSecurityHeaders(notFoundHeadRes, 'HEAD /no-such-route');
+assert.equal(
+  notFoundHeadRes.headers.get('X-Robots-Tag'),
+  'noindex',
+  'HEAD /no-such-route: expected X-Robots-Tag: noindex'
+);
+const notFoundHeadBytes = new Uint8Array(await notFoundHeadRes.arrayBuffer());
+assert.equal(notFoundHeadBytes.byteLength, 0, 'HEAD /no-such-route: expected empty body');
 
 const methodNotAllowedRes = await worker.fetch(new Request(`${origin}/`, { method: 'POST' }));
 assert.equal(methodNotAllowedRes.status, 405, 'POST /: expected 405');
