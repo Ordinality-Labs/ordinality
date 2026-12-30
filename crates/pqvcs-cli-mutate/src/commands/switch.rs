@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 
 use clap::Args;
-use pqvcs_cli_git::git::remotes::{set_branch_upstream, validate_upstream, ResolvedUpstream};
+use pqvcs_cli_git::git::remotes::{validate_upstream, ResolvedUpstream};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -20,7 +20,7 @@ use super::dry_run::{render_dry_run_preview, run_dry_run};
 use super::integrate::load_change;
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
-use super::switch_hooks::SwitchExportHooks;
+use super::switch_hooks::{apply_switch_upstream_tracking, SwitchExportHooks};
 use super::RunContext;
 use crate::bridge_context::DesiredHead;
 use crate::display::escape;
@@ -341,26 +341,7 @@ where
                 }
             }
         }
-        if let (Some(upstream), LocalHead::Attached(branch_bytes)) =
-            (&plan.upstream, &plan.next_head)
-        {
-            let branch_name = std::str::from_utf8(branch_bytes).map_err(|_| {
-                CliError::Branch(
-                    "branch name must be valid UTF-8 to configure upstream tracking".to_owned(),
-                )
-            })?;
-            match crate::git::config::find_and_read(&repo)? {
-                crate::git::config::FoundGitConfig::Ready(git, _) => {
-                    set_branch_upstream(&git, branch_name, upstream)?;
-                }
-                crate::git::config::FoundGitConfig::Unavailable(reason) => {
-                    return Err(CliError::Branch(format!(
-                        "cannot configure upstream tracking: Git is unavailable ({})",
-                        reason.0
-                    )));
-                }
-            }
-        }
+        apply_switch_upstream_tracking(&repo, &op, plan.upstream.as_ref(), &plan.next_head)?;
         let output = render_switch_output(cmd_name, &plan, &op, &tx_res.report, ctx.is_json());
         write_stdout(ctx, &output)
     })();
