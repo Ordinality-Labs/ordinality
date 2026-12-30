@@ -644,5 +644,5 @@ if command -v timeout >/dev/null 2>&1; then
     check 'e2e_run_eval_pair normalizes git_help, runs simple git directly, and detects launch failures' run_eval_pair_git_help_and_simple_git
 fi
 
-# shellcheck source=scripts/experiment-2/selftest-perf-postchecks.sh
-source scripts/experiment-2/selftest-perf-postchecks.sh
+# shellcheck source=scripts/experiment-2/selftest-perf-parallel.sh
+source scripts/experiment-2/selftest-perf-parallel.sh
