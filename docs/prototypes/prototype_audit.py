@@ -780,7 +780,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     ]
 
     for required_token in (
-        '<html lang="en">',
+        '<html lang="en"',
         "<header",
         '<nav aria-label="Primary"',
         '<main id="main-content" tabindex="-1">',
