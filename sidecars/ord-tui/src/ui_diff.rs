@@ -1,0 +1,456 @@
+//! Unified patch styling and bounded intraline emphasis for `Tab::Diff`.
+//!
+//! All untrusted patch lines are sanitized with [`sanitize_code_line`] before
+//! tokenization, span slicing, or widget construction.
+
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Paragraph, Wrap};
+
+use crate::sanitize::sanitize_code_line;
+
+/// Formats the active wrap or horizontal-scroll indicator for diff/blame pane titles.
+pub(crate) fn code_view_mode_indicator(wrap_code: bool, hscroll: u16) -> String {
+    if wrap_code {
+        " [Wrap]".to_owned()
+    } else if hscroll > 0 {
+        format!(" [Col +{hscroll}]")
+    } else {
+        String::new()
+    }
+}
+
+/// Builds a scrollable code [`Paragraph`] with either wrapping or horizontal panning.
+pub(crate) fn build_code_paragraph<'a>(
+    lines: Vec<Line<'a>>,
+    block: Block<'a>,
+    vscroll: u16,
+    hscroll: u16,
+    wrap_code: bool,
+) -> Paragraph<'a> {
+    let paragraph = Paragraph::new(lines).block(block);
+    if wrap_code {
+        paragraph.wrap(Wrap { trim: false }).scroll((vscroll, 0))
+    } else {
+        paragraph.scroll((vscroll, hscroll))
+    }
+}
+
+/// Maximum number of lines on either side of a paired `-`/`+` run eligible for
+/// intraline token emphasis (matches `pqvcs-cli-engine`).
+const MAX_INTRALINE_RUN_LINES: usize = 64;
+
+/// Maximum sanitized byte length of a line eligible for intraline token
+/// emphasis (matches `pqvcs-cli-engine`).
+const MAX_INTRALINE_LINE_BYTES: usize = 1024;
+
+/// Maximum DP cell budget (`old_mid.len() * new_mid.len()`) for token LCS
+/// matching after stripping common prefix/suffix tokens.
+const MAX_INTRALINE_LCS_CELLS: usize = 65_536;
+
+struct BufferedDiffLine {
+    body: String,
+    trailing_markers: Vec<String>,
+}
+
+fn file_header_style() -> Style {
+    Style::default()
+        .fg(Color::Yellow)
+        .add_modifier(Modifier::BOLD)
+}
+
+fn meta_header_style() -> Style {
+    Style::default()
+        .fg(Color::DarkGray)
+        .add_modifier(Modifier::DIM)
+}
+
+fn hunk_header_style() -> Style {
+    Style::default()
+        .fg(Color::Cyan)
+        .add_modifier(Modifier::BOLD)
+}
+
+fn no_newline_style() -> Style {
+    Style::default()
+        .fg(Color::DarkGray)
+        .add_modifier(Modifier::DIM | Modifier::ITALIC)
+}
+
+fn deleted_base_style() -> Style {
+    Style::default().fg(Color::Red)
+}
+
+fn deleted_emphasis_style() -> Style {
+    Style::default()
+        .fg(Color::Red)
+        .add_modifier(Modifier::REVERSED | Modifier::BOLD)
+}
+
+fn added_base_style() -> Style {
+    Style::default().fg(Color::Green)
+}
+
+fn added_emphasis_style() -> Style {
+    Style::default()
+        .fg(Color::Green)
+        .add_modifier(Modifier::REVERSED | Modifier::BOLD)
+}
+
+fn is_file_diff_header(line: &str) -> bool {
+    line.starts_with("diff --ord ")
+        || line.starts_with("diff --git ")
+        || line == "diff --ord"
+        || line == "diff --git"
+}
+
+fn is_meta_header(line: &str) -> bool {
+    line.starts_with("index ")
+        || line.starts_with("new file mode ")
+        || line.starts_with("deleted file mode ")
+        || line.starts_with("old mode ")
+        || line.starts_with("new mode ")
+        || line.starts_with("Binary files ")
+        || line.starts_with("similarity index ")
+        || line.starts_with("dissimilarity index ")
+        || line.starts_with("rename from ")
+        || line.starts_with("rename to ")
+        || line.starts_with("copy from ")
+        || line.starts_with("copy to ")
+}
+
+/// Returns the 0-based line indices of `@@` hunk headers in `patch`, clamped
+/// to `u16::MAX` for direct use with `Paragraph::scroll`.
+pub(crate) fn hunk_line_offsets(patch: &str) -> Vec<u16> {
+    patch
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("@@"))
+        .map(|(idx, _)| idx.min(usize::from(u16::MAX)) as u16)
+        .collect()
+}
+
+/// Converts a raw unified patch string into styled Ratatui [`Line`]s with
+/// distinct header styling, sanitized text, and bounded intraline emphasis on
+/// paired `-`/`+` runs.
+pub(crate) fn style_patch_lines(patch: &str) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    let mut in_hunk = false;
+    let mut deleted: Vec<BufferedDiffLine> = Vec::new();
+    let mut added: Vec<BufferedDiffLine> = Vec::new();
+
+    for line in patch.lines() {
+        if in_hunk && is_file_diff_header(line) {
+            flush_diff_run(&mut out, &mut deleted, &mut added);
+            in_hunk = false;
+        }
+
+        if !in_hunk {
+            if line.starts_with("@@") {
+                out.push(Line::from(Span::styled(
+                    sanitize_code_line(line).into_owned(),
+                    hunk_header_style(),
+                )));
+                in_hunk = true;
+            } else if is_file_diff_header(line)
+                || line.starts_with("---")
+                || line.starts_with("+++")
+            {
+                out.push(Line::from(Span::styled(
+                    sanitize_code_line(line).into_owned(),
+                    file_header_style(),
+                )));
+            } else if is_meta_header(line) {
+                out.push(Line::from(Span::styled(
+                    sanitize_code_line(line).into_owned(),
+                    meta_header_style(),
+                )));
+            } else if line.starts_with("\\ ") {
+                out.push(Line::from(Span::styled(
+                    sanitize_code_line(line).into_owned(),
+                    no_newline_style(),
+                )));
+            } else {
+                out.push(Line::from(Span::raw(sanitize_code_line(line).into_owned())));
+            }
+            continue;
+        }
+
+        if line.starts_with("@@") {
+            flush_diff_run(&mut out, &mut deleted, &mut added);
+            out.push(Line::from(Span::styled(
+                sanitize_code_line(line).into_owned(),
+                hunk_header_style(),
+            )));
+        } else if line.starts_with("\\ ") {
+            let sanitized = sanitize_code_line(line).into_owned();
+            if let Some(last) = added.last_mut() {
+                last.trailing_markers.push(sanitized);
+            } else if let Some(last) = deleted.last_mut() {
+                last.trailing_markers.push(sanitized);
+            } else {
+                out.push(Line::from(Span::styled(sanitized, no_newline_style())));
+            }
+        } else if let Some(rest) = line.strip_prefix('-') {
+            if !added.is_empty() {
+                flush_diff_run(&mut out, &mut deleted, &mut added);
+            }
+            deleted.push(BufferedDiffLine {
+                body: sanitize_code_line(rest).into_owned(),
+                trailing_markers: Vec::new(),
+            });
+        } else if let Some(rest) = line.strip_prefix('+') {
+            added.push(BufferedDiffLine {
+                body: sanitize_code_line(rest).into_owned(),
+                trailing_markers: Vec::new(),
+            });
+        } else {
+            flush_diff_run(&mut out, &mut deleted, &mut added);
+            out.push(Line::from(Span::raw(sanitize_code_line(line).into_owned())));
+        }
+    }
+
+    flush_diff_run(&mut out, &mut deleted, &mut added);
+    out
+}
+
+fn flush_diff_run(
+    out: &mut Vec<Line<'static>>,
+    deleted: &mut Vec<BufferedDiffLine>,
+    added: &mut Vec<BufferedDiffLine>,
+) {
+    if deleted.is_empty() && added.is_empty() {
+        return;
+    }
+
+    let can_pair = !deleted.is_empty()
+        && !added.is_empty()
+        && deleted.len() <= MAX_INTRALINE_RUN_LINES
+        && added.len() <= MAX_INTRALINE_RUN_LINES;
+
+    if !can_pair {
+        for item in deleted.drain(..) {
+            out.push(whole_line('-', &item.body, deleted_base_style()));
+            push_trailing_markers(out, item.trailing_markers);
+        }
+        for item in added.drain(..) {
+            out.push(whole_line('+', &item.body, added_base_style()));
+            push_trailing_markers(out, item.trailing_markers);
+        }
+        return;
+    }
+
+    let pair_count = deleted.len().min(added.len());
+    let mut paired_del = Vec::with_capacity(pair_count);
+    let mut paired_add = Vec::with_capacity(pair_count);
+
+    for (old_item, new_item) in deleted.iter().zip(added.iter()) {
+        if old_item.body.len() <= MAX_INTRALINE_LINE_BYTES
+            && new_item.body.len() <= MAX_INTRALINE_LINE_BYTES
+        {
+            let (del_line, add_line) = render_intraline_pair(&old_item.body, &new_item.body);
+            paired_del.push(del_line);
+            paired_add.push(add_line);
+        } else {
+            paired_del.push(whole_line('-', &old_item.body, deleted_base_style()));
+            paired_add.push(whole_line('+', &new_item.body, added_base_style()));
+        }
+    }
+
+    let mut paired_del_iter = paired_del.into_iter();
+    for item in deleted.drain(..) {
+        if let Some(rendered) = paired_del_iter.next() {
+            out.push(rendered);
+        } else {
+            out.push(whole_line('-', &item.body, deleted_base_style()));
+        }
+        push_trailing_markers(out, item.trailing_markers);
+    }
+
+    let mut paired_add_iter = paired_add.into_iter();
+    for item in added.drain(..) {
+        if let Some(rendered) = paired_add_iter.next() {
+            out.push(rendered);
+        } else {
+            out.push(whole_line('+', &item.body, added_base_style()));
+        }
+        push_trailing_markers(out, item.trailing_markers);
+    }
+}
+
+fn whole_line(prefix: char, sanitized_body: &str, style: Style) -> Line<'static> {
+    let mut full = String::with_capacity(1 + sanitized_body.len());
+    full.push(prefix);
+    full.push_str(sanitized_body);
+    Line::from(Span::styled(full, style))
+}
+
+fn push_trailing_markers(out: &mut Vec<Line<'static>>, markers: Vec<String>) {
+    for marker in markers {
+        out.push(Line::from(Span::styled(marker, no_newline_style())));
+    }
+}
+
+/// Splits an already-sanitized line body into word, whitespace, and single-char
+/// punctuation tokens whose concatenation equals `text`.
+fn tokenize_intraline(text: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut iter = text.char_indices().peekable();
+    while let Some((start, ch)) = iter.next() {
+        if ch.is_alphanumeric() || ch == '_' {
+            let mut end = start.saturating_add(ch.len_utf8());
+            while let Some(&(next_idx, next_ch)) = iter.peek() {
+                if next_ch.is_alphanumeric() || next_ch == '_' {
+                    end = next_idx.saturating_add(next_ch.len_utf8());
+                    iter.next();
+                } else {
+                    break;
+                }
+            }
+            if let Some(tok) = text.get(start..end) {
+                tokens.push(tok);
+            }
+        } else if ch.is_whitespace() {
+            let mut end = start.saturating_add(ch.len_utf8());
+            while let Some(&(next_idx, next_ch)) = iter.peek() {
+                if next_ch.is_whitespace() {
+                    end = next_idx.saturating_add(next_ch.len_utf8());
+                    iter.next();
+                } else {
+                    break;
+                }
+            }
+            if let Some(tok) = text.get(start..end) {
+                tokens.push(tok);
+            }
+        } else {
+            let end = start.saturating_add(ch.len_utf8());
+            if let Some(tok) = text.get(start..end) {
+                tokens.push(tok);
+            }
+        }
+    }
+    tokens
+}
+
+fn match_tokens(old_tokens: &[&str], new_tokens: &[&str]) -> (Vec<bool>, Vec<bool>) {
+    let old_len = old_tokens.len();
+    let new_len = new_tokens.len();
+    let mut old_matched = vec![false; old_len];
+    let mut new_matched = vec![false; new_len];
+
+    let mut prefix = 0;
+    while prefix < old_len && prefix < new_len && old_tokens[prefix] == new_tokens[prefix] {
+        old_matched[prefix] = true;
+        new_matched[prefix] = true;
+        prefix += 1;
+    }
+
+    let mut suffix = 0;
+    while prefix + suffix < old_len
+        && prefix + suffix < new_len
+        && old_tokens[old_len - 1 - suffix] == new_tokens[new_len - 1 - suffix]
+    {
+        old_matched[old_len - 1 - suffix] = true;
+        new_matched[new_len - 1 - suffix] = true;
+        suffix += 1;
+    }
+
+    let old_mid_len = old_len.saturating_sub(prefix + suffix);
+    let new_mid_len = new_len.saturating_sub(prefix + suffix);
+    if old_mid_len == 0
+        || new_mid_len == 0
+        || old_mid_len.saturating_mul(new_mid_len) > MAX_INTRALINE_LCS_CELLS
+    {
+        return (old_matched, new_matched);
+    }
+
+    let old_mid = &old_tokens[prefix..old_len - suffix];
+    let new_mid = &new_tokens[prefix..new_len - suffix];
+    let cols = new_mid_len + 1;
+    let mut dp = vec![0u16; (old_mid_len + 1) * cols];
+
+    for i in (0..old_mid_len).rev() {
+        for j in (0..new_mid_len).rev() {
+            dp[i * cols + j] = if old_mid[i] == new_mid[j] {
+                dp[(i + 1) * cols + (j + 1)].saturating_add(1)
+            } else {
+                dp[(i + 1) * cols + j].max(dp[i * cols + (j + 1)])
+            };
+        }
+    }
+
+    let mut i = 0;
+    let mut j = 0;
+    while i < old_mid_len && j < new_mid_len {
+        if old_mid[i] == new_mid[j] {
+            old_matched[prefix + i] = true;
+            new_matched[prefix + j] = true;
+            i += 1;
+            j += 1;
+        } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+
+    (old_matched, new_matched)
+}
+
+fn render_intraline_pair(
+    old_sanitized: &str,
+    new_sanitized: &str,
+) -> (Line<'static>, Line<'static>) {
+    let old_tokens = tokenize_intraline(old_sanitized);
+    let new_tokens = tokenize_intraline(new_sanitized);
+    let (old_matched, new_matched) = match_tokens(&old_tokens, &new_tokens);
+
+    let del_line = build_intraline_line(
+        '-',
+        &old_tokens,
+        &old_matched,
+        deleted_base_style(),
+        deleted_emphasis_style(),
+    );
+    let add_line = build_intraline_line(
+        '+',
+        &new_tokens,
+        &new_matched,
+        added_base_style(),
+        added_emphasis_style(),
+    );
+    (del_line, add_line)
+}
+
+fn build_intraline_line(
+    prefix: char,
+    tokens: &[&str],
+    matched: &[bool],
+    base_style: Style,
+    emph_style: Style,
+) -> Line<'static> {
+    let mut spans = Vec::new();
+    let mut buf = String::new();
+    buf.push(prefix);
+    let mut in_emph = false;
+
+    for (tok, &is_matched) in tokens.iter().zip(matched.iter()) {
+        let tok_emph = !is_matched;
+        if tok_emph != in_emph {
+            if !buf.is_empty() {
+                let style = if in_emph { emph_style } else { base_style };
+                spans.push(Span::styled(std::mem::take(&mut buf), style));
+            }
+            in_emph = tok_emph;
+        }
+        buf.push_str(tok);
+    }
+
+    if !buf.is_empty() {
+        let style = if in_emph { emph_style } else { base_style };
+        spans.push(Span::styled(buf, style));
+    }
+
+    Line::from(spans)
+}
