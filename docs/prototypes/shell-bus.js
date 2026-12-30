@@ -708,17 +708,17 @@
         if (actionEntry) impactedActionIds[actionEntry.id] = true;
       }
 
-      if (sourceView !== 'offline-proofs' && (affectedBundles.length > 0 || action === 'revoke' || action === 'untrust' || action === 'trust')) {
-        markViewImpact('offline-proofs', action === 'revoke' || !trustedVal ? 'danger' : 'info');
+      var trustAffected = affectedBundles.length > 0 || action === 'revoke' || action === 'untrust' || action === 'trust', impactSev = action === 'revoke' || !trustedVal ? 'danger' : 'info';
+      if (sourceView !== 'offline-proofs' && trustAffected) {
+        markViewImpact('offline-proofs', impactSev);
       }
-      if (sourceView !== 'action-log' && actionEntry) {
-        markViewImpact('action-log', 'info');
+      if (sourceView !== 'pr-workbench' && trustAffected) {
+        markViewImpact('pr-workbench', impactSev);
       }
-      if (sourceView !== 'key-trust-blame' && key) {
-        markViewImpact('key-trust-blame', 'info');
-      }
+      if (sourceView !== 'action-log' && actionEntry) markViewImpact('action-log', 'info');
+      if (sourceView !== 'key-trust-blame' && key) markViewImpact('key-trust-blame', 'info');
 
-      var viewsToRender = ['action-log', 'offline-proofs', 'conflict-resolver'];
+      var viewsToRender = ['action-log', 'offline-proofs', 'conflict-resolver', 'pr-workbench'];
       if (sourceView !== 'key-trust-blame') viewsToRender.push('key-trust-blame');
       scheduleRender(viewsToRender);
 
