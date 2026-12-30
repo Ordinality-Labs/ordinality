@@ -21,6 +21,7 @@ try:
         NOOP_UNITTEST_STUB,
         POSIX_SHIM_STUB_MARKER,
         ROOT,
+        git,
         link_tool,
         posix_arg_log_stub,
         posix_exit_stub,
@@ -37,6 +38,7 @@ except ModuleNotFoundError:
         NOOP_UNITTEST_STUB,
         POSIX_SHIM_STUB_MARKER,
         ROOT,
+        git,
         link_tool,
         posix_arg_log_stub,
         posix_exit_stub,
@@ -672,6 +674,102 @@ class PrePushLauncherTest(unittest.TestCase):
             self.assertEqual(fallback_res.returncode, 0, fallback_res.stdout + fallback_res.stderr)
             self.assertIn("ord-pre-push-metadata-", fallback_res.stdout)
             self.assertIn("ord-pre-push-changed-", fallback_res.stdout)
+
+
+class HookUnameCacheTest(GitHooksTestBase):
+    def _write_counting_uname(self, bin_dir, count_file, value):
+        write_executable(
+            bin_dir / "uname",
+            "#!/bin/sh\n"
+            f'printf "1\\n" >> "{shell_path(count_file)}"\n'
+            f"printf '{value}\\n'\n",
+        )
+        write_text(self.tmp_root / "uname_value", f"{value}\n")
+
+    def _uname_count(self, count_file):
+        return len(count_file.read_text(encoding="utf-8").splitlines()) if count_file.exists() else 0
+
+    @unittest.skipIf(os.name == "nt", "Git for Windows sh prefers /usr/bin/uname over PATH stub; POSIX CI covers counting stub")
+    def test_pre_commit_invokes_uname_at_most_once_and_keeps_cache_unexported(self):
+        self.init_hook_repo()
+        bin_dir = self.make_cargo_stubs()
+        write_executable(
+            bin_dir / "cargo",
+            "#!/bin/sh\n"
+            'printf "%s|exported=%s\\n" "$*" "${hook_host_uname_s-<unset>}" >> "$HOOK_TEST_CARGO_LOG"\n'
+            "exit 0\n",
+        )
+
+        # Linux host: scripts/check.sh triggers automation, cargo-env.sh, and cargo clippy.
+        linux_count = self.tmp_root / "pc_linux_uname.log"
+        self._write_counting_uname(bin_dir, linux_count, "Linux")
+        cargo_log = self.tmp_root / "pc_linux_cargo.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log, hook_host_uname_s="STALE_VALUE")
+        write_text(self.repo / "scripts" / "check.sh", "#!/usr/bin/env bash\n# linux edit\n")
+        git(self.repo, "add", "scripts/check.sh")
+        res = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(self._uname_count(linux_count), 1)
+        cargo_out = cargo_log.read_text(encoding="utf-8")
+        self.assertIn("clippy", cargo_out)
+        self.assertIn("exported=<unset>", cargo_out)
+
+        # Windows host: scripts/check.ps1 triggers automation, cargo-env.sh, and cargo clippy.
+        git(self.repo, "reset", "HEAD", "scripts/check.sh")
+        write_text(self.repo / "scripts" / "check.ps1", "# windows edit\n")
+        git(self.repo, "add", "scripts/check.ps1")
+        win_count = self.tmp_root / "pc_win_uname.log"
+        self._write_counting_uname(bin_dir, win_count, "MINGW64_NT-10.0")
+        cargo_log = self.tmp_root / "pc_win_cargo.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log, hook_host_uname_s="STALE_VALUE")
+        res = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(self._uname_count(win_count), 1)
+        cargo_out = cargo_log.read_text(encoding="utf-8")
+        self.assertIn("clippy", cargo_out)
+        self.assertIn("exported=<unset>", cargo_out)
+
+    @unittest.skipIf(os.name == "nt", "Git for Windows sh prefers /usr/bin/uname over PATH stub; POSIX CI covers counting stub")
+    def test_pre_push_invokes_uname_at_most_once_across_worker_and_full_modes(self):
+        base_sha = self.init_hook_repo()
+        bin_dir = self.tmp_root / "pp_uname_bin"
+        bin_dir.mkdir()
+        write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\n"
+            'printf "pwsh:%s|exported=%s\\n" "$*" "${hook_host_uname_s-<unset>}" >> "$HOOK_TEST_CHECK_LOG"\n'
+            "exit 0\n",
+        )
+        write_text(self.repo / "scripts" / "check.ps1", "# windows check edit\n")
+        git(self.repo, "add", "scripts/check.ps1")
+        git(self.repo, "commit", "-m", "edit check.ps1")
+        ps1_sha = git(self.repo, "rev-parse", "HEAD")
+
+        write_executable(
+            self.repo / "scripts" / "check.sh",
+            "#!/usr/bin/env bash\n"
+            'printf "sh:%s|exported=%s\\n" "$*" "${hook_host_uname_s-<unset>}" >> "$HOOK_TEST_CHECK_LOG"\n',
+        )
+        git(self.repo, "add", "scripts/check.sh")
+        git(self.repo, "commit", "-m", "edit check.sh")
+        sh_sha = git(self.repo, "rev-parse", "HEAD")
+
+        cases = (
+            ("linux_worker", "Linux", f"refs/heads/main {sh_sha} refs/heads/main {ps1_sha}\n", {}, "sh:--worker --workspace|exported=<unset>"),
+            ("linux_full", "Linux", f"refs/heads/main {sh_sha} refs/heads/main {ps1_sha}\n", {"ORD_FULL_PREPUSH": "1"}, "sh:|exported=<unset>"),
+            ("win_worker", "MINGW64_NT-10.0", f"refs/heads/main {ps1_sha} refs/heads/main {base_sha}\n", {}, "pwsh:scripts/check.ps1 -Worker --workspace|exported=<unset>"),
+            ("win_full", "MINGW64_NT-10.0", f"refs/heads/main {ps1_sha} refs/heads/main {base_sha}\n", {"ORD_FULL_PREPUSH": "1"}, "pwsh:scripts/check.ps1|exported=<unset>"),
+        )
+        for name, uname_val, ref_line, extra, expected in cases:
+            with self.subTest(case=name):
+                count_file = self.tmp_root / f"pp_{name}_uname.log"
+                check_log = self.tmp_root / f"pp_{name}_check.log"
+                self._write_counting_uname(bin_dir, count_file, uname_val)
+                env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log, hook_host_uname_s="STALE_VALUE", **extra)
+                res = self.run_hook(".githooks/pre-push", env, ref_line)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(self._uname_count(count_file), 1)
+                self.assertIn(expected, check_log.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -1,14 +1,16 @@
 //! `ord op restore <OP> [--dry-run] [--force] [--json]`: restores the output
 //! state of a past operation by recording a new signed forward operation.
 
-use std::fmt::Write as _;
-
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::KernelError;
 
-use super::dry_run::{compute_wc_diff, render_wc_diff, run_dry_run, write_wc_diff_fields};
+use super::diff::PatchRenderMode;
+use super::dry_run::{
+    compute_wc_diff, render_dry_run_preview, render_tree_diff_preview, run_dry_run,
+    write_wc_diff_fields,
+};
 use super::integrate::after_snapshot;
 use super::log::{print, type_name};
 use super::op::{
@@ -16,7 +18,7 @@ use super::op::{
     OpRestoreArgs,
 };
 use super::save::id_prefix;
-use super::undo::{refuse_git_in_progress, working_copy_tree};
+use super::undo::{refuse_git_in_progress, render_recovery_done, working_copy_tree};
 use super::{open_index_write, prepare_for_recovery, RunContext};
 use crate::error::CliError;
 use crate::json;
@@ -24,7 +26,6 @@ use crate::keys::LazySigner;
 use crate::op_resolve::resolve_op_or_latest;
 use crate::ops::{record, IndexedOp};
 use crate::repo::LockMode;
-use crate::term::Style;
 use crate::wc::checkout;
 
 pub(super) fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -90,9 +91,9 @@ pub(super) fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), C
     bridge.set_cached_trees(cached_trees);
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
         .and_then(|()| {
+            let branches = diff_branches(Some(&current_view), &view);
             if ctx.is_json() {
                 let wc_diff = compute_wc_diff(repo.store(), &from, &to)?;
-                let branches = diff_branches(Some(&current_view), &view);
                 let body = write_op_restore_json(
                     false,
                     Some(&op),
@@ -104,15 +105,28 @@ pub(super) fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), C
                 );
                 return print(&body, ctx);
             }
-            print(
-                &format!(
-                    "restored operation {} ({}) as {}\n",
-                    id_prefix(&target.op_id),
-                    type_name(target.op_type),
-                    id_prefix(&op),
-                ),
-                ctx,
-            )
+            let style = ctx.presentation().style();
+            let mut out = render_recovery_done(
+                "restored operation",
+                &id_prefix(&target.op_id),
+                &type_name(target.op_type),
+                Some(&id_prefix(&op)),
+                &checkout_report,
+                &branches,
+                style,
+            );
+            if args.stat || args.patch {
+                out.push_str(&render_tree_diff_preview(
+                    repo.store(),
+                    &from,
+                    &to,
+                    args.stat,
+                    args.patch,
+                    style,
+                    PatchRenderMode::from_context(ctx),
+                )?);
+            }
+            ctx.print_human(&out)
         })
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -143,21 +157,26 @@ fn op_restore_dry_run(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliE
             return print(&body, ctx);
         }
 
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
+        let style = ctx.presentation().style();
+        let header = format!(
             "would restore operation {} ({})",
             id_prefix(&target.op_id),
             type_name(target.op_type),
         );
-        out.push_str(&render_wc_diff(
-            state.overlay,
-            &from,
-            &to,
-            ctx.presentation().style(),
-        )?);
-        write_branch_deltas(&mut out, &branches, Style::plain());
-        print(&out, ctx)
+        let mut out = render_dry_run_preview(state.overlay, &header, &from, &to, style)?;
+        write_branch_deltas(&mut out, &branches, style);
+        if args.stat || args.patch {
+            out.push_str(&render_tree_diff_preview(
+                state.overlay,
+                &from,
+                &to,
+                args.stat,
+                args.patch,
+                style,
+                PatchRenderMode::from_context(ctx),
+            )?);
+        }
+        ctx.print_human(&out)
     })
 }
 
