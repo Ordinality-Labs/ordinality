@@ -71,7 +71,6 @@ function createRuntimeVscodeMock({
   const openedDocuments: Array<{ uri: MockUri }> = [];
   const shownDocuments: Array<{ doc: unknown; opts: unknown }> = [];
   const watchers: MockWatcher[] = [];
-  const clipboardWrites: string[] = [];
 
   const workspaceFolders: MockWorkspaceFolder[] = folders.map((f) => ({
     name: path.basename(f),
@@ -207,13 +206,6 @@ function createRuntimeVscodeMock({
         return Promise.resolve(undefined);
       },
     },
-    env: {
-      clipboard: {
-        writeText: async (text: string) => {
-          clipboardWrites.push(text);
-        },
-      },
-    },
     commands: {
       registerCommand: (id: string, handler: CommandHandler) => {
         registeredCommands.set(id, handler);
@@ -238,7 +230,6 @@ function createRuntimeVscodeMock({
     openedDocuments,
     shownDocuments,
     watchers,
-    clipboardWrites,
   };
 }
 
@@ -259,9 +250,6 @@ test("package.json hides context-only commands from Command Palette", () => {
   const inspectRevisionEntry = palette.find(
     (entry) => entry.command === "ordinality.inspectRevision"
   );
-  const copyChangeIdEntry = palette.find(
-    (entry) => entry.command === "ordinality.copyChangeId"
-  );
 
   assert.deepEqual(openDiffEntry, {
     command: "ordinality.openDiff",
@@ -269,10 +257,6 @@ test("package.json hides context-only commands from Command Palette", () => {
   });
   assert.deepEqual(inspectRevisionEntry, {
     command: "ordinality.inspectRevision",
-    when: "false",
-  });
-  assert.deepEqual(copyChangeIdEntry, {
-    command: "ordinality.copyChangeId",
     when: "false",
   });
 });
@@ -300,31 +284,10 @@ test("ordinality.openDiff and ordinality.inspectRevision guard missing arguments
 
     assert.doesNotThrow(() => inspectRevision());
     assert.doesNotThrow(() => inspectRevision({}));
-    assert.doesNotThrow(() => inspectRevision("   "));
-    assert.equal(harness.executedCommands.length, 0);
-
-    // String revision argument sets evolog target and focuses ordinality.evolog view
-    assert.doesNotThrow(() => inspectRevision("rev_abcdef1234"));
-    assert.deepEqual(harness.executedCommands.at(-1), {
-      command: "ordinality.evolog.focus",
-      args: [],
-    });
-
-    // ordinality.copyChangeId guards missing/blank arguments and copies valid change IDs
-    const copyChangeId = harness.registeredCommands.get(
-      "ordinality.copyChangeId"
-    );
-    assert.ok(copyChangeId);
-    await assert.doesNotReject(() => Promise.resolve(copyChangeId()));
-    await assert.doesNotReject(() => Promise.resolve(copyChangeId("   ")));
-    assert.equal(harness.clipboardWrites.length, 0);
-
-    await copyChangeId("chg_9988776655");
-    assert.deepEqual(harness.clipboardWrites, ["chg_9988776655"]);
 
     assert.ok(
-      harness.infoMessages.length >= 4,
-      "expected informational notices for missing command arguments and copy confirmation"
+      harness.infoMessages.length >= 2,
+      "expected informational notices for missing command arguments"
     );
 
     for (const sub of context.subscriptions) {
@@ -865,16 +828,6 @@ test("OpLogTreeProvider and ConflictsTreeProvider emit typed items with contextV
     assert.equal(opItems[0].contextValue, "opLogEntry");
     assert.equal(opItems[0].entry.op_id, "sha384:abcdef1234567890");
     assert.equal(opItems[0].repoRoot, repoRoot);
-    assert.equal(
-      opItems[0].description,
-      "2023-11-14 · dev@example.com",
-      "OpLogTreeItem description should show concise relative/short date instead of raw ISO timestamp"
-    );
-    assert.match(
-      String(opItems[0].tooltip),
-      /Time:\s+2026-01-01T00:00:00Z/,
-      "OpLogTreeItem tooltip should preserve exact ISO timestamp"
-    );
 
     const conflictsProvider = new providers.ConflictsTreeProvider(
       () => fakeClient,

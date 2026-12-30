@@ -33,6 +33,10 @@ import {
 import { PrTreeProvider } from "./prProvider";
 import { registerRecoveryCommands } from "./recoveryCommands";
 import { registerRemoteCommands } from "./remoteCommands";
+import {
+  copyChangeId,
+  createInspectRevisionHandler,
+} from "./revisionCommands";
 import { registerScmCommands } from "./scmCommands";
 import { WorkspaceManager } from "./workspaceManager";
 
@@ -394,38 +398,11 @@ export function activate(context: vscode.ExtensionContext): void {
 
     vscode.commands.registerCommand(
       "ordinality.inspectRevision",
-      (item?: LogTreeItem | string) => {
-        const revision =
-          typeof item === "string"
-            ? item.trim()
-            : item?.revision?.revision?.trim();
-        if (!revision) {
-          void vscode.window.showInformationMessage(
-            "Select a revision in the Ordinality Revision Log to inspect its evolution log."
-          );
-          return;
-        }
-        evologProvider.setTarget(revision);
-        void vscode.commands.executeCommand("ordinality.evolog.focus");
-      }
+      createInspectRevisionHandler(evologProvider)
     ),
-
     vscode.commands.registerCommand(
       "ordinality.copyChangeId",
-      async (changeId?: string) => {
-        const normalized =
-          typeof changeId === "string" ? changeId.trim() : "";
-        if (!normalized) {
-          void vscode.window.showInformationMessage(
-            "No Change ID was provided to copy."
-          );
-          return;
-        }
-        await vscode.env.clipboard.writeText(normalized);
-        void vscode.window.showInformationMessage(
-          `Copied Change ID ${normalized.slice(0, 12)} to clipboard.`
-        );
-      }
+      copyChangeId
     ),
 
     vscode.commands.registerCommand(
