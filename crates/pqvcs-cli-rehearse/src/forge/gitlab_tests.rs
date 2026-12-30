@@ -54,7 +54,9 @@ fn plans_gitlab_metadata_thread_actions_and_merge_train() {
         web: true,
         fill: false,
     };
-    let create_cmd = GitLabAdapter.plan_command(&target, PlannedForgeOp::Create(&create));
+    let create_cmd = GitLabAdapter
+        .plan_command(&target, PlannedForgeOp::Create(&create))
+        .unwrap();
     assert!(create_cmd.windows(2).any(|w| w == ["--reviewer", "@alice"]));
     assert!(create_cmd.windows(2).any(|w| w == ["--assignee", "bob"]));
     assert!(create_cmd.windows(2).any(|w| w == ["--label", "backend"]));
@@ -71,7 +73,9 @@ fn plans_gitlab_metadata_thread_actions_and_merge_train() {
         resolve: None,
         unresolve: None,
     };
-    let reply_cmd = GitLabAdapter.plan_command(&target, PlannedForgeOp::Review(&reply));
+    let reply_cmd = GitLabAdapter
+        .plan_command(&target, PlannedForgeOp::Review(&reply))
+        .unwrap();
     assert!(reply_cmd
         .iter()
         .any(|a| a == "projects/team%2Fapp/merge_requests/9/discussions/disc123/notes"));
@@ -86,7 +90,9 @@ fn plans_gitlab_metadata_thread_actions_and_merge_train() {
         resolve: Some("disc123".to_owned()),
         unresolve: None,
     };
-    let resolve_cmd = GitLabAdapter.plan_command(&target, PlannedForgeOp::Review(&resolve));
+    let resolve_cmd = GitLabAdapter
+        .plan_command(&target, PlannedForgeOp::Review(&resolve))
+        .unwrap();
     assert!(resolve_cmd
         .iter()
         .any(|a| a == "projects/team%2Fapp/merge_requests/9/discussions/disc123"));
@@ -99,7 +105,9 @@ fn plans_gitlab_metadata_thread_actions_and_merge_train() {
         auto: false,
         queue: true,
     };
-    let queue_cmd = GitLabAdapter.plan_command(&target, PlannedForgeOp::Merge(&queue));
+    let queue_cmd = GitLabAdapter
+        .plan_command(&target, PlannedForgeOp::Merge(&queue))
+        .unwrap();
     assert!(queue_cmd.iter().any(|a| a == "--auto-merge"));
 
     let checks = parse_mr_checks_json(
@@ -146,7 +154,9 @@ fn plans_gitlab_commands_for_dry_run() {
         ..CreateChangeRequest::default()
     };
     assert_eq!(
-        GitLabAdapter.plan_command(&target, PlannedForgeOp::Create(&req)),
+        GitLabAdapter
+            .plan_command(&target, PlannedForgeOp::Create(&req))
+            .unwrap(),
         vec![
             "glab",
             "mr",
@@ -176,7 +186,9 @@ fn plans_gitlab_commands_for_dry_run() {
         unresolve: None,
     };
     assert_eq!(
-        GitLabAdapter.plan_command(&target, PlannedForgeOp::Review(&inline)),
+        GitLabAdapter
+            .plan_command(&target, PlannedForgeOp::Review(&inline))
+            .unwrap(),
         vec![
             "glab",
             "api",

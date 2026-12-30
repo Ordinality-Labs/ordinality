@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use pqvcs_kernel::atomic_rename::rename_with_retry;
-use pqvcs_kernel::chunk::{read_file_length, read_file_to_writer};
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectHasher, GitObjectType, ObjectFormat};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
@@ -304,10 +303,8 @@ impl LooseWriter {
         store: &dyn ObjectStore,
         id: &ObjectId,
     ) -> Result<GitId, CliError> {
-        let body_len = read_file_length(store, id)?;
-        self.write_stream(GitObjectType::Blob, body_len, |mut writer| {
-            Ok(read_file_to_writer(store, id, &mut writer)?)
-        })
+        let encoded = store.get(id)?;
+        super::write_blob_from_encoded(self, store, id, &encoded)
     }
 
     /// Streams an object of known byte length `body_len` by teeing bytes from
