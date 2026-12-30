@@ -33,7 +33,7 @@ jobs:
       - name: Verify pull request signed-history provenance offline
         id: provenance
         # Pinned to a full 40-character commit SHA from Ordinality-Labs/ordinality.
-        uses: Ordinality-Labs/ordinality/actions/verify-provenance@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1
+        uses: Ordinality-Labs/ordinality/actions/verify-provenance@9b762cca91083515fb0d4bd026b8cb899133de74 # main
         with:
           # Defaults to `<github.base_ref>..@` on pull_request events; override
           # with any Ordinality revset expression (for example `main..@`).
