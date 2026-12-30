@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { OrdClient } from "./ordClient";
+import { pickOperation } from "./pickers";
 import {
   ConflictTreeItem,
   OpLogTreeItem,
@@ -462,12 +463,7 @@ export function registerRecoveryCommands(
         const opId =
           target instanceof OpLogTreeItem
             ? target.entry.op_id
-            : (
-                await vscode.window.showInputBox({
-                  prompt: "Enter Operation ID prefix to preview restore",
-                  placeHolder: "e.g. a1b2c3d4 or @",
-                })
-              )?.trim();
+            : await pickOperation(client);
         if (!opId) {
           return;
         }
