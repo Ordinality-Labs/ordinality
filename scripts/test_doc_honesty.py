@@ -63,7 +63,7 @@ class DocHonestyRepositoryTests(unittest.TestCase):
             "docs/format-spec/03-keys-and-signatures.md",
             "docs/onramp/README.md", "docs/guides/agent-workflows.md", "docs/guides/five-minute-demo.md",
             "docs/guides/integration-and-conflicts.md", "docs/guides/proofs-and-hosted.md",
-            "docs/prototypes/README.md", "actions/sign/README.md", "actions/verify-proof/README.md",
+            "docs/prototypes/README.md", "actions/sign/README.md", "actions/verify-proof/README.md", "actions/verify-provenance/README.md",
             "deploy/appliance/README.md", "infra/pulumi/README.md", "sidecars/sentry-telemetry/README.md",
             "site/README.md",
         ):
