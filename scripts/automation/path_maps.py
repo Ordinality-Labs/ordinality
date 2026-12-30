@@ -110,6 +110,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/storefront_sync_support.py": ("test_storefront_sync",),
     ".github/workflows/refresh-windows-shard-weights.yml": (
         "test_check_action_pins",
+        "test_publish_shard_weights_pr",
         "test_windows_shard_weights",
         "test_workflow_concurrency",
         "test_workflow_permissions",
@@ -384,6 +385,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/path_maps.py": ("test_ci_scope_automation_runner", "test_run_tests", "test_run_tests_selection"),
     "scripts/automation/pr_brief.py": ("test_preflight",),
     "scripts/automation/pr_status.py": ("test_pr_status",),
+    "scripts/automation/publish_shard_weights_pr.py": (
+        "test_publish_shard_weights_pr",
+        "test_windows_shard_weights",
+    ),
     "scripts/automation/release_workflow_test_support.py": ("test_preview_release", "test_release_distribution"),
     "scripts/automation/review_check.py": ("test_preflight",),
     "scripts/automation/run_tests_batching.py": ("test_ci_scope_automation_runner", "test_run_tests"),
