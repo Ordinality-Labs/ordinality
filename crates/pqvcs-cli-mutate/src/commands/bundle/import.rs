@@ -46,9 +46,9 @@ pub(super) struct PlannedTag {
 
 pub(super) struct ImportPlan {
     /// Single-branch target tip when in single-branch/legacy mode or single-tip bundle.
-    pub(super) selected_tip: Option<ObjectId>,
+    selected_tip: Option<ObjectId>,
     /// Legacy single-branch name (only set when `--branch` was passed).
-    pub(super) single_branch: Option<(String, bool)>,
+    single_branch: Option<(String, bool)>,
     pub(super) branches: Vec<PlannedBranch>,
     pub(super) tags: Vec<PlannedTag>,
 }
@@ -616,39 +616,6 @@ impl<'a> BundleAncestryChecker<'a> {
         }
     }
 
-    fn ensure_bundle_objects(&mut self) {
-        if self.bundle_objects.is_none() {
-            self.bundle_objects = Some(
-                self.objects
-                    .iter()
-                    .map(|(id, raw)| (id, raw.as_slice()))
-                    .collect(),
-            );
-        }
-    }
-
-    fn parents_of(&mut self, id: &ObjectId) -> Result<Option<&[ObjectId]>, CliError> {
-        if !self.parents_cache.contains_key(id) {
-            let decoded_parents = if let Some(raw) = self
-                .bundle_objects
-                .as_ref()
-                .and_then(|map| map.get(id).copied())
-            {
-                Some(Change::decode(raw).map_err(KernelError::from)?.parents)
-            } else if self.store.contains(id)? {
-                Some(
-                    Change::decode(&self.store.get(id)?)
-                        .map_err(KernelError::from)?
-                        .parents,
-                )
-            } else {
-                None
-            };
-            self.parents_cache.insert(id.clone(), decoded_parents);
-        }
-        Ok(self.parents_cache.get(id).and_then(Option::as_deref))
-    }
-
     pub(super) fn is_fast_forward(
         &mut self,
         existing: &ObjectId,
@@ -657,7 +624,6 @@ impl<'a> BundleAncestryChecker<'a> {
         if existing == target {
             return Ok(true);
         }
-        self.ensure_bundle_objects();
         let mut visited: HashSet<ObjectId> = HashSet::new();
         let mut queue: VecDeque<ObjectId> = VecDeque::new();
         visited.insert(target.clone());
@@ -677,6 +643,33 @@ impl<'a> BundleAncestryChecker<'a> {
             }
         }
         Ok(false)
+    }
+
+    fn parents_of(&mut self, id: &ObjectId) -> Result<Option<&[ObjectId]>, CliError> {
+        if !self.parents_cache.contains_key(id) {
+            let bundle_objects = self.bundle_objects.get_or_insert_with(|| {
+                self.objects
+                    .iter()
+                    .map(|(obj_id, raw)| (obj_id, raw.as_slice()))
+                    .collect()
+            });
+            let parents = if let Some(raw) = bundle_objects.get(id) {
+                let change = Change::decode(raw).map_err(KernelError::from)?;
+                Some(change.parents)
+            } else if self.store.contains(id)? {
+                let change = Change::decode(&self.store.get(id)?).map_err(KernelError::from)?;
+                Some(change.parents)
+            } else {
+                None
+            };
+            self.parents_cache.insert(id.clone(), parents);
+        }
+        Ok(self.parents_cache.get(id).and_then(Option::as_deref))
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_built_object_map(&self) -> bool {
+        self.bundle_objects.is_some()
     }
 }
 

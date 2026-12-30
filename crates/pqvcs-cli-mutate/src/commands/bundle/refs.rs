@@ -137,9 +137,9 @@ pub(super) fn validate_ref_table(
     let mut seen: HashSet<&[u8]> = HashSet::with_capacity(entries.len());
     for (name, _) in entries {
         let name_bytes = name.as_slice();
-        for (pos, &byte) in name_bytes.iter().enumerate() {
+        for (slash_idx, &byte) in name_bytes.iter().enumerate() {
             if byte == b'/'
-                && let Some(prefix) = name_bytes.get(..pos)
+                && let Some(prefix) = name_bytes.get(..slash_idx)
                 && seen.contains(prefix)
             {
                 return Err(CliError::Bundle(format!(
