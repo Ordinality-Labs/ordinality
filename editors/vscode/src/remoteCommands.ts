@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import type { RepoClientResolver } from "./extension";
 import { OrdClient, OrdClientError } from "./ordClient";
 import { PrTreeItem, PrTreeProvider } from "./prProvider";
 import { WorkspaceManager } from "./workspaceManager";
@@ -6,6 +7,7 @@ import { WorkspaceManager } from "./workspaceManager";
 export interface RemoteCommandsDeps {
   workspaceManager: WorkspaceManager;
   getClient: (repoRoot?: string) => OrdClient | undefined;
+  resolveRepoClient: RepoClientResolver;
   refreshAll: (repoRoot?: string) => void;
   prProvider: PrTreeProvider;
 }
@@ -77,21 +79,10 @@ async function resolvePrNumber(
 export function registerRemoteCommands(
   deps: RemoteCommandsDeps
 ): vscode.Disposable[] {
-  const { workspaceManager, getClient, refreshAll, prProvider } = deps;
+  const { workspaceManager, resolveRepoClient, refreshAll, prProvider } = deps;
 
-  const resolveClient = async (
-    target?: string | vscode.SourceControl
-  ): Promise<{ repoRoot: string; client: OrdClient } | undefined> => {
-    const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
-    if (!repoRoot) {
-      return undefined;
-    }
-    const client = getClient(repoRoot);
-    if (!client) {
-      return undefined;
-    }
-    return { repoRoot, client };
-  };
+  const resolveClient = (target?: string | vscode.SourceControl) =>
+    resolveRepoClient(target);
 
   return [
     vscode.commands.registerCommand(
@@ -269,7 +260,12 @@ export function registerRemoteCommands(
       }
     ),
 
-    vscode.commands.registerCommand("ordinality.prRefresh", () => {
+    vscode.commands.registerCommand("ordinality.prRefresh", async () => {
+      const activeRoot = workspaceManager.getActiveRepoRoot();
+      const resolved = await resolveClient(activeRoot);
+      if (!resolved) {
+        return;
+      }
       prProvider.requestForgeRefresh();
     }),
 
@@ -418,12 +414,12 @@ export function registerRemoteCommands(
     vscode.commands.registerCommand(
       "ordinality.prCheckout",
       async (target?: PrTreeItem | number) => {
-        const number = await resolvePrNumber(target);
-        if (!number) {
-          return;
-        }
         const resolved = await resolveClient();
         if (!resolved) {
+          return;
+        }
+        const number = await resolvePrNumber(target);
+        if (!number) {
           return;
         }
         try {
@@ -456,16 +452,40 @@ export function registerRemoteCommands(
     vscode.commands.registerCommand(
       "ordinality.prReady",
       async (target?: PrTreeItem | number) => {
-        const number = await resolvePrNumber(target);
-        if (!number) {
-          return;
-        }
         const resolved = await resolveClient();
         if (!resolved) {
           return;
         }
-        const undo =
-          target instanceof PrTreeItem ? !target.draft : false;
+        const number = await resolvePrNumber(target);
+        if (!number) {
+          return;
+        }
+        let undo: boolean;
+        if (target instanceof PrTreeItem) {
+          undo = !target.draft;
+        } else {
+          const pickedState = await vscode.window.showQuickPick(
+            [
+              {
+                label: "Mark Ready for Review",
+                description: `ord pr ready ${number}`,
+                undo: false,
+              },
+              {
+                label: "Convert to Draft",
+                description: `ord pr ready ${number} --undo`,
+                undo: true,
+              },
+            ],
+            {
+              placeHolder: `Select state for PR #${number}`,
+            }
+          );
+          if (!pickedState) {
+            return;
+          }
+          undo = pickedState.undo;
+        }
         const actionLabel = undo ? "Convert to Draft" : "Mark Ready for Review";
         try {
           const preview = await withCancellableProgress(
@@ -500,12 +520,12 @@ export function registerRemoteCommands(
     vscode.commands.registerCommand(
       "ordinality.prViewDetails",
       async (target?: PrTreeItem | number) => {
-        const number = await resolvePrNumber(target);
-        if (!number) {
-          return;
-        }
         const resolved = await resolveClient();
         if (!resolved) {
+          return;
+        }
+        const number = await resolvePrNumber(target);
+        if (!number) {
           return;
         }
         try {

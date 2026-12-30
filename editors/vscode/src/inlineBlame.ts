@@ -156,6 +156,7 @@ export class InlineBlameController
   private readonly getClient: (repoRoot?: string) => OrdClient | undefined;
   private readonly cache = new Map<string, CachedBlame>();
   private readonly inflight = new Map<string, Promise<BlameData | undefined>>();
+  private readonly inflightControllers = new Map<string, AbortController>();
   private readonly showCache = new Map<string, ShowData>();
   private readonly showInflight = new Map<string, Promise<ShowData | undefined>>();
   private readonly disposables: vscode.Disposable[] = [];
@@ -362,15 +363,28 @@ export class InlineBlameController
     return this.enabled;
   }
 
+  private abortAllInflight(): void {
+    for (const controller of this.inflightControllers.values()) {
+      controller.abort();
+    }
+    this.inflightControllers.clear();
+  }
+
   public invalidateDocument(uri: vscode.Uri): void {
     const key = this.cacheKey(uri);
     this.cache.delete(key);
     this.inflight.delete(key);
+    const controller = this.inflightControllers.get(key);
+    if (controller) {
+      this.inflightControllers.delete(key);
+      controller.abort();
+    }
   }
 
   public invalidateAll(): void {
     this.cache.clear();
     this.inflight.clear();
+    this.abortAllInflight();
     this.showCache.clear();
     this.showInflight.clear();
     if (this.enabled || this.gutterEnabled) {
@@ -674,17 +688,25 @@ export class InlineBlameController
       return undefined;
     }
 
+    const controller = new AbortController();
+    this.inflightControllers.set(key, controller);
+
     const promise = client
-      .blame(relPath)
+      .blame(relPath, { signal: controller.signal })
       .then((data) => {
-        if (!this.disposed) {
+        if (!this.disposed && !controller.signal.aborted) {
           this.cache.set(key, { version, data });
         }
         return data;
       })
       .catch(() => undefined)
       .finally(() => {
-        this.inflight.delete(key);
+        if (this.inflight.get(key) === promise) {
+          this.inflight.delete(key);
+        }
+        if (this.inflightControllers.get(key) === controller) {
+          this.inflightControllers.delete(key);
+        }
       });
 
     this.inflight.set(key, promise);
@@ -701,6 +723,7 @@ export class InlineBlameController
 
   public dispose(): void {
     this.disposed = true;
+    this.abortAllInflight();
     for (const editor of this.getTargetEditors()) {
       this.clearEditor(editor);
     }

@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
+import type { RepoClientResolver } from "./extension";
 import { InlineBlameController } from "./inlineBlame";
 import { OrdClient, OrdClientError } from "./ordClient";
 import { pickRevision } from "./pickers";
@@ -17,6 +18,7 @@ export interface ScmCommandsDeps {
   workspaceManager: WorkspaceManager;
   getClient: (repoRoot?: string) => OrdClient | undefined;
   getActiveRoot: () => string | undefined;
+  resolveRepoClient: RepoClientResolver;
   refreshAll: (repoRoot?: string) => void;
   inlineBlame: InlineBlameController;
 }
@@ -155,8 +157,8 @@ async function pickStash(
 export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] {
   const {
     workspaceManager,
-    getClient,
     getActiveRoot,
+    resolveRepoClient,
     refreshAll,
     inlineBlame,
   } = deps;
@@ -165,14 +167,11 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
     vscode.commands.registerCommand(
       "ordinality.stash",
       async (target?: string | vscode.SourceControl) => {
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
-        if (!repoRoot) {
+        const resolved = await resolveRepoClient(target);
+        if (!resolved) {
           return;
         }
-        const client = getClient(repoRoot);
-        if (!client) {
-          return;
-        }
+        const { repoRoot, client } = resolved;
         const action = await vscode.window.showQuickPick(
           [
             { label: "Save (Push) Working Copy Changes", action: "push" as const },
@@ -292,15 +291,11 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
     vscode.commands.registerCommand(
       "ordinality.abandon",
       async (target?: string | vscode.SourceControl | LogTreeItem) => {
-        const repoHint = target instanceof LogTreeItem ? target.repoRoot : target;
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
-        if (!repoRoot) {
+        const resolved = await resolveRepoClient(target);
+        if (!resolved) {
           return;
         }
-        const client = getClient(repoRoot);
-        if (!client) {
-          return;
-        }
+        const { repoRoot, client } = resolved;
         const revision =
           target instanceof LogTreeItem
             ? target.revision.revision
@@ -376,6 +371,10 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
         relPathArg?: string,
         repoRootArg?: string
       ) => {
+        if (!vscode.workspace.isTrusted) {
+          await resolveRepoClient();
+          return;
+        }
         const resolved = resolveFileTarget(
           target,
           relPathArg,
@@ -389,10 +388,11 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
           );
           return;
         }
-        const client = getClient(resolved.repoRoot);
-        if (!client) {
+        const repoClient = await resolveRepoClient(resolved.repoRoot);
+        if (!repoClient) {
           return;
         }
+        const { client } = repoClient;
         try {
           await client.resolveMarkResolved([resolved.relPath]);
           refreshAll(resolved.repoRoot);

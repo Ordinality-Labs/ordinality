@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
+import type { RepoClientResolver } from "./extension";
 import { OrdClient } from "./ordClient";
 import { pickOperation } from "./pickers";
 import {
@@ -236,23 +237,11 @@ function getActiveEditorFileInRepo(
   return { repoRoot, relPath };
 }
 
-async function resolveCommandPaletteRepoRoot(
-  workspaceManager: WorkspaceManager,
-  activeEditorRepoRoot?: string
-): Promise<string | undefined> {
-  if (activeEditorRepoRoot) {
-    return activeEditorRepoRoot;
-  }
-  if (workspaceManager.getManagedRepos().length === 0) {
-    return undefined;
-  }
-  return workspaceManager.resolveTargetRepoRoot();
-}
-
 export interface RecoveryCommandDeps {
   workspaceManager: WorkspaceManager;
   getClient: (repoRoot?: string) => OrdClient | undefined;
   getActiveRoot: () => string | undefined;
+  resolveRepoClient: RepoClientResolver;
   refreshAll: (repoRoot?: string) => void;
   showError: (err: unknown) => void;
 }
@@ -260,21 +249,18 @@ export interface RecoveryCommandDeps {
 export function registerRecoveryCommands(
   deps: RecoveryCommandDeps
 ): vscode.Disposable[] {
-  const { workspaceManager, getClient, getActiveRoot, refreshAll, showError } =
+  const { workspaceManager, getActiveRoot, resolveRepoClient, refreshAll, showError } =
     deps;
 
   return [
     vscode.commands.registerCommand(
       "ordinality.undo",
       async (target?: string | vscode.SourceControl) => {
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
-        if (!repoRoot) {
+        const resolved = await resolveRepoClient(target);
+        if (!resolved) {
           return;
         }
-        const client = getClient(repoRoot);
-        if (!client) {
-          return;
-        }
+        const { repoRoot, client } = resolved;
         try {
           const preview = await client.undo({ dryRun: true });
           const targetLabel = preview.target_op_id
@@ -309,14 +295,11 @@ export function registerRecoveryCommands(
     vscode.commands.registerCommand(
       "ordinality.redo",
       async (target?: string | vscode.SourceControl) => {
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
-        if (!repoRoot) {
+        const resolved = await resolveRepoClient(target);
+        if (!resolved) {
           return;
         }
-        const client = getClient(repoRoot);
-        if (!client) {
-          return;
-        }
+        const { repoRoot, client } = resolved;
         try {
           const preview = await client.redo({ dryRun: true });
           const details = [
@@ -356,32 +339,49 @@ export function registerRecoveryCommands(
         relPathArg?: string,
         repoRootArg?: string
       ) => {
-        let { repoRoot, relPath } = await resolveFileTarget(
-          workspaceManager,
-          getActiveRoot,
-          target,
-          relPathArg,
-          repoRootArg
-        );
+        if (!vscode.workspace.isTrusted) {
+          await resolveRepoClient();
+          return;
+        }
+        let repoRoot: string | undefined;
+        let relPath: string | undefined;
         let client: OrdClient | undefined;
+
+        if (
+          typeof target === "string" &&
+          target.trim().length > 0 &&
+          !path.isAbsolute(target) &&
+          !repoRootArg
+        ) {
+          const resolved = await resolveRepoClient();
+          if (!resolved) {
+            return;
+          }
+          repoRoot = resolved.repoRoot;
+          client = resolved.client;
+          relPath = relPathArg ?? target.trim();
+        } else {
+          const fileTarget = await resolveFileTarget(
+            workspaceManager,
+            getActiveRoot,
+            target,
+            relPathArg,
+            repoRootArg
+          );
+          repoRoot = fileTarget.repoRoot;
+          relPath = fileTarget.relPath;
+        }
+
         if (!repoRoot || !relPath) {
           const activeEditorFile = getActiveEditorFileInRepo(workspaceManager);
-          repoRoot =
-            repoRoot ??
-            (await resolveCommandPaletteRepoRoot(
-              workspaceManager,
-              activeEditorFile?.repoRoot
-            ));
-          if (!repoRoot) {
-            void vscode.window.showInformationMessage(
-              "Open a folder containing an .ord repository to discard file changes."
-            );
+          const resolved = await resolveRepoClient(
+            repoRoot ?? activeEditorFile?.repoRoot
+          );
+          if (!resolved) {
             return;
           }
-          client = getClient(repoRoot);
-          if (!client) {
-            return;
-          }
+          repoRoot = resolved.repoRoot;
+          client = resolved.client;
           try {
             const status = await client.status();
             if (status.changes.length === 0) {
@@ -415,9 +415,13 @@ export function registerRecoveryCommands(
             return;
           }
         }
-        client = client ?? getClient(repoRoot);
         if (!client) {
-          return;
+          const resolved = await resolveRepoClient(repoRoot);
+          if (!resolved) {
+            return;
+          }
+          repoRoot = resolved.repoRoot;
+          client = resolved.client;
         }
         try {
           const preview = await client.restore([relPath], { dryRun: true });
@@ -450,16 +454,11 @@ export function registerRecoveryCommands(
     vscode.commands.registerCommand(
       "ordinality.restoreOperation",
       async (target?: OpLogTreeItem | string | vscode.SourceControl) => {
-        const repoHint =
-          target instanceof OpLogTreeItem ? target.repoRoot : target;
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
-        if (!repoRoot) {
+        const resolved = await resolveRepoClient(target);
+        if (!resolved) {
           return;
         }
-        const client = getClient(repoRoot);
-        if (!client) {
-          return;
-        }
+        const { repoRoot, client } = resolved;
         const opId =
           target instanceof OpLogTreeItem
             ? target.entry.op_id
@@ -509,33 +508,50 @@ export function registerRecoveryCommands(
         preselectedAction?: ResolveConflictAction,
         hunkIndexArg?: number
       ) => {
+        if (!vscode.workspace.isTrusted) {
+          await resolveRepoClient();
+          return;
+        }
         const validHunk = normalizeHunkIndex(hunkIndexArg);
-        let { repoRoot, relPath } = await resolveFileTarget(
-          workspaceManager,
-          getActiveRoot,
-          target,
-          relPathArg,
-          repoRootArg
-        );
+        let repoRoot: string | undefined;
+        let relPath: string | undefined;
         let client: OrdClient | undefined;
+
+        if (
+          typeof target === "string" &&
+          target.trim().length > 0 &&
+          !path.isAbsolute(target) &&
+          !repoRootArg
+        ) {
+          const resolved = await resolveRepoClient();
+          if (!resolved) {
+            return;
+          }
+          repoRoot = resolved.repoRoot;
+          client = resolved.client;
+          relPath = relPathArg ?? target.trim();
+        } else {
+          const fileTarget = await resolveFileTarget(
+            workspaceManager,
+            getActiveRoot,
+            target,
+            relPathArg,
+            repoRootArg
+          );
+          repoRoot = fileTarget.repoRoot;
+          relPath = fileTarget.relPath;
+        }
+
         if (!repoRoot || !relPath) {
           const activeEditorFile = getActiveEditorFileInRepo(workspaceManager);
-          repoRoot =
-            repoRoot ??
-            (await resolveCommandPaletteRepoRoot(
-              workspaceManager,
-              activeEditorFile?.repoRoot
-            ));
-          if (!repoRoot) {
-            void vscode.window.showInformationMessage(
-              "Open a folder containing an .ord repository to resolve conflicts."
-            );
+          const resolved = await resolveRepoClient(
+            repoRoot ?? activeEditorFile?.repoRoot
+          );
+          if (!resolved) {
             return;
           }
-          client = getClient(repoRoot);
-          if (!client) {
-            return;
-          }
+          repoRoot = resolved.repoRoot;
+          client = resolved.client;
           try {
             const conflictList = await client.conflicts();
             if (conflictList.conflicts.length === 0) {
@@ -574,9 +590,13 @@ export function registerRecoveryCommands(
             return;
           }
         }
-        client = client ?? getClient(repoRoot);
         if (!client) {
-          return;
+          const resolved = await resolveRepoClient(repoRoot);
+          if (!resolved) {
+            return;
+          }
+          repoRoot = resolved.repoRoot;
+          client = resolved.client;
         }
 
         const preselected = normalizePreselectedResolveAction(preselectedAction);
