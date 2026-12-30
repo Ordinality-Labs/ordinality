@@ -112,21 +112,6 @@
   white-space: nowrap;
 }
 
-.view-ws-context {
-  display: inline-flex;
-  align-items: center;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 500;
-  color: var(--ink-secondary);
-  background: var(--surface);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-sm);
-  padding: 1px 6px;
-  white-space: nowrap;
-  margin-left: auto;
-}
-
 @media (min-width: 961px) {
   .unified-header .command-input {
     width: 170px;
