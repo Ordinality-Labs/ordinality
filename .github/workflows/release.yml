@@ -148,6 +148,10 @@ jobs:
             --manifest-path sidecars/ord-tui/Cargo.toml \
             --target "$TARGET" \
             --bin ord-tui
+          cargo build --locked --release \
+            --manifest-path sidecars/ord-mcp/Cargo.toml \
+            --target "$TARGET" \
+            --bin ord-mcp
 
       - name: Smoke-test release binaries
         shell: bash
@@ -181,6 +185,17 @@ jobs:
           esac
           tui_bin="sidecars/ord-tui/target/${TARGET}/release/ord-tui${EXE_EXT}"
           "$tui_bin" --help >/dev/null
+          mcp_bin="sidecars/ord-mcp/target/${TARGET}/release/ord-mcp${EXE_EXT}"
+          mcp_version_json="$("$mcp_bin" --version --json)"
+          printf '%s\n' "$mcp_version_json"
+          case "$mcp_version_json" in
+            *'"schema":"ordinality.mcp.v1"'*'"command":"version"'*'"ok":true'*'"product":"ord-mcp"'*)
+              ;;
+            *)
+              echo "::error::Unexpected ord-mcp --version --json output" >&2
+              exit 1
+              ;;
+          esac
           hosted_help="$("$ord_bin" hosted --help)"
           for sub in login policy-pull proof-push sync-status; do
             if ! grep -Fq "$sub" <<< "$hosted_help"; then
@@ -336,7 +351,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          mkdir -p dist stage/ord/completions stage/ord/share/man/man1 stage/pqvcs-sign/completions stage/pqvcs-sign/share/man/man1 stage/ord-tui
+          mkdir -p dist stage/ord/completions stage/ord/share/man/man1 stage/pqvcs-sign/completions stage/pqvcs-sign/share/man/man1 stage/ord-tui stage/ord-mcp
           cp "target/${TARGET}/release-dist/ord" LICENSE NOTICE stage/ord/
           chmod 755 stage/ord/ord
           for cmd_name in ord ordinality; do
@@ -359,6 +374,10 @@ jobs:
           chmod 755 stage/ord-tui/ord-tui
           tar -C stage/ord-tui -czf "dist/ord-tui-${TAG}-${TARGET}.tar.gz" ord-tui LICENSE NOTICE
 
+          cp "sidecars/ord-mcp/target/${TARGET}/release/ord-mcp" LICENSE NOTICE stage/ord-mcp/
+          chmod 755 stage/ord-mcp/ord-mcp
+          tar -C stage/ord-mcp -czf "dist/ord-mcp-${TAG}-${TARGET}.tar.gz" ord-mcp LICENSE NOTICE
+
       - name: Package Windows release archives
         if: matrix.archive_ext == 'zip'
         shell: pwsh
@@ -368,7 +387,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $utf8NoBom = [Text.UTF8Encoding]::new($false)
-          New-Item -ItemType Directory -Force -Path dist, stage/ord/completions, stage/ord/share/man/man1, stage/pqvcs-sign/completions, stage/pqvcs-sign/share/man/man1, stage/ord-tui | Out-Null
+          New-Item -ItemType Directory -Force -Path dist, stage/ord/completions, stage/ord/share/man/man1, stage/pqvcs-sign/completions, stage/pqvcs-sign/share/man/man1, stage/ord-tui, stage/ord-mcp | Out-Null
           $ordBin = "target/$($env:TARGET)/release-dist/ord.exe"
           Copy-Item $ordBin, LICENSE, NOTICE -Destination stage/ord/
           foreach ($cmdName in @('ord', 'ordinality')) {
@@ -394,6 +413,9 @@ jobs:
 
           Copy-Item "sidecars/ord-tui/target/$($env:TARGET)/release/ord-tui.exe", LICENSE, NOTICE -Destination stage/ord-tui/
           Compress-Archive -Path stage/ord-tui/ord-tui.exe, stage/ord-tui/LICENSE, stage/ord-tui/NOTICE -DestinationPath "dist/ord-tui-$($env:TAG)-$($env:TARGET).zip" -Force
+
+          Copy-Item "sidecars/ord-mcp/target/$($env:TARGET)/release/ord-mcp.exe", LICENSE, NOTICE -Destination stage/ord-mcp/
+          Compress-Archive -Path stage/ord-mcp/ord-mcp.exe, stage/ord-mcp/LICENSE, stage/ord-mcp/NOTICE -DestinationPath "dist/ord-mcp-$($env:TAG)-$($env:TARGET).zip" -Force
 
       - name: Upload release archives
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -595,6 +617,35 @@ jobs:
         with:
           name: release-ord-tui-x86_64-pc-windows-msvc
           path: dist-windows-tui/*.zip
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Build and package Windows x86_64 ord-mcp (env a)
+        if: matrix.env == 'a'
+        shell: pwsh
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup target add x86_64-pc-windows-msvc
+          cargo build --locked --release --manifest-path sidecars/ord-mcp/Cargo.toml --target x86_64-pc-windows-msvc --bin ord-mcp
+          if ($LASTEXITCODE -ne 0) { throw 'ord-mcp build failed' }
+          $mcpVersion = (& .\sidecars\ord-mcp\target\x86_64-pc-windows-msvc\release\ord-mcp.exe --version --json | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'ord-mcp.exe --version --json failed' }
+          Write-Host $mcpVersion
+          if ($mcpVersion -notlike '*"schema":"ordinality.mcp.v1"*"command":"version"*"ok":true*"product":"ord-mcp"*') {
+            throw "Unexpected ord-mcp.exe --version --json output: $mcpVersion"
+          }
+          New-Item -ItemType Directory -Force -Path dist-windows-mcp, stage/ord-mcp | Out-Null
+          Copy-Item sidecars/ord-mcp/target/x86_64-pc-windows-msvc/release/ord-mcp.exe, LICENSE, NOTICE -Destination stage/ord-mcp/
+          Compress-Archive -Path stage/ord-mcp/ord-mcp.exe, stage/ord-mcp/LICENSE, stage/ord-mcp/NOTICE -DestinationPath "dist-windows-mcp/ord-mcp-$($env:TAG)-x86_64-pc-windows-msvc.zip" -Force
+
+      - name: Upload Windows x86_64 ord-mcp archive (env a)
+        if: matrix.env == 'a'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-ord-mcp-x86_64-pc-windows-msvc
+          path: dist-windows-mcp/*.zip
           retention-days: 1
           if-no-files-found: error
 
@@ -963,39 +1014,26 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
       - name: Download appliance image archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-appliance-image
           path: ${{ runner.temp }}/container-archive
 
-      - name: Push appliance image to GHCR
-        id: push
+      - name: Push and attest appliance image to GHCR
         if: needs.resolve.outputs.publish == 'true'
-        shell: bash
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-          GHCR_ACTOR: ${{ github.actor }}
-          TAG: ${{ needs.resolve.outputs.tag }}
-        run: |
-          set -euo pipefail
-          image="ghcr.io/ordinality-labs/ordinality-appliance"
-          docker load -i "${RUNNER_TEMP}/container-archive/ordinality-appliance-image.tar.gz"
-          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
-          docker push "${image}:${TAG}"
-          if [[ "$TAG" != *-* ]]; then
-            docker push "${image}:latest"
-          fi
-          digest="$(docker inspect --format='{{index .RepoDigests 0}}' "${image}:${TAG}" | awk -F'@' '{print $2}')"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-
-      - name: Attest appliance container provenance
-        if: needs.resolve.outputs.publish == 'true' && steps.push.outputs.digest != ''
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: ./actions/push-and-attest-ghcr
         with:
-          subject-name: ghcr.io/ordinality-labs/ordinality-appliance
-          subject-digest: ${{ steps.push.outputs.digest }}
-          push-to-registry: true
+          archive-path: ${{ runner.temp }}/container-archive/ordinality-appliance-image.tar.gz
+          image: ghcr.io/ordinality-labs/ordinality-appliance
+          tag: ${{ needs.resolve.outputs.tag }}
+          secondary-tag: ${{ needs.resolve.outputs.is_prerelease != 'true' && 'latest' || '' }}
+          ghcr-token: ${{ github.token }}
+          ghcr-actor: ${{ github.actor }}
 
   publish_vscode:
     name: publish VS Code extension (Marketplace & Open VSX)
