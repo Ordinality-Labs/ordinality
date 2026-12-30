@@ -57,7 +57,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".entire/agent-guide.md": ("test_agent_navigation_hygiene",),
     ".github/workflows/gitleaks.yml": ("test_required_checks", "test_workflow_concurrency"),
     ".github/workflows/privacy-guard.yml": ("test_required_checks", "test_workflow_concurrency"),
-    ".github/workflows/ruleset-drift.yml": ("test_required_checks",),
+    ".github/workflows/ruleset-drift.yml": (
+        "test_check_action_pins",
+        "test_required_checks",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
+    ),
     ".github/workflows/ruleset-sync.yml": (
         "test_check_action_pins",
         "test_required_checks",
@@ -163,6 +168,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_cache_keys",
     ),
     "scripts/automation/required_checks_support.py": ("test_required_checks",),
+    "scripts/automation/ruleset_drift_alert_test.py": ("test_required_checks",),
+    "scripts/automation/ruleset_drift_issue.py": ("test_required_checks",),
     "scripts/automation/ruleset_sync.py": ("test_required_checks",),
     ".github/workflows/codeql.yml": (
         "test_ci_scope_workflows",
