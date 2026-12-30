@@ -463,6 +463,7 @@ async function check(path, method = 'GET') {
     allow: res.headers.get('allow') || '',
     location: res.headers.get('location') || '',
     xcto: res.headers.get('x-content-type-options') || '',
+    xRobotsTag: res.headers.get('x-robots-tag') || '',
     text
   };
 }
@@ -471,7 +472,9 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   const r = await check(route, 'GET');
   if (r.status !== 200) errors.push(`${route}: expected 200, got ${r.status}`);
   if (r.ct !== 'text/html; charset=utf-8') errors.push(`${route}: unexpected content-type ${r.ct}`);
+  if (r.xRobotsTag !== '') errors.push(`${route}: unexpected X-Robots-Tag ${r.xRobotsTag}`);
   if (/\\{\\{\\w+\\}\\}/.test(r.text)) errors.push(`${route}: unexpanded template placeholder`);
+  if (!r.text.includes(`<link rel="canonical" href="https://ordinality.dev${route}">`)) errors.push(`${route}: missing canonical link`);
   if (r.text.includes('/404.html')) errors.push(`${route}: nav or page references /404.html`);
   if (!r.text.includes('href="/workbench/"')) errors.push(`${route}: missing Workbench nav link`);
 }
@@ -505,17 +508,28 @@ if (wbJs.status !== 200 || wbJs.ct !== 'text/javascript; charset=utf-8' || wbJs.
 const nfGet = await check('/definitely-not-a-route', 'GET');
 if (nfGet.status !== 404) errors.push(`GET 404: expected 404, got ${nfGet.status}`);
 if (nfGet.ct !== 'text/html; charset=utf-8') errors.push(`GET 404: expected text/html; charset=utf-8, got ${nfGet.ct}`);
+if (nfGet.xRobotsTag !== 'noindex') errors.push(`GET 404: expected X-Robots-Tag: noindex, got ${nfGet.xRobotsTag}`);
 if (!nfGet.text.includes('<!doctype html>')) errors.push('GET 404: response does not use site/layout.html');
+if (!nfGet.text.includes('<meta name="robots" content="noindex">')) errors.push('GET 404: missing noindex robots meta tag');
+if (nfGet.text.includes('rel="canonical"')) errors.push('GET 404: must not emit rel="canonical"');
+if (nfGet.text.includes('og:')) errors.push('GET 404: must not emit og: tags');
+if (nfGet.text.includes('twitter:')) errors.push('GET 404: must not emit twitter: tags');
 if (!nfGet.text.includes('href="/"')) errors.push('GET 404: missing link back to /');
 if (!nfGet.text.includes('href="/docs/"')) errors.push('GET 404: missing link to /docs/');
 
 const nfHead = await check('/definitely-not-a-route', 'HEAD');
 if (nfHead.status !== 404) errors.push(`HEAD 404: expected 404, got ${nfHead.status}`);
 if (nfHead.ct !== 'text/html; charset=utf-8') errors.push(`HEAD 404: expected text/html; charset=utf-8, got ${nfHead.ct}`);
+if (nfHead.xRobotsTag !== 'noindex') errors.push(`HEAD 404: expected X-Robots-Tag: noindex, got ${nfHead.xRobotsTag}`);
 if (nfHead.text.length !== 0) errors.push(`HEAD 404: expected empty body, got ${nfHead.text.length} bytes`);
 
 const direct404 = await check('/404.html', 'GET');
 if (direct404.status !== 404) errors.push(`GET /404.html: expected 404, got ${direct404.status}`);
+if (direct404.xRobotsTag !== 'noindex') errors.push(`GET /404.html: expected X-Robots-Tag: noindex, got ${direct404.xRobotsTag}`);
+if (!direct404.text.includes('<meta name="robots" content="noindex">')) errors.push('GET /404.html: missing noindex robots meta tag');
+if (direct404.text.includes('rel="canonical"')) errors.push('GET /404.html: must not emit rel="canonical"');
+if (direct404.text.includes('og:')) errors.push('GET /404.html: must not emit og: tags');
+if (direct404.text.includes('twitter:')) errors.push('GET /404.html: must not emit twitter: tags');
 
 const sitemap = await check('/sitemap.xml', 'GET');
 if (sitemap.status !== 200) errors.push(`GET /sitemap.xml: expected 200, got ${sitemap.status}`);
