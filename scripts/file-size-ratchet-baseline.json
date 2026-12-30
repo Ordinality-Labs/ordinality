@@ -98,7 +98,7 @@
     "crates/pqvcs-cli-wc/src/wc/checkout/sync.rs": 931,
     "crates/pqvcs-cli-wc/src/wc/checkout/transaction.rs": 846,
     "crates/pqvcs-cli-wc/src/wc/materialize.rs": 939,
-    "crates/pqvcs-cli-wc/src/wc/materialize/plan.rs": 956,
+    "crates/pqvcs-cli-wc/src/wc/materialize/plan.rs": 881,
     "crates/pqvcs-cli-wc/src/wc/scan.rs": 876,
     "crates/pqvcs-cli-wc/src/wc/scan/parallel.rs": 859,
     "crates/pqvcs-cli-wc/src/wc/scan/parallel_worker.rs": 983,
