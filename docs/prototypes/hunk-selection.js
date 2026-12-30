@@ -5,6 +5,12 @@
 (function (global) {
   'use strict';
 
+  function syncUndoPatchButton(ws) {
+    if (global.OrdHunkPatchEngine && typeof global.OrdHunkPatchEngine.syncUndoPatchButton === 'function') {
+      global.OrdHunkPatchEngine.syncUndoPatchButton(ws);
+    }
+  }
+
   function collectSelectableHunks(rev, fileOrder) {
     var all = [];
     (fileOrder || []).forEach(function (filePath) {
@@ -22,84 +28,62 @@
     return all;
   }
 
-  function updatePatchBarSummary(rev, fileOrder) {
+  function updatePatchBarSummary(rev, fileOrder, ws) {
     var summaryEl = document.getElementById('hunk-selection-summary');
-    if (!summaryEl) return;
-    var all = collectSelectableHunks(rev, fileOrder);
-    var selected = all.filter(function (item) {
-      return item.hunk.selected;
-    });
-    summaryEl.textContent =
-      selected.length +
-      '/' +
-      all.length +
-      ' hunk' +
-      (all.length === 1 ? '' : 's') +
-      ' selected for -p';
+    if (summaryEl) {
+      var all = collectSelectableHunks(rev, fileOrder);
+      var selected = all.filter(function (item) {
+        return item.hunk.selected;
+      });
+      summaryEl.textContent =
+        selected.length +
+        '/' +
+        all.length +
+        ' hunk' +
+        (all.length === 1 ? '' : 's') +
+        ' selected for -p';
+    }
+    if (ws !== undefined) {
+      syncUndoPatchButton(ws);
+    }
   }
 
   function executePatchCommand(verb, ctx) {
-    var rev = ctx.rev;
-    var all = collectSelectableHunks(rev, ctx.fileOrder);
-    var selected = all.filter(function (item) {
-      return item.hunk.selected;
-    });
-    var remaining = all.filter(function (item) {
-      return !item.hunk.selected;
-    });
-
-    if (selected.length === 0) {
-      return {
-        exitCode: 1,
-        output:
-          'No hunks selected for ord ' +
-          verb +
-          ' -p. Check at least one modified hunk to preview partial patch selection.',
-        announcement: 'No hunks selected for ord ' + verb + ' -p.'
-      };
+    if (global.OrdHunkPatchEngine && typeof global.OrdHunkPatchEngine.executePatchCommand === 'function') {
+      return global.OrdHunkPatchEngine.executePatchCommand(verb, ctx);
     }
-
-    var selectedList = selected.map(function (item) {
-      return item.filePath + ' ' + item.hunk.header;
-    });
-    var remainingList = remaining.map(function (item) {
-      return item.filePath + ' ' + item.hunk.header;
-    });
-
-    var payload = {
-      command: 'ord ' + verb + ' -p',
-      revision: rev.id,
-      selected_hunks: selectedList,
-      remaining_modified_hunks: remainingList,
-      lock_free_patch_select: true
-    };
-
-    var actionWord =
-      verb === 'save'
-        ? 'Saved'
-        : verb === 'split'
-          ? 'Split'
-          : 'Squashed';
-
-    var summaryLine =
-      actionWord +
-      ' ' +
-      selected.length +
-      ' selected hunk' +
-      (selected.length === 1 ? '' : 's') +
-      ' via ord ' +
-      verb +
-      ' -p (' +
-      remaining.length +
-      ' unselected hunk' +
-      (remaining.length === 1 ? '' : 's') +
-      ' remain modified).';
-
     return {
-      exitCode: 0,
-      output: summaryLine + '\n' + JSON.stringify(payload, null, 2),
-      announcement: 'ord ' + verb + ' -p exited 0. ' + summaryLine
+      exitCode: 1,
+      mutated: false,
+      output: 'Patch engine unavailable for ord ' + verb + ' -p.',
+      announcement: 'Patch engine unavailable for ord ' + verb + ' -p.'
     };
+  }
+
+  function executeUndoPatch(ws) {
+    if (global.OrdHunkPatchEngine && typeof global.OrdHunkPatchEngine.executeUndoPatch === 'function') {
+      return global.OrdHunkPatchEngine.executeUndoPatch(ws);
+    }
+    return {
+      exitCode: 1,
+      restored: false,
+      output: 'Patch undo engine unavailable.',
+      announcement: 'Patch undo engine unavailable.'
+    };
+  }
+
+  function tryRunPatchCommand(cleaned, ctx) {
+    if (global.OrdHunkPatchEngine && typeof global.OrdHunkPatchEngine.tryRunPatchCommand === 'function') {
+      return global.OrdHunkPatchEngine.tryRunPatchCommand(cleaned, ctx, updatePatchBarSummary);
+    }
+    return false;
+  }
+
+  function tryUndoPatch(cleaned, ctx) {
+    if (global.OrdHunkPatchEngine && typeof global.OrdHunkPatchEngine.tryUndoPatch === 'function') {
+      return global.OrdHunkPatchEngine.tryUndoPatch(cleaned, ctx, updatePatchBarSummary);
+    }
+    return false;
   }
 
   function parseHunkHeaderRanges(header) {
@@ -485,7 +469,11 @@
     collectSelectableHunks: collectSelectableHunks,
     createHunkSelectControl: createHunkSelectControl,
     updatePatchBarSummary: updatePatchBarSummary,
+    syncUndoPatchButton: syncUndoPatchButton,
     executePatchCommand: executePatchCommand,
+    executeUndoPatch: executeUndoPatch,
+    tryRunPatchCommand: tryRunPatchCommand,
+    tryUndoPatch: tryUndoPatch,
     executeAbsorbDryRun: executeAbsorbDryRun,
     resolveAbsorbTarget: resolveAbsorbTarget,
     executeRebasePreview: executeRebasePreview,
