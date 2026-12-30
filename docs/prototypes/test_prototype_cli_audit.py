@@ -353,9 +353,10 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
         self.assertIn("ord git sparse init --no-cone", controls_js)
         self.assertNotIn("host.executeCommand('ord sparse ", controls_js)
 
-        drawer_js = (PROTOTYPE_DIR / "cli-drawer.js").read_text(encoding="utf-8")
-        self.assertIn("ord git sparse list", drawer_js)
-        self.assertIn("ord shelve show wip-hunks", drawer_js)
+        router_js = (PROTOTYPE_DIR / "command-router.js").read_text(encoding="utf-8")
+        self.assertIn("ord git sparse list", router_js)
+        self.assertIn("ord shelve show wip-hunks", router_js)
+        self.assertIn("--trust-anchors .ord/signers", router_js)
 
         index_html = (PROTOTYPE_DIR / "index.html").read_text(encoding="utf-8")
         self.assertIn(

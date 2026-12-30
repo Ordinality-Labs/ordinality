@@ -90,36 +90,71 @@
       );
     }
 
-    function extractUndoTargetToken(args) {
-      for (var i = 0; i < args.length; i += 1) {
-        var arg = args[i];
-        if (arg === '--dry-run' || arg === '-n') {
-          continue;
-        }
-        if (arg === '--op' || arg === '--run') {
-          return args[i + 1] || null;
-        }
-        if (arg.indexOf('--op=') === 0) {
-          return arg.slice(5);
-        }
-        if (arg.indexOf('--run=') === 0) {
-          return arg.slice(6);
-        }
-        if (arg.indexOf('-') !== 0) {
-          return arg;
-        }
+    function executeCliUndo(parsed, undoParsed) {
+      var undoCfg = getActionLogUndo();
+      var isDryRun = Boolean(undoParsed && undoParsed.dryRun);
+      var targetToken = undoParsed && undoParsed.explicitTarget ? undoParsed.targetToken : null;
+      var targetOp = findActionLogOpByTarget(targetToken);
+      if (!targetOp) {
+        var notFoundMsg =
+          'error: no revision or action log operation matched undo target "' +
+          (targetToken || '') +
+          '".';
+        return { output: notFoundMsg, exitCode: 1, announcement: notFoundMsg, isError: true };
       }
-      return null;
+      syncSharedRevisionContext(targetOp.id, {});
+      var isUndoTarget = undoCfg ? targetOp.id === undoCfg.targetRevId : targetOp.id === '4091';
+      if (isUndoTarget) {
+        state.actionLogDryRunOpen = true;
+      }
+      var pathsList = (targetOp.paths && targetOp.paths.length > 0 ? targetOp.paths : ['working-copy']).join(', ');
+      var fileCount = targetOp.paths ? targetOp.paths.length : 1;
+      var fileWord = fileCount === 1 ? 'file' : 'files';
+      var preserved = targetOp.preservedLabel || 'prior checkpoints';
+      if (isDryRun) {
+        renderActionLog();
+        var dryMsg =
+          'Dry-run ready for #' +
+          targetOp.id +
+          ' (' +
+          targetOp.opId +
+          '): ' +
+          fileCount +
+          ' ' +
+          fileWord +
+          ' restored (' +
+          pathsList +
+          '), ' +
+          preserved +
+          ' preserved.';
+        return { output: dryMsg, exitCode: 0, announcement: dryMsg, isError: false };
+      }
+      targetOp.reverted = true;
+      if (isUndoTarget) {
+        state.actionLogUndoConfirmed = true;
+      }
+      renderActionLog();
+      var undoMsg =
+        'Executed undo for #' +
+        targetOp.id +
+        ' (' +
+        targetOp.opId +
+        '): ' +
+        fileCount +
+        ' ' +
+        fileWord +
+        ' restored (' +
+        pathsList +
+        '), ' +
+        preserved +
+        ' preserved.';
+      return { output: undoMsg, exitCode: 0, announcement: undoMsg, isError: false };
     }
 
-    function executeCliCommand(rawInput) {
-      var trimmed = String(rawInput || '').trim().replace(/^\$\s*/, '');
-      if (!trimmed) return;
-
-      var tokens = trimmed.split(/\s+/);
-      var cmdHead = tokens[0] === 'ord' ? tokens[1] || '' : tokens[0];
-      var args = tokens[0] === 'ord' ? tokens.slice(2) : tokens.slice(1);
-      var displayCmd = '$ ' + (tokens[0] === 'ord' ? trimmed : 'ord ' + trimmed);
+    function executeCliAdapter(parsed) {
+      var cmdHead = parsed.verb;
+      var args = parsed.args || [];
+      var displayCmd = parsed.displayCmd;
       var repoLabel = state.data.repo.name + ' @ ' + state.data.repo.branch;
 
       if (cmdHead === 'status') {
@@ -174,17 +209,19 @@
               ' uncommitted drift | ' +
               state.data.actionLog.length +
               ' operations';
-        appendCliLog(displayCmd, out);
-        announceStatus(
-          'ord status exited 0 for ' +
+        return {
+          output: out,
+          exitCode: 0,
+          announcement:
+            'ord status exited 0 for ' +
             repoLabel +
             '. ' +
             unresolvedConflicts +
             ' conflicted, ' +
             parked +
-            ' parked.'
-        );
-        return;
+            ' parked.',
+          isError: false
+        };
       }
 
       if (cmdHead === 'log') {
@@ -198,9 +235,7 @@
             if (li + 1 >= args.length || args[li + 1].indexOf('-') === 0) {
               var missingAuthorMsg =
                 'error: flag `--author` requires a value (use `--author all|human|agent|bridge`).';
-              appendCliLog(displayCmd, missingAuthorMsg);
-              announceAlert(missingAuthorMsg);
-              return;
+              return { output: missingAuthorMsg, exitCode: 1, announcement: missingAuthorMsg, isError: true };
             }
             reqAuthor = args[li + 1].toLowerCase();
             li += 1;
@@ -222,9 +257,7 @@
               : '';
           var unknownFlagMsg =
             'error: unknown flag `' + unknownFlag + '` for `ord log`.' + flagHint;
-          appendCliLog(displayCmd, unknownFlagMsg);
-          announceAlert(unknownFlagMsg);
-          return;
+          return { output: unknownFlagMsg, exitCode: 1, announcement: unknownFlagMsg, isError: true };
         }
         var hasExplicitFilter = false;
         if (reqAuthor !== null) {
@@ -241,75 +274,13 @@
         var logOut = shellBus.formatCliLogOutput
           ? shellBus.formatCliLogOutput(state, repoLabel, hasExplicitFilter, matchesActionLogFilters)
           : 'repo: ' + repoLabel;
-        appendCliLog(displayCmd, logOut);
-        announceStatus(
-          'ord log exited 0 for ' + repoLabel + '. ' + formatActionStreamAnnouncement(visibleCount)
-        );
-        return;
-      }
-
-      if (cmdHead === 'undo') {
-        var undoCfg = getActionLogUndo();
-        var isDryRun = args.indexOf('--dry-run') !== -1 || args.indexOf('-n') !== -1;
-        var targetToken = extractUndoTargetToken(args);
-        var targetOp = findActionLogOpByTarget(targetToken);
-        if (!targetOp) {
-          var notFoundMsg = 'error: no action log operation matched target "' + targetToken + '".';
-          appendCliLog(displayCmd, notFoundMsg);
-          announceAlert(notFoundMsg);
-          return;
-        }
-        syncSharedRevisionContext(targetOp.id, {});
-        var isUndoTarget = undoCfg ? targetOp.id === undoCfg.targetRevId : targetOp.id === '4091';
-        if (isUndoTarget) {
-          state.actionLogDryRunOpen = true;
-        }
-        var pathsList = (targetOp.paths && targetOp.paths.length > 0 ? targetOp.paths : ['working-copy']).join(', ');
-        var fileCount = targetOp.paths ? targetOp.paths.length : 1;
-        var fileWord = fileCount === 1 ? 'file' : 'files';
-        var preserved = targetOp.preservedLabel || 'prior checkpoints';
-        if (isDryRun) {
-          renderActionLog();
-          var dryMsg =
-            'Dry-run ready for #' +
-            targetOp.id +
-            ' (' +
-            targetOp.opId +
-            '): ' +
-            fileCount +
-            ' ' +
-            fileWord +
-            ' restored (' +
-            pathsList +
-            '), ' +
-            preserved +
-            ' preserved.';
-          appendCliLog(displayCmd, dryMsg);
-          announceStatus(dryMsg);
-        } else {
-          targetOp.reverted = true;
-          if (isUndoTarget) {
-            state.actionLogUndoConfirmed = true;
-          }
-          renderActionLog();
-          var undoMsg =
-            'Executed undo for #' +
-            targetOp.id +
-            ' (' +
-            targetOp.opId +
-            '): ' +
-            fileCount +
-            ' ' +
-            fileWord +
-            ' restored (' +
-            pathsList +
-            '), ' +
-            preserved +
-            ' preserved.';
-          appendCliLog(displayCmd, undoMsg);
-          announceStatus(undoMsg);
-        }
-        return;
+        return {
+          output: logOut,
+          exitCode: 0,
+          announcement:
+            'ord log exited 0 for ' + repoLabel + '. ' + formatActionStreamAnnouncement(visibleCount),
+          isError: false
+        };
       }
 
       if (cmdHead === 'proof') {
@@ -334,6 +305,7 @@
           }) ||
           state.data.proofBundles[0];
         var proofOut = 'repo: ' + repoLabel + ' | ACCEPTED (EXIT 0) | 0 network calls';
+        var proofExitCode = 0;
         if (bundle) {
           var verification = evaluateProofBundle(bundle);
           state.proofVerifications[bundle.bundleId] = verification;
@@ -348,6 +320,7 @@
           var hashStatus = hashCheck ? hashCheck.status : 'PASS';
           var prefix = 'repo: ' + repoLabel + ' | ' + bundle.bundleId + ' (' + bundle.changeId + '): ';
           if (verification.verdict === 'refused') {
+            proofExitCode = 1;
             var code =
               verification.firstRefusal && verification.firstRefusal.code
                 ? verification.firstRefusal.code
@@ -363,6 +336,7 @@
               hashStatus +
               ' | 0 network calls';
           } else if (verification.verdict === 'incomplete') {
+            proofExitCode = 1;
             proofOut =
               prefix +
               verification.badgeText +
@@ -380,38 +354,12 @@
               ' | 0 network calls';
           }
         }
-        appendCliLog(displayCmd, proofOut);
-        announceStatus(proofOut);
-        return;
-      }
-
-      if (
-        cmdHead === 'stash' ||
-        cmdHead === 'shelve' ||
-        (cmdHead === 'git' && args[0] === 'sparse') ||
-        cmdHead === 'sparse' ||
-        cmdHead === 'bisect' ||
-        cmdHead === 'workspace'
-      ) {
-        var fullCmd = tokens[0] === 'ord' ? trimmed : 'ord ' + trimmed;
-        if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.executeCommand === 'function') {
-          window.OrdWorkingCopy.executeCommand(fullCmd);
-        } else {
-          appendCliLog(displayCmd, 'Executed ' + fullCmd + ' (local fixture preview).');
-          announceStatus(fullCmd + ' exited 0.');
-        }
-        return;
-      }
-
-      if (cmdHead === 'pr' || cmdHead === 'rehearse') {
-        var prCmd = tokens[0] === 'ord' ? trimmed : 'ord ' + trimmed;
-        if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.executeCommand === 'function') {
-          window.OrdPrWorkbench.executeCommand(prCmd);
-        } else {
-          appendCliLog(displayCmd, 'Executed ' + prCmd + ' (local fixture preview).');
-          announceStatus(prCmd + ' exited 0.');
-        }
-        return;
+        return {
+          output: proofOut,
+          exitCode: proofExitCode,
+          announcement: proofOut,
+          isError: proofExitCode !== 0
+        };
       }
 
       if (cmdHead === 'clone') {
@@ -431,9 +379,12 @@
         var dryCloneOut = document.getElementById('dry-run-output');
         if (dryCloneCmd) dryCloneCmd.textContent = displayCmd;
         if (dryCloneOut) dryCloneOut.textContent = cloneOut;
-        appendCliLog(displayCmd, cloneOut);
-        announceStatus('Previewed ord clone colocated bootstrap for ' + repoName + '.');
-        return;
+        return {
+          output: cloneOut,
+          exitCode: 0,
+          announcement: 'Previewed ord clone colocated bootstrap for ' + repoName + '.',
+          isError: false
+        };
       }
 
       if (cmdHead === 'pull') {
@@ -447,25 +398,25 @@
         var dryPullOut = document.getElementById('dry-run-output');
         if (dryPullCmd) dryPullCmd.textContent = displayCmd;
         if (dryPullOut) dryPullOut.textContent = pullOut;
-        appendCliLog(displayCmd, pullOut);
-        announceStatus('Previewed ord pull --dry-run upstream synchronization for ' + pullRepoName + '.');
-        return;
+        return {
+          output: pullOut,
+          exitCode: 0,
+          announcement: 'Previewed ord pull --dry-run upstream synchronization for ' + pullRepoName + '.',
+          isError: false
+        };
       }
 
-      var activeProofPath =
-        (state.data.proofBundles &&
-          state.data.proofBundles[0] &&
-          state.data.proofBundles[0].filePath) ||
-        '.ord/proofs/pcc_8f2a9c41.ocp';
-      var activeRepoName = (state.data.repo && state.data.repo.name) || 'my-team/app-repo';
-      var helpOut =
-        'Local prototype commands: ord status | ord log [--author all|human|agent|bridge] | ord undo [--dry-run] [--op <op_id>|--run <run_id>] | ord proof verify ' +
-        activeProofPath +
-        ' --trust-anchors .ord/signers | ord stash list | ord shelve show wip-hunks | ord git sparse list | ord bisect status | ord workspace list | ord pr list | ord pr view 1786 | ord clone https://github.com/' +
-        activeRepoName +
-        '.git | ord pull --dry-run';
-      appendCliLog(displayCmd, helpOut);
-      announceStatus(helpOut);
+      return null;
+    }
+
+    function executeCliCommand(rawInput) {
+      if (window.OrdCommandRouter && typeof window.OrdCommandRouter.dispatch === 'function') {
+        return window.OrdCommandRouter.dispatch(rawInput, {
+          surface: 'cli-drawer',
+          activeView: state.activeView
+        });
+      }
+      return null;
     }
 
     function renderCliDrawer() {
@@ -509,14 +460,30 @@
 
         container.innerHTML = visibleEntries
           .map(function (entry, idx) {
-            var rawCmd = entry.cmd.replace(/^\$\s*/, '');
+            var rawCmd = entry.cmd === '$ (empty)' ? '' : entry.cmd.replace(/^\$\s*/, '');
             var entryId = entry.id || 'cli-idx-' + idx;
+            var exitCode = typeof entry.exitCode === 'number' ? entry.exitCode : entry.isError ? 1 : 0;
+            var isError = Boolean(entry.isError || exitCode !== 0);
+            var statusLabel = isError ? 'exit ' + exitCode + ' · ERROR' : 'exit ' + exitCode;
             return (
-              '<div class="cli-entry">' +
+              '<div class="cli-entry' +
+              (isError ? ' is-error' : '') +
+              '" data-exit-code="' +
+              exitCode +
+              '">' +
               '<div class="cli-entry-head">' +
+              '<div class="cli-entry-cmd-wrap">' +
               '<span class="cli-entry-cmd">' +
               escapeHtml(entry.cmd) +
               '</span>' +
+              '<span class="cli-entry-status' +
+              (isError ? ' is-error' : '') +
+              '" data-exit-code="' +
+              exitCode +
+              '">' +
+              statusLabel +
+              '</span>' +
+              '</div>' +
               '<div class="cli-entry-actions">' +
               '<button type="button" class="btn btn-xs cli-replay-btn" data-cli-entry-id="' +
               escapeHtml(entryId) +
@@ -558,6 +525,31 @@
         state = ctx.getState();
         return fn.apply(null, arguments);
       };
+    }
+
+    if (window.OrdCommandRouter && typeof window.OrdCommandRouter.registerAdapter === 'function') {
+      window.OrdCommandRouter.registerAdapter('cli-drawer', {
+        execute: bind(executeCliAdapter),
+        executeUndo: bind(executeCliUndo),
+        resolveActionLogTarget: bind(findActionLogOpByTarget),
+        appendCliLog: appendCliLog,
+        openDrawer: function () {
+          if (typeof ctx.openDrawer === 'function') ctx.openDrawer();
+        },
+        getActiveView: bind(function () {
+          return state.activeView || 'working-copy';
+        }),
+        getHelpContext: bind(function () {
+          return {
+            proofPath:
+              (state.data.proofBundles &&
+                state.data.proofBundles[0] &&
+                state.data.proofBundles[0].filePath) ||
+              '.ord/proofs/pcc_8f2a9c41.ocp',
+            repoName: (state.data.repo && state.data.repo.name) || 'my-team/app-repo'
+          };
+        })
+      });
     }
 
     return {

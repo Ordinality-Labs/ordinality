@@ -203,8 +203,7 @@
   function getActiveProofBundlePath() {
     const k = state.repoId || fixtures.defaultRepoId;
     const d = (global.ORD_FIXTURES_BY_REPO && global.ORD_FIXTURES_BY_REPO[k]) || global.ORD_FIXTURES;
-    const b = d && Array.isArray(d.proofBundles) && d.proofBundles[0];
-    return (b && b.filePath) || '.ord/proofs/pcc_8f2a9c41.ocp';
+    return (d && Array.isArray(d.proofBundles) && d.proofBundles[0] && d.proofBundles[0].filePath) || '.ord/proofs/pcc_8f2a9c41.ocp';
   }
   function getProofVerifyCommand() { return 'ord proof verify ' + getActiveProofBundlePath() + ' --trust-anchors .ord/signers'; }
   function syncProofVerifyVerbButton() {
@@ -866,53 +865,56 @@
     captureWcBaseline(); syncProofVerifyVerbButton(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false); reportWcDirty();
   }
 
-  function parseUndoTargetId(cleaned) {
-    const tokens = cleaned.split(/\s+/).slice(2);
-    for (let i = 0; i < tokens.length; i += 1) {
-      const tok = tokens[i];
-      if (!tok || tok === '--run') continue;
-      if (/^#?\d+$/.test(tok)) {
-        return tok.charAt(0) === '#' ? tok : '#' + tok;
-      }
-    }
-    return null;
+  function executeWorkingCopyUndo(parsed, undoParsed) {
+    return global.OrdCommandRouter.executeWorkingCopyUndo({
+      setActiveVerbButton: setActiveVerbButton,
+      getActiveWorkspace: getActiveWorkspace,
+      renderAll: function () { renderDagAndScrubber(); renderFileTree(); renderDiffPane(); },
+      notifyChange: notifyChange,
+      tryUndoPatch: function (cleaned, ws) {
+        if (!global.OrdHunkSelection || !global.OrdHunkSelection.tryUndoPatch) return null;
+        capturedCommandResult = null;
+        const ok = global.OrdHunkSelection.tryUndoPatch(cleaned, { ws: ws, renderDagAndScrubber: renderDagAndScrubber, renderFileTree: renderFileTree, renderDiffPane: renderDiffPane, setCommandOutput: captureSetCommandOutput, notifyChange: notifyChange });
+        if (!ok || !capturedCommandResult) return null;
+        const res = capturedCommandResult; capturedCommandResult = null; reportWcDirty(); return res;
+      },
+    }, parsed, undoParsed);
   }
 
-  function executeCommand(rawCmd) {
-    const cleaned = String(rawCmd || '').replace(/^\$\s*/, '').trim();
-    runWorkingCopyCommand(cleaned);
-    reportWcDirty();
-    if (cleaned) emitCommandEvent('$ ' + cleaned, state.lastOutput, state.lastExitCode);
+  let capturedCommandResult = null;
+  function captureSetCommandOutput(text, exitCode, announcement) {
+    capturedCommandResult = {
+      output: text,
+      exitCode: exitCode,
+      announcement: announcement !== undefined ? announcement : text,
+      isError: exitCode !== 0,
+    };
   }
 
-  function runWorkingCopyCommand(cleaned) {
-    if (!cleaned) {
-      setCommandOutput('Usage: ord <status|diff|save|undo --run 8f2a|log|proof verify ' + getActiveProofBundlePath() + ' --trust-anchors .ord/signers>', 1);
-      return;
-    }
-
-    paletteInput.value = '$ ' + cleaned;
+  function executeWorkingCopyAdapter(parsed) {
+    const cleaned = parsed.normalizedCmd || parsed.cleaned || '';
     const ws = getActiveWorkspace();
     const rev = getCurrentRevision();
 
-    if (cleaned === 'ord status' || cleaned === 'ord status --json') {
+    if (parsed.verb === 'status') {
       setActiveVerbButton('ord status');
       const statusPayload = getStatusPayload();
-      setCommandOutput(
-        formatStatusJson(),
-        0,
-        'ord status exited 0. ' +
+      return {
+        output: formatStatusJson(),
+        exitCode: 0,
+        announcement:
+          'ord status exited 0. ' +
           statusPayload.head +
           ', ' +
           statusPayload.changes.length +
           ' modified, ' +
           statusPayload.conflicts.length +
-          ' conflicts.'
-      );
-      return;
+          ' conflicts.',
+        isError: false,
+      };
     }
 
-    if (cleaned === 'ord diff' || cleaned.indexOf('ord diff ') === 0) {
+    if (parsed.verb === 'diff') {
       setActiveVerbButton('ord diff');
       const diffEntry = rev.files[ws.selectedFile];
       const hunkCount = diffEntry && diffEntry.hunks ? diffEntry.hunks.length : 0;
@@ -928,27 +930,55 @@
             ' at ' +
             rev.id +
             '.';
-      setCommandOutput(renderLiveDiffText(), 0, diffSummary);
-      return;
+      return { output: renderLiveDiffText(), exitCode: 0, announcement: diffSummary, isError: false };
     }
 
-    if (global.OrdHunkSelection && global.OrdHunkSelection.tryRunHistoryCommand && global.OrdHunkSelection.tryRunHistoryCommand(cleaned, { ws: ws, rev: rev, renderDiffPane: renderDiffPane, renderDagAndScrubber: renderDagAndScrubber, setCommandOutput: setCommandOutput })) return;
+    if (global.OrdHunkSelection && global.OrdHunkSelection.tryRunHistoryCommand) {
+      capturedCommandResult = null;
+      const handledHistory = global.OrdHunkSelection.tryRunHistoryCommand(cleaned, {
+        ws: ws,
+        rev: rev,
+        renderDiffPane: renderDiffPane,
+        renderDagAndScrubber: renderDagAndScrubber,
+        setCommandOutput: captureSetCommandOutput,
+      });
+      if (handledHistory && capturedCommandResult) {
+        const res = capturedCommandResult;
+        capturedCommandResult = null;
+        reportWcDirty();
+        return res;
+      }
+    }
 
-    if (global.OrdHunkSelection && global.OrdHunkSelection.tryRunPatchCommand && global.OrdHunkSelection.tryRunPatchCommand(cleaned, {
-      ws: ws, rev: rev, fileOrder: ws.fileOrder, recomputeFileStatusFromHunks: recomputeFileStatusFromHunks, computeSnapshotDigest: computeSnapshotDigest,
-      renderDagAndScrubber: renderDagAndScrubber, renderFileTree: renderFileTree, renderDiffPane: renderDiffPane, setCommandOutput: setCommandOutput, notifyChange: notifyChange
-    })) { return; }
+    if (global.OrdHunkSelection && global.OrdHunkSelection.tryRunPatchCommand) {
+      capturedCommandResult = null;
+      const handledPatch = global.OrdHunkSelection.tryRunPatchCommand(cleaned, {
+        ws: ws,
+        rev: rev,
+        fileOrder: ws.fileOrder,
+        recomputeFileStatusFromHunks: recomputeFileStatusFromHunks,
+        computeSnapshotDigest: computeSnapshotDigest,
+        renderDagAndScrubber: renderDagAndScrubber,
+        renderFileTree: renderFileTree,
+        renderDiffPane: renderDiffPane,
+        setCommandOutput: captureSetCommandOutput,
+        notifyChange: notifyChange,
+      });
+      if (handledPatch && capturedCommandResult) {
+        const res = capturedCommandResult;
+        capturedCommandResult = null;
+        reportWcDirty();
+        return res;
+      }
+    }
 
-    if (cleaned === 'ord save' || cleaned.indexOf('ord save ') === 0) {
+    if (parsed.verb === 'save') {
       setActiveVerbButton('ord save');
       const payload = getStatusPayload();
       const allowEmpty = cleaned.indexOf('--allow-empty') !== -1;
       if (payload.changes.length === 0 && !allowEmpty) {
-        setCommandOutput(
-          'Working copy clean at ' + rev.id + '. Pass --allow-empty to record an empty snapshot.',
-          1
-        );
-        return;
+        const cleanMsg = 'Working copy clean at ' + rev.id + '. Pass --allow-empty to record an empty snapshot.';
+        return { output: cleanMsg, exitCode: 1, announcement: cleanMsg, isError: true };
       }
       const changedPaths = payload.changes.map(function (item) {
         return item.path;
@@ -992,6 +1022,7 @@
       renderDagAndScrubber();
       renderFileTree();
       renderDiffPane();
+      reportWcDirty();
 
       const saveMsg =
         'Saved local snapshot ' +
@@ -1002,108 +1033,65 @@
         (changedPaths.length === 1 ? '' : 's') +
         (changedPaths.length > 0 ? ': ' + changedPaths.join(', ') : '') +
         '; auto-snapshot signed locally, .git synced).';
-      setCommandOutput(saveMsg, 0, 'ord save exited 0. ' + saveMsg);
-      return;
+      return { output: saveMsg, exitCode: 0, announcement: 'ord save exited 0. ' + saveMsg, isError: false };
     }
 
-    if (cleaned.indexOf('ord undo --run ') === 0 || cleaned === 'ord undo' || cleaned.indexOf('ord undo ') === 0) {
-      if (global.OrdHunkSelection && global.OrdHunkSelection.tryUndoPatch && global.OrdHunkSelection.tryUndoPatch(cleaned, { ws: ws, renderDagAndScrubber: renderDagAndScrubber, renderFileTree: renderFileTree, renderDiffPane: renderDiffPane, setCommandOutput: setCommandOutput, notifyChange: notifyChange })) return;
-      setActiveVerbButton('ord undo --run 8f2a');
-      const explicitTargetId = parseUndoTargetId(cleaned);
-      let targetIdx = ws.selectedRevIndex;
-
-      if (explicitTargetId) {
-        targetIdx = ws.revisions.findIndex(function (r) {
-          return r.id === explicitTargetId;
-        });
-        if (targetIdx === -1) {
-          setCommandOutput(
-            'Cannot undo ' + explicitTargetId + ': revision not found in ' + getActiveRepo().label + '.',
-            1
-          );
-          return;
-        }
-      }
-
-      const targetRev = ws.revisions[targetIdx];
-      if (!targetRev) {
-        setCommandOutput('Cannot undo: no active revision selected.', 1);
-        return;
-      }
-
-      if (targetRev.reverted) {
-        setCommandOutput(
-          'Cannot undo ' + targetRev.id + ' (' + targetRev.label + '): revision is already reverted.',
-          1
-        );
-        return;
-      }
-
-      const parentId = targetRev.parents && targetRev.parents.length > 0 ? targetRev.parents[0] : null;
-      if (!parentId) {
-        setCommandOutput(
-          'Cannot undo root revision ' + targetRev.id + ' (' + targetRev.label + '): no parent revision exists.',
-          1
-        );
-        return;
-      }
-
-      const parentIdx = ws.revisions.findIndex(function (r) {
-        return r.id === parentId;
-      });
-      if (parentIdx === -1) {
-        setCommandOutput(
-          'Cannot undo ' + targetRev.id + ': parent revision ' + parentId + ' not found.',
-          1
-        );
-        return;
-      }
-
-      const parentRev = ws.revisions[parentIdx];
-      targetRev.reverted = true;
-      targetRev.tooltipStatus = 'reverted';
-      ws.selectedRevIndex = parentIdx;
-      ws.selectedFile = parentRev.defaultFile || ws.fileOrder[0] || '';
-
-      renderDagAndScrubber();
-      renderFileTree();
-      renderDiffPane();
-
-      const undoMsg =
-        'Reverted ' +
-        targetRev.label +
-        ' (' +
-        targetRev.id +
-        ') -> restored working copy to ' +
-        parentRev.id +
-        ' (' +
-        parentRev.label +
-        ').';
-      setCommandOutput(undoMsg, 0, 'ord undo exited 0. ' + undoMsg);
-      notifyChange('undo');
-      return;
-    }
-
-    if (cleaned === 'ord log' || cleaned.indexOf('ord log ') === 0) {
+    if (parsed.verb === 'log') {
       setActiveVerbButton('ord log');
-      setCommandOutput(
-        renderAsciiLogGraph(),
-        0,
-        'ord log exited 0. Showing ' + ws.revisions.length + ' revisions; HEAD at ' + rev.id + ' ' + rev.label + '.'
-      );
-      return;
+      return {
+        output: renderAsciiLogGraph(),
+        exitCode: 0,
+        announcement:
+          'ord log exited 0. Showing ' + ws.revisions.length + ' revisions; HEAD at ' + rev.id + ' ' + rev.label + '.',
+        isError: false,
+      };
     }
 
-    if (/^ord\s+proof\s+verify(?:\s|$)/.test(cleaned)) {
+    if (parsed.verb === 'proof') {
       setActiveVerbButton(getProofVerifyCommand());
       const proofMsg =
         'Proof OK (offline): ML-DSA-87 + ECDSA P-384 composite signature + SHA-384 tree digest ' +
         rev.proofDigest + ' verified for ' + rev.id + ' (' + rev.changeId + ', early-preview draft format).';
-      setCommandOutput(proofMsg, 0, 'ord proof verify ' + getActiveProofBundlePath() + ' exited 0. ' + proofMsg);
-      return;
+      return { output: proofMsg, exitCode: 0, announcement: 'ord proof verify ' + getActiveProofBundlePath() + ' exited 0. ' + proofMsg, isError: false };
     }
-    if (controls && controls.executeControlCommand(cleaned)) return;
-    setCommandOutput('Unknown command: "' + cleaned + '". Try: ord status --json, ord diff, ord save, ord undo --run 8f2a, ord log, ' + getProofVerifyCommand(), 1);
+    if (controls && typeof controls.executeControlCommand === 'function') {
+      capturedCommandResult = null;
+      const prevSetOutput = state.lastOutput, prevExit = state.lastExitCode;
+      if (controls.executeControlCommand(cleaned)) {
+        reportWcDirty();
+        const res = capturedCommandResult || {
+          output: state.lastOutput !== prevSetOutput ? state.lastOutput : '',
+          exitCode: state.lastExitCode !== prevExit ? state.lastExitCode : state.lastExitCode,
+          announcement: false, isError: state.lastExitCode !== 0,
+        };
+        capturedCommandResult = null;
+        return res;
+      }
+    }
+    return null;
+  }
+
+  function syncWorkingCopyOutput(output, exitCode, normalizedCmd) {
+    if (paletteInput && normalizedCmd) {
+      paletteInput.value = '$ ' + normalizedCmd;
+    }
+    setCommandOutput(output, exitCode, false); reportWcDirty();
+  }
+
+  function executeCommand(rawCmd) {
+    if (global.OrdCommandRouter && typeof global.OrdCommandRouter.dispatch === 'function') {
+      return global.OrdCommandRouter.dispatch(rawCmd, {
+        surface: 'toolbar',
+        activeView: 'working-copy',
+      });
+    }
+    const cleaned = String(rawCmd || '').replace(/^\$\s*/, '').trim();
+    if (!cleaned) {
+      setCommandOutput('Usage: ord <status|diff|save|undo --run 8f2a|log|proof verify ' + getActiveProofBundlePath() + ' --trust-anchors .ord/signers|help>', 1);
+      return null;
+    }
+    emitCommandEvent('$ ' + cleaned, state.lastOutput, state.lastExitCode);
+    return null;
   }
 
   // Event bindings
@@ -1142,6 +1130,11 @@
   renderDagAndScrubber(); renderFileTree(); renderDiffPane();
   if (controls) controls.renderAll();
   captureWcBaseline(); syncProofVerifyVerbButton(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
+  if (global.OrdCommandRouter && typeof global.OrdCommandRouter.registerAdapter === 'function') {
+    global.OrdCommandRouter.registerAdapter('working-copy', {
+      execute: executeWorkingCopyAdapter, executeUndo: executeWorkingCopyUndo, syncOutput: syncWorkingCopyOutput,
+    });
+  }
   global.OrdWorkingCopy = {
     getState: function () { const ws = getActiveWorkspace(); const rev = getCurrentRevision(); return { repoId: state.repoId, revId: rev.id.replace(/^#/, ''), revIndex: ws.selectedRevIndex, workspaceName: ws.activeWorkspaceName || 'default' }; },
     getActiveWorkspaceName: function (repoId) { const ws = workspaceStore[repoId || state.repoId]; return (ws && ws.activeWorkspaceName) || 'default'; },

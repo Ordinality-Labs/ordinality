@@ -239,10 +239,11 @@
     return null;
   }
 
-  function appendCliLog(cmd, out) {
+  function appendCliLog(cmd, out, exitCode) {
     var entryId = 'cli-' + state.cliLogNextId;
     state.cliLogNextId += 1;
-    state.cliLog.unshift({ id: entryId, cmd: cmd, out: out });
+    var code = typeof exitCode === 'number' ? exitCode : 0;
+    state.cliLog.unshift({ id: entryId, cmd: cmd, out: out, exitCode: code, isError: code !== 0 });
     renderCliDrawer();
   }
 
@@ -3408,6 +3409,7 @@
   var renderKeyTrustBlame = trustHostedViews.renderKeyTrustBlame;
   var renderHostedPolicy = trustHostedViews.renderHostedPolicy;
 
+  var openCliDrawerRef = null;
   var cliDrawerModule = window.OrdCliDrawer.create({
     getState: function () {
       return state;
@@ -3423,6 +3425,9 @@
     getParkedCount: getParkedCount,
     getSelectedActionLogEntry: getSelectedActionLogEntry,
     matchesActionLogFilters: matchesActionLogFilters,
+    openDrawer: function () {
+      if (typeof openCliDrawerRef === 'function') openCliDrawerRef();
+    },
     preserveFocus: preserveFocus,
     renderActionLog: renderActionLog,
     renderConflictResolver: renderConflictResolver,
@@ -3499,7 +3504,7 @@
     document.addEventListener('ord:working-copy-command', function (e) {
       var detail = e.detail || {};
       if (detail.cmd) {
-        appendCliLog(detail.cmd, detail.output || '');
+        appendCliLog(detail.cmd, detail.output || '', detail.exitCode);
       }
     });
 
@@ -4631,27 +4636,20 @@
       setOverlayOpen(cliDrawer, toggleCliBtn, true, { rootClass: 'cli-drawer-open', initialFocusEl: closeCliBtn });
       syncSharedOverlay('cli-drawer', true, { panel: cliDrawer, returnFocusEl: toggleCliBtn, isOpen: function () { return cliDrawer.classList.contains('is-open'); }, close: closeCliDrawer });
     }
+    openCliDrawerRef = function () { if (!cliDrawer.classList.contains('is-open')) openCliDrawer(); };
     function closeCliDrawer() {
       syncSharedOverlay('cli-drawer', false);
       setOverlayOpen(cliDrawer, toggleCliBtn, false, { rootClass: 'cli-drawer-open' });
     }
 
     window.OrdShellCommandDispatcher = function (rawCmd) {
-      if (state.activeView === 'working-copy') {
-        if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.executeCommand === 'function') {
-          window.OrdWorkingCopy.executeCommand(rawCmd);
-        }
-        return;
-      }
       var cleaned = String(rawCmd || '').replace(/^\$\s*/, '').trim();
       var paletteInput = document.getElementById('command-palette-input');
-      if (paletteInput && cleaned) {
-        paletteInput.value = '$ ' + cleaned;
+      if (paletteInput && cleaned) paletteInput.value = '$ ' + cleaned;
+      if (window.OrdCommandRouter && typeof window.OrdCommandRouter.dispatch === 'function') {
+        return window.OrdCommandRouter.dispatch(rawCmd, { surface: 'palette', activeView: state.activeView });
       }
-      executeCliCommand(cleaned || 'ord status');
-      if (!cliDrawer.classList.contains('is-open')) {
-        openCliDrawer();
-      }
+      return executeCliCommand(rawCmd);
     };
     function openSettingsPopover() {
       setOverlayOpen(settingsPopover, toggleSettingsBtn, true, { initialFocusEl: resetFixturesBtn });
@@ -4725,8 +4723,7 @@
     if (cliCommandForm && cliCommandInput) {
       cliCommandForm.addEventListener('submit', function (e) {
         e.preventDefault();
-        var raw = cliCommandInput.value.trim();
-        if (!raw) return;
+        var raw = cliCommandInput.value;
         cliCommandInput.value = '';
         executeCliCommand(raw);
       });
