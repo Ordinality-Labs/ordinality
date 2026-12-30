@@ -6,6 +6,7 @@ mod admin_client;
 #[cfg(test)]
 mod admin_client_tests;
 mod bootstrap;
+mod http_safety;
 mod iam;
 mod iam_helpers;
 mod iam_license;

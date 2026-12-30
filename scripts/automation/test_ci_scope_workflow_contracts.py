@@ -237,7 +237,7 @@ class CiScopeWorkflowContractsTest(
             ("bench_plus_sidecar_manifest", ["crates/pqvcs-bench/src/lib.rs", "sidecars/sentry-telemetry/Cargo.toml"], False, False, False, False),
             ("bench_plus_sidecar_lock", ["crates/pqvcs-bench/src/lib.rs", "sidecars/sentry-telemetry/Cargo.lock"], False, False, False, False),
             ("bench_plus_sidecar_src", ["crates/pqvcs-bench/src/lib.rs", "sidecars/sentry-telemetry/src/main.rs"], False, False, False, False),
-            ("sim_tests_plus_ci_scope_fails_closed", ["crates/pqvcs-server-sim/tests/pr545.rs", "scripts/ci-scope.sh"], True, True, True, True),
+            ("sim_tests_plus_ci_scope_fails_closed", ["crates/pqvcs-server-sim/tests/pr545.rs", "scripts/ci_scope_graph.py"], True, True, True, True),
         )
         for label, rel_paths, exp_fault, exp_no_default, exp_e5, exp_doctest in cases:
             expected = expected_check_outputs(
@@ -245,7 +245,7 @@ class CiScopeWorkflowContractsTest(
                 False,
                 sign_action=any(
                     p.startswith(("crates/pqvcs-sign/", "crates/pqvcs-kernel/"))
-                    or p == "scripts/ci-scope.sh"
+                    or p == "scripts/ci_scope_graph.py"
                     for p in rel_paths
                 ),
                 fault=exp_fault,
