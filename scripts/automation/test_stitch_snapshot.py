@@ -148,7 +148,7 @@ class StitchSnapshotTest(unittest.TestCase):
         self.assertIn("pqvcs-nextest-adapter-common", crates)
         self.assertIn("pqvcs-server-hosted-types", crates)
         self.assertIn("pqvcs-server-proofs", crates)
-        self.assertEqual(stitch_snapshot.parse_workspace_sidecars(ROOT), ["license-portal", "ord-mcp", "ord-tui", "sentry-telemetry"])
+        self.assertEqual(stitch_snapshot.parse_workspace_sidecars(ROOT), ["ord-mcp", "ord-tui", "sentry-telemetry"])
         self.assertEqual(stitch_snapshot.check_context_doc_drift(ROOT), [])
         self.assertEqual(stitch_snapshot.run_offline_check(ROOT), [])
 

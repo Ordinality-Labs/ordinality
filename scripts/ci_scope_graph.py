@@ -284,7 +284,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/agent-workflows-doc-smoke.sh",
     "scripts/site_try_smoke.py",
     "scripts/tutorial-doc-smoke.sh",
-    "sidecars/license-portal/*", "sidecars/ord-mcp/*",
+    "sidecars/ord-mcp/*",
     "sidecars/ord-tui/*",
     "sidecars/sentry-telemetry/*",
 )

@@ -108,12 +108,13 @@ curl -sS --cacert /var/lib/ordinality/tls/ca.pem \
   https://127.0.0.1:8448/v1/admin/license-status
 ```
 
-Obtain instant 30-day Pilot trials (`enterprise-pilot`), paid Team licenses
-(`team`), or seat-expansion renewals via the external self-serve portal
-(`sidecars/license-portal/`), or email `enterprise@ordinality.dev` for custom
-Enterprise (`enterprise`) licenses (see [SUPPORT.md](../../SUPPORT.md)).
-Add `--json` for machine-readable `license-status` output. To upgrade a local
-evaluation instance to a commercial license without rebuilding images, replace
+Add `--json` for machine-readable CLI output. To request an offline Pilot
+trial or Team/Enterprise license, email
+`enterprise@ordinality.dev` with the structured checklist in
+[SUPPORT.md](../../SUPPORT.md) (organization name, target tier, air-gap
+environment details, 32-char hex tenant ID from `iam-state.json`, and
+seat/repository counts). To upgrade a local evaluation instance to a commercial
+license without rebuilding images, replace
 `/var/lib/ordinality/license.txt` with your vendor-signed license, remove
 `issuerPublicKeyFile` (or replace `/var/lib/ordinality/keys/license-issuer.pub`
 with the vendor root key), and switch `deploymentMode` / `deployment_mode` from

@@ -41,20 +41,9 @@ after commercial license expiration.
 | **Team** (`team`) | $49 / seat / month (billed annually, `LICENSE-COMMERCIAL`) | Up to 50 active OIDC seats | Up to 50 repositories | `multi-witness-orchestration`, `backup-custody-daemons`, `compliance-audit-bundles`, `policy-publishing` (excludes `enterprise-sla-support`); business-hours email support |
 | **Enterprise** (`enterprise`) | $99 / seat / month or custom volume (billed annually, `LICENSE-COMMERCIAL`) | 50+ / custom seats | Custom / unlimited repositories | All Team entitlements plus `enterprise-sla-support` (contractual SLA, air-gapped key ceremonies, custom retention & onboarding assistance) |
 
-### Self-Serve Offline Issuance, Local Evaluation, and Enterprise Requests
+### Local Evaluation vs. Offline Trial Request Checklist
 
-1. **Self-serve 30-day Pilot trial, Team purchase, or seat-expansion renewal:**
-   Use the external self-serve licensing portal (`sidecars/license-portal/`) to
-   mint a vendor-signed offline ML-DSA-87 `license.txt` bound to your
-   appliance's 32-character lowercase hex `tenant_id` (`team_id_hex` from
-   `iam-state.json` or your planned `--team-id`):
-   - **Pilot (`enterprise-pilot`):** Instant rate-limited 30-day evaluation
-     license (up to 25 seats / 25 repos).
-   - **Team (`team`):** Self-serve checkout at $49/seat/month (billed annually,
-     up to 50 seats / 50 repos) and instant seat-expansion renewals.
-   - The self-hosted appliance remains **100% offline** with zero outbound
-     network calls or phone-home telemetry to the billing portal.
-2. **Try locally without contacting sales (non-production only):**
+1. **Try locally without contacting sales (non-production only):**
    Run `pqvcs-appliance bootstrap --local-evaluation-pilot` (or set
    `APPLIANCE_LOCAL_EVALUATION_PILOT=true` with Docker Compose /
    `--set license.localEvaluationPilot=true` with Helm) to self-mint a local
@@ -65,15 +54,15 @@ after commercial license expiration.
    enterprise daemons, IAM, and `license-status` verifies licenses strictly
    against the compiled-in Ordinality Labs ML-DSA-87 vendor root key set and
    rejects self-signed local keys with `ERR_LICENSE_ISSUER_MISMATCH`.
-3. **Request a custom Enterprise (`enterprise`) license, contractual SLA, or a
-   Pilot/Team license by purchase order:**
+2. **Request a vendor-signed offline Pilot, Team, or Enterprise license:**
    Email **`enterprise@ordinality.dev`** with the following checklist:
    - [ ] **Organization name** and primary technical contact
+   - [ ] **Target tier:** `Pilot` (30-day offline trial), `Team`, or `Enterprise`
    - [ ] **Deployment environment:** Single-tenant datacenter / Kubernetes / air-gapped requirements (multi-tenant hosted SaaS remains out of scope while M8 external rollout gates remain closed)
    - [ ] **Target tenant ID (32-char lowercase hex):** From `iam-state.json` (`team_id_hex`) or your planned `--team-id`
    - [ ] **Estimated active OIDC seats (`max_seats`) and repositories (`max_repos`)**
-   - [ ] **Contractual SLA / procurement requirements**
-4. **Activate, hot-reload with zero downtime, and inspect offline:**
+   - [ ] **Contractual SLA / procurement requirements** (for Enterprise tier)
+3. **Activate, hot-reload with zero downtime, and inspect offline:**
    Mount the signed `license.txt` into your appliance, bootstrap with
    `pqvcs-appliance bootstrap --license-file /path/to/license.txt`, and verify
    active seat/repository usage, expiry, and entitlements offline via
