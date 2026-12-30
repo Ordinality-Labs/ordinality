@@ -27,7 +27,11 @@ Checks:
   8. CLI sandbox parity: verifies site/try.html and site/site.js fixtures match
      the Rust CLI ordinality.cli.v1 envelope, supports_json rules, clap flags,
      config keys, version fields, restore defaults, and refs/ord/parked rules.
-  9. External links (opt-in via `--check-external-links`): verifies every
+  9. CLI fixtures & scopes: verifies interactive CLI fixtures and workflow
+     steps in site/site.js, site/try.html, and site/workflow.html match real
+     ord CLI flags, defaults, agent scopes, proof provenance, and undo
+     confirmation requirements.
+  10. External links (opt-in via `--check-external-links`): verifies every
      external HTTP(S) anchor rendered in `site/dist/worker.mjs` returns HTTP 200.
 
 Usage:
@@ -786,6 +790,244 @@ console.log(JSON.stringify({ errors }));
     return errors
 
 
+def _glob_matches(path: str, pattern: str) -> bool:
+    """Match a POSIX repo path against a glob pattern supporting **, *, and ?."""
+    parts: list[str] = ["^"]
+    i = 0
+    n = len(pattern)
+    while i < n:
+        if pattern[i : i + 3] == "**/":
+            parts.append("(?:.*/)?")
+            i += 3
+        elif pattern[i : i + 2] == "**":
+            parts.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            parts.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            parts.append("[^/]")
+            i += 1
+        else:
+            parts.append(re.escape(pattern[i]))
+            i += 1
+    parts.append("$")
+    return re.match("".join(parts), path) is not None
+
+
+def _extract_js_object(text: str, key_pattern: str) -> str | None:
+    """Return the brace-balanced JS object literal following key_pattern."""
+    match = re.search(key_pattern + r"\s*\{", text)
+    if not match:
+        return None
+    start = match.end() - 1
+    depth = 0
+    quote: str | None = None
+    escaped = False
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : idx + 1]
+    return None
+
+
+def _extract_js_string_list(block: str, field: str) -> list[str]:
+    match = re.search(rf"\b{re.escape(field)}\s*:\s*\[([^\]]*)\]", block)
+    if not match:
+        return []
+    return re.findall(r"""['"]([^'"]+)['"]""", match.group(1))
+
+
+def _extract_scope_globs(cmd: str) -> list[str]:
+    globs: list[str] = []
+    for match in re.finditer(r"""--scope\s+(?:"([^"]+)"|'([^']+)'|(\S+))""", cmd):
+        val = match.group(1) or match.group(2) or match.group(3)
+        if val:
+            globs.append(val)
+    return globs
+
+
+class _TryCommandsParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.examples: dict[str, str] = {}
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag != "button":
+            return
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        cmd = attr_map.get("data-cmd", "").strip()
+        example = attr_map.get("data-example", "").strip()
+        if cmd and example:
+            self.examples[cmd] = example
+
+
+def audit_cli_fixtures_and_scopes(site_dir: Path) -> list[str]:
+    errors: list[str] = []
+    js_path = site_dir / "site.js"
+    try_path = site_dir / "try.html"
+    workflow_path = site_dir / "workflow.html"
+
+    for name, path in (("site.js", js_path), ("try.html", try_path), ("workflow.html", workflow_path)):
+        if not path.is_file():
+            errors.append(f"missing site/{name}")
+    if errors:
+        return errors
+
+    js_text = js_path.read_text(encoding="utf-8")
+    try_text = try_path.read_text(encoding="utf-8")
+    workflow_text = workflow_path.read_text(encoding="utf-8")
+
+    # 1. Check cliFixtures entries in site/site.js.
+    fixtures_block = _extract_js_object(js_text, r"\bconst\s+cliFixtures\s*=")
+    if fixtures_block is None:
+        return ["site/site.js: missing cliFixtures object"]
+
+    warrant_block = _extract_js_object(fixtures_block, r"""['"]proof-warrant['"]\s*:""")
+    if warrant_block is None:
+        errors.append("site/site.js: missing 'proof-warrant' fixture")
+    else:
+        if re.search(r"(?:^|[\s'\"])--allow(?=$|[\s'\"=])", warrant_block):
+            errors.append("site/site.js: proof-warrant fixture uses nonexistent --allow flag")
+        if re.search(r"(?:^|[\s'\"])--out(?=$|[\s'\"=])", warrant_block):
+            errors.append("site/site.js: proof-warrant fixture uses nonexistent --out flag (use -o/--output)")
+        for required_flag in ("--run", "--latest", "--output"):
+            if required_flag not in warrant_block:
+                errors.append(f"site/site.js: proof-warrant fixture missing {required_flag}")
+
+    protect_block = _extract_js_object(fixtures_block, r"""['"]proof-protect['"]\s*:""")
+    if protect_block is None:
+        errors.append("site/site.js: missing 'proof-protect' fixture")
+    else:
+        if re.search(r"(?:^|[\s'\"])--bundle(?=$|[\s'\"=])", protect_block):
+            errors.append("site/site.js: proof-protect fixture uses nonexistent --bundle flag")
+        if re.search(r"(?:^|[\s'\"])--out(?=$|[\s'\"=])", protect_block):
+            errors.append("site/site.js: proof-protect fixture uses nonexistent --out flag (use -o/--output)")
+        for required_flag in ("--descriptor", "--reconciliation", "--evaluation-time", "--output"):
+            if required_flag not in protect_block:
+                errors.append(f"site/site.js: proof-protect fixture missing {required_flag}")
+        if not re.search(r"<proof>", protect_block, re.IGNORECASE):
+            errors.append("site/site.js: proof-protect fixture missing positional <PROOF> argument")
+
+    restore_block = _extract_js_object(fixtures_block, r"""(?:\brestore|['"]restore['"])\s*:""")
+    if restore_block is None:
+        errors.append("site/site.js: missing 'restore' fixture")
+    else:
+        if re.search(r"""default_source\s*:\s*['"]HEAD['"]""", restore_block):
+            errors.append("site/site.js: restore fixture sets default_source to 'HEAD' instead of '@-'")
+        if not re.search(r"""default_source\s*:\s*['"]@-['"]""", restore_block):
+            errors.append("site/site.js: restore fixture missing default_source: '@-'")
+        if re.search(r"(?<!\[)<path>\.\.\.", restore_block, re.IGNORECASE):
+            errors.append("site/site.js: restore fixture marks <path>... required instead of optional [<PATH>...]")
+        elif not re.search(r"\[<path>\.\.\.\]", restore_block, re.IGNORECASE):
+            errors.append("site/site.js: restore fixture missing optional [<PATH>...] argument")
+
+    # 2. Check /try/ agent scope consistency between site/try.html and site/site.js.
+    agent_block = _extract_js_object(fixtures_block, r"""(?:\bagent|['"]agent['"])\s*:""")
+    touched_paths: list[str] = []
+    if agent_block is None:
+        errors.append("site/site.js: missing 'agent' fixture")
+    else:
+        touched_paths = _extract_js_string_list(agent_block, "touched_paths")
+        if not touched_paths:
+            touched_paths = re.findall(r"(?:^|\\n)\s*[AMDR]\s+([^\s\\'\"]+)", agent_block)
+        if not touched_paths:
+            errors.append("site/site.js: agent fixture missing captured paths")
+        fixture_scopes = _extract_js_string_list(agent_block, "scope")
+        for path in touched_paths:
+            if fixture_scopes and not any(_glob_matches(path, glob) for glob in fixture_scopes):
+                errors.append(
+                    f"site/site.js: agent fixture touched path {path!r} is outside declared scope {fixture_scopes}"
+                )
+        diff_scope_match = re.search(r"scope:\s*([^\s),'\"]+)", agent_block)
+        if not diff_scope_match:
+            errors.append("site/site.js: agent fixture diff missing scope glob")
+        else:
+            diff_glob = diff_scope_match.group(1)
+            for path in touched_paths:
+                if not _glob_matches(path, diff_glob):
+                    errors.append(
+                        f"site/site.js: agent fixture diff scope {diff_glob!r} does not match touched path {path!r}"
+                    )
+
+    agent_show_block = _extract_js_object(fixtures_block, r"""['"]agent-show['"]\s*:""")
+    if agent_show_block is not None:
+        show_scopes = _extract_js_string_list(agent_show_block, "scope")
+        for path in touched_paths or ["charts/Sales.tsx"]:
+            if show_scopes and not any(_glob_matches(path, glob) for glob in show_scopes):
+                errors.append(
+                    f"site/site.js: agent-show fixture scope {show_scopes} does not match touched path {path!r}"
+                )
+
+    try_parser = _TryCommandsParser()
+    try_parser.feed(try_text)
+    try_parser.close()
+    agent_example = try_parser.examples.get("agent", "")
+    if not agent_example:
+        errors.append('site/try.html: missing data-cmd="agent" data-example')
+    else:
+        example_scopes = _extract_scope_globs(agent_example)
+        if not example_scopes:
+            errors.append('site/try.html: data-cmd="agent" example missing --scope')
+        else:
+            for path in touched_paths or ["charts/Sales.tsx"]:
+                if not any(_glob_matches(path, glob) for glob in example_scopes):
+                    errors.append(
+                        f"site/try.html: agent example --scope {example_scopes} does not match captured path {path!r}"
+                    )
+
+    # 3. Check /how-it-works/ workflow Step 2 scope and proof provenance in site/site.js.
+    wf_agent_cmds = [
+        m.group(1) or m.group(2)
+        for m in re.finditer(r"""cmd\s*:\s*(?:'([^']*ord\s+agent[^']*)'|"([^"]*ord\s+agent[^"]*)")""", js_text)
+    ]
+    if not wf_agent_cmds:
+        errors.append("site/site.js: workflow steps missing 'ord agent' command")
+    else:
+        for cmd in wf_agent_cmds:
+            wf_scopes = _extract_scope_globs(cmd)
+            if not wf_scopes:
+                errors.append(f"site/site.js: workflow agent command missing --scope ({cmd!r})")
+            elif not any(_glob_matches("charts/Sales.tsx", glob) for glob in wf_scopes):
+                errors.append(
+                    f"site/site.js: workflow agent command --scope {wf_scopes} does not match charts/Sales.tsx"
+                )
+
+    wf_section = _extract_js_object(js_text, r"if\s*\(\s*byId\(['\"]workflow-sandbox['\"]\)\s*\)")
+    if wf_section is not None:
+        if "ord proof warrant" not in wf_section:
+            errors.append("site/site.js: workflow sandbox missing 'ord proof warrant' provenance documentation")
+        if "ord proof create" not in wf_section:
+            errors.append("site/site.js: workflow sandbox missing 'ord proof create' provenance documentation")
+
+    # 4. Reject unconfirmed `ord undo --run` invocations in site/site.js and site/workflow.html.
+    for filename, source_text in (("site.js", js_text), ("workflow.html", workflow_text)):
+        for match in re.finditer(r"ord\s+undo\s+--run\b[^\n'\"`<)#]*", source_text):
+            invocation = match.group(0).strip()
+            has_dry_run = re.search(r"(?:^|\s)--dry-run(?=$|\s)", invocation) is not None
+            has_yes = re.search(r"(?:^|\s)--yes(?=$|\s)", invocation) is not None
+            if not (has_dry_run or has_yes):
+                errors.append(
+                    f"site/{filename}: unconfirmed 'ord undo --run' invocation missing --dry-run or --yes ({invocation!r})"
+                )
+
+    return errors
+
+
 class _TrySandboxParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -1401,6 +1643,7 @@ def run_audit(
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
         "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
+        "cli_fixtures_and_scopes": audit_cli_fixtures_and_scopes(site_dir),
         "build_and_worker": audit_build_and_worker(site_dir),
     }
     if check_external_links:
