@@ -195,9 +195,9 @@ fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
         sanitize_display(&repo_dir),
         change
     ))];
-    if app.is_git_remote_loading() {
+    if app.has_in_flight_remote() {
         header_spans.push(Span::styled(
-            "[Git... Ctrl+x] ",
+            "[Remote... Esc] ",
             Style::default()
                 .fg(Color::Magenta)
                 .add_modifier(Modifier::BOLD),
@@ -322,10 +322,9 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
             if !app.error_history.is_empty() {
                 block = block.title(format!(" E: Errors ({}) ", app.error_history.len()));
             }
+            let inner_width = area.width.saturating_sub(2);
             let mut first_line = prefix_spans;
-            first_line.push(Span::raw(
-                "1-9,0,-/[/]: Tabs | F/p/P/Y/y: Remote/Git | z/M/L/v/X: Ops | E: Errors | r: Refresh | ?: Help | q: Quit",
-            ));
+            first_line.push(Span::raw(footer_hints(app.active_tab, inner_width)));
             vec![Line::from(first_line)]
         }
     };
@@ -335,4 +334,31 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         footer = footer.wrap(Wrap { trim: false });
     }
     frame.render_widget(footer, area);
+}
+
+fn footer_hints(tab: Tab, inner_width: u16) -> &'static str {
+    match tab {
+        Tab::PullRequests => {
+            if inner_width >= 97 {
+                "1-9,0,-/[/]: Tabs | PR: K:Check y:Sync o:Checkout N:Create M:Ready | r: Forge | ?: Help | q: Quit"
+            } else {
+                "1-9,0,-:Tabs | PR K:Chk y:Sync o:Out N:New M:Rdy | r:Forge | ?:Help | q:Quit"
+            }
+        }
+        Tab::Status => {
+            if inner_width >= 91 {
+                "1-9,0,-/[/]: Tabs | F/p/P/Y/y: Remote/Git | z/M/L/v/X: Ops | r: Refresh | ?: Help | q: Quit"
+            } else {
+                "1-9,0,-:Tabs | F/p/P/Y/y:Git | z/M/L/v/X:Ops | r:Refresh | ?:Help | q:Quit"
+            }
+        }
+        Tab::Log => {
+            if inner_width >= 89 {
+                "1-9,0,-/[/]: Tabs | F/p/P/Y/y: Remote/Git | z/M/L/v: Ops | r: Refresh | ?: Help | q: Quit"
+            } else {
+                "1-9,0,-:Tabs | F/p/P/Y/y:Git | z/M/L/v:Ops | r:Refresh | ?:Help | q:Quit"
+            }
+        }
+        _ => "1-9,0,-/[/]: Tabs | F/p/P/Y/y: Remote/Git | r: Refresh | ?: Help | q: Quit",
+    }
 }

@@ -381,14 +381,14 @@ pub(crate) fn render_help_modal_with_cache(
         "  t / m (on Conflicts)   : Resolve `--take <side>` / `--mark-resolved`",
         "  R (on Oplog)           : Dry-run restore selected operation (`ord op restore`)",
         "  u / U                  : Dry-run Undo (or Agent run undo) / Redo",
-        "  F / p / P / Y          : Remote Fetch / Pull / Push / Git Sync",
-        "  y / Ctrl+x             : Git Sync menu (worker) / Cancel Git remote",
-        "  z / M / L / v / X      : Stash menu | Dry-run Merge / Split / Revert / Clean",
+        "  F / p / P / Y          : Remote Fetch / Pull / Push / Git Sync (Esc or Ctrl+x cancels)",
+        "  y (non-PR tabs)        : Git Sync & Remote menu (same workflows; Esc/Ctrl+x cancels)",
+        "  z/M/L/v (Status/Log), X: Stash | Dry-run Merge / Split / Revert / Clean (Status)",
         "  K/y/o/N/M (on 9:PRs)   : Offline Check / Stack Sync / Checkout / Create / Ready",
         "  E                      : Open Error Inspector (full error messages, hints & history)",
         "  Mouse Wheel / Click    : Scroll hovered pane or modal | Click tabs/panes/rows (2x: open)",
         "  Alt+m / F2 / --no-mouse: Toggle mouse capture for native terminal text selection",
-        "  r / ? / Esc            : Refresh (forge on 9:PRs) / Help / Cancel / Clear",
+        "  r / ? / Esc / Ctrl+x   : Refresh (forge on 9:PRs) / Help / Cancel remote / Clear",
         "  q / Ctrl+c             : Quit (Ctrl+c exits from all modes & modals)",
     ];
 
