@@ -15,15 +15,15 @@ use pqvcs_kernel::store::ObjectStore;
 use super::integrate::{
     dedup_preserving_order, descendants_of, descendants_of_target_cached,
     ensure_no_existing_conflicts, load_change, load_change_cached, parents_tree,
-    reachable_children_cached, resolve_revisions, topo_sort_cached,
+    reachable_children_cached, replay_revision_with_cache, resolve_revisions, topo_sort_cached,
 };
-use super::rebase::replay_revision;
 use super::reshape::{run_reshape, run_reshape_dry_run, ReshapePlan, ReshapeSummary};
 use super::RunContext;
 use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::wc::tree::TreeCache;
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Arguments of `ord abandon`.
 #[derive(Debug, Args)]
@@ -120,6 +120,7 @@ fn compute_abandon(
     }
 
     let now = SystemClock.now();
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), false);
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
     let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
@@ -142,8 +143,15 @@ fn compute_abandon(
             }
         }
         let new_parents = dedup_preserving_order(new_parents);
-        let (new_id, conflicts) =
-            replay_revision(&mut cache, hash_alg, rev_id, change, new_parents, now)?;
+        let (new_id, conflicts, _) = replay_revision_with_cache(
+            &mut cache,
+            hash_alg,
+            rev_id,
+            change,
+            new_parents,
+            now,
+            res_cache.as_ref(),
+        )?;
         rewritten.insert(rev_id.clone(), new_id.clone());
         created.push(new_id.clone());
         if !conflicts.is_empty() {
