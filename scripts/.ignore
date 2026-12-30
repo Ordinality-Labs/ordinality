@@ -3,3 +3,6 @@
 file-size-ratchet-baseline.json
 wildcard-ratchet-baseline.json
 *-baseline.json
+*-test.sh
+*_fixtures.py
+automation/harness_helpers.py
