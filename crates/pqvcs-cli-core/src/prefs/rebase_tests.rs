@@ -1,8 +1,10 @@
 use std::fs;
 
-use super::*;
+use super::{
+    local_preferences_path, write_preferences, LayeredPreferences, PrefKey, Preferences,
+    CONFIG_HOME_ENV,
+};
 use crate::env::EnvGuard;
-use crate::prefs::{write_preferences, CONFIG_HOME_ENV};
 
 #[test]
 fn rebase_auto_squash_pref_defaults_false_and_layers_local_over_global() {
