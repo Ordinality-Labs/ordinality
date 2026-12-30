@@ -3,11 +3,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
+use std::io::Write as _;
 
 use pqvcs_cli_git::git::remotes::{
     collect_trunk_revs, is_excluded_trunk, observe_all_upstreams, resolve_remote_trunk,
     BranchUpstream,
 };
+use pqvcs_cli_runtime::OutputBuffer;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -18,7 +20,8 @@ use pqvcs_kernel::KernelError;
 
 use super::super::integrate::{format_conflict_summary, load_change};
 use super::super::log::{hex_prefix, HEX_PREFIX};
-use super::super::rebase;
+use super::super::merge::MergeArgs;
+use super::super::rebase::{self, RebaseArgs};
 use super::super::save::id_prefix;
 use super::super::RunContext;
 use super::clone_pull::PullArgs;
@@ -31,7 +34,7 @@ use crate::head::{self, LocalHead};
 use crate::helpers::load_view;
 use crate::keys::LazySigner;
 use crate::ops::record;
-use crate::repo::Repo;
+use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::term::Style;
 use crate::wc::checkout;
@@ -190,6 +193,119 @@ fn apply_branch_prunes(
     Ok(Some(op))
 }
 
+/// Structured outcome of `clone_pull::pull` returned to `ord pull` / `ord git pull`
+/// so post-lock auto-sync can run before stdout is emitted and wrap failures in
+/// [`CliError::RecordedThenFailed`].
+pub(super) struct PullOutcome {
+    /// Deferred stdout payload to write after auto-sync completes (if any).
+    pub(super) output: Option<String>,
+    /// Whether the pull mutated repository state (`false` for `--dry-run` and
+    /// `up_to_date` pulls).
+    pub(super) changed: bool,
+    /// Short recorded operation ID prefix when the pull recorded an operation.
+    pub(super) recorded_op: Option<String>,
+}
+
+/// Outcome of [`pull_detached`] indicating whether the detached pull completed
+/// directly or must delegate to native `ord merge` / `ord rebase`.
+pub(super) enum DetachedPullResult {
+    Completed(PullOutcome),
+    Delegate,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn delegate_pull_integration(
+    args: &PullArgs,
+    ctx: &RunContext,
+    json_cmd: &str,
+    use_merge: bool,
+    remote: &str,
+    display_branch: &str,
+    rebase_branch: &str,
+    upstream_ref: &str,
+    upstream_rev: &ObjectId,
+    prior_op_count: usize,
+) -> Result<PullOutcome, CliError> {
+    let sub_stdout = OutputBuffer::new();
+    let sub_stderr = OutputBuffer::new();
+    let sub_ctx = ctx
+        .clone()
+        .with_output_buffers(sub_stdout.clone(), sub_stderr.clone());
+    let res = if use_merge {
+        let merge_msg = format!("Merge {upstream_ref} into {display_branch}");
+        super::super::merge::merge(
+            &MergeArgs {
+                revisions: vec![upstream_ref.to_owned()],
+                from_rehearsal: None,
+                wave: None,
+                strict_all_candidates: false,
+                message: (Some(merge_msg)).into(),
+                no_ff: false,
+                force: args.force,
+                dry_run: false,
+                no_reuse_resolutions: args.no_reuse_resolutions,
+            },
+            &sub_ctx,
+        )
+        .map(|()| "merge")
+    } else {
+        rebase::rebase(
+            &RebaseArgs {
+                revision: None,
+                source: None,
+                branch: Some(rebase_branch.to_owned()),
+                destination: vec![upstream_ref.to_owned()],
+                insert_after: None,
+                insert_before: None,
+                interactive: false,
+                base: None,
+                exec: Vec::new(),
+                continue_rebase: false,
+                abort: false,
+                force: args.force,
+                dry_run: false,
+                no_reuse_resolutions: args.no_reuse_resolutions,
+            },
+            &sub_ctx,
+        )
+        .map(|()| "rebase")
+    };
+    if !ctx.is_json() {
+        let err_bytes = sub_stderr.take_bytes();
+        if !err_bytes.is_empty() {
+            let _ = ctx.stderr_writer().write_all(&err_bytes);
+        }
+    }
+    let action = res?;
+    let recorded_op = ctx.open_repo(LockMode::Read).ok().and_then(|repo| {
+        let idx = super::super::open_index_read_only(&repo).ok()?;
+        let ops = idx.ops();
+        (ops.len() > prior_op_count)
+            .then(|| ops.last().map(|op| id_prefix(&op.op_id)))
+            .flatten()
+    });
+    let output = if ctx.is_json() {
+        let rev_str = upstream_rev.render();
+        Some(json_output::format_pull_json(
+            json_cmd,
+            action,
+            false,
+            remote,
+            display_branch,
+            upstream_ref,
+            Some(&rev_str),
+        ))
+    } else {
+        let bytes = sub_stdout.take_bytes();
+        (!bytes.is_empty()).then(|| String::from_utf8_lossy(&bytes).into_owned())
+    };
+    Ok(PullOutcome {
+        output,
+        changed: true,
+        recorded_op,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn pull_stack(
     args: &PullArgs,
@@ -209,7 +325,7 @@ pub(super) fn pull_stack(
     trunk_branch: &str,
     upstream_ref: &str,
     upstream_rev: &ObjectId,
-) -> Result<(), CliError> {
+) -> Result<PullOutcome, CliError> {
     let upstreams_after_fetch = if args.prune {
         observe_all_upstreams(git)
     } else {
@@ -280,7 +396,7 @@ pub(super) fn pull_stack(
         args.no_reuse_resolutions,
     )?;
 
-    let (pruned_branches, skipped_prune_branches) = if args.prune {
+    let (pruned_branches, skipped_prune_branches, prune_op) = if args.prune {
         let post_view_id = idx
             .current_view()
             .cloned()
@@ -302,7 +418,7 @@ pub(super) fn pull_stack(
                 escape(upstream_ref.as_bytes()),
             ));
         }
-        let _prune_op = apply_branch_prunes(
+        let prune_op = apply_branch_prunes(
             repo,
             idx,
             signer,
@@ -311,15 +427,16 @@ pub(super) fn pull_stack(
             current_branch,
             trunk_branch,
         )?;
-        (prunable, skipped)
+        (prunable, skipped, prune_op)
     } else {
-        (Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), None)
     };
+    let recorded_op = prune_op.as_ref().or(outcome.op_id.as_ref());
 
     if outcome.op_id.is_some() || !pruned_branches.is_empty() {
         let finish_res = super::super::finish_with_context(repo, idx, signer, Some(bridge));
         if let Err(source) = finish_res {
-            if let Some(op) = outcome.op_id.as_ref() {
+            if let Some(op) = recorded_op {
                 return Err(CliError::RecordedThenFailed {
                     op: id_prefix(op),
                     source: Box::new(source),
@@ -338,6 +455,8 @@ pub(super) fn pull_stack(
     } else {
         "up_to_date"
     };
+    let changed = action != "up_to_date";
+    let recorded_op = recorded_op.map(id_prefix);
 
     if ctx.is_json() {
         let rev_str = upstream_rev.render();
@@ -355,7 +474,11 @@ pub(super) fn pull_stack(
             &pruned_branches,
             &skipped_prune_branches,
         );
-        return super::super::save::write_stdout(ctx, &out);
+        return Ok(PullOutcome {
+            output: Some(out),
+            changed,
+            recorded_op,
+        });
     }
 
     let mut out = String::new();
@@ -409,7 +532,11 @@ pub(super) fn pull_stack(
     if out.is_empty() {
         out.push_str("Already up to date.\n");
     }
-    super::super::save::write_stdout(ctx, &out)
+    Ok(PullOutcome {
+        output: Some(out),
+        changed,
+        recorded_op,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -428,7 +555,7 @@ pub(super) fn pull_detached(
     upstream_ref: &str,
     upstream_rev: &ObjectId,
     upstreams_after_fetch: &HashMap<Vec<u8>, BranchUpstream>,
-) -> Result<bool, CliError> {
+) -> Result<DetachedPullResult, CliError> {
     let wc_parent = current_wc.parents.first().cloned();
     if wc_parent.as_ref() == Some(upstream_rev) {
         if args.prune {
@@ -446,15 +573,20 @@ pub(super) fn pull_detached(
                     escape(upstream_ref.as_bytes()),
                 ));
             }
-            if apply_branch_prunes(repo, idx, signer, bridge, &prunable, None, upstream_branch)?
-                .is_some()
+            if let Some(prune_op) =
+                apply_branch_prunes(repo, idx, signer, bridge, &prunable, None, upstream_branch)?
             {
-                super::super::finish_with_context(repo, idx, signer, Some(bridge))?;
+                super::super::finish_with_context(repo, idx, signer, Some(bridge)).map_err(
+                    |source| CliError::RecordedThenFailed {
+                        op: id_prefix(&prune_op),
+                        source: Box::new(source),
+                    },
+                )?;
             }
         }
-        if ctx.is_json() {
+        let out = if ctx.is_json() {
             let rev_str = upstream_rev.render();
-            let out = json_output::format_pull_json(
+            json_output::format_pull_json(
                 json_cmd,
                 "up_to_date",
                 false,
@@ -462,12 +594,15 @@ pub(super) fn pull_detached(
                 "HEAD",
                 upstream_ref,
                 Some(&rev_str),
-            );
-            super::super::save::write_stdout(ctx, &out)?;
-            return Ok(false);
-        }
-        super::super::save::write_stdout(ctx, "Already up to date.\n")?;
-        return Ok(false);
+            )
+        } else {
+            "Already up to date.\n".to_owned()
+        };
+        return Ok(DetachedPullResult::Completed(PullOutcome {
+            output: Some(out),
+            changed: false,
+            recorded_op: None,
+        }));
     }
 
     let upstream_ancestors = revset::ancestors_of(repo, [upstream_rev.clone()])?;
@@ -478,9 +613,9 @@ pub(super) fn pull_detached(
     if let Some(local) = &wc_parent {
         let local_ancestors = revset::ancestors_of(repo, [local.clone()])?;
         if local_ancestors.contains(upstream_rev) {
-            if ctx.is_json() {
+            let out = if ctx.is_json() {
                 let rev_str = local.render();
-                let out = json_output::format_pull_json(
+                json_output::format_pull_json(
                     json_cmd,
                     "up_to_date",
                     false,
@@ -488,12 +623,15 @@ pub(super) fn pull_detached(
                     "HEAD",
                     upstream_ref,
                     Some(&rev_str),
-                );
-                super::super::save::write_stdout(ctx, &out)?;
-                return Ok(false);
-            }
-            super::super::save::write_stdout(ctx, "Already up to date.\n")?;
-            return Ok(false);
+                )
+            } else {
+                "Already up to date.\n".to_owned()
+            };
+            return Ok(DetachedPullResult::Completed(PullOutcome {
+                output: Some(out),
+                changed: false,
+                recorded_op: None,
+            }));
         }
     }
 
@@ -539,6 +677,12 @@ pub(super) fn pull_detached(
                     source: Box::new(source),
                 })?;
         }
+        super::super::finish_with_context(repo, idx, signer, Some(bridge)).map_err(|source| {
+            CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            }
+        })?;
         let out = if ctx.is_json() {
             let rev_str = upstream_rev.render();
             json_output::format_pull_json(
@@ -557,13 +701,11 @@ pub(super) fn pull_detached(
                 escape(upstream_ref.as_bytes()),
             )
         };
-        super::super::save::write_stdout(ctx, &out)
-            .and_then(|()| super::super::finish_with_context(repo, idx, signer, Some(bridge)))
-            .map_err(|source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            })?;
-        return Ok(false);
+        return Ok(DetachedPullResult::Completed(PullOutcome {
+            output: Some(out),
+            changed: true,
+            recorded_op: Some(id_prefix(&op)),
+        }));
     }
 
     if args.ff_only {
@@ -573,7 +715,7 @@ pub(super) fn pull_detached(
         )));
     }
 
-    Ok(true)
+    Ok(DetachedPullResult::Delegate)
 }
 
 pub(super) fn format_auto_resolved_cache_line(path: &[u8], style: Style) -> String {
