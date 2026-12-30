@@ -1,4 +1,7 @@
 //! Per-tab pane renderers for `ord-tui`.
+//!
+//! Each split-pane renderer clamps its detail scroll offset against the active
+//! viewport and draws a vertical scrollbar whenever pane content overflows.
 
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
