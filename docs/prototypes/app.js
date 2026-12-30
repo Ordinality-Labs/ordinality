@@ -528,9 +528,9 @@
     }
     if (parsed.unknownView) {
       window.history.replaceState({ view: 'working-copy' }, '', '#working-copy' + (parsed.search ? '?' + parsed.search : ''));
-      switchView('working-copy', false, { silent: true });
+      if (state.activeView !== 'working-copy') switchView('working-copy', false, { silent: true });
       announceStatus('Unknown view "' + parsed.unknownView + '"; showing Working Copy.');
-    } else if (parsed.view) switchView(parsed.view, false, { silent: true });
+    } else if (parsed.view) { if (parsed.view !== state.activeView) switchView(parsed.view, false, { silent: true }); }
     else if (state.activeView !== 'working-copy') switchView('working-copy', false, { silent: true });
   }
 
@@ -4786,5 +4786,5 @@
   wireEvents(); renderAll();
   if (shellBus.registerAppBaseline) { shellBus.registerAppBaseline(state.repoId, state.activeWorkspaceName || 'default', state); shellBus.updateHeaderIndicators(state); }
   if (window.location.hash) applyHashRoute(window.location.hash);
-  else if (VIEW_TITLES[state.activeView]) document.title = VIEW_TITLES[state.activeView];
+  if (VIEW_TITLES[state.activeView]) document.title = VIEW_TITLES[state.activeView];
 })();
