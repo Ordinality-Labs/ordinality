@@ -436,5 +436,4 @@ pub(super) fn format_scope_violation_diffstat(
 }
 
 #[cfg(test)]
-#[path = "budget_tests.rs"]
 mod tests;
