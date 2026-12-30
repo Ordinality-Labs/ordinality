@@ -210,19 +210,20 @@
     return (hex + hex).slice(0, 64);
   }
 
-  function copyValueText(label, text, feedbackEl) {
-    var done = function () {
+  function copyValueText(label, text, feedbackEl, triggerBtn) {
+    var helpers = window.OrdCliDrawer;
+    var write = helpers && helpers.writeClipboardText ? helpers.writeClipboardText(text) : Promise.reject(new Error('Clipboard API unavailable'));
+    return write.then(function () {
       var msg = 'Copied ' + label + ': ' + text;
-      if (feedbackEl) {
-        feedbackEl.textContent = msg;
-      }
-      announceStatus(msg);
-    };
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      navigator.clipboard.writeText(text).then(done, done);
-    } else {
-      done();
-    }
+      if (feedbackEl) feedbackEl.textContent = msg;
+      if (triggerBtn && helpers && helpers.flashCopyButton) helpers.flashCopyButton(triggerBtn, 'Copied', 1200);
+      announceStatus(msg); return true;
+    }, function () {
+      var errMsg = 'Clipboard unavailable. Unable to copy ' + label + '.';
+      if (feedbackEl) feedbackEl.textContent = errMsg;
+      if (triggerBtn && helpers && helpers.flashCopyButton) helpers.flashCopyButton(triggerBtn, 'Copy failed', 2000);
+      announceAlert(errMsg); return false;
+    });
   }
 
   function escapeHtml(str) {
@@ -4288,14 +4289,13 @@
       switchView('conflict-resolver');
     });
 
-    document.getElementById('rehearsal-copy-cmd-btn').addEventListener('click', function () {
+    var rehearsalCopyCmdBtn = document.getElementById('rehearsal-copy-cmd-btn');
+    rehearsalCopyCmdBtn.addEventListener('click', function () {
       var cmd = '$ ord rehearse pairs --base ' + state.data.rehearsal.base + ' --json';
+      var rawCmd = cmd.replace(/^\$\s*/, '');
       var jsonOut = cliEnvelope('rehearse pairs', buildRehearsalPairsPayload());
-      state.rehearsalLastCmd = cmd;
-      state.rehearsalLastJson = jsonOut;
-      var copyMsg = 'Logged command: ' + cmd;
-      document.getElementById('rehearsal-feedback').textContent = copyMsg;
-      announceStatus(copyMsg);
+      state.rehearsalLastCmd = cmd; state.rehearsalLastJson = jsonOut;
+      copyValueText('command', rawCmd, document.getElementById('rehearsal-feedback'), rehearsalCopyCmdBtn);
       appendCliLog(cmd, jsonOut);
       renderRehearsalMatrix();
     });
@@ -4303,13 +4303,13 @@
     var rehearsalCopyJsonBtn = document.getElementById('rehearsal-copy-json-btn');
     if (rehearsalCopyJsonBtn) {
       rehearsalCopyJsonBtn.addEventListener('click', function () {
-        var formatted = formatCliJson(
-          state.rehearsalLastJson || cliEnvelope('rehearse pairs', buildRehearsalPairsPayload())
-        );
-        copyCliText(formatted, rehearsalCopyJsonBtn);
-        var copyJsonMsg = 'Copied formatted rehearsal JSON payload.';
-        document.getElementById('rehearsal-feedback').textContent = copyJsonMsg;
-        announceStatus(copyJsonMsg);
+        var formatted = formatCliJson(state.rehearsalLastJson || cliEnvelope('rehearse pairs', buildRehearsalPairsPayload()));
+        copyCliText(formatted, rehearsalCopyJsonBtn).then(function (ok) {
+          var fb = document.getElementById('rehearsal-feedback');
+          var msg = ok ? 'Copied formatted rehearsal JSON payload.' : 'Clipboard unavailable. Unable to copy formatted rehearsal JSON payload.';
+          if (fb) fb.textContent = msg;
+          if (ok) announceStatus(msg);
+        });
       });
     }
 

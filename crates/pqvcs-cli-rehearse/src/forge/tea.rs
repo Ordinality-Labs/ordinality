@@ -7,13 +7,14 @@ use pqvcs_kernel::json::JsonValue as Value;
 use crate::error::CliError;
 use crate::forge::github::extract_trailing_number;
 use crate::forge::{
-    derive_decision_from_reviews, parse_forge_json, require_capability, validate_branch_name,
-    validate_handle, validate_label_name, validate_list_state, validate_milestone,
-    validate_pr_number, ChangeRequestSummary, ChangeRequestView, CheckStatus, CloseChangeRequest,
-    CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeCapabilities, ForgeKind,
-    ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeMethod, MergeRequestOptions,
-    PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest, ResolveThreadRequest, ReviewAction,
-    ReviewEntry, ReviewFeedback, ReviewRequest, ThreadReplyRequest, TopLevelComment,
+    derive_decision_from_reviews, parse_forge_json, require_capability,
+    require_planned_op_capability, validate_branch_name, validate_handle, validate_label_name,
+    validate_list_state, validate_milestone, validate_pr_number, ChangeRequestSummary,
+    ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
+    ForgeAdapter, ForgeCapabilities, ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters,
+    MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
+    ResolveThreadRequest, ReviewAction, ReviewEntry, ReviewFeedback, ReviewRequest,
+    ThreadReplyRequest, TopLevelComment,
 };
 
 /// Environment variable overriding the `tea` executable (used in tests and custom installs).
@@ -184,6 +185,7 @@ impl ForgeAdapter for TeaAdapter {
         _request: &EditChangeRequest,
         _approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError> {
+        require_capability(self.kind, self.capabilities().edit, "pr edit")?;
         Err(CliError::Forge(format!(
             "pr edit is not supported by the {} adapter",
             self.kind.as_str()
@@ -326,41 +328,35 @@ impl ForgeAdapter for TeaAdapter {
         Ok(())
     }
 
-    fn plan_command(&self, target: &ForgeTarget, op: PlannedForgeOp<'_>) -> Vec<String> {
+    fn plan_command(
+        &self,
+        target: &ForgeTarget,
+        op: PlannedForgeOp<'_>,
+    ) -> Result<Vec<String>, CliError> {
+        require_planned_op_capability(self.kind, self.capabilities(), &op)?;
         let mut argv = vec!["tea".to_owned()];
         match op {
             PlannedForgeOp::Create(req) => argv.extend(build_create_args(target, req)),
             PlannedForgeOp::Edit(_) => {
-                return vec![format!(
-                    "# unsupported by {} adapter: pr edit",
-                    self.kind.as_str()
-                )];
+                return require_capability(self.kind, false, "pr edit").map(|()| Vec::new());
             }
             PlannedForgeOp::Checkout { number } => argv.extend(build_checkout_args(target, number)),
             PlannedForgeOp::Close(req) => argv.extend(build_close_args(target, req)),
             PlannedForgeOp::Reopen(req) => argv.extend(build_reopen_args(target, req)),
             PlannedForgeOp::Ready(_) => {
-                return vec![format!(
-                    "# unsupported by {} adapter: pr ready",
-                    self.kind.as_str()
-                )];
+                return require_capability(self.kind, false, "pr ready").map(|()| Vec::new());
             }
             PlannedForgeOp::Review(req) => argv.extend(build_review_args(target, req)),
             PlannedForgeOp::ReplyThread(_) => {
-                return vec![format!(
-                    "# unsupported by {} adapter: pr reply",
-                    self.kind.as_str()
-                )];
+                return require_capability(self.kind, false, "pr reply").map(|()| Vec::new());
             }
             PlannedForgeOp::ResolveThread(_) => {
-                return vec![format!(
-                    "# unsupported by {} adapter: pr resolve-thread",
-                    self.kind.as_str()
-                )];
+                return require_capability(self.kind, false, "pr resolve-thread")
+                    .map(|()| Vec::new());
             }
             PlannedForgeOp::Merge(opts) => argv.extend(build_merge_args(target, opts)),
         }
-        argv
+        Ok(argv)
     }
 }
 

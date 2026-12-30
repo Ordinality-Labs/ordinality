@@ -177,3 +177,28 @@ def audit_control_border_contrast(
                 )
 
     return errors
+
+
+def audit_mobile_grid_collapse_css(layout_css_text: str, required_selectors: tuple[str, ...] = (".al-workbench-grid",)) -> list[str]:
+    """Verify required multi-column grids collapse to minmax(0, 1fr) under @media (max-width: 960px)."""
+    stripped = re.sub(r"/\*.*?\*/", "", layout_css_text, flags=re.DOTALL)
+    collapsed: set[str] = set()
+    for media_match in re.finditer(r"@media\s*\(\s*max-width\s*:\s*960px\s*\)\s*\{", stripped):
+        depth = 1
+        idx = media_match.end()
+        while idx < len(stripped) and depth > 0:
+            if stripped[idx] == "{":
+                depth += 1
+            elif stripped[idx] == "}":
+                depth -= 1
+            idx += 1
+        media_body = stripped[media_match.end() : idx - 1]
+        for rule_match in re.finditer(r"([^{}]+)\{([^{}]*)\}", media_body):
+            declarations = rule_match.group(2)
+            if re.search(r"grid-template-columns\s*:\s*minmax\(\s*0\s*,\s*1fr\s*\)", declarations):
+                collapsed.update(item.strip() for item in rule_match.group(1).split(","))
+    return [
+        f"workbench-layout.css: @media (max-width: 960px) must collapse '{sel}' with grid-template-columns: minmax(0, 1fr)"
+        for sel in required_selectors
+        if sel not in collapsed
+    ]

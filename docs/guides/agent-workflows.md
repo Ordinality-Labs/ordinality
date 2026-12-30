@@ -372,15 +372,51 @@ $ ord undo --run <run-prefix> --yes
 
 ## 5. Connecting MCP clients (`ord-mcp` stdio sidecar)
 
-If your coding client supports the Model Context Protocol (MCP), build and run
+If your coding client supports the Model Context Protocol (MCP), install and run
 the standalone `ord-mcp` stdio sidecar (`sidecars/ord-mcp/`) instead of wrapping
 raw shell commands. `ord-mcp` invokes `ord -C <repo> --lock-timeout <duration>
 --no-pager --json` over the `ordinality.cli.v1` contract, exposes typed JSON
 Schemas with MCP safety annotations (`readOnlyHint`, `destructiveHint`,
-`idempotentHint`), and propagates `ORD_AGENT_RUN`, `ORD_AGENT_KEY`, and
-`ORD_NON_INTERACTIVE=1` to child `ord` processes.
+`idempotentHint`, `openWorldHint`), provides read-only MCP resources
+(`ord://context`, `ord://status`, `ord://branches`, `ord://conflicts`,
+`ord://agent/policy`, `ord://log/recent`) and guided workflow prompts
+(`resolve_conflicts`, `review_agent_run`, `check_pr_readiness`), and propagates
+`ORD_AGENT_RUN`, `ORD_AGENT_KEY`, and `ORD_NON_INTERACTIVE=1` to child `ord`
+processes.
 
-Build the sidecar from source:
+### Installing `ord-mcp`
+
+Prebuilt binaries are published alongside `ord` for Linux, macOS, and Windows:
+
+- **Homebrew (macOS and Linux)** — `ord-mcp` is installed automatically with the
+  `ordinality` formula:
+
+  ```console
+  $ brew install Ordinality-Labs/tap/ordinality
+  ```
+
+- **Shell installer (Linux and macOS)**:
+
+  ```console
+  $ ./scripts/install-ord.sh --with-mcp
+  ```
+
+- **PowerShell installer (Windows)**:
+
+  ```powershell
+  pwsh scripts/install-ord.ps1 -WithMcp
+  ```
+
+- **GitHub Releases**: download the matching `ord-mcp-<tag>-<target>.tar.gz` or
+  `.zip` archive and verify its checksum against `SHA256SUMS`.
+
+Verify the installed binary:
+
+```console
+$ ord-mcp --version --json
+```
+
+If you prefer to build the sidecar from source:
 
 ```console
 $ cargo build --release --manifest-path sidecars/ord-mcp/Cargo.toml

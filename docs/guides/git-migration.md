@@ -124,11 +124,12 @@ In Ordinality, every state change is recorded as a signed operation in
 
 | Git command | Ordinality (`ord`) equivalent | Notes |
 | --- | --- | --- |
-| `git rebase <dest>` | `ord rebase -d <dest>` | Rebases revisions and preserves conflicts as first-class state instead of aborting. |
+| `git rebase <dest>` | `ord rebase -d <dest>` | Rebases revisions and preserves conflicts as first-class state instead of aborting; also supports linear splicing (`-A`/`--insert-after`, `-B`/`--insert-before`) and preview (`-n`/`--dry-run`). |
+| `git rebase -i <base>` (with `--exec`, `--continue`, `--abort`) | `ord rebase -i <base>` | Edits a linear stack plan interactively in your editor; supports `--exec <cmd>` (pausing on failure), `--continue`, and `--abort`. |
 | `git merge <rev>` | `ord merge <rev>` | Creates a multi-parent merge revision. |
 | `git cherry-pick <rev>` | `ord cherry-pick <rev>` | Replays revisions linearly onto the active branch (alias `pick`). |
 | `git revert <rev>` | `ord revert <rev>` | Creates inverse commit(s) on the active branch without rewriting history; supports `--parent` / `-m` for merges and `--no-commit` (alias `backout`). |
-| `git rebase -i` (squash/fixup) | `ord squash` / `ord absorb` | `ord squash` folds changes; `ord absorb` folds unambiguous hunks into ancestor revisions. |
+| `git rebase -i` (one-step squash/fixup) | `ord squash` / `ord absorb` | `ord squash` folds changes; `ord absorb` folds unambiguous hunks into ancestor revisions. |
 | `git reset -p` / split commit | `ord split` | Partitions a revision into two sequential revisions by path. |
 | `git commit --no-edit` copy | `ord duplicate` | Copies revisions with new Change IDs onto an optional destination. |
 | Drop commit in `git rebase -i` | `ord abandon <rev>` | Removes revisions from active history and reparents children. |
