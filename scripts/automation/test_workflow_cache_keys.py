@@ -350,7 +350,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     test_case.assertEqual(
         shared_action_counts,
         {
-            ".github/workflows/check.yml": 21,
+            ".github/workflows/check.yml": 22,
             ".github/workflows/codeql.yml": 1,
             ".github/workflows/preview-release.yml": 4,
             ".github/workflows/release.yml": 2,
@@ -370,8 +370,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
         "linux_e5",
         "linux_cli_smoke",
         "linux_secondary",
-        "linux_sign_action",
-        "linux_verify_proof_action",
+        "linux_sign_action", "linux_verify_proof_action", "linux_verify_provenance_action",
         "linux_ord_tui", "linux_vscode_extension",
         "windows_ord_tui", "windows_vscode_extension",
         "macos_clippy", "macos_pr_core_build", "macos_secondary",
@@ -814,7 +813,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
     def test_action_smoke_jobs_configure_caches_mold_and_opt_in_sign_cache(self) -> None:
         by_rel = {p.relative_to(ROOT).as_posix(): p for p in iter_workflow_and_action_files()}
         check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
-        for job_name in ("linux_sign_action", "linux_verify_proof_action"):
+        for job_name in ("linux_sign_action", "linux_verify_proof_action", "linux_verify_provenance_action"):
             match = re.search(rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", check_text, flags=re.MULTILINE | re.DOTALL)
             self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
             assert match is not None
@@ -839,23 +838,21 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 for sign_forbid in ("pqvcs-sign-test-target",): self.assertNotIn(sign_forbid, body)
                 next_step = "- name: Run actions/sign"
             else:
+                slug, cache_id = ("verify-proof", "verify_proof_target_cache") if job_name == "linux_verify_proof_action" else ("verify-provenance", "verify_provenance_target_cache")
                 self.assertEqual(body.count('cache: "false"'), 3)
                 self.assertIn("needs.scope.outputs.cache_bucket", body); self.assertNotIn("${{ github.sha }}", body)
-                for hook in ('--restore-mtimes --target "${RUNNER_TEMP}/ord-verify-proof-target" --repo .', '--prepare --target "${RUNNER_TEMP}/ord-verify-proof-target" --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"', '--target "${RUNNER_TEMP}/ord-verify-proof-target" --repo . --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"'):
+                for hook in (f'--restore-mtimes --target "${{RUNNER_TEMP}}/ord-{slug}-target" --repo .', f'--prepare --target "${{RUNNER_TEMP}}/ord-{slug}-target" --marker "${{RUNNER_TEMP}}/{slug}-target-cache-marker.json"', f'--target "${{RUNNER_TEMP}}/ord-{slug}-target" --repo . --marker "${{RUNNER_TEMP}}/{slug}-target-cache-marker.json"'):
                     self.assertIn(f"python3 scripts/prune-target-cache.py {hook}", body)
-                save_if = (
-                    "if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main'"
-                    " && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_proof_target_cache.outputs.cache-hit != 'true'"
-                )
+                save_if = f"if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.{cache_id}.outputs.cache-hit != 'true'"
                 self.assertEqual(body.count(save_if), 3)
-                for step_name in ("Setup pinned Rust toolchain", "Setup CI tools", "Cache Cargo registry and tools", "Export GitHub Actions cache env", "Configure sccache", "Restore AWS-LC static prefix", "Restore verify-proof target cache"):
+                for step_name in ("Setup pinned Rust toolchain", "Setup CI tools", "Cache Cargo registry and tools", "Export GitHub Actions cache env", "Configure sccache", "Restore AWS-LC static prefix", f"Restore {slug} target cache"):
                     m = re.search(rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)", body, flags=re.MULTILINE | re.DOTALL)
                     self.assertTrue(m is not None and "needs.scope.outputs.linux_rust != 'true'" in m.group(1), f"{step_name} must be gated on linux_rust != 'true'")
                 next_step = "- name: Prepare bootstrap placeholder for source-build"
-                self.assertLess(body.index("- name: Restore verify-proof target cache"), body.index("- name: Restore source mtimes from verify-proof target cache"))
-                self.assertLess(body.index("- name: Restore source mtimes from verify-proof target cache"), body.index("- name: Prepare verify-proof target cache pruning"))
-                self.assertLess(body.index("- name: Prepare verify-proof target cache pruning"), body.index(next_step))
-                self.assertLess(body.index("- name: Prune stale verify-proof target artifacts"), body.index("- name: Save verify-proof target cache"))
+                self.assertLess(body.index(f"- name: Restore {slug} target cache"), body.index(f"- name: Restore source mtimes from {slug} target cache"))
+                self.assertLess(body.index(f"- name: Restore source mtimes from {slug} target cache"), body.index(f"- name: Prepare {slug} target cache pruning"))
+                self.assertLess(body.index(f"- name: Prepare {slug} target cache pruning"), body.index(next_step))
+                self.assertLess(body.index(f"- name: Prune stale {slug} target artifacts"), body.index(f"- name: Save {slug} target cache"))
             self.assertLess(body.index("- name: Restore AWS-LC static prefix"), body.index(next_step))
             self.assertLess(body.index("- name: Configure sccache"), body.index(next_step))
 
