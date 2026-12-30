@@ -144,7 +144,7 @@
   left: 0;
   z-index: 45;
   width: 340px;
-  max-width: calc(100vw - 24px);
+  max-width: calc(100cqi - 24px);
   box-sizing: border-box;
   background: var(--panel);
   border: 1px solid var(--control-border);
