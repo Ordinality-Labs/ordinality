@@ -15,20 +15,20 @@ try:
     from scripts.automation.harness_helpers import write_executable
     from scripts.automation.prune_gha_backoff_boundary_test import PruneGhaBackoffBoundaryMixin
     from scripts.automation.prune_gha_buildkit_test import PruneGhaBuildkitMixin
+    from scripts.automation.prune_gha_sccache_test import PruneGhaSccacheMixin
 except ModuleNotFoundError:
     from harness_helpers import write_executable
     from prune_gha_backoff_boundary_test import PruneGhaBackoffBoundaryMixin
     from prune_gha_buildkit_test import PruneGhaBuildkitMixin
+    from prune_gha_sccache_test import PruneGhaSccacheMixin
 
-from scripts import prune_gha_api as _prune_gha_api
-from scripts import prune_gha_target_caches as _prune_gha_target_caches
+from scripts import prune_gha_api as _prune_gha_api, prune_gha_target_caches as _prune_gha_target_caches
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "prune-gha-target-caches.py"
 
-def _load_prune_gha_module():
-    return _prune_gha_target_caches
+def _load_prune_gha_module(): return _prune_gha_target_caches
 
-class PruneGhaTargetCachesTest(PruneGhaBackoffBoundaryMixin, PruneGhaBuildkitMixin, unittest.TestCase):
+class PruneGhaTargetCachesTest(PruneGhaBackoffBoundaryMixin, PruneGhaBuildkitMixin, PruneGhaSccacheMixin, unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -769,7 +769,7 @@ cat "{caches_file.as_posix()}"
         deleted_log.write_text("", encoding="utf-8")
         proc = self.run_script(env, "--sccache-max-mib", "5", "--now", "2026-12-23T12:00:00Z")
         self.assertEqual((proc.returncode, set(deleted_log.read_text(encoding="utf-8").splitlines())), (0, {"9001", "9002", "9005", "9006"}), proc.stdout + proc.stderr)
-        default_env, default_deleted = self.make_gh_stub([self._cache_entry(9101, "refs/heads/main", "sccache/old", "2026-12-22T00:00:00Z", "2026-12-22T01:00:00Z", 300 * mib), self._cache_entry(9102, "refs/heads/main", "sccache/new", "2026-12-22T02:00:00Z", "2026-12-23T06:00:00Z", 300 * mib)])
+        default_env, default_deleted = self.make_gh_stub([self._cache_entry(9101, "refs/heads/main", "sccache/old", "2026-12-22T00:00:00Z", "2026-12-22T01:00:00Z", 150 * mib), self._cache_entry(9102, "refs/heads/main", "sccache/new", "2026-12-22T02:00:00Z", "2026-12-23T06:00:00Z", 150 * mib)])
         self.assertEqual((self.run_script(default_env, "--now", "2026-12-23T12:00:00Z").returncode, set(default_deleted.read_text(encoding="utf-8").splitlines())), (0, {"9101"}))
 
     def test_classify_and_prune_sentry_sidecar_caches(self) -> None:
