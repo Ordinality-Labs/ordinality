@@ -129,6 +129,10 @@
         "title": "Ordinality: Inspect Revision Evolution Log"
       },
       {
+        "command": "ordinality.copyChangeId",
+        "title": "Ordinality: Copy Change ID"
+      },
+      {
         "command": "ordinality.copyRevisionId",
         "title": "Ordinality: Copy Revision ID",
         "icon": "$(copy)"
@@ -349,6 +353,10 @@
         },
         {
           "command": "ordinality.inspectRevision",
+          "when": "false"
+        },
+        {
+          "command": "ordinality.copyChangeId",
           "when": "false"
         },
         {
