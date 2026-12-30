@@ -16,13 +16,17 @@ use crate::bundle::{read_bundle_file, BundleContent, BUNDLE_SUFFIX};
 use crate::error::ToolError;
 use crate::output::OutputMode;
 use crate::regular_file::open_regular_file;
+use crate::sign::backend_tests::args;
 #[cfg(target_os = "linux")]
 use crate::sign::backend_tests::syncfs_tests::hook;
-use crate::sign::backend_tests::{args, fail_next_dir_sync_for_test, DirSyncFault};
+#[cfg(unix)]
+use crate::sign::backend_tests::{fail_next_dir_sync_for_test, DirSyncFault};
 use crate::sign::bundle::sign_bundles;
+#[cfg(any(unix, feature = "https-transport"))]
+use crate::sign::sign_with_env_and_mode;
 #[cfg(target_os = "linux")]
 use crate::sign::sync::SyncPhase;
-use crate::sign::{name_bytes, plan, sign_with_env_and_mode, SignArgs};
+use crate::sign::{name_bytes, plan, SignArgs};
 
 fn fresh_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("pqvcs-sign-bundle-{tag}-{}", std::process::id()));
