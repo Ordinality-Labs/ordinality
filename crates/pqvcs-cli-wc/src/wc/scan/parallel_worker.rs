@@ -138,7 +138,7 @@ fn run_work_item(
                 #[cfg(any(test, debug_assertions))]
                 &mut file_opens,
             );
-            drop(dir_fd_slot);
+            dir_fd_slot.release();
             #[cfg(test)]
             let metadata_log = if log_metadata {
                 super::helpers::take_symlink_metadata_log_state().unwrap_or_default()
@@ -185,7 +185,7 @@ pub(super) fn walk_dir_task(
 ) -> DirResult {
     let mut events = Vec::new();
     let listing = list_dir_with_handle(abs, anchor.as_anchor());
-    drop(anchor);
+    anchor.release();
     let DirListing {
         entries: names,
         #[cfg(unix)]
@@ -292,7 +292,7 @@ pub(super) fn walk_dir_task(
                 slot,
             });
         }
-        drop((chunk_fd, dir_fd_slot));
+        dir_fd_slot.release();
     } else {
         events.reserve(names.len());
         process_entries(
@@ -310,7 +310,7 @@ pub(super) fn walk_dir_task(
             #[cfg(any(test, debug_assertions))]
             &mut file_opens,
         );
-        drop(dir_fd_slot);
+        dir_fd_slot.release();
     }
 
     DirResult {

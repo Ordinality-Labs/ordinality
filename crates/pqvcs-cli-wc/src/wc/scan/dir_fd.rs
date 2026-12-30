@@ -146,6 +146,10 @@ impl OwnedDirAnchor {
             DirAnchor::none()
         }
     }
+
+    /// Explicitly drops any retained directory descriptor on Unix (no-op on
+    /// non-Unix targets without triggering `clippy::drop_non_drop`).
+    pub(super) fn release(self) {}
 }
 
 /// Bounded accounting for distinct retained [`RetainedDirFd`] handles in a
@@ -317,4 +321,8 @@ impl DirFdSlot {
             OwnedDirAnchor::none()
         }
     }
+
+    /// Explicitly drops any held directory descriptor on Unix (no-op on
+    /// non-Unix targets without triggering `clippy::drop_non_drop`).
+    pub(super) fn release(self) {}
 }
