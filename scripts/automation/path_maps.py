@@ -380,6 +380,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "CODE_OF_CONDUCT.md": ("test_storefront_audit",),
     "scripts/automation/__init__.py": (*CI_SCOPE_MODULES, "test_required_checks", "test_stitch_snapshot"),
+    "scripts/automation/agent_corpus_budget_support.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/agent_navigation_hygiene_support.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/ci_scope_test_support.py": CI_SCOPE_MODULES,
     "scripts/automation/path_maps.py": ("test_ci_scope_automation_runner", "test_run_tests", "test_run_tests_selection"),
