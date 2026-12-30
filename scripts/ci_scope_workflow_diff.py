@@ -15,10 +15,11 @@ per-platform.
 from __future__ import annotations
 
 import argparse
+import difflib
 import os
 import re
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -69,6 +70,7 @@ VALID_SCOPE_FLAGS: frozenset[str] = frozenset(
         "appliance_container",
         "sentry_sidecar",
         "ord_tui",
+        "ord_mcp",
         "vscode_extension",
         "sign_action",
         "verify_proof_action",
@@ -82,7 +84,7 @@ VALID_SCOPE_FLAGS: frozenset[str] = frozenset(
     }
 )
 
-# Explicit mapping for all 47 top-level job IDs in `.github/workflows/check.yml`.
+# Explicit mapping for all 48 top-level job IDs in `.github/workflows/check.yml`.
 # `None` denotes a fail-closed job (the `scope` router or a required gate job).
 CHECK_WORKFLOW_JOB_SCOPE_MAP: dict[str, tuple[str, ...] | None] = {
     "scope": None,
@@ -105,6 +107,7 @@ CHECK_WORKFLOW_JOB_SCOPE_MAP: dict[str, tuple[str, ...] | None] = {
     "linux_verify_proof_action_cold": ("verify_proof_action", "action_cold"),
     "linux_sentry_sidecar": ("sentry_sidecar",),
     "linux_ord_tui": ("ord_tui",),
+    "linux_ord_mcp": ("ord_mcp",),
     "linux_vscode_extension": ("vscode_extension",),
     "linux": None,
     "windows_build": ("windows_rust",),
@@ -463,10 +466,7 @@ def classify_workflow_diff_texts(
 
 
 def _run_git(
-    repo_root: Path,
-    args: Iterable[str],
-    *,
-    env: dict[str, str] | None = None,
+    repo_root: Path, args: Iterable[str], *, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *args],
@@ -478,6 +478,101 @@ def _run_git(
         errors="strict",
         check=False,
     )
+
+
+def _read_git_blobs_batch(repo_root: Path, specs: Sequence[str]) -> list[str] | None:
+    """Read multiple git blobs in a single `git cat-file --batch` subprocess."""
+    payload = "".join(f"{spec}\n" for spec in specs).encode("utf-8")
+    proc = subprocess.run(
+        ["git", "cat-file", "--batch"],
+        cwd=repo_root,
+        input=payload,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    raw = proc.stdout
+    pos = 0
+    total = len(raw)
+    blobs: list[str] = []
+    for _ in specs:
+        nl = raw.find(b"\n", pos)
+        if nl < 0:
+            return None
+        parts = raw[pos:nl].split()
+        if len(parts) != 3 or parts[1] != b"blob":
+            return None
+        try:
+            size = int(parts[2])
+        except ValueError:
+            return None
+        start = nl + 1
+        end = start + size
+        if size < 0 or end >= total or raw[end : end + 1] != b"\n":
+            return None
+        blob_bytes = raw[start:end]
+        if b"\x00" in blob_bytes:
+            return None
+        blobs.append(blob_bytes.decode("utf-8", errors="strict"))
+        pos = end + 1
+    if pos != total:
+        return None
+    return blobs
+
+
+def _format_unified_range(start: int, stop: int) -> str:
+    length = stop - start
+    if length == 1:
+        return str(start + 1)
+    return f"{start if length == 0 else start + 1},{length}"
+
+
+def _compute_unified0_diff(base_text: str, head_text: str, workflow_path: str) -> str:
+    """Compute unified-0 hunk headers in-process, matching git's downward hunk compaction."""
+    base_lines = base_text.splitlines()
+    head_lines = head_text.splitlines()
+    if base_lines == head_lines:
+        return ""
+    n_base, n_head = len(base_lines), len(head_lines)
+    prefix = 0
+    lim = min(n_base, n_head)
+    while prefix < lim and base_lines[prefix] == head_lines[prefix]:
+        prefix += 1
+    suffix = 0
+    lim_s = min(n_base - prefix, n_head - prefix)
+    while suffix < lim_s and base_lines[n_base - 1 - suffix] == head_lines[n_head - 1 - suffix]:
+        suffix += 1
+    base_mid = base_lines[prefix : n_base - suffix]
+    head_mid = head_lines[prefix : n_head - suffix]
+    if not base_mid or not head_mid:
+        raw_hunks = [(prefix, n_base - suffix, prefix, n_head - suffix)]
+    else:
+        sm = difflib.SequenceMatcher(None, base_mid, head_mid, autojunk=False)
+        raw_hunks = [
+            (g[0][1] + prefix, g[-1][2] + prefix, g[0][3] + prefix, g[-1][4] + prefix)
+            for g in sm.get_grouped_opcodes(0)
+        ]
+    if not raw_hunks:
+        return ""
+    out = [f"--- a/{workflow_path}", f"+++ b/{workflow_path}"]
+    for idx, (i1, i2, j1, j2) in enumerate(raw_hunks):
+        next_i1 = raw_hunks[idx + 1][0] if idx + 1 < len(raw_hunks) else n_base
+        next_j1 = raw_hunks[idx + 1][2] if idx + 1 < len(raw_hunks) else n_head
+        if i1 == i2 and j1 < j2:
+            while j2 < next_j1 and head_lines[j1] == head_lines[j2]:
+                i1 += 1
+                i2 += 1
+                j1 += 1
+                j2 += 1
+        elif j1 == j2 and i1 < i2:
+            while i2 < next_i1 and base_lines[i1] == base_lines[i2]:
+                i1 += 1
+                i2 += 1
+                j1 += 1
+                j2 += 1
+        out.append(f"@@ -{_format_unified_range(i1, i2)} +{_format_unified_range(j1, j2)} @@")
+    return "\n".join(out) + "\n"
 
 
 def classify_staged_workflow_diff(
@@ -507,15 +602,7 @@ def classify_staged_workflow_diff(
         head_blob = _run_git(repo_root, ["show", f":{workflow_path}"], env=git_env)
         diff_proc = _run_git(
             repo_root,
-            [
-                "diff",
-                "--cached",
-                "--unified=0",
-                "--no-renames",
-                "--no-ext-diff",
-                "--",
-                workflow_path,
-            ],
+            ["diff", "--cached", "--unified=0", "--no-renames", "--no-ext-diff", "--", workflow_path],
             env=git_env,
         )
     except (OSError, UnicodeDecodeError) as exc:
@@ -610,20 +697,9 @@ def classify_git_workflow_diff(
         )
 
     try:
-        base_blob = _run_git(repo_root, ["show", f"{effective_base}:{workflow_path}"])
-        head_blob = _run_git(repo_root, ["show", f"{head_sha}:{workflow_path}"])
-        diff_proc = _run_git(
+        blobs = _read_git_blobs_batch(
             repo_root,
-            [
-                "diff",
-                "--unified=0",
-                "--no-renames",
-                "--no-ext-diff",
-                effective_base,
-                head_sha,
-                "--",
-                workflow_path,
-            ],
+            (f"{effective_base}:{workflow_path}", f"{head_sha}:{workflow_path}"),
         )
     except (OSError, UnicodeDecodeError) as exc:
         return WorkflowDiffResult(
@@ -633,18 +709,20 @@ def classify_git_workflow_diff(
             reason=f"Git read error: {exc}",
         )
 
-    if base_blob.returncode != 0 or head_blob.returncode != 0 or diff_proc.returncode != 0:
+    if blobs is None:
         return WorkflowDiffResult(
             fail_closed=True,
             touched_jobs=(),
             flags=frozenset(),
-            reason="Git show or diff failed",
+            reason="Git cat-file batch read failed",
         )
 
+    base_text, head_text = blobs
+    diff_text = _compute_unified0_diff(base_text, head_text, workflow_path)
     return classify_workflow_diff_texts(
-        base_blob.stdout,
-        head_blob.stdout,
-        diff_proc.stdout,
+        base_text,
+        head_text,
+        diff_text,
         job_scope_map=job_scope_map,
     )
 
