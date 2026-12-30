@@ -15,6 +15,7 @@ use pqvcs_kernel::KernelError;
 use super::branch::{find_branch_conflict, validate_branch_name};
 use super::dry_run::{render_dry_run_preview, run_dry_run};
 use super::edit::{is_in_place_revision, refuse_branch_checked_out_elsewhere, stage_in_place_edit};
+use super::git::monorepo_sync::trees_eq;
 use super::integrate::load_change;
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
@@ -31,11 +32,10 @@ use crate::json::{self, Json};
 use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
-use crate::wc::checkout;
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store_and_context;
 use crate::wc::tree::TreeCache;
-use crate::wc::tree_merge;
+use crate::wc::{checkout, tree_merge};
 use pqvcs_cli_wc::wc::checkout::{execute_transaction_with_hooks, CheckoutTx};
 use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
@@ -174,7 +174,7 @@ where
             let active_wc = repo.workspace_working_copy(&effective_view)?;
             let current = load_change(&overlay, active_wc)?;
             let parent_tree = parent_tree_of(&repo, &overlay, &current)?;
-            if current.tree != parent_tree
+            if !trees_eq(&repo, &overlay, &parent_tree, &current.tree)?
                 && !is_in_place_revision(&repo, &overlay, &effective_view, active_wc)?
             {
                 return Err(dirty_switch_error(carry_suggestion));
@@ -507,8 +507,8 @@ fn plan_switch(
     let active_wc = repo.workspace_working_copy(view)?;
     let current = load_change(store, active_wc)?;
     let parent_tree = parent_tree_of(repo, store, &current)?;
-    let has_unsaved_edits =
-        current.tree != parent_tree && !is_in_place_revision(repo, store, view, active_wc)?;
+    let has_unsaved_edits = !trees_eq(repo, store, &parent_tree, &current.tree)?
+        && !is_in_place_revision(repo, store, view, active_wc)?;
 
     if has_unsaved_edits && !args.carry && !args.discard {
         return Err(dirty_switch_error(carry_suggestion));
@@ -679,7 +679,7 @@ pub(crate) fn plan_target_switch(
     let active_wc = repo.workspace_working_copy(view)?;
     let current = load_change(store, active_wc)?;
     let parent_tree = parent_tree_of(repo, store, &current)?;
-    let has_unsaved_edits = current.tree != parent_tree
+    let has_unsaved_edits = !trees_eq(repo, store, &parent_tree, &current.tree)?
         && target_rev != *active_wc
         && !is_in_place_revision(repo, store, view, active_wc)?;
 
