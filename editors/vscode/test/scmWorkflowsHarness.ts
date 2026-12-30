@@ -136,8 +136,10 @@ export function createVscodeHarness({
     actions: unknown[];
   }> = [];
   const infoMessages: string[] = [];
+  const infoPrompts: Array<{ msg: string; actions: unknown[] }> = [];
   const errorMessages: string[] = [];
   const nextWarningResponses: Array<string | undefined> = [];
+  const nextInfoResponses: Array<string | undefined> = [];
   const nextInputResponses: Array<string | undefined> = [];
   const nextQuickPickResponses: QuickPickResponse[] = [];
   const quickPickCalls: Array<{
@@ -342,9 +344,10 @@ export function createVscodeHarness({
         errorMessages.push(msg);
         return Promise.resolve(undefined);
       },
-      showInformationMessage: (msg: string) => {
+      showInformationMessage: (msg: string, ...actions: unknown[]) => {
         infoMessages.push(msg);
-        return Promise.resolve(undefined);
+        infoPrompts.push({ msg, actions });
+        return Promise.resolve(nextInfoResponses.shift());
       },
       showInputBox: () => Promise.resolve(nextInputResponses.shift()),
       showQuickPick: (
@@ -397,6 +400,7 @@ export function createVscodeHarness({
     hoverProviders,
     warningPrompts,
     infoMessages,
+    infoPrompts,
     errorMessages,
     configUpdates,
     quickPickCalls,
@@ -410,6 +414,9 @@ export function createVscodeHarness({
     },
     queueWarnings(...vals: Array<string | undefined>) {
       nextWarningResponses.push(...vals);
+    },
+    queueInfoResponses(...vals: Array<string | undefined>) {
+      nextInfoResponses.push(...vals);
     },
     queueInputs(...vals: Array<string | undefined>) {
       nextInputResponses.push(...vals);
