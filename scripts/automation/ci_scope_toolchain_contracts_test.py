@@ -313,6 +313,7 @@ class CiScopeToolchainContractsMixin:
                         "doctest": "false",
                         "sign_action": "false",
                         "verify_proof_action": "false",
+                        "verify_provenance_action": "false",
                         "ord_tui": "false",
                         "vscode_extension": "false",
                         "appliance_container": "false",
