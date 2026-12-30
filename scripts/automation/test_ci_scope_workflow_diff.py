@@ -32,7 +32,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
             re.findall(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$", workflow_text.split("\njobs:\n", 1)[1], flags=re.MULTILINE)
         )
         self.assertEqual(parsed_jobs, regex_jobs)
-        self.assertEqual(len(parsed_jobs), 47)
+        self.assertEqual(len(parsed_jobs), 48)
 
         mapped_jobs = set(wf_diff.CHECK_WORKFLOW_JOB_SCOPE_MAP)
         actual_jobs = set(parsed_jobs)

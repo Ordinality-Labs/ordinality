@@ -663,16 +663,16 @@ test("InlineBlameController caches blame per document version, provides hover, t
     assert.match(hoverContent.value, /bob/);
     assert.equal(blameCalls, 1);
 
-    // Toggle off clears decorations and suppresses hover
+    // Toggle off clears inline decorations; hover suppresses once gutter is also disabled
     assert.equal(controller.toggle(), false);
     assert.deepEqual(appliedDecorations.at(-1), []);
-    assert.equal(
-      await controller.provideHover(
-        doc as unknown as vscode.TextDocument,
-        { line: 1, character: 2 } as unknown as vscode.Position
-      ),
-      undefined
+    const pos = { line: 1, character: 2 } as unknown as vscode.Position;
+    assert.ok(
+      await controller.provideHover(doc as unknown as vscode.TextDocument, pos)
     );
+    controller.setGutterEnabled(false);
+    assert.equal(await controller.provideHover(doc as unknown as vscode.TextDocument, pos), undefined);
+    controller.setGutterEnabled(true);
 
     // Toggle back on reuses cache
     assert.equal(controller.toggle(), true);
@@ -734,19 +734,19 @@ test("InlineBlameController reacts to onDidChangeConfiguration across visible ed
     harness.emitConfigurationChange("ordinality.lockTimeout");
     assert.equal(controller.isEnabled(), true);
 
-    // Disabling via Settings clears all visible editors and suppresses hover
+    // Disabling via Settings clears inline decorations; hover suppresses once gutter is also off
     harness.setInlineBlameEnabled(false);
     harness.emitConfigurationChange("ordinality.inlineBlame.enabled");
     assert.equal(controller.isEnabled(), false);
     assert.deepEqual(decosA.at(-1), []);
     assert.deepEqual(decosB.at(-1), []);
-    assert.equal(
-      await controller.provideHover(
-        editorA.document as unknown as vscode.TextDocument,
-        { line: 0, character: 0 } as unknown as vscode.Position
-      ),
-      undefined
+    const pos0 = { line: 0, character: 0 } as unknown as vscode.Position;
+    assert.ok(
+      await controller.provideHover(editorA.document as unknown as vscode.TextDocument, pos0)
     );
+    controller.setGutterEnabled(false);
+    assert.equal(await controller.provideHover(editorA.document as unknown as vscode.TextDocument, pos0), undefined);
+    controller.setGutterEnabled(true);
 
     // Re-enabling via Settings restores decorations across visible editors
     harness.setInlineBlameEnabled(true);

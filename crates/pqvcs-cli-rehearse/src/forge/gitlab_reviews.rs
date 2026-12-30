@@ -329,3 +329,15 @@ pub(crate) fn extract_gitlab_job_id_from_url(url: &str) -> Option<String> {
     }
     None
 }
+
+pub(super) fn build_note_args(target: &ForgeTarget, number: u64, body: &str) -> Vec<String> {
+    vec![
+        "mr".to_owned(),
+        "note".to_owned(),
+        number.to_string(),
+        "--repo".to_owned(),
+        target.repo_arg(),
+        "--message".to_owned(),
+        body.to_owned(),
+    ]
+}

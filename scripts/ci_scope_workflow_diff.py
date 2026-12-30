@@ -69,6 +69,7 @@ VALID_SCOPE_FLAGS: frozenset[str] = frozenset(
         "appliance_container",
         "sentry_sidecar",
         "ord_tui",
+        "ord_mcp",
         "vscode_extension",
         "sign_action",
         "verify_proof_action",
@@ -82,7 +83,7 @@ VALID_SCOPE_FLAGS: frozenset[str] = frozenset(
     }
 )
 
-# Explicit mapping for all 47 top-level job IDs in `.github/workflows/check.yml`.
+# Explicit mapping for all 48 top-level job IDs in `.github/workflows/check.yml`.
 # `None` denotes a fail-closed job (the `scope` router or a required gate job).
 CHECK_WORKFLOW_JOB_SCOPE_MAP: dict[str, tuple[str, ...] | None] = {
     "scope": None,
@@ -105,6 +106,7 @@ CHECK_WORKFLOW_JOB_SCOPE_MAP: dict[str, tuple[str, ...] | None] = {
     "linux_verify_proof_action_cold": ("verify_proof_action", "action_cold"),
     "linux_sentry_sidecar": ("sentry_sidecar",),
     "linux_ord_tui": ("ord_tui",),
+    "linux_ord_mcp": ("ord_mcp",),
     "linux_vscode_extension": ("vscode_extension",),
     "linux": None,
     "windows_build": ("windows_rust",),

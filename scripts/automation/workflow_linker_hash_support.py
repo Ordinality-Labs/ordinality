@@ -67,6 +67,7 @@ def assert_target_cache_encodes_linker_rustflags_hash(
         "linux_static",
         "linux_secondary",
         "linux_ord_tui",
+        "linux_ord_mcp",
         "linux_vscode_extension",
     }
     found_windows: set[str] = set()
