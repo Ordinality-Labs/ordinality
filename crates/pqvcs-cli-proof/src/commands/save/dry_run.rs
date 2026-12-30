@@ -115,7 +115,12 @@ pub(super) fn save_dry_run(
             }
             None => prev_change.description.clone(),
         };
-        let unchanged = amended_tree == prev_change.tree && description == prev_change.description;
+        let unchanged = pqvcs_cli_git::git::promisor::trees_promisor_equivalent(
+            &repo,
+            &overlay,
+            &prev_change.tree,
+            &amended_tree,
+        )? && description == prev_change.description;
         if unchanged && !args.allow_empty {
             return Err(CliError::NothingToSave);
         }
@@ -125,6 +130,7 @@ pub(super) fn save_dry_run(
             .map(|gp| Ok::<_, CliError>(load_change(&overlay, gp)?.tree))
             .transpose()?;
         let diff = diff_trees(
+            &repo,
             &overlay,
             grandparent_tree.as_ref(),
             &amended_tree,
@@ -168,10 +174,16 @@ pub(super) fn save_dry_run(
             .transpose()?;
         let base_tree = parent_tree.as_ref().unwrap_or(&empty_tree);
         let saved_tree = build_scoped_tree(&repo, &overlay, base_tree, &current.tree, &save_paths)?;
-        if saved_tree == *base_tree && !args.allow_empty {
+        if pqvcs_cli_git::git::promisor::trees_promisor_equivalent(
+            &repo,
+            &overlay,
+            base_tree,
+            &saved_tree,
+        )? && !args.allow_empty
+        {
             return Err(CliError::NothingToSave);
         }
-        let diff = diff_trees(&overlay, Some(base_tree), &saved_tree, &empty_tree)?;
+        let diff = diff_trees(&repo, &overlay, Some(base_tree), &saved_tree, &empty_tree)?;
         let description = match &explicit_message {
             Some(msg) => message::compose_message(msg, &trailers).into_bytes(),
             None if !trailers.is_empty() => message::compose_message("", &trailers).into_bytes(),

@@ -332,7 +332,11 @@ impl App {
     }
 
     fn focused_scroll_mut(&mut self) -> Option<&mut u16> {
-        match (self.active_tab, self.focused_pane) {
+        self.pane_scroll_mut(self.focused_pane)
+    }
+
+    pub(crate) fn pane_scroll_mut(&mut self, pane: PaneFocus) -> Option<&mut u16> {
+        match (self.active_tab, pane) {
             (Tab::Status, PaneFocus::Right) => Some(&mut self.status_scroll),
             (Tab::Log, PaneFocus::Right) => Some(&mut self.log_scroll),
             (Tab::Diff, PaneFocus::Right) => Some(&mut self.diff_scroll),
@@ -349,26 +353,16 @@ impl App {
     }
 
     fn detail_scroll_mut(&mut self) -> Option<&mut u16> {
-        match self.active_tab {
-            Tab::Status => Some(&mut self.status_scroll),
-            Tab::Log => Some(&mut self.log_scroll),
-            Tab::Diff => Some(&mut self.diff_scroll),
-            Tab::Blame => Some(&mut self.blame_scroll),
-            Tab::Conflicts => Some(&mut self.conflict_scroll),
-            Tab::Agents => Some(&mut self.agent_scroll),
-            Tab::ProofAndWaves => match self.focused_pane {
-                PaneFocus::Left => Some(&mut self.proof_scroll),
-                PaneFocus::Right => Some(&mut self.waves_scroll),
-            },
-            Tab::PullRequests => Some(&mut self.pr_scroll),
-            Tab::Workspaces => Some(&mut self.watch_scroll),
-            Tab::Oplog => Some(&mut self.oplog_scroll),
-            Tab::Evolog => None,
-        }
+        let pane = if self.active_tab == Tab::ProofAndWaves {
+            self.focused_pane
+        } else {
+            PaneFocus::Right
+        };
+        self.pane_scroll_mut(pane)
     }
 
-    fn detail_content_lines(&self) -> usize {
-        match (self.active_tab, self.focused_pane) {
+    fn detail_content_lines(&self, pane: PaneFocus) -> usize {
+        match (self.active_tab, pane) {
             (Tab::Status, _) => {
                 let mut count = 4;
                 if self.status.git.is_some() {
@@ -467,10 +461,7 @@ impl App {
                     count += 2 + stack.entries.len();
                 }
                 if let Some(detail) = &self.pr_detail {
-                    count += 3;
-                    if !detail.url.is_empty() {
-                        count += 1;
-                    }
+                    count += 3 + usize::from(!detail.url.is_empty());
                     if !detail.body.trim().is_empty() {
                         count += 1 + detail.body.lines().take(12).count();
                     }
@@ -510,7 +501,11 @@ impl App {
     }
 
     fn max_detail_scroll(&self) -> u16 {
-        let total = self.detail_content_lines();
+        self.max_pane_scroll(self.focused_pane)
+    }
+
+    pub(crate) fn max_pane_scroll(&self, pane: PaneFocus) -> u16 {
+        let total = self.detail_content_lines(pane);
         let viewport = usize::from(self.viewport_height.get().max(1));
         u16::try_from(total.saturating_sub(viewport)).unwrap_or(u16::MAX)
     }

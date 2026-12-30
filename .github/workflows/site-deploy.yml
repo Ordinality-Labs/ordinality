@@ -1,0 +1,94 @@
+name: Deploy Site Worker
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'docs/prototypes/**'
+      - '.github/workflows/site-deploy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate site build, parity, and external links
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Run offline audits, unit tests, and external link reachability checks
+        run: |
+          set -euo pipefail
+          node site/build.mjs
+          node site/smoke.mjs
+          python3 site/site_audit.py --check-links
+          python3 scripts/automation/site_audit.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s site -p 'test_*.py'
+          python3 docs/prototypes/prototype_audit.py
+          python3 -m unittest docs/prototypes/test_prototype_site_audit.py
+
+  deploy:
+    name: Deploy Cloudflare Worker and verify live site
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: production
+      url: https://ordinality.dev/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Build Cloudflare Worker bundle
+        run: node site/build.mjs
+      - name: Deploy Worker with Wrangler
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_WORKER_NAME: ${{ vars.CLOUDFLARE_WORKER_NAME || 'ordinality-site' }}
+          CLOUDFLARE_ROUTE_PATTERN: ${{ vars.CLOUDFLARE_ROUTE_PATTERN || '' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID}" ]; then
+            echo "ERROR: CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets must be configured in the production environment." >&2
+            exit 1
+          fi
+          deploy_args=(
+            site/dist/worker.mjs
+            --name "${CLOUDFLARE_WORKER_NAME}"
+            --compatibility-date 2026-12-01
+          )
+          if [ -n "${CLOUDFLARE_ROUTE_PATTERN}" ]; then
+            deploy_args+=(--route "${CLOUDFLARE_ROUTE_PATTERN}")
+          fi
+          npx --yes wrangler@4 deploy "${deploy_args[@]}"
+      - name: Run post-deploy live-site drift audit
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if python3 site/site_audit.py --check-live; then
+              exit 0
+            fi
+            if [ "${attempt}" -lt 3 ]; then
+              echo "Live-site audit attempt ${attempt} failed; waiting 5s for edge propagation..." >&2
+              sleep 5
+            fi
+          done
+          exit 1

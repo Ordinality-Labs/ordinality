@@ -44,6 +44,7 @@ mod format_doc_git;
 mod format_doc_m2;
 mod golden_chunking;
 mod golden_git;
+mod golden_git_promisor;
 mod golden_objects;
 mod prop_chunking;
 mod prop_git_malformed;
