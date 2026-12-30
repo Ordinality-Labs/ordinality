@@ -127,7 +127,7 @@ pub struct CachedTrees {
     pub(super) trees: BoundedLruMap<Option<Rc<Tree>>>,
     pub(super) kinds: BoundedLruMap<Option<ObjectKind>>,
     pub(super) stats: BoundedLruMap<Option<TreeStats>>,
-    pub(super) stats_dirty: bool,
+    pub(super) dirty_stats_keys: HashSet<ObjectId>,
     pub(super) conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,
 }
 
@@ -138,7 +138,7 @@ impl CachedTrees {
             trees: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
             kinds: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
             stats: BoundedLruMap::new(DEFAULT_STATS_CACHE_CAPACITY),
-            stats_dirty: false,
+            dirty_stats_keys: HashSet::new(),
             conflict_summaries: BoundedLruMap::new(DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY),
         }
     }
@@ -166,7 +166,7 @@ impl std::fmt::Debug for CachedTrees {
             .field("max_entries", &self.trees.max_entries)
             .field("kinds_len", &self.kinds.len())
             .field("stats_len", &self.stats.len())
-            .field("stats_dirty", &self.stats_dirty)
+            .field("dirty_stats_keys_len", &self.dirty_stats_keys.len())
             .field("conflict_summaries_len", &self.conflict_summaries.len())
             .finish()
     }
@@ -187,7 +187,7 @@ impl PartialEq for CachedTrees {
         lru_maps_eq(&self.trees, &other.trees)
             && lru_maps_eq(&self.kinds, &other.kinds)
             && lru_maps_eq(&self.stats, &other.stats)
-            && self.stats_dirty == other.stats_dirty
+            && self.dirty_stats_keys == other.dirty_stats_keys
             && lru_maps_eq(&self.conflict_summaries, &other.conflict_summaries)
     }
 }
@@ -376,7 +376,7 @@ impl<'a> TreeCache<'a> {
         cache.trees = cached.trees;
         cache.kinds = cached.kinds;
         cache.stats = cached.stats;
-        cache.stats_dirty = cached.stats_dirty;
+        cache.dirty_stats_keys = cached.dirty_stats_keys;
         cache.conflict_summaries = cached.conflict_summaries;
         cache
     }
@@ -412,7 +412,7 @@ impl<'a> TreeCache<'a> {
             trees: self.trees,
             kinds: self.kinds,
             stats: self.stats,
-            stats_dirty: self.stats_dirty,
+            dirty_stats_keys: self.dirty_stats_keys,
             conflict_summaries: self.conflict_summaries,
         }
     }
@@ -425,7 +425,7 @@ impl<'a> TreeCache<'a> {
                 trees: self.trees,
                 kinds: self.kinds,
                 stats: self.stats,
-                stats_dirty: self.stats_dirty,
+                dirty_stats_keys: self.dirty_stats_keys,
                 conflict_summaries: self.conflict_summaries,
             },
             CachedBlobs {
