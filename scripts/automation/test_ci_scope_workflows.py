@@ -5,7 +5,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from workflow_linker_hash_support import assert_windows_macos_ui_cache_and_sccache_parity
 from ci_scope_test_support import (
     BASE_LINUX_GATE_ENV,
     BASH,
@@ -18,6 +17,7 @@ from ci_scope_test_support import (
     assert_docs_static_workflow_contract,
     git,
 )
+from workflow_ui_parity_support import assert_windows_and_macos_ui_cache_and_sccache_parity
 
 
 class CiScopeWorkflowsTest(CiScopeTestBase):
@@ -270,8 +270,14 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertNotIn("needs.scope.outputs.rust", linux_gate)
 
         windows_gate = self._extract_check_workflow_job_body(workflow_text, "windows")
-        self.assertIn("SCOPE_WINDOWS_RUST: ${{ needs.scope.outputs.windows_rust }}", windows_gate)
-        self.assertIn("SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}", windows_gate)
+        self.assertIn(
+            "SCOPE_WINDOWS_RUST: ${{ needs.scope.outputs.windows_rust }}",
+            windows_gate,
+        )
+        self.assertIn(
+            "SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}",
+            windows_gate,
+        )
         self.assertNotIn("needs.scope.outputs.rust", windows_gate)
 
     def test_check_mode_gha_emits_automation_and_m8_lab_outputs(self) -> None:
@@ -792,18 +798,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
         self.assertIsNotNone(needs_match)
         assert needs_match is not None
-        self.assertIn(
-            "linux_appliance_container",
-            [item.strip() for item in needs_match.group(1).split(",")],
-        )
-        self.assertIn(
-            "SCOPE_APPLIANCE_CONTAINER: ${{ needs.scope.outputs.appliance_container }}",
-            linux_body,
-        )
-        self.assertIn(
-            "LINUX_APPLIANCE_CONTAINER_RESULT: ${{ needs.linux_appliance_container.result }}",
-            linux_body,
-        )
+        self.assertIn("linux_appliance_container", [item.strip() for item in needs_match.group(1).split(",")])
+        self.assertIn("SCOPE_APPLIANCE_CONTAINER: ${{ needs.scope.outputs.appliance_container }}", linux_body)
+        self.assertIn("LINUX_APPLIANCE_CONTAINER_RESULT: ${{ needs.linux_appliance_container.result }}", linux_body)
 
         gate_script = self.extract_linux_gate_script(linux_body)
 
@@ -865,14 +862,11 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                     None,
                 ),
             ],
-            base_env=LINUX_GATE_BASE_ENV,
-            use_github_output=True,
-            subtest_key="appliance_gate_case",
+            base_env=LINUX_GATE_BASE_ENV, use_github_output=True, subtest_key="appliance_gate_case",
         )
 
-
     def test_windows_and_macos_ui_cache_and_sccache_parity(self) -> None:
-        assert_windows_macos_ui_cache_and_sccache_parity(self)
+        assert_windows_and_macos_ui_cache_and_sccache_parity(self)
 
 
 if __name__ == "__main__":
