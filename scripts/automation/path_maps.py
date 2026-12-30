@@ -52,6 +52,9 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync",
         "test_stitch_snapshot",
     ),
+    "infra/pulumi/esc/ordinality-dev.example.yaml": (
+        "test_stitch_loop_sync",
+    ),
     "CLAUDE.md": ("test_agent_navigation_hygiene",),
     ".entire/stream-guide.md": ("test_agent_navigation_hygiene",),
     ".entire/agent-guide.md": ("test_agent_navigation_hygiene",),
