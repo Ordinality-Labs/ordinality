@@ -93,13 +93,10 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "git pull": "Remote Git pull transport; non-UI transport sync command.",
     "git remote": "Remote repository URL management; terminal-first configuration utility.",
     "git setup-signing": "Local Git GPG/SSH config helper; terminal-first setup command.",
-    "git sparse": "Git sparse-checkout management; covered via ord sparse in prototype workbench controls.",
     "git submodule": "Nested Git submodule management; filesystem-level CLI utility.",
     "op restore": "Low-level operation-log state restore; superseded by ord undo/redo in prototype.",
     "pr close": "PR close mutation; emitted dynamically via action template in PR workbench preview.",
     "pr reopen": "Reopen closed PR; emitted dynamically via action template in PR workbench preview.",
-    "pr reply": "Inline PR review thread reply mutation; terminal-first review response primitive.",
-    "pr resolve-thread": "Inline PR review thread resolve/unresolve mutation; terminal-first review response primitive.",
     "proof protect": "Low-level proof policy protection helper; terminal-first utility.",
     "proof warrant": "Standalone agent warrant inspection; reflected via Agent Guardrails.",
     "rehearse package": "Offline rehearsal archive packaging; terminal-first export utility.",
@@ -134,9 +131,10 @@ def audit_cli_family_prototype_coverage(
         else subcommand_exclusions
     )
     _, commands = load_ord_cli_schema(cli_rs, cli_command_dirs)
-    live_commands = sorted(commands.keys())
-    live_families = sorted(name for name, spec in commands.items() if spec.subcommands)
-    live_single_verbs = sorted(name for name, spec in commands.items() if not spec.subcommands)
+    visible_commands = {name: spec for name, spec in commands.items() if not spec.hidden}
+    live_commands = sorted(visible_commands.keys())
+    live_families = sorted(name for name, spec in visible_commands.items() if spec.subcommands)
+    live_single_verbs = sorted(name for name, spec in visible_commands.items() if not spec.subcommands)
     family_set = set(live_families)
     single_set = set(live_single_verbs)
 
@@ -210,7 +208,11 @@ def audit_cli_family_prototype_coverage(
     family_covered_set = set(family_covered)
 
     for family in family_covered:
-        subcommands = sorted(commands[family].subcommands.keys())
+        subcommands = sorted(
+            sub_name
+            for sub_name, sub_spec in commands[family].subcommands.items()
+            if not sub_spec.hidden
+        )
         covered_subs: list[str] = []
         for sub in subcommands:
             key = f"{family} {sub}"
