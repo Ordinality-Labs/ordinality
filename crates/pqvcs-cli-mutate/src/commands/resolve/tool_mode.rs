@@ -1,8 +1,6 @@
 //! File-mode resolution and validation helpers for `ord resolve --tool`.
 
-use std::fs;
-use std::io;
-
+use pqvcs_cli_core::helpers::{classify_metadata, FsEntryKind};
 use pqvcs_cli_core::wc::conflict;
 use pqvcs_cli_core::wc::file_kind::{self, ConflictSideKinds};
 use pqvcs_kernel::history::{EntryKind, MultiConflict};
@@ -13,7 +11,7 @@ use crate::error::CliError;
 use crate::prefs::{LayeredPreferences, PrefKey};
 use crate::repo::Repo;
 
-use super::{disk_path, mergetool};
+use super::{disk_path, mergetool, symlink_metadata_checked};
 
 pub(super) fn resolve_configured_tool(
     repo: &Repo,
@@ -104,22 +102,16 @@ pub(super) fn resolve_tool_entry_kind(
     if let Some(merged) = merge_three_way_file_mode(conflict) {
         return Ok(merged);
     }
-    if is_wc && cfg!(unix) {
+    if is_wc {
         let abs = disk_path(repo.root(), path)?;
-        match fs::symlink_metadata(&abs) {
-            Ok(meta) if meta.file_type().is_file() => {
-                return Ok(file_kind::classify_regular_file(
-                    &meta,
-                    ConflictSideKinds::from_multi_conflict(conflict).preferred_kind(),
-                ));
-            }
-            Ok(_) => {}
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) => {}
-            Err(source) => return Err(CliError::Io { path: abs, source }),
+        if let Some(meta) = symlink_metadata_checked(repo.root(), &abs)?
+            && cfg!(unix)
+            && classify_metadata(&meta) == FsEntryKind::RealFile
+        {
+            return Ok(file_kind::classify_regular_file(
+                &meta,
+                ConflictSideKinds::from_multi_conflict(conflict).preferred_kind(),
+            ));
         }
     }
     Ok(file_kind::classify_regular_file_for_platform(
