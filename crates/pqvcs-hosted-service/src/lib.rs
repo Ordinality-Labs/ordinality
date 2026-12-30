@@ -23,6 +23,8 @@ use serde as _;
 pub mod admission;
 /// Self-hosted single-tenant appliance bootstrap, policy publish, witness, and export workflows.
 pub mod appliance;
+/// Isolated self-serve Stripe billing, webhook verification, and ML-DSA-87 license signing.
+pub mod billing;
 /// M8-2.3 encrypted intake and fail-closed production dispatch.
 pub mod ingress;
 /// Offline ML-DSA-87 signed commercial license verification and entitlement policy.
