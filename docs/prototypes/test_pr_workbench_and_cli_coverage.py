@@ -36,14 +36,15 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         self.assertEqual(cov["stale_exclusions"], [])
         self.assertGreaterEqual(cov["total_commands"], 55)
         self.assertGreaterEqual(cov["total_families"], 18)
-        self.assertEqual(cov["family_covered_count"], 15)
+        self.assertEqual(cov["family_covered_count"], 14)
         self.assertGreaterEqual(cov["single_verb_total"], 37)
         self.assertIn("pr", cov["covered"])
         self.assertIn("rehearse", cov["covered"])
         self.assertIn("git", cov["covered"])
         self.assertIn("stash", cov["covered"])
         self.assertIn("shelve", cov["covered"])
-        self.assertIn("sparse", cov["covered"])
+        self.assertIn("sparse", cov["excluded"])
+        self.assertIn("sparse", cov["subcommand_covered"]["git"])
         self.assertIn("bisect", cov["covered"])
         self.assertIn("workspace", cov["covered"])
         self.assertIn("branch", cov["covered"])
@@ -776,8 +777,8 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 self.assertIn(".ord/proofs/pcc_2203c9e1.ocp", help_out)
                 for token in [
                     "ord stash",
-                    "ord shelve",
-                    "ord sparse",
+                    "ord shelve show wip-hunks",
+                    "ord git sparse list",
                     "ord bisect",
                     "ord workspace",
                     "ord pr",

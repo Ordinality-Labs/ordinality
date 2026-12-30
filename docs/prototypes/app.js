@@ -2143,7 +2143,7 @@
       if (isDirty) {
         banner.innerHTML =
           '<span class="mono">diagnosticOnly: true</span>' +
-          '<span>Pending re-verification — run <code class="mono">ord proof verify</code></span>';
+          '<span>Pending re-verification — run <code class="mono">ord proof verify ' + escapeHtml(bundle.filePath) + ' --trust-anchors .ord/signers</code></span>';
       } else {
         banner.innerHTML =
           '<span class="mono">diagnosticOnly: true</span>' +
@@ -3608,8 +3608,8 @@
         syncHunkLineSelectionsFromChoice(hunk, choice);
         var resolveCmd =
           choice === 'both'
-            ? '$ ord resolve --mark-resolved ' + file.path + ' # combined hunk ' + hunk.index
-            : '$ ord resolve --take ' + choice + ' ' + file.path + ' # hunk ' + hunk.index;
+            ? '$ ord resolve --mark-resolved ' + file.path
+            : '$ ord resolve --take ' + choice + ' --hunk ' + hunk.index + ' ' + file.path;
         appendCliLog(
           resolveCmd,
           'Applied ' + choice + ' to ' + file.path + ' (Hunk ' + hunk.index + ')'

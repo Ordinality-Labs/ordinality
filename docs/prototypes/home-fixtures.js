@@ -1,5 +1,5 @@
 /* Structured local repository & revision fixtures for the 1280px Ordinality Home Workbench.
- * Draft early-preview fixtures modeled on `ord status`, `ord diff`, `ord log`, and `ord proof verify`.
+ * Draft early-preview fixtures modeled on `ord status`, `ord diff`, `ord log`, and `ord proof verify <bundle>`.
  */
 (function (global) {
   'use strict';

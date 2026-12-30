@@ -51,6 +51,7 @@ CLI_FAMILY_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "bundle": "Offline signed history bundle create/verify/import commands; air-gapped CLI transfer utility.",
     "config": "Local TOML configuration get/set/unset commands; non-UI settings utility.",
     "file": "Low-level file listing, search, and object inspection commands; non-UI utility.",
+    "sparse": "Hidden top-level compatibility alias for `ord git sparse`; covered via ord git sparse in Working Copy prototype controls.",
 }
 
 # Explicit, documented exclusion list for single-verb top-level CLI commands and
@@ -93,7 +94,6 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "git pull": "Remote Git pull transport; non-UI transport sync command.",
     "git remote": "Remote repository URL management; terminal-first configuration utility.",
     "git setup-signing": "Local Git GPG/SSH config helper; terminal-first setup command.",
-    "git sparse": "Git sparse-checkout management; covered via ord sparse in prototype workbench controls.",
     "git submodule": "Nested Git submodule management; filesystem-level CLI utility.",
     "op restore": "Low-level operation-log state restore; superseded by ord undo/redo in prototype.",
     "pr close": "PR close mutation; emitted dynamically via action template in PR workbench preview.",

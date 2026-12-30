@@ -200,12 +200,16 @@
     }
   }
 
+  function getActiveProofBundlePath() { const k = state.repoId || fixtures.defaultRepoId; const d = (global.ORD_FIXTURES_BY_REPO && global.ORD_FIXTURES_BY_REPO[k]) || global.ORD_FIXTURES; const b = d && Array.isArray(d.proofBundles) && d.proofBundles[0]; return (b && b.filePath) || '.ord/proofs/pcc_8f2a9c41.ocp'; }
+  function getProofVerifyCommand() { return 'ord proof verify ' + getActiveProofBundlePath() + ' --trust-anchors .ord/signers'; }
+  function syncProofVerifyVerbButton() { const pc = getProofVerifyCommand(); verbButtons.forEach(function (btn) { if (/^ord\s+proof\s+verify(?:\s|$)/.test(btn.dataset.ordCmd || '')) btn.dataset.ordCmd = pc; }); }
   function setActiveVerbButton(verb) {
     state.activeVerb = verb;
+    const isProofVerb = /^ord\s+proof\s+verify(?:\s|$)/.test(verb || '');
     verbButtons.forEach(function (btn) {
-      const isMatch = btn.dataset.ordCmd === verb;
-      btn.classList.toggle('is-active', isMatch);
-      btn.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
+      const cmd = btn.dataset.ordCmd || '';
+      const isMatch = cmd === verb || (isProofVerb && /^ord\s+proof\s+verify(?:\s|$)/.test(cmd));
+      btn.classList.toggle('is-active', isMatch); btn.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
     });
   }
 
@@ -816,7 +820,7 @@
     const activeWs = getActiveWorkspace();
     if (activeWs && !activeWs.workspaceBaselines[activeWs.activeWorkspaceName || 'default']) captureWcBaseline();
     reportWcDirty();
-    setActiveVerbButton('ord status');
+    syncProofVerifyVerbButton(); setActiveVerbButton('ord status');
     if (paletteInput) paletteInput.value = '$ ord status --json';
     const shouldAnnounce = !opts.silent && isWorkingCopyVisible();
     setCommandOutput(formatStatusJson(), 0, shouldAnnounce ? 'Switched repository to ' + match.repo + ' on ' + match.branch + '. ' + wcChangeCounter.textContent + '.' : false);
@@ -840,7 +844,7 @@
     if (state.repoId === match.id) {
       state.activeVerb = 'ord status'; if (paletteInput) paletteInput.value = '$ ord status --json';
       renderDagAndScrubber(); renderFileTree(); renderDiffPane(); if (controls) controls.renderAll();
-      captureWcBaseline(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
+      captureWcBaseline(); syncProofVerifyVerbButton(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
     }
     reportWcDirty();
   }
@@ -849,7 +853,7 @@
     if (repoSelector) repoSelector.value = state.repoId;
     if (paletteInput) paletteInput.value = '$ ord status --json';
     renderDagAndScrubber(); renderFileTree(); renderDiffPane(); if (controls) controls.renderAll();
-    captureWcBaseline(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false); reportWcDirty();
+    captureWcBaseline(); syncProofVerifyVerbButton(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false); reportWcDirty();
   }
 
   function parseUndoTargetId(cleaned) {
@@ -873,7 +877,7 @@
 
   function runWorkingCopyCommand(cleaned) {
     if (!cleaned) {
-      setCommandOutput('Usage: ord <status|diff|save|undo --run 8f2a|log|proof verify>', 1);
+      setCommandOutput('Usage: ord <status|diff|save|undo --run 8f2a|log|proof verify ' + getActiveProofBundlePath() + ' --trust-anchors .ord/signers>', 1);
       return;
     }
 
@@ -1080,30 +1084,16 @@
       return;
     }
 
-    if (cleaned === 'ord proof verify' || cleaned.indexOf('ord proof verify') === 0) {
-      setActiveVerbButton('ord proof verify');
+    if (/^ord\s+proof\s+verify(?:\s|$)/.test(cleaned)) {
+      setActiveVerbButton(getProofVerifyCommand());
       const proofMsg =
         'Proof OK (offline): ML-DSA-87 + ECDSA P-384 composite signature + SHA-384 tree digest ' +
-        rev.proofDigest +
-        ' verified for ' +
-        rev.id +
-        ' (' +
-        rev.changeId +
-        ', early-preview draft format).';
-      setCommandOutput(proofMsg, 0, 'ord proof verify exited 0. ' + proofMsg);
+        rev.proofDigest + ' verified for ' + rev.id + ' (' + rev.changeId + ', early-preview draft format).';
+      setCommandOutput(proofMsg, 0, 'ord proof verify ' + getActiveProofBundlePath() + ' exited 0. ' + proofMsg);
       return;
     }
-
-    if (controls && controls.executeControlCommand(cleaned)) {
-      return;
-    }
-
-    setCommandOutput(
-      'Unknown command: "' +
-        cleaned +
-        '". Try: ord status --json, ord diff, ord save, ord undo --run 8f2a, ord log, ord proof verify',
-      1
-    );
+    if (controls && controls.executeControlCommand(cleaned)) return;
+    setCommandOutput('Unknown command: "' + cleaned + '". Try: ord status --json, ord diff, ord save, ord undo --run 8f2a, ord log, ' + getProofVerifyCommand(), 1);
   }
 
   // Event bindings
@@ -1141,7 +1131,7 @@
   workspaceStore = buildWorkspaceStore();
   renderDagAndScrubber(); renderFileTree(); renderDiffPane();
   if (controls) controls.renderAll();
-  captureWcBaseline(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
+  captureWcBaseline(); syncProofVerifyVerbButton(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
   global.OrdWorkingCopy = {
     getState: function () { const ws = getActiveWorkspace(); const rev = getCurrentRevision(); return { repoId: state.repoId, revId: rev.id.replace(/^#/, ''), revIndex: ws.selectedRevIndex, workspaceName: ws.activeWorkspaceName || 'default' }; },
     getActiveWorkspaceName: function (repoId) { const ws = workspaceStore[repoId || state.repoId]; return (ws && ws.activeWorkspaceName) || 'default'; },

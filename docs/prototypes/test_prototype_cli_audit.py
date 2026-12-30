@@ -12,8 +12,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from docs.prototypes import prototype_content_audit
+from docs.prototypes.browser_test_harness import serve_prototypes
+from docs.prototypes.prototype_cli_coverage import CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS
 from docs.prototypes.prototype_content_audit import (
     CLI_COMMAND_DIRS,
+    PROTOTYPE_DIR,
     audit_cli_commands,
     audit_live_prototype_execution,
     extract_ord_commands_from_text,
@@ -298,6 +301,128 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
                 any("nothing to save" in str(e["error"]) and e["file"] == "TryIt.html" for e in fail_report["errors"]),
                 fail_report,
             )
+
+    def test_workbench_cli_syntax_for_log_hunk_resolve_git_sparse_and_proof_verify(self) -> None:
+        global_flags, commands = load_ord_cli_schema()
+
+        for bad_cmd in (
+            "ord log --actor agent",
+            "ord log --node 4091",
+        ):
+            with self.subTest(bad_cmd=bad_cmd):
+                err = validate_ord_command(bad_cmd, global_flags, commands)
+                self.assertIsNotNone(err, f"Expected `{bad_cmd}` to fail validation")
+
+        for good_cmd in (
+            "ord log --author agent",
+            "ord resolve --take ours --hunk 1 src/auth/token.rs",
+            "ord resolve --take theirs --hunk 2 src/auth/token.rs",
+            "ord resolve --mark-resolved src/auth/token.rs",
+            "ord git sparse init --no-cone",
+            "ord git sparse set --no-cone src/auth/**",
+            "ord git sparse add Cargo.toml",
+            "ord git sparse list",
+            "ord git sparse disable",
+            "ord shelve show wip-hunks",
+            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers",
+        ):
+            with self.subTest(good_cmd=good_cmd):
+                err = validate_ord_command(good_cmd, global_flags, commands)
+                self.assertIsNone(err, f"Expected `{good_cmd}` to pass validation, got: {err}")
+
+        self.assertNotIn("git sparse", CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS)
+
+        app_js = (PROTOTYPE_DIR / "app.js").read_text(encoding="utf-8")
+        self.assertIn("--take ' + choice + ' --hunk ' + hunk.index", app_js)
+        self.assertNotIn("# hunk ", app_js)
+        self.assertNotIn("# combined hunk ", app_js)
+
+        controls_js = (PROTOTYPE_DIR / "workbench-controls.js").read_text(encoding="utf-8")
+        self.assertIn("ord git sparse init --no-cone", controls_js)
+        self.assertNotIn("host.executeCommand('ord sparse ", controls_js)
+
+        drawer_js = (PROTOTYPE_DIR / "cli-drawer.js").read_text(encoding="utf-8")
+        self.assertIn("ord git sparse list", drawer_js)
+        self.assertIn("ord shelve show wip-hunks", drawer_js)
+
+        index_html = (PROTOTYPE_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertIn(
+            'data-ord-cmd="ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers"',
+            index_html,
+        )
+
+    def test_workbench_runtime_rejects_log_actor_and_emits_hunk_git_sparse_and_proof_args(self) -> None:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("playwright is not installed in this environment")
+
+        with serve_prototypes(PROTOTYPE_DIR) as port:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True)
+                page = browser.new_page(viewport={"width": 1280, "height": 900})
+                page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+
+                # 1. Working Copy proof verify verb button carries active bundle + trust anchors
+                proof_btn = page.locator(".ord-verb-btn[data-ord-cmd^='ord proof verify ']")
+                self.assertEqual(
+                    proof_btn.get_attribute("data-ord-cmd"),
+                    "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers",
+                )
+                page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+                self.assertEqual(
+                    proof_btn.get_attribute("data-ord-cmd"),
+                    "ord proof verify .ord/proofs/pcc_2203c9e1.ocp --trust-anchors .ord/signers",
+                )
+                page.locator("#repo-selector").select_option("my-team/app-repo@main")
+
+                # 2. Sparse controls emit public `ord git sparse` commands
+                page.locator("#sparse-edit-toggle").click()
+                page.locator("#sparse-list-btn").click()
+                page.locator("#toggle-cli-btn").click()
+                cli_entries = page.locator("#cli-log-entries").text_content() or ""
+                self.assertIn("ord git sparse list", cli_entries)
+
+                # 3. CLI drawer rejects `ord log --actor` and `--node`, accepts `--author`
+                page.locator("#cli-command-input").fill("ord log --actor agent")
+                page.locator("#cli-run-btn").click()
+                actor_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+                self.assertIn("error: unknown flag `--actor`", actor_out)
+                self.assertIn("--author", actor_out)
+
+                page.locator("#cli-command-input").fill("ord log --node 4091")
+                page.locator("#cli-run-btn").click()
+                node_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+                self.assertIn("error: unknown flag `--node`", node_out)
+
+                page.locator("#cli-command-input").fill("ord log --author agent")
+                page.locator("#cli-run-btn").click()
+                author_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+                self.assertNotIn("error: unknown flag", author_out)
+
+                # 4. Conflict resolver emits `--hunk <N>` on `--take` and no `--hunk`/comment on `--mark-resolved`
+                page.locator("#close-cli-btn").click()
+                page.locator('button.nav-tab[data-view="conflict-resolver"]').click()
+                page.locator('#hunk-actions button[data-choice="ours"]').click()
+                page.locator('#hunk-actions button[data-choice="both"]').click()
+                page.locator("#toggle-cli-btn").click()
+                cmds = [
+                    (page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").nth(i).text_content() or "").strip()
+                    for i in range(page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").count())
+                ]
+                self.assertTrue(
+                    any("ord resolve --take ours --hunk 1 " in c and "#" not in c for c in cmds),
+                    cmds,
+                )
+                self.assertTrue(
+                    any(
+                        "ord resolve --mark-resolved " in c and "--hunk" not in c and "#" not in c
+                        for c in cmds
+                    ),
+                    cmds,
+                )
+
+                browser.close()
 
 
 if __name__ == "__main__":
