@@ -29,7 +29,6 @@ import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -41,9 +40,11 @@ from typing import Any
 
 try:
     from scripts.automation import site_audit, storefront_workflow_runs
+    from scripts.automation.github_token import resolve_github_token
 except ModuleNotFoundError:
     import site_audit  # type: ignore[no-redef]
     import storefront_workflow_runs  # type: ignore[no-redef]
+    from github_token import resolve_github_token  # type: ignore[no-redef]
 
 DEFAULT_REPO = "Ordinality-Labs/ordinality"
 DEFAULT_API_URL = "https://api.github.com"
@@ -148,37 +149,15 @@ def resolve_token(
     allow_anonymous: bool = False,
 ) -> str | None:
     """Resolve a read-only GitHub API token from environment or gh CLI."""
-    if token_env:
-        token = os.environ.get(token_env, "").strip()
-        if not token:
-            raise StorefrontAuditError(
-                f"Required environment variable {token_env} is not set or empty."
-            )
-        return token
-
-    for env_name in ("STOREFRONT_AUDIT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"):
-        token = os.environ.get(env_name, "").strip()
-        if token:
-            return token
-
-    try:
-        output = subprocess.check_output(
-            ["gh", "auth", "token"],
-            stderr=subprocess.DEVNULL,
-            timeout=10,
-        )
-        token = output.decode("utf-8", errors="replace").strip()
-        if token:
-            return token
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-    if allow_anonymous:
-        return None
-
-    raise StorefrontAuditError(
-        "No GitHub API token found. Set STOREFRONT_AUDIT_TOKEN, GH_TOKEN, or "
-        "GITHUB_TOKEN (or pass --allow-anonymous for unauthenticated read-only checks)."
+    return resolve_github_token(
+        token_env,
+        fallback_envs=("STOREFRONT_AUDIT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"),
+        allow_anonymous=allow_anonymous,
+        error_cls=StorefrontAuditError,
+        missing_token_message=(
+            "No GitHub API token found. Set STOREFRONT_AUDIT_TOKEN, GH_TOKEN, or "
+            "GITHUB_TOKEN (or pass --allow-anonymous for unauthenticated read-only checks)."
+        ),
     )
 
 
