@@ -153,7 +153,7 @@
         var diffText = activeFile.lines
           .map(function (l) { return (l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' ') + ' ' + l.code; })
           .join('\n');
-        ctx.copyValueText('diff for ' + activeFile.path, diffText, null);
+        ctx.copyValueText('diff for ' + activeFile.path, diffText, null, copyBtn);
       });
     }
     var exportBtn = document.getElementById('al-diff-export-btn');
@@ -167,7 +167,7 @@
           activeFile.lines
             .map(function (l) { return (l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' ') + ' ' + l.code; })
             .join('\n');
-        ctx.copyValueText('patch for ' + activeFile.path, patchText, null);
+        ctx.copyValueText('patch for ' + activeFile.path, patchText, null, exportBtn);
         ctx.appendCliLog(
           '$ ord diff ' + activeFile.path,
           'Exported unified patch for ' + activeFile.path + ' (' + activeFile.stats + ').'
