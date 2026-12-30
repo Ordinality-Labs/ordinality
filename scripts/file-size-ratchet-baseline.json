@@ -51,7 +51,7 @@
     "crates/pqvcs-cli-git/src/git/refs/head.rs": 879,
     "crates/pqvcs-cli-git/src/git/sync.rs": 1506,
     "crates/pqvcs-cli-git/src/git/sync/staged_save.rs": 911,
-    "crates/pqvcs-cli-git/src/git/worktree_resolver.rs": 975,
+    "crates/pqvcs-cli-git/src/git/worktree_resolver.rs": 948,
     "crates/pqvcs-cli-hosted/src/hosted.rs": 956,
     "crates/pqvcs-cli-hosted/src/hosted_online.rs": 888,
     "crates/pqvcs-cli-inspect/src/commands/bisect.rs": 868,
