@@ -709,10 +709,8 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
     # Flow 18d: Escape from outside #more-views-menu closes it while preserving outside focus (SC 2.4.11 Note 2)
     page.evaluate(
         """() => {
-            const m = document.getElementById('more-views-menu');
-            const target = document.getElementById('proof-meta-file-btn');
-            target.focus();
-            m.open = true;
+            document.getElementById('proof-meta-file-btn').focus();
+            document.getElementById('more-views-menu').open = true;
         }"""
     )
     assert menu.evaluate("el => el.open"), "Expected #more-views-menu to be open before Escape-outside"
