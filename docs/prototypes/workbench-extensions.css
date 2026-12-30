@@ -559,11 +559,7 @@
   display: none;
 }
 
-.card-header {
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
+/* View Context Sub-Bar */
 .view-context-bar {
   display: flex;
   align-items: center;

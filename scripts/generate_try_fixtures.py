@@ -399,12 +399,6 @@ def generate_fixtures(
         }
 
         # 4. Agent direct run (unsupported --json), agent list, agent show, undo
-        (repo_main / "src").mkdir(parents=True, exist_ok=True)
-        (repo_main / "src" / "Sales.tsx").write_text(
-            "export function SalesChart() {\n  return <BarChart />;\n}\n", encoding="utf-8"
-        )
-        _run_cmd([ord_str, "save", "-m", "Add src/Sales.tsx"], repo_main, env)
-
         agent_probe = _run_cmd(
             [ord_str, "agent", "--json", "--name", "agent", "--", "true"], repo_main, env, expect_ok=False
         )
@@ -413,8 +407,8 @@ def generate_fixtures(
 
         agent_txt = _run_cmd(
             [
-                ord_str, "agent", "--name", "agent", "--scope", "src/**", "--", "sh", "-c",
-                f'printf "export function SalesChart() {{\\n  return <LineChart />;\\n}}\\n" > src/Sales.tsx '
+                ord_str, "agent", "--name", "agent", "--scope", "charts/**", "--", "sh", "-c",
+                f'printf "export function SalesChart() {{\\n  return <LineChart />;\\n}}\\n" > charts/Sales.tsx '
                 f'&& "{ord_str}" save -m "Try line chart"',
             ],
             repo_main,

@@ -107,8 +107,8 @@
     "json_text": "Plain-text usage output (--help does not emit ordinality.cli.v1 JSON)."
   },
   "log": {
-    "status": "5 revisions · signed",
-    "diff": "@ kxyzkkkm a1b2c3d4000d 2026-01-15T12:00:00Z agent 8f2a0000 local:agent\na kxyzkkkn a1b2c3d4000f git:f1e2d3c40002 2026-01-15T12:00:00Z agent 8f2a0000 local:agent [main]  Try line chart\no kxyzkkko a1b2c3d40012 git:f1e2d3c40006 2026-01-15T12:00:00Z you a1b2c3d40003  Add src/Sales.tsx\no kxyzkkkl a1b2c3d40009 git:f1e2d3c40005 2026-01-15T12:00:00Z you a1b2c3d40003  Add CSV export\no kxyzkkkp a1b2c3d40005 git:f1e2d3c40001 2026-01-15T12:00:00Z you a1b2c3d40003  Save dashboard",
+    "status": "4 revisions · signed",
+    "diff": "@ kxyzkkkm a1b2c3d4000d 2026-01-15T12:00:00Z agent 8f2a0000 local:agent\na kxyzkkkn a1b2c3d4000f git:f1e2d3c40002 2026-01-15T12:00:00Z agent 8f2a0000 local:agent [main]  Try line chart\no kxyzkkkl a1b2c3d40009 git:f1e2d3c40005 2026-01-15T12:00:00Z you a1b2c3d40003  Add CSV export\no kxyzkkko a1b2c3d40005 git:f1e2d3c40001 2026-01-15T12:00:00Z you a1b2c3d40003  Save dashboard",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "log",
@@ -149,10 +149,10 @@
             "change_id": "kxyzkkknkkkkkkkkkkkkkkkkkkkkkkkk",
             "revision": "sha384:a1b2c3d4000f00000000000000000000000000000000000000000000000000000000000000000000000000000000000f",
             "parents": [
-              "sha384:a1b2c3d40012000000000000000000000000000000000000000000000000000000000000000000000000000000000012"
+              "sha384:a1b2c3d40009000000000000000000000000000000000000000000000000000000000000000000000000000000000009"
             ],
             "effective_parents": [
-              "sha384:a1b2c3d40012000000000000000000000000000000000000000000000000000000000000000000000000000000000012"
+              "sha384:a1b2c3d40009000000000000000000000000000000000000000000000000000000000000000000000000000000000009"
             ],
             "time": 1768478400000,
             "timestamp": "2026-01-15T12:00:00Z",
@@ -170,34 +170,6 @@
             "branches": [
               "main"
             ],
-            "remotes": [],
-            "tags": [],
-            "files": null,
-            "stat": null
-          },
-          {
-            "change_id": "kxyzkkkokkkkkkkkkkkkkkkkkkkkkkkk",
-            "revision": "sha384:a1b2c3d40012000000000000000000000000000000000000000000000000000000000000000000000000000000000012",
-            "parents": [
-              "sha384:a1b2c3d40009000000000000000000000000000000000000000000000000000000000000000000000000000000000009"
-            ],
-            "effective_parents": [
-              "sha384:a1b2c3d40009000000000000000000000000000000000000000000000000000000000000000000000000000000000009"
-            ],
-            "time": 1768478400000,
-            "timestamp": "2026-01-15T12:00:00Z",
-            "signer": "you a1b2c3d40003",
-            "signer_key_id": "a1b2c3d40003000000000000000000000000000000000000000000000000000000000000000000000000000000000003",
-            "agent_run": null,
-            "trust": {
-              "status": "untrusted",
-              "revocation_reason": null
-            },
-            "tag": null,
-            "description": "Add src/Sales.tsx",
-            "working_copy": false,
-            "has_conflict": false,
-            "branches": [],
             "remotes": [],
             "tags": [],
             "files": null,
@@ -232,7 +204,7 @@
             "stat": null
           },
           {
-            "change_id": "kxyzkkkpkkkkkkkkkkkkkkkkkkkkkkkk",
+            "change_id": "kxyzkkkokkkkkkkkkkkkkkkkkkkkkkkk",
             "revision": "sha384:a1b2c3d40005000000000000000000000000000000000000000000000000000000000000000000000000000000000005",
             "parents": [],
             "effective_parents": [],
@@ -262,7 +234,7 @@
   },
   "who": {
     "status": "1 revision · Sales.tsx",
-    "diff": "added kxyzkkkp a1b2c3d40005 git:f1e2d3c40001 2026-01-15T12:00:00Z you a1b2c3d40003  Save dashboard",
+    "diff": "changed kxyzkkkn a1b2c3d4000f git:f1e2d3c40002 2026-01-15T12:00:00Z agent 8f2a0000 local:agent  Try line chart\nadded kxyzkkko a1b2c3d40005 git:f1e2d3c40001 2026-01-15T12:00:00Z you a1b2c3d40003  Save dashboard",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "who",
@@ -273,9 +245,19 @@
         "path": "charts/Sales.tsx",
         "revisions": [
           {
+            "action": "changed",
+            "revision_id": "sha384:a1b2c3d4000f00000000000000000000000000000000000000000000000000000000000000000000000000000000000f",
+            "change_id": "kxyzkkknkkkkkkkkkkkkkkkkkkkkkkkk",
+            "timestamp_ns": 1768478400000,
+            "signer": "agent 8f2a0000 local:agent",
+            "signer_key_id": "a1b2c3d40010000000000000000000000000000000000000000000000000000000000000000000000000000000000010",
+            "tag": null,
+            "description": "Try line chart"
+          },
+          {
             "action": "added",
             "revision_id": "sha384:a1b2c3d40005000000000000000000000000000000000000000000000000000000000000000000000000000000000005",
-            "change_id": "kxyzkkkpkkkkkkkkkkkkkkkkkkkkkkkk",
+            "change_id": "kxyzkkkokkkkkkkkkkkkkkkkkkkkkkkk",
             "timestamp_ns": 1768478400000,
             "signer": "you a1b2c3d40003",
             "signer_key_id": "a1b2c3d40003000000000000000000000000000000000000000000000000000000000000000000000000000000000003",
@@ -288,14 +270,14 @@
     "json_pill": "ok: true"
   },
   "verify": {
-    "status": "16 ops · offline",
-    "diff": "verified 16 operations by 2 signers; 42 objects\n  objects: 9 views, 13 changes, 8 trees, 3 blobs, 4 git commits, 5 git syncs\n  a1b2c3d40003000000000000000000000000000000000000000000000000000000000000000000000000000000000003 device\n    a1b2c3d40010000000000000000000000000000000000000000000000000000000000000000000000000000000000010 agent run 8f2a0000000000000000000000000001",
+    "status": "13 ops · offline",
+    "diff": "verified 13 operations by 2 signers; 34 objects\n  objects: 7 views, 10 changes, 7 trees, 3 blobs, 3 git commits, 4 git syncs\n  a1b2c3d40003000000000000000000000000000000000000000000000000000000000000000000000000000000000003 device\n    a1b2c3d40010000000000000000000000000000000000000000000000000000000000000000000000000000000000010 agent run 8f2a0000000000000000000000000001",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "verify",
       "ok": true,
       "data": {
-        "operations": 16,
+        "operations": 13,
         "signers": [
           {
             "key_id": "a1b2c3d40003000000000000000000000000000000000000000000000000000000000000000000000000000000000003",
@@ -316,7 +298,7 @@
             "revocation_reason": null
           }
         ],
-        "objects": 42,
+        "objects": 34,
         "unknown_kind_objects": 0,
         "warnings": [],
         "operation_log": {
@@ -329,7 +311,7 @@
   },
   "agent": {
     "status": "run 8f2a · scoped",
-    "diff": "saved kxyzkkkn (0 added, 1 modified, 0 deleted): Try line chart\nproof /workspace/repo/.ord/objects/sha384/a1/b2c3d40030000000000000000000000000000000000000000000000000000000000000000000000000000000000030",
+    "diff": "saved kxyzkkkn (0 added, 1 modified, 0 deleted): Try line chart\nproof /workspace/repo/.ord/objects/sha384/a1/b2c3d4002e00000000000000000000000000000000000000000000000000000000000000000000000000000000002e",
     "json": null,
     "json_pill": "--json unsupported",
     "json_text": "Direct `ord agent` runs do not support --json output (json_unsupported).\nRe-run without '--json' for human-readable or raw output."
@@ -349,8 +331,8 @@
             "status": "ended",
             "started_at": "2026-01-15T12:00:00Z",
             "ended_at": "2026-01-15T12:00:00Z",
-            "start_op": "sha384:a1b2c3d40014000000000000000000000000000000000000000000000000000000000000000000000000000000000014",
-            "end_op": "sha384:a1b2c3d40016000000000000000000000000000000000000000000000000000000000000000000000000000000000016",
+            "start_op": "sha384:a1b2c3d40012000000000000000000000000000000000000000000000000000000000000000000000000000000000012",
+            "end_op": "sha384:a1b2c3d40014000000000000000000000000000000000000000000000000000000000000000000000000000000000014",
             "operations": 5,
             "undone": false,
             "duration_secs": 0,
@@ -358,7 +340,7 @@
             "command": [
               "sh",
               "-c",
-              "printf \"export function SalesChart() {\\\\n  return <LineChart />;\\\\n}\\\\n\" > src/Sales.tsx && \"ord\" save -m \"Try line chart\""
+              "printf \"export function SalesChart() {\\\\n  return <LineChart />;\\\\n}\\\\n\" > charts/Sales.tsx && \"ord\" save -m \"Try line chart\""
             ],
             "exit_code": 0
           }
@@ -369,7 +351,7 @@
   },
   "agent-show": {
     "status": "run 8f2a · 1 file",
-    "diff": "run:        8f2a0000000000000000000000000001\nworkload:   local:agent\nstatus:     ended\ncommand:    sh -c 'printf \"export function SalesChart() {\\\\n  return <LineChart />;\\\\n}\\\\n\" > src/Sales.tsx && \"ord\" save -m \"Try line chart\"'\nexit_code:  0\nscope:      src/**\ndeny:       (none)\nstarted:    2026-01-15T12:00:00Z  a1b2c3d40014\nended:      2026-01-15T12:00:00Z  a1b2c3d40016\nduration:   0s\noperations: 5\nchanged (1):\n  M  src/Sales.tsx  (+1/-1)\ntimeline (5):\n  2026-01-15T12:00:00Z  a1b2c3d40014  run start\n  2026-01-15T12:00:00Z  a1b2c3d40018  snapshot    a1b2c3d4001a\n  2026-01-15T12:00:00Z  a1b2c3d4001c  save        a1b2c3d4000f  Try line chart\n  2026-01-15T12:00:00Z  a1b2c3d4001e  git export\n  2026-01-15T12:00:00Z  a1b2c3d40016  run end",
+    "diff": "run:        8f2a0000000000000000000000000001\nworkload:   local:agent\nstatus:     ended\ncommand:    sh -c 'printf \"export function SalesChart() {\\\\n  return <LineChart />;\\\\n}\\\\n\" > charts/Sales.tsx && \"ord\" save -m \"Try line chart\"'\nexit_code:  0\nscope:      charts/**\ndeny:       (none)\nstarted:    2026-01-15T12:00:00Z  a1b2c3d40012\nended:      2026-01-15T12:00:00Z  a1b2c3d40014\nduration:   0s\noperations: 5\nchanged (1):\n  M  charts/Sales.tsx  (+1/-1)\ntimeline (5):\n  2026-01-15T12:00:00Z  a1b2c3d40012  run start\n  2026-01-15T12:00:00Z  a1b2c3d40016  snapshot    a1b2c3d40018\n  2026-01-15T12:00:00Z  a1b2c3d4001a  save        a1b2c3d4000f  Try line chart\n  2026-01-15T12:00:00Z  a1b2c3d4001c  git export\n  2026-01-15T12:00:00Z  a1b2c3d40014  run end",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "agent show",
@@ -380,8 +362,8 @@
         "status": "ended",
         "started_at": "2026-01-15T12:00:00Z",
         "ended_at": "2026-01-15T12:00:00Z",
-        "start_op": "sha384:a1b2c3d40014000000000000000000000000000000000000000000000000000000000000000000000000000000000014",
-        "end_op": "sha384:a1b2c3d40016000000000000000000000000000000000000000000000000000000000000000000000000000000000016",
+        "start_op": "sha384:a1b2c3d40012000000000000000000000000000000000000000000000000000000000000000000000000000000000012",
+        "end_op": "sha384:a1b2c3d40014000000000000000000000000000000000000000000000000000000000000000000000000000000000014",
         "operations": 5,
         "undone": false,
         "duration_secs": 0,
@@ -389,19 +371,19 @@
         "command": [
           "sh",
           "-c",
-          "printf \"export function SalesChart() {\\\\n  return <LineChart />;\\\\n}\\\\n\" > src/Sales.tsx && \"ord\" save -m \"Try line chart\""
+          "printf \"export function SalesChart() {\\\\n  return <LineChart />;\\\\n}\\\\n\" > charts/Sales.tsx && \"ord\" save -m \"Try line chart\""
         ],
         "exit_code": 0,
         "scope": [
-          "src/**"
+          "charts/**"
         ],
         "deny_paths": [],
         "changed_paths": [
-          "src/Sales.tsx"
+          "charts/Sales.tsx"
         ],
         "changes": [
           {
-            "path": "src/Sales.tsx",
+            "path": "charts/Sales.tsx",
             "action": "modified",
             "added_lines": 1,
             "removed_lines": 1,
@@ -411,35 +393,35 @@
         "checkpoints": [],
         "timeline": [
           {
-            "op_id": "sha384:a1b2c3d40014000000000000000000000000000000000000000000000000000000000000000000000000000000000014",
+            "op_id": "sha384:a1b2c3d40012000000000000000000000000000000000000000000000000000000000000000000000000000000000012",
             "op_type": "run start",
             "time": "2026-01-15T12:00:00Z",
             "revision": null,
             "description": null
           },
           {
-            "op_id": "sha384:a1b2c3d40018000000000000000000000000000000000000000000000000000000000000000000000000000000000018",
+            "op_id": "sha384:a1b2c3d40016000000000000000000000000000000000000000000000000000000000000000000000000000000000016",
             "op_type": "snapshot",
             "time": "2026-01-15T12:00:00Z",
-            "revision": "sha384:a1b2c3d4001a00000000000000000000000000000000000000000000000000000000000000000000000000000000001a",
+            "revision": "sha384:a1b2c3d40018000000000000000000000000000000000000000000000000000000000000000000000000000000000018",
             "description": null
           },
           {
-            "op_id": "sha384:a1b2c3d4001c00000000000000000000000000000000000000000000000000000000000000000000000000000000001c",
+            "op_id": "sha384:a1b2c3d4001a00000000000000000000000000000000000000000000000000000000000000000000000000000000001a",
             "op_type": "save",
             "time": "2026-01-15T12:00:00Z",
             "revision": "sha384:a1b2c3d4000f00000000000000000000000000000000000000000000000000000000000000000000000000000000000f",
             "description": "Try line chart"
           },
           {
-            "op_id": "sha384:a1b2c3d4001e00000000000000000000000000000000000000000000000000000000000000000000000000000000001e",
+            "op_id": "sha384:a1b2c3d4001c00000000000000000000000000000000000000000000000000000000000000000000000000000000001c",
             "op_type": "git export",
             "time": "2026-01-15T12:00:00Z",
             "revision": null,
             "description": null
           },
           {
-            "op_id": "sha384:a1b2c3d40016000000000000000000000000000000000000000000000000000000000000000000000000000000000016",
+            "op_id": "sha384:a1b2c3d40014000000000000000000000000000000000000000000000000000000000000000000000000000000000014",
             "op_type": "run end",
             "time": "2026-01-15T12:00:00Z",
             "revision": null,
@@ -452,7 +434,7 @@
   },
   "undo": {
     "status": "dry-run · 1 revert",
-    "diff": "revert src/Sales.tsx\n1 path to undo: 1 revert, 0 remove, 0 restore, 0 conflict",
+    "diff": "revert charts/Sales.tsx\n1 path to undo: 1 revert, 0 remove, 0 restore, 0 conflict",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "undo",
@@ -464,10 +446,10 @@
         "noop": false,
         "op_id": null,
         "run_id": "8f2a0000000000000000000000000001",
-        "target_op_id": "sha384:a1b2c3d40014000000000000000000000000000000000000000000000000000000000000000000000000000000000014",
+        "target_op_id": "sha384:a1b2c3d40012000000000000000000000000000000000000000000000000000000000000000000000000000000000012",
         "plans": [
           {
-            "path": "src/Sales.tsx",
+            "path": "charts/Sales.tsx",
             "action": "revert"
           }
         ]
@@ -504,8 +486,8 @@
         "accepted": true,
         "status": "accepted",
         "code": "OK",
-        "proof_digest": "sha384:a1b2c3d40020000000000000000000000000000000000000000000000000000000000000000000000000000000000020",
-        "capsule_digest": "sha384:a1b2c3d40022000000000000000000000000000000000000000000000000000000000000000000000000000000000022",
+        "proof_digest": "sha384:a1b2c3d4001e00000000000000000000000000000000000000000000000000000000000000000000000000000000001e",
+        "capsule_digest": "sha384:a1b2c3d40020000000000000000000000000000000000000000000000000000000000000000000000000000000000020",
         "evidence": {
           "repository": {
             "status": "verified"
@@ -579,11 +561,11 @@
         "warrant_id": null,
         "warrant_path": null,
         "proof_path": "change.ocp",
-        "proof_digest": "sha384:a1b2c3d40020000000000000000000000000000000000000000000000000000000000000000000000000000000000020",
-        "capsule_digest": "sha384:a1b2c3d40022000000000000000000000000000000000000000000000000000000000000000000000000000000000022",
+        "proof_digest": "sha384:a1b2c3d4001e00000000000000000000000000000000000000000000000000000000000000000000000000000000001e",
+        "capsule_digest": "sha384:a1b2c3d40020000000000000000000000000000000000000000000000000000000000000000000000000000000000020",
         "durable_receipt": {
-          "operation_id": "a1b2c3d40023000000000000000000000000000000000000000000000000000000000000000000000000000000000023",
-          "position": 16
+          "operation_id": "a1b2c3d40021000000000000000000000000000000000000000000000000000000000000000000000000000000000021",
+          "position": 13
         },
         "git_mapping": {
           "present": true,
@@ -594,16 +576,16 @@
             "status": "verified",
             "repository_id": "d0c0b0a0000200000000000000000002",
             "authoritative_revision": "sha384:a1b2c3d4000f00000000000000000000000000000000000000000000000000000000000000000000000000000000000f",
-            "authoritative_tree": "sha384:a1b2c3d40025000000000000000000000000000000000000000000000000000000000000000000000000000000000025"
+            "authoritative_tree": "sha384:a1b2c3d40023000000000000000000000000000000000000000000000000000000000000000000000000000000000023"
           },
           "proposal": {
             "status": "verified"
           },
           "policy": {
             "status": "verified",
-            "policy_id": "a1b2c3d40026000000000000000000000000000000000000000000000000000000000000000000000000000000000026",
+            "policy_id": "a1b2c3d40024000000000000000000000000000000000000000000000000000000000000000000000000000000000024",
             "policy_epoch": 0,
-            "policy_digest": "sha384:a1b2c3d40028000000000000000000000000000000000000000000000000000000000000000000000000000000000028"
+            "policy_digest": "sha384:a1b2c3d40026000000000000000000000000000000000000000000000000000000000000000000000000000000000026"
           },
           "warrant": {
             "status": "verified",
@@ -629,7 +611,7 @@
   },
   "proof-show": {
     "status": "bundle · change.ocp",
-    "diff": "diagnostic proof projection (not a verification result)\nSchema:                pqvcs/change-proof/v1\nProducer status claim: local-ordinal-status\n\nIDs:\n  bundle_id:       a1b2c3d40029000000000000000000000000000000000000000000000000000000000000000000000000000000000029\n  proof_digest:    a1b2c3d4001f00000000000000000000000000000000000000000000000000000000000000000000000000000000001f\n  repository_id:   d0c0b0a0000200000000000000000002\n  change_id:       a1b2c3d4002a00000000000000000000000000000000000000000000000000000000000000000000000000000000002a\n  proposal_digest: a1b2c3d4002b00000000000000000000000000000000000000000000000000000000000000000000000000000000002b\n  warrant_id:      000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\n\nEvidence statuses (unverified):\n  repository      present_unverified\n  proposal        present_unverified\n  policy          present_unverified\n  warrant         present_unverified\n  authorization   present_unverified\n  integration     present_unverified\n  durability      present_unverified\n  publication     present_unverified\n\nWarrant scope:\n  present: false\n  paths:   (empty)\n\nPublication:\n  kind:             git-colocation\n  target_ref:       refs/heads/main\n  before_git_head:  f1e2d3c400020000000000000000000000000002\n  after_git_commit: f1e2d3c400030000000000000000000000000003\n  git_tree:         f1e2d3c400040000000000000000000000000004\n  ordinal_head:     a1b2c3d4002a00000000000000000000000000000000000000000000000000000000000000000000000000000000002a\n  mapping_record:   a1b2c3d4002c00000000000000000000000000000000000000000000000000000000000000000000000000000000002c\n  receipt:          70717663732f67697473796e632f76310000000100000000000000000000000000000000000000000000000000000000\n  reread:           true\n  producer_status:  published\n\nFirst refusal:\n  (none)",
+    "diff": "diagnostic proof projection (not a verification result)\nSchema:                pqvcs/change-proof/v1\nProducer status claim: local-ordinal-status\n\nIDs:\n  bundle_id:       a1b2c3d40027000000000000000000000000000000000000000000000000000000000000000000000000000000000027\n  proof_digest:    a1b2c3d4001d00000000000000000000000000000000000000000000000000000000000000000000000000000000001d\n  repository_id:   d0c0b0a0000200000000000000000002\n  change_id:       a1b2c3d40028000000000000000000000000000000000000000000000000000000000000000000000000000000000028\n  proposal_digest: a1b2c3d40029000000000000000000000000000000000000000000000000000000000000000000000000000000000029\n  warrant_id:      000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\n\nEvidence statuses (unverified):\n  repository      present_unverified\n  proposal        present_unverified\n  policy          present_unverified\n  warrant         present_unverified\n  authorization   present_unverified\n  integration     present_unverified\n  durability      present_unverified\n  publication     present_unverified\n\nWarrant scope:\n  present: false\n  paths:   (empty)\n\nPublication:\n  kind:             git-colocation\n  target_ref:       refs/heads/main\n  before_git_head:  f1e2d3c400020000000000000000000000000002\n  after_git_commit: f1e2d3c400030000000000000000000000000003\n  git_tree:         f1e2d3c400040000000000000000000000000004\n  ordinal_head:     a1b2c3d40028000000000000000000000000000000000000000000000000000000000000000000000000000000000028\n  mapping_record:   a1b2c3d4002a00000000000000000000000000000000000000000000000000000000000000000000000000000000002a\n  receipt:          70717663732f67697473796e632f76310000000100000000000000000000000000000000000000000000000000000000\n  reread:           true\n  producer_status:  published\n\nFirst refusal:\n  (none)",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "proof show",
@@ -638,11 +620,11 @@
         "diagnostic_only": true,
         "schema": "pqvcs/change-proof/v1",
         "ids": {
-          "bundle_id": "a1b2c3d40029000000000000000000000000000000000000000000000000000000000000000000000000000000000029",
-          "proof_digest": "a1b2c3d4001f00000000000000000000000000000000000000000000000000000000000000000000000000000000001f",
+          "bundle_id": "a1b2c3d40027000000000000000000000000000000000000000000000000000000000000000000000000000000000027",
+          "proof_digest": "a1b2c3d4001d00000000000000000000000000000000000000000000000000000000000000000000000000000000001d",
           "repository_id": "d0c0b0a0000200000000000000000002",
-          "change_id": "a1b2c3d4002a00000000000000000000000000000000000000000000000000000000000000000000000000000000002a",
-          "proposal_digest": "a1b2c3d4002b00000000000000000000000000000000000000000000000000000000000000000000000000000000002b",
+          "change_id": "a1b2c3d40028000000000000000000000000000000000000000000000000000000000000000000000000000000000028",
+          "proposal_digest": "a1b2c3d40029000000000000000000000000000000000000000000000000000000000000000000000000000000000029",
           "warrant_id": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
         },
         "evidence_statuses": {
@@ -666,8 +648,8 @@
           "before_git_head": "f1e2d3c400020000000000000000000000000002",
           "after_git_commit": "f1e2d3c400030000000000000000000000000003",
           "git_tree": "f1e2d3c400040000000000000000000000000004",
-          "ordinal_head": "a1b2c3d4002a00000000000000000000000000000000000000000000000000000000000000000000000000000000002a",
-          "mapping_record": "a1b2c3d4002c00000000000000000000000000000000000000000000000000000000000000000000000000000000002c",
+          "ordinal_head": "a1b2c3d40028000000000000000000000000000000000000000000000000000000000000000000000000000000000028",
+          "mapping_record": "a1b2c3d4002a00000000000000000000000000000000000000000000000000000000000000000000000000000000002a",
           "receipt": "70717663732f67697473796e632f76310000000100000000000000000000000000000000000000000000000000000000",
           "reread": true,
           "producer_status": "published"
@@ -694,7 +676,7 @@
       "data": {
         "schema": "pqvcs/init/v1",
         "root": "/workspace/repo",
-        "op_id": "sha384:a1b2c3d4002e00000000000000000000000000000000000000000000000000000000000000000000000000000000002e",
+        "op_id": "sha384:a1b2c3d4002c00000000000000000000000000000000000000000000000000000000000000000000000000000000002c",
         "colocated": false,
         "git_colocation": "off_no_git",
         "signing_profile": "default",
@@ -925,8 +907,8 @@
     "json_pill": "ok: true"
   },
   "git-mapping": {
-    "status": "5 mapped commits",
-    "diff": "f1e2d3c400010000000000000000000000000001 sha384:a1b2c3d40005000000000000000000000000000000000000000000000000000000000000000000000000000000000005\nf1e2d3c400050000000000000000000000000005 sha384:a1b2c3d40009000000000000000000000000000000000000000000000000000000000000000000000000000000000009\nf1e2d3c400020000000000000000000000000002 sha384:a1b2c3d4000f00000000000000000000000000000000000000000000000000000000000000000000000000000000000f\nf1e2d3c400060000000000000000000000000006 sha384:a1b2c3d40012000000000000000000000000000000000000000000000000000000000000000000000000000000000012\nf1e2d3c400030000000000000000000000000003 sha384:a1b2c3d4002f00000000000000000000000000000000000000000000000000000000000000000000000000000000002f",
+    "status": "4 mapped commits",
+    "diff": "f1e2d3c400010000000000000000000000000001 sha384:a1b2c3d40005000000000000000000000000000000000000000000000000000000000000000000000000000000000005\nf1e2d3c400050000000000000000000000000005 sha384:a1b2c3d40009000000000000000000000000000000000000000000000000000000000000000000000000000000000009\nf1e2d3c400020000000000000000000000000002 sha384:a1b2c3d4000f00000000000000000000000000000000000000000000000000000000000000000000000000000000000f\nf1e2d3c400030000000000000000000000000003 sha384:a1b2c3d4002d00000000000000000000000000000000000000000000000000000000000000000000000000000000002d",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "git mapping",
@@ -946,12 +928,8 @@
             "revision": "sha384:a1b2c3d4000f00000000000000000000000000000000000000000000000000000000000000000000000000000000000f"
           },
           {
-            "git": "f1e2d3c400060000000000000000000000000006",
-            "revision": "sha384:a1b2c3d40012000000000000000000000000000000000000000000000000000000000000000000000000000000000012"
-          },
-          {
             "git": "f1e2d3c400030000000000000000000000000003",
-            "revision": "sha384:a1b2c3d4002f00000000000000000000000000000000000000000000000000000000000000000000000000000000002f"
+            "revision": "sha384:a1b2c3d4002d00000000000000000000000000000000000000000000000000000000000000000000000000000000002d"
           }
         ]
       }

@@ -27,7 +27,11 @@ Checks:
   8. CLI sandbox parity: verifies site/try.html and site/site.js fixtures match
      the Rust CLI ordinality.cli.v1 envelope, supports_json rules, clap flags,
      config keys, version fields, restore defaults, and refs/ord/parked rules.
-  9. External links (opt-in via `--check-external-links`): verifies every
+  9. CLI fixtures & scopes: verifies interactive CLI fixtures and workflow
+     steps in site/site.js, site/try.html, and site/workflow.html match real
+     ord CLI flags, defaults, agent scopes, proof provenance, and undo
+     confirmation requirements.
+  10. External links (opt-in via `--check-external-links`): verifies every
      external HTTP(S) anchor rendered in `site/dist/worker.mjs` returns HTTP 200.
 
 Usage:
@@ -592,6 +596,12 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   if (r.text.includes('/404.html')) errors.push(`${route}: nav or page references /404.html`);
   if (r.text.toLowerCase().includes('ordinality-labs.github.io')) errors.push(`${route}: references disabled GitHub Pages host`);
   if (!r.text.includes('href="/workbench/"')) errors.push(`${route}: missing Workbench nav link`);
+  if (!r.text.includes(`<meta property="og:url" content="https://ordinality.dev${route}">`)) {
+    errors.push(`${route}: missing og:url meta tag`);
+  }
+  if (r.text.includes('name="robots" content="noindex"')) {
+    errors.push(`${route}: indexable route must not emit noindex`);
+  }
 }
 
 const wbRoot = await check('/workbench/', 'GET');
@@ -599,10 +609,44 @@ if (wbRoot.status !== 200) errors.push(`GET /workbench/: expected 200, got ${wbR
 if (wbRoot.ct !== 'text/html; charset=utf-8') errors.push(`GET /workbench/: unexpected content-type ${wbRoot.ct}`);
 if (!wbRoot.text.includes('href="/how-it-works/"')) errors.push('GET /workbench/: missing rewritten /how-it-works/ link');
 if (!wbRoot.text.includes('href="/try/"')) errors.push('GET /workbench/: missing rewritten /try/ link');
+for (const expectedTag of [
+  '<link rel="canonical" href="https://ordinality.dev/workbench/">',
+  '<meta name="description" content="',
+  '<meta property="og:type" content="website">',
+  '<meta property="og:site_name" content="Ordinality">',
+  '<meta property="og:url" content="https://ordinality.dev/workbench/">',
+  '<meta property="og:title" content="',
+  '<meta property="og:description" content="',
+  'href="/workbench/"',
+  'href="/workbench/#action-log"',
+  'href="/workbench/#working-copy"',
+]) {
+  if (!wbRoot.text.includes(expectedTag)) errors.push(`GET /workbench/: missing ${expectedTag}`);
+}
+if (!/<meta property="og:image" content="https:\\/\\/ordinality\\.dev\\/assets\\/social\\.[0-9a-f]{16}\\.jpg">/.test(wbRoot.text)) {
+  errors.push('GET /workbench/: missing fingerprinted og:image meta tag');
+}
+if (wbRoot.text.includes('href="index.html"')) errors.push('GET /workbench/: unrewritten href="index.html"');
+if (wbRoot.text.includes('href="index.html#')) errors.push('GET /workbench/: unrewritten href="index.html#');
 
 const wbSlash = await check('/workbench', 'GET');
 if (wbSlash.status !== 308 || wbSlash.location !== '/workbench/') {
   errors.push(`GET /workbench: expected 308 -> /workbench/, got ${wbSlash.status} -> ${wbSlash.location}`);
+}
+
+const wbIndex = await check('/workbench/index.html', 'GET');
+if (wbIndex.status !== 308 || wbIndex.location !== '/workbench/') {
+  errors.push(`GET /workbench/index.html: expected 308 -> /workbench/, got ${wbIndex.status} -> ${wbIndex.location}`);
+}
+
+const wbIndexQuery = await check('/workbench/index.html?foo=bar', 'GET');
+if (wbIndexQuery.status !== 308 || wbIndexQuery.location !== '/workbench/?foo=bar') {
+  errors.push(`GET /workbench/index.html?foo=bar: expected 308 -> /workbench/?foo=bar, got ${wbIndexQuery.status} -> ${wbIndexQuery.location}`);
+}
+
+const wbIndexHead = await check('/workbench/index.html', 'HEAD');
+if (wbIndexHead.status !== 308 || wbIndexHead.location !== '/workbench/' || wbIndexHead.text.length !== 0) {
+  errors.push(`HEAD /workbench/index.html: expected 308 -> /workbench/ with empty body, got ${wbIndexHead.status} -> ${wbIndexHead.location} (${wbIndexHead.text.length} bytes)`);
 }
 
 const homeRedirect = await check('/Home.html', 'GET');
@@ -641,6 +685,7 @@ if (nfGet.status !== 404) errors.push(`GET 404: expected 404, got ${nfGet.status
 if (nfGet.ct !== 'text/html; charset=utf-8') errors.push(`GET 404: expected text/html; charset=utf-8, got ${nfGet.ct}`);
 if (nfGet.xRobotsTag !== 'noindex') errors.push(`GET 404: expected X-Robots-Tag: noindex, got ${nfGet.xRobotsTag}`);
 if (!nfGet.text.includes('<!doctype html>')) errors.push('GET 404: response does not use site/layout.html');
+if (/\\{\\{\\w+\\}\\}/.test(nfGet.text)) errors.push('GET 404: unexpanded template placeholder');
 if (!nfGet.text.includes('<meta name="robots" content="noindex">')) errors.push('GET 404: missing noindex robots meta tag');
 if (nfGet.text.includes('rel="canonical"')) errors.push('GET 404: must not emit rel="canonical"');
 if (nfGet.text.includes('og:')) errors.push('GET 404: must not emit og: tags');
@@ -788,6 +833,251 @@ def audit_try_fixtures(site_dir: Path) -> list[str]:
 
     if '"schema_version"' in try_html or '"result"' in try_html:
         errors.append("site/try.html: contains drifted 'schema_version' or 'result' JSON keys")
+
+    return errors
+
+
+def _glob_matches(path: str, pattern: str) -> bool:
+    """Match a POSIX repo path against a glob pattern supporting **, *, and ?."""
+    parts: list[str] = ["^"]
+    i = 0
+    n = len(pattern)
+    while i < n:
+        if pattern[i : i + 3] == "**/":
+            parts.append("(?:.*/)?")
+            i += 3
+        elif pattern[i : i + 2] == "**":
+            parts.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            parts.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            parts.append("[^/]")
+            i += 1
+        else:
+            parts.append(re.escape(pattern[i]))
+            i += 1
+    parts.append("$")
+    return re.match("".join(parts), path) is not None
+
+
+def _extract_js_object(text: str, key_pattern: str) -> str | None:
+    """Return the brace-balanced JS object literal following key_pattern."""
+    match = re.search(key_pattern + r"\s*\{", text)
+    if not match:
+        return None
+    start = match.end() - 1
+    depth = 0
+    quote: str | None = None
+    escaped = False
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : idx + 1]
+    return None
+
+
+def _extract_scope_globs(cmd: str) -> list[str]:
+    globs: list[str] = []
+    for match in re.finditer(r"""--scope\s+(?:"([^"]+)"|'([^']+)'|(\S+))""", cmd):
+        val = match.group(1) or match.group(2) or match.group(3)
+        if val:
+            globs.append(val)
+    return globs
+
+
+class _TryCommandsParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.examples: dict[str, str] = {}
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag != "button":
+            return
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        cmd = attr_map.get("data-cmd", "").strip()
+        example = attr_map.get("data-example", "").strip()
+        if cmd and example:
+            self.examples[cmd] = example
+
+
+def audit_cli_fixtures_and_scopes(site_dir: Path) -> list[str]:
+    errors: list[str] = []
+    js_path = site_dir / "site.js"
+    try_path = site_dir / "try.html"
+    workflow_path = site_dir / "workflow.html"
+    fixtures_path = site_dir / "try-fixtures.generated.json"
+
+    for name, path in (
+        ("site.js", js_path),
+        ("try.html", try_path),
+        ("workflow.html", workflow_path),
+        ("try-fixtures.generated.json", fixtures_path),
+    ):
+        if not path.is_file():
+            errors.append(f"missing site/{name}")
+    if errors:
+        return errors
+
+    js_text = js_path.read_text(encoding="utf-8")
+    try_text = try_path.read_text(encoding="utf-8")
+    workflow_text = workflow_path.read_text(encoding="utf-8")
+
+    # 1. Check generated CLI fixture entries in site/try-fixtures.generated.json.
+    try:
+        fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return [f"site/try-fixtures.generated.json: invalid JSON ({exc})"]
+    if not isinstance(fixtures, dict):
+        return ["site/try-fixtures.generated.json: top-level value must be a JSON object"]
+
+    warrant_entry = fixtures.get("proof-warrant")
+    if not isinstance(warrant_entry, dict):
+        errors.append("site/try-fixtures.generated.json: missing 'proof-warrant' fixture")
+    else:
+        warrant_text = str(warrant_entry.get("diff", ""))
+        if re.search(r"(?:^|[\s'\"])--allow(?=$|[\s'\"=])", warrant_text):
+            errors.append("site/try-fixtures.generated.json: proof-warrant fixture uses nonexistent --allow flag")
+        if re.search(r"(?:^|[\s'\"])--out(?=$|[\s'\"=])", warrant_text):
+            errors.append(
+                "site/try-fixtures.generated.json: proof-warrant fixture uses nonexistent --out flag (use -o/--output)"
+            )
+        for required_flag in ("--run", "--latest", "--output"):
+            if required_flag not in warrant_text:
+                errors.append(f"site/try-fixtures.generated.json: proof-warrant fixture missing {required_flag}")
+
+    protect_entry = fixtures.get("proof-protect")
+    if not isinstance(protect_entry, dict):
+        errors.append("site/try-fixtures.generated.json: missing 'proof-protect' fixture")
+    else:
+        protect_text = str(protect_entry.get("diff", ""))
+        if re.search(r"(?:^|[\s'\"])--bundle(?=$|[\s'\"=])", protect_text):
+            errors.append("site/try-fixtures.generated.json: proof-protect fixture uses nonexistent --bundle flag")
+        if re.search(r"(?:^|[\s'\"])--out(?=$|[\s'\"=])", protect_text):
+            errors.append(
+                "site/try-fixtures.generated.json: proof-protect fixture uses nonexistent --out flag (use -o/--output)"
+            )
+        for required_flag in ("--descriptor", "--reconciliation", "--evaluation-time", "--output"):
+            if required_flag not in protect_text:
+                errors.append(f"site/try-fixtures.generated.json: proof-protect fixture missing {required_flag}")
+        if not re.search(r"<proof>", protect_text, re.IGNORECASE):
+            errors.append("site/try-fixtures.generated.json: proof-protect fixture missing positional <PROOF> argument")
+
+    restore_entry = fixtures.get("restore")
+    if not isinstance(restore_entry, dict):
+        errors.append("site/try-fixtures.generated.json: missing 'restore' fixture")
+    else:
+        restore_text = str(restore_entry.get("diff", ""))
+        if re.search(r"""default(?:_source)?[\s:=]+[`'"]?HEAD[`'"]?""", restore_text):
+            errors.append("site/try-fixtures.generated.json: restore fixture sets default to 'HEAD' instead of '@-'")
+        if "@-" not in restore_text:
+            errors.append("site/try-fixtures.generated.json: restore fixture missing '@-' default revision")
+        if re.search(r"(?<!\[)<path>\.\.\.", restore_text, re.IGNORECASE):
+            errors.append(
+                "site/try-fixtures.generated.json: restore fixture marks <path>... required instead of optional [<PATH>...]"
+            )
+        elif not re.search(r"\[(?:<path>|paths)\]\.\.\.", restore_text, re.IGNORECASE):
+            errors.append("site/try-fixtures.generated.json: restore fixture missing optional [PATHS]... argument")
+
+    # 2. Check /try/ agent scope consistency between site/try.html and generated agent-show fixture.
+    touched_paths: list[str] = []
+    agent_show_entry = fixtures.get("agent-show")
+    if not isinstance(agent_show_entry, dict):
+        errors.append("site/try-fixtures.generated.json: missing 'agent-show' fixture")
+    else:
+        show_data = (agent_show_entry.get("json") or {}).get("data") if isinstance(agent_show_entry.get("json"), dict) else {}
+        if isinstance(show_data, dict):
+            raw_changed = show_data.get("changed_paths")
+            if isinstance(raw_changed, list):
+                touched_paths = [str(p) for p in raw_changed if isinstance(p, str)]
+            raw_scopes = show_data.get("scope")
+            show_scopes = [str(s) for s in raw_scopes if isinstance(s, str)] if isinstance(raw_scopes, list) else []
+        else:
+            show_scopes = []
+        if not touched_paths:
+            errors.append("site/try-fixtures.generated.json: agent-show fixture missing changed_paths")
+        for path in touched_paths:
+            if show_scopes and not any(_glob_matches(path, glob) for glob in show_scopes):
+                errors.append(
+                    f"site/try-fixtures.generated.json: agent-show fixture scope {show_scopes} does not match touched path {path!r}"
+                )
+        diff_scope_match = re.search(r"scope:\s*([^\s),'\"]+)", str(agent_show_entry.get("diff", "")))
+        if not diff_scope_match:
+            errors.append("site/try-fixtures.generated.json: agent-show fixture diff missing scope glob")
+        else:
+            diff_glob = diff_scope_match.group(1)
+            for path in touched_paths:
+                if not _glob_matches(path, diff_glob):
+                    errors.append(
+                        f"site/try-fixtures.generated.json: agent-show fixture diff scope {diff_glob!r} does not match touched path {path!r}"
+                    )
+
+    try_parser = _TryCommandsParser()
+    try_parser.feed(try_text)
+    try_parser.close()
+    agent_example = try_parser.examples.get("agent", "")
+    if not agent_example:
+        errors.append('site/try.html: missing data-cmd="agent" data-example')
+    else:
+        example_scopes = _extract_scope_globs(agent_example)
+        if not example_scopes:
+            errors.append('site/try.html: data-cmd="agent" example missing --scope')
+        else:
+            for path in touched_paths or ["charts/Sales.tsx"]:
+                if not any(_glob_matches(path, glob) for glob in example_scopes):
+                    errors.append(
+                        f"site/try.html: agent example --scope {example_scopes} does not match captured path {path!r}"
+                    )
+
+    # 3. Check /how-it-works/ workflow Step 2 scope and proof provenance in site/site.js.
+    wf_agent_cmds = [
+        m.group(1) or m.group(2)
+        for m in re.finditer(r"""cmd\s*:\s*(?:'([^']*ord\s+agent[^']*)'|"([^"]*ord\s+agent[^"]*)")""", js_text)
+    ]
+    if not wf_agent_cmds:
+        errors.append("site/site.js: workflow steps missing 'ord agent' command")
+    else:
+        for cmd in wf_agent_cmds:
+            wf_scopes = _extract_scope_globs(cmd)
+            if not wf_scopes:
+                errors.append(f"site/site.js: workflow agent command missing --scope ({cmd!r})")
+            elif not any(_glob_matches("charts/Sales.tsx", glob) for glob in wf_scopes):
+                errors.append(
+                    f"site/site.js: workflow agent command --scope {wf_scopes} does not match charts/Sales.tsx"
+                )
+
+    wf_section = _extract_js_object(js_text, r"if\s*\(\s*byId\(['\"]workflow-sandbox['\"]\)\s*\)")
+    if wf_section is not None:
+        if "ord proof warrant" not in wf_section:
+            errors.append("site/site.js: workflow sandbox missing 'ord proof warrant' provenance documentation")
+        if "ord proof create" not in wf_section:
+            errors.append("site/site.js: workflow sandbox missing 'ord proof create' provenance documentation")
+
+    # 4. Reject unconfirmed `ord undo --run` invocations in site/site.js and site/workflow.html.
+    for filename, source_text in (("site.js", js_text), ("workflow.html", workflow_text)):
+        for match in re.finditer(r"ord\s+undo\s+--run\b[^\n'\"`<)#]*", source_text):
+            invocation = match.group(0).strip()
+            has_dry_run = re.search(r"(?:^|\s)--dry-run(?=$|\s)", invocation) is not None
+            has_yes = re.search(r"(?:^|\s)--yes(?=$|\s)", invocation) is not None
+            if not (has_dry_run or has_yes):
+                errors.append(
+                    f"site/{filename}: unconfirmed 'ord undo --run' invocation missing --dry-run or --yes ({invocation!r})"
+                )
 
     return errors
 
@@ -1401,6 +1691,7 @@ def run_audit(
         "tablist_aria": audit_tablist_aria(site_dir),
         "try_fixtures": audit_try_fixtures(site_dir),
         "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
+        "cli_fixtures_and_scopes": audit_cli_fixtures_and_scopes(site_dir),
         "build_and_worker": audit_build_and_worker(site_dir),
     }
     if check_external_links:
