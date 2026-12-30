@@ -219,16 +219,53 @@ run_pulumi_all_checks() {
     run_pulumi_package_checks "infra/pulumi/policy"
 }
 
-run_site_audit_json() {
-    without_hook_git_environment "$python_bin" site/site_audit.py --json >/dev/null
+classify_site_pre_push_scope() {
+    site_scope_full=false
+    site_has_site_files=false
+    site_has_prototype_files=false
+    site_docs_only=false
+    if [ "${ORD_FULL_PREPUSH:-0}" = "1" ] \
+        || [ "${rust_fail_open:-false}" = "true" ] \
+        || [ "${privacy_fail_open:-false}" = "true" ] \
+        || [ -z "${pushed_changed_files:-}" ]; then
+        site_scope_full=true
+        return 0
+    fi
+    while IFS= read -r _path; do
+        [ -z "$_path" ] && continue
+        case "$_path" in
+            .github/workflows/check.yml)
+                site_scope_full=true
+                ;;
+            site/*)
+                site_has_site_files=true
+                ;;
+            docs/prototypes/*)
+                site_has_prototype_files=true
+                ;;
+        esac
+    done <<EOF
+$pushed_changed_files
+EOF
+    if [ "$site_scope_full" = "false" ] \
+        && [ "$site_has_site_files" = "false" ] \
+        && [ "$site_has_prototype_files" = "false" ]; then
+        site_docs_only=true
+    fi
 }
 
 run_site_parity_checks() {
+    if [ "$site_docs_only" = "true" ]; then
+        if [ -f "site/site_audit.py" ]; then
+            step "Site parity audit (site/site_audit.py --skip-build)" without_hook_git_environment "$python_bin" site/site_audit.py --skip-build
+        fi
+        return 0
+    fi
+
     if [ -f "site/site_audit.py" ]; then
         step "Site parity audit (site/site_audit.py)" without_hook_git_environment "$python_bin" site/site_audit.py
-        step "Site parity audit JSON (site/site_audit.py --json)" run_site_audit_json
     fi
-    if [ -d "site" ]; then
+    if { [ "$site_scope_full" = "true" ] || [ "$site_has_site_files" = "true" ]; } && [ -d "site" ]; then
         for _site_test in site/test_*.py; do
             if [ -f "$_site_test" ]; then
                 step "Site unit tests (site/test_*.py)" without_hook_git_environment "$python_bin" -m unittest discover -s site -p 'test_*.py'
@@ -236,24 +273,27 @@ run_site_parity_checks() {
             fi
         done
     fi
-    if [ -f "docs/prototypes/prototype_audit.py" ]; then
-        step "Prototype audit (docs/prototypes/prototype_audit.py)" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py
+    if [ -f "docs/prototypes/prototype_audit.py" ] && [ "${prototype_audit_mode:-none}" != "full" ]; then
+        step "Prototype site audit (docs/prototypes/prototype_audit.py --site-only)" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py --site-only
     fi
-    if [ -f "docs/prototypes/test_prototype_site_audit.py" ]; then
+    if { [ "$site_scope_full" = "true" ] || [ "$site_has_prototype_files" = "true" ]; } && [ -f "docs/prototypes/test_prototype_site_audit.py" ]; then
         step "Prototype site audit unit tests (docs/prototypes/test_prototype_site_audit.py)" without_hook_git_environment "$python_bin" -m unittest docs/prototypes/test_prototype_site_audit.py
     fi
 }
 
 run_site_checks() {
-    if [ -f "site/build.mjs" ]; then
-        if ! command -v node >/dev/null 2>&1; then
-            printf 'FAILED [pre-push]: node is required for site Worker checks in site/ but was not found on PATH.\n' >&2
-            printf 'Install Node.js (v22+) and verify locally with:\n' >&2
-            printf '  node site/build.mjs && node site/smoke.mjs\n' >&2
-            exit 1
+    classify_site_pre_push_scope
+    if [ "$site_docs_only" != "true" ]; then
+        if [ -f "site/build.mjs" ]; then
+            if ! command -v node >/dev/null 2>&1; then
+                printf 'FAILED [pre-push]: node is required for site Worker checks in site/ but was not found on PATH.\n' >&2
+                printf 'Install Node.js (v22+) and verify locally with:\n' >&2
+                printf '  node site/build.mjs && node site/smoke.mjs\n' >&2
+                exit 1
+            fi
+            step "Site Worker build (site/build.mjs)" without_hook_git_environment_command "$python_bin" node site/build.mjs
+            step "Site Worker smoke check (site/smoke.mjs)" without_hook_git_environment_command "$python_bin" node site/smoke.mjs
         fi
-        step "Site Worker build (site/build.mjs)" without_hook_git_environment_command "$python_bin" node site/build.mjs
-        step "Site Worker smoke check (site/smoke.mjs)" without_hook_git_environment_command "$python_bin" node site/smoke.mjs
     fi
     run_site_parity_checks
 }
@@ -1140,6 +1180,8 @@ unset ORD_WORKER_SKIP_NAMING_GUARD
 pid_doc_honesty=""
 pid_cli_docs=""
 pid_prototype_audit=""
+pid_site_audit=""
+site_audit_ran_bg="false"
 pid_action_pins=""
 pid_automation=""
 pid_m8_lab=""
@@ -1238,6 +1280,17 @@ if [ "$has_new_commits" = "true" ] || [ "$privacy_fail_open" = "true" ]; then
         pid_m8_lab="$bg_step_pid"
         py_bg_pids="$py_bg_pids $pid_m8_lab"
     fi
+    if [ "$needs_site" = "true" ] && [ "${ORD_FULL_PREPUSH:-0}" != "1" ]; then
+        classify_site_pre_push_scope
+        if [ "$site_docs_only" = "true" ]; then
+            if [ -f "site/site_audit.py" ]; then
+                start_bg_step "$pre_push_tmp/site_audit" without_hook_git_environment "$python_bin" site/site_audit.py --skip-build
+                pid_site_audit="$bg_step_pid"
+                py_bg_pids="$py_bg_pids $pid_site_audit"
+            fi
+            site_audit_ran_bg="true"
+        fi
+    fi
 elif [ "$has_non_delete_push" = "true" ]; then
     printf '==> [pre-push] no new commits or file changes in pushed refs; skipping checks\n'
     exit 0
@@ -1269,6 +1322,7 @@ wait_and_flush_py_bg_pids() {
     rc_doc_honesty=0; [ -n "$pid_doc_honesty" ] && { wait "$pid_doc_honesty" || rc_doc_honesty=$?; }
     rc_cli_docs=0; [ -n "$pid_cli_docs" ] && { wait "$pid_cli_docs" || rc_cli_docs=$?; }
     rc_prototype_audit=0; [ -n "$pid_prototype_audit" ] && { wait "$pid_prototype_audit" || rc_prototype_audit=$?; }
+    rc_site_audit=0; [ -n "$pid_site_audit" ] && { wait "$pid_site_audit" || rc_site_audit=$?; }
     rc_action_pins=0; [ -n "$pid_action_pins" ] && { wait "$pid_action_pins" || rc_action_pins=$?; }
     rc_automation=0; [ -n "$pid_automation" ] && { wait "$pid_automation" || rc_automation=$?; }
     rc_m8_lab=0; [ -n "$pid_m8_lab" ] && { wait "$pid_m8_lab" || rc_m8_lab=$?; }
@@ -1279,6 +1333,7 @@ wait_and_flush_py_bg_pids() {
     flush_py_bg_step "$pid_doc_honesty" "documentation honesty check" "$pre_push_tmp/doc_honesty" "$rc_doc_honesty"
     flush_py_bg_step "$pid_cli_docs" "CLI user-guide documentation coverage" "$pre_push_tmp/cli_docs" "$rc_cli_docs"
     flush_py_bg_step "$pid_prototype_audit" "prototype suite audit" "$pre_push_tmp/prototype_audit" "$rc_prototype_audit"
+    flush_py_bg_step "$pid_site_audit" "Site parity audit (site/site_audit.py --skip-build)" "$pre_push_tmp/site_audit" "$rc_site_audit"
     flush_py_bg_step "$pid_action_pins" "GitHub Actions SHA pinning" "$pre_push_tmp/action_pins" "$rc_action_pins"
     flush_py_bg_step "$pid_automation" "automation unit tests" "$pre_push_tmp/automation" "$rc_automation"
     flush_py_bg_step "$pid_m8_lab" "M8 lab unit tests" "$pre_push_tmp/m8_lab" "$rc_m8_lab"
@@ -1328,7 +1383,7 @@ if [ "${ORD_FULL_PREPUSH:-0}" = "1" ] \
     vscode_extension_strict=true
 fi
 
-if [ "$needs_site" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
+if [ "$site_audit_ran_bg" != "true" ] && { [ "$needs_site" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; }; then
     run_site_checks
 fi
 
