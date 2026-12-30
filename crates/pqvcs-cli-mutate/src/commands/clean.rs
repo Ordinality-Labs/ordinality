@@ -17,7 +17,7 @@ use pqvcs_cli_core::helpers::{
 };
 use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::tree_path;
-use pqvcs_cli_core::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
+use pqvcs_cli_core::wc::ignore::{git_excludes, read_gitignore_file, ExcludeSource, IgnoreRules};
 use pqvcs_cli_core::wc::portable::{is_any_repository_alias, NameFolding};
 use pqvcs_cli_core::wc::state::{FlatEntries, WcState};
 use pqvcs_cli_core::wc::tree::{EmptyDirs, TreeCache};
@@ -260,17 +260,16 @@ impl CleanWalker {
 
         let mut pushed_scope = false;
         if !ignored && has_gitignore {
-            let gi_path = abs.join(".gitignore");
-            match read_bounded(&gi_path, MAX_EXCLUDE_FILE_BYTES) {
-                Ok(BoundedFile::Bytes(contents)) => {
+            match read_gitignore_file(abs) {
+                Ok(Some(contents)) => {
                     if rel.is_empty() {
                         self.rules.add_file(b"", &contents);
                     } else {
                         pushed_scope = self.rules.push_scope(rel, &contents);
                     }
                 }
-                Ok(BoundedFile::NotFound | BoundedFile::NotRegular) => {}
-                Ok(BoundedFile::TooLarge) | Err(_) => {
+                Ok(None) => {}
+                Err(_) => {
                     // Fail closed: skip this directory to avoid memory
                     // exhaustion or silently dropping negation rules.
                     return Ok(());

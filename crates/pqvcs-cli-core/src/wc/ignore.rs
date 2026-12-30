@@ -15,8 +15,13 @@
 //! needs them.`
 
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
+
+use crate::wc::MAX_EXCLUDE_FILE_BYTES;
 
 mod diagnostic;
 mod git_excludes;
@@ -620,5 +625,29 @@ fn exclude_file_list(
     files
 }
 
+/// Reads `<dir>/.gitignore` as a regular file bounded by
+/// [`MAX_EXCLUDE_FILE_BYTES`], refusing symlinks and non-regular files
+/// (such as FIFOs or directories) without blocking.
+///
+/// Returns:
+/// - `Ok(Some(bytes))` when `.gitignore` is a regular file within the size limit.
+/// - `Ok(None)` when `.gitignore` is absent or non-regular (symlink, FIFO,
+///   directory, etc.).
+/// - `Err(err)` when `.gitignore` exceeds [`MAX_EXCLUDE_FILE_BYTES`] or fails
+///   to open/read.
+pub fn read_gitignore_file(dir: &Path) -> io::Result<Option<Vec<u8>>> {
+    let path = dir.join(".gitignore");
+    match read_bounded(&path, MAX_EXCLUDE_FILE_BYTES)? {
+        BoundedFile::Bytes(bytes) => Ok(Some(bytes)),
+        BoundedFile::NotFound | BoundedFile::NotRegular => Ok(None),
+        BoundedFile::TooLarge => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("exceeds maximum size of {MAX_EXCLUDE_FILE_BYTES} bytes"),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod read_gitignore_tests;
 #[cfg(test)]
 mod tests;

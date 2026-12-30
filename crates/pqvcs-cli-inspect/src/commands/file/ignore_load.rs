@@ -2,14 +2,14 @@
 //! `ord file track`, and `ord file check-ignore`.
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::helpers::{classify_metadata, FsEntryKind};
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_core::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules, IgnoreTracer};
+use pqvcs_cli_core::wc::ignore::{
+    git_excludes, read_gitignore_file, ExcludeSource, IgnoreRules, IgnoreTracer,
+};
 use pqvcs_cli_core::wc::MAX_EXCLUDE_FILE_BYTES;
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 
@@ -114,22 +114,12 @@ fn read_gitignore(root: &Path, rel_dir: &[u8]) -> Result<Option<Vec<u8>>, CliErr
             dir_path.push(part);
         }
     }
-    let file = dir_path.join(".gitignore");
-    match fs::symlink_metadata(&file) {
-        Ok(meta) if classify_metadata(&meta) == FsEntryKind::RealFile => match fs::read(&file) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(CliError::io(file, e)),
-        },
-        Ok(_) => Ok(None),
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(None)
-        }
-        Err(e) => Err(CliError::io(file, e)),
+    match read_gitignore_file(&dir_path) {
+        Ok(bytes) => Ok(bytes),
+        Err(e) if e.kind() == io::ErrorKind::NotADirectory => Ok(None),
+        Err(e) => Err(CliError::io(dir_path.join(".gitignore"), e)),
     }
 }
+
+#[cfg(test)]
+mod tests;

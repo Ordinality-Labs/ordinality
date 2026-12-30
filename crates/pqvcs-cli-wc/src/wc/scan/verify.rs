@@ -2,17 +2,16 @@
 //! [`WcState`] snapshot without opening or re-hashing regular files.
 
 use std::fs;
-use std::io;
 use std::path::Path;
 
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::helpers::{classify_metadata, classify_metadata_at, FsEntryKind};
+use pqvcs_cli_core::helpers::{classify_metadata_at, FsEntryKind};
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::GitWcRules;
 use pqvcs_kernel::history::{check_entry_name, EntryKind};
 
 use crate::wc::file_kind;
-use crate::wc::ignore::IgnoreRules;
+use crate::wc::ignore::{read_gitignore_file, IgnoreRules};
 use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::state::{fingerprint_of_metadata, mtime_ns, PathState, WcState};
 use crate::wc::tree::join;
@@ -88,14 +87,7 @@ impl Verifier<'_> {
                     .is_some_and(|n| n.eq_ignore_ascii_case(b".gitignore"))
             })
         {
-            let file = abs.join(".gitignore");
-            match fs::symlink_metadata(&file).and_then(|m| {
-                if classify_metadata(&m) == FsEntryKind::RealFile {
-                    fs::read(&file).map(Some)
-                } else {
-                    Ok(None)
-                }
-            }) {
+            match read_gitignore_file(abs) {
                 Ok(Some(c)) => {
                     if rel.is_empty() {
                         self.rules.add_file(b"", &c);
@@ -104,7 +96,6 @@ impl Verifier<'_> {
                     }
                 }
                 Ok(None) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(_) => return false,
             }
         }
@@ -216,3 +207,6 @@ impl Verifier<'_> {
         self.state.is_fresh(rec, meta.len(), mtime, fp)
     }
 }
+
+#[cfg(test)]
+mod gitignore_bounded_tests;

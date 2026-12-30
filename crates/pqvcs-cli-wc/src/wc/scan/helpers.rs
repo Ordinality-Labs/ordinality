@@ -303,6 +303,7 @@ pub(super) fn log_symlink_metadata_entry(dir_abs: &Path, name_os: &OsStr) {
     });
 }
 
+#[cfg(not(unix))]
 pub(super) fn symlink_metadata(path: &Path) -> io::Result<fs::Metadata> {
     #[cfg(test)]
     SYMLINK_METADATA_LOG.with(|log| {

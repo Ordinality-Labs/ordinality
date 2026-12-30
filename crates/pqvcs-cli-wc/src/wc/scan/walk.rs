@@ -8,7 +8,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::helpers::{classify_metadata, os_bytes, FsEntryKind};
+use pqvcs_cli_core::helpers::{os_bytes, FsEntryKind};
 use pqvcs_kernel::chunk::{
     read_blob_from_reader, read_small_file_blob, SmallFileBlob, CHUNK_THRESHOLD,
 };
@@ -16,12 +16,13 @@ use pqvcs_kernel::history::{check_entry_name, EntryKind};
 use pqvcs_kernel::regular_file::open_read_only;
 use pqvcs_kernel::KernelError;
 
+use crate::wc::ignore::read_gitignore_file;
 use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::state::{reason, Entry, PathState, WcFingerprint, WcRecord};
 use crate::wc::tree::join;
 
 use super::batch::{FileOutcome, Read};
-use super::helpers::{has_nested_repository, nested_repository, symlink_metadata, Warning};
+use super::helpers::{has_nested_repository, nested_repository, Warning};
 use super::input::EntryLookup;
 use super::meta::{
     list_dir_with_handle, probe_entry_meta, DirEntryKind, DirListing, EntryMeta, LazyPath,
@@ -97,14 +98,7 @@ impl<'a> Scan<'a> {
                     .is_some_and(|n| n.eq_ignore_ascii_case(b".gitignore"))
             })
         {
-            let file = abs.join(".gitignore");
-            match symlink_metadata(&file).and_then(|m| {
-                if classify_metadata(&m) == FsEntryKind::RealFile {
-                    fs::read(&file).map(Some)
-                } else {
-                    Ok(None)
-                }
-            }) {
+            match read_gitignore_file(abs) {
                 Ok(Some(c)) => {
                     if rel.is_empty() {
                         self.rules.add_file(b"", &c);
@@ -113,7 +107,6 @@ impl<'a> Scan<'a> {
                     }
                 }
                 Ok(None) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => {
                     self.unreadable(rel, &format_args!(".gitignore: {e}"));
                     return Ok(());

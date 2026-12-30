@@ -10,7 +10,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use pqvcs_cli_core::helpers::{classify_metadata, os_bytes, FsEntryKind};
+use pqvcs_cli_core::helpers::{os_bytes, FsEntryKind};
 use pqvcs_kernel::chunk::{
     read_blob_from_reader, read_small_file_blob, SmallFileBlob, CHUNK_THRESHOLD,
 };
@@ -18,14 +18,12 @@ use pqvcs_kernel::history::{check_entry_name, EntryKind};
 use pqvcs_kernel::regular_file::open_read_only;
 use pqvcs_kernel::KernelError;
 
-use crate::wc::ignore::IgnoreRules;
+use crate::wc::ignore::{read_gitignore_file, IgnoreRules};
 use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::state::PathState;
 use crate::wc::tree::join;
 
-use super::helpers::{
-    has_nested_repository, nested_repository, symlink_metadata, DirListingEntry, Warning,
-};
+use super::helpers::{has_nested_repository, nested_repository, DirListingEntry, Warning};
 use super::input::EntryLookup;
 use super::meta::{
     list_dir_with_handle, probe_entry_meta, DirEntryKind, DirListing, EntryMeta, LazyPath,
@@ -240,21 +238,13 @@ pub(super) fn walk_dir_task(
                 .is_some_and(|n| n.eq_ignore_ascii_case(b".gitignore"))
         })
     {
-        let file = abs.join(".gitignore");
-        match symlink_metadata(&file).and_then(|m| {
-            if classify_metadata(&m) == FsEntryKind::RealFile {
-                fs::read(&file).map(Some)
-            } else {
-                Ok(None)
-            }
-        }) {
+        match read_gitignore_file(abs) {
             Ok(Some(c)) => {
                 if let Some(scoped) = local_rules.with_scope(rel, &c) {
                     local_rules = Arc::new(scoped);
                 }
             }
             Ok(None) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => {
                 emit_unreadable(&mut events, rel.to_vec(), format!(".gitignore: {e}"));
                 return empty_dir_result(events);
