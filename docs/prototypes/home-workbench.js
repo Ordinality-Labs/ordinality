@@ -139,8 +139,8 @@
   }
 
   function formatStatusJson() {
-    const p = getStatusPayload();
-    return JSON.stringify({ repo: p.repo, working_copy: p.working_copy, head: p.head, branch: p.branch, changes: p.changes, conflicts: p.conflicts }, null, 0).replace(/,"/g, ', "').replace(/":/g, '": ').replace(/^\{/, '{ ').replace(/\}$/, ' }');
+    const p = getStatusPayload(), rev = getCurrentRevision();
+    return global.OrdCliEnvelope.buildStatus({ working_copy: p.working_copy, parent: (rev && rev.parents && rev.parents[0]) || null, branch: p.branch, changes: p.changes, conflicts: p.conflicts });
   }
 
   function renderAsciiLogGraph() {

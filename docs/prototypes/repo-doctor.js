@@ -60,27 +60,29 @@
     });
   }
 
-  function buildDoctorPayload(options) {
+  function formatDoctorEnvelope(options) {
     var opts = options || {};
     var unresolved = state.checks.filter(function (c) {
       return c.status !== 'ok';
     });
-    return {
-      schema: 'ordinality.doctor.v1',
-      strict: Boolean(opts.strict),
-      fix: Boolean(opts.fix),
-      dry_run: Boolean(opts.dryRun),
-      healthy: unresolved.length === 0,
-      repaired_count: opts.repairedCount || 0,
-      checks: state.checks.map(function (c) {
-        return {
-          name: c.name,
-          status: c.status,
-          message: c.detail
-        };
-      }),
-      orphan_count: unresolved.length
-    };
+    return global.OrdCliEnvelope.buildDoctor(
+      {
+        strict: Boolean(opts.strict),
+        fix: Boolean(opts.fix),
+        dry_run: Boolean(opts.dryRun),
+        healthy: unresolved.length === 0,
+        repaired_count: opts.repairedCount || 0,
+        checks: state.checks.map(function (c) {
+          return {
+            name: c.name,
+            status: c.status,
+            message: c.detail
+          };
+        }),
+        orphan_count: unresolved.length
+      },
+      { pretty: true }
+    );
   }
 
   function mountDrawerShell() {
@@ -169,38 +171,34 @@
     if (isVerify) {
       previewText =
         'verify: all signed operations, SHA-384 object digests, and local trust anchors verified (0 errors).\n' +
-        JSON.stringify(
+        global.OrdCliEnvelope.buildVerify(
           {
-            schema: 'ordinality.cli.v1',
-            command: 'verify',
-            ok: true,
-            verified_ops: 14,
-            verified_objects: 38,
-            trust_anchors: 'local-keyring'
+            operations: 14,
+            signers: [
+              {
+                key_id: '7f05f2e8812c4a91d0e8f3b2',
+                kind: 'device',
+                label: 'dan@local-workstation',
+                trusted: true,
+                revoked: false,
+                revocation_reason: null
+              }
+            ]
           },
-          null,
-          2
+          { pretty: true }
         );
       announcement = 'Repository integrity verified via ord verify (0 errors).';
     } else if (hasFix && hasDryRun) {
       if (unresolved.length > 0) {
         previewText =
           'Planned fix: remove stale .ord/op.lock (no repo changes made)\n' +
-          JSON.stringify(
-            buildDoctorPayload({ fix: true, dryRun: true, strict: hasStrict, repairedCount: 0 }),
-            null,
-            2
-          );
+          formatDoctorEnvelope({ fix: true, dryRun: true, strict: hasStrict, repairedCount: 0 });
         announcement =
           'Repo Doctor dry-run previewed 1 safe fix: remove stale .ord/op.lock. No repository changes made.';
       } else {
         previewText =
           'No planned fixes: repository is already healthy (0 warnings, 0 orphan items).\n' +
-          JSON.stringify(
-            buildDoctorPayload({ fix: true, dryRun: true, strict: hasStrict, repairedCount: 0 }),
-            null,
-            2
-          );
+          formatDoctorEnvelope({ fix: true, dryRun: true, strict: hasStrict, repairedCount: 0 });
         announcement = 'Repo Doctor dry-run found no issues to repair.';
       }
     } else if (hasFix && hasYes) {
@@ -217,11 +215,7 @@
         (repaired > 0
           ? 'Applied safe fix: removed stale .ord/op.lock (' + repaired + ' issue repaired).\n'
           : 'Repository already healthy (0 repairs needed).\n') +
-        JSON.stringify(
-          buildDoctorPayload({ fix: true, dryRun: false, strict: hasStrict, repairedCount: repaired }),
-          null,
-          2
-        );
+        formatDoctorEnvelope({ fix: true, dryRun: false, strict: hasStrict, repairedCount: repaired });
       announcement =
         repaired > 0
           ? 'Repo Doctor repaired ' + repaired + ' issue. All repository health checks are now OK.'
@@ -233,7 +227,7 @@
           'doctor --strict failed (exit 1): ' +
           unresolved.length +
           ' warning/orphan item found (Stale .ord/op.lock).\n' +
-          JSON.stringify(buildDoctorPayload({ strict: true }), null, 2);
+          formatDoctorEnvelope({ strict: true });
         announcement =
           'Repo Doctor strict check exited 1: ' +
           unresolved.length +
@@ -242,7 +236,7 @@
         exitCode = 0;
         previewText =
           'doctor --strict healthy (exit 0): 0 warnings, 0 orphan items.\n' +
-          JSON.stringify(buildDoctorPayload({ strict: true }), null, 2);
+          formatDoctorEnvelope({ strict: true });
         announcement = 'Repo Doctor strict check exited 0: repository is healthy.';
       }
     } else {
@@ -250,7 +244,7 @@
         (unresolved.length > 0
           ? 'doctor: 1 warning found (Stale .ord/op.lock; safe fix available).\n'
           : 'doctor: healthy (0 warnings, 0 orphan items).\n') +
-        JSON.stringify(buildDoctorPayload({}), null, 2);
+        formatDoctorEnvelope({});
       announcement =
         unresolved.length > 0
           ? 'Repo Doctor exited 0: 1 warning found (Stale .ord/op.lock).'

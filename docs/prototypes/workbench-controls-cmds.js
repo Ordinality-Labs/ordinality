@@ -161,7 +161,11 @@
       ws.sparse.cone = args.indexOf('--no-cone') === -1;
       ui.renderSparseStrip();
       host.renderFileTree();
-      host.setCommandOutput(JSON.stringify({ schema: 'pqvcs/sparse/v1', enabled: true, cone: ws.sparse.cone, patterns: ws.sparse.patterns }, null, 2), 0, 'Initialized sparse checkout.');
+      host.setCommandOutput(
+        global.OrdCliEnvelope.buildSparse('init', { enabled: true, cone: ws.sparse.cone, patterns: ws.sparse.patterns }, { pretty: true }),
+        0,
+        'Initialized sparse checkout.'
+      );
       return true;
     }
     if (sub === 'set' || sub === 'add') {
@@ -179,11 +183,19 @@
       }
       ui.renderSparseStrip();
       host.renderFileTree();
-      host.setCommandOutput(JSON.stringify({ schema: 'pqvcs/sparse/v1', enabled: true, patterns: ws.sparse.patterns }, null, 2), 0, 'Sparse filter updated: ' + ws.sparse.patterns.join(', ') + '.');
+      host.setCommandOutput(
+        global.OrdCliEnvelope.buildSparse(sub, { enabled: true, patterns: ws.sparse.patterns }, { pretty: true }),
+        0,
+        'Sparse filter updated: ' + ws.sparse.patterns.join(', ') + '.'
+      );
       return true;
     }
     if (sub === 'list') {
-      host.setCommandOutput(JSON.stringify({ schema: 'pqvcs/sparse/v1', enabled: ws.sparse.enabled, patterns: ws.sparse.patterns }, null, 2), 0, 'Listed ' + ws.sparse.patterns.length + ' sparse patterns.');
+      host.setCommandOutput(
+        global.OrdCliEnvelope.buildSparse('list', { enabled: ws.sparse.enabled, patterns: ws.sparse.patterns }, { pretty: true }),
+        0,
+        'Listed ' + ws.sparse.patterns.length + ' sparse patterns.'
+      );
       return true;
     }
     if (sub === 'disable') {
@@ -191,7 +203,11 @@
       ws.sparse.patterns = [];
       ui.renderSparseStrip();
       host.renderFileTree();
-      host.setCommandOutput(JSON.stringify({ schema: 'pqvcs/sparse/v1', enabled: false, patterns: [] }, null, 2), 0, 'Disabled sparse checkout; full working tree visible.');
+      host.setCommandOutput(
+        global.OrdCliEnvelope.buildSparse('disable', { enabled: false, patterns: [] }, { pretty: true }),
+        0,
+        'Disabled sparse checkout; full working tree visible.'
+      );
       return true;
     }
     return false;
@@ -311,7 +327,11 @@
     }
     if (sub === 'status') {
       ui.renderBisectBar();
-      host.setCommandOutput(JSON.stringify({ active: b.active, good: b.good, bad: b.bad, skipped: b.skipped, midpoint: b.midpointId, steps_left: b.stepsLeft, culprit: b.culpritId }, null, 2), 0, b.active ? 'Bisect active: ' + b.stepsLeft + ' steps left.' : 'No active bisect session.');
+      host.setCommandOutput(
+        global.OrdCliEnvelope.buildBisectStatus({ active: b.active, good: b.good, bad: b.bad, skipped: b.skipped, midpoint: b.midpointId, steps_left: b.stepsLeft, culprit: b.culpritId }, { pretty: true }),
+        0,
+        b.active ? 'Bisect active: ' + b.stepsLeft + ' steps left.' : 'No active bisect session.'
+      );
       return true;
     }
     if (!b.active) {

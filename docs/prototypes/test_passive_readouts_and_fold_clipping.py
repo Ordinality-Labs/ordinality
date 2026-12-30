@@ -55,9 +55,9 @@ def run_suite() -> None:
                     };
                 }"""
             )
-            assert proof_metrics["count"] == 14, f"Expected 14 JSON fields, got {proof_metrics}"
-            assert '"exitCode": 0' in proof_metrics["lastText"], f"Unexpected last field: {proof_metrics}"
-            assert proof_metrics["lastBottom"] <= 800, f"14th JSON field clipped below 800px: {proof_metrics}"
+            assert proof_metrics["count"] == 8, f"Expected 8 canonical JSON fields, got {proof_metrics}"
+            assert '"first_refusal": null' in proof_metrics["lastText"], f"Unexpected last field: {proof_metrics}"
+            assert proof_metrics["lastBottom"] <= 800, f"Last JSON field clipped below 800px: {proof_metrics}"
             assert proof_metrics["scrollWidth"] <= 1280, f"Horizontal overflow in #offline-proofs: {proof_metrics}"
 
             # 2. #action-log: every .dry-run-files row has a focusable button updating diff or navigating
@@ -155,7 +155,8 @@ def run_suite() -> None:
             assert strict_card.get_attribute("aria-pressed") == "true"
             assert page.locator("#sig-profile-cmd").text_content().strip() == "ord init --strict"
             page.click("#sig-profile-verify-btn")
-            assert '"verifiedChecks":1' in (page.locator("#sig-profile-output").text_content() or "")
+            sig_out = page.locator("#sig-profile-output").text_content() or ""
+            assert '"schema":"ordinality.cli.v1"' in sig_out and '"accepted":true' in sig_out, sig_out
 
             assert not console_errors, f"Console errors encountered: {console_errors}"
             assert not page_errors, f"Page errors encountered: {page_errors}"
