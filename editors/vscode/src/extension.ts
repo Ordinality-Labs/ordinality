@@ -33,6 +33,10 @@ import {
 import { PrTreeProvider } from "./prProvider";
 import { registerRecoveryCommands } from "./recoveryCommands";
 import { registerRemoteCommands } from "./remoteCommands";
+import {
+  copyChangeId,
+  createInspectRevisionHandler,
+} from "./revisionCommands";
 import { registerScmCommands } from "./scmCommands";
 import { RepoTargetHint, WorkspaceManager } from "./workspaceManager";
 
@@ -394,15 +398,11 @@ export function activate(context: vscode.ExtensionContext): void {
 
     vscode.commands.registerCommand(
       "ordinality.inspectRevision",
-      (item?: LogTreeItem) => {
-        if (!item?.revision) {
-          void vscode.window.showInformationMessage(
-            "Select a revision in the Ordinality Revision Log to inspect its evolution log."
-          );
-          return;
-        }
-        evologProvider.setTarget(item.revision.revision, item.repoRoot ?? getActiveRoot());
-      }
+      createInspectRevisionHandler(evologProvider, getActiveRoot)
+    ),
+    vscode.commands.registerCommand(
+      "ordinality.copyChangeId",
+      copyChangeId
     ),
 
     vscode.commands.registerCommand(
