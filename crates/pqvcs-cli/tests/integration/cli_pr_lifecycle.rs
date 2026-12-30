@@ -3,37 +3,22 @@
 
 #[cfg(unix)]
 mod unix_pr_lifecycle_tests {
-    use std::ffi::OsStr;
+
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+
+    use std::path::Path;
     use std::sync::OnceLock;
 
     use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
     use pqvcs_cli_test_support::git::{
         append_git_config_at, colocated_with_bare_origin, colocated_with_remote,
         disable_git_maintenance_at, git_in_dir, git_ok, git_text, ok_ord_in_process,
-        rewrite_origin_url, run_ord_in_process, run_ord_in_process_with_env, RepoTemplate,
+        rewrite_origin_url, run_ord_in_process, run_ord_with_env, RepoTemplate,
     };
-    use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness, TestDir};
+    use pqvcs_cli_test_support::{shared_keys, stdout, write_executable, OrdHarness, TestDir};
 
     fn run_ord(ord: &OrdHarness, args: &[&str]) -> std::process::Output {
         run_ord_in_process(ord, args)
-    }
-
-    fn run_ord_with_env(
-        ord: &OrdHarness,
-        args: &[&str],
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> std::process::Output {
-        run_ord_in_process_with_env(ord, &ord.work(), args, extra_env)
-    }
-
-    fn write_executable(dir: &TestDir, name: &str, script: &str) -> PathBuf {
-        let path = dir.path().join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
     }
 
     fn read_log(path: &Path) -> String {
