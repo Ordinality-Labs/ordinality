@@ -462,9 +462,9 @@ fn shape(t: u64) -> Option<Shape> {
     };
     Some(match t {
         op_type::INIT => s(Exact(&[1]), false, false, Some(false)),
-        op_type::SNAPSHOT | op_type::RESTORE | op_type::GIT_IMPORT | op_type::SWITCH => {
-            s(Exact(&[1]), false, false, None)
-        }
+        op_type::RESTORE | op_type::GIT_IMPORT => s(Exact(&[1]), false, false, None),
+        op_type::SNAPSHOT => s(AtLeast(1), false, false, None),
+        op_type::SWITCH => s(AtLeast(0), false, false, None),
         op_type::SAVE => s(AtLeast(2), false, false, None),
         op_type::STASH_PUSH => s(Exact(&[2]), false, false, None),
         op_type::UNDO | op_type::OP_RESTORE => s(Exact(&[0]), true, false, None),
