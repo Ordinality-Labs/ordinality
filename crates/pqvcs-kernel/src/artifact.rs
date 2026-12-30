@@ -585,7 +585,7 @@ impl ArtifactVerifyScratch {
 }
 
 #[doc(hidden)]
-pub type HeaderKey = (SigAlgorithm, KeyId, Option<KeyId>);
+pub(crate) type HeaderKey = (SigAlgorithm, KeyId, Option<KeyId>);
 
 fn header_cache_key(header: &SignedHeader) -> Option<HeaderKey> {
     match header.component_key_ids.as_slice() {
