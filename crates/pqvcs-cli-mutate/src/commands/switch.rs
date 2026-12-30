@@ -197,7 +197,9 @@ where
             load_view(&batch, &view_id)?
         }
     };
-    let plan = plan_fn(&repo, &batch, &idx, &view, true)?;
+    let mut plan = plan_fn(&repo, &batch, &idx, &view, true)?;
+    plan.next_tree =
+        super::git::monorepo_sync::hydrate_in_cone_promisor_tree(&repo, &batch, &plan.next_tree)?;
     let before_head = head::read(&repo)?;
 
     let next_wc = Change {
@@ -241,14 +243,10 @@ where
         second_input: None,
     });
 
-    match &plan.next_head {
-        LocalHead::Attached(name) => {
-            bridge.set_desired_head(DesiredHead::Attached(ref_for_branch(name)));
-        }
-        LocalHead::Detached => {
-            bridge.set_desired_head(DesiredHead::Detached);
-        }
-    }
+    bridge.set_desired_head(match &plan.next_head {
+        LocalHead::Attached(name) => DesiredHead::Attached(ref_for_branch(name)),
+        LocalHead::Detached => DesiredHead::Detached,
+    });
     let (mut staged_export, git_unavailable) = match try_stage_save_export(
         &repo,
         &idx,
@@ -315,29 +313,24 @@ where
         }
         if !git_unavailable {
             match (staged_export, prepared_export) {
-                (Some(staged), Some(prepared)) if skip_checkout => {
-                    staged.finish_after_coalesced_oplog(
+                (Some(staged), Some(prepared)) if skip_checkout => staged
+                    .finish_after_coalesced_oplog(
                         &repo,
                         &mut idx,
                         &signer,
                         &mut bridge,
                         prepared,
-                    )?;
-                }
-                (Some(staged), Some(prepared)) => {
-                    staged.finish_after_deferred_barrier(
-                        &repo,
-                        &mut idx,
-                        &signer,
-                        &mut bridge,
-                        prepared,
-                    )?;
-                }
-                (Some(staged), None) => {
-                    staged.finish(&repo, &mut idx, &signer, &mut bridge)?;
-                }
+                    )?,
+                (Some(staged), Some(prepared)) => staged.finish_after_deferred_barrier(
+                    &repo,
+                    &mut idx,
+                    &signer,
+                    &mut bridge,
+                    prepared,
+                )?,
+                (Some(staged), None) => staged.finish(&repo, &mut idx, &signer, &mut bridge)?,
                 (None, _) => {
-                    super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+                    super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?
                 }
             }
         }
@@ -361,14 +354,19 @@ where
                 }
             }
         }
-        let output = render_switch_output(cmd_name, &plan, &op, &tx_res.report, ctx.is_json());
-        write_stdout(ctx, &output)
+        write_stdout(
+            ctx,
+            &render_switch_output(cmd_name, &plan, &op, &tx_res.report, ctx.is_json()),
+        )
     })();
 
     post.map_err(|source| CliError::RecordedThenFailed {
         op: id_prefix(&op),
         source: Box::new(source),
-    })
+    })?;
+    drop(signer);
+    drop((bridge, idx, repo));
+    super::git::monorepo_sync::maybe_auto_sync_for_ctx(ctx)
 }
 
 fn parent_tree_of(

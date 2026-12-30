@@ -17,6 +17,7 @@ pub(crate) mod log_export_html;
 pub mod op;
 pub(crate) mod op_restore;
 pub mod orphan;
+pub(crate) mod promisor_hydrate;
 pub mod provenance;
 pub(crate) mod provenance_output;
 pub(crate) mod provenance_trust;

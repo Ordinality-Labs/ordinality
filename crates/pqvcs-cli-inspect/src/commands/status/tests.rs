@@ -1,10 +1,3 @@
-use pqvcs_cli_core::wc::state::FlatEntries;
-use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{GitId, ObjectFormat};
-use pqvcs_kernel::history::{Change, Conflict, Tree};
-use pqvcs_kernel::object::Blob;
-use pqvcs_kernel::record::op_type;
-
 use super::{
     bisect, changed_paths, crlf, parked_git_ref, pending_index_update, render_git_section,
     render_status, revision_full, revision_prefix, scan, status_attributes, status_json,
@@ -14,6 +7,12 @@ use super::{
 };
 use crate::git::config::{AutoCrlf, Eol, RefStorage};
 use crate::ops::test_support::fixture;
+use pqvcs_cli_core::wc::state::FlatEntries;
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::git::{GitId, ObjectFormat};
+use pqvcs_kernel::history::{Change, Conflict, Tree};
+use pqvcs_kernel::object::Blob;
+use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 fn test_config(autocrlf: AutoCrlf) -> GitConfig {
@@ -42,6 +41,7 @@ fn test_config(autocrlf: AutoCrlf) -> GitConfig {
         lfs_storage: None,
         hooks_path: None,
         partial_clone_remote: None,
+        partial_clone_filter: None,
         branch_remotes: std::collections::BTreeMap::new(),
         branch_merges: std::collections::BTreeMap::new(),
         remote_fetches: std::collections::BTreeMap::new(),

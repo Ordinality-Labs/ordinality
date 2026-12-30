@@ -263,6 +263,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     if let Some((ref tool, ref env_tmpl)) = effective_tool {
         return launch_external_difftool(
+            &repo,
             &overlay,
             from_tree.as_ref(),
             &to_change.tree,
@@ -290,7 +291,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         find_renames: args.find_renames,
         find_copies: args.find_copies,
     };
-    let planned = plan_tree_diffs(
+    let mut planned = plan_tree_diffs(
         &overlay,
         from_tree.as_ref(),
         &to_change.tree,
@@ -299,6 +300,9 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         options.find_renames,
         options.find_copies,
     )?;
+    if detail != DiffDetail::MetadataOnly {
+        super::promisor_hydrate::hydrate_planned_diffs(&repo, &overlay, &mut planned)?;
+    }
 
     if ctx.is_json() {
         if include_patch {
@@ -429,7 +433,8 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 #[allow(clippy::too_many_arguments)]
 fn launch_external_difftool(
-    store: &dyn ObjectStore,
+    repo: &Repo,
+    store: &ScanOverlayStore<'_>,
     from_tree: Option<&ObjectId>,
     to_tree: &ObjectId,
     include: &[Vec<u8>],
@@ -439,7 +444,7 @@ fn launch_external_difftool(
     tool: &str,
     env_template: Option<&str>,
 ) -> Result<(), CliError> {
-    let planned = plan_tree_diffs(
+    let mut planned = plan_tree_diffs(
         store,
         from_tree,
         to_tree,
@@ -448,6 +453,7 @@ fn launch_external_difftool(
         find_renames,
         find_copies,
     )?;
+    super::promisor_hydrate::hydrate_planned_diffs(repo, store, &mut planned)?;
     for item in &planned {
         let left_bytes = match &item.before {
             Some(entry) if is_regular_file(entry.kind) => read_file(store, &entry.target)?,

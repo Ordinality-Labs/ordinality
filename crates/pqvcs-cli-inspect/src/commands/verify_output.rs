@@ -36,6 +36,8 @@ pub struct ObjectKindCounts {
     pub git_syncs: u64,
     /// Decoded `GitLink` objects.
     pub git_links: u64,
+    /// Decoded `GitPromisorRef` objects.
+    pub git_promisor_refs: u64,
     /// Decoded `AgentChangeWarrant` objects.
     pub agent_change_warrants: u64,
 }
@@ -62,6 +64,9 @@ impl ObjectKindCounts {
                 }
                 Some(ObjectKind::GitSync) => counts.git_syncs = counts.git_syncs.saturating_add(1),
                 Some(ObjectKind::GitLink) => counts.git_links = counts.git_links.saturating_add(1),
+                Some(ObjectKind::GitPromisorRef) => {
+                    counts.git_promisor_refs = counts.git_promisor_refs.saturating_add(1);
+                }
                 Some(ObjectKind::AgentChangeWarrant) => {
                     counts.agent_change_warrants = counts.agent_change_warrants.saturating_add(1);
                 }
@@ -84,6 +89,11 @@ impl ObjectKindCounts {
             (self.git_commits, "git commit", "git commits"),
             (self.git_syncs, "git sync", "git syncs"),
             (self.git_links, "git link", "git links"),
+            (
+                self.git_promisor_refs,
+                "git promisor ref",
+                "git promisor refs",
+            ),
             (self.agent_change_warrants, "warrant", "warrants"),
         ];
         entries

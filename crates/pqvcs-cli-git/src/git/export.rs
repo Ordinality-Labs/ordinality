@@ -927,15 +927,10 @@ impl TreeBuilder<'_, '_> {
         let (Some(prev), Some(had)) = (parent_ord, parent) else {
             return Ok(None);
         };
-        if (prev.kind, &prev.target) != (entry.kind, &entry.target) || had.mode != mode(entry.kind)
-        {
-            return Ok(None);
-        }
-        if self.objects.exists(&had.id, GitObjectType::Blob)? {
-            Ok(Some(had.id.clone()))
-        } else {
-            Ok(None)
-        }
+        let same = (prev.kind, &prev.target) == (entry.kind, &entry.target)
+            && had.mode == mode(entry.kind)
+            && self.objects.exists(&had.id, GitObjectType::Blob)?;
+        Ok(same.then(|| had.id.clone()))
     }
 
     fn leaf(
@@ -946,6 +941,10 @@ impl TreeBuilder<'_, '_> {
         parent: Option<&GitTreeEntry>,
     ) -> BuildResult<LeafOutcome> {
         let store = self.objects.store;
+        let fmt = self.objects.cfg.object_format;
+        if let Some(id) = super::promisor::try_load_promisor_id_for_entry(store, entry, fmt)? {
+            return Ok(LeafOutcome::Ready(id));
+        }
         match entry.kind {
             EntryKind::File | EntryKind::Executable => {
                 let attrs = self.attrs.for_path(path)?;
