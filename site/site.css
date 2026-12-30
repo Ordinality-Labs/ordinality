@@ -663,7 +663,7 @@ p + .textlink { margin-top: .75rem }
   border-right: 1px solid var(--hairline);
 }
 .sandbox-label {
-  font: 600 .72rem/1.4 var(--font-mono);
+  font: 600 .75rem/1.4 var(--font-mono);
   letter-spacing: .1em;
   text-transform: uppercase;
   color: var(--ink-subtle);
@@ -691,7 +691,7 @@ p + .textlink { margin-top: .75rem }
 .history-head { display: flex; align-items: center; justify-content: space-between; gap: .75rem }
 .history-title { font-size: .92rem; font-weight: 600; color: var(--ink) }
 .history-badge {
-  font-size: .72rem;
+  font-size: .75rem;
   font-weight: 600;
   padding: .16rem .5rem;
   border-radius: var(--radius-sm);
@@ -774,7 +774,7 @@ p + .textlink { margin-top: .75rem }
   color: var(--ink-secondary);
 }
 .sandbox-lens-panel .lens-head {
-  font-size: .72rem;
+  font-size: .75rem;
   font-weight: 600;
   letter-spacing: .1em;
   text-transform: uppercase;
@@ -831,7 +831,7 @@ p + .textlink { margin-top: .75rem }
   border-bottom: 1px solid var(--hairline);
 }
 .try-status-pill {
-  font: 500 .72rem/1.2 var(--font-mono);
+  font: 500 .75rem/1.2 var(--font-mono);
   padding: .18rem .5rem;
   border-radius: var(--radius-sm);
   background: var(--surface-low);

@@ -37,7 +37,7 @@
 
 .agent-hunk-status-text {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--ink-muted);
 }
 
@@ -58,7 +58,7 @@
 
 .agent-watch-status {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--ink-muted);
 }
 
@@ -80,7 +80,7 @@
   border: 1px solid var(--border);
   border-radius: 3px;
   background: var(--surface-subtle);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
 }
 
 .agent-checkpoints-head {
@@ -110,7 +110,7 @@
 
 .agent-checkpoint-label {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--ink);
   min-width: 0;
   flex: 1 1 auto;
@@ -150,7 +150,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--ink);
 }
 
@@ -178,7 +178,7 @@
   justify-content: space-between;
   gap: 6px;
   margin-bottom: 4px;
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--ink-muted);
 }
 
@@ -229,7 +229,7 @@
 .rehearsal-plan-steps {
   margin: 6px 0 0;
   padding-left: 18px;
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -256,7 +256,7 @@
   padding: 2px 0;
   min-height: 24px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
   color: var(--ink);
   cursor: pointer;
@@ -282,7 +282,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   font-weight: 600;
   color: var(--ink-muted);
   text-transform: uppercase;
@@ -307,7 +307,7 @@
   border: 1px solid var(--border);
   border-radius: 3px;
   background: var(--surface-subtle);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .wc-ref-name {
@@ -342,7 +342,7 @@
   background: var(--surface);
   color: var(--ink);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .wc-ref-input:hover {
@@ -426,7 +426,7 @@
   border-radius: 3px;
   background: var(--surface-subtle);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--ink);
   white-space: pre-wrap;
   word-break: break-word;

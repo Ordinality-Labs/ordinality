@@ -344,7 +344,7 @@
                 '<span class="mono" style="font-size: 12px;">' +
                 escapeHtml(f.path) +
                 '</span>' +
-                '<span class="mono text-muted" style="font-size: 11px;">' +
+                '<span class="mono text-muted" style="font-size: var(--text-xs);">' +
                 escapeHtml(f.kind + ' (+' + f.added + ' -' + f.removed + ')') +
                 ' \u2192</span>' +
                 '</button>'
@@ -864,7 +864,7 @@
             '</strong> ' +
             escapeHtml(s.path) +
             '</span>' +
-            '<span class="mono text-muted" style="font-size: 11px;">' +
+            '<span class="mono text-muted" style="font-size: var(--text-xs);">' +
             escapeHtml(s.status) +
             ' \u2192</span>' +
             '</button>'
@@ -919,7 +919,7 @@
             (isFocused ? ' aria-current="true"' : '') +
             '>' +
             '<div class="evolog-head">' +
-            '<span class="mono" style="font-size: 11px; font-weight: 600;">' +
+            '<span class="mono" style="font-size: var(--text-xs); font-weight: 600;">' +
             escapeHtml(entry.revision) +
             '</span>' +
             '<span class="code-chip">' +
@@ -929,7 +929,7 @@
             '<div style="font-size: 12px; margin-bottom: 4px;">' +
             escapeHtml(entry.description) +
             '</div>' +
-            '<div class="mono text-muted" style="font-size: 11px; margin-bottom: 4px;">' +
+            '<div class="mono text-muted" style="font-size: var(--text-xs); margin-bottom: 4px;">' +
             escapeHtml(entry.signer + ' \u00b7 ' + entry.op_id) +
             '</div>' +
             '<div class="tag-list">' +

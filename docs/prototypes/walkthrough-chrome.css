@@ -47,7 +47,7 @@
   align-items: center;
   gap: 6px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
   letter-spacing: 0.02em;
   text-transform: uppercase;
@@ -96,7 +96,7 @@
 
 .ord-walkthrough-label {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
   color: var(--ink-muted);
   text-transform: uppercase;
@@ -313,7 +313,7 @@ main[tabindex="-1"]:focus-visible {
 
 .ord-brand-domain {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 500;
   color: var(--ink-muted);
 }
@@ -364,7 +364,7 @@ main[tabindex="-1"]:focus-visible {
   border: 1px solid var(--hairline);
   background: var(--canvas);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 500;
   color: var(--ink);
   white-space: nowrap;
@@ -457,7 +457,7 @@ main[tabindex="-1"]:focus-visible {
   border: 1px solid var(--hairline);
   background: var(--panel);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
   letter-spacing: 0.03em;
   color: var(--accent-hover);
@@ -595,7 +595,7 @@ main[tabindex="-1"]:focus-visible {
 
 .ord-btn-sm {
   padding: 5px 10px;
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .ord-btn.ord-text-cobalt {
@@ -765,7 +765,7 @@ main[tabindex="-1"]:focus-visible {
   background: var(--panel);
   color: var(--ink-secondary);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 500;
 }
 
@@ -815,7 +815,7 @@ main[tabindex="-1"]:focus-visible {
 
 .ord-copy-feedback {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   padding: 6px 16px;
   border-top: 1px solid var(--hairline);
   background: var(--canvas);
@@ -901,7 +901,7 @@ main[tabindex="-1"]:focus-visible {
   display: inline-flex;
   align-items: center;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--text-xs);
   line-height: 1.2;
   font-weight: 700;
   letter-spacing: 0.04em;

@@ -299,7 +299,7 @@
               <div class="resolved-header">
                 <div class="file-header-left">
                   <h2 class="section-label">RESOLVED OUTPUT PREVIEW</h2>
-                  <span class="mono text-muted" style="font-size: 11px;">(editable)</span>
+                  <span class="mono text-muted" style="font-size: var(--text-xs);">(editable)</span>
                 </div>
                 <div class="hunk-toolbar-actions" id="resolved-status-badges"></div>
               </div>
@@ -363,7 +363,7 @@
             <aside class="card" aria-label="Colocation Status">
               <div class="card-header">
                 <h2 class="panel-heading">Colocation Status</h2>
-                <span class="mono text-muted" style="font-size: 11px;">ord status</span>
+                <span class="mono text-muted" style="font-size: var(--text-xs);">ord status</span>
               </div>
               <div class="card-section">
                 <div class="sync-pill-row">
@@ -388,7 +388,7 @@
               <div class="card-section">
                 <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
                   <h3 class="section-label">REF MAPPINGS</h3>
-                  <span class="mono text-muted" style="font-size: 11px;" id="bridge-ref-count">2 active</span>
+                  <span class="mono text-muted" style="font-size: var(--text-xs);" id="bridge-ref-count">2 active</span>
                 </div>
                 <div id="bridge-ref-list"></div>
               </div>
@@ -415,7 +415,7 @@
                     <span class="badge" id="bridge-revisions-count">3 revisions</span>
                   </div>
                   <div id="bridge-filter-slot">
-                    <span class="mono text-muted" style="font-size: 11px;">ord git mapping</span>
+                    <span class="mono text-muted" style="font-size: var(--text-xs);">ord git mapping</span>
                   </div>
                 </div>
                 <div class="wb-2d-scroll" style="overflow-x: auto;">
@@ -440,7 +440,7 @@
               <section class="card" id="bridge-diff-card" aria-label="Unified Tree Diff">
                 <div class="card-header">
                   <h2 class="panel-heading">Unified Tree Diff</h2>
-                  <span class="mono text-muted" style="font-size: 11px;" id="bridge-diff-meta">ord diff · ord-change-7c1b</span>
+                  <span class="mono text-muted" style="font-size: var(--text-xs);" id="bridge-diff-meta">ord diff · ord-change-7c1b</span>
                 </div>
                 <div class="bridge-diff-tabs" id="bridge-diff-tabs" role="tablist" aria-label="Affected files in revision"></div>
                 <div class="bridge-diff-drift-banner" id="bridge-diff-drift-banner" hidden></div>
@@ -456,7 +456,7 @@
               <div class="card-header">
                 <div>
                   <h2 class="panel-heading">Ref &amp; Tree Inspector</h2>
-                  <div class="mono text-accent" style="font-size: 11px; margin-top: 2px;" id="inspector-subtitle">ord-change-7c1b (a4f9d21)</div>
+                  <div class="mono text-accent" style="font-size: var(--text-xs); margin-top: 2px;" id="inspector-subtitle">ord-change-7c1b (a4f9d21)</div>
                 </div>
                 <span class="badge badge-warn" id="inspector-badge">Parked</span>
               </div>
@@ -484,14 +484,14 @@
               <div class="card-section">
                 <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
                   <h3 class="section-label">AFFECTED FILE PATHS</h3>
-                  <span class="mono text-muted" style="font-size: 11px;" id="affected-files-count">2 files</span>
+                  <span class="mono text-muted" style="font-size: var(--text-xs);" id="affected-files-count">2 files</span>
                 </div>
                 <div id="affected-files-list"></div>
               </div>
               <div class="card-section">
                 <div class="card-header" style="padding: 0 0 6px; border-bottom: none;">
                   <h3 class="section-label" id="inspector-preview-label">CLI SYNC PREVIEW</h3>
-                  <span class="mono text-muted" style="font-size: 11px;">ord git sync</span>
+                  <span class="mono text-muted" style="font-size: var(--text-xs);">ord git sync</span>
                 </div>
                 <div class="dry-run-box">
                   <div class="dry-run-cmd" id="dry-run-cmd">$ ord git push --dry-run origin main</div>
@@ -571,7 +571,7 @@
             <aside class="card" aria-label="Diagnostic Proof Projection">
               <div class="card-header">
                 <h2 class="panel-heading">Diagnostic Projection</h2>
-                <span class="mono text-muted" style="font-size: 11px;">ord proof show --json</span>
+                <span class="mono text-muted" style="font-size: var(--text-xs);">ord proof show --json</span>
               </div>
               <div class="card-section">
                 <div class="diagnostic-banner" id="proof-diagnostic-banner">
@@ -926,7 +926,7 @@
                 </div>
               </div>
               <div class="card-footer">
-                <span class="mono" id="rehearsal-cap-summary" style="font-size: 11px;">Base: main · Cap: 12 / 64 MiB</span>
+                <span class="mono" id="rehearsal-cap-summary" style="font-size: var(--text-xs);">Base: main · Cap: 12 / 64 MiB</span>
               </div>
             </aside>
 
@@ -937,7 +937,7 @@
                   <h2 class="section-label">PAIRWISE REHEARSAL MATRIX</h2>
                   <span class="code-chip">ord rehearse pairs --json</span>
                 </div>
-                <span class="mono text-muted" id="rehearsal-matrix-dims" style="font-size: 11px;">3 × 3 active</span>
+                <span class="mono text-muted" id="rehearsal-matrix-dims" style="font-size: var(--text-xs);">3 × 3 active</span>
               </div>
               <div class="matrix-wrap wb-2d-scroll" tabindex="0" role="region" aria-label="Pairwise compatibility matrix grid">
                 <table class="matrix-table" id="rehearsal-matrix-table">
@@ -975,7 +975,7 @@
             <div class="cli-strip-head">
               <div class="file-header-left">
                 <h2 class="section-label">CLI COMMAND OUTPUT</h2>
-                <span class="mono text-accent" id="rehearsal-cli-cmd" style="font-size: 11px;">$ ord rehearse pairs --base main --json</span>
+                <span class="mono text-accent" id="rehearsal-cli-cmd" style="font-size: var(--text-xs);">$ ord rehearse pairs --base main --json</span>
               </div>
               <div class="cli-strip-actions">
                 <span class="mono badge badge-ok">exit 0</span>
@@ -997,7 +997,7 @@
             <aside class="card" aria-label="Agent Runs List">
               <div class="card-header">
                 <h2 class="panel-heading">Agent Runs</h2>
-                <span class="mono text-muted" style="font-size: 11px;">ord agent list</span>
+                <span class="mono text-muted" style="font-size: var(--text-xs);">ord agent list</span>
               </div>
               <div class="card-section">
                 <h3 class="section-label mb-2">FILTER BY STATUS</h3>
@@ -1042,7 +1042,7 @@
             <aside class="card" aria-label="Layered Agent Policy Inspector">
               <div class="card-header">
                 <h2 class="panel-heading">Effective Guardrails</h2>
-                <span class="mono text-muted" style="font-size: 11px;">ord agent policy</span>
+                <span class="mono text-muted" style="font-size: var(--text-xs);">ord agent policy</span>
               </div>
               <div class="card-section">
                 <div class="inline-controls" style="justify-content: space-between;">
@@ -1076,7 +1076,7 @@
             <aside class="card" aria-label="Signed Operation Log">
               <div class="card-header">
                 <h2 class="panel-heading">Operation Log</h2>
-                <span class="mono text-muted" style="font-size: 11px;">ord op log</span>
+                <span class="mono text-muted" style="font-size: var(--text-xs);">ord op log</span>
               </div>
               <ul class="queue-list" id="opdiff-op-list"></ul>
               <div class="card-section">
@@ -1118,7 +1118,7 @@
               <div class="card-header">
                 <div>
                   <h2 class="panel-heading">Change Evolution</h2>
-                  <span class="mono text-muted" style="font-size: 11px;">ord evolog --stat --json</span>
+                  <span class="mono text-muted" style="font-size: var(--text-xs);">ord evolog --stat --json</span>
                 </div>
                 <select id="evolog-rev-select" class="compact-select" aria-label="Evolution revision">
                   <option value="@">@ (working copy)</option>
@@ -1144,7 +1144,7 @@
             <aside class="card" aria-label="Local Signer Key Store">
               <div class="card-header">
                 <h2 class="panel-heading">Signer Keys</h2>
-                <span class="mono text-muted" style="font-size: 11px;">ord key list</span>
+                <span class="mono text-muted" style="font-size: var(--text-xs);">ord key list</span>
               </div>
               <div class="card-section">
                 <label class="checkbox-label">
@@ -1196,7 +1196,7 @@
               <div class="card-header">
                 <div>
                   <h2 class="panel-heading">Provenance</h2>
-                  <span class="mono text-muted" style="font-size: 11px;">ord provenance --format json</span>
+                  <span class="mono text-muted" style="font-size: var(--text-xs);">ord provenance --format json</span>
                 </div>
                 <select id="provenance-revset-select" class="compact-select" aria-label="Provenance revset">
                   <option value="main..@">main..@</option>
@@ -1257,7 +1257,7 @@
               <div class="card-header">
                 <div>
                   <h2 class="panel-heading">Policy Import</h2>
-                  <span class="mono text-muted" style="font-size: 11px;">ord hosted policy-import</span>
+                  <span class="mono text-muted" style="font-size: var(--text-xs);">ord hosted policy-import</span>
                 </div>
                 <select id="hosted-release-select" class="compact-select" aria-label="Signed policy release file">
                   <option value="policy-release-v4-draft.rec">policy-release-v4-draft.rec</option>

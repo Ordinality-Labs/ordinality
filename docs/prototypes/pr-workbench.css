@@ -157,7 +157,7 @@
   display: inline-block;
   padding: 1px 6px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   line-height: 16px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
@@ -179,7 +179,7 @@
 
 .pr-proof-tag {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--ink-muted);
 }
 
@@ -207,7 +207,7 @@
   display: block;
   margin-top: 2px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--ink-muted);
 }
 
@@ -305,13 +305,13 @@
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--ink-muted);
 }
 
 .pr-diff-lines {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   line-height: 20px;
   overflow-x: auto;
 }
@@ -372,7 +372,7 @@
   padding: 1px 8px;
   flex-shrink: 0;
   font-family: var(--font-sans);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 500;
   color: var(--ink-secondary);
   background: var(--panel);
@@ -452,7 +452,7 @@
   justify-content: space-between;
   gap: 8px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--ink-muted);
   margin-bottom: 2px;
 }
@@ -462,7 +462,7 @@
   border-top: 1px solid var(--border);
   background: var(--surface);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--ink);
   display: flex;
   align-items: center;
@@ -510,7 +510,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--cobalt);
   word-break: break-all;
 }
@@ -533,7 +533,7 @@
 }
 
 .pr-output-status {
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--cobalt);
   font-weight: 500;
 }
@@ -550,7 +550,7 @@
   min-height: var(--target-size-min, 24px);
   padding: 2px 8px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--ink);
   background: var(--panel);
   border: 1px solid var(--control-border);
@@ -562,7 +562,7 @@
   padding: 10px 14px;
   background: var(--surface);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   line-height: 18px;
   color: var(--ink);
   overflow-x: auto;
@@ -594,7 +594,7 @@
 
 .hunk-patch-summary {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--ink-secondary);
 }
 
@@ -609,7 +609,7 @@
   min-height: var(--target-size-min, 24px);
   padding: 3px 8px;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   font-weight: 500;
   color: var(--ink);
   background: var(--panel);
@@ -641,7 +641,7 @@
   align-items: center;
   padding: 1px 6px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   line-height: 16px;
   font-weight: 500;
   background: var(--cobalt-tint);
@@ -671,7 +671,7 @@
   min-height: var(--target-size-min, 24px);
   padding: 2px 8px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 500;
   color: var(--ink);
   background: var(--panel);
@@ -764,7 +764,7 @@
 
 .doctor-drawer-actions .doctor-cmd-btn {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
 }
 
 .doctor-secondary-actions {
@@ -774,7 +774,7 @@
 }
 
 .doctor-secondary-actions .doctor-cmd-btn {
-  font-size: 11px;
+  font-size: var(--text-xs);
   white-space: nowrap;
 }
 
@@ -828,7 +828,7 @@
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   line-height: 1.45;
   color: var(--ink-secondary);
   white-space: pre-wrap;
@@ -843,7 +843,7 @@
   gap: 5px;
   min-height: var(--target-size-min, 24px);
   font-family: var(--font-sans);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--ink-secondary);
   cursor: pointer;
   margin-right: 4px;

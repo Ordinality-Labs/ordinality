@@ -118,7 +118,7 @@
               trustBadge +
               '</div>' +
               '<div class="evolog-head key-row-foot" style="margin-bottom: 0;">' +
-              '<span class="mono text-muted" style="font-size: 11px;">' +
+              '<span class="mono text-muted" style="font-size: var(--text-xs);">' +
               escapeHtml(k.short_id) +
               '...</span>' +
               '<div class="key-row-actions">' +
@@ -654,7 +654,7 @@
           (retIdx >= retSteps.length - 1 ? ' disabled' : '') +
           '>+</button>' +
           '</div>' +
-          '<span class="mono text-muted" style="font-size: 11px;">exp ' +
+          '<span class="mono text-muted" style="font-size: var(--text-xs);">exp ' +
           preset.cancellation_export_days +
           'd</span>' +
           '<div class="inline-stepper">' +

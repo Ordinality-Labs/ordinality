@@ -69,7 +69,7 @@
         '<aside class="card" aria-label="Pull requests list">' +
           '<div class="card-header">' +
             '<div><h2 class="panel-heading" id="pr-list-heading">Pull Requests</h2><span class="pr-repo-subtitle" id="pr-repo-subtitle">my-team/app-repo</span></div>' +
-            '<span class="mono text-muted" style="font-size: 11px;">ord pr list</span>' +
+            '<span class="mono text-muted" style="font-size: var(--text-xs);">ord pr list</span>' +
           '</div>' +
           '<div class="card-section"><div class="pr-forge-toggle" role="group" aria-label="Forge selector">' +
             '<button type="button" class="pr-forge-btn" id="pr-forge-github-btn" aria-pressed="true">GitHub (gh)</button>' +
@@ -108,9 +108,9 @@
           '</div></section>' +
           '<section class="card" aria-label="Pull request diff and proof bundle">' +
             '<div class="card-header">' +
-              '<h2 class="panel-heading mono" id="pr-diff-file" style="font-size: 12.5px;">M src/auth/token.rs</h2>' +
+              '<h2 class="panel-heading mono" id="pr-diff-file" style="font-size: var(--text-h2);">M src/auth/token.rs</h2>' +
               '<div class="pr-diff-header-meta">' +
-                '<span class="mono text-muted" id="pr-diff-stat" style="font-size: 11px;">+12 -4</span>' +
+                '<span class="mono text-muted" id="pr-diff-stat" style="font-size: var(--text-xs);">+12 -4</span>' +
                 '<button type="button" class="btn btn-xs" id="pr-raw-diff-btn">Raw Diff</button>' +
               '</div>' +
             '</div>' +
@@ -120,7 +120,7 @@
           '</section>' +
         '</div>' +
         '<aside class="card" aria-label="PR actions and stack inspector">' +
-          '<div class="card-header"><h2 class="panel-heading" id="pr-actions-heading">PR Actions &amp; Stack</h2><span class="mono text-muted" style="font-size: 11px;">ord pr create</span></div>' +
+          '<div class="card-header"><h2 class="panel-heading" id="pr-actions-heading">PR Actions &amp; Stack</h2><span class="mono text-muted" style="font-size: var(--text-xs);">ord pr create</span></div>' +
           '<div class="card-section"><h3 class="section-label" id="pr-create-stack-heading">CREATE STACKED PR</h3><div class="pr-option-list">' +
             '<label class="pr-option-label"><input type="checkbox" id="pr-opt-stack" checked><span>--stack</span></label>' +
             '<label class="pr-option-label"><input type="checkbox" id="pr-opt-attach-proof" checked><span id="pr-attach-proof-label">--attach-proof (pcc_8f2a9c41.ocp)</span></label>' +

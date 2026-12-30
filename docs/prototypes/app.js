@@ -1440,7 +1440,7 @@
         });
     } else {
       filterSlot.innerHTML =
-        '<span class="mono text-muted" style="font-size: 11px;">ord git mapping</span>';
+        '<span class="mono text-muted" style="font-size: var(--text-xs);">ord git mapping</span>';
     }
 
     var tbody = document.getElementById('bridge-revisions-tbody');
@@ -1650,14 +1650,14 @@
             String(isActive) +
             '">' +
             '<span class="file-header-left" style="gap: 6px;">' +
-            '<span class="mono text-accent" style="font-size: 11px; font-weight: 600;">' +
+            '<span class="mono text-accent" style="font-size: var(--text-xs); font-weight: 600;">' +
             escapeHtml(f.status) +
             '</span>' +
             '<span class="mono" style="font-size: 12px;">' +
             escapeHtml(f.path) +
             '</span>' +
             '</span>' +
-            '<span class="mono text-muted" style="font-size: 11px;">' +
+            '<span class="mono text-muted" style="font-size: var(--text-xs);">' +
             escapeHtml(f.delta) +
             '</span>' +
             '</button>'
@@ -3222,7 +3222,7 @@
           '<span class="mono" style="font-size: 12px; font-weight: 600;">' +
           escapeHtml(c0.path) +
           '</span> ' +
-          '<span class="mono text-muted" style="font-size: 11px;">line ' +
+          '<span class="mono text-muted" style="font-size: var(--text-xs);">line ' +
           escapeHtml(c0.line) +
           ' \u2192</span>' +
           '</button>' +
