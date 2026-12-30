@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'scripts/automation/ruleset_sync.py'
+      - 'scripts/automation/ruleset_drift_issue.py'
       - '.github/workflows/ruleset-drift.yml'
       - '.mergify.yml'
       - '.github/workflows/check.yml'
@@ -34,7 +35,19 @@ jobs:
         id: verify-ruleset
         env:
           RULESET_AUDIT_TOKEN: ${{ secrets.RULESET_AUDIT_TOKEN }}
-        run: python3 scripts/automation/ruleset_sync.py --verify --token-env RULESET_AUDIT_TOKEN
+        run: |
+          python3 scripts/automation/ruleset_sync.py \
+            --verify \
+            --token-env RULESET_AUDIT_TOKEN \
+            --json-report ruleset-audit-result/audit-result.json
+      - name: Upload read-only ruleset drift JSON report
+        if: always() && hashFiles('ruleset-audit-result/audit-result.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ruleset-drift-audit-result
+          path: ruleset-audit-result/audit-result.json
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Write remediation summary on failure
         if: failure() && steps.verify-ruleset.outcome == 'failure'
         run: |
@@ -47,3 +60,33 @@ jobs:
             echo "1. Ensure the protected \`ruleset-remediation\` GitHub Environment and environment-scoped \`RULESET_SYNC_TOKEN\` secret are configured per [\`docs/github-storefront-and-branch-hygiene.md\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/docs/github-storefront-and-branch-hygiene.md#one-time-ruleset-remediation-environment-setup)."
             echo "2. Dispatch **Actions -> Ruleset Sync Remediation** (\`.github/workflows/ruleset-sync.yml\`) with \`apply: true\`, review the \`ruleset-sync-dry-run-plan\` artifact, and approve the \`ruleset-remediation\` environment gate."
           } >> "${GITHUB_STEP_SUMMARY}"
+
+  drift-alert:
+    name: Reconcile deduplicated ruleset drift tracking issue
+    needs: ruleset-drift
+    if: always() && (needs.ruleset-drift.result == 'success' || needs.ruleset-drift.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download ruleset drift audit JSON report
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ruleset-drift-audit-result
+          path: ruleset-audit-result
+      - name: Create, update, or close deduplicated tracking issue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/automation/ruleset_drift_issue.py \
+            --audit-json ruleset-audit-result/audit-result.json \
+            --allow-missing \
+            --repo "${GITHUB_REPOSITORY}" \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --step-summary "${GITHUB_STEP_SUMMARY}"

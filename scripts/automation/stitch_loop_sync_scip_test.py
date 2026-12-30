@@ -307,3 +307,85 @@ class StitchLoopSyncScipTest(unittest.TestCase):
                 for missing_var in expected_missing:
                     self.assertIn(missing_var, summary_text, f"{label}: {summary_text}")
                     self.assertIn(missing_var, proc.stdout, f"{label}: {proc.stdout}")
+
+    def test_scip_index_workflow_parallelizes_with_caches_push_filters_and_scoped_permissions(self) -> None:
+        wf_text = (ROOT / ".github" / "workflows" / "spannercg-scip-index.yml").read_text(encoding="utf-8")
+        self.assertNotIn("npx --yes", wf_text)
+        for expected in (
+            "paths:",
+            "'Cargo.toml'",
+            "'Cargo.lock'",
+            "'crates/**'",
+            "'sidecars/**'",
+            "'scripts/**'",
+            "'editors/vscode/**'",
+            "'rust-toolchain.toml'",
+            "'.spannercgignore'",
+            "'spannercg.json'",
+            "'.github/workflows/spannercg-scip-index.yml'",
+            "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0",
+            "scip-cargo-target-${{ matrix.target }}-",
+            "~/.cache/scip-python-cli",
+            "~/.cache/scip-typescript-cli",
+            "~/.cache/spannercg-cli",
+            "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",
+            "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2",
+            "retention-days: 1",
+            "pattern: scip-*",
+            "merge-multiple: true",
+            "needs: [gate, index_rust, index_python, index_typescript]",
+        ):
+            self.assertIn(expected, wf_text)
+        self.assertEqual(wf_text.count("id-token: write"), 1)
+
+    def test_scip_index_workflow_cancels_push_indexing_and_protects_publish(self) -> None:
+        try:
+            from scripts.automation.test_workflow_concurrency import (
+                eval_cancel_in_progress,
+                eval_group,
+                extract_concurrency_configs,
+            )
+        except ModuleNotFoundError:
+            from test_workflow_concurrency import (
+                eval_cancel_in_progress,
+                eval_group,
+                extract_concurrency_configs,
+            )
+        text = (ROOT / ".github" / "workflows" / "spannercg-scip-index.yml").read_text(encoding="utf-8")
+        configs = {c.scope: c for c in extract_concurrency_configs(text)}
+        self.assertNotIn("workflow", configs)
+        for job_name in ("index_rust", "index_python", "index_typescript", "publish"):
+            self.assertIn(f"job:{job_name}", configs)
+
+        push_a = {
+            "github.event_name": "push",
+            "github.ref": "refs/heads/main",
+            "github.run_id": "6001",
+            "matrix.target": "rust-root",
+        }
+        push_b = {**push_a, "github.run_id": "6002"}
+        push_other_target = {**push_a, "matrix.target": "rust-ord-mcp"}
+
+        for job_name in ("index_rust", "index_python", "index_typescript"):
+            cfg = configs[f"job:{job_name}"]
+            with self.subTest(job=job_name):
+                self.assertTrue(eval_cancel_in_progress(cfg.cancel_in_progress, push_a))
+                self.assertEqual(eval_group(cfg.group, push_a), eval_group(cfg.group, push_b))
+                for non_push in ("schedule", "workflow_dispatch"):
+                    ev_a = {**push_a, "github.event_name": non_push, "github.run_id": "6010"}
+                    ev_b = {**push_a, "github.event_name": non_push, "github.run_id": "6011"}
+                    self.assertFalse(eval_cancel_in_progress(cfg.cancel_in_progress, ev_a))
+                    self.assertNotEqual(eval_group(cfg.group, ev_a), eval_group(cfg.group, push_a))
+                    self.assertNotEqual(eval_group(cfg.group, ev_a), eval_group(cfg.group, ev_b))
+
+        rust_cfg = configs["job:index_rust"]
+        self.assertNotEqual(
+            eval_group(rust_cfg.group, push_a),
+            eval_group(rust_cfg.group, push_other_target),
+        )
+
+        pub_cfg = configs["job:publish"]
+        for event_name in ("push", "schedule", "workflow_dispatch"):
+            ev = {**push_a, "github.event_name": event_name}
+            self.assertFalse(eval_cancel_in_progress(pub_cfg.cancel_in_progress, ev))
+            self.assertEqual(eval_group(pub_cfg.group, ev), "spannercg-scip-publish-refs/heads/main")
