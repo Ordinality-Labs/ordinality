@@ -8,10 +8,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli::keys::Signer;
-use pqvcs_cli::ops::{record, OpIndex};
+use pqvcs_cli::ops::{record, OpIndex, PendingOp};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::build_tree;
-use pqvcs_cli::wc::checkout::{begin, checkout};
+use pqvcs_cli::wc::checkout::{execute_transaction, CheckoutTx};
 use pqvcs_cli::wc::state::Entry;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
@@ -422,71 +422,65 @@ fn blob(store: &dyn ObjectStore, hash: HashAlgorithm, bytes: &[u8]) -> ObjectId 
     store_file(store, hash, bytes, &ChunkerParams::default()).unwrap()
 }
 
-fn current_tree(repo: &Repo, idx: &OpIndex) -> ObjectId {
-    let store = repo.store();
-    let view = View::decode(&store.get(idx.current_view().unwrap()).unwrap()).unwrap();
-    Change::decode(&store.get(&view.working_copy).unwrap())
-        .unwrap()
-        .tree
-}
-
-fn record_change_view(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &Signer,
-    t: u64,
+fn stage_change_view(
+    store: &dyn ObjectStore,
     predecessors: Vec<ObjectId>,
-    tree: Option<ObjectId>,
-) -> ObjectId {
-    let (rev, view) = repo
-        .with_store_batch(|batch| {
-            let tree = match tree {
-                Some(tree) => tree,
-                None => batch.put(&Tree::empty().encode()?)?,
-            };
-            let change = Change {
-                id: ChangeId::random()?,
-                parents: vec![],
-                predecessors,
-                tree,
-                description: vec![],
-                time: 0,
-            };
-            let rev = batch.put(&change.encode()?)?;
-            let view = View::new(rev.clone(), vec![])?;
-            batch.put(&view.encode()?)?;
-            Ok((rev, view))
-        })
-        .unwrap();
-    record(
-        repo,
-        idx,
-        signer,
-        t,
-        &view,
-        std::slice::from_ref(&rev),
-        None,
-    )
-    .unwrap();
-    rev
-}
-
-fn record_view(f: &mut Fixture<'_>, tree: ObjectId, t: u64) -> ObjectId {
-    let previous = View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap())
-        .unwrap()
-        .working_copy;
-    record_change_view(&f.repo, &mut f.idx, f.signer, t, vec![previous], Some(tree))
+    tree: ObjectId,
+) -> (ObjectId, View) {
+    let change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: vec![],
+        predecessors,
+        tree,
+        description: vec![],
+        time: 0,
+    };
+    let rev = store.put(&change.encode().unwrap()).unwrap();
+    let view = View::new(rev.clone(), vec![]).unwrap();
+    store.put(&view.encode().unwrap()).unwrap();
+    (rev, view)
 }
 
 fn init(repo: &Repo, idx: &mut OpIndex, signer: &Signer) {
-    record_change_view(repo, idx, signer, op_type::INIT, vec![], None);
+    let (rev, view) = repo
+        .with_store_batch(|batch| {
+            let tree = batch.put(&Tree::empty().encode()?)?;
+            Ok(stage_change_view(batch, vec![], tree))
+        })
+        .unwrap();
+    record(repo, idx, signer, op_type::INIT, &view, &[rev], None).unwrap();
 }
 
 fn checkout_to(f: &mut Fixture<'_>, to: &ObjectId) {
-    let from = current_tree(&f.repo, &f.idx);
-    begin(&f.repo, &from, to).unwrap();
-    record_view(f, to.clone(), op_type::RESTORE);
-    checkout(&f.repo, &mut f.idx, f.signer, &from, to).unwrap();
+    let store = f.repo.store();
+    let prev = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap())
+        .unwrap()
+        .working_copy;
+    let from = Change::decode(&store.get(&prev).unwrap()).unwrap().tree;
+    let batch = store.batch();
+    let (rev, view) = stage_change_view(&batch, vec![prev], to.clone());
+    let op = PendingOp {
+        op_type: op_type::RESTORE,
+        view: &view,
+        created: std::slice::from_ref(&rev),
+        second_input: None,
+    };
+    execute_transaction(
+        &f.repo,
+        &mut f.idx,
+        f.signer,
+        CheckoutTx {
+            from: &from,
+            to,
+            ops: std::slice::from_ref(&op),
+            batch: Some(batch),
+            wc_state: None,
+            cached_trees: None,
+            head_transition: None,
+            skip_checkout: false,
+        },
+    )
+    .unwrap();
 }
 
 fn path_bytes(path: &Path) -> Vec<u8> {

@@ -573,3 +573,126 @@ fn missing_prerequisite_base_refuses_import_before_writing() {
         "failed import with missing base must not write any object, op, or receipt to .ord/"
     );
 }
+
+#[test]
+fn refless_multi_tip_bundle_imports_without_branch() {
+    use pqvcs_kernel::hash::ObjectId;
+    use pqvcs_kernel::store::ObjectStore;
+
+    let (alice, bob) = setup_pair_with_shared_base("bundle-multitip-refless");
+
+    ok(alice.run_in_process(["branch", "create", "tip-a", "-r", "main"]));
+    ok(alice.run_in_process(["switch", "tip-a"]));
+    fs::write(alice.work().join("a.txt"), "branch a\n").unwrap();
+    ok(alice.run_in_process(["save", "-m", "commit a"]));
+    let rev_a = extract_json_str(
+        &stdout(&ok(alice.run_in_process(["show", "tip-a", "--json"]))),
+        "revision",
+    );
+
+    ok(alice.run_in_process(["branch", "create", "tip-b", "-r", "main"]));
+    ok(alice.run_in_process(["switch", "tip-b"]));
+    fs::write(alice.work().join("b.txt"), "branch b\n").unwrap();
+    ok(alice.run_in_process(["save", "-m", "commit b"]));
+    let rev_b = extract_json_str(
+        &stdout(&ok(alice.run_in_process(["show", "tip-b", "--json"]))),
+        "revision",
+    );
+
+    let bundle_path = alice.dir().join("multitip-norefs.ordb");
+    ok(alice.run_in_process([
+        "bundle",
+        "create",
+        "main..tip-a | main..tip-b",
+        "--no-refs",
+        "-o",
+        bundle_path.to_str().unwrap(),
+    ]));
+
+    let manifest_path = alice.dir().join("alice-signers.txt");
+    ok(alice.run_in_process([
+        "key",
+        "export-manifest",
+        "--output",
+        manifest_path.to_str().unwrap(),
+    ]));
+    ok(bob.run_in_process(["key", "import", "--yes", manifest_path.to_str().unwrap()]));
+
+    let import_json = stdout(&ok(bob.run_in_process([
+        "bundle",
+        "import",
+        bundle_path.to_str().unwrap(),
+        "--json",
+    ])));
+    assert!(
+        import_json.contains("\"tip\":null")
+            && import_json.contains("\"change_id\":null")
+            && import_json.contains(&rev_a)
+            && import_json.contains(&rev_b)
+            && import_json.contains("\"revisions\":2"),
+        "expected tip:null with both tips populated in JSON: {import_json}"
+    );
+
+    with_write_repo(&bob, |repo, _, _| {
+        let id_a = ObjectId::parse(&rev_a).unwrap();
+        let id_b = ObjectId::parse(&rev_b).unwrap();
+        assert!(repo.store().contains(&id_a).unwrap(), "missing {rev_a}");
+        assert!(repo.store().contains(&id_b).unwrap(), "missing {rev_b}");
+    });
+    ok(bob.run_in_process(["verify"]));
+}
+
+#[test]
+fn bundle_create_unexpected_object_kind_uses_lowercase_display_label() {
+    use pqvcs_kernel::history::{Change, ChangeId};
+    use pqvcs_kernel::store::ObjectStore;
+
+    let alice = OrdHarness::new("bundle-create-bad-kind");
+    ok(alice.run_in_process(["init", "--no-git"]));
+    fs::write(alice.work().join("base.txt"), "base\n").unwrap();
+    ok(alice.run_in_process(["save", "-m", "base"]));
+
+    // Synthesize a Change whose `tree` field points to the current `View` object
+    // (an unexpected kind during revision closure traversal in `bundle create`).
+    let bad_rev_str = with_write_repo(&alice, |repo, idx, device| {
+        let view_id = idx.current_view().unwrap().clone();
+        let view_bytes = repo.store().get(&view_id).unwrap();
+        let view = pqvcs_kernel::history::View::decode(&view_bytes).unwrap();
+        let bad_change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![],
+            predecessors: vec![],
+            tree: view_id,
+            description: b"bad tree pointing to view".to_vec(),
+            time: 1_700_000_000_000,
+        };
+        let bad_change_id = repo.store().put(&bad_change.encode().unwrap()).unwrap();
+        record(
+            repo,
+            idx,
+            device,
+            op_type::SNAPSHOT,
+            &view,
+            std::slice::from_ref(&bad_change_id),
+            None,
+        )
+        .unwrap();
+        bad_change_id.render()
+    });
+
+    let bundle_path = alice.dir().join("bad-kind.ordb");
+    let res = alice.run_in_process([
+        "bundle",
+        "create",
+        &bad_rev_str,
+        "-o",
+        bundle_path.to_str().unwrap(),
+    ]);
+    assert!(!res.status.success(), "expected bundle create to fail");
+    let err = stderr(&res);
+    assert!(
+        err.contains("unexpected object kind view reachable from revision closure")
+            && !err.contains("View"),
+        "expected lowercase 'view' label without Debug 'View', got: {err}"
+    );
+}
