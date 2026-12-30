@@ -303,7 +303,7 @@ class CiScopeMacosContractsMixin:
         for forbidden in (
             "actions/download-artifact",
             "target/debug/pqvcs-sign",
-            "target/debug/ord",
+            "cp target/debug/ord",
             "${{ runner.temp }}/pqvcs-sign",
             "${{ runner.temp }}/ord",
             "Restore Homebrew Bash 4+ cache",
@@ -318,6 +318,11 @@ class CiScopeMacosContractsMixin:
             'cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-sign --features https-transport --lib --test integration >> "$CARGO_ACTIVE_UNITS_FILE"',
         ):
             self.assertNotIn(forbidden, macos_build_body)
+        self.assertEqual(macos_build_body.count("target/debug/ord"), 1)
+        self.assertIn(
+            "name: macos-ord-binary\n          path: target/debug/ord\n",
+            macos_build_body,
+        )
         upload_shared_step = macos_build_body[
             macos_build_body.index("- name: Upload macOS nextest archive"):
             macos_build_body.index("- name: Prune stale target artifacts")
