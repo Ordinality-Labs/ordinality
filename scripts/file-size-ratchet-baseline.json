@@ -347,7 +347,6 @@
     "scripts/validate_artifact_schemas.py": 840,
     "sidecars/ord-tui/src/app_modal_worker.rs": 850,
     "sidecars/ord-tui/src/app_remote.rs": 873,
-    "sidecars/ord-tui/src/client.rs": 895,
     "sidecars/ord-tui/src/model.rs": 896,
     "sidecars/ord-tui/src/ui_views.rs": 823
   },
@@ -474,7 +473,7 @@
     "crates/pqvcs-cli/tests/integration/prop_git_import.rs": 1245,
     "crates/pqvcs-cli/tests/integration/prop_git_index.rs": 807,
     "crates/pqvcs-cli/tests/integration/prop_git_no_panic.rs": 841,
-    "crates/pqvcs-cli/tests/integration/prop_git_smudge.rs": 987,
+    "crates/pqvcs-cli/tests/integration/prop_git_smudge.rs": 977,
     "crates/pqvcs-cli/tests/integration/prop_git_verify.rs": 996,
     "crates/pqvcs-cli/tests/integration/prop_no_escape.rs": 984,
     "crates/pqvcs-cli/tests/integration/prop_roundtrip.rs": 1000,
