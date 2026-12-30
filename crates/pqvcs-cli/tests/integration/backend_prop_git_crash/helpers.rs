@@ -2,18 +2,23 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::ErrorKind;
-use std::path::Path;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
 
+use pqvcs_cli::git::config::{parse_cache, render_cache, Cache, FileKey, GitConfig};
 use pqvcs_cli::git::index::dirc::{
     compute_staged_tree, parse_dirc, serialize_dirc, DircEntry, DircEntryRef, StatFields,
 };
-use pqvcs_cli::git::objects::{commit_body, tree_body, GitTreeEntry, LooseWriter, NewCommit};
-use pqvcs_cli_test_support::git::git_ok;
-use pqvcs_cli_test_support::OrdHarness;
+use pqvcs_cli::git::objects::zlib::write_stored_zlib_unbuffered;
+use pqvcs_cli::git::objects::{commit_body, tree_body, GitTreeEntry, NewCommit};
+use pqvcs_cli::keys::Signer;
+use pqvcs_cli_test_support::git::{git_ok, RepoTemplate};
+use pqvcs_cli_test_support::{self as common, OrdHarness};
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::git::{GitId, GitObjectType, ObjectFormat};
+use pqvcs_kernel::crypto::{default_composite_algorithm, Profile};
+use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
 use pqvcs_kernel::history::ChangeId;
+use pqvcs_keystore::{device_entry_name, KeyStore};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -33,6 +38,28 @@ fn read_optional_bytes(path: &Path) -> Option<Vec<u8>> {
     }
 }
 
+pub(super) fn write_loose_object_unsynced(
+    objects_dir: &Path,
+    format: ObjectFormat,
+    ty: GitObjectType,
+    body: &[u8],
+) -> io::Result<GitId> {
+    let id = git_object_id(format, ty, body);
+    let hex_id = hex::encode(id.bytes());
+    let (shard, name) = hex_id.split_at(2);
+    let shard_dir = objects_dir.join(shard);
+    let target = shard_dir.join(name);
+    if target.metadata().is_ok_and(|meta| meta.len() > 0) {
+        return Ok(id);
+    }
+    fs::create_dir_all(&shard_dir)?;
+    let header = format!("{} {}\0", ty.as_str(), body.len());
+    let mut encoded = Vec::new();
+    write_stored_zlib_unbuffered(&mut encoded, header.as_bytes(), body)?;
+    fs::write(&target, &encoded)?;
+    Ok(id)
+}
+
 pub(super) fn stage_rescue_input(ord: &OrdHarness, seed: u64) -> StagedInput {
     // A staged tree that is neither HEAD nor the ord working copy. It must
     // survive as a rescue if export resets the index, or remain staged when
@@ -42,9 +69,13 @@ pub(super) fn stage_rescue_input(ord: &OrdHarness, seed: u64) -> StagedInput {
     let path_text = std::str::from_utf8(&path).unwrap();
     fs::write(ord.work().join(path_text), &bytes).unwrap();
 
-    let writer = LooseWriter::new(ord.work().join(".git/objects"), FORMAT);
-    let blob_id = writer.write(GitObjectType::Blob, &bytes).unwrap();
-    writer.flush().unwrap();
+    let blob_id = write_loose_object_unsynced(
+        &ord.work().join(".git/objects"),
+        FORMAT,
+        GitObjectType::Blob,
+        &bytes,
+    )
+    .unwrap();
 
     let index_path = ord.work().join(".git/index");
     let updated = match read_optional_bytes(&index_path) {
@@ -96,10 +127,10 @@ struct IndexTreeNode {
     dirs: BTreeMap<Vec<u8>, IndexTreeNode>,
 }
 
-fn write_tree_node(node: IndexTreeNode, writer: &LooseWriter) -> Option<GitId> {
+fn write_tree_node(node: IndexTreeNode, objects_dir: &Path) -> Option<GitId> {
     let mut entries = node.files;
     for (name, child) in node.dirs {
-        let id = write_tree_node(child, writer)?;
+        let id = write_tree_node(child, objects_dir)?;
         entries.push(GitTreeEntry {
             mode: 0o040000,
             name,
@@ -107,12 +138,12 @@ fn write_tree_node(node: IndexTreeNode, writer: &LooseWriter) -> Option<GitId> {
         });
     }
     let body = tree_body(&entries).ok()?;
-    writer.write(GitObjectType::Tree, &body).ok()
+    write_loose_object_unsynced(objects_dir, FORMAT, GitObjectType::Tree, &body).ok()
 }
 
-fn write_index_tree(entries: &[DircEntryRef<'_>], writer: &LooseWriter) -> Option<GitId> {
+fn write_index_tree(entries: &[DircEntryRef<'_>], objects_dir: &Path) -> Option<GitId> {
     if entries.is_empty() {
-        return writer.write(GitObjectType::Tree, &[]).ok();
+        return write_loose_object_unsynced(objects_dir, FORMAT, GitObjectType::Tree, &[]).ok();
     }
     let mut root = IndexTreeNode::default();
     for entry in entries {
@@ -135,7 +166,7 @@ fn write_index_tree(entries: &[DircEntryRef<'_>], writer: &LooseWriter) -> Optio
             id,
         });
     }
-    write_tree_node(root, writer)
+    write_tree_node(root, objects_dir)
 }
 
 pub(super) fn commit_interference_in_process(ord: &OrdHarness, seed: u64) -> Option<()> {
@@ -174,10 +205,10 @@ pub(super) fn commit_interference_in_process(ord: &OrdHarness, seed: u64) -> Opt
         }
     };
 
-    let writer = LooseWriter::new(git_dir.join("objects"), FORMAT);
+    let objects_dir = git_dir.join("objects");
     let tree = match parsed.as_ref() {
-        None => writer.write(GitObjectType::Tree, &[]).ok()?,
-        Some(parsed) => write_index_tree(&parsed.entries, &writer)?,
+        None => write_loose_object_unsynced(&objects_dir, FORMAT, GitObjectType::Tree, &[]).ok()?,
+        Some(parsed) => write_index_tree(&parsed.entries, &objects_dir)?,
     };
     let commit_bytes = commit_body(&NewCommit {
         tree,
@@ -191,8 +222,9 @@ pub(super) fn commit_interference_in_process(ord: &OrdHarness, seed: u64) -> Opt
         ord_agent_run: None,
     })
     .ok()?;
-    let commit_id = writer.write(GitObjectType::Commit, &commit_bytes).ok()?;
-    writer.flush().ok()?;
+    let commit_id =
+        write_loose_object_unsynced(&objects_dir, FORMAT, GitObjectType::Commit, &commit_bytes)
+            .ok()?;
     if let Some(parent) = target_path.parent() {
         fs::create_dir_all(parent).ok()?;
     }
@@ -247,4 +279,66 @@ pub(super) fn assert_staged_input_preserved(
         still_staged,
         "seed {seed:#x}: staged bytes were neither rescued nor left in Git's index; index entry {index_entry:?}"
     );
+}
+
+pub(super) fn encode_git_config(config: &GitConfig) -> Vec<u8> {
+    let cache = Cache {
+        version: (0, 0, 0),
+        binary: FileKey {
+            path: PathBuf::from("git"),
+            size: 0,
+            mtime_ns: 0,
+        },
+        git_dir: PathBuf::from(".git"),
+        files: Vec::new(),
+        candidates: Vec::new(),
+        home: None,
+        xdg_config_home: None,
+        git_config_nosystem: None,
+        userprofile: None,
+        ord_git: None,
+        path: None,
+        pathext: None,
+        msystem: None,
+        config: config.clone(),
+    };
+    render_cache(&cache).into_bytes()
+}
+
+pub(super) fn decode_git_config(bytes: &[u8]) -> GitConfig {
+    parse_cache(bytes)
+        .expect("cached crash template GitConfig metadata should parse")
+        .config
+}
+
+pub(super) struct CrashTemplate {
+    pub(super) template: RepoTemplate,
+    pub(super) signer: Signer,
+    pub(super) git_config: GitConfig,
+}
+
+pub(super) fn build_cached_crash_template(
+    init: impl FnOnce(&OrdHarness, &Signer) -> GitConfig,
+) -> CrashTemplate {
+    let entry = device_entry_name(default_composite_algorithm());
+    let (template, git_config) = RepoTemplate::cached_with_metadata(
+        "backend-prop-git-crash",
+        |ord| {
+            let (key, _) = common::key_store(ord)
+                .load_or_create_key_pair(entry, Profile::Default)
+                .expect("create cached crash template device key");
+            init(ord, &Signer::Device(key))
+        },
+        encode_git_config,
+        decode_git_config,
+    );
+    let key = KeyStore::file(template.key_dir())
+        .load_key_pair(entry)
+        .expect("read cached crash template device key")
+        .expect("cached crash template device key should exist");
+    CrashTemplate {
+        template,
+        signer: Signer::Device(key),
+        git_config,
+    }
 }
