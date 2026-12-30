@@ -396,6 +396,9 @@ pub struct PrMergeArgs {
     /// Skip CI check / pipeline preflight validation during `--stack` merge (requires `--stack`).
     #[arg(long, requires = "stack")]
     pub skip_checks: bool,
+    /// Skip review approval preflight validation during `--stack` merge (requires `--stack`).
+    #[arg(long, requires = "stack")]
+    pub skip_reviews: bool,
     /// Create a merge commit (default).
     #[arg(long, conflicts_with_all = ["squash", "rebase"])]
     pub merge: bool,
@@ -559,8 +562,17 @@ pub(super) fn view_with_command_name(
     } else {
         None
     };
+    let mut warnings: Vec<String> = Vec::new();
     let reviews = if args.comments {
-        Some(adapter.reviews(&target, number)?)
+        if adapter.capabilities().reviews {
+            Some(adapter.reviews(&target, number)?)
+        } else {
+            warnings.push(format!(
+                "review comments are not supported by the {} adapter",
+                target.kind.as_str()
+            ));
+            None
+        }
     } else {
         None
     };
@@ -584,8 +596,19 @@ pub(super) fn view_with_command_name(
         if let Some(ref feedback) = reviews {
             fields.extend(comments::reviews_json_fields(feedback, args.unresolved));
         }
+        if !warnings.is_empty() {
+            fields.push((
+                "warnings",
+                Json::Array(warnings.iter().map(Json::text).collect()),
+            ));
+        }
         ctx.print_stdout(&json::success(command_name, Json::Object(fields)))
     } else {
+        if !ctx.presentation().is_quiet() {
+            for warning in &warnings {
+                ctx.write_warning(warning);
+            }
+        }
         let style = ctx.presentation().style();
         let mut out = String::new();
         let _ = writeln!(
@@ -820,35 +843,6 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
             ));
         }
         ctx.print_stdout(&json::success("pr review", Json::Object(fields)))
-    } else if args.dry_run {
-        let style = ctx.presentation().style();
-        let mut out = String::new();
-        let loc = match (&args.path, args.line) {
-            (Some(path), Some(line)) => format!(
-                " at {}:{}",
-                style.path(&escape(path.as_bytes())),
-                style.line_number(&line.to_string())
-            ),
-            _ => String::new(),
-        };
-        let action_styled = match action {
-            ReviewAction::Approve => style.ok(action.as_str()),
-            ReviewAction::RequestChanges => style.warning(action.as_str()),
-            ReviewAction::Comment => style.dim(action.as_str()),
-        };
-        let _ = writeln!(
-            out,
-            "{} {} ({action_styled}){loc} in {}.",
-            style.warning("Would review"),
-            style_pr_id(style, target.kind.short_label(), number),
-            escape(target.repo_arg().as_bytes())
-        );
-        let _ = writeln!(
-            out,
-            "{}",
-            style.dim(&format!("  command: {}", escape_command(&planned_cmd)))
-        );
-        ctx.print_human(&out)
     } else {
         let style = ctx.presentation().style();
         let loc = match (&args.path, args.line) {
@@ -864,12 +858,24 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
             ReviewAction::RequestChanges => style.warning(action.as_str()),
             ReviewAction::Comment => style.dim(action.as_str()),
         };
-        ctx.print_human(&format!(
-            "{} {} ({action_styled}){loc} in {}.\n",
-            style.ok("Reviewed"),
+        let verb = if args.dry_run {
+            style.warning("Would review")
+        } else {
+            style.ok("Reviewed")
+        };
+        let mut out = format!(
+            "{verb} {} ({action_styled}){loc} in {}.\n",
             style_pr_id(style, target.kind.short_label(), number),
             escape(target.repo_arg().as_bytes())
-        ))
+        );
+        if args.dry_run {
+            let _ = writeln!(
+                out,
+                "{}",
+                style.dim(&format!("  command: {}", escape_command(&planned_cmd)))
+            );
+        }
+        ctx.print_human(&out)
     }
 }
 
@@ -938,37 +944,27 @@ fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
             ));
         }
         ctx.print_stdout(&json::success("pr merge", Json::Object(fields)))
-    } else if args.dry_run {
-        let style = ctx.presentation().style();
-        let verb = if args.queue {
-            "Would enqueue"
-        } else {
-            "Would merge"
-        };
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "{} {} ({}) in {}.",
-            style.warning(verb),
-            style_pr_id(style, target.kind.short_label(), number),
-            style.dim(method.as_str()),
-            escape(target.repo_arg().as_bytes())
-        );
-        let _ = writeln!(
-            out,
-            "{}",
-            style.dim(&format!("  command: {}", escape_command(&planned_cmd)))
-        );
-        ctx.print_human(&out)
     } else {
         let style = ctx.presentation().style();
-        let verb = if args.queue { "Enqueued" } else { "Merged" };
-        ctx.print_human(&format!(
-            "{} {} ({}) in {}.\n",
-            style.ok(verb),
+        let verb = match (args.dry_run, args.queue) {
+            (true, true) => style.warning("Would enqueue"),
+            (true, false) => style.warning("Would merge"),
+            (false, true) => style.ok("Enqueued"),
+            (false, false) => style.ok("Merged"),
+        };
+        let mut out = format!(
+            "{verb} {} ({}) in {}.\n",
             style_pr_id(style, target.kind.short_label(), number),
             style.dim(method.as_str()),
             escape(target.repo_arg().as_bytes())
-        ))
+        );
+        if args.dry_run {
+            let _ = writeln!(
+                out,
+                "{}",
+                style.dim(&format!("  command: {}", escape_command(&planned_cmd)))
+            );
+        }
+        ctx.print_human(&out)
     }
 }
