@@ -1,12 +1,16 @@
 <section class="wrap intro">
   <div class="micro">macOS, Linux &amp; Windows &middot; Early developer preview</div>
   <h1>Try <em>Ordinality.</em></h1>
-  <p>Evaluate the <code>0.1.0</code> early developer preview on macOS, Linux, or Windows with prebuilt binaries, installer scripts, the GHCR container, or a local Cargo source build&mdash;then initialize a Git-colocated repository, record a signed save, and check a proof offline.</p>
+  <p>Install the <code>0.1.0</code> early developer preview locally, record a signed save in a Git-colocated repo, and verify proofs offline.</p>
+  <div class="actions">
+    <a class="btn" href="#build">Install Preview <span aria-hidden="true">&#8595;</span></a>
+    <a class="btn outline" href="/workbench/#working-copy">Open Workbench <span aria-hidden="true">&#8599;</span></a>
+  </div>
 </section>
 <section class="wrap narrow panel build" id="build">
   <div class="micro kicker">01 / Setup</div>
   <h2>Choose <em>your install path.</em></h2>
-  <p>Default <code>ord</code> is local-first <code>0.1.0</code> early developer preview software with zero hosted network calls and no background daemon. Install prebuilt <code>v0.1.0-preview.N</code> archives from <a href="{{repo}}/releases">GitHub Releases</a>, use the collision-aware installer scripts, launch the published GHCR container, or build natively with Cargo from <a href="{{repo}}">Ordinality-Labs/ordinality</a>. Want a zero-install tour first? Launch the <a href="{{walkthrough}}">built-in browser walkthrough</a> or browse the <a href="{{docs}}/index.md">repository documentation</a>.</p>
+  <p>Default <code>ord</code> is local-first <code>0.1.0</code> early developer preview software with zero hosted network calls and no background daemon. Want a zero-install tour first? Launch the <a href="{{walkthrough}}">built-in browser walkthrough</a> or browse the <a href="{{docs}}/index.md">repository documentation</a>.</p>
   <div class="setup-controls js-only">
     <div class="setup-tabs switch js-only" role="tablist" aria-label="Setup path">
       <button type="button" role="tab" id="tab-prebuilt" aria-selected="true" aria-controls="panel-prebuilt" tabindex="0">Prebuilt &amp; installers</button>
@@ -20,14 +24,6 @@
     </div>
   </div>
   <div class="setup-panel" role="tabpanel" id="panel-prebuilt" aria-labelledby="tab-prebuilt">
-    <h3>Prebuilt <code>v0.1.0-preview.N</code> archives (6 targets)</h3>
-    <p>Tagged GitHub Releases and <code>v0.1.0-preview.N</code> prereleases publish <code>ord</code>, <code>pqvcs-sign</code>, and <code>ord-tui</code> archives for all 6 targets alongside the <code>ordinality-vscode</code> <code>.vsix</code> package, covered by <code>SHA256SUMS</code> and GitHub build provenance attestations:</p>
-    <ul class="prereq-list">
-      <li><strong>Linux:</strong> <code>x86_64-unknown-linux-gnu</code>, <code>aarch64-unknown-linux-gnu</code> (<code>.tar.gz</code>).</li>
-      <li><strong>macOS:</strong> Apple Silicon <code>aarch64-apple-darwin</code> and Intel <code>x86_64-apple-darwin</code> (<code>.tar.gz</code>; ad-hoc signed / unsigned and not Apple Developer notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy &amp; Security).</li>
-      <li><strong>Windows:</strong> <code>x86_64-pc-windows-msvc</code>, <code>aarch64-pc-windows-msvc</code> (<code>.zip</code>).</li>
-    </ul>
-    <p>Clone the repository and use the collision-aware installer script to install the explicit <code>ordinality</code> alias without shadowing an unrelated <code>ord</code> on <code>PATH</code> (verifies <code>SHA256SUMS</code> and <code>ord version --json</code>):</p>
     <div class="snippet" data-system="macos,linux">
       <div class="row"><span class="micro">Collision-aware installer script &middot; macOS &amp; Linux</span><button type="button" class="copy" aria-label="Copy macOS and Linux installer script commands" hidden>Copy</button></div>
       <pre><code>git clone https://github.com/Ordinality-Labs/ordinality.git
@@ -42,6 +38,13 @@ Set-Location ordinality
 pwsh scripts/install-ord.ps1 -AliasOnly</code></pre>
       <p role="status"></p>
     </div>
+    <h3>Prebuilt <code>v0.1.0-preview.N</code> archives (6 targets)</h3>
+    <p>Tagged <a href="{{repo}}/releases">GitHub Releases</a> and <code>v0.1.0-preview.N</code> prereleases publish <code>ord</code>, <code>pqvcs-sign</code>, and <code>ord-tui</code> archives for all 6 targets alongside the <code>ordinality-vscode</code> <code>.vsix</code> package, covered by <code>SHA256SUMS</code> and GitHub build provenance attestations. Or run the collision-aware installer script above from a repository checkout to install the explicit <code>ordinality</code> alias without shadowing an unrelated <code>ord</code> on <code>PATH</code> (verifies <code>SHA256SUMS</code> and <code>ord version --json</code>):</p>
+    <ul class="prereq-list">
+      <li><strong>Linux:</strong> <code>x86_64-unknown-linux-gnu</code>, <code>aarch64-unknown-linux-gnu</code> (<code>.tar.gz</code>).</li>
+      <li><strong>macOS:</strong> Apple Silicon <code>aarch64-apple-darwin</code> and Intel <code>x86_64-apple-darwin</code> (<code>.tar.gz</code>; ad-hoc signed / unsigned and not Apple Developer notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy &amp; Security).</li>
+      <li><strong>Windows:</strong> <code>x86_64-pc-windows-msvc</code>, <code>aarch64-pc-windows-msvc</code> (<code>.zip</code>).</li>
+    </ul>
     <div class="snippet" data-system="macos">
       <div class="row"><span class="micro">Verify downloaded archive checksum &amp; provenance &middot; macOS</span><button type="button" class="copy" aria-label="Copy macOS archive verification commands" hidden>Copy</button></div>
       <pre><code>TAG="v0.1.0-preview.1"
