@@ -25,37 +25,20 @@ fn rehearse_cargo_toml_has_no_inspect_or_keystore_dependency() {
 
 #[cfg(unix)]
 mod unix_pr_provenance_tests {
-    use std::ffi::OsStr;
+
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+
+    use std::path::Path;
 
     use pqvcs_cli_inspect::commands::provenance::ADVISORY_NOTE;
     use pqvcs_cli_test_support::git::{
         colocated_with_bare_origin, colocated_with_remote, git_ok, run_ord_in_process,
-        run_ord_in_process_with_env,
+        run_ord_with_env_plain as run_ord_with_env,
     };
-    use pqvcs_cli_test_support::{stdout, OrdHarness, TestDir};
+    use pqvcs_cli_test_support::{stdout, write_executable, OrdHarness, TestDir};
 
     fn run_ord(ord: &OrdHarness, args: &[&str]) -> std::process::Output {
         run_ord_in_process(ord, args)
-    }
-
-    fn run_ord_with_env(
-        ord: &OrdHarness,
-        args: &[&str],
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> std::process::Output {
-        let mut env = vec![("NO_COLOR", None), ("CLICOLOR_FORCE", None)];
-        env.extend_from_slice(extra_env);
-        run_ord_in_process_with_env(ord, &ord.work(), args, &env)
-    }
-
-    fn write_executable(dir: &TestDir, name: &str, script: &str) -> PathBuf {
-        let path = dir.path().join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
     }
 
     fn read_log(path: &Path) -> String {
