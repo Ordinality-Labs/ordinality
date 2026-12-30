@@ -14,8 +14,9 @@ This hub organizes Ordinality's public user guides, draft format specifications,
 interactive workflow prototypes, and archived engineering directories by topic.
 Visit the [project website](https://ordinality.dev/) for the product overview
 and platform quickstart, browse the
-[hosted searchable documentation](https://ordinality-labs.github.io/ordinality/)
-or [interactive browser walkthrough](https://ordinality-labs.github.io/ordinality/prototypes/),
+[in-repo documentation index](SUMMARY.md) or
+[interactive workflow prototypes](prototypes/README.md) (offline browser
+walkthrough via `python3 -m http.server 8765 --directory docs/prototypes`),
 or start with the [repository overview](../README.md) for installation,
 quickstart commands, and preview limitations.
 
@@ -93,12 +94,12 @@ never use them for real signatures).
 
 ## Interactive workflow prototypes
 
-- [Hosted interactive walkthrough](https://ordinality-labs.github.io/ordinality/prototypes/) —
-  browser-based static walkthrough served alongside this documentation site
-  under `/prototypes/`.
 - [Web and core workflow prototypes](prototypes/README.md) — static local HTML
   prototypes illustrating the action log, conflict resolver, offline proof
-  inspector, and Git bridge views.
+  inspector, and Git bridge views. Launch offline from
+  [`docs/prototypes/index.html`](prototypes/index.html) with
+  `python3 -m http.server 8765 --directory docs/prototypes` (zero external
+  requests, no backend or daemon).
 
 ## Archived engineering milestone folders
 
