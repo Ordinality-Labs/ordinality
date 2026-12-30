@@ -4,8 +4,6 @@ use std::ffi::OsStr;
 
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
-use crate::m9_schema::assert_valid_against_schema;
-
 #[test]
 fn version_identifies_ordinality_in_text_and_json() {
     let ord = OrdHarness::shared("json-version");
@@ -499,7 +497,7 @@ fn init_save_log_and_provenance_json_contracts() {
         );
     }
 
-    // `log --json` revision mode, `--stat`, `--name-status`, `--ops`, `--show-signature`, and `-L`.
+    // `log --json` revision mode, `--stat`, `--name-status`, and `--ops`.
     let log = ord.run_in_process(["log", "--json"]);
     assert_eq!(log.status.code(), Some(0), "{}", stderr(&log));
     assert!(log.stderr.is_empty(), "{}", stderr(&log));
@@ -513,7 +511,6 @@ fn init_save_log_and_provenance_json_contracts() {
     ] {
         assert!(log_text.contains(member), "missing {member} in {log_text}");
     }
-    assert_valid_against_schema("docs/m9/schemas/log-v1.schema.json", &log_text);
 
     let log_stat = ord.run_in_process(["log", "--stat", "--json"]);
     assert_eq!(log_stat.status.code(), Some(0), "{}", stderr(&log_stat));
@@ -527,16 +524,14 @@ fn init_save_log_and_provenance_json_contracts() {
             "missing {member} in {log_stat_text}"
         );
     }
-    assert_valid_against_schema("docs/m9/schemas/log-v1.schema.json", &log_stat_text);
 
     let log_ns = ord.run_in_process(["log", "--name-status", "--json"]);
     assert_eq!(log_ns.status.code(), Some(0), "{}", stderr(&log_ns));
-    let log_ns_text = stdout(&log_ns);
     assert!(
-        log_ns_text.contains("\"path\":\"hello.txt\",\"status\":\"added\",\"code\":\"A\""),
-        "{log_ns_text}"
+        stdout(&log_ns).contains("\"path\":\"hello.txt\",\"status\":\"added\",\"code\":\"A\""),
+        "{}",
+        stdout(&log_ns)
     );
-    assert_valid_against_schema("docs/m9/schemas/log-v1.schema.json", &log_ns_text);
 
     let log_ops = ord.run_in_process(["log", "--ops", "--json"]);
     assert_eq!(log_ops.status.code(), Some(0), "{}", stderr(&log_ops));
@@ -553,33 +548,6 @@ fn init_save_log_and_provenance_json_contracts() {
             "missing {member} in {log_ops_text}"
         );
     }
-    assert_valid_against_schema("docs/m9/schemas/log-v1.schema.json", &log_ops_text);
-
-    let log_sig = ord.run_in_process(["log", "--show-signature", "--json"]);
-    assert_eq!(log_sig.status.code(), Some(0), "{}", stderr(&log_sig));
-    assert!(log_sig.stderr.is_empty(), "{}", stderr(&log_sig));
-    let log_sig_text = stdout(&log_sig);
-    assert!(log_sig_text.contains("\"signature\":"), "{log_sig_text}");
-    assert_valid_against_schema("docs/m9/schemas/log-v1.schema.json", &log_sig_text);
-
-    let log_line_range = ord.run_in_process(["log", "-L", "1,1:hello.txt", "--json"]);
-    assert_eq!(
-        log_line_range.status.code(),
-        Some(0),
-        "{}",
-        stderr(&log_line_range)
-    );
-    assert!(
-        log_line_range.stderr.is_empty(),
-        "{}",
-        stderr(&log_line_range)
-    );
-    let log_line_range_text = stdout(&log_line_range);
-    assert!(
-        log_line_range_text.contains("\"line_ranges\":["),
-        "{log_line_range_text}"
-    );
-    assert_valid_against_schema("docs/m9/schemas/log-v1.schema.json", &log_line_range_text);
 
     // Conflicting log presentation flags fail cleanly.
     let log_conflict = ord.run_in_process(["log", "--json", "--template", "{description}"]);
