@@ -22,9 +22,113 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::regular_file;
 use pqvcs_kernel::store::{check_object_len, object_too_large, MAX_OBJECT_LEN};
 
+pub(super) fn existing_loose_object_is_valid(path: &Path, id: &ObjectId) -> io::Result<bool> {
+    match read_object(path) {
+        Ok(bytes) => Ok(decode_loose_bytes(id, bytes)
+            .and_then(|canonical| pqvcs_kernel::store::verified(id, canonical))
+            .is_ok()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) fn fs_get_if_prefix(
+    store: &super::FsStore,
+    id: &ObjectId,
+    prefix: &[u8],
+    max_uncompressed_len_hint: Option<u64>,
+) -> Result<Option<Vec<u8>>, KernelError> {
+    use pqvcs_kernel::store::ObjectStore;
+    if let Some(uncompressed_len) = store.pack_cache.lookup_uncompressed_len_cached(id)? {
+        if max_uncompressed_len_hint.is_some_and(|limit| u64::from(uncompressed_len) > limit) {
+            return Ok(None);
+        }
+        let raw = store.get(id)?;
+        return Ok(raw.starts_with(prefix).then_some(raw));
+    }
+    match probe_loose_prefix(&store.object_path(id), prefix, max_uncompressed_len_hint) {
+        Ok(false) => Ok(None),
+        Ok(true) => {
+            let raw = store.read_loose_or_pack_fallback(id)?;
+            Ok(raw.starts_with(prefix).then_some(raw))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let Some(uncompressed_len) = store.pack_cache.lookup_uncompressed_len(id)? else {
+                return Err(KernelError::NotFound(id.clone()));
+            };
+            if max_uncompressed_len_hint.is_some_and(|limit| u64::from(uncompressed_len) > limit) {
+                return Ok(None);
+            }
+            let raw = store.get(id)?;
+            Ok(raw.starts_with(prefix).then_some(raw))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub(super) fn read_object(path: &Path) -> io::Result<Vec<u8>> {
     let (file, metadata) = regular_file::open_with_metadata(path, false)?;
     read_object_from(file, metadata.len())
+}
+
+/// Probes the leading header or domain-tag bytes of a loose object file at
+/// `path` without reading, decompressing, or hashing the full file.
+///
+/// Returns `Ok(false)` when the file is proven not to match `prefix` (for raw
+/// uncompressed loose files) or exceeds `max_uncompressed_len_hint` (for
+/// compressed loose files carrying a valid `ORDLO\x01` header). Returns
+/// `Ok(true)` when the caller should perform a full verified read (including on
+/// empty or malformed headers so integrity errors are preserved).
+pub(super) fn probe_loose_prefix(
+    path: &Path,
+    prefix: &[u8],
+    max_uncompressed_len_hint: Option<u64>,
+) -> io::Result<bool> {
+    let (mut file, _metadata) = regular_file::open_with_metadata(path, false)?;
+    let read_len = LOOSE_HEADER_LEN.max(prefix.len());
+    let mut stack_buf = [0u8; 64];
+    let mut heap_buf = Vec::new();
+    let buf: &mut [u8] = if let Some(slice) = stack_buf.get_mut(..read_len) {
+        slice
+    } else {
+        heap_buf.resize(read_len, 0);
+        heap_buf.as_mut_slice()
+    };
+
+    let mut filled: usize = 0;
+    while filled < read_len {
+        let Some(dst) = buf.get_mut(filled..) else {
+            break;
+        };
+        match file.read(dst) {
+            Ok(0) => break,
+            Ok(n) => filled = filled.saturating_add(n),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+
+    let Some(sample) = buf.get(..filled) else {
+        return Ok(true);
+    };
+    if sample.is_empty() {
+        // Preserve integrity error reporting on empty/torn loose files.
+        return Ok(true);
+    }
+    if sample.first() == Some(&0) {
+        if let Some(header) = sample.get(..LOOSE_HEADER_LEN)
+            && header.get(..7) == Some(LOOSE_MAGIC.as_slice())
+            && let Some(len_slice) = header.get(8..12)
+            && let Ok(len_bytes) = <[u8; 4]>::try_from(len_slice)
+        {
+            let uncompressed_len = u32::from_be_bytes(len_bytes);
+            if max_uncompressed_len_hint.is_some_and(|limit| u64::from(uncompressed_len) > limit) {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    Ok(sample.starts_with(prefix))
 }
 
 #[doc(hidden)]
