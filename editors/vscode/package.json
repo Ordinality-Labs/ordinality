@@ -129,6 +129,10 @@
         "title": "Ordinality: Inspect Revision Evolution Log"
       },
       {
+        "command": "ordinality.copyChangeId",
+        "title": "Ordinality: Copy Change ID"
+      },
+      {
         "command": "ordinality.blameActiveFile",
         "title": "Ordinality: Show File Blame"
       },
@@ -344,6 +348,10 @@
         },
         {
           "command": "ordinality.inspectRevision",
+          "when": "false"
+        },
+        {
+          "command": "ordinality.copyChangeId",
           "when": "false"
         },
         {
