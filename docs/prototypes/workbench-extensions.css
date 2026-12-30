@@ -559,12 +559,7 @@
   display: none;
 }
 
-/* View context sub-bar and card header wrapping (moved from styles.css & workbench-controls.css) */
-.card-header {
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
+/* View Context Sub-Bar */
 .view-context-bar {
   display: flex;
   align-items: center;
