@@ -805,38 +805,10 @@ cat "{caches_file.as_posix()}"
         )
 
         caches = [
-            {
-                "id": 7001,
-                "ref": "refs/heads/main",
-                "key": "buildkit-blob-sha256:fresh1",
-                "created_at": "2026-12-25T00:00:00Z",
-                "last_accessed_at": "2026-12-26T00:00:00Z",
-                "size_in_bytes": 50_000_000,
-            },
-            {
-                "id": 7002,
-                "ref": "refs/heads/main",
-                "key": f"sha256:{digest}",
-                "created_at": "2026-12-25T01:00:00Z",
-                "last_accessed_at": "2026-12-26T00:00:00Z",
-                "size_in_bytes": 60_000_000,
-            },
-            {
-                "id": 7003,
-                "ref": "refs/heads/main",
-                "key": "buildkit-blob-sha256:stale",
-                "created_at": "2026-12-18T00:00:00Z",
-                "last_accessed_at": "2026-12-19T00:00:00Z",
-                "size_in_bytes": 40_000_000,
-            },
-            {
-                "id": 7004,
-                "ref": "refs/pull/999/merge",
-                "key": "buildkit-blob-sha256:closed-pr",
-                "created_at": "2026-12-26T00:00:00Z",
-                "last_accessed_at": "2026-12-26T00:00:00Z",
-                "size_in_bytes": 30_000_000,
-            },
+            {"id": 7001, "ref": "refs/heads/main", "key": "buildkit-blob-sha256:fresh1", "created_at": "2026-12-25T00:00:00Z", "last_accessed_at": "2026-12-26T00:00:00Z", "size_in_bytes": 50_000_000},
+            {"id": 7002, "ref": "refs/heads/main", "key": f"sha256:{digest}", "created_at": "2026-12-25T01:00:00Z", "last_accessed_at": "2026-12-26T00:00:00Z", "size_in_bytes": 60_000_000},
+            {"id": 7003, "ref": "refs/heads/main", "key": "buildkit-blob-sha256:stale", "created_at": "2026-12-18T00:00:00Z", "last_accessed_at": "2026-12-19T00:00:00Z", "size_in_bytes": 40_000_000},
+            {"id": 7004, "ref": "refs/pull/999/merge", "key": "buildkit-blob-sha256:closed-pr", "created_at": "2026-12-26T00:00:00Z", "last_accessed_at": "2026-12-26T00:00:00Z", "size_in_bytes": 30_000_000},
         ]
         plan_kwargs = {
             "target_ref": "refs/heads/main",
@@ -982,6 +954,34 @@ cat "{caches_file.as_posix()}"
                 self.assertIn(main_guard, save_body)
                 self.assertIn("continue-on-error: true", save_body)
                 self.assertIn("path: target/debug/ord", save_body)
+
+    def test_macos_target_cache_restores_use_macosbuild_prefix(self) -> None:
+        """All restore-only macOS target caches must use macos_build's rust-target-macosbuild- prefix."""
+        text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        macos_jobs: dict[str, str] = {}
+        for job_match in re.finditer(r"^  ([A-Za-z0-9_-]+):\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text, flags=re.M | re.S):
+            job_name, job_body = job_match.group(1), job_match.group(2)
+            runs_on = re.search(r"^\s+runs-on:\s*(.+)$", job_body, flags=re.M)
+            if runs_on and "macos" in runs_on.group(1).lower():
+                macos_jobs[job_name] = job_body
+
+        self.assertIn("macos_build", macos_jobs)
+        build_keys = re.findall(r"rust-target-[^\s]+", macos_jobs["macos_build"])
+        self.assertEqual(len(build_keys), 7, "macos_build must define primary key + 6 restore-keys")
+        self.assertTrue(all(k.startswith("rust-target-macosbuild-") for k in build_keys))
+        self.assertIn("- name: Save target cache", macos_jobs["macos_build"])
+
+        restore_only_consumers: set[str] = set()
+        for job_name, job_body in macos_jobs.items():
+            keys = re.findall(r"rust-target-[^\s]+", job_body)
+            if not keys:
+                continue
+            with self.subTest(job=job_name):
+                self.assertFalse(any(k.startswith("rust-target-build-") for k in keys), f"{job_name} uses nonexistent rust-target-build-")
+                if "- name: Save target cache" not in job_body:
+                    restore_only_consumers.add(job_name)
+                    self.assertEqual(keys, build_keys, f"{job_name} keys must match macos_build rust-target-macosbuild- keys")
+        self.assertEqual(restore_only_consumers, {"macos_pr_core_build", "macos_ord_tui", "macos_vscode_extension"})
 
 
 if __name__ == "__main__":
