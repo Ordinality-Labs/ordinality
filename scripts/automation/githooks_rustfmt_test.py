@@ -4,16 +4,8 @@ import contextlib
 import io
 import os
 import shutil
-import sys
-from pathlib import Path
 
-try:
-    from scripts import staged_rustfmt
-except ModuleNotFoundError:
-    _scripts_dir = str(Path(__file__).resolve().parents[1])
-    if _scripts_dir not in sys.path:
-        sys.path.insert(0, _scripts_dir)
-    import staged_rustfmt
+from scripts import staged_rustfmt
 
 try:
     from scripts.automation.githooks_test_support import (
