@@ -519,7 +519,7 @@
     "crates/pqvcs-kernel/tests/integration/backend_golden_history.rs": 975,
     "crates/pqvcs-kernel/tests/integration/backend_prop_identity.rs": 854,
     "crates/pqvcs-kernel/tests/integration/backend_prop_verify.rs": 896,
-    "crates/pqvcs-kernel/tests/integration/golden_git.rs": 983,
+    "crates/pqvcs-kernel/tests/integration/golden_git.rs": 955,
     "crates/pqvcs-kernel/tests/integration/spec_coverage.rs": 999,
     "crates/pqvcs-kernel/tests/integration/strategies.rs": 1563,
     "crates/pqvcs-kernel/tests/unit_backend/artifact_backend_tests.rs": 971,
