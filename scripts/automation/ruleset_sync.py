@@ -16,11 +16,15 @@ import argparse
 import copy
 import json
 import os
-import subprocess
 import sys
 import urllib.error
 import urllib.request
 from typing import Any
+
+try:
+    from scripts.automation.github_token import resolve_github_token
+except ModuleNotFoundError:
+    from github_token import resolve_github_token  # type: ignore[no-redef]
 
 DEFAULT_REPO = "Ordinality-Labs/ordinality"
 DEFAULT_RULESET_ID = 29454572
@@ -292,38 +296,24 @@ def format_drift_report(
 def resolve_token(token_env: str | None = None, *, mode: str = "verify") -> str:
     """Resolve a GitHub API token from environment or gh CLI."""
     required_perm = "administration: write" if mode == "apply" else "administration: read"
-
-    if token_env:
-        token = os.environ.get(token_env, "").strip()
-        if not token:
-            raise RulesetApiError(
-                f"Required environment variable {token_env} is not set or empty. "
-                f"Configure a fine-grained token with repository permission "
-                f"'{required_perm}'."
-            )
-        return token
-
-    for env_name in ("RULESET_AUDIT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"):
-        token = os.environ.get(env_name, "").strip()
-        if token:
-            return token
-
-    try:
-        output = subprocess.check_output(
-            ["gh", "auth", "token"],
-            stderr=subprocess.DEVNULL,
-            timeout=10,
-        )
-        token = output.decode("utf-8", errors="replace").strip()
-        if token:
-            return token
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-    raise RulesetApiError(
-        "No GitHub API token found. Set RULESET_AUDIT_TOKEN, GH_TOKEN, or "
-        "GITHUB_TOKEN (or authenticate with `gh auth login`) using a token "
-        f"with repository permission '{required_perm}'."
+    missing_env_message = (
+        f"Required environment variable {token_env} is not set or empty. "
+        f"Configure a fine-grained token with repository permission "
+        f"'{required_perm}'."
+        if token_env
+        else None
+    )
+    return resolve_github_token(
+        token_env,
+        fallback_envs=("RULESET_AUDIT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"),
+        allow_anonymous=False,
+        error_cls=RulesetApiError,
+        missing_env_message=missing_env_message,
+        missing_token_message=(
+            "No GitHub API token found. Set RULESET_AUDIT_TOKEN, GH_TOKEN, or "
+            "GITHUB_TOKEN (or authenticate with `gh auth login`) using a token "
+            f"with repository permission '{required_perm}'."
+        ),
     )
 
 
