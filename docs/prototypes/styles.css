@@ -335,7 +335,7 @@ pre,
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--panel);
 }
 
 .btn-primary:hover {
@@ -375,7 +375,7 @@ pre,
   background: var(--canvas);
   min-height: 0;
 }
-@media (min-width: 961px) { .resolver-workbench { height: var(--desktop-view-h); max-height: var(--desktop-view-h); overflow: hidden; } .resolver-left, .resolver-center, .resolver-right { min-height: 0; } .resolver-left > div:first-child, .resolver-proof-body { flex: 1 1 0; min-height: 0; overflow-y: auto; } .resolver-center > .file-header, .resolver-center > .diff-grid, .resolver-center > .hunk-toolbar, .resolved-header, .rail-footer, .resolver-right-footer { flex-shrink: 0; } .resolved-pane { min-height: 0; overflow: hidden; } .resolved-body { min-height: 0; overflow-y: auto; } }
+@media (min-width: 961px) { html:not(.cli-drawer-open) .resolver-workbench { height: var(--desktop-view-h); max-height: var(--desktop-view-h); overflow: hidden; } .resolver-left, .resolver-center, .resolver-right { min-height: 0; } html:not(.cli-drawer-open) .resolver-left > div:first-child, html:not(.cli-drawer-open) .resolver-proof-body { flex: 1 1 0; min-height: 0; overflow-y: auto; } .resolver-center > .file-header, .resolver-center > .diff-grid, .resolver-center > .hunk-toolbar, .resolved-header, .rail-footer, .resolver-right-footer { flex-shrink: 0; } .resolved-pane { min-height: 0; } html:not(.cli-drawer-open) .resolved-pane { overflow: hidden; } .resolved-body { min-height: 0; overflow-y: auto; } }
 .resolver-left {
   width: 220px;
   flex-shrink: 0;
@@ -706,20 +706,20 @@ label.code-line-picker {
 }
 
 .code-line.is-ours-diff {
-  background: #eef2ff;
+  background: var(--accent-tint);
 }
 
 .code-line.is-ours-diff .code-line-num {
-  background: #dce1ff;
+  background: var(--accent-fixed);
   color: var(--accent);
 }
 
 .code-line.is-theirs-diff {
-  background: #fff7ed;
+  background: var(--warn-tint);
 }
 
 .code-line.is-theirs-diff .code-line-num {
-  background: #ffdbcf;
+  background: var(--warn-fixed);
   color: var(--warn);
 }
 
@@ -754,12 +754,8 @@ label.code-line-picker {
   gap: 6px;
 }
 
-.resolved-pane {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-height: 240px;
-}
+.resolved-pane { flex: 1; display: flex; flex-direction: column; }
+@media (max-width: 960px) { .resolved-pane { min-height: 240px; } }
 
 .resolved-header {
   padding: 8px 12px;
@@ -2364,7 +2360,7 @@ textarea.hunk-card-editor:focus-visible {
   z-index: 45;
   width: 300px;
   background: var(--panel);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--control-border);
   border-radius: var(--radius-md);
   padding: 12px;
 }
@@ -2397,7 +2393,7 @@ textarea.hunk-card-editor:focus-visible {
 
 .badge-danger {
   background: var(--del-bg);
-  border-color: #FCA5A5;
+  border-color: var(--del-border);
   color: var(--del-fg);
 }
 
@@ -2735,7 +2731,7 @@ textarea.hunk-card-editor:focus-visible {
 .status-chip-btn.is-active {
   background: var(--accent);
   border-color: var(--accent);
-  color: #FFFFFF;
+  color: var(--panel);
 }
 
 .unified-diff-box {
@@ -3045,7 +3041,7 @@ textarea.hunk-card-editor:focus-visible {
   z-index: 40;
   min-width: 180px;
   background: var(--panel);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--control-border);
   padding: 4px;
   display: flex;
   flex-direction: column;
@@ -3218,7 +3214,7 @@ textarea.hunk-card-editor:focus-visible {
 .file-badge.is-reverted {
   background: var(--del-bg);
   color: var(--del-fg);
-  border-color: #FECACA;
+  border-color: var(--del-border);
 }
 
 .file-tree-footer {
@@ -3347,7 +3343,7 @@ textarea.hunk-card-editor:focus-visible {
 .hunk-status-pill.is-reverted {
   background: var(--del-bg);
   color: var(--del-fg);
-  border-color: #FECACA;
+  border-color: var(--del-border);
 }
 
 .hunk-actions {
@@ -3491,7 +3487,7 @@ textarea.hunk-card-editor:focus-visible {
   white-space: pre-wrap;
   line-height: 1.45;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 12px; max-height: 120px; overflow-y: auto;
 }
 
 .action-graph-timeline {
