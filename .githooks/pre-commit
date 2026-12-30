@@ -15,6 +15,11 @@ set -eu
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
+# Cache host OS detection once per hook process (kept unexported so child
+# processes and test stubs never inherit a stale value).
+unset hook_host_uname_s
+hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+
 step() {
     name="$1"
     shift
@@ -69,7 +74,10 @@ _exec_without_hook_git_environment() {
 }
 
 without_hook_git_environment() {
-    case "${OS:-}:$(uname -s 2>/dev/null || true)" in
+    if [ "${hook_host_uname_s+set}" != "set" ]; then
+        hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+    fi
+    case "${OS:-}:${hook_host_uname_s}" in
         Windows_NT:*|*:MINGW*|*:MSYS*|*:CYGWIN*|*:Windows_NT)
             "$1" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[1:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' "$@"
             ;;
@@ -82,7 +90,10 @@ without_hook_git_environment() {
 without_hook_git_environment_command() {
     _launcher_python="$1"
     shift
-    case "${OS:-}:$(uname -s 2>/dev/null || true)" in
+    if [ "${hook_host_uname_s+set}" != "set" ]; then
+        hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+    fi
+    case "${OS:-}:${hook_host_uname_s}" in
         Windows_NT:*|*:MINGW*|*:MSYS*|*:CYGWIN*|*:Windows_NT)
             "$_launcher_python" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[2:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' hook-environment-launcher "$@"
             ;;
@@ -122,17 +133,42 @@ run_pulumi_package_checks() {
     step "Pulumi build ($_pkg_dir)" run_npm_in_dir "$_pkg_dir" run build
 }
 
+run_site_audit_json() {
+    without_hook_git_environment "$python_bin" site/site_audit.py --json >/dev/null
+}
+
+run_site_parity_checks() {
+    if [ -f "site/site_audit.py" ]; then
+        step "Site parity audit (site/site_audit.py)" without_hook_git_environment "$python_bin" site/site_audit.py
+        step "Site parity audit JSON (site/site_audit.py --json)" run_site_audit_json
+    fi
+    if [ -d "site" ]; then
+        for _site_test in site/test_*.py; do
+            if [ -f "$_site_test" ]; then
+                step "Site unit tests (site/test_*.py)" without_hook_git_environment "$python_bin" -m unittest discover -s site -p 'test_*.py'
+                break
+            fi
+        done
+    fi
+    if [ -f "docs/prototypes/prototype_audit.py" ]; then
+        step "Prototype audit (docs/prototypes/prototype_audit.py)" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py
+    fi
+    if [ -f "docs/prototypes/test_prototype_site_audit.py" ]; then
+        step "Prototype site audit unit tests (docs/prototypes/test_prototype_site_audit.py)" without_hook_git_environment "$python_bin" -m unittest docs/prototypes/test_prototype_site_audit.py
+    fi
+}
+
 run_site_pre_commit_checks() {
-    if [ ! -f "site/build.mjs" ]; then
-        return 0
+    if [ -f "site/build.mjs" ]; then
+        if ! command -v node >/dev/null 2>&1; then
+            printf 'FAILED [pre-commit]: node is required for site Worker checks in site/ but was not found on PATH.\n' >&2
+            printf 'Install Node.js (v22+) and verify locally with:\n' >&2
+            printf '  node site/build.mjs\n' >&2
+            exit 1
+        fi
+        step "Site Worker build (site/build.mjs)" without_hook_git_environment_command "$python_bin" node site/build.mjs
     fi
-    if ! command -v node >/dev/null 2>&1; then
-        printf 'FAILED [pre-commit]: node is required for site Worker checks in site/ but was not found on PATH.\n' >&2
-        printf 'Install Node.js (v22+) and verify locally with:\n' >&2
-        printf '  node site/build.mjs\n' >&2
-        exit 1
-    fi
-    step "Site Worker build (site/build.mjs)" without_hook_git_environment_command "$python_bin" node site/build.mjs
+    run_site_parity_checks
 }
 
 run_vscode_extension_pre_commit_checks() {
@@ -261,7 +297,10 @@ ${_candidate}
 }
 
 is_windows_host() {
-    case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
+    if [ "${hook_host_uname_s+set}" != "set" ]; then
+        hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+    fi
+    case "${hook_host_uname_s:-${OS:-}}" in
         MINGW*|MSYS*|CYGWIN*|Windows_NT) return 0 ;;
         *) return 1 ;;
     esac
