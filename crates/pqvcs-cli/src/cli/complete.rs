@@ -12,10 +12,8 @@ use pqvcs_cli_agent::commands::agent::{read_run_checkpoints, CheckpointEntry};
 use pqvcs_cli_core::helpers::{load_change_from_store, load_view};
 use pqvcs_cli_core::keys::AGENT_RUN_VAR;
 use pqvcs_cli_core::ops::OpIndex;
-use pqvcs_cli_core::prefs::PrefKey;
 use pqvcs_cli_core::repo::{LockProbeStatus, Repo};
 use pqvcs_cli_engine::commands::log_helpers::type_name as op_type_name;
-use pqvcs_cli_inspect::commands::config::storage_key_catalog;
 use pqvcs_cli_runtime::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -25,6 +23,7 @@ use pqvcs_kernel::store::ObjectStore;
 
 mod in_process;
 mod scope;
+mod static_values;
 mod templates;
 
 use self::in_process::completion_cwd;
@@ -32,6 +31,7 @@ pub(super) use self::in_process::try_handle_env_completion_in_process;
 pub(super) use self::scope::{build_completion_command, classify_completion_scope};
 #[cfg(test)]
 pub(super) use self::scope::{build_shallow_completion_command, CompletionScope};
+pub(crate) use self::static_values::{complete_config_keys, complete_op_types};
 use self::templates::complete_templates;
 #[cfg(test)]
 pub(super) use self::templates::complete_templates_in_dir;
@@ -151,7 +151,9 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
         "log" => {
             let sub =
                 with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions));
-            with_arg_completer(sub, "template", ArgValueCompleter::new(complete_templates))
+            let sub =
+                with_arg_completer(sub, "template", ArgValueCompleter::new(complete_templates));
+            with_arg_completer(sub, "op_type", ArgValueCompleter::new(complete_op_types))
         }
         "diff" => with_args_completer(
             sub,
@@ -190,6 +192,9 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
             with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions))
         }
         "op" => sub.mut_subcommands(|nested| match nested.get_name() {
+            "log" => {
+                with_arg_completer(nested, "op_type", ArgValueCompleter::new(complete_op_types))
+            }
             "show" | "restore" => {
                 with_arg_completer(nested, "op", ArgValueCompleter::new(complete_ops))
             }
@@ -526,32 +531,6 @@ pub(crate) fn complete_revisions_in_dir(cwd: &Path, current: &OsStr) -> Vec<Comp
         }
     }
 
-    out
-}
-
-/// Completes known repository configuration keys and layered preference keys.
-///
-/// Works even outside a repository (for example, `ord config get --global`).
-pub(crate) fn complete_config_keys(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Some(prefix) = current.to_str() else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for &(key, desc) in PrefKey::KNOWN_KEYS {
-        if key.starts_with(prefix) {
-            out.push(CompletionCandidate::new(key).help(Some(desc.into())));
-        }
-    }
-    for (key, mutable) in storage_key_catalog() {
-        if key.starts_with(prefix) {
-            let help = if mutable {
-                "repo config (local)"
-            } else {
-                "repo config (local, read-only)"
-            };
-            out.push(CompletionCandidate::new(key).help(Some(help.into())));
-        }
-    }
     out
 }
 
