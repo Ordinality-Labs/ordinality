@@ -4,12 +4,13 @@ use super::super::dry_run::{render_dry_run_preview, run_dry_run};
 use super::super::init::InitArgs;
 use super::super::integrate::{discover_stack_branches, load_change};
 use super::super::log::{hex_prefix, HEX_PREFIX};
-use super::super::merge::MergeArgs;
-use super::super::rebase::RebaseArgs;
 use super::super::save::id_prefix;
 use super::super::undo::refuse_git_in_progress;
 use super::super::RunContext;
-use super::pull_stack::{pull_detached, pull_stack, resolve_trunk_branch};
+use super::pull_stack::{
+    delegate_pull_integration, pull_detached, pull_stack, resolve_trunk_branch, DetachedPullResult,
+    PullOutcome,
+};
 use super::{
     current_attached_branch, find_checked_git, json_output, open_write, resolve_push_remote,
 };
@@ -300,7 +301,11 @@ fn resolve_upstream_branch(git: &Git, current_branch: &str, explicit: Option<&st
     current_branch.to_owned()
 }
 
-pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(), CliError> {
+pub(super) fn pull(
+    args: &PullArgs,
+    ctx: &RunContext,
+    json_cmd: &str,
+) -> Result<PullOutcome, CliError> {
     if let Some(remote) = &args.remote {
         validate_git_arg(
             remote,
@@ -314,7 +319,12 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
         )?;
     }
     if args.dry_run {
-        return pull_dry_run(args, ctx, json_cmd);
+        pull_dry_run(args, ctx, json_cmd)?;
+        return Ok(PullOutcome {
+            output: None,
+            changed: false,
+            recorded_op: None,
+        });
     }
 
     let (repo, mut idx, key_store) = open_write(ctx)?;
@@ -436,7 +446,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
     };
 
     let Some(current_branch) = current_branch else {
-        let should_delegate = pull_detached(
+        let detached = pull_detached(
             args,
             ctx,
             json_cmd,
@@ -452,79 +462,34 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
             &upstream_rev,
             &upstreams_after_fetch,
         )?;
-        if !should_delegate {
-            return Ok(());
+        match detached {
+            DetachedPullResult::Completed(outcome) => return Ok(outcome),
+            DetachedPullResult::Delegate => {}
         }
+        let prior_op_count = idx.ops().len();
         drop(bridge);
         drop(signer);
         drop(idx);
         drop(repo);
-        let sub_ctx = if ctx.is_json() {
-            ctx.clone()
-                .with_output_buffers(OutputBuffer::new(), OutputBuffer::new())
-        } else {
-            ctx.clone()
-        };
-        let action = if args.merge {
-            let merge_msg = format!("Merge {upstream_ref} into HEAD");
-            super::super::merge::merge(
-                &MergeArgs {
-                    revisions: vec![upstream_ref.clone()],
-                    from_rehearsal: None,
-                    wave: None,
-                    strict_all_candidates: false,
-                    message: (Some(merge_msg)).into(),
-                    no_ff: false,
-                    force: args.force,
-                    dry_run: false,
-                    no_reuse_resolutions: args.no_reuse_resolutions,
-                },
-                &sub_ctx,
-            )?;
-            "merge"
-        } else {
-            super::super::rebase::rebase(
-                &RebaseArgs {
-                    revision: None,
-                    source: None,
-                    branch: Some("@".to_owned()),
-                    destination: vec![upstream_ref.clone()],
-                    insert_after: None,
-                    insert_before: None,
-                    interactive: false,
-                    base: None,
-                    exec: Vec::new(),
-                    continue_rebase: false,
-                    abort: false,
-                    force: args.force,
-                    dry_run: false,
-                    no_reuse_resolutions: args.no_reuse_resolutions,
-                },
-                &sub_ctx,
-            )?;
-            "rebase"
-        };
-        if ctx.is_json() {
-            let rev_str = upstream_rev.render();
-            let out = json_output::format_pull_json(
-                json_cmd,
-                action,
-                false,
-                &remote,
-                "HEAD",
-                &upstream_ref,
-                Some(&rev_str),
-            );
-            return super::super::save::write_stdout(ctx, &out);
-        }
-        return Ok(());
+        return delegate_pull_integration(
+            args,
+            ctx,
+            json_cmd,
+            args.merge,
+            &remote,
+            "HEAD",
+            "@",
+            &upstream_ref,
+            &upstream_rev,
+            prior_op_count,
+        );
     };
 
     let local_rev = view.branch(current_branch.as_bytes()).cloned();
     if local_rev.as_ref() == Some(&upstream_rev) {
-        if ctx.is_json() {
+        let out = if ctx.is_json() {
             let rev_str = upstream_rev.render();
-            let out = json_output::format_pull_json(
+            json_output::format_pull_json(
                 json_cmd,
                 "up_to_date",
                 false,
@@ -532,10 +497,15 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
                 &current_branch,
                 &upstream_ref,
                 Some(&rev_str),
-            );
-            return super::super::save::write_stdout(ctx, &out);
-        }
-        return super::super::save::write_stdout(ctx, "Already up to date.\n");
+            )
+        } else {
+            "Already up to date.\n".to_owned()
+        };
+        return Ok(PullOutcome {
+            output: Some(out),
+            changed: false,
+            recorded_op: None,
+        });
     }
 
     let upstream_ancestors = revset::ancestors_of(&repo, [upstream_rev.clone()])?;
@@ -546,9 +516,9 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
     if let Some(local) = &local_rev {
         let local_ancestors = revset::ancestors_of(&repo, [local.clone()])?;
         if local_ancestors.contains(&upstream_rev) {
-            if ctx.is_json() {
+            let out = if ctx.is_json() {
                 let rev_str = local.render();
-                let out = json_output::format_pull_json(
+                json_output::format_pull_json(
                     json_cmd,
                     "up_to_date",
                     false,
@@ -556,10 +526,15 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
                     &current_branch,
                     &upstream_ref,
                     Some(&rev_str),
-                );
-                return super::super::save::write_stdout(ctx, &out);
-            }
-            return super::super::save::write_stdout(ctx, "Already up to date.\n");
+                )
+            } else {
+                "Already up to date.\n".to_owned()
+            };
+            return Ok(PullOutcome {
+                output: Some(out),
+                changed: false,
+                recorded_op: None,
+            });
         }
     }
 
@@ -623,6 +598,12 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
             )?;
         }
         progress.finish();
+        super::super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).map_err(
+            |source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            },
+        )?;
         let out = if ctx.is_json() {
             let rev_str = upstream_rev.render();
             json_output::format_pull_json(
@@ -642,14 +623,11 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
                 escape(upstream_ref.as_bytes()),
             )
         };
-        return super::super::save::write_stdout(ctx, &out)
-            .and_then(|()| {
-                super::super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
-            })
-            .map_err(|source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            });
+        return Ok(PullOutcome {
+            output: Some(out),
+            changed: true,
+            recorded_op: Some(id_prefix(&op)),
+        });
     }
 
     let strategy = args.strategy();
@@ -663,73 +641,28 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
 
     // Diverged: release our write lock and delegate to native `ord merge` or `ord rebase`.
     progress.finish();
+    let prior_op_count = idx.ops().len();
     drop(bridge);
     drop(signer);
     drop(idx);
     drop(repo);
-    let sub_ctx = if ctx.is_json() {
-        ctx.clone()
-            .with_output_buffers(OutputBuffer::new(), OutputBuffer::new())
-    } else {
-        ctx.clone()
-    };
-    let action = match strategy {
-        PullStrategy::Merge => {
-            let merge_msg = format!("Merge {} into {}", upstream_ref, current_branch);
-            super::super::merge::merge(
-                &MergeArgs {
-                    revisions: vec![upstream_ref.clone()],
-                    from_rehearsal: None,
-                    wave: None,
-                    strict_all_candidates: false,
-                    message: (Some(merge_msg)).into(),
-                    no_ff: false,
-                    force: args.force,
-                    dry_run: false,
-                    no_reuse_resolutions: args.no_reuse_resolutions,
-                },
-                &sub_ctx,
-            )?;
-            "merge"
-        }
-        PullStrategy::Rebase => {
-            super::super::rebase::rebase(
-                &RebaseArgs {
-                    revision: None,
-                    source: None,
-                    branch: Some(current_branch.clone()),
-                    destination: vec![upstream_ref.clone()],
-                    insert_after: None,
-                    insert_before: None,
-                    interactive: false,
-                    base: None,
-                    exec: Vec::new(),
-                    continue_rebase: false,
-                    abort: false,
-                    force: args.force,
-                    dry_run: false,
-                    no_reuse_resolutions: args.no_reuse_resolutions,
-                },
-                &sub_ctx,
-            )?;
-            "rebase"
-        }
+    let use_merge = match strategy {
+        PullStrategy::Merge => true,
+        PullStrategy::Rebase => false,
         PullStrategy::FfOnly => unreachable!("handled above"),
     };
-    if ctx.is_json() {
-        let rev_str = upstream_rev.render();
-        let out = json_output::format_pull_json(
-            json_cmd,
-            action,
-            false,
-            &remote,
-            &current_branch,
-            &upstream_ref,
-            Some(&rev_str),
-        );
-        return super::super::save::write_stdout(ctx, &out);
-    }
-    Ok(())
+    delegate_pull_integration(
+        args,
+        ctx,
+        json_cmd,
+        use_merge,
+        &remote,
+        &current_branch,
+        &current_branch,
+        &upstream_ref,
+        &upstream_rev,
+        prior_op_count,
+    )
 }
 
 fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(), CliError> {
