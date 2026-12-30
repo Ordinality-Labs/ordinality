@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::encoding::Canonical;
@@ -19,6 +19,14 @@ use super::binary::Git;
 use super::config::GitConfig;
 use super::convert::{self, AttributeScratch, Smudged};
 use super::objects::CatFile;
+
+mod equivalence;
+mod hydration_cache;
+
+pub use self::equivalence::{
+    diff_trees_promisor_aware, trees_promisor_equivalent, PromisorEquivalence,
+};
+use self::hydration_cache::{smudge_context_hash, HydrationCache, SmudgeContextHash};
 
 /// Composite identity for one deferred [`GitPromisorRef`] entry in a tree.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -251,7 +259,10 @@ pub fn hydrate_promisor_entries(
     let params = ChunkerParams::default();
     let mut seen_keys: HashSet<PromisorKey> = HashSet::with_capacity(entries.len());
     let mut replacements: HashMap<PromisorKey, ObjectId> = HashMap::with_capacity(entries.len());
-    let mut pending_smudge: Vec<(PromisorKey, &PromisorEntry)> = Vec::new();
+    let mut cache_updates: Vec<(ObjectId, SmudgeContextHash, ObjectId)> =
+        Vec::with_capacity(entries.len());
+    let mut pending_smudge: Vec<(PromisorKey, &PromisorEntry, Option<SmudgeContextHash>)> =
+        Vec::new();
 
     for entry in entries {
         let key = entry.key();
@@ -271,20 +282,34 @@ pub fn hydrate_promisor_entries(
                     }
                     .encode()?,
                 )?;
+                if let Some(ctx) = smudge_context_hash(entry.kind, &entry.path, None, cfg, hash_alg)
+                {
+                    cache_updates.push((entry.target.clone(), ctx, blob_id.clone()));
+                }
                 replacements.insert(key, blob_id);
             }
             EntryKind::File | EntryKind::Executable => {
                 let attrs_for_path = attrs.for_path(&entry.path)?;
+                let ctx = smudge_context_hash(
+                    entry.kind,
+                    &entry.path,
+                    Some(&attrs_for_path),
+                    cfg,
+                    hash_alg,
+                );
                 if convert::asks_git(&attrs_for_path) {
-                    pending_smudge.push((key, entry));
+                    pending_smudge.push((key, entry, ctx));
                 } else {
                     match convert::smudge(&attrs_for_path, cfg, raw_blob)? {
                         Smudged::Bytes(bytes) => {
                             let id = store_file(store, hash_alg, &bytes, &params)?;
+                            if let Some(ctx) = ctx {
+                                cache_updates.push((entry.target.clone(), ctx, id.clone()));
+                            }
                             replacements.insert(key, id);
                         }
                         Smudged::AskGit => {
-                            pending_smudge.push((key, entry));
+                            pending_smudge.push((key, entry, ctx));
                         }
                     }
                 }
@@ -297,14 +322,21 @@ pub fn hydrate_promisor_entries(
         let mut scratch = AttributeScratch::new(repo, cfg);
         let items: Vec<(&[u8], &GitId)> = pending_smudge
             .iter()
-            .map(|(_, entry)| (entry.path.as_slice(), &entry.promisor.id))
+            .map(|(_, entry, _)| (entry.path.as_slice(), &entry.promisor.id))
             .collect();
         let smudged_bytes =
             convert::smudge_batch_with_attributes(git, &mut scratch, &attrs, &items)?;
-        for ((key, _), bytes) in pending_smudge.into_iter().zip(smudged_bytes) {
+        for ((key, entry, ctx), bytes) in pending_smudge.into_iter().zip(smudged_bytes) {
             let id = store_file(store, hash_alg, &bytes, &params)?;
+            if let Some(ctx) = ctx {
+                cache_updates.push((entry.target.clone(), ctx, id.clone()));
+            }
             replacements.insert(key, id);
         }
+    }
+
+    if repo.lock_mode() == LockMode::Write && !cache_updates.is_empty() {
+        HydrationCache::merge_and_save(repo, &cache_updates)?;
     }
 
     Ok(replacements)
