@@ -457,6 +457,20 @@ fn plan_to_entry(
                 {
                     plan.to_saw_submodule = true;
                 }
+                // A deferred Git promisor blob stays unmaterialized unless hydrated
+                // on demand before checkout.
+                CachedObject::Other(Some(ObjectKind::GitPromisorRef))
+                    if matches!(
+                        to_e.kind,
+                        EntryKind::File | EntryKind::Executable | EntryKind::Symlink
+                    ) =>
+                {
+                    plan.unmat.insert(
+                        path.clone(),
+                        (entry.clone(), state::reason::PROMISOR_DEFERRED.to_vec()),
+                    );
+                    is_unmat = true;
+                }
                 CachedObject::Other(Some(kind)) => {
                     let fits = matches!(
                         (to_e.kind, kind),

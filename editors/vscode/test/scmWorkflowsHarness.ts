@@ -14,7 +14,16 @@ import {
 export type { MockUri } from "./vscodeTestHelpers";
 
 export type CommandHandler = (...args: unknown[]) => unknown;
-export type QuickPickSelector = (items: Array<Record<string, unknown>>) => unknown;
+export type QuickPickOptions = { placeHolder?: string; canPickMany?: boolean };
+export type QuickPickSelector = (
+  items: Array<Record<string, unknown>>,
+  options?: QuickPickOptions
+) => unknown;
+export type QuickPickResponse =
+  | QuickPickSelector
+  | Record<string, unknown>
+  | Array<Record<string, unknown>>
+  | undefined;
 
 export function createMockOrdScript(
   dir: string,
@@ -130,7 +139,12 @@ export function createVscodeHarness({
   const errorMessages: string[] = [];
   const nextWarningResponses: Array<string | undefined> = [];
   const nextInputResponses: Array<string | undefined> = [];
-  const nextQuickPickResponses: Array<QuickPickSelector | unknown> = [];
+  const nextQuickPickResponses: QuickPickResponse[] = [];
+  const quickPickCalls: Array<{
+    items: Array<Record<string, unknown>>;
+    options?: QuickPickOptions;
+  }> = [];
+  const clipboardWrites: string[] = [];
   const activeEditorListeners: Array<(editor: unknown) => void> = [];
   const selectionListeners: Array<(event: { textEditor: unknown }) => void> = [];
   const saveListeners: Array<(doc: unknown) => void> = [];
@@ -321,12 +335,30 @@ export function createVscodeHarness({
         return Promise.resolve(undefined);
       },
       showInputBox: () => Promise.resolve(nextInputResponses.shift()),
-      showQuickPick: (items: Array<Record<string, unknown>>) => {
-        const selector = nextQuickPickResponses.shift();
-        if (typeof selector === "function") {
-          return Promise.resolve((selector as QuickPickSelector)(items));
+      showQuickPick: (
+        items: Array<Record<string, unknown>>,
+        options?: QuickPickOptions
+      ) => {
+        quickPickCalls.push({ items, options });
+        if (nextQuickPickResponses.length > 0) {
+          const selector = nextQuickPickResponses.shift();
+          if (typeof selector === "function") {
+            return Promise.resolve(
+              (selector as QuickPickSelector)(items, options)
+            );
+          }
+          return Promise.resolve(selector);
         }
-        return Promise.resolve(selector ?? items[0]);
+        return Promise.resolve(
+          options?.canPickMany ? (items.length > 0 ? [items[0]] : []) : items[0]
+        );
+      },
+    },
+    env: {
+      clipboard: {
+        writeText: async (text: string) => {
+          clipboardWrites.push(text);
+        },
       },
     },
     commands: {
@@ -355,6 +387,8 @@ export function createVscodeHarness({
     infoMessages,
     errorMessages,
     configUpdates,
+    quickPickCalls,
+    clipboardWrites,
     setInlineBlameEnabled(value: boolean) {
       inlineBlameSetting = value;
     },
@@ -368,7 +402,7 @@ export function createVscodeHarness({
     queueInputs(...vals: Array<string | undefined>) {
       nextInputResponses.push(...vals);
     },
-    queueQuickPicks(...vals: QuickPickSelector[]) {
+    queueQuickPicks(...vals: QuickPickResponse[]) {
       nextQuickPickResponses.push(...vals);
     },
     emitSelectionChange(editor: unknown) {

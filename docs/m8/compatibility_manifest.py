@@ -328,7 +328,7 @@ def _validate_tags(root: Path, manifest: dict) -> None:
     for wire_tag, owners in by_wire_tag.items():
         if len(owners) > 1:
             _expect_equal(sorted(owners), ["capsule/v1 (kind 2 only)", "inactive-capsule-kinds"], f"unexpected duplicate wire tag {wire_tag}")
-    _expect_equal(len(entries), 102, "tag inventory entry count")
+    _expect_equal(len(entries), 103, "tag inventory entry count")
     actual_counts = {}
     for entry in entries:
         actual_counts[entry["status"]] = actual_counts.get(entry["status"], 0) + 1

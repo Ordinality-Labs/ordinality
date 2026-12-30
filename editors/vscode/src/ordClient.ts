@@ -643,17 +643,17 @@ export class OrdClient {
   public resolveTake(
     side: string,
     paths: string[],
-    options?: { revision?: string; dryRun?: boolean }
+    options?: { revision?: string; hunk?: number; dryRun?: boolean }
   ): Promise<ResolveApplyData>;
   public resolveTake(
     paths: string[],
     side: string,
-    options?: { revision?: string; dryRun?: boolean }
+    options?: { revision?: string; hunk?: number; dryRun?: boolean }
   ): Promise<ResolveApplyData>;
   public resolveTake(
     first: string | string[],
     second: string[] | string,
-    options?: { revision?: string; dryRun?: boolean }
+    options?: { revision?: string; hunk?: number; dryRun?: boolean }
   ): Promise<ResolveApplyData> {
     const side = Array.isArray(first) ? (second as string) : first;
     const paths = Array.isArray(first) ? first : (second as string[]);
