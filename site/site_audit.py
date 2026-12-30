@@ -7,8 +7,9 @@ Checks:
      snapshots, and unsupported compliance claims; requires early developer
      preview, unfrozen draft format, and macOS ad-hoc signing notices.
   3. Platform and install parity: requires Linux, macOS, and Windows plus
-     prebuilt v0.1.0-preview.N archives, Homebrew, collision-aware installer
-     scripts, GHCR container, and aws-lc-sys native build prerequisites.
+     prebuilt v0.1.0-preview.N archives, collision-aware installer scripts,
+     GHCR container, and aws-lc-sys native build prerequisites, and ensures
+     any Homebrew mention is scoped to numbered stable releases.
   4. Documentation links: verifies repository docs/ links against
      docs/SUMMARY.md, requires /workbench/ walkthrough links, forbids dead
      ordinality-labs.github.io URLs, and requires the onboarding tutorial,
@@ -81,6 +82,10 @@ FORBIDDEN_STATUS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 FORBIDDEN_TRY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("contradicts README prebuilt binaries", re.compile(r"no\s+published\s+prebuilt\s+binaries", re.IGNORECASE)),
     ("contradicts README Intel macOS releases", re.compile(r"intel\s+macos\s+native\s+builds\s+are\s+not\s+supported", re.IGNORECASE)),
+    (
+        "advertises copyable Homebrew commands for 0.1.0 preview",
+        re.compile(r"<pre><code>[^<]*\bbrew\s+(?:tap|install)\b", re.IGNORECASE),
+    ),
 )
 
 
@@ -166,8 +171,6 @@ def audit_install_parity(site_dir: Path) -> list[str]:
         ("x86_64-apple-darwin", "Intel macOS target"),
         ("ad-hoc signed", "macOS ad-hoc signing disclaimer"),
         ("notarized", "macOS notarization disclaimer"),
-        ("brew tap ordinality-labs/tap", "Homebrew tap command"),
-        ("brew install ordinality", "Homebrew install command"),
         ("scripts/install-ord.sh", "POSIX collision-aware installer script"),
         ("scripts/install-ord.ps1", "Windows collision-aware installer script"),
         ("ghcr.io/ordinality-labs/ordinality:preview", "GHCR evaluation container"),
@@ -179,12 +182,17 @@ def audit_install_parity(site_dir: Path) -> list[str]:
         if needle not in try_lower:
             errors.append(f"site/try.html: missing {label} ({needle!r})")
 
+    if "homebrew" in try_lower and "numbered stable releases" not in try_lower:
+        errors.append("site/try.html: Homebrew mention must be scoped to numbered stable releases")
+
     for platform in ("linux", "macos", "windows"):
         if platform not in build_lower:
             errors.append(f"site/build.mjs: missing {platform} metadata coverage")
-    for install_term in ("prebuilt", "homebrew", "ghcr"):
+    for install_term in ("prebuilt", "installer", "ghcr"):
         if install_term not in build_lower:
             errors.append(f"site/build.mjs: missing {install_term!r} in page metadata")
+    if "homebrew" in build_lower:
+        errors.append("site/build.mjs: preview page metadata must not advertise Homebrew as an active preview install path")
 
     return errors
 
