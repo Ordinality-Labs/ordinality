@@ -339,7 +339,7 @@ def format_worker_plan_stdout(
     for mapping, keys in (
         (lanes, ("fault", "no_default", "e5", "doctest")),
         (action_lanes, ("sign_action", "verify_proof_action")),
-        (visual_tool_lanes, ("ord_tui", "vscode_extension")),
+        (visual_tool_lanes, ("ord_tui", "ord_mcp", "vscode_extension")),
     ):
         for key in keys:
             lines.append(f"{key}={'true' if mapping[key] else 'false'}")
