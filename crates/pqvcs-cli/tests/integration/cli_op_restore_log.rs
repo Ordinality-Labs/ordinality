@@ -663,3 +663,70 @@ fn op_log_filters_match_in_human_and_json_modes_and_stay_read_only() {
     );
     assert_eq!(collect_object_files(&ord.work()), objects_before);
 }
+
+#[test]
+fn op_restore_dirty_workspace_snapshots_records_metadata_and_wraps_pre_record_errors() {
+    let ord = OrdHarness::shared("op-restore-dirty-meta");
+    ok(ord.run_in_process(["init", "--no-git"]), "init");
+
+    fs::write(ord.work().join("a.txt"), b"alpha v1\n").unwrap();
+    ok(ord.run_in_process(["save", "-m", "add a"]), "save a");
+    let save_a = inspect_ops(&ord)
+        .into_iter()
+        .rev()
+        .find(|op| op.op_type == op_type::SAVE)
+        .unwrap();
+    let save_a_id = short_op_id(&save_a);
+
+    fs::write(ord.work().join("a.txt"), b"alpha v2\n").unwrap();
+    fs::write(ord.work().join("b.txt"), b"beta\n").unwrap();
+    ok(ord.run_in_process(["save", "-m", "add b"]), "save b");
+
+    // Leave uncommitted edits in the working copy, then fail target resolution.
+    fs::write(ord.work().join("a.txt"), b"dirty edit\n").unwrap();
+    fs::write(ord.work().join("dirty.txt"), b"uncommitted\n").unwrap();
+
+    let bad_target = ord.run_in_process(["op", "restore", "deadbeefdead"]);
+    assert_ne!(
+        bad_target.status.code(),
+        Some(0),
+        "unknown target op must fail"
+    );
+    let ops_after_bad = inspect_ops(&ord);
+    let snapshot_op = ops_after_bad
+        .last()
+        .expect("snapshot should be recorded before target resolution");
+    assert_eq!(snapshot_op.op_type, op_type::SNAPSHOT);
+    assert!(
+        !ops_after_bad
+            .iter()
+            .any(|op| op.op_type == op_type::OP_RESTORE),
+        "OP_RESTORE must not be recorded when target resolution fails"
+    );
+    let bad_stderr = stderr(&bad_target);
+    assert!(
+        bad_stderr.contains(&format!(
+            "recorded operation sha384:{}",
+            short_op_id(snapshot_op)
+        )),
+        "expected after_snapshot error mentioning snapshot op prefix, got:\n{bad_stderr}"
+    );
+
+    // Now restore save_a and verify OP_RESTORE metadata and working-copy files.
+    ok(
+        ord.run_in_process(["op", "restore", &save_a_id]),
+        "op restore",
+    );
+    let ops_after_restore = inspect_ops(&ord);
+    let restore_op = ops_after_restore
+        .last()
+        .expect("OP_RESTORE should be appended");
+    assert_eq!(restore_op.op_type, op_type::OP_RESTORE);
+    assert_eq!(restore_op.output_view, save_a.output_view);
+    assert_eq!(restore_op.second_input.as_ref(), Some(&save_a.op_id));
+    assert!(restore_op.created.is_empty());
+    assert_eq!(fs::read(ord.work().join("a.txt")).unwrap(), b"alpha v1\n");
+    assert!(!ord.work().join("b.txt").exists());
+    assert!(!ord.work().join("dirty.txt").exists());
+    assert!(!ord.work().join(".ord/checkout-pending").exists());
+}
