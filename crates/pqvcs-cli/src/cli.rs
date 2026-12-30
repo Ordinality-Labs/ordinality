@@ -72,6 +72,7 @@ use crate::commands::describe::{self, DescribeArgs};
 use crate::commands::diff::{self, DiffArgs};
 use crate::commands::doctor::{self, DoctorArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
+use crate::commands::edit::{self, EditArgs};
 use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
 use crate::commands::fix::{self, FixArgs};
@@ -248,6 +249,8 @@ enum Command {
     /// Switch the working copy onto a branch or revision.
     #[command(visible_alias = "checkout")]
     Switch(SwitchArgs),
+    /// Position the working copy directly on a revision for in-place editing.
+    Edit(EditArgs),
     /// Step the working-copy parent forward to a child revision.
     Next(StepArgs),
     /// Step the working-copy parent backward to a parent revision.
@@ -532,6 +535,7 @@ fn run_with_sinks(
         Command::Save(a) => save::save(a, &ctx),
         Command::Branch(a) => branch::branch(a, &ctx),
         Command::Switch(a) => switch::switch(a, &ctx),
+        Command::Edit(a) => edit::edit(a, &ctx),
         Command::Next(a) => step::next(a, &ctx),
         Command::Prev(a) => step::prev(a, &ctx),
         Command::Stash(a) => stash::stash(a, &ctx),

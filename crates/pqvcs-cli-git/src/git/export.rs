@@ -136,7 +136,7 @@ impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
                     if self.resolved.contains_key(&id) {
                         continue;
                     }
-                    if wcs.contains(&id) {
+                    if id == *root && wcs.contains(&id) {
                         self.resolved
                             .insert(id, Err("it names the working-copy change".to_owned()));
                         continue;

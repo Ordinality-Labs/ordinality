@@ -14,7 +14,6 @@
 //! 5. Explicit CLI flags
 //!
 //! File formats in Ordinality are early preview drafts.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -151,6 +150,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "bookmark",
     "switch",
     "checkout",
+    "edit",
     "next",
     "prev",
     "stash",

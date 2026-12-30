@@ -323,3 +323,163 @@ fn styled_preview_header_and_wizard_preserve_strip_ansi_parity() {
     assert!(colored_str.contains("\x1b["), "{colored_str}");
     assert_eq!(strip_ansi(&colored_str), plain_str);
 }
+
+#[test]
+fn wizard_targeted_non_wc_revision_hides_mark_resolved_tracks_rev_across_files_and_replays_wc() {
+    let (work, _keys, _env, ctx) = setup_repo_with_conflicts("wizard-targeted-non-wc", vec![]);
+    let repo = Repo::open(&work.path, LockMode::Write).unwrap();
+    let (mut idx, _) = OpIndex::open(&repo).unwrap();
+    let key_store = crate::keys::device_key_store().unwrap();
+    let signer = current_signer(&repo, &key_store, SystemClock.now()).unwrap();
+
+    // Build two conflicted files on target revision `rev_target`.
+    let make_conflict = |name: &str| -> ObjectId {
+        let mc = MultiConflict {
+            origin: ConflictOrigin::Rebase,
+            bases: vec![side(
+                EntryKind::File,
+                store_bytes(&repo, format!("{name}-base\n").as_bytes()),
+            )],
+            adds: vec![
+                side(
+                    EntryKind::File,
+                    store_bytes(&repo, format!("{name}-ours\n").as_bytes()),
+                ),
+                side(
+                    EntryKind::File,
+                    store_bytes(&repo, format!("{name}-theirs\n").as_bytes()),
+                ),
+            ],
+        };
+        repo.store().put(&mc.encode().unwrap()).unwrap()
+    };
+    let cid_a = make_conflict("a");
+    let cid_b = make_conflict("b");
+
+    let mut target_flat = BTreeMap::new();
+    target_flat.insert(
+        b"a.txt".to_vec(),
+        Entry {
+            kind: EntryKind::Conflict,
+            target: cid_a,
+        },
+    );
+    target_flat.insert(
+        b"b.txt".to_vec(),
+        Entry {
+            kind: EntryKind::Conflict,
+            target: cid_b,
+        },
+    );
+    let target_tree = build_tree(repo.store(), &target_flat).unwrap();
+    let target_change_id = ChangeId::random().unwrap();
+    let target_change = Change {
+        id: target_change_id,
+        parents: vec![],
+        predecessors: vec![],
+        tree: target_tree.clone(),
+        description: b"conflicted ancestor".to_vec(),
+        time: SystemClock.now(),
+    };
+    let target_rev = repo.store().put(&target_change.encode().unwrap()).unwrap();
+
+    // Build a descendant working-copy revision `@` on top of `target_rev` that adds `c.txt`.
+    let mut wc_flat = target_flat;
+    wc_flat.insert(
+        b"c.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: store_bytes(&repo, b"wc-only\n"),
+        },
+    );
+    let wc_tree = build_tree(repo.store(), &wc_flat).unwrap();
+    let wc_change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: vec![target_rev.clone()],
+        predecessors: vec![],
+        tree: wc_tree.clone(),
+        description: b"wc child".to_vec(),
+        time: SystemClock.now(),
+    };
+    let wc_rev = repo.store().put(&wc_change.encode().unwrap()).unwrap();
+
+    let view = View::new(
+        wc_rev.clone(),
+        vec![(b"topic".to_vec(), target_rev.clone())],
+    )
+    .unwrap();
+    record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::REBASE,
+        &view,
+        &[target_rev.clone(), wc_rev],
+        None,
+    )
+    .unwrap();
+    let empty_tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
+    checkout::checkout(&repo, &mut idx, &signer, &empty_tree, &wc_tree).unwrap();
+    drop(repo);
+
+    // Run interactive wizard targeting `topic` (non-`@`):
+    // - Try `r` first -> must be rejected and NOT appear in the prompt.
+    // - Preview `p`, resolve `a.txt` with `1` (ours).
+    // - Resolve `b.txt` with `2` (theirs), tracking the rewritten rev ID across files.
+    let mut input = Cursor::new(b"r\np\n1\n2\n" as &[u8]);
+    let mut out = Vec::new();
+    interactive::resolve_interactive_for_rev_in(
+        &ctx,
+        Some("topic"),
+        false,
+        &[],
+        &mut input,
+        &mut out,
+        true,
+    )
+    .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        !text.contains("r=mark-resolved"),
+        "non-@ targeted wizard must hide r=mark-resolved: {text}"
+    );
+    assert!(
+        text.contains("unrecognized action"),
+        "typing r on non-@ targeted wizard must be rejected: {text}"
+    );
+    assert!(text.contains("resolved a.txt"), "{text}");
+    assert!(text.contains("resolved b.txt"), "{text}");
+    assert!(text.contains("done: 2 resolved, 0 skipped"), "{text}");
+
+    // Verify `topic` preserved its Change_ID, has both files cleanly resolved,
+    // and `@` was replayed on top of the updated `topic` with `c.txt` intact.
+    let repo = Repo::open(&work.path, LockMode::Read).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+    let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
+    let new_topic_id = view
+        .branches()
+        .iter()
+        .find(|(name, _)| name == b"topic")
+        .map(|(_, target)| target.clone())
+        .unwrap();
+    assert_ne!(new_topic_id, target_rev);
+    let new_topic = Change::decode(&repo.store().get(&new_topic_id).unwrap()).unwrap();
+    assert_eq!(new_topic.id, target_change_id);
+
+    let wc_id = repo.workspace_working_copy(&view).unwrap();
+    let new_wc = Change::decode(&repo.store().get(wc_id).unwrap()).unwrap();
+    assert_eq!(new_wc.parents, vec![new_topic_id]);
+
+    assert_eq!(
+        fs::read_to_string(work.path.join("a.txt")).unwrap(),
+        "a-ours\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.path.join("b.txt")).unwrap(),
+        "b-theirs\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.path.join("c.txt")).unwrap(),
+        "wc-only\n"
+    );
+}
