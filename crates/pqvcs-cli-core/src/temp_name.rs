@@ -30,6 +30,8 @@ pub(crate) const PREFERENCES_TEMP_PREFIX: &str = "preferences.tmp-";
 pub(crate) const HOSTED_ENROLLMENT_TEMP_PREFIX: &str = "hosted-enrollment.tmp-";
 /// Prefix for atomic `.ord/opindex.cache` staging files.
 pub(crate) const OPINDEX_CACHE_TEMP_PREFIX: &str = "opindex.cache.tmp-";
+/// Prefix for atomic `.ord/commit-graph.cache` staging files.
+pub(crate) const COMMIT_GRAPH_CACHE_TEMP_PREFIX: &str = "commit-graph.cache.tmp-";
 /// Prefix for atomic `.ord/tree-stats.cache` staging files.
 pub(crate) const TREE_STATS_CACHE_TEMP_PREFIX: &str = "tree-stats.cache.tmp-";
 /// Prefix for atomic `.ord/loose-objects.cache` staging files.
@@ -92,6 +94,10 @@ pub const REPO_TEMP_PATTERNS: &[RepoTempPattern] = &[
     RepoTempPattern {
         scope: RepoTempScope::RepoRoot,
         prefix: OPINDEX_CACHE_TEMP_PREFIX,
+    },
+    RepoTempPattern {
+        scope: RepoTempScope::RepoRoot,
+        prefix: COMMIT_GRAPH_CACHE_TEMP_PREFIX,
     },
     RepoTempPattern {
         scope: RepoTempScope::RepoRoot,
