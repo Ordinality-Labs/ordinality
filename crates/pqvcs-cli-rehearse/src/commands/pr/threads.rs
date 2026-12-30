@@ -6,21 +6,22 @@ use std::fmt::Write as _;
 use clap::Args;
 
 use super::render::{escape_command, style_pr_id};
+use super::resolve::resolve_pr_number;
 use super::{resolve_target_releasing_lock, ForgeOverrideArgs, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::forge::{
-    adapter_for, validate_pr_number, validate_thread_id, PlannedForgeOp, ResolveThreadRequest,
-    ThreadReplyRequest,
+    adapter_for, require_capability, validate_pr_number, validate_thread_id, PlannedForgeOp,
+    ResolveThreadRequest, ThreadReplyRequest,
 };
 use crate::json::{self, Json};
 
 /// Arguments of `ord pr reply`.
 #[derive(Debug, Args)]
 pub struct PrReplyArgs {
-    /// Pull request or merge request number.
+    /// Pull request or merge request number (inferred from current branch when omitted).
     #[arg(value_name = "NUMBER")]
-    pub number: u64,
+    pub number: Option<u64>,
     /// Inline review thread identifier (from `ord pr comments`).
     #[arg(long, value_name = "ID")]
     pub thread: String,
@@ -38,9 +39,9 @@ pub struct PrReplyArgs {
 /// Arguments of `ord pr resolve-thread`.
 #[derive(Debug, Args)]
 pub struct PrResolveThreadArgs {
-    /// Pull request or merge request number.
+    /// Pull request or merge request number (inferred from current branch when omitted).
     #[arg(value_name = "NUMBER")]
-    pub number: u64,
+    pub number: Option<u64>,
     /// Inline review thread identifier (from `ord pr comments`).
     #[arg(long, value_name = "ID")]
     pub thread: String,
@@ -56,7 +57,9 @@ pub struct PrResolveThreadArgs {
 }
 
 pub(super) fn reply(args: &PrReplyArgs, ctx: &RunContext) -> Result<(), CliError> {
-    validate_pr_number(args.number)?;
+    if let Some(number) = args.number {
+        validate_pr_number(number)?;
+    }
     validate_thread_id(&args.thread)?;
     if args.body.trim().is_empty() {
         return Err(CliError::Forge(
@@ -67,19 +70,25 @@ pub(super) fn reply(args: &PrReplyArgs, ctx: &RunContext) -> Result<(), CliError
     let overrides = args.overrides.to_overrides();
     let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
     let adapter = adapter_for(target.kind);
+    require_capability(
+        target.kind,
+        adapter.capabilities().thread_actions,
+        "pr reply",
+    )?;
+    let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
     let request = ThreadReplyRequest {
-        number: args.number,
+        number,
         thread_id: args.thread.clone(),
         body: args.body.clone(),
     };
-    let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::ReplyThread(&request));
+    let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::ReplyThread(&request))?;
 
     if !args.dry_run {
         let repo_dir = ctx.discover_repo_dir()?;
         let summary = format!(
             "{} #{} thread {} in {} [{}]",
             target.kind.short_label(),
-            args.number,
+            number,
             args.thread,
             target.repo_arg(),
             planned_cmd.join(" "),
@@ -93,7 +102,7 @@ pub(super) fn reply(args: &PrReplyArgs, ctx: &RunContext) -> Result<(), CliError
         let mut fields = vec![
             ("forge", Json::text(target.kind.as_str())),
             ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(args.number)),
+            ("number", Json::Number(number)),
             ("thread_id", Json::text(&args.thread)),
             ("dry_run", Json::Bool(args.dry_run)),
         ];
@@ -112,7 +121,7 @@ pub(super) fn reply(args: &PrReplyArgs, ctx: &RunContext) -> Result<(), CliError
             "{} to thread {} on {} in {}.",
             style.warning("Would reply"),
             escape(args.thread.as_bytes()),
-            style_pr_id(style, target.kind.short_label(), args.number),
+            style_pr_id(style, target.kind.short_label(), number),
             escape(target.repo_arg().as_bytes())
         );
         let _ = writeln!(
@@ -127,33 +136,41 @@ pub(super) fn reply(args: &PrReplyArgs, ctx: &RunContext) -> Result<(), CliError
             "{} to thread {} on {} in {}.\n",
             style.ok("Replied"),
             escape(args.thread.as_bytes()),
-            style_pr_id(style, target.kind.short_label(), args.number),
+            style_pr_id(style, target.kind.short_label(), number),
             escape(target.repo_arg().as_bytes())
         ))
     }
 }
 
 pub(super) fn resolve_thread(args: &PrResolveThreadArgs, ctx: &RunContext) -> Result<(), CliError> {
-    validate_pr_number(args.number)?;
+    if let Some(number) = args.number {
+        validate_pr_number(number)?;
+    }
     validate_thread_id(&args.thread)?;
 
     let resolved = !args.undo;
     let overrides = args.overrides.to_overrides();
     let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
     let adapter = adapter_for(target.kind);
+    require_capability(
+        target.kind,
+        adapter.capabilities().thread_actions,
+        "pr resolve-thread",
+    )?;
+    let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
     let request = ResolveThreadRequest {
-        number: args.number,
+        number,
         thread_id: args.thread.clone(),
         resolved,
     };
-    let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::ResolveThread(&request));
+    let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::ResolveThread(&request))?;
 
     if !args.dry_run {
         let repo_dir = ctx.discover_repo_dir()?;
         let summary = format!(
             "{} #{} thread {} in {} [{}]",
             target.kind.short_label(),
-            args.number,
+            number,
             args.thread,
             target.repo_arg(),
             planned_cmd.join(" "),
@@ -169,7 +186,7 @@ pub(super) fn resolve_thread(args: &PrResolveThreadArgs, ctx: &RunContext) -> Re
         let mut fields = vec![
             ("forge", Json::text(target.kind.as_str())),
             ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(args.number)),
+            ("number", Json::Number(number)),
             ("thread_id", Json::text(&args.thread)),
             ("resolved", Json::Bool(resolved)),
             ("dry_run", Json::Bool(args.dry_run)),
@@ -189,7 +206,7 @@ pub(super) fn resolve_thread(args: &PrResolveThreadArgs, ctx: &RunContext) -> Re
             "{} thread {} on {} in {}.",
             style.warning(&format!("Would {verb}")),
             escape(args.thread.as_bytes()),
-            style_pr_id(style, target.kind.short_label(), args.number),
+            style_pr_id(style, target.kind.short_label(), number),
             escape(target.repo_arg().as_bytes())
         );
         let _ = writeln!(
@@ -204,7 +221,7 @@ pub(super) fn resolve_thread(args: &PrResolveThreadArgs, ctx: &RunContext) -> Re
             "{} thread {} on {} in {}.\n",
             style.ok(past_verb),
             escape(args.thread.as_bytes()),
-            style_pr_id(style, target.kind.short_label(), args.number),
+            style_pr_id(style, target.kind.short_label(), number),
             escape(target.repo_arg().as_bytes())
         ))
     }

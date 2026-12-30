@@ -406,7 +406,7 @@ pub(super) fn merge_stack(
                 number: view.number,
                 head_ref: node.head_ref.clone(),
                 base_ref: None,
-                command: adapter.plan_command(&target, PlannedForgeOp::Merge(&opts)),
+                command: adapter.plan_command(&target, PlannedForgeOp::Merge(&opts))?,
             });
 
             let next_pos = pos.saturating_add(1);
@@ -426,7 +426,8 @@ pub(super) fn merge_stack(
                         number: child_view.number,
                         head_ref: child.head_ref.clone(),
                         base_ref: Some(trunk.clone()),
-                        command: adapter.plan_command(&target, PlannedForgeOp::Edit(&retarget_req)),
+                        command: adapter
+                            .plan_command(&target, PlannedForgeOp::Edit(&retarget_req))?,
                     });
                 } else {
                     warnings.push(format!(
@@ -454,7 +455,7 @@ pub(super) fn merge_stack(
                         number: edit_req.number,
                         head_ref: node.head_ref.clone(),
                         base_ref: edit_req.base_ref.clone(),
-                        command: adapter.plan_command(&target, PlannedForgeOp::Edit(&edit_req)),
+                        command: adapter.plan_command(&target, PlannedForgeOp::Edit(&edit_req))?,
                     });
                 } else {
                     warnings.push(format!(

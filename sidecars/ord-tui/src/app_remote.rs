@@ -220,7 +220,7 @@ impl App {
     pub fn request_pr_check(&mut self, stack: bool) {
         let id = self.dispatch(RequestKind::PrCheck { stack });
         self.latest_pr_check_req = Some(id);
-        self.set_info("running offline `ord pr check`...");
+        self.set_info("running offline `ord pr check` (Esc to cancel)...");
     }
 
     /// Dispatches `ord pr sync --dry-run --json` to preview stack sync before confirming.
@@ -242,7 +242,7 @@ impl App {
         });
         self.latest_pr_action_req = Some(id);
         self.set_info(format!(
-            "previewing `ord pr checkout {} --dry-run`...",
+            "previewing `ord pr checkout {} --dry-run` (Esc to cancel)...",
             pr.number
         ));
     }
@@ -299,7 +299,7 @@ impl App {
         });
         self.latest_pr_action_req = Some(id);
         self.set_info(format!(
-            "previewing `ord pr ready {}{} --dry-run`...",
+            "previewing `ord pr ready {}{} --dry-run` (Esc to cancel)...",
             pr.number,
             if undo { " --undo" } else { "" }
         ));
@@ -370,11 +370,10 @@ impl App {
     pub(crate) fn execute_remote_confirm(&mut self, action: ConfirmAction) {
         match action {
             ConfirmAction::Pull { stack } => {
-                let id = self.dispatch(RequestKind::Pull {
+                self.latest_remote_req = Some(self.dispatch(RequestKind::Pull {
                     stack,
                     dry_run: false,
-                });
-                self.latest_remote_req = Some(id);
+                }));
                 self.set_info("executing `ord pull` (Esc to cancel)...");
             }
             ConfirmAction::GitPush { force_with_lease } => {
@@ -386,8 +385,8 @@ impl App {
                 self.set_info("executing `ord git push` (Esc to cancel)...");
             }
             ConfirmAction::PrSync => {
-                let id = self.dispatch(RequestKind::PrSync { dry_run: false });
-                self.latest_pr_action_req = Some(id);
+                self.latest_pr_action_req =
+                    Some(self.dispatch(RequestKind::PrSync { dry_run: false }));
                 self.set_info("executing `ord pr sync` (Esc to cancel)...");
             }
             ConfirmAction::PrCreate {
@@ -396,32 +395,33 @@ impl App {
                 draft,
                 push,
             } => {
-                let id = self.dispatch(RequestKind::PrCreate {
+                self.latest_pr_action_req = Some(self.dispatch(RequestKind::PrCreate {
                     title,
                     stack,
                     draft,
                     push,
                     dry_run: false,
-                });
-                self.latest_pr_action_req = Some(id);
+                }));
                 self.set_info("executing `ord pr create` (Esc to cancel)...");
             }
             ConfirmAction::PrCheckout { number } => {
-                let id = self.dispatch(RequestKind::PrCheckout {
+                self.latest_pr_action_req = Some(self.dispatch(RequestKind::PrCheckout {
                     number,
                     dry_run: false,
-                });
-                self.latest_pr_action_req = Some(id);
-                self.set_info(format!("executing `ord pr checkout {number}`..."));
+                }));
+                self.set_info(format!(
+                    "executing `ord pr checkout {number}` (Esc to cancel)..."
+                ));
             }
             ConfirmAction::PrReady { number, undo } => {
-                let id = self.dispatch(RequestKind::PrReady {
+                self.latest_pr_action_req = Some(self.dispatch(RequestKind::PrReady {
                     number,
                     undo,
                     dry_run: false,
-                });
-                self.latest_pr_action_req = Some(id);
-                self.set_info(format!("executing `ord pr ready {number}`..."));
+                }));
+                self.set_info(format!(
+                    "executing `ord pr ready {number}` (Esc to cancel)..."
+                ));
             }
             _ => {}
         }
@@ -857,7 +857,7 @@ impl App {
         }
     }
 
-    fn refresh_local_tabs_after_remote_mutation(&mut self) {
+    pub(crate) fn refresh_local_tabs_after_remote_mutation(&mut self) {
         for tab in Tab::ALL {
             if tab != Tab::PullRequests {
                 self.tab_states[tab.index()] = TabLoadState::Dirty;

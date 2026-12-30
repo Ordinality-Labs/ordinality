@@ -45,7 +45,9 @@ fn plans_github_thread_reply_and_resolve_commands() {
         thread_id: "PRRT_kwDO123".to_owned(),
         body: "Fixed in latest revision.".to_owned(),
     };
-    let reply_cmd = GitHubAdapter.plan_command(&target, PlannedForgeOp::ReplyThread(&reply));
+    let reply_cmd = GitHubAdapter
+        .plan_command(&target, PlannedForgeOp::ReplyThread(&reply))
+        .unwrap();
     assert_eq!(reply_cmd.first().map(String::as_str), Some("gh"));
     assert_eq!(reply_cmd.get(1).map(String::as_str), Some("api"));
     assert_eq!(reply_cmd.get(2).map(String::as_str), Some("--hostname"));
@@ -67,7 +69,9 @@ fn plans_github_thread_reply_and_resolve_commands() {
         thread_id: "PRRT_kwDO123".to_owned(),
         resolved: true,
     };
-    let resolve_cmd = GitHubAdapter.plan_command(&target, PlannedForgeOp::ResolveThread(&resolve));
+    let resolve_cmd = GitHubAdapter
+        .plan_command(&target, PlannedForgeOp::ResolveThread(&resolve))
+        .unwrap();
     assert!(resolve_cmd
         .iter()
         .any(|arg| arg.contains("resolveReviewThread")));
@@ -78,8 +82,9 @@ fn plans_github_thread_reply_and_resolve_commands() {
         thread_id: "PRRT_kwDO123".to_owned(),
         resolved: false,
     };
-    let unresolve_cmd =
-        GitHubAdapter.plan_command(&target, PlannedForgeOp::ResolveThread(&unresolve));
+    let unresolve_cmd = GitHubAdapter
+        .plan_command(&target, PlannedForgeOp::ResolveThread(&unresolve))
+        .unwrap();
     assert!(unresolve_cmd
         .iter()
         .any(|arg| arg.contains("unresolveReviewThread")));
@@ -97,7 +102,9 @@ fn plans_gitlab_thread_reply_resolve_and_job_trace_commands() {
         thread_id: "disc123abc".to_owned(),
         body: "Addressed!".to_owned(),
     };
-    let reply_cmd = GitLabAdapter.plan_command(&target, PlannedForgeOp::ReplyThread(&reply));
+    let reply_cmd = GitLabAdapter
+        .plan_command(&target, PlannedForgeOp::ReplyThread(&reply))
+        .unwrap();
     assert_eq!(
         reply_cmd,
         vec![
@@ -118,7 +125,9 @@ fn plans_gitlab_thread_reply_resolve_and_job_trace_commands() {
         thread_id: "disc123abc".to_owned(),
         resolved: true,
     };
-    let resolve_cmd = GitLabAdapter.plan_command(&target, PlannedForgeOp::ResolveThread(&resolve));
+    let resolve_cmd = GitLabAdapter
+        .plan_command(&target, PlannedForgeOp::ResolveThread(&resolve))
+        .unwrap();
     assert_eq!(
         resolve_cmd,
         vec![
@@ -139,8 +148,9 @@ fn plans_gitlab_thread_reply_resolve_and_job_trace_commands() {
         thread_id: "disc123abc".to_owned(),
         resolved: false,
     };
-    let unresolve_cmd =
-        GitLabAdapter.plan_command(&target, PlannedForgeOp::ResolveThread(&unresolve));
+    let unresolve_cmd = GitLabAdapter
+        .plan_command(&target, PlannedForgeOp::ResolveThread(&unresolve))
+        .unwrap();
     assert_eq!(
         unresolve_cmd.last().map(String::as_str),
         Some("resolved=false")

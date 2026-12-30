@@ -240,6 +240,18 @@ e2e_run_eval_pair() {
         fi
     fi
 
-    E2E_EVAL_CODE_C="$(e2e_run_eval "$repo_c" "$script" "$out_c" "$err_c" "$remote_c" "$row" "$command_name" colocated)"
-    E2E_EVAL_CODE_P="$(e2e_run_eval "$repo_p" "$script" "$out_p" "$err_p" "$remote_p" "$row" "$command_name" plain)"
+    local pid_c pid_p rc_c=0 rc_p=0 code_file_c="$out_c.eval-code" code_file_p="$out_p.eval-code"
+    e2e_run_eval "$repo_c" "$script" "$out_c" "$err_c" "$remote_c" "$row" "$command_name" colocated <"$E2E_NULL_INPUT" >"$code_file_c" &
+    pid_c=$!
+    e2e_run_eval "$repo_p" "$script" "$out_p" "$err_p" "$remote_p" "$row" "$command_name" plain <"$E2E_NULL_INPUT" >"$code_file_p" &
+    pid_p=$!
+    wait "$pid_c" || rc_c=$?
+    wait "$pid_p" || rc_p=$?
+    E2E_EVAL_CODE_C=""
+    E2E_EVAL_CODE_P=""
+    IFS= read -r E2E_EVAL_CODE_C < "$code_file_c" || true
+    IFS= read -r E2E_EVAL_CODE_P < "$code_file_p" || true
+    rm -f "$code_file_c" "$code_file_p"
+    [ -n "$E2E_EVAL_CODE_C" ] || E2E_EVAL_CODE_C="launch-failed:$((rc_c == 0 ? 1 : rc_c))"
+    [ -n "$E2E_EVAL_CODE_P" ] || E2E_EVAL_CODE_P="launch-failed:$((rc_p == 0 ? 1 : rc_p))"
 }

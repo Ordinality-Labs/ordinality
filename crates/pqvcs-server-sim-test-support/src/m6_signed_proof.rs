@@ -30,6 +30,7 @@ use pqvcs_wire::hosted_enrollment::{EvidenceClass, HostedRepositoryIdentity, Hos
 pub const POSITIVE_PROOF: &[u8] =
     include_bytes!("../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
 
+#[derive(Clone)]
 pub struct SignedM6Proof {
     pub proof_bytes: Vec<u8>,
     pub trust_anchors: ProofTrustAnchors,

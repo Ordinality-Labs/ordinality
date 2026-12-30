@@ -395,72 +395,81 @@ fn roots_and_proofs_cost_logarithmic_hashes() {
 }
 
 #[test]
-fn levels_handles_empty_and_mismatched_digest_lengths_without_corruption() {
-    let mut cache = Levels::default();
-    assert_eq!(cache.len(), 0);
-    assert_eq!(cache.mth(&Sha256, 0, 0), hx(ROOTS[0]));
+fn flat_levels_large_tree_and_boundary_indexing() {
+    for alg in HashAlgorithm::ALL {
+        let total = 2_055usize;
+        let mut tree = MerkleTree::new(alg);
+        let mut from_hashes = Levels::default();
+        let mut from_leaves = Levels::default();
 
-    // Mismatched leaf hash before initialization must be ignored.
-    cache.push(&Sha256, vec![0xAA; 16]);
-    assert_eq!(cache.len(), 0);
+        for i in 0..total {
+            let payload = i.to_be_bytes();
+            tree.push(&payload);
+            from_hashes.push(&alg, leaf_hash(alg, &payload));
+            from_leaves.push_leaf(&alg, &payload);
+        }
 
-    let hashes = leaf_hashes();
-    cache.push(&Sha256, hashes[0].clone());
-    assert_eq!(cache.len(), 1);
-    assert_eq!(cache.mth(&Sha256, 0, 1), hx(ROOTS[1]));
+        assert_eq!(tree.len(), total as u64);
+        assert_eq!(from_hashes.len(), total);
+        assert_eq!(from_leaves.len(), total);
 
-    // Mismatched leaf hash or mismatched hash algorithm after initialization must be ignored.
-    cache.push(&Sha256, vec![0xBB; 31]);
-    cache.push(&Sha256, vec![0xCC; 33]);
-    cache.push(&HashAlgorithm::Sha384, vec![0xDD; 48]);
-    assert_eq!(cache.len(), 1);
-    assert_eq!(cache.mth(&Sha256, 0, 1), hx(ROOTS[1]));
+        let checkpoints = [
+            0usize, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 63, 64, 65, 511, 512, 513, 1_023, 1_024,
+            1_025, 2_047, 2_048, 2_049, total,
+        ];
+        for &size in &checkpoints {
+            let root = tree.root(size as u64).unwrap();
+            assert_eq!(root, from_hashes.mth(&alg, 0, size), "size {size}");
+            assert_eq!(root, from_leaves.mth(&alg, 0, size), "size {size}");
 
-    // Valid subsequent pushes continue to match the RFC vectors.
-    for (idx, h) in hashes.iter().enumerate().skip(1) {
-        cache.push(&Sha256, h.clone());
-        let size = idx + 1;
-        assert_eq!(cache.len(), size);
-        assert_eq!(cache.mth(&Sha256, 0, size), hx(ROOTS[size]));
+            if size > 0 {
+                for idx in [0, size / 2, size - 1] {
+                    let proof = tree.inclusion_proof(idx as u64, size as u64).unwrap();
+                    let lh = leaf_hash(alg, &idx.to_be_bytes());
+                    verify_inclusion(alg, &lh, idx as u64, size as u64, &proof, &root).unwrap();
+                }
+            }
+        }
+
+        let final_root = tree.root(total as u64).unwrap();
+        for &old in &checkpoints {
+            if old == 0 {
+                continue;
+            }
+            let old_root = tree.root(old as u64).unwrap();
+            let cp = tree.consistency_proof(old as u64, total as u64).unwrap();
+            verify_consistency(alg, old as u64, total as u64, &old_root, &final_root, &cp).unwrap();
+        }
     }
 }
 
 #[test]
-fn large_tree_flat_level_indexing_and_proofs() {
-    let n: usize = 4097;
-    for alg in HashAlgorithm::ALL {
-        let mut t = MerkleTree::new(alg);
-        let mut raw_levels = Levels::default();
-        for i in 0..n {
-            let payload = i.to_be_bytes();
-            t.push(&payload);
-            raw_levels.push(&alg, leaf_hash(alg, &payload));
-        }
-        assert_eq!(t.len(), n as u64);
-        assert_eq!(raw_levels.len(), n);
+fn flat_levels_guards_empty_and_mismatched_digests() {
+    let mut cache = Levels::default();
+    assert_eq!(cache.len(), 0);
+    assert_eq!(cache.mth(&Sha256, 0, 0), Sha256.hash(&[]));
 
-        // Verify roots across power-of-two boundaries and non-aligned prefixes.
-        for size in [
-            1usize, 2, 3, 255, 256, 257, 1024, 2047, 2048, 4095, 4096, 4097,
-        ] {
-            let root = t.root(size as u64).unwrap();
-            assert_eq!(root, raw_levels.mth(&alg, 0, size), "size {size}");
+    // Mismatched leaf hash length on empty Levels is ignored without corrupting state.
+    cache.push(&Sha256, vec![0u8; 31]);
+    cache.push(&Sha256, vec![0u8; 33]);
+    assert_eq!(cache.len(), 0);
 
-            for idx in [0usize, 1, size / 2, size - 1]
-                .into_iter()
-                .filter(|&i| i < size)
-            {
-                let proof = t.inclusion_proof(idx as u64, size as u64).unwrap();
-                let lh = leaf_hash(alg, &idx.to_be_bytes());
-                verify_inclusion(alg, &lh, idx as u64, size as u64, &proof, &root).unwrap();
-            }
-        }
+    // Valid pushes initialize digest_len and build expected roots.
+    let h0 = leaf_hash_with(&Sha256, b"alpha");
+    let h1 = leaf_hash_with(&Sha256, b"beta");
+    cache.push(&Sha256, h0.clone());
+    assert_eq!(cache.len(), 1);
+    assert_eq!(cache.mth(&Sha256, 0, 1), h0);
 
-        let root_full = t.root(n as u64).unwrap();
-        for old in [1u64, 2, 512, 1023, 2048, 4095, 4096, 4097] {
-            let old_root = t.root(old).unwrap();
-            let proof = t.consistency_proof(old, n as u64).unwrap();
-            verify_consistency(alg, old, n as u64, &old_root, &root_full, &proof).unwrap();
-        }
-    }
+    // Mismatched length or mismatched hash width after initialization is ignored.
+    cache.push(&Sha256, vec![0u8; 16]);
+    cache.push(&HashAlgorithm::Sha384, vec![0u8; 48]);
+    cache.push_leaf(&HashAlgorithm::Sha384, b"wrong-width");
+    assert_eq!(cache.len(), 1);
+    assert_eq!(cache.mth(&Sha256, 0, 1), h0);
+
+    // Subsequent valid push still pairs cleanly with h0.
+    cache.push(&Sha256, h1.clone());
+    assert_eq!(cache.len(), 2);
+    assert_eq!(cache.mth(&Sha256, 0, 2), node_hash_with(&Sha256, &h0, &h1));
 }
