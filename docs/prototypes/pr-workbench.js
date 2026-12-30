@@ -87,6 +87,7 @@
               '<span id="pr-rehearsal-text">ord pr view 1786: Clean merge into main (0 conflicts, 0 objects written)</span>' +
               '<button type="button" class="btn btn-xs" id="pr-rehearse-btn">Rehearse</button>' +
             '</div>' +
+            '<div class="pr-proof-refusal-bar is-hidden" id="pr-proof-refusal-bar" role="alert"><span id="pr-proof-refusal-text"></span><button type="button" class="btn btn-xs" id="pr-view-proof-btn">View Proof</button></div>' +
             '<div class="pr-checks-strip" id="pr-checks-strip">' +
               '<button type="button" class="pr-checks-summary-btn" id="pr-checks-btn">Checks: 3/3 passed (cargo test, clippy, ocp-verify)</button>' +
               '<button type="button" class="btn btn-xs" id="pr-check-stack-btn">Run Check</button>' +
@@ -130,7 +131,7 @@
             '<button type="button" class="btn btn-primary btn-full" id="pr-approve-btn">Approve (ord pr review 1786 --approve)</button>' +
             '<div class="pr-review-grid">' +
               '<button type="button" class="btn btn-sm" id="pr-request-changes-btn">Request Changes</button>' +
-              '<button type="button" class="btn btn-sm" id="pr-merge-btn">Merge PR</button>' +
+              '<div class="pr-merge-cell"><button type="button" class="btn btn-sm" id="pr-merge-btn">Merge PR</button><span class="pr-merge-refusal-note is-hidden" id="pr-merge-refusal-note"></span></div>' +
             '</div>' +
             '<button type="button" class="btn btn-sm btn-full mt-2" id="pr-comment-btn">Leave Review Comment</button>' +
           '</div></div>' +
@@ -150,7 +151,7 @@
   function initPrWorkbench() {
     var panel = document.getElementById('view-pr-workbench');
     if (!panel || !global.ORD_PR_FIXTURES) return;
-    mountPrWorkbenchShell();
+    mountPrWorkbenchShell(); if (global.OrdAppBridge && typeof global.OrdAppBridge.refreshIndicators === 'function') global.OrdAppBridge.refreshIndicators();
 
     var state = null;
     var commentsCtrl = null;
@@ -304,8 +305,9 @@
         listEl.innerHTML = forge.items.map(function (item) {
           var isSelected = item.number === state.selectedNumber;
           var pillClass = item.stackKind === 'primary' ? 'pr-stack-pill is-primary' : item.stackKind === 'draft' ? 'pr-stack-pill is-draft' : 'pr-stack-pill';
-          var proofClass = item.proofVerified ? 'pr-proof-tag is-verified' : 'pr-proof-tag';
-          var proofText = item.proofVerified ? '.ocp verified' : 'No proof';
+          var trust = global.OrdPrWorkbenchCli && global.OrdPrWorkbenchCli.evaluatePrProofTrust ? global.OrdPrWorkbenchCli.evaluatePrProofTrust(item) : { refused: false, verified: Boolean(item.proofVerified) };
+          var proofClass = trust.refused ? 'pr-proof-tag is-refused' : trust.verified ? 'pr-proof-tag is-verified' : 'pr-proof-tag';
+          var proofText = trust.refused ? 'REFUSED' : trust.verified ? '.ocp verified' : 'No proof';
           var statusSuffix = item.state === 'merged' ? ' · merged' : item.state === 'closed' ? ' · closed' : item.reviewState === 'approved' ? ' · approved' : item.reviewState === 'changes_requested' ? ' · changes' : '';
           return (
             '<button type="button" class="pr-list-item" data-pr-number="' + item.number + '" aria-pressed="' + (isSelected ? 'true' : 'false') + '">' +
@@ -523,10 +525,8 @@
       setText('pr-diff-stat', pr.diffStat);
       setText('pr-diff-hunk', pr.hunkHeader);
       renderDiffLines(pr);
-      if (proofRowEl) {
-        if (pr.proofFile) proofRowEl.innerHTML = 'Proof bundle: <strong>' + escapeHtml(pr.proofFile) + '</strong> (' + escapeHtml(pr.proofSummary) + ')';
-        else proofRowEl.textContent = 'Proof bundle: none attached (' + pr.proofSummary + ')';
-      }
+      var trust = global.OrdPrWorkbenchCli && global.OrdPrWorkbenchCli.evaluatePrProofTrust ? global.OrdPrWorkbenchCli.evaluatePrProofTrust(pr) : { refused: false, verified: Boolean(pr.proofVerified) };
+      if (global.OrdPrWorkbenchCli && global.OrdPrWorkbenchCli.syncPrProofTrustUi) global.OrdPrWorkbenchCli.syncPrProofTrustUi(pr, trust, escapeHtml);
       setText('pr-attach-proof-label', '--attach-proof (' + (pr.proofFile || getDefaultProof(forge).file) + ')');
       setText('pr-approve-btn', 'Approve (' + buildReviewCommand('--approve') + ')');
       if (commentsCtrl) commentsCtrl.render();
@@ -656,15 +656,14 @@
         });
         announce('Posted review comment on ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
       } else if (state.previewMode === 'merge') {
-        setOutput(cmd, {
-          forge: forge.id,
-          action: 'merge_dry_run',
-          number: pr.number,
-          target_base: pr.base,
-          rehearsal_clean: pr.rehearsal.clean,
-          objects_written: 0
-        });
-        announce('Previewed merge for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
+        var mergeTrust = global.OrdPrWorkbenchCli && global.OrdPrWorkbenchCli.evaluatePrProofTrust ? global.OrdPrWorkbenchCli.evaluatePrProofTrust(pr) : { refused: false };
+        if (mergeTrust.refused) {
+          setOutput(cmd, { forge: forge.id, action: 'merge_refused', number: pr.number, status: 'refused', reason: 'proof signer ' + mergeTrust.signerLabel + ' ' + mergeTrust.stateWord, objects_written: 0 });
+          announce('Merge blocked for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + ': proof signer ' + mergeTrust.stateWord + '.');
+        } else {
+          setOutput(cmd, { forge: forge.id, action: 'merge_dry_run', number: pr.number, target_base: pr.base, rehearsal_clean: pr.rehearsal.clean, objects_written: 0 });
+          announce('Previewed merge for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
+        }
       } else {
         setOutput(cmd, {
           forge: forge.id,
@@ -920,15 +919,16 @@
     commentsCtrl = global.OrdPrWorkbenchComments ? global.OrdPrWorkbenchComments.create({ getForge: getForge, getSelectedPr: getSelectedPr, forgeSuffix: forgeSuffix, setOutput: setOutput, preserveFocus: preserveFocus, announce: announce }) : null;
     if (global.OrdShellBus && global.OrdShellBus.store) {
       var onSyncGate = function () { renderLifecycleBar(getSelectedPr()); };
+      var onTrustOrReset = function () { renderAllPr(); };
       global.OrdShellBus.store.subscribe('pr-workbench', 'hosted-policy:sync-changed', onSyncGate);
-      global.OrdShellBus.store.subscribe('pr-workbench', 'store:reset', onSyncGate);
+      global.OrdShellBus.store.subscribe('pr-workbench', 'signer-trust:changed', onTrustOrReset);
+      global.OrdShellBus.store.subscribe('pr-workbench', 'store:reset', onTrustOrReset);
     }
     renderAllPr(); renderInitialOutput();
     var cliRunner = global.OrdPrWorkbenchCli ? global.OrdPrWorkbenchCli.create({ getRepoData: getRepoData, getForge: getForge, getSelectedPr: getSelectedPr, getDefaultProof: getDefaultProof, relDiffPath: relDiffPath, setOutput: setOutput, renderAllPr: renderAllPr, announce: announce }) : null;
     global.OrdPrWorkbench = {
-      setRepo: setRepository, setRepository: setRepository, getRepository: function () { return state.repoId; },
-      executeCommand: function (rawCmd) { if (cliRunner) cliRunner.executeCommand(rawCmd); },
-      resetRepo: resetRepo,
+      setRepo: setRepository, setRepository: setRepository, getRepository: function () { return state.repoId; }, render: renderAllPr,
+      executeCommand: function (rawCmd) { if (cliRunner) cliRunner.executeCommand(rawCmd); }, resetRepo: resetRepo,
       reset: function () { state = createState(global.ORD_PR_FIXTURES.defaultRepo, 'default'); renderAllPr(); renderInitialOutput(); }
     };
   }
