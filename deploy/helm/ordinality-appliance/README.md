@@ -164,14 +164,20 @@ pqvcs-appliance audit-export \
   --ca-cert ./ca.der \
   --output ./siem-events.jsonl
 
-# 5. Enable real-time SIEM webhook push and SCIM 2.0 offboarding via Helm values
-helm upgrade --install ordinality deploy/helm/ordinality-appliance \
+# 5. Enable real-time SIEM webhook push and SCIM 2.0 offboarding on an existing release
+helm upgrade ordinality deploy/helm/ordinality-appliance \
   --namespace ordinality-system \
+  --reuse-values \
   --set admin.existingTokenSecret="ordinality-admin-tokens" \
   --set audit.siemPush.webhookUrl="https://siem.example.com/services/collector/event" \
   --set audit.siemPush.format="splunk_hec" \
   --set audit.siemPush.existingAuthSecret="ordinality-siem-auth"
 ```
+
+> **Declarative or first-time installs:** Instead of `--reuse-values`, pass
+> `-f values.yaml` (or explicit `postgres.password` / `postgres.existingSecret`
+> and `license.existingSecret` / `license.inlineText` /
+> `license.localEvaluationPilot=true` flags) with `helm upgrade --install`.
 
 > **Local recovery:** `--appliance-dir /var/lib/ordinality` remains supported
 > for emergency offline recovery when the HTTPS endpoint is unavailable.

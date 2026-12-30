@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::process::{Command, Output, Stdio};
-use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,27 +18,26 @@ use pqvcs_cli::test_env::EnvGuard;
 
 use pqvcs_cli_test_support as common;
 use pqvcs_cli_test_support::git::{
-    git, git_ok, git_text, init_git, ok, ok_ord_in_process, ord_command, RepoTemplate,
+    colocated_with_save_repo, git, git_ok, git_text, init_git, ok, ok_ord_in_process, ord_command,
 };
-use pqvcs_cli_test_support::{shared_keys, OrdHarness};
+use pqvcs_cli_test_support::OrdHarness;
 
 const FAULT_EXIT: i32 = 86;
 const MARKER: &str = ".ord/git/export-pending";
 const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
-
-static COLOCATED: OnceLock<RepoTemplate> = OnceLock::new();
+const STRICT_FSCK_ARGS: &[&str] = &[
+    "-c",
+    "core.commitGraph=false",
+    "-c",
+    "core.multiPackIndex=false",
+    "fsck",
+    "--strict",
+    "--no-reflogs",
+    "--no-progress",
+];
 
 fn colocated(name: &str) -> OrdHarness {
-    COLOCATED
-        .get_or_init(|| {
-            RepoTemplate::sharing_keys("export-fault-env-template", shared_keys(), |ord| {
-                init_git(ord, "false");
-                ok_ord_in_process(ord, &["init"]);
-                fs::write(ord.work().join("note.txt"), "first\n").unwrap();
-                ok_ord_in_process(ord, &["save", "-m", "first"]);
-            })
-        })
-        .instantiate(name)
+    colocated_with_save_repo(name)
 }
 
 fn faulted(ord: &OrdHarness, spec: &str, args: &[&str]) -> Command {
@@ -99,7 +97,7 @@ fn isolate_in_process_env(ord: &OrdHarness) -> EnvGuard {
 
 fn verify_recovered_repo(ord: &OrdHarness) {
     assert!(!ord.work().join(MARKER).exists());
-    git_ok(ord, &["fsck", "--strict"]);
+    git_ok(ord, STRICT_FSCK_ARGS);
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let summary = verify_repo(&repo).unwrap();
     assert_eq!(
@@ -495,7 +493,7 @@ fn colocated_save_crash_after_refs_written_before_oplog_commit_rolls_back_git_re
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let summary = verify_repo(&repo).unwrap();
     assert_eq!(summary.report.unrecovered_tail_bytes, 0);
-    git_ok(&ord, &["fsck", "--strict"]);
+    git_ok(&ord, STRICT_FSCK_ARGS);
 }
 
 #[test]
@@ -543,7 +541,7 @@ fn colocated_save_crash_after_oplog_commit_before_marker_removal_does_not_duplic
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let summary = verify_repo(&repo).unwrap();
     assert_eq!(summary.report.unrecovered_tail_bytes, 0);
-    git_ok(&ord, &["fsck", "--strict"]);
+    git_ok(&ord, STRICT_FSCK_ARGS);
 }
 
 #[test]
