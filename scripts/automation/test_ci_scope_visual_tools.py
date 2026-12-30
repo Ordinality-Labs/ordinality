@@ -144,6 +144,14 @@ class VisualToolsCiScopeTests(unittest.TestCase):
     def test_sidecars_ord_tui_triggers_ord_tui_scope_only(self) -> None:
         flags = classify_paths(["sidecars/ord-tui/src/main.rs"])
         self.assertEqual(flags["ord_tui"], "true")
+        self.assertEqual(flags["ord_mcp"], "false")
+        self.assertEqual(flags["vscode_extension"], "false")
+        self.assertEqual(flags["linux_rust"], "false")
+
+    def test_sidecars_ord_mcp_triggers_ord_mcp_scope_only(self) -> None:
+        flags = classify_paths(["sidecars/ord-mcp/src/main.rs"])
+        self.assertEqual(flags["ord_mcp"], "true")
+        self.assertEqual(flags["ord_tui"], "false")
         self.assertEqual(flags["vscode_extension"], "false")
         self.assertEqual(flags["linux_rust"], "false")
 
@@ -166,6 +174,7 @@ class VisualToolsCiScopeTests(unittest.TestCase):
             with self.subTest(path=path):
                 flags = classify_paths([path])
                 self.assertEqual(flags["ord_tui"], "true")
+                self.assertEqual(flags["ord_mcp"], "true")
                 self.assertEqual(flags["vscode_extension"], "true")
 
     def test_pqvcs_cli_tests_benches_and_examples_exclude_both_visual_tools(self) -> None:
@@ -178,6 +187,7 @@ class VisualToolsCiScopeTests(unittest.TestCase):
             with self.subTest(path=path):
                 flags = classify_paths([path])
                 self.assertEqual(flags["ord_tui"], "false")
+                self.assertEqual(flags["ord_mcp"], "false")
                 self.assertEqual(flags["vscode_extension"], "false")
                 self.assertEqual(flags["linux_rust"], "true")
 
@@ -242,15 +252,18 @@ class VisualToolsCiScopeTests(unittest.TestCase):
             with self.subTest(cli_graph_path=path):
                 cli_out = classify_graph_cli([path])
                 self.assertEqual(cli_out["ord_tui"], "true")
+                self.assertEqual(cli_out["ord_mcp"], "true")
                 self.assertEqual(cli_out["vscode_extension"], "true")
 
-        # Every non-dev transitive workspace dependency of pqvcs-cli triggers both lanes.
+        # Every non-dev transitive workspace dependency of pqvcs-cli triggers all three lanes.
         for dep in sorted(non_root_deps):
             with self.subTest(transitive_dep=dep):
                 lanes = ci_scope_graph.classify_visual_tool_lanes_for_graph(
                     graph, [f"crates/{dep}/src/lib.rs"]
                 )
-                self.assertEqual(lanes, {"ord_tui": True, "vscode_extension": True})
+                self.assertEqual(
+                    lanes, {"ord_tui": True, "ord_mcp": True, "vscode_extension": True}
+                )
 
     def test_graph_closure_excludes_non_lib_test_paths_and_unrelated_crates(
         self,
@@ -272,10 +285,13 @@ class VisualToolsCiScopeTests(unittest.TestCase):
                 lanes = ci_scope_graph.classify_visual_tool_lanes_for_graph(
                     graph, [path]
                 )
-                self.assertEqual(lanes, {"ord_tui": False, "vscode_extension": False})
+                self.assertEqual(
+                    lanes, {"ord_tui": False, "ord_mcp": False, "vscode_extension": False}
+                )
 
         cli_out = classify_graph_cli(["crates/pqvcs-cli-runtime/tests/foo.rs"])
         self.assertEqual(cli_out["ord_tui"], "false")
+        self.assertEqual(cli_out["ord_mcp"], "false")
         self.assertEqual(cli_out["vscode_extension"], "false")
 
         # Unclassified global path and empty input fail closed.
@@ -284,7 +300,9 @@ class VisualToolsCiScopeTests(unittest.TestCase):
                 lanes = ci_scope_graph.classify_visual_tool_lanes_for_graph(
                     graph, fail_closed_paths
                 )
-                self.assertEqual(lanes, {"ord_tui": True, "vscode_extension": True})
+                self.assertEqual(
+                    lanes, {"ord_tui": True, "ord_mcp": True, "vscode_extension": True}
+                )
 
     def test_gha_pr_mode_graph_scoping_and_fail_closed_for_visual_tools(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -607,29 +625,50 @@ class VisualToolsCiScopeTests(unittest.TestCase):
     def test_check_yml_wires_windows_and_macos_visual_tools(self) -> None:
         text = CHECK_YML.read_text(encoding="utf-8")
 
-        windows_build = extract_job_body(text, "windows_build")
-        self.assertIn("name: windows-ord-binary", windows_build)
-        self.assertIn("path: target/debug/ord.exe", windows_build)
+        for build_job, artifact_name, bin_path in (
+            ("windows_build", "windows-ord-binary", "target/debug/ord.exe"),
+            ("windows_pr_core_build", "windows-ord-binary", "target/debug/ord.exe"),
+            ("macos_build", "macos-ord-binary", "target/debug/ord"),
+            ("macos_pr_core_build", "macos-ord-binary", "target/debug/ord"),
+        ):
+            with self.subTest(builder=build_job):
+                builder_body = extract_job_body(text, build_job)
+                self.assertIn(f"name: {artifact_name}", builder_body)
+                self.assertIn(f"path: {bin_path}", builder_body)
+                self.assertIn("retention-days: 1", builder_body)
+                self.assertIn("if-no-files-found: error", builder_body)
 
-        macos_build = extract_job_body(text, "macos_build")
-        self.assertIn("name: macos-ord-binary", macos_build)
-        self.assertIn("path: target/debug/ord", macos_build)
+        for linux_ui_job in ("linux_ord_tui", "linux_vscode_extension"):
+            with self.subTest(job=linux_ui_job):
+                self.assertIn("ORD_BUILD_COMMIT: ci-build", extract_job_body(text, linux_ui_job))
 
-        for job_name, scope_key, build_job, artifact_name in (
-            ("windows_ord_tui", "ord_tui", "windows_build", "windows-ord-binary"),
-            ("windows_vscode_extension", "vscode_extension", "windows_build", "windows-ord-binary"),
-            ("macos_ord_tui", "ord_tui", "macos_build", "macos-ord-binary"),
-            ("macos_vscode_extension", "vscode_extension", "macos_build", "macos-ord-binary"),
+        for job_name, scope_key, build_job, pr_core_job, artifact_name, cache_prefix in (
+            ("windows_ord_tui", "ord_tui", "windows_build", "windows_pr_core_build", "windows-ord-binary", "rust-target-build-"),
+            ("windows_vscode_extension", "vscode_extension", "windows_build", "windows_pr_core_build", "windows-ord-binary", "rust-target-build-"),
+            ("macos_ord_tui", "ord_tui", "macos_build", "macos_pr_core_build", "macos-ord-binary", "rust-target-macosbuild-"),
+            ("macos_vscode_extension", "vscode_extension", "macos_build", "macos_pr_core_build", "macos-ord-binary", "rust-target-macosbuild-"),
         ):
             with self.subTest(job=job_name):
                 body = extract_job_body(text, job_name)
-                self.assertIn(f"needs: [scope, {build_job}]", body)
+                self.assertIn(f"needs: [scope, {build_job}, {pr_core_job}]", body)
                 self.assertIn(f"needs.scope.outputs.{scope_key} == 'true'", body)
+                self.assertIn(f"(needs.{build_job}.result == 'success' || needs.{build_job}.result == 'skipped')", body)
+                self.assertIn(f"(needs.{pr_core_job}.result == 'success' || needs.{pr_core_job}.result == 'skipped')", body)
+                self.assertIn(f"if: needs.{build_job}.result == 'success' || needs.{pr_core_job}.result == 'success'", body)
+                self.assertIn(f"needs.{build_job}.result != 'success' && needs.{pr_core_job}.result != 'success'", body)
+                self.assertIn("ORD_BUILD_COMMIT: ci-build", body)
                 self.assertIn(f"name: {artifact_name}", body)
                 self.assertIn("id: ord_cache", body)
                 self.assertIn("uses: ./actions/restore-aws-lc-prefix", body)
                 self.assertIn("uses: ./actions/cargo-registry-cache", body)
                 self.assertIn("- name: Restore target cache", body)
+                self.assertIn(f"key: {cache_prefix}", body)
+                self.assertEqual(len(re.findall(rf"^\s{{12}}{re.escape(cache_prefix)}", body, flags=re.MULTILINE)), 6)
+                if cache_prefix == "rust-target-macosbuild-":
+                    self.assertNotIn("rust-target-build-", body)
+                else:
+                    self.assertIn("id: windows_linker", body)
+                    self.assertIn("steps.windows_linker.outputs.rustflags_hash", body)
                 self.assertNotIn("- name: Save target cache", body)
 
         windows_gate = extract_job_body(text, "windows")

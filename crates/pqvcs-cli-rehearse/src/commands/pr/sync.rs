@@ -11,8 +11,8 @@ use std::ffi::OsStr;
 use clap::Args;
 use pqvcs_cli_core::head::{self, LocalHead};
 use pqvcs_cli_engine::commands::integrate::{
-    dedup_preserving_order, load_change, load_change_cached, load_current_view, parents_tree,
-    topo_sort_cached,
+    dedup_preserving_order, load_change, load_change_cached, load_current_view,
+    replay_revision_with_cache, topo_sort_cached,
 };
 use pqvcs_cli_engine::commands::{
     finish_sync_with_context, open_index_read_only, open_index_write, prepare_sync, RunContext,
@@ -24,13 +24,12 @@ use pqvcs_cli_git::git::remotes::{
 use pqvcs_cli_git::git::GitUnavailablePolicy;
 use pqvcs_cli_runtime::term::ProgressReporter;
 use pqvcs_cli_wc::wc::checkout;
-use pqvcs_cli_wc::wc::resolution_cache::{open_resolution_cache_if_enabled, ResolutionCache};
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 use pqvcs_cli_wc::wc::tree::{CachedTrees, TreeCache};
-use pqvcs_cli_wc::wc::tree_merge;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
@@ -518,7 +517,7 @@ fn apply_local_sync(
                     if new_parents == change.parents {
                         continue;
                     }
-                    let (new_id, conflicts, auto_resolved) = replay_revision(
+                    let (new_id, conflicts, auto_resolved) = replay_revision_with_cache(
                         &mut cache,
                         hash_alg,
                         rev_id,
@@ -644,7 +643,7 @@ fn apply_local_sync(
         );
         let (replayed_wc_id, _, wc_auto_resolved) = repo.with_store_batch(|batch| {
             let mut cache = TreeCache::with_cached_trees(batch, cached_trees);
-            let res = replay_revision(
+            let res = replay_revision_with_cache(
                 &mut cache,
                 hash_alg,
                 &active_wc_id,
@@ -837,48 +836,4 @@ pub(super) fn plan_branch_replay(
         return Ok(None);
     }
     Ok(Some(to_replay))
-}
-
-#[allow(clippy::type_complexity)]
-fn replay_revision(
-    cache: &mut TreeCache<'_>,
-    hash_alg: HashAlgorithm,
-    old_id: &ObjectId,
-    old_change: &Change,
-    new_parents: Vec<ObjectId>,
-    now: u64,
-    resolution_cache: Option<&ResolutionCache>,
-) -> Result<(ObjectId, Vec<Vec<u8>>, Vec<Vec<u8>>), CliError> {
-    let old_parent_tree =
-        parents_tree(cache, hash_alg, &old_change.parents, ConflictOrigin::Rebase)?.tree;
-    let new_parent_res = parents_tree(cache, hash_alg, &new_parents, ConflictOrigin::Rebase)?;
-    let (new_tree, conflicts, auto_resolved) = if old_parent_tree == new_parent_res.tree {
-        (
-            old_change.tree.clone(),
-            new_parent_res.conflicts,
-            Vec::new(),
-        )
-    } else {
-        let merged = tree_merge::merge_trees_with_resolution_cache(
-            cache,
-            hash_alg,
-            &old_parent_tree,
-            &new_parent_res.tree,
-            &old_change.tree,
-            ConflictOrigin::Rebase,
-            resolution_cache,
-        )?;
-        (merged.tree, merged.conflicts, merged.auto_resolved)
-    };
-
-    let new_change = Change {
-        id: old_change.id,
-        parents: new_parents,
-        predecessors: vec![old_id.clone()],
-        tree: new_tree,
-        description: old_change.description.clone(),
-        time: now,
-    };
-    let new_id = cache.store().put(&new_change.encode()?)?;
-    Ok((new_id, conflicts, auto_resolved))
 }
