@@ -275,6 +275,33 @@ pub enum ObjectKind {
     AgentChangeWarrant,
 }
 
+impl ObjectKind {
+    /// Returns a lowercase human-readable label for this object kind.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Blob => "blob",
+            Self::Chunk => "chunk",
+            Self::FileManifest => "file manifest",
+            Self::Tree => "tree",
+            Self::Change => "change",
+            Self::View => "view",
+            Self::Tag => "tag",
+            Self::Conflict => "conflict",
+            Self::GitCommit => "git commit",
+            Self::GitSync => "git sync",
+            Self::GitLink => "git link",
+            Self::GitPromisorRef => "git promisor ref",
+            Self::AgentChangeWarrant => "agent change warrant",
+        }
+    }
+}
+
+impl std::fmt::Display for ObjectKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// The result of validating and inspecting a canonical stored object in one pass.
 ///
 /// Payload-heavy [`Blob`] and [`Chunk`] objects are validated in place without
