@@ -3916,17 +3916,34 @@ jobs:
         with:
           name: windows-pr-core-e5-test-adapter
           path: ${{ runner.temp }}/adapter
+      - name: Download Windows ord binary
+        if: needs.windows_build.result == 'success' || needs.windows_pr_core_build.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-ord-binary
+          path: ${{ runner.temp }}/ord-bin
+      - name: Verify downloaded ord binary
+        if: needs.windows_build.result == 'success' || needs.windows_pr_core_build.result == 'success'
+        shell: pwsh
+        run: |
+          $ordBin = Join-Path $env:RUNNER_TEMP "ord-bin\ord.exe"
+          if (-not (Test-Path -LiteralPath $ordBin -PathType Leaf)) {
+            Write-Error "Missing downloaded $ordBin"
+            exit 1
+          }
       - name: Run Windows E5 checks (archive)
         if: needs.windows_build.result == 'success'
         shell: pwsh
         env:
           PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\adapter\pqvcs-e5-test-adapter.exe
+          ORD_M8_REPLAY_BIN: ${{ runner.temp }}\ord-bin\ord.exe
         run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst"
       - name: Run Windows E5 checks (PR core archive)
         if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result == 'success'
         shell: pwsh
         env:
           PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\adapter\pqvcs-e5-test-adapter.exe
+          ORD_M8_REPLAY_BIN: ${{ runner.temp }}\ord-bin\ord.exe
         run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\windows-pr-core-e5-archive.tar.zst"
       - name: Setup pinned Rust toolchain
         if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success'
