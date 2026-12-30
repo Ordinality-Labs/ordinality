@@ -373,6 +373,11 @@
     } else if (PR_VERBS[parsed.verb]) {
       if (prAdapter && typeof prAdapter.execute === 'function') {
         rawResult = prAdapter.execute(parsed, { activeView: activeView, surface: surface });
+      } else if (global.OrdWorkbenchLoader) {
+        global.OrdWorkbenchLoader.loadChunk('pr-workbench').then(function () {
+          if (getAdapter('pr-workbench')) dispatch(rawInput, opts);
+        });
+        return normalizeResult({ output: 'Loading PR workbench...', exitCode: 0, announcement: false, isError: false, skipCliLog: true }, parsed);
       }
     } else if (SHELL_ONLY_VERBS[parsed.verb]) {
       if (cliAdapter && typeof cliAdapter.execute === 'function') {
