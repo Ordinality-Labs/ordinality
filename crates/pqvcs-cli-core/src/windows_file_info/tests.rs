@@ -1,11 +1,13 @@
 use super::{
     clear_readonly_no_follow, query_record_metadata, record_metadata_for_path,
-    regular_file_info_for_path,
+    regular_file_info_for_path, same_entry_no_follow,
 };
-use std::fs::{self, File};
+use std::fs::{self, File, FileTimes};
 use std::io::{self, Write};
+use std::os::windows::fs::FileTimesExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -177,4 +179,118 @@ fn clear_readonly_no_follow_clears_file_and_dir_without_touching_junction_target
     }
 
     let _ = clear_readonly_no_follow(&external_dir);
+}
+
+#[test]
+fn same_entry_no_follow_matches_case_folded_file_and_dir_aliases() {
+    let dir = TestDir::new("same-entry-alias");
+    let file_upper = dir.path().join("SampleFile.txt");
+    let file_lower = dir.path().join("samplefile.txt");
+    fs::write(&file_upper, b"case-folded-file").unwrap();
+    assert!(same_entry_no_follow(&file_upper, &file_lower).unwrap());
+
+    let sub_upper = dir.path().join("SubDir");
+    let sub_lower = dir.path().join("subdir");
+    fs::create_dir(&sub_upper).unwrap();
+    assert!(same_entry_no_follow(&sub_upper, &sub_lower).unwrap());
+}
+
+#[test]
+fn same_entry_no_follow_distinguishes_siblings_with_identical_size_and_timestamps() {
+    let dir = TestDir::new("same-entry-siblings");
+    let a = dir.path().join("sibling-a.txt");
+    let b = dir.path().join("sibling-b.txt");
+    let payload = b"identical-sibling-payload";
+    let fixed_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let times = FileTimes::new()
+        .set_modified(fixed_time)
+        .set_created(fixed_time);
+
+    for path in [&a, &b] {
+        let mut f = File::create(path).unwrap();
+        f.write_all(payload).unwrap();
+        f.set_times(times).unwrap();
+    }
+
+    let meta_a = fs::symlink_metadata(&a).unwrap();
+    let meta_b = fs::symlink_metadata(&b).unwrap();
+    assert_eq!(meta_a.file_type(), meta_b.file_type());
+    assert_eq!(meta_a.len(), meta_b.len());
+    assert_eq!(meta_a.modified().ok(), meta_b.modified().ok());
+    assert_eq!(meta_a.created().ok(), meta_b.created().ok());
+    assert!(
+        !same_entry_no_follow(&a, &b).unwrap(),
+        "distinct sibling files with identical size and timestamps must not match"
+    );
+
+    let dir_a = dir.path().join("dir-a");
+    let dir_b = dir.path().join("dir-b");
+    fs::create_dir(&dir_a).unwrap();
+    fs::create_dir(&dir_b).unwrap();
+    assert!(
+        !same_entry_no_follow(&dir_a, &dir_b).unwrap(),
+        "distinct sibling directories must not match"
+    );
+}
+
+#[test]
+fn same_entry_no_follow_handles_symlinks_without_following_targets() {
+    let dir = TestDir::new("same-entry-symlinks");
+    let target_file = dir.path().join("target.txt");
+    fs::write(&target_file, b"symlink-target").unwrap();
+
+    let link_a = dir.path().join("LinkA.txt");
+    let link_a_lower = dir.path().join("linka.txt");
+    let link_b = dir.path().join("LinkB.txt");
+    if std::os::windows::fs::symlink_file(&target_file, &link_a).is_ok()
+        && std::os::windows::fs::symlink_file(&target_file, &link_b).is_ok()
+    {
+        assert!(
+            same_entry_no_follow(&link_a, &link_a_lower).unwrap(),
+            "case-folded alias of the same file symlink must match"
+        );
+        assert!(
+            !same_entry_no_follow(&link_a, &link_b).unwrap(),
+            "distinct file symlinks pointing to the same target must not match"
+        );
+        assert!(
+            !same_entry_no_follow(&link_a, &target_file).unwrap(),
+            "file symlink must not match its target"
+        );
+    }
+
+    let target_dir = dir.path().join("target-dir");
+    fs::create_dir(&target_dir).unwrap();
+    let dir_link_a = dir.path().join("DirLinkA");
+    let dir_link_a_lower = dir.path().join("dirlinka");
+    let dir_link_b = dir.path().join("DirLinkB");
+    if std::os::windows::fs::symlink_dir(&target_dir, &dir_link_a).is_ok()
+        && std::os::windows::fs::symlink_dir(&target_dir, &dir_link_b).is_ok()
+    {
+        assert!(
+            same_entry_no_follow(&dir_link_a, &dir_link_a_lower).unwrap(),
+            "case-folded alias of the same directory symlink must match"
+        );
+        assert!(
+            !same_entry_no_follow(&dir_link_a, &dir_link_b).unwrap(),
+            "distinct directory symlinks pointing to the same target must not match"
+        );
+        assert!(
+            !same_entry_no_follow(&dir_link_a, &target_dir).unwrap(),
+            "directory symlink must not match its target"
+        );
+    }
+}
+
+#[test]
+fn same_entry_no_follow_missing_paths_return_false() {
+    let dir = TestDir::new("same-entry-missing");
+    let existing = dir.path().join("existing.txt");
+    let missing_a = dir.path().join("missing-a.txt");
+    let missing_b = dir.path().join("missing-b.txt");
+    fs::write(&existing, b"present").unwrap();
+
+    assert!(!same_entry_no_follow(&existing, &missing_a).unwrap());
+    assert!(!same_entry_no_follow(&missing_a, &existing).unwrap());
+    assert!(!same_entry_no_follow(&missing_a, &missing_b).unwrap());
 }

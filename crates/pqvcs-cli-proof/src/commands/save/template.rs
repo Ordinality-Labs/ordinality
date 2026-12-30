@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use pqvcs_cli_git::git::promisor::diff_trees_promisor_aware;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, Tree};
 use pqvcs_kernel::store::ObjectStore;
@@ -13,6 +14,7 @@ use crate::commands::editor;
 use crate::commands::file_diff::DEFAULT_CONTEXT_LINES;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::repo::Repo;
 use crate::term::Style;
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
@@ -23,6 +25,7 @@ pub(super) struct TreeDiffSummary {
 }
 
 pub(super) fn diff_trees(
+    repo: &Repo,
     store: &dyn ObjectStore,
     parent_tree_id: Option<&ObjectId>,
     current_tree_id: &ObjectId,
@@ -36,7 +39,8 @@ pub(super) fn diff_trees(
             empty_tree_id
         }
     };
-    let diff = cache.diff_trees_with(old_root, current_tree_id, EmptyDirs::Omit)?;
+    let diff =
+        diff_trees_promisor_aware(repo, &mut cache, old_root, current_tree_id, EmptyDirs::Omit)?;
     let mut added = Vec::new();
     let mut modified = Vec::new();
     let mut deleted = Vec::new();
@@ -186,6 +190,7 @@ pub(super) fn save_editor_template(ctx: &SaveTemplateContext<'_>) -> String {
 /// Computes unified patches for all changed files between `parent_tree_id` and
 /// `current_tree_id` for `ord save -v` / `--verbose`.
 pub(super) fn build_verbose_diff(
+    repo: &Repo,
     store: &dyn ObjectStore,
     parent_tree_id: Option<&ObjectId>,
     current_tree_id: &ObjectId,
@@ -199,7 +204,8 @@ pub(super) fn build_verbose_diff(
             empty_tree_id
         }
     };
-    let diff = cache.diff_trees_with(old_root, current_tree_id, EmptyDirs::Omit)?;
+    let diff =
+        diff_trees_promisor_aware(repo, &mut cache, old_root, current_tree_id, EmptyDirs::Omit)?;
     let mut patches = Vec::with_capacity(diff.len());
     for (path, entry) in diff {
         patches.push(diff_path_entries(
