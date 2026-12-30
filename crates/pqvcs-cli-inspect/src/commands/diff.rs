@@ -355,7 +355,8 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         );
         let mut filtered = Vec::with_capacity(planned.len());
         for item in planned {
-            if let (Some(before), Some(after)) = (&item.before, &item.after)
+            if item.old_path.is_none()
+                && let (Some(before), Some(after)) = (&item.before, &item.after)
                 && equiv.entries_equivalent(&item.path, before, after)?
             {
                 continue;
