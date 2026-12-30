@@ -164,16 +164,33 @@
         var parked = getParkedCount();
         var drift = state.data.repo.uncommittedDrift || 0;
         var wantsJson = args.indexOf('--json') !== -1;
+        var statusConflicts = state.data.conflicts
+          .filter(function (c) { return !c.saved; })
+          .map(function (c) {
+            return { path: c.path, kind: 'content', origin: null, current: 'file', base: 'file', other: 'file' };
+          });
+        var parkedList = (state.data.bridgeRevisions || [])
+          .filter(function (r) { return r.status === 'Parked'; })
+          .map(function (r) {
+            return {
+              name: 'parked:' + r.ordRef,
+              git_ref: r.ordRef,
+              git_oid: r.gitSha,
+              git_oid_prefix: String(r.gitSha || '').slice(0, 12),
+              revision: r.changeId,
+              revision_prefix: String(r.changeId || '').slice(0, 12)
+            };
+          });
         var out =
-          wantsJson && typeof cliEnvelope === 'function'
-            ? cliEnvelope('status', {
-                repo: repoLabel,
-                head: '#' + state.activeRevId,
-                colocated: drift > 0 ? 'drift detected' : 'synced',
-                unresolved_conflicts: unresolvedConflicts,
-                parked_revisions: parked,
-                uncommitted_drift: drift,
-                operations: state.data.actionLog.length
+          wantsJson && window.OrdCliEnvelope
+            ? window.OrdCliEnvelope.buildStatus({
+                working_copy: 'ord-change-' + state.activeRevId,
+                parent: null,
+                branch: state.data.repo.branch,
+                changes: [],
+                conflicts: statusConflicts,
+                parked_branches: parkedList,
+                pending_index: drift > 0
               })
             : 'repo: ' +
               repoLabel +
