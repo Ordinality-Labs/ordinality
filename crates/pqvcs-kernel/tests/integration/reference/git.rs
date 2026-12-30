@@ -27,6 +27,8 @@ pub const TAG_GIT_COMMIT: &str = "pqvcs/gitcommit/v1";
 pub const TAG_GIT_SYNC: &str = "pqvcs/gitsync/v1";
 /// `pqvcs/gitlink/v1`
 pub const TAG_GIT_LINK: &str = "pqvcs/gitlink/v1";
+/// `pqvcs/gitpromisor/v1`
+pub const TAG_GIT_PROMISOR: &str = "pqvcs/gitpromisor/v1";
 
 /// Object format numbers.
 pub const FORMAT_SHA1: u64 = 1;
@@ -243,5 +245,17 @@ pub fn git_link(format: ObjectFormat, id: &[u8]) -> Vec<u8> {
     encode_record(
         TAG_GIT_LINK,
         &[Field::U64(format.code()), Field::Bytes(id.to_vec())],
+    )
+}
+
+/// A Git_Promisor_Ref's encoding.
+pub fn git_promisor(format: ObjectFormat, id: &[u8], filter: Option<&[u8]>) -> Vec<u8> {
+    encode_record(
+        TAG_GIT_PROMISOR,
+        &[
+            Field::U64(format.code()),
+            Field::Bytes(id.to_vec()),
+            Field::Bytes(filter.unwrap_or(b"").to_vec()),
+        ],
     )
 }
