@@ -6,6 +6,7 @@ mod cli_bundle_v2;
 mod cli_case_insensitive_read;
 mod cli_clean;
 mod cli_clean_guards;
+mod cli_clean_output;
 mod cli_config_discovery;
 mod cli_context;
 mod cli_context_and_config;
