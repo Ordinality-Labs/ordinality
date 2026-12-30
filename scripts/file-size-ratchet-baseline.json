@@ -76,7 +76,7 @@
     "crates/pqvcs-cli-mutate/src/commands/rebase.rs": 811,
     "crates/pqvcs-cli-mutate/src/commands/rebase/interactive.rs": 831,
     "crates/pqvcs-cli-mutate/src/commands/rebase_interactive.rs": 937,
-    "crates/pqvcs-cli-mutate/src/commands/resolve.rs": 1678,
+    "crates/pqvcs-cli-mutate/src/commands/resolve.rs": 1662,
     "crates/pqvcs-cli-mutate/src/commands/stash/mod.rs": 931,
     "crates/pqvcs-cli-mutate/src/commands/stash_ops.rs": 855,
     "crates/pqvcs-cli-mutate/src/commands/switch.rs": 918,
@@ -348,11 +348,11 @@
     "scripts/prune_target_cache.py": 983,
     "scripts/rust_lexer.py": 812,
     "scripts/validate_artifact_schemas.py": 840,
-    "sidecars/ord-tui/src/app.rs": 819,
-    "sidecars/ord-tui/src/app_modal_worker.rs": 888,
+    "sidecars/ord-tui/src/app.rs": 816,
+    "sidecars/ord-tui/src/app_modal_worker.rs": 850,
     "sidecars/ord-tui/src/app_remote.rs": 873,
     "sidecars/ord-tui/src/client.rs": 895,
-    "sidecars/ord-tui/src/model.rs": 922,
+    "sidecars/ord-tui/src/model.rs": 896,
     "sidecars/ord-tui/src/ui_views.rs": 842
   },
   "test_allowlist": {

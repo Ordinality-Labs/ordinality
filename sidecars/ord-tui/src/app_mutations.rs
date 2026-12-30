@@ -302,46 +302,6 @@ impl App {
         );
     }
 
-    pub(crate) fn open_resolve_take_picker(&mut self) {
-        let Some(conflict) = self.selected_conflict() else {
-            self.set_info("no active conflict selected");
-            return;
-        };
-        let path = conflict.path.clone();
-        let side_detail = |labels: &[&str], fallback_idx: usize| -> String {
-            conflict
-                .sides
-                .iter()
-                .find(|s| labels.iter().any(|l| s.label.eq_ignore_ascii_case(l)))
-                .or_else(|| conflict.sides.get(fallback_idx))
-                .map_or_else(|| "-".to_owned(), |s| s.display_summary())
-        };
-        let items = vec![
-            PickerItem {
-                label: "current (ours)".to_owned(),
-                detail: side_detail(&["current", "ours"], 0),
-                value: "current".to_owned(),
-            },
-            PickerItem {
-                label: "after (base)".to_owned(),
-                detail: side_detail(&["after", "base"], 1),
-                value: "after".to_owned(),
-            },
-            PickerItem {
-                label: "before (theirs)".to_owned(),
-                detail: side_detail(&["before", "theirs"], 2),
-                value: "before".to_owned(),
-            },
-        ];
-        self.modal = Some(ActiveModal::Picker(PickerModal {
-            title: " Resolve Conflict (--take) ".to_owned(),
-            subtitle: format!("Choose conflict side to keep for `{path}`:"),
-            items,
-            selected: 0,
-            action: PickerAction::ResolveTakeSide { path },
-        }));
-    }
-
     pub(crate) fn preview_resolve_mark_resolved(&mut self) {
         let Some(conflict) = self.selected_conflict() else {
             self.set_info("no active conflict selected");
@@ -576,11 +536,16 @@ impl App {
                     action: ConfirmAction::BranchDelete { name },
                 }));
             }
-            PickerAction::ResolveTakeSide { path } => {
+            PickerAction::ResolveTakeSide { path, hunk } => {
                 let side = item.value;
-                let message = format!("Running `ord resolve --take {side} --dry-run -- {path}`...");
+                let message = match hunk {
+                    Some(n) => format!(
+                        "Running `ord resolve --take {side} --hunk {n} --dry-run -- {path}`..."
+                    ),
+                    None => format!("Running `ord resolve --take {side} --dry-run -- {path}`..."),
+                };
                 self.dispatch_modal_read(
-                    RequestKind::ResolveTakeDryRun { path, side },
+                    RequestKind::ResolveTakeDryRun { path, side, hunk },
                     " Loading Resolve Preview ",
                     message,
                 );
@@ -693,11 +658,20 @@ impl App {
                     message,
                 );
             }
-            ConfirmAction::ResolveTake { path, side } => {
-                let message = format!("Running `ord resolve --take {side} -- {path}`...");
+            ConfirmAction::ResolveTake { path, side, hunk } => {
+                let message = match hunk {
+                    Some(n) => {
+                        format!("Running `ord resolve --take {side} --hunk {n} -- {path}`...")
+                    }
+                    None => format!("Running `ord resolve --take {side} -- {path}`..."),
+                };
                 self.dispatch_write_mutation(
-                    RequestKind::ResolveTake { path, side },
-                    " Resolving Conflict ",
+                    RequestKind::ResolveTake { path, side, hunk },
+                    if hunk.is_some() {
+                        " Resolving Hunk "
+                    } else {
+                        " Resolving Conflict "
+                    },
                     message,
                 );
             }
