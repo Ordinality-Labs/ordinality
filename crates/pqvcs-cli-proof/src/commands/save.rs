@@ -642,9 +642,8 @@ fn save_with_terminal_and_input(
         let res_cache =
             pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled(repo.dir(), false);
         let staged = amend::stage_amend_with_replay(
+            &repo,
             &batch,
-            repo.config().hash,
-            repo.workspace_name().as_bytes(),
             &view,
             &working_copy_rev,
             &prev_rev,

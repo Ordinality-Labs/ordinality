@@ -15,7 +15,7 @@ use pqvcs_keystore::KeyStore;
 
 use super::editor;
 use super::integrate::{
-    dedup_preserving_order, descendants_of_target_cached, load_change, load_change_cached,
+    dedup_preserving_order, descendants_of_target_in_repo_cached, load_change, load_change_cached,
     load_current_view, replay_revision_with_cache, resolve_single, rev_prefix, topo_sort_cached,
 };
 use super::message::{self, MessageArgs};
@@ -182,7 +182,8 @@ fn compute_describe(
     let target_id = resolve_single(repo, store, idx, view, rev_expr)?;
     let target_change = load_change_cached(store, &target_id, &mut changes)?.clone();
 
-    let descendants = descendants_of_target_cached(store, view, &target_id, &mut changes)?;
+    let descendants =
+        descendants_of_target_in_repo_cached(repo, store, view, &target_id, &mut changes)?;
     let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
 
     let trailers = message::resolve_trailers(&args.message, repo)?;
