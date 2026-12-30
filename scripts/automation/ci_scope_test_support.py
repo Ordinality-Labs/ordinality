@@ -86,7 +86,7 @@ _CLASSIFY_WORKER_FIELDS: tuple[str, ...] = (
     "local_rust", "local_rust_workspace", "static_scripts", "conformance_static",
     "docs_static", "prototype_browser", "binary_replay", "deps", "actions",
     "action_pins", "automation", "m8_lab", "cache_pruning", "sign_action",
-    "verify_proof_action", "action_cold", "sentry_sidecar", "ord_tui",
+    "verify_proof_action", "action_cold", "sentry_sidecar", "ord_tui", "ord_mcp",
     "vscode_extension", "pulumi", "site", "appliance_container", "tier", "affected_crates",
 )
 _CLASSIFY_FILTER_KEYS = frozenset({
@@ -268,9 +268,8 @@ class _SharedCiScopeFixtures:
         if self._classify_worker is None or self._classify_worker.poll() is not None:
             self._classify_worker = subprocess.Popen(
                 [BASH, "-euo", "pipefail", "-c", _CLASSIFY_WORKER_SCRIPT, "--", SCRIPT.as_posix()],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                env={**os.environ, "CI_SCOPE_PYTHON": sys.executable},
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
         return self._classify_worker
 
@@ -575,7 +574,7 @@ class CiScopeTestBase(unittest.TestCase):
 
     def classify_visual_tool_graph_in_process(self, paths: list[str]) -> dict[str, str]:
         lanes = self._ci_scope_graph.classify_visual_tool_lanes_for_graph(self._workspace_graph, paths)
-        return {k: ("true" if lanes[k] else "false") for k in ("ord_tui", "vscode_extension")}
+        return {k: ("true" if lanes[k] else "false") for k in ("ord_tui", "ord_mcp", "vscode_extension")}
 
     def classify_appliance_container_in_process(self, paths: list[str]) -> dict[str, str]:
         enabled = self._ci_scope_graph.classify_appliance_container_for_graph(self._workspace_graph, paths)
@@ -708,65 +707,57 @@ class CiScopeTestBase(unittest.TestCase):
     def get_workspace_docs_template_repo(self) -> tuple[Path, str, str]:
         return _SHARED_FIXTURES.get_workspace_docs_template_repo()
 
+    @staticmethod
+    def _build_scope_env(overrides: dict[str, str], *, use_helper: bool, pop_helper: bool) -> dict[str, str]:
+        env = {**os.environ, "CI_SCOPE_PYTHON": sys.executable}
+        if "CI_SCOPE_HELPER_ADDR" not in overrides:
+            if use_helper:
+                env["CI_SCOPE_HELPER_ADDR"], env["CI_SCOPE_HELPER_TOKEN"] = _SHARED_FIXTURES.get_helper_worker()
+            elif pop_helper:
+                env.pop("CI_SCOPE_HELPER_ADDR", None); env.pop("CI_SCOPE_HELPER_TOKEN", None)
+        return env
+
     def run_classify_stdin(
-        self, paths: str, mode: str | None = None, include_metadata: bool = False, *, use_subprocess: bool = False,
+        self, paths: str, mode: str | None = None, include_metadata: bool = False, *,
+        use_subprocess: bool = False, extra_args: Sequence[str] = (), cwd: Path | None = None,
+        env_overrides: dict[str, str] | None = None, use_persistent_helper: bool = True,
     ) -> dict[str, str]:
-        if use_subprocess:
-            cmd = [BASH, SCRIPT.as_posix(), *(["--mode", mode] if mode is not None else []), "--classify-stdin"]
-            parsed = parse_kv(subprocess.run(cmd, input=paths, capture_output=True, text=True, check=True).stdout)
-            if include_metadata:
-                return parsed
-            return {k: v for k, v in parsed.items() if k in _CLASSIFY_FILTER_KEYS}
+        if use_subprocess or extra_args:
+            cmd = [BASH, SCRIPT.as_posix(), *(["--mode", mode] if mode is not None else []), "--classify-stdin", *extra_args]
+            ov = env_overrides or {}
+            env = self._build_scope_env(ov, use_helper=bool(extra_args) and use_persistent_helper, pop_helper=not use_persistent_helper)
+            env.update(ov)
+            parsed = parse_kv(subprocess.run(cmd, input=paths, cwd=cwd, env=env, capture_output=True, text=True, check=True).stdout)
+            return parsed if include_metadata else {k: v for k, v in parsed.items() if k in _CLASSIFY_FILTER_KEYS}
         return self.run_classify_stdin_batch([paths], mode=mode, include_metadata=include_metadata)[0]
 
     def run_gha_mode(
-        self,
-        cwd: Path,
-        env_overrides: dict[str, str],
-        mode: str = "codeql",
-        include_metadata: bool = False,
-        *,
-        use_persistent_helper: bool = True,
+        self, cwd: Path, env_overrides: dict[str, str], mode: str = "codeql",
+        include_metadata: bool = False, *, use_persistent_helper: bool = True, extra_keys: Sequence[str] = (),
     ) -> dict[str, str]:
         output_file = self.tmp_root / f"github_output_{len(list(self.tmp_root.iterdir()))}.txt"
         output_file.write_text("", encoding="utf-8")
-        env = os.environ.copy()
+        env = self._build_scope_env(env_overrides, use_helper=mode == "check" and use_persistent_helper, pop_helper=not use_persistent_helper)
         env["GITHUB_OUTPUT"] = str(output_file)
-        if mode == "check" and use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in env_overrides:
-            helper_addr, helper_token = _SHARED_FIXTURES.get_helper_worker()
-            env["CI_SCOPE_HELPER_ADDR"] = helper_addr
-            env["CI_SCOPE_HELPER_TOKEN"] = helper_token
-        elif not use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in env_overrides:
-            env.pop("CI_SCOPE_HELPER_ADDR", None)
-            env.pop("CI_SCOPE_HELPER_TOKEN", None)
         cache_env_key = self._ci_scope_graph.CI_SCOPE_GRAPH_CACHE_ENV
         if cache_env_key not in env_overrides:
             cargo_toml = cwd / "Cargo.toml"
-            if cargo_toml.is_file():
-                try:
-                    if cargo_toml.read_bytes() == _SHARED_FIXTURES.get_root_cargo_bytes():
-                        env[cache_env_key] = str(_SHARED_FIXTURES.get_graph_cache_path())
-                    else:
-                        env.pop(cache_env_key, None)
-                except OSError:
+            try:
+                if cargo_toml.is_file() and cargo_toml.read_bytes() == _SHARED_FIXTURES.get_root_cargo_bytes():
+                    env[cache_env_key] = str(_SHARED_FIXTURES.get_graph_cache_path())
+                else:
                     env.pop(cache_env_key, None)
-            else:
+            except OSError:
                 env.pop(cache_env_key, None)
         env.update(env_overrides)
-        result = subprocess.run(
-            [BASH, SCRIPT.as_posix(), "--mode", mode],
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-        )
+        result = subprocess.run([BASH, SCRIPT.as_posix(), "--mode", mode], cwd=cwd, env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         parsed = parse_kv(output_file.read_text(encoding="utf-8"))
         if include_metadata:
             return parsed
         keep = {
             "rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "cache_pruning",
-            "sign_action", "fault", "no_default", "e5", "doctest", "linux_secondary_lanes", "windows_secondary_lanes",
+            "sign_action", "fault", "no_default", "e5", "doctest", "linux_secondary_lanes", "windows_secondary_lanes", *extra_keys,
         }
         return {key: value for key, value in parsed.items() if key in keep}
 
