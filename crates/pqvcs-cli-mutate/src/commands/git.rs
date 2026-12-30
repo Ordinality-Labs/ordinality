@@ -18,12 +18,14 @@ use crate::repo::{LockMode, Repo};
 use crate::CliError;
 
 mod clone_pull;
+pub(crate) mod monorepo_sync;
 mod pull_stack;
 mod remote;
 mod setup_signing;
 use clone_pull::validate_git_arg;
 pub use clone_pull::{CloneArgs, PullArgs};
 use format::{format_fetch_summary, format_push_dry_run, format_push_summary, format_sync_summary};
+pub use monorepo_sync::{GitPassthroughArgs, LfsArgs, LfsCommand, SubmoduleArgs, SubmoduleCommand};
 pub use remote::{RemoteArgs, RemoteCommand};
 pub use setup_signing::SetupSigningArgs;
 
@@ -121,60 +123,6 @@ pub struct PushArgs {
     pub refspecs: Vec<String>,
 }
 
-/// Arguments of `ord git lfs`.
-#[derive(Debug, Args)]
-pub struct LfsArgs {
-    /// Git LFS subcommand to run.
-    #[command(subcommand)]
-    pub command: LfsCommand,
-}
-
-/// Subcommands of `ord git lfs`.
-#[derive(Debug, Subcommand)]
-pub enum LfsCommand {
-    /// Download and check out Git LFS objects, then sync Ordinality.
-    Pull(GitPassthroughArgs),
-    /// Download Git LFS objects without modifying the working tree.
-    Fetch(GitPassthroughArgs),
-    /// Upload Git LFS objects to a Git remote.
-    Push(GitPassthroughArgs),
-    /// Populate working-tree files from local Git LFS storage, then sync Ordinality.
-    Checkout(GitPassthroughArgs),
-    /// Show Git LFS status for the working tree.
-    Status(GitPassthroughArgs),
-}
-
-/// Arguments of `ord git submodule`.
-#[derive(Debug, Args)]
-pub struct SubmoduleArgs {
-    /// Git submodule subcommand to run.
-    #[command(subcommand)]
-    pub command: SubmoduleCommand,
-}
-
-/// Subcommands of `ord git submodule`.
-#[derive(Debug, Subcommand)]
-pub enum SubmoduleCommand {
-    /// Initialize recorded submodules, then sync Ordinality.
-    Init(GitPassthroughArgs),
-    /// Update registered submodules to match recorded commits, then sync Ordinality.
-    Update(GitPassthroughArgs),
-    /// Synchronize submodules' remote URL configuration, then sync Ordinality.
-    Sync(GitPassthroughArgs),
-    /// Show the status of submodules.
-    Status(GitPassthroughArgs),
-    /// Add a new Git submodule, then sync Ordinality.
-    Add(GitPassthroughArgs),
-}
-
-/// Trailing arguments forwarded directly to a delegated Git subcommand.
-#[derive(Debug, Args)]
-pub struct GitPassthroughArgs {
-    /// Additional arguments forwarded directly to Git.
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-    pub args: Vec<String>,
-}
-
 /// Arguments of `ord git sparse`.
 #[derive(Debug, Args)]
 pub struct SparseArgs {
@@ -195,7 +143,13 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
         GitCommand::Sync(args) => sync(args, ctx),
         GitCommand::Clone(args) => clone_pull::clone_repo(args, ctx, "git clone"),
         GitCommand::Fetch(args) => fetch(args, ctx, "git fetch"),
-        GitCommand::Pull(args) => clone_pull::pull(args, ctx, "git pull"),
+        GitCommand::Pull(args) => {
+            clone_pull::pull(args, ctx, "git pull")?;
+            if !args.dry_run {
+                monorepo_sync::maybe_auto_sync_for_ctx(ctx)?;
+            }
+            Ok(())
+        }
         GitCommand::Push(args) => push(args, ctx, "git push"),
         GitCommand::Remote(args) => remote::remote(args, ctx),
         GitCommand::Lfs(args) => git_lfs(args, ctx),
@@ -221,7 +175,11 @@ pub fn fetch_top(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
 /// Top-level `ord pull` entrypoint.
 pub fn pull_top(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
-    clone_pull::pull(args, ctx, "pull")
+    clone_pull::pull(args, ctx, "pull")?;
+    if !args.dry_run {
+        monorepo_sync::maybe_auto_sync_for_ctx(ctx)?;
+    }
+    Ok(())
 }
 
 /// Top-level `ord push` entrypoint.
@@ -834,6 +792,11 @@ fn git_lfs(args: &LfsArgs, ctx: &RunContext) -> Result<(), CliError> {
         LfsCommand::Push(extra) => ("push", extra, false),
         LfsCommand::Checkout(extra) => ("checkout", extra, true),
         LfsCommand::Status(extra) => ("status", extra, false),
+        LfsCommand::Track(extra) => ("track", extra, true),
+        LfsCommand::Untrack(extra) => ("untrack", extra, true),
+        LfsCommand::LsFiles(extra) => ("ls-files", extra, false),
+        LfsCommand::Migrate(extra) => ("migrate", extra, true),
+        LfsCommand::Prune(extra) => ("prune", extra, false),
     };
     run_delegated_git_subcommand("lfs", subcmd, &passthrough.args, mutating, ctx)
 }
@@ -845,6 +808,9 @@ fn git_submodule(args: &SubmoduleArgs, ctx: &RunContext) -> Result<(), CliError>
         SubmoduleCommand::Sync(extra) => ("sync", extra, true),
         SubmoduleCommand::Status(extra) => ("status", extra, false),
         SubmoduleCommand::Add(extra) => ("add", extra, true),
+        SubmoduleCommand::Deinit(extra) => ("deinit", extra, true),
+        SubmoduleCommand::Foreach(extra) => ("foreach", extra, true),
+        SubmoduleCommand::SetUrl(extra) => ("set-url", extra, true),
     };
     run_delegated_git_subcommand("submodule", subcmd, &passthrough.args, mutating, ctx)
 }

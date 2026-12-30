@@ -15,6 +15,7 @@ pub mod lfs;
 pub mod mapping;
 pub(crate) mod mapping_cache;
 pub mod objects;
+pub mod promisor;
 pub mod refs;
 pub mod remotes;
 pub mod submodule;
