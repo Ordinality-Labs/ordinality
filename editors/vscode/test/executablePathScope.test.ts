@@ -197,6 +197,7 @@ test("resolveExecutablePath ignores workspace overrides and uses globalValue or 
 
 test("activate and StatusTreeProvider ignore workspace executablePath override and do not execute marker script", async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "ord-vscode-scope-"));
+  fs.mkdirSync(path.join(base, ".ord"), { recursive: true });
   const canaryPath = path.join(base, "canary.txt");
   const markerScript = createMarkerScript(base, canaryPath);
   const nonexistentGlobal = path.join(base, "nonexistent-ord-binary");
@@ -241,6 +242,7 @@ test("activate and StatusTreeProvider ignore workspace executablePath override a
 
 test("activate and StatusTreeProvider do not spawn ord in untrusted workspaces", async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "ord-vscode-untrusted-"));
+  fs.mkdirSync(path.join(base, ".ord"), { recursive: true });
   const canaryPath = path.join(base, "canary.txt");
   const markerScript = createMarkerScript(base, canaryPath);
 

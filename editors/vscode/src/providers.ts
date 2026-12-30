@@ -168,7 +168,7 @@ export class StatusTreeProvider
     const client = this.getClient();
     const root = this.getWorkspaceRoot();
     if (!client || !root) {
-      return [new vscode.TreeItem("Open a folder containing an .ord repository")];
+      return [];
     }
     try {
       const status = await client.status();

@@ -11,6 +11,11 @@ export interface ManagedOrdRepo {
   readonly scm?: OrdinalityScmProvider;
 }
 
+export type RepoResolutionResult =
+  | { status: "ready"; repoRoot: string }
+  | { status: "no-repo" }
+  | { status: "cancelled" };
+
 export interface WorkspaceRefreshCallbacks {
   onWorkingCopyChanged?: (repoRoot: string) => void;
   onRepoStateChanged?: (repoRoot: string) => void;
@@ -151,6 +156,14 @@ export class WorkspaceManager implements vscode.Disposable {
         this.activeRepoRoot = first.value;
       }
     }
+
+    if (typeof this.vscodeApi.commands?.executeCommand === "function") {
+      void this.vscodeApi.commands.executeCommand(
+        "setContext",
+        "ordinality.hasRepo",
+        this.repos.size > 0
+      );
+    }
   }
 
   public getManagedRepos(): ManagedOrdRepo[] {
@@ -177,7 +190,7 @@ export class WorkspaceManager implements vscode.Disposable {
     if (!first.done) {
       return first.value;
     }
-    return this.vscodeApi.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    return undefined;
   }
 
   public getRepoRootForUri(uri?: vscode.Uri): string | undefined {
@@ -212,44 +225,61 @@ export class WorkspaceManager implements vscode.Disposable {
     return undefined;
   }
 
-  public async resolveTargetRepoRoot(
+  public async resolveTargetRepoRootDetailed(
     hint?: string | vscode.SourceControl | vscode.Uri
-  ): Promise<string | undefined> {
+  ): Promise<RepoResolutionResult> {
     if (typeof hint === "string" && hint.trim().length > 0) {
       const resolved = path.resolve(hint);
-      return this.repos.has(resolved) ? resolved : hint;
+      return {
+        status: "ready",
+        repoRoot: this.repos.has(resolved) ? resolved : hint,
+      };
     }
     if (hint && typeof hint === "object") {
       if ("rootUri" in hint && hint.rootUri?.fsPath) {
-        return path.resolve(hint.rootUri.fsPath);
+        return { status: "ready", repoRoot: path.resolve(hint.rootUri.fsPath) };
       }
       if ("fsPath" in hint && typeof hint.fsPath === "string") {
-        return this.getRepoRootForUri(hint) ?? this.getActiveRepoRoot();
+        const found = this.getRepoRootForUri(hint) ?? this.getActiveRepoRoot();
+        return found
+          ? { status: "ready", repoRoot: found }
+          : { status: "no-repo" };
       }
     }
 
     const managed = this.getManagedRepos();
-    if (managed.length === 1) {
-      return managed[0].root;
+    if (managed.length === 0) {
+      return { status: "no-repo" };
     }
-    if (managed.length > 1) {
-      const active = this.getActiveRepoRoot();
-      if (typeof this.vscodeApi.window.showQuickPick === "function") {
-        const picked = await this.vscodeApi.window.showQuickPick(
-          managed.map((r) => ({
-            label: r.name,
-            description: r.root === active ? "(active)" : r.root,
-            detail: r.root,
-            root: r.root,
-          })),
-          { placeHolder: "Select Ordinality repository" }
-        );
-        return picked?.root;
-      }
-      return active;
+    if (managed.length === 1) {
+      return { status: "ready", repoRoot: managed[0].root };
     }
 
-    return this.getActiveRepoRoot();
+    const active = this.getActiveRepoRoot();
+    if (typeof this.vscodeApi.window.showQuickPick === "function") {
+      const picked = await this.vscodeApi.window.showQuickPick(
+        managed.map((r) => ({
+          label: r.name,
+          description: r.root === active ? "(active)" : r.root,
+          detail: r.root,
+          root: r.root,
+        })),
+        { placeHolder: "Select Ordinality repository" }
+      );
+      return picked
+        ? { status: "ready", repoRoot: picked.root }
+        : { status: "cancelled" };
+    }
+    return active
+      ? { status: "ready", repoRoot: active }
+      : { status: "no-repo" };
+  }
+
+  public async resolveTargetRepoRoot(
+    hint?: string | vscode.SourceControl | vscode.Uri
+  ): Promise<string | undefined> {
+    const result = await this.resolveTargetRepoRootDetailed(hint);
+    return result.status === "ready" ? result.repoRoot : undefined;
   }
 
   public createClient(repoRoot?: string): OrdClient | undefined {

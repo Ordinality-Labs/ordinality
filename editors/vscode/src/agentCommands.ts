@@ -1,11 +1,13 @@
 import * as vscode from "vscode";
-import { OrdClient } from "./ordClient";
+import type { RepoClientResolver } from "./extension";
+import { OrdClient, resolveExecInvocation } from "./ordClient";
 import { AgentRunTreeItem } from "./providers";
 import { WorkspaceManager } from "./workspaceManager";
 
 export interface AgentCommandDeps {
   workspaceManager: WorkspaceManager;
   getClient: (repoRoot?: string) => OrdClient | undefined;
+  resolveRepoClient: RepoClientResolver;
   refreshAll: (repoRoot?: string) => void;
   showError: (err: unknown) => void;
 }
@@ -40,20 +42,17 @@ async function resolveAgentRunId(
 export function registerAgentCommands(
   deps: AgentCommandDeps
 ): vscode.Disposable[] {
-  const { workspaceManager, getClient, refreshAll, showError } = deps;
+  const { resolveRepoClient, refreshAll, showError } = deps;
 
   return [
     vscode.commands.registerCommand(
       "ordinality.agentReview",
       async (item?: AgentRunTreeItem) => {
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot();
-        if (!repoRoot) {
+        const resolved = await resolveRepoClient();
+        if (!resolved) {
           return;
         }
-        const client = getClient(repoRoot);
-        if (!client) {
-          return;
-        }
+        const { repoRoot, client } = resolved;
         try {
           const runId = await resolveAgentRunId(
             client,
@@ -87,12 +86,17 @@ export function registerAgentCommands(
             "Open Interactive Review in Terminal"
           );
           if (choice === "Open Interactive Review in Terminal") {
+            const invocation = resolveExecInvocation(
+              client.getExecutablePath(),
+              ["agent", "review", preview.run_id]
+            );
             const term = vscode.window.createTerminal?.({
               name: `Ordinality Review ${preview.run_id.slice(0, 8)}`,
               cwd: repoRoot,
+              shellPath: invocation.command,
+              shellArgs: invocation.args,
             });
             term?.show();
-            term?.sendText(`ord agent review ${preview.run_id}`);
           }
         } catch (err) {
           showError(err);
@@ -103,14 +107,11 @@ export function registerAgentCommands(
     vscode.commands.registerCommand(
       "ordinality.agentCheckpoint",
       async (item?: AgentRunTreeItem) => {
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot();
-        if (!repoRoot) {
+        const resolved = await resolveRepoClient();
+        if (!resolved) {
           return;
         }
-        const client = getClient(repoRoot);
-        if (!client) {
-          return;
-        }
+        const { repoRoot, client } = resolved;
         const action = await vscode.window.showQuickPick(
           [
             { label: "List Checkpoints for Agent Run", mode: "list" as const },
@@ -187,14 +188,11 @@ export function registerAgentCommands(
     vscode.commands.registerCommand(
       "ordinality.agentRollback",
       async (item?: AgentRunTreeItem) => {
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot();
-        if (!repoRoot) {
+        const resolved = await resolveRepoClient();
+        if (!resolved) {
           return;
         }
-        const client = getClient(repoRoot);
-        if (!client) {
-          return;
-        }
+        const { repoRoot, client } = resolved;
         try {
           const runId = await resolveAgentRunId(
             client,
