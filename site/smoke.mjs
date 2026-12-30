@@ -15,6 +15,7 @@ assert.equal(typeof worker?.fetch, 'function', 'Worker bundle must export defaul
 const origin = 'https://ordinality.dev';
 const IMMUTABLE_CC = 'public, max-age=31536000, immutable';
 const STRONG_ETAG_RE = /^"[0-9a-f]{16}"$/;
+const ISO_LASTMOD_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/;
 
 const expectedRoutes = [
   ['/', 'text/html; charset=utf-8', true],
@@ -25,6 +26,8 @@ const expectedRoutes = [
   ['/workbench/', 'text/html; charset=utf-8', true],
   ['/robots.txt', 'text/plain; charset=utf-8', false],
   ['/sitemap.xml', 'application/xml; charset=utf-8', false],
+  ['/llms.txt', 'text/plain; charset=utf-8', false],
+  ['/llms-full.txt', 'text/plain; charset=utf-8', false],
   ['/assets/tokens.css', 'text/css; charset=utf-8', false],
   ['/assets/site.css', 'text/css; charset=utf-8', false],
   ['/assets/site.js', 'text/javascript; charset=utf-8', false],
@@ -44,8 +47,8 @@ function assertSecurityHeaders(res, label, { expectHsts = true } = {}) {
   );
   assert.equal(
     res.headers.get('Referrer-Policy'),
-    'no-referrer',
-    `${label}: expected Referrer-Policy: no-referrer`
+    'strict-origin-when-cross-origin',
+    `${label}: expected Referrer-Policy: strict-origin-when-cross-origin`
   );
   assert.equal(
     res.headers.get('Strict-Transport-Security'),
@@ -194,6 +197,26 @@ for (const [path, expectedType, isHtml] of expectedRoutes) {
       assert.ok(!html.includes('href="index.html"'), 'GET /workbench/: unrewritten href="index.html" found');
       assert.ok(!html.includes('href="index.html#'), 'GET /workbench/: unrewritten href="index.html# found');
     }
+  } else if (path === '/sitemap.xml') {
+    const xml = new TextDecoder().decode(bytes);
+    assert.ok(!xml.includes('/404.html'), 'GET /sitemap.xml: must not include /404.html');
+    const urls = [...xml.matchAll(/<url>([\s\S]*?)<\/url>/g)];
+    assert.ok(urls.length >= 6, `GET /sitemap.xml: expected at least 6 <url> entries, got ${urls.length}`);
+    for (const [, entry] of urls) {
+      const lastmodMatch = entry.match(/<lastmod>([^<]+)<\/lastmod>/);
+      assert.ok(lastmodMatch, `GET /sitemap.xml: missing <lastmod> in ${entry}`);
+      assert.match(
+        lastmodMatch[1],
+        ISO_LASTMOD_RE,
+        `GET /sitemap.xml: invalid <lastmod> value ${lastmodMatch[1]}`
+      );
+    }
+  } else if (path === '/llms.txt' || path === '/llms-full.txt') {
+    const text = new TextDecoder().decode(bytes);
+    assert.match(text, /^# Ordinality\b/, `GET ${path}: missing # Ordinality heading`);
+    assert.ok(!text.includes('/404.html'), `GET ${path}: must not include /404.html`);
+    assert.ok(!/\{\{\w+\}\}/.test(text), `GET ${path}: unresolved template placeholder found`);
+    assert.ok(text.includes(`${origin}/try/`), `GET ${path}: missing /try/ link`);
   }
 
   const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }));

@@ -571,6 +571,11 @@ import { pathToFileURL } from 'node:url';
 const workerMod = await import(pathToFileURL(process.argv[1]).href);
 const worker = workerMod.default;
 const errors = [];
+const NO_CACHE = 'no-cache';
+const NO_STORE = 'no-store';
+const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
+const EXPECTED_RP = 'strict-origin-when-cross-origin';
+const ISO_LASTMOD_RE = /^\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2}))?$/;
 
 async function check(path, method = 'GET') {
   const res = await worker.fetch(new Request('https://ordinality.dev' + path, { method }));
@@ -578,6 +583,8 @@ async function check(path, method = 'GET') {
   return {
     status: res.status,
     ct: res.headers.get('content-type') || '',
+    cc: res.headers.get('cache-control') || '',
+    rp: res.headers.get('referrer-policy') || '',
     allow: res.headers.get('allow') || '',
     location: res.headers.get('location') || '',
     xcto: res.headers.get('x-content-type-options') || '',
@@ -586,10 +593,19 @@ async function check(path, method = 'GET') {
   };
 }
 
+function checkSecurityHeaders(r, label) {
+  if (r.xcto !== 'nosniff') errors.push(`${label}: expected X-Content-Type-Options nosniff, got ${r.xcto}`);
+  if (r.rp !== EXPECTED_RP) errors.push(`${label}: expected Referrer-Policy ${EXPECTED_RP}, got ${r.rp}`);
+}
+
+let homeHtml = '';
 for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   const r = await check(route, 'GET');
+  if (route === '/') homeHtml = r.text;
   if (r.status !== 200) errors.push(`${route}: expected 200, got ${r.status}`);
   if (r.ct !== 'text/html; charset=utf-8') errors.push(`${route}: unexpected content-type ${r.ct}`);
+  if (r.cc !== NO_CACHE) errors.push(`${route}: expected cache-control ${NO_CACHE}, got ${r.cc}`);
+  checkSecurityHeaders(r, `GET ${route}`);
   if (r.xRobotsTag !== '') errors.push(`${route}: unexpected X-Robots-Tag ${r.xRobotsTag}`);
   if (/\\{\\{\\w+\\}\\}/.test(r.text)) errors.push(`${route}: unexpanded template placeholder`);
   if (!r.text.includes(`<link rel="canonical" href="https://ordinality.dev${route}">`)) errors.push(`${route}: missing canonical link`);
@@ -607,6 +623,8 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
 const wbRoot = await check('/workbench/', 'GET');
 if (wbRoot.status !== 200) errors.push(`GET /workbench/: expected 200, got ${wbRoot.status}`);
 if (wbRoot.ct !== 'text/html; charset=utf-8') errors.push(`GET /workbench/: unexpected content-type ${wbRoot.ct}`);
+if (wbRoot.cc !== NO_CACHE) errors.push(`GET /workbench/: expected cache-control ${NO_CACHE}, got ${wbRoot.cc}`);
+checkSecurityHeaders(wbRoot, 'GET /workbench/');
 if (!wbRoot.text.includes('href="/how-it-works/"')) errors.push('GET /workbench/: missing rewritten /how-it-works/ link');
 if (!wbRoot.text.includes('href="/try/"')) errors.push('GET /workbench/: missing rewritten /try/ link');
 if (/<title>[^<]*\\(1280px\\)[^<]*<\\/title>/i.test(wbRoot.text)) {
@@ -658,6 +676,7 @@ const wbSlash = await check('/workbench', 'GET');
 if (wbSlash.status !== 308 || wbSlash.location !== '/workbench/') {
   errors.push(`GET /workbench: expected 308 -> /workbench/, got ${wbSlash.status} -> ${wbSlash.location}`);
 }
+checkSecurityHeaders(wbSlash, 'GET /workbench');
 
 const wbIndex = await check('/workbench/index.html', 'GET');
 if (wbIndex.status !== 308 || wbIndex.location !== '/workbench/') {
@@ -678,6 +697,7 @@ const homeRedirect = await check('/Home.html', 'GET');
 if (homeRedirect.status !== 308 || homeRedirect.location !== '/workbench/#working-copy') {
   errors.push(`GET /Home.html: expected 308 -> /workbench/#working-copy, got ${homeRedirect.status} -> ${homeRedirect.location}`);
 }
+checkSecurityHeaders(homeRedirect, 'GET /Home.html');
 
 for (const [fromPath, expectedLocation] of [
   ['/workbench/Home.html', '/workbench/#working-copy'],
@@ -689,25 +709,54 @@ for (const [fromPath, expectedLocation] of [
   if (getRedir.status !== 308 || getRedir.location !== expectedLocation || getRedir.xcto !== 'nosniff') {
     errors.push(`GET ${fromPath}: expected 308 -> ${expectedLocation}, got ${getRedir.status} -> ${getRedir.location}`);
   }
+  checkSecurityHeaders(getRedir, `GET ${fromPath}`);
   const headRedir = await check(fromPath, 'HEAD');
   if (headRedir.status !== 308 || headRedir.location !== expectedLocation || headRedir.xcto !== 'nosniff' || headRedir.text.length !== 0) {
     errors.push(`HEAD ${fromPath}: expected 308 -> ${expectedLocation} with empty body, got ${headRedir.status} -> ${headRedir.location} (${headRedir.text.length} bytes)`);
   }
+  checkSecurityHeaders(headRedir, `HEAD ${fromPath}`);
 }
 
-const wbCss = await check('/workbench/tokens.css', 'GET');
-if (wbCss.status !== 200 || wbCss.ct !== 'text/css; charset=utf-8' || wbCss.xcto !== 'nosniff') {
-  errors.push(`GET /workbench/tokens.css: unexpected response ${wbCss.status} ${wbCss.ct}`);
+for (const [assetPath, expectedCt] of [
+  ['/assets/social.jpg', 'image/jpeg'],
+  ['/assets/site.css', 'text/css; charset=utf-8'],
+  ['/assets/site.js', 'text/javascript; charset=utf-8'],
+  ['/workbench/tokens.css', 'text/css; charset=utf-8'],
+  ['/workbench/app.js', 'text/javascript; charset=utf-8'],
+]) {
+  const assetRes = await check(assetPath, 'GET');
+  if (assetRes.status !== 200 || assetRes.ct !== expectedCt) {
+    errors.push(`GET ${assetPath}: unexpected response ${assetRes.status} ${assetRes.ct}`);
+  }
+  if (assetRes.cc !== NO_CACHE) {
+    errors.push(`GET ${assetPath}: expected cache-control ${NO_CACHE}, got ${assetRes.cc}`);
+  }
+  checkSecurityHeaders(assetRes, `GET ${assetPath}`);
 }
 
-const wbJs = await check('/workbench/app.js', 'GET');
-if (wbJs.status !== 200 || wbJs.ct !== 'text/javascript; charset=utf-8' || wbJs.xcto !== 'nosniff') {
-  errors.push(`GET /workbench/app.js: unexpected response ${wbJs.status} ${wbJs.ct}`);
+const fingerprintedRefs = new Set([
+  ...[...homeHtml.matchAll(/\\/assets\\/[a-z0-9-]+\\.[0-9a-f]{16}\\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
+  ...[...wbRoot.text.matchAll(/\\/(?:assets|workbench)\\/[a-z0-9-]+\\.[0-9a-f]{16}\\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
+]);
+if (fingerprintedRefs.size === 0) {
+  errors.push('expected fingerprinted static asset references in rendered HTML');
+}
+for (const fpPath of fingerprintedRefs) {
+  const fpRes = await check(fpPath, 'GET');
+  if (fpRes.status !== 200) {
+    errors.push(`GET ${fpPath}: expected 200, got ${fpRes.status}`);
+  }
+  if (fpRes.cc !== IMMUTABLE_CACHE) {
+    errors.push(`GET ${fpPath}: expected cache-control ${IMMUTABLE_CACHE}, got ${fpRes.cc}`);
+  }
+  checkSecurityHeaders(fpRes, `GET ${fpPath}`);
 }
 
 const nfGet = await check('/definitely-not-a-route', 'GET');
 if (nfGet.status !== 404) errors.push(`GET 404: expected 404, got ${nfGet.status}`);
 if (nfGet.ct !== 'text/html; charset=utf-8') errors.push(`GET 404: expected text/html; charset=utf-8, got ${nfGet.ct}`);
+if (nfGet.cc !== NO_STORE) errors.push(`GET 404: expected cache-control ${NO_STORE}, got ${nfGet.cc}`);
+checkSecurityHeaders(nfGet, 'GET 404');
 if (nfGet.xRobotsTag !== 'noindex') errors.push(`GET 404: expected X-Robots-Tag: noindex, got ${nfGet.xRobotsTag}`);
 if (!nfGet.text.includes('<!doctype html>')) errors.push('GET 404: response does not use site/layout.html');
 if (/\\{\\{\\w+\\}\\}/.test(nfGet.text)) errors.push('GET 404: unexpanded template placeholder');
@@ -721,23 +770,68 @@ if (!nfGet.text.includes('href="/docs/"')) errors.push('GET 404: missing link to
 const nfHead = await check('/definitely-not-a-route', 'HEAD');
 if (nfHead.status !== 404) errors.push(`HEAD 404: expected 404, got ${nfHead.status}`);
 if (nfHead.ct !== 'text/html; charset=utf-8') errors.push(`HEAD 404: expected text/html; charset=utf-8, got ${nfHead.ct}`);
+if (nfHead.cc !== NO_STORE) errors.push(`HEAD 404: expected cache-control ${NO_STORE}, got ${nfHead.cc}`);
+checkSecurityHeaders(nfHead, 'HEAD 404');
 if (nfHead.xRobotsTag !== 'noindex') errors.push(`HEAD 404: expected X-Robots-Tag: noindex, got ${nfHead.xRobotsTag}`);
 if (nfHead.text.length !== 0) errors.push(`HEAD 404: expected empty body, got ${nfHead.text.length} bytes`);
 
 const direct404 = await check('/404.html', 'GET');
 if (direct404.status !== 404) errors.push(`GET /404.html: expected 404, got ${direct404.status}`);
+if (direct404.cc !== NO_STORE) errors.push(`GET /404.html: expected cache-control ${NO_STORE}, got ${direct404.cc}`);
+checkSecurityHeaders(direct404, 'GET /404.html');
 if (direct404.xRobotsTag !== 'noindex') errors.push(`GET /404.html: expected X-Robots-Tag: noindex, got ${direct404.xRobotsTag}`);
 if (!direct404.text.includes('<meta name="robots" content="noindex">')) errors.push('GET /404.html: missing noindex robots meta tag');
 if (direct404.text.includes('rel="canonical"')) errors.push('GET /404.html: must not emit rel="canonical"');
 if (direct404.text.includes('og:')) errors.push('GET /404.html: must not emit og: tags');
 if (direct404.text.includes('twitter:')) errors.push('GET /404.html: must not emit twitter: tags');
 
+const robots = await check('/robots.txt', 'GET');
+if (robots.status !== 200 || robots.ct !== 'text/plain; charset=utf-8') {
+  errors.push(`GET /robots.txt: unexpected response ${robots.status} ${robots.ct}`);
+}
+if (robots.cc !== NO_CACHE) errors.push(`GET /robots.txt: expected cache-control ${NO_CACHE}, got ${robots.cc}`);
+checkSecurityHeaders(robots, 'GET /robots.txt');
+
 const sitemap = await check('/sitemap.xml', 'GET');
 if (sitemap.status !== 200) errors.push(`GET /sitemap.xml: expected 200, got ${sitemap.status}`);
+if (sitemap.cc !== NO_CACHE) errors.push(`GET /sitemap.xml: expected cache-control ${NO_CACHE}, got ${sitemap.cc}`);
+checkSecurityHeaders(sitemap, 'GET /sitemap.xml');
 if (sitemap.text.includes('404')) errors.push('GET /sitemap.xml: must not include 404 route');
+const sitemapUrls = [...sitemap.text.matchAll(/<url>([\\s\\S]*?)<\\/url>/g)];
+if (sitemapUrls.length < 6) {
+  errors.push(`GET /sitemap.xml: expected at least 6 <url> entries, got ${sitemapUrls.length}`);
+}
+for (const [, entry] of sitemapUrls) {
+  const lastmod = entry.match(/<lastmod>([^<]+)<\\/lastmod>/);
+  if (!lastmod) {
+    errors.push(`GET /sitemap.xml: missing <lastmod> in ${entry}`);
+  } else if (!ISO_LASTMOD_RE.test(lastmod[1])) {
+    errors.push(`GET /sitemap.xml: invalid <lastmod> ${lastmod[1]}`);
+  }
+}
+
+for (const discoveryPath of ['/llms.txt', '/llms-full.txt']) {
+  const dGet = await check(discoveryPath, 'GET');
+  if (dGet.status !== 200) errors.push(`GET ${discoveryPath}: expected 200, got ${dGet.status}`);
+  if (dGet.ct !== 'text/plain; charset=utf-8') errors.push(`GET ${discoveryPath}: unexpected content-type ${dGet.ct}`);
+  if (dGet.cc !== NO_CACHE) errors.push(`GET ${discoveryPath}: expected cache-control ${NO_CACHE}, got ${dGet.cc}`);
+  checkSecurityHeaders(dGet, `GET ${discoveryPath}`);
+  if (dGet.text.length === 0) errors.push(`GET ${discoveryPath}: expected non-empty body`);
+  if (dGet.text.includes('/404.html')) errors.push(`GET ${discoveryPath}: must not include /404.html`);
+  if (/\\{\\{\\w+\\}\\}/.test(dGet.text)) errors.push(`GET ${discoveryPath}: unexpanded template placeholder`);
+
+  const dHead = await check(discoveryPath, 'HEAD');
+  if (dHead.status !== 200) errors.push(`HEAD ${discoveryPath}: expected 200, got ${dHead.status}`);
+  if (dHead.ct !== 'text/plain; charset=utf-8') errors.push(`HEAD ${discoveryPath}: unexpected content-type ${dHead.ct}`);
+  if (dHead.cc !== NO_CACHE) errors.push(`HEAD ${discoveryPath}: expected cache-control ${NO_CACHE}, got ${dHead.cc}`);
+  checkSecurityHeaders(dHead, `HEAD ${discoveryPath}`);
+  if (dHead.text.length !== 0) errors.push(`HEAD ${discoveryPath}: expected empty body, got ${dHead.text.length} bytes`);
+}
 
 const method405 = await check('/', 'POST');
 if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);
+if (method405.cc !== NO_STORE) errors.push(`POST /: expected cache-control ${NO_STORE}, got ${method405.cc}`);
+checkSecurityHeaders(method405, 'POST /');
 
 console.log(JSON.stringify({ errors }));
 """
