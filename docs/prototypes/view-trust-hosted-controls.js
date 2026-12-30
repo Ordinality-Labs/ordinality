@@ -355,13 +355,17 @@
 
         document.getElementById('key-manifest-copy-btn').addEventListener('click', function () {
           var manifestFile = manifest.file || 'team-signers.manifest';
-          var text = state.keyManifestDiffMode
+          var isDiff = Boolean(state.keyManifestDiffMode);
+          var text = isDiff
             ? formatManifestDiff(kt)
             : formatManifestText(kt, state.keyManifestDryRun);
-          state.keyManifestStatus = 'Copied ' + (state.keyManifestDiffMode ? 'diff' : 'manifest');
-          copyValueText('Team manifest (' + manifestFile + ')', text, document.getElementById('key-trust-feedback'));
-          var statusEl = document.getElementById('key-manifest-status');
-          if (statusEl) statusEl.textContent = state.keyManifestStatus;
+          Promise.resolve(
+            copyValueText('Team manifest (' + manifestFile + ')', text, document.getElementById('key-trust-feedback'))
+          ).then(function (ok) {
+            state.keyManifestStatus = ok ? 'Copied ' + (isDiff ? 'diff' : 'manifest') : 'Copy failed';
+            var statusEl = document.getElementById('key-manifest-status');
+            if (statusEl) statusEl.textContent = state.keyManifestStatus;
+          });
         });
 
         document.getElementById('key-manifest-mode-btn').addEventListener('click', function () {
