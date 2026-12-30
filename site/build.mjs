@@ -163,6 +163,8 @@ for (const name of protoHtmlFiles) {
   if (name === 'index.html') {
     content = content
       .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
+      .replaceAll('href="index.html"', 'href="/workbench/"')
+      .replaceAll('href="index.html#', 'href="#')
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
       .replaceAll('href="TryIt.html"', 'href="/try/"');
     add('/workbench/', mimeByExt['.html'], rewriteWorkbenchRefs(content));
@@ -175,6 +177,6 @@ for (const name of protoHtmlFiles) {
 mkdirSync(file('dist/'), { recursive: true });
 writeFileSync(
   file('dist/worker.mjs'),
-  `${read('handler.mjs')}\nconst data=${JSON.stringify({ blobs, routes })};\nexport default createHandler(data);\n`
+  `${read('handler.mjs')}\nconst data=${JSON.stringify({ blobs, routes })};\nexport const routes=Object.fromEntries(Object.entries(data.routes).map(([path,[type]])=>[path,type]));\nexport default createHandler(data);\n`
 );
 console.log('Packaged', Object.keys(routes).join(' '));
