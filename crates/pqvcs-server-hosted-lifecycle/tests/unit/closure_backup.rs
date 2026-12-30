@@ -222,9 +222,6 @@ fn paths_reject_head_directory_collisions_in_both_directions() {
     ));
 }
 
-#[path = "closure_backup_fixture.rs"]
-mod restore_fixture;
-
 mod restore_verification_tests {
     use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
     use pqvcs_server_foundation::storage::{StorageFs, StoragePath};
@@ -232,7 +229,9 @@ mod restore_verification_tests {
         ClosureBackupError, ClosureBackupStore, RestoreOutcome,
     };
 
-    use super::restore_fixture::{install_bundle, test_paths, BundleFixture, CountingFs, MemFs};
+    use crate::closure_backup_fixture::{
+        install_bundle, test_paths, BundleFixture, CountingFs, MemFs,
+    };
 
     #[test]
     fn fresh_restore_skips_readback_for_newly_created_objects() {

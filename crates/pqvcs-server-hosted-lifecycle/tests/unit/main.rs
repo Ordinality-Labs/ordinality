@@ -4,6 +4,7 @@ mod artifact_export;
 mod artifact_ingest;
 mod client_land_sync;
 mod closure_backup;
+mod closure_backup_fixture;
 mod conditional_strict_adapter;
 mod default_root_signer;
 mod enrollment_pins;
