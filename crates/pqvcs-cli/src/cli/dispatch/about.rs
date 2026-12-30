@@ -18,6 +18,7 @@ impl TopCommand {
                 "Export local changes, push to a Git remote, and sync updated remote-tracking refs"
             }
             Self::Status => "Show what changed in the working copy",
+            Self::Context => "Show a read-only, budget-capped repository orientation packet",
             Self::Diff => "Show line-level changes in the working copy or between revisions",
             Self::Show => "Show revision metadata, signer provenance, and diff output",
             Self::RangeDiff => {
