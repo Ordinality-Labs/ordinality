@@ -36,7 +36,8 @@ function storeBlob(content) {
   const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
   const hash = createHash('sha256').update(buf).digest('hex').slice(0, 16);
   if (!Object.hasOwn(blobs, hash)) {
-    blobs[hash] = gzipSync(buf, { level: 9 }).toString('base64');
+    const gz = gzipSync(buf, { level: 9 });
+    blobs[hash] = [gz.toString('base64'), gz.byteLength];
   }
   return { hash, length: buf.byteLength };
 }
@@ -137,14 +138,24 @@ const protoFiles = existsSync(protoDir)
       .sort()
   : [];
 const protoHtmlFiles = [];
-for (const name of protoFiles) {
+const protoAssetFiles = protoFiles
+  .filter(name => {
+    if (name.endsWith('.html')) {
+      protoHtmlFiles.push(name);
+      return false;
+    }
+    return true;
+  })
+  .sort((a, b) => (a === 'tokens.css' ? -1 : b === 'tokens.css' ? 1 : a.localeCompare(b)));
+
+for (const name of protoAssetFiles) {
   const ext = name.slice(name.lastIndexOf('.'));
-  if (ext === '.html') {
-    protoHtmlFiles.push(name);
-    continue;
-  }
   const mime = mimeByExt[ext];
-  const content = readFileSync(new URL(name, protoDir), 'utf8');
+  let content = readFileSync(new URL(name, protoDir), 'utf8');
+  if (ext === '.css' && workbenchAssetUrls.has('/workbench/tokens.css')) {
+    const tokensName = workbenchAssetUrls.get('/workbench/tokens.css').slice('/workbench/'.length);
+    content = content.replaceAll('@import "./tokens.css";', `@import "./${tokensName}";`);
+  }
   addStatic(`/workbench/${name}`, mime, content, workbenchAssetUrls);
 }
 
@@ -162,8 +173,25 @@ function rewriteWorkbenchRefs(html) {
 for (const name of protoHtmlFiles) {
   let content = readFileSync(new URL(name, protoDir), 'utf8');
   if (name === 'index.html') {
+    const workbenchTitle = 'Ordinality — Unified Desktop Workbench (1280px)';
+    const workbenchDescription =
+      'Interactive browser walkthrough of the Ordinality workbench using simulated local fixtures.';
+    const workbenchHeadMeta = [
+      '</title>',
+      `  <meta name="description" content="${workbenchDescription}">`,
+      `  <link rel="canonical" href="${origin}/workbench/">`,
+      '  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">',
+      '  <meta property="og:type" content="website">',
+      '  <meta property="og:site_name" content="Ordinality">',
+      `  <meta property="og:url" content="${origin}/workbench/">`,
+      `  <meta property="og:title" content="${workbenchTitle}">`,
+      `  <meta property="og:description" content="${workbenchDescription}">`,
+      `  <meta property="og:image" content="${origin}/assets/social.jpg">`
+    ].join('\n');
     content = content
-      .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
+      .replace('</title>', workbenchHeadMeta)
+      .replaceAll('href="index.html"', 'href="/workbench/"')
+      .replaceAll('href="index.html#', 'href="/workbench/#')
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
       .replaceAll('href="TryIt.html"', 'href="/try/"');
     add('/workbench/', mimeByExt['.html'], rewriteWorkbenchRefs(content));
