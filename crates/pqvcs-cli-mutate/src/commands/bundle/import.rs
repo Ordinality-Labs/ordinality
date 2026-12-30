@@ -29,27 +29,27 @@ use crate::json::{self, Json};
 use crate::ops::record;
 use crate::repo::{flush_dir, LockMode, Repo};
 
-struct PlannedBranch {
-    name: Vec<u8>,
-    target: ObjectId,
-    created: bool,
+pub(super) struct PlannedBranch {
+    pub(super) name: Vec<u8>,
+    pub(super) target: ObjectId,
+    pub(super) created: bool,
 }
 
-struct PlannedTag {
-    name: Vec<u8>,
-    target: ObjectId,
-    kind: BundleTagKind,
-    tag_object: Option<ObjectId>,
-    created: bool,
+pub(super) struct PlannedTag {
+    pub(super) name: Vec<u8>,
+    pub(super) target: ObjectId,
+    pub(super) kind: BundleTagKind,
+    pub(super) tag_object: Option<ObjectId>,
+    pub(super) created: bool,
 }
 
-struct ImportPlan {
+pub(super) struct ImportPlan {
     /// Single-branch target tip when in single-branch/legacy mode or single-tip bundle.
     selected_tip: Option<ObjectId>,
     /// Legacy single-branch name (only set when `--branch` was passed).
     single_branch: Option<(String, bool)>,
-    branches: Vec<PlannedBranch>,
-    tags: Vec<PlannedTag>,
+    pub(super) branches: Vec<PlannedBranch>,
+    pub(super) tags: Vec<PlannedTag>,
 }
 
 pub(super) fn import(args: &BundleImportArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -306,12 +306,13 @@ pub(super) fn import(args: &BundleImportArgs, ctx: &RunContext) -> Result<(), Cl
     }
 }
 
-fn build_import_plan(
+pub(super) fn build_import_plan(
     store: &dyn ObjectStore,
     view: &View,
     verified: &VerifiedBundle,
     args: &BundleImportArgs,
 ) -> Result<ImportPlan, CliError> {
+    let mut ancestry = BundleAncestryChecker::new(store, &verified.payload.objects);
     let has_importable_refs = !verified.payload.branches.is_empty()
         || (!args.no_tags && !verified.verified_tags.is_empty());
 
@@ -331,7 +332,7 @@ fn build_import_plan(
             let previous = view.branch(name_bytes).cloned();
             if let Some(prev_id) = &previous
                 && !args.force
-                && !is_fast_forward_in_bundle(store, verified, prev_id, &selected_tip)?
+                && !ancestry.is_fast_forward(prev_id, &selected_tip)?
             {
                 return Err(CliError::Branch(format!(
                     "branch '{}' already exists at {} and is not an ancestor of imported revision {}; pass --force to move it",
@@ -400,7 +401,7 @@ fn build_import_plan(
         let previous = view.branch(&dest_name).cloned();
         if let Some(prev_id) = &previous
             && !args.force
-            && !is_fast_forward_in_bundle(store, verified, prev_id, target)?
+            && !ancestry.is_fast_forward(prev_id, target)?
         {
             return Err(CliError::Branch(format!(
                 "branch '{}' already exists at {} and is not an ancestor of imported revision {}; pass --force to move it",
@@ -539,44 +540,78 @@ fn select_target_tip(
     }
 }
 
-fn is_fast_forward_in_bundle(
-    store: &dyn ObjectStore,
-    verified: &VerifiedBundle,
-    existing: &ObjectId,
-    target: &ObjectId,
-) -> Result<bool, CliError> {
-    if existing == target {
-        return Ok(true);
-    }
-    let bundle_objects: HashMap<&ObjectId, &[u8]> = verified
-        .payload
-        .objects
-        .iter()
-        .map(|(id, raw)| (id, raw.as_slice()))
-        .collect();
-    let mut visited: HashSet<ObjectId> = HashSet::new();
-    let mut queue: VecDeque<ObjectId> = VecDeque::new();
-    visited.insert(target.clone());
-    queue.push_back(target.clone());
+pub(super) struct BundleAncestryChecker<'a> {
+    store: &'a dyn ObjectStore,
+    objects: &'a [(ObjectId, Vec<u8>)],
+    bundle_objects: Option<HashMap<&'a ObjectId, &'a [u8]>>,
+    parents_cache: HashMap<ObjectId, Option<Vec<ObjectId>>>,
+}
 
-    while let Some(cur) = queue.pop_front() {
-        let change = if let Some(raw) = bundle_objects.get(&cur) {
-            Change::decode(raw).map_err(KernelError::from)?
-        } else if store.contains(&cur)? {
-            Change::decode(&store.get(&cur)?).map_err(KernelError::from)?
-        } else {
-            continue;
-        };
-        for parent in &change.parents {
-            if parent == existing {
-                return Ok(true);
-            }
-            if visited.insert(parent.clone()) {
-                queue.push_back(parent.clone());
-            }
+impl<'a> BundleAncestryChecker<'a> {
+    pub(super) fn new(store: &'a dyn ObjectStore, objects: &'a [(ObjectId, Vec<u8>)]) -> Self {
+        Self {
+            store,
+            objects,
+            bundle_objects: None,
+            parents_cache: HashMap::new(),
         }
     }
-    Ok(false)
+
+    pub(super) fn is_fast_forward(
+        &mut self,
+        existing: &ObjectId,
+        target: &ObjectId,
+    ) -> Result<bool, CliError> {
+        if existing == target {
+            return Ok(true);
+        }
+        let mut visited: HashSet<ObjectId> = HashSet::new();
+        let mut queue: VecDeque<ObjectId> = VecDeque::new();
+        visited.insert(target.clone());
+        queue.push_back(target.clone());
+
+        while let Some(cur) = queue.pop_front() {
+            let Some(parents) = self.parents_of(&cur)? else {
+                continue;
+            };
+            for parent in parents {
+                if parent == existing {
+                    return Ok(true);
+                }
+                if visited.insert(parent.clone()) {
+                    queue.push_back(parent.clone());
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn parents_of(&mut self, id: &ObjectId) -> Result<Option<&[ObjectId]>, CliError> {
+        if !self.parents_cache.contains_key(id) {
+            let bundle_objects = self.bundle_objects.get_or_insert_with(|| {
+                self.objects
+                    .iter()
+                    .map(|(obj_id, raw)| (obj_id, raw.as_slice()))
+                    .collect()
+            });
+            let parents = if let Some(raw) = bundle_objects.get(id) {
+                let change = Change::decode(raw).map_err(KernelError::from)?;
+                Some(change.parents)
+            } else if self.store.contains(id)? {
+                let change = Change::decode(&self.store.get(id)?).map_err(KernelError::from)?;
+                Some(change.parents)
+            } else {
+                None
+            };
+            self.parents_cache.insert(id.clone(), parents);
+        }
+        Ok(self.parents_cache.get(id).and_then(Option::as_deref))
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_built_object_map(&self) -> bool {
+        self.bundle_objects.is_some()
+    }
 }
 
 fn write_provenance_receipt(
