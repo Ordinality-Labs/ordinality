@@ -1,6 +1,7 @@
 //! Integration tests for delegated agent path-scope enforcement across
 //! colocated Git branch imports and writing CLI pre-snapshots.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -354,7 +355,7 @@ fn agent_refuses_colocated_git_branch_import_touching_denied_path() {
     git(&["add", "src/main.rs"]);
     git(&["commit", "-m", "initial"]);
 
-    let init = ord.run(["init"]);
+    let init = ord.run_in_process(["init"]);
     assert_eq!(
         init.status.code(),
         Some(0),
@@ -392,13 +393,13 @@ fn agent_refuses_colocated_git_branch_import_touching_denied_path() {
         "expected no GIT_IMPORT under agent key, got {agent_ops:?}"
     );
 
-    let list = ord.run(["agent", "list"]);
+    let list = ord.run_in_process(["agent", "list"]);
     assert_eq!(list.status.code(), Some(0));
     let list_stdout = String::from_utf8_lossy(&list.stdout);
     let statuses = agent_list_statuses(&list_stdout);
     assert_eq!(statuses, vec!["ended"], "{list_stdout}");
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
@@ -413,7 +414,7 @@ fn agent_refuses_writing_cli_presnapshots_touching_denied_path() {
     init_repository(&ord);
     fs::create_dir_all(ord.work().join("src")).unwrap();
     fs::write(ord.work().join("src/main.rs"), b"fn main() {}\n").unwrap();
-    let baseline = ord.run(["save", "-m", "baseline"]);
+    let baseline = ord.run_in_process(["save", "-m", "baseline"]);
     assert_eq!(
         baseline.status.code(),
         Some(0),
@@ -451,7 +452,7 @@ fn agent_refuses_writing_cli_presnapshots_touching_denied_path() {
         "expected no agent snapshot/write ops, got {agent_ops:?}"
     );
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
@@ -483,7 +484,7 @@ fn agent_policy_reports_active_run_guardrails_and_evaluates_check_paths() {
             "docs/internal/**",
         ],
     ] {
-        let r = ord.run(args);
+        let r = ord.run_in_process(args);
         assert_eq!(
             r.status.code(),
             Some(0),
@@ -493,7 +494,7 @@ fn agent_policy_reports_active_run_guardrails_and_evaluates_check_paths() {
     }
 
     // Outside an active run: static `--profile` + `--check-path` works read-only.
-    let static_check = ord.run([
+    let static_check = ord.run_in_process([
         "agent",
         "policy",
         "--profile",
@@ -575,12 +576,14 @@ fn agent_policy_handles_expired_delegation_and_invalid_agent_env() {
     init_repository(&ord);
 
     // 1. Invalid `ORD_AGENT_RUN` fails closed with `agent_env`.
-    let bad_env = ord
-        .command(["agent", "policy", "--json"])
-        .env("ORD_AGENT_RUN", "not-valid-hex")
-        .env("ORD_AGENT_KEY", "dummy-key")
-        .output()
-        .unwrap();
+    let bad_env = ord.run_in_process_with_env(
+        &ord.work(),
+        ["agent", "policy", "--json"],
+        &[
+            ("ORD_AGENT_RUN", Some(OsStr::new("not-valid-hex"))),
+            ("ORD_AGENT_KEY", Some(OsStr::new("dummy-key"))),
+        ],
+    );
     assert_eq!(bad_env.status.code(), Some(1));
     let bad_stderr = String::from_utf8_lossy(&bad_env.stderr);
     assert!(
@@ -590,12 +593,14 @@ fn agent_policy_handles_expired_delegation_and_invalid_agent_env() {
 
     // 2. Unknown run ID fails closed with `unknown_run`.
     let missing_run = hex::encode([0x11u8; 16]);
-    let missing_out = ord
-        .command(["agent", "policy", "--json"])
-        .env("ORD_AGENT_RUN", &missing_run)
-        .env("ORD_AGENT_KEY", "dummy-key")
-        .output()
-        .unwrap();
+    let missing_out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["agent", "policy", "--json"],
+        &[
+            ("ORD_AGENT_RUN", Some(OsStr::new(&missing_run))),
+            ("ORD_AGENT_KEY", Some(OsStr::new("dummy-key"))),
+        ],
+    );
     assert_eq!(missing_out.status.code(), Some(1));
     let missing_stderr = String::from_utf8_lossy(&missing_out.stderr);
     assert!(
@@ -630,12 +635,14 @@ fn agent_policy_handles_expired_delegation_and_invalid_agent_env() {
     fs::create_dir_all(&run_dir).unwrap();
     fs::write(run_dir.join("delegation"), stored.encode().unwrap()).unwrap();
 
-    let exp_out = ord
-        .command(["agent", "policy", "--json", "--check-path", "src/lib.rs"])
-        .env("ORD_AGENT_RUN", &expired_run_hex)
-        .env("ORD_AGENT_KEY", "dummy-key")
-        .output()
-        .unwrap();
+    let exp_out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["agent", "policy", "--json", "--check-path", "src/lib.rs"],
+        &[
+            ("ORD_AGENT_RUN", Some(OsStr::new(&expired_run_hex))),
+            ("ORD_AGENT_KEY", Some(OsStr::new("dummy-key"))),
+        ],
+    );
     assert_eq!(
         exp_out.status.code(),
         Some(0),

@@ -3,8 +3,10 @@
 //! `ord workspace list --status`, and graceful `unavailable` workspace handling.
 
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -107,7 +109,7 @@ fn multi_workspace_watch_all_and_workspace_list_status_end_to_end() {
     fs::create_dir_all(ord.work().join("src")).unwrap();
     fs::write(ord.work().join("src/app.txt"), b"base\n").unwrap();
     fs::write(ord.work().join("secret.txt"), b"secret\n").unwrap();
-    let save = ord.command(["save", "-m", "baseline"]).output().unwrap();
+    let save = ord.run_in_process(["save", "-m", "baseline"]);
     assert!(save.status.success(), "{save:?}");
 
     // Add two linked workspaces + a third workspace that we will remove to test `unavailable`.
@@ -115,10 +117,7 @@ fn multi_workspace_watch_all_and_workspace_list_status_end_to_end() {
     let ws_b = ord.work().parent().unwrap().join("ws-beta");
     let ws_gone = ord.work().parent().unwrap().join("ws-gone");
     for (name, path) in [("alpha", &ws_a), ("beta", &ws_b), ("gone", &ws_gone)] {
-        let out = ord
-            .command(["workspace", "add", path.to_str().unwrap(), "--name", name])
-            .output()
-            .unwrap();
+        let out = ord.run_in_process(["workspace", "add", path.to_str().unwrap(), "--name", name]);
         assert!(
             out.status.success(),
             "workspace add {name}: {}",
@@ -129,10 +128,7 @@ fn multi_workspace_watch_all_and_workspace_list_status_end_to_end() {
     fs::remove_dir_all(&ws_gone).unwrap();
 
     // Plain `ord workspace list --json` stays backward-compatible (no status fields).
-    let plain = ord
-        .command(["workspace", "list", "--json"])
-        .output()
-        .unwrap();
+    let plain = ord.run_in_process(["workspace", "list", "--json"]);
     assert!(plain.status.success(), "{}", stderr(&plain));
     let plain_out = stdout(&plain);
     assert!(!plain_out.contains("\"dirty_count\""), "{plain_out}");
@@ -145,7 +141,7 @@ fn multi_workspace_watch_all_and_workspace_list_status_end_to_end() {
     let stop_b = sig_dir.join("stop-b");
 
     // Start two concurrent scoped agent runs in linked workspaces `alpha` and `beta`.
-    let child_a = spawn_ws_agent(
+    let mut child_a = spawn_ws_agent(
         &ord,
         &ws_a,
         &["--scope", "src/**", "--on-scope-violation", "keep"],
@@ -154,7 +150,7 @@ fn multi_workspace_watch_all_and_workspace_list_status_end_to_end() {
         "src/from-alpha.txt",
         Some("secret.txt"),
     );
-    let child_b = spawn_ws_agent(
+    let mut child_b = spawn_ws_agent(
         &ord,
         &ws_b,
         &["--scope", "src/**", "--on-scope-violation", "keep"],
@@ -169,10 +165,7 @@ fn multi_workspace_watch_all_and_workspace_list_status_end_to_end() {
 
     // Verify `ord workspace list --status --json` reports active runs, dirty counts,
     // out-of-scope counts, and unavailable state from the primary workspace.
-    let status_json = ord
-        .command(["workspace", "list", "--status", "--json"])
-        .output()
-        .unwrap();
+    let status_json = ord.run_in_process(["workspace", "list", "--status", "--json"]);
     assert!(status_json.status.success(), "{}", stderr(&status_json));
     let parsed = parse_json(&stdout(&status_json));
     let workspaces = parsed
@@ -256,10 +249,7 @@ fn multi_workspace_watch_all_and_workspace_list_status_end_to_end() {
     );
 
     // Also verify human `ord workspace list --status` displays badges cleanly.
-    let status_human = ord
-        .command(["workspace", "list", "--status"])
-        .output()
-        .unwrap();
+    let status_human = ord.run_in_process(["workspace", "list", "--status"]);
     assert!(status_human.status.success(), "{}", stderr(&status_human));
     let human_text = stdout(&status_human);
     assert!(human_text.contains("[dirty:2]"), "{human_text}");
@@ -281,7 +271,7 @@ fn multi_workspace_watch_all_and_workspace_list_status_end_to_end() {
 
     // Start `ord agent watch --all --interval 25ms --json` from the PRIMARY workspace
     // while both linked-workspace agents are active.
-    let watch_all = ord
+    let mut watch_all = ord
         .command(["agent", "watch", "--all", "--interval", "25ms", "--json"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -290,7 +280,7 @@ fn multi_workspace_watch_all_and_workspace_list_status_end_to_end() {
 
     // Also start single-run `ord agent watch <alpha_prefix>` from PRIMARY workspace
     // to verify cross-workspace single-prefix watching.
-    let watch_alpha = ord
+    let mut watch_alpha = ord
         .command([
             "agent",
             "watch",
@@ -304,9 +294,153 @@ fn multi_workspace_watch_all_and_workspace_list_status_end_to_end() {
         .spawn()
         .unwrap();
 
-    thread::sleep(Duration::from_millis(300));
+    #[derive(Clone, Copy)]
+    enum WatchStream {
+        All,
+        Alpha,
+    }
+
+    let watch_all_stdout = watch_all.stdout.take().unwrap();
+    let watch_alpha_stdout = watch_alpha.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let tx_all = tx.clone();
+    let reader_all = thread::spawn(move || {
+        let mut reader = BufReader::new(watch_all_stdout);
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            if tx_all
+                .send((WatchStream::All, std::mem::take(&mut line)))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let reader_alpha = thread::spawn(move || {
+        let mut reader = BufReader::new(watch_alpha_stdout);
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            if tx
+                .send((WatchStream::Alpha, std::mem::take(&mut line)))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    let cleanup_children = |watch_all: &mut std::process::Child,
+                            watch_alpha: &mut std::process::Child,
+                            child_a: &mut std::process::Child,
+                            child_b: &mut std::process::Child| {
+        let _ = fs::write(&stop_a, b"stop");
+        let _ = fs::write(&stop_b, b"stop");
+        let _ = watch_all.kill();
+        let _ = watch_alpha.kill();
+        let _ = child_a.kill();
+        let _ = child_b.kill();
+        let _ = watch_all.wait();
+        let _ = watch_alpha.wait();
+        let _ = child_a.wait();
+        let _ = child_b.wait();
+    };
+
+    // Stream NDJSON lines until all expected change events arrive on both watchers,
+    // then release the agent children.
+    let watch_deadline = Instant::now() + Duration::from_secs(15);
+    let mut all_lines = Vec::new();
+    let mut alpha_lines = Vec::new();
+    let mut saw_all_alpha_in_scope = false;
+    let mut saw_all_alpha_out_of_scope = false;
+    let mut saw_all_beta_in_scope = false;
+    let mut saw_alpha_in_scope = false;
+    while !(saw_all_alpha_in_scope
+        && saw_all_alpha_out_of_scope
+        && saw_all_beta_in_scope
+        && saw_alpha_in_scope)
+    {
+        let remaining = watch_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            cleanup_children(&mut watch_all, &mut watch_alpha, &mut child_a, &mut child_b);
+            panic!(
+                "timed out waiting for expected watch change events;\nwatch_all:\n{}\nwatch_alpha:\n{}",
+                all_lines.concat(),
+                alpha_lines.concat()
+            );
+        }
+        match rx.recv_timeout(remaining) {
+            Ok((WatchStream::All, line)) => {
+                if line.contains("\"event\":\"change\"")
+                    && line.contains("\"workspace\":\"alpha\"")
+                    && line.contains("\"path\":\"src/from-alpha.txt\"")
+                {
+                    saw_all_alpha_in_scope = true;
+                }
+                if line.contains("\"event\":\"change\"")
+                    && line.contains("\"workspace\":\"alpha\"")
+                    && line.contains("\"path\":\"secret.txt\"")
+                {
+                    saw_all_alpha_out_of_scope = true;
+                }
+                if line.contains("\"event\":\"change\"")
+                    && line.contains("\"workspace\":\"beta\"")
+                    && line.contains("\"path\":\"src/from-beta.txt\"")
+                {
+                    saw_all_beta_in_scope = true;
+                }
+                all_lines.push(line);
+            }
+            Ok((WatchStream::Alpha, line)) => {
+                if line.contains("\"event\":\"change\"")
+                    && line.contains("\"workspace\":\"alpha\"")
+                    && line.contains("\"path\":\"src/from-alpha.txt\"")
+                {
+                    saw_alpha_in_scope = true;
+                }
+                alpha_lines.push(line);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                cleanup_children(&mut watch_all, &mut watch_alpha, &mut child_a, &mut child_b);
+                panic!(
+                    "timed out waiting for expected watch change events;\nwatch_all:\n{}\nwatch_alpha:\n{}",
+                    all_lines.concat(),
+                    alpha_lines.concat()
+                );
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
     fs::write(&stop_a, b"stop").unwrap();
     fs::write(&stop_b, b"stop").unwrap();
+
+    // Drain remaining lines until both watchers finish and emit their `ended` events.
+    loop {
+        let remaining = watch_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            cleanup_children(&mut watch_all, &mut watch_alpha, &mut child_a, &mut child_b);
+            panic!(
+                "timed out waiting for watch processes to exit after stop;\nwatch_all:\n{}\nwatch_alpha:\n{}",
+                all_lines.concat(),
+                alpha_lines.concat()
+            );
+        }
+        match rx.recv_timeout(remaining) {
+            Ok((WatchStream::All, line)) => all_lines.push(line),
+            Ok((WatchStream::Alpha, line)) => alpha_lines.push(line),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                cleanup_children(&mut watch_all, &mut watch_alpha, &mut child_a, &mut child_b);
+                panic!(
+                    "timed out waiting for watch processes to exit after stop;\nwatch_all:\n{}\nwatch_alpha:\n{}",
+                    all_lines.concat(),
+                    alpha_lines.concat()
+                );
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    reader_all.join().unwrap();
+    reader_alpha.join().unwrap();
 
     let watch_all_out = watch_all.wait_with_output().unwrap();
     let watch_alpha_out = watch_alpha.wait_with_output().unwrap();
@@ -324,7 +458,7 @@ fn multi_workspace_watch_all_and_workspace_list_status_end_to_end() {
         stderr(&watch_alpha_out)
     );
 
-    let all_ndjson = stdout(&watch_all_out);
+    let all_ndjson = all_lines.concat();
     assert!(
         all_ndjson
             .lines()
@@ -361,7 +495,7 @@ fn multi_workspace_watch_all_and_workspace_list_status_end_to_end() {
         "expected ended events for both runs: {all_ndjson}"
     );
 
-    let alpha_ndjson = stdout(&watch_alpha_out);
+    let alpha_ndjson = alpha_lines.concat();
     assert!(
         alpha_ndjson
             .lines()
