@@ -20,6 +20,7 @@ const STRONG_ETAG_RE = /^"[0-9a-f]{16}"$/;
 
 assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
 assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
+assert.ok(Object.hasOwn(routes, '/assets/control-states.css'), 'Worker routes manifest must include /assets/control-states.css.');
 assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
 
 for (const bundledWorkbenchPath of [
