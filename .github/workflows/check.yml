@@ -5861,7 +5861,8 @@ jobs:
         run: |
           python3 scripts/automation/macos_weighted_shard.py \
             --test-list-json "${RUNNER_TEMP}/macos-pr-core-list.json" \
-            --weights-file .config/linux-shard-weights.json \
+            --weights-file .config/macos-shard-weights.json \
+            --ignore-manifest-shard-overheads \
             --shard "${{ matrix.shard }}" \
             --shard-count 2 \
             --base-config .config/nextest.toml \
