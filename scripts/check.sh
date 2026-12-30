@@ -1504,7 +1504,7 @@ local_static_jobs="$(bg_job_limit)"
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/archive_bin_allowlist" "$python" scripts/check-archive-bin-allowlist.py
     if [[ -z "$compile_only" ]]; then
-        bg_pool_launch "$local_static_jobs" "$local_static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
+        bg_pool_launch "$local_static_jobs" "$local_static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py; bg_pool_launch "$local_static_jobs" "$local_static_tmp/third_party_notice" "$python" scripts/update-third-party-notice.py --check
     fi
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/firewall" "$firewall_bin" --metadata-path "$local_static_metadata_json" .; bg_pool_launch "$local_static_jobs" "$local_static_tmp/feature_parity" "$python" scripts/check-feature-parity.py --metadata-path "$local_static_metadata_json"
     bg_pool_wait_all
@@ -1542,7 +1542,7 @@ flush_bg_step "CLI mldsa-context cfg guard" "$local_static_tmp/cli_mldsa_cfg" ||
 flush_bg_step "archive binary allowlist" "$local_static_tmp/archive_bin_allowlist" || local_static_bg_rc=$?
 flush_bg_step "locked dependency qualification and build firewall" "$local_static_tmp/firewall" || local_static_bg_rc=$?; flush_bg_step "workspace feature parity" "$local_static_tmp/feature_parity" || local_static_bg_rc=$?
 if [[ -z "$compile_only" ]]; then
-    flush_bg_step "cargo deny check" "$local_static_tmp/deny" || local_static_bg_rc=$?
+    flush_bg_step "third-party NOTICE freshness" "$local_static_tmp/third_party_notice" || local_static_bg_rc=$?; flush_bg_step "cargo deny check" "$local_static_tmp/deny" || local_static_bg_rc=$?
 fi
 
 if [[ "$local_fg_rc" -ne 0 ]]; then exit "$local_fg_rc"; fi

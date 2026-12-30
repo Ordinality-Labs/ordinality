@@ -154,6 +154,17 @@ run_vscode_extension_pre_commit_checks() {
     step "VS Code extension compile (editors/vscode)" run_npm_in_dir "editors/vscode" run compile
 }
 
+staged_has_scripts_python() {
+    printf '%s\n' "$staged_files" | (
+        while IFS= read -r _path; do
+            case "$_path" in
+                scripts/*.py) exit 0 ;;
+            esac
+        done
+        exit 1
+    )
+}
+
 staged_has_ord_tui() {
     printf '%s\n' "$staged_files" | (
         while IFS= read -r _path; do
@@ -372,6 +383,11 @@ if [ "$vscode_extension" = "true" ]; then
     if [ "$fail_open" = "true" ] || staged_has_vscode_extension; then
         run_vscode_extension=true
     fi
+fi
+
+python_imports=false
+if [ "$fail_open" = "true" ] || staged_has_scripts_python; then
+    python_imports=true
 fi
 
 if ! python_bin="$(resolve_python)"; then
@@ -682,12 +698,12 @@ if [ "$hygiene_rc" -ne 0 ]; then
     exit "$hygiene_rc"
 fi
 
-if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$run_ord_tui" = "false" ] && [ "$run_vscode_extension" = "false" ] && [ "$pulumi" = "false" ] && [ "$site" = "false" ]; then
-    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, binary replay, Sentry sidecar, ord-tui, VS Code extension, Pulumi, or site files changed; skipping remaining checks\n'
+if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ] && [ "$python_imports" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$run_ord_tui" = "false" ] && [ "$run_vscode_extension" = "false" ] && [ "$pulumi" = "false" ] && [ "$site" = "false" ]; then
+    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, binary replay, scripts Python, Sentry sidecar, ord-tui, VS Code extension, Pulumi, or site files changed; skipping remaining checks\n'
     exit 0
 fi
 
-if [ "$action_pins" = "true" ] || [ "$automation" = "true" ] || [ "$m8_lab" = "true" ] || [ "$binary_replay" = "true" ]; then
+if [ "$action_pins" = "true" ] || [ "$automation" = "true" ] || [ "$m8_lab" = "true" ] || [ "$binary_replay" = "true" ] || [ "$python_imports" = "true" ]; then
     py_guard_count=0
     if [ "$action_pins" = "true" ]; then
         py_guard_count=$((py_guard_count + 1))
@@ -698,12 +714,16 @@ if [ "$action_pins" = "true" ] || [ "$automation" = "true" ] || [ "$m8_lab" = "t
     if [ "$m8_lab" = "true" ]; then
         py_guard_count=$((py_guard_count + 1))
     fi
+    if [ "$python_imports" = "true" ]; then
+        py_guard_count=$((py_guard_count + 1))
+    fi
 
     if [ "$py_guard_count" -gt 1 ]; then
         ensure_pre_commit_tmp
         pid_action_pins=""
         pid_automation=""
         pid_m8_lab=""
+        pid_python_imports=""
         pre_commit_bg_pids=""
 
         if [ "$action_pins" = "true" ]; then
@@ -722,6 +742,10 @@ if [ "$action_pins" = "true" ] || [ "$automation" = "true" ] || [ "$m8_lab" = "t
             start_bg_step "$pre_commit_tmp/m8_lab" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/m8_lab -p 'test_*.py'
             pid_m8_lab="$bg_step_pid"
         fi
+        if [ "$python_imports" = "true" ]; then
+            start_bg_step "$pre_commit_tmp/python_imports" without_hook_git_environment "$python_bin" scripts/check-python-imports.py
+            pid_python_imports="$bg_step_pid"
+        fi
 
         rc_action_pins=0
         if [ -n "$pid_action_pins" ]; then
@@ -734,6 +758,10 @@ if [ "$action_pins" = "true" ] || [ "$automation" = "true" ] || [ "$m8_lab" = "t
         rc_m8_lab=0
         if [ -n "$pid_m8_lab" ]; then
             wait "$pid_m8_lab" || rc_m8_lab=$?
+        fi
+        rc_python_imports=0
+        if [ -n "$pid_python_imports" ]; then
+            wait "$pid_python_imports" || rc_python_imports=$?
         fi
         pre_commit_bg_pids=""
 
@@ -759,6 +787,13 @@ if [ "$action_pins" = "true" ] || [ "$automation" = "true" ] || [ "$m8_lab" = "t
                 py_batch_rc="$_step_rc"
             fi
         fi
+        if [ -n "$pid_python_imports" ]; then
+            _step_rc=0
+            flush_bg_step "python import hygiene check" "$pre_commit_tmp/python_imports" "$rc_python_imports" || _step_rc=$?
+            if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
+                py_batch_rc="$_step_rc"
+            fi
+        fi
         if [ "$py_batch_rc" -ne 0 ]; then
             exit "$py_batch_rc"
         fi
@@ -775,6 +810,9 @@ if [ "$action_pins" = "true" ] || [ "$automation" = "true" ] || [ "$m8_lab" = "t
         fi
         if [ "$m8_lab" = "true" ]; then
             step "M8 lab unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/m8_lab -p 'test_*.py'
+        fi
+        if [ "$python_imports" = "true" ]; then
+            step "python import hygiene check" without_hook_git_environment "$python_bin" scripts/check-python-imports.py
         fi
     fi
     if [ "$binary_replay" = "true" ] && has_existing_binary_replay_files; then

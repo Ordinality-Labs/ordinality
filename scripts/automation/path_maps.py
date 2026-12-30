@@ -33,7 +33,7 @@ GITHOOKS_MODULES: tuple[str, ...] = (
 
 EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".mergify.yml": ("test_required_checks",),
-    "CONTRIBUTING.md": ("test_check_static_workers", "test_required_checks"),
+    "CONTRIBUTING.md": ("test_check_static_workers", "test_required_checks", "test_static_guardrail_parity"),
     ".github/hooks/entire.json": ("test_agent_navigation_hygiene",),
     ".agents/hooks.json": ("test_agent_navigation_hygiene",),
     ".claude/settings.json": ("test_agent_navigation_hygiene",),
@@ -246,6 +246,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_githooks_worker",
         "test_no_default_package_parity",
         "test_sparse_registry_config",
+        "test_static_guardrail_parity",
         "test_worker_overlap",
     ),
     "scripts/check.ps1": (
@@ -257,6 +258,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_generate_firewall_graph",
         "test_no_default_package_parity",
         "test_sparse_registry_config",
+        "test_static_guardrail_parity",
         "test_windows_pr_core_sharding",
         "test_windows_secondary_sharding",
     ),
@@ -375,6 +377,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_agent_navigation_hygiene",
         "test_check_static_workers",
         "test_ci_scope_workflow_contracts",
+        "test_static_guardrail_parity",
         "test_stitch_snapshot",
     ),
     "CODE_OF_CONDUCT.md": ("test_storefront_audit",),
@@ -429,6 +432,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/agent_hook_hygiene_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/agent_ignore_hygiene_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/check_ps1_fault_workers_test.py": ("test_check_ps1",),
+    "scripts/automation/check_ps1_notice_parity_test.py": ("test_check_ps1",),
     "scripts/automation/check_ps1_partitioner_test.py": ("test_check_ps1",),
     "scripts/automation/check_ps1_pr_core_parity_test.py": ("test_check_ps1",),
     "scripts/automation/prune_target_cache_clippy_test.py": ("test_prune_target_cache",),
@@ -448,6 +452,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/ci_scope_workflow_actions_test.py": ("test_ci_scope_workflow_contracts",),
     "scripts/automation/githooks_binary_replay_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/githooks_parallel_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
+    "scripts/automation/githooks_python_imports_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/githooks_signal_test_support.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/githooks_rustfmt_test.py": ("test_githooks_pre_commit",),
     "scripts/automation/githooks_visual_tools_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
