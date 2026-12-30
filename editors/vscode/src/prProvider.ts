@@ -42,6 +42,7 @@ export class PrSectionTreeItem extends vscode.TreeItem {
 }
 
 export class PrTreeItem extends vscode.TreeItem {
+  public readonly repoRoot?: string;
   public readonly prNumber: number;
   public readonly title: string;
   public readonly state: string;
@@ -51,22 +52,26 @@ export class PrTreeItem extends vscode.TreeItem {
   public readonly author: string;
   public readonly url: string;
 
-  constructor(pr: {
-    number: number;
-    title: string;
-    state: string;
-    draft?: boolean;
-    head_ref: string;
-    base_ref: string;
-    author?: string;
-    url?: string;
-    badge?: string;
-  }) {
+  constructor(
+    pr: {
+      number: number;
+      title: string;
+      state: string;
+      draft?: boolean;
+      head_ref: string;
+      base_ref: string;
+      author?: string;
+      url?: string;
+      badge?: string;
+    },
+    repoRoot?: string
+  ) {
     const stateLabel = pr.draft ? "DRAFT" : pr.state;
     super(
       `#${pr.number} ${pr.title}`,
       vscode.TreeItemCollapsibleState.Collapsed
     );
+    this.repoRoot = repoRoot;
     this.prNumber = pr.number;
     this.title = pr.title;
     this.state = pr.state;
@@ -101,7 +106,10 @@ export class PrTreeItem extends vscode.TreeItem {
 }
 
 class PrChecksGroupItem extends vscode.TreeItem {
-  constructor(public readonly prNumber: number) {
+  constructor(
+    public readonly prNumber: number,
+    public readonly repoRoot?: string
+  ) {
     super("CI Checks", vscode.TreeItemCollapsibleState.Collapsed);
     this.iconPath = new vscode.ThemeIcon("checklist");
     this.contextValue = "prChecksGroup";
@@ -109,7 +117,10 @@ class PrChecksGroupItem extends vscode.TreeItem {
 }
 
 class PrCommentsGroupItem extends vscode.TreeItem {
-  constructor(public readonly prNumber: number) {
+  constructor(
+    public readonly prNumber: number,
+    public readonly repoRoot?: string
+  ) {
     super("Review Comments & Threads", vscode.TreeItemCollapsibleState.Collapsed);
     this.iconPath = new vscode.ThemeIcon("comment-discussion");
     this.contextValue = "prCommentsGroup";
@@ -131,7 +142,7 @@ function checkIcon(check: PrCheckItem): string {
   }
 }
 
-function stackEntryItem(entry: PrStackEntry): vscode.TreeItem {
+function stackEntryItem(entry: PrStackEntry, repoRoot?: string): vscode.TreeItem {
   const marker = entry.is_current ? "* " : "";
   const checkStr =
     entry.checks.total === 0
@@ -152,16 +163,19 @@ function stackEntryItem(entry: PrStackEntry): vscode.TreeItem {
     .join(" ");
 
   if (entry.pr) {
-    return new PrTreeItem({
-      number: entry.pr.number,
-      title: `${marker}${entry.position}. ${entry.pr.title}`,
-      state: entry.pr.state,
-      draft: entry.pr.draft,
-      head_ref: entry.head_ref,
-      base_ref: entry.base_ref,
-      url: entry.pr.url,
-      badge,
-    });
+    return new PrTreeItem(
+      {
+        number: entry.pr.number,
+        title: `${marker}${entry.position}. ${entry.pr.title}`,
+        state: entry.pr.state,
+        draft: entry.pr.draft,
+        head_ref: entry.head_ref,
+        base_ref: entry.base_ref,
+        url: entry.pr.url,
+        badge,
+      },
+      repoRoot
+    );
   }
 
   const item = new vscode.TreeItem(
@@ -181,7 +195,9 @@ export class PrTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem> 
   private lastReadiness: PrReadinessData | undefined;
   private activeAbort: AbortController | undefined;
 
-  constructor(private readonly getClient: () => OrdClient | undefined) {}
+  constructor(
+    private readonly getClient: (repoRoot?: string) => OrdClient | undefined
+  ) {}
 
   public isLoadedFromForge(): boolean {
     return this.loadedFromForge;
@@ -218,10 +234,21 @@ export class PrTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem> 
   public async getChildren(
     element?: vscode.TreeItem
   ): Promise<vscode.TreeItem[]> {
-    const client = this.getClient();
+    const elementRepoRoot =
+      element instanceof PrTreeItem ||
+      element instanceof PrChecksGroupItem ||
+      element instanceof PrCommentsGroupItem
+        ? element.repoRoot
+        : undefined;
+    const client = this.getClient(elementRepoRoot);
     if (!client) {
       return [new vscode.TreeItem("Open a folder containing an .ord repository")];
     }
+    const repoRoot =
+      elementRepoRoot ??
+      (typeof client.getRepoDir === "function"
+        ? client.getRepoDir()
+        : undefined);
 
     if (element instanceof PrSectionTreeItem) {
       return element.children;
@@ -246,8 +273,8 @@ export class PrTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem> 
       };
       return [
         meta,
-        new PrChecksGroupItem(element.prNumber),
-        new PrCommentsGroupItem(element.prNumber),
+        new PrChecksGroupItem(element.prNumber, repoRoot),
+        new PrCommentsGroupItem(element.prNumber, repoRoot),
       ];
     }
 
@@ -412,7 +439,7 @@ export class PrTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem> 
         const status = statusRes.value;
         const currentChildren: vscode.TreeItem[] = [];
         if (status.current_branch) {
-          currentChildren.push(new PrTreeItem(status.current_branch));
+          currentChildren.push(new PrTreeItem(status.current_branch, repoRoot));
         } else {
           const none = new vscode.TreeItem(
             status.branch
@@ -440,7 +467,7 @@ export class PrTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem> 
           rootItems.push(
             new PrSectionTreeItem(
               `PR Stack (trunk: ${stack.trunk})`,
-              stack.entries.map(stackEntryItem),
+              stack.entries.map((entry) => stackEntryItem(entry, repoRoot)),
               "layers",
               `${stack.entries.length} branch(es)`
             )
@@ -452,7 +479,7 @@ export class PrTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem> 
         const requests: PrSummary[] = listRes.value.requests;
         const openChildren =
           requests.length > 0
-            ? requests.map((pr) => new PrTreeItem(pr))
+            ? requests.map((pr) => new PrTreeItem(pr, repoRoot))
             : [new vscode.TreeItem("No open pull requests")];
         rootItems.push(
           new PrSectionTreeItem(
