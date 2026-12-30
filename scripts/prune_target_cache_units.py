@@ -436,3 +436,37 @@ def prune_profile_top_level_artifacts(
     examples_dir = profile_dir / "examples"
     if examples_dir.is_dir() and not examples_dir.is_symlink():
         _prune_dir(examples_dir, active_example_names, skip_reserved=False, strip_hash=True)
+
+
+def write_restore_mtimes_github_output(
+    output_path: Path | None,
+    *,
+    mismatched: int,
+    uncached: int,
+    refresh_threshold: int | None,
+    allow_refresh: bool = True,
+) -> None:
+    """Append restore-mtimes drift metrics to a GitHub Actions output file."""
+    resolved = output_path
+    if resolved is None and refresh_threshold is not None:
+        env_out = os.environ.get("GITHUB_OUTPUT", "").strip()
+        if env_out:
+            resolved = Path(env_out)
+    if resolved is None:
+        return
+    drifted = mismatched + uncached
+    needs_refresh = allow_refresh and refresh_threshold is not None and drifted >= refresh_threshold
+    payload = (
+        f"mismatched={mismatched}\n"
+        f"uncached={uncached}\n"
+        f"drifted={drifted}\n"
+        f"needs_refresh={'true' if needs_refresh else 'false'}\n"
+    )
+    try:
+        with resolved.open("a", encoding="utf-8") as fh:
+            fh.write(payload)
+    except OSError as exc:
+        print(
+            f"prune-target-cache: warning: failed to write GitHub output {resolved} ({exc}); continuing.",
+            file=sys.stderr,
+        )
