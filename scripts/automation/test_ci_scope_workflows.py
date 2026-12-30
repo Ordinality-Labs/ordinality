@@ -17,6 +17,7 @@ from ci_scope_test_support import (
     assert_docs_static_workflow_contract,
     git,
 )
+from workflow_ui_parity_support import assert_windows_and_macos_ui_cache_and_sccache_parity
 
 
 class CiScopeWorkflowsTest(CiScopeTestBase):
@@ -820,18 +821,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
         self.assertIsNotNone(needs_match)
         assert needs_match is not None
-        self.assertIn(
-            "linux_appliance_container",
-            [item.strip() for item in needs_match.group(1).split(",")],
-        )
-        self.assertIn(
-            "SCOPE_APPLIANCE_CONTAINER: ${{ needs.scope.outputs.appliance_container }}",
-            linux_body,
-        )
-        self.assertIn(
-            "LINUX_APPLIANCE_CONTAINER_RESULT: ${{ needs.linux_appliance_container.result }}",
-            linux_body,
-        )
+        self.assertIn("linux_appliance_container", [item.strip() for item in needs_match.group(1).split(",")])
+        self.assertIn("SCOPE_APPLIANCE_CONTAINER: ${{ needs.scope.outputs.appliance_container }}", linux_body)
+        self.assertIn("LINUX_APPLIANCE_CONTAINER_RESULT: ${{ needs.linux_appliance_container.result }}", linux_body)
 
         gate_script = self.extract_linux_gate_script(linux_body)
 
@@ -870,10 +862,11 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 ),
                 ("rust_and_appliance_pr_fails_when_appliance_skipped", self.linux_gate_rust_env(SCOPE_APPLIANCE_CONTAINER="true", LINUX_APPLIANCE_CONTAINER_RESULT="skipped"), 1, None),
             ],
-            base_env=LINUX_GATE_BASE_ENV,
-            use_github_output=True,
-            subtest_key="appliance_gate_case",
+            base_env=LINUX_GATE_BASE_ENV, use_github_output=True, subtest_key="appliance_gate_case",
         )
+
+    def test_windows_and_macos_ui_cache_and_sccache_parity(self) -> None:
+        assert_windows_and_macos_ui_cache_and_sccache_parity(self)
 
 
 if __name__ == "__main__":
