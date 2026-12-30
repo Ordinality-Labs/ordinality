@@ -311,27 +311,16 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
         <div class="try-output-pane">
           <div class="try-output-head">
             <span class="micro">Working-copy status &amp; diff</span>
-            <span class="try-status-pill" id="cmd-status-pill">clean &middot; Git-colocated</span>
+            <span class="try-status-pill" id="cmd-status-pill">{{try_init_status}}</span>
           </div>
-          <pre><code id="cmd-diff-output">Initialized Git-colocated repository in .ord/ beside .git/
-Working copy: clean (0 modified, 0 conflicted)
-HEAD: rev_4091 (composite ML-DSA-87 + ECDSA P-384)</code></pre>
+          <pre><code id="cmd-diff-output">{{try_init_diff}}</code></pre>
         </div>
         <div class="try-output-pane">
           <div class="try-output-head">
             <span class="micro">ordinality.cli.v1 JSON output</span>
-            <span class="try-status-pill is-ok" id="cmd-json-pill">ok: true</span>
+            <span class="try-status-pill is-ok" id="cmd-json-pill">{{try_init_json_pill}}</span>
           </div>
-          <pre><code id="cmd-json-output">{
-  "schema_version": "ordinality.cli.v1",
-  "command": "init",
-  "ok": true,
-  "result": {
-    "repo_root": ".ord",
-    "colocated_git": true,
-    "signature_profile": "composite-mldsa87-p384"
-  }
-}</code></pre>
+          <pre><code id="cmd-json-output">{{try_init_json}}</code></pre>
         </div>
       </div>
       <div class="try-sandbox-foot">

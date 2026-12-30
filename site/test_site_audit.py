@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import tempfile
 import unittest
@@ -128,6 +129,35 @@ class SiteAuditTests(unittest.TestCase):
             errors = site_audit.audit_tablist_aria(site_copy)
             self.assertTrue(any('aria-controls="missing-panel"' in e for e in errors), errors)
             self.assertTrue(any('aria-labelledby="missing-tab"' in e for e in errors), errors)
+
+    def test_try_fixtures_audit_passes_on_repo(self) -> None:
+        errors = site_audit.audit_try_fixtures(site_audit.SITE_DIR)
+        self.assertEqual(errors, [])
+
+    def test_try_fixtures_rejects_missing_key_and_drifted_envelope(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fixtures_path = site_copy / "try-fixtures.generated.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures.pop("git-mapping")
+            fixtures["init"]["json"] = {
+                "schema_version": "ordinality.cli.v1",
+                "command": "init",
+                "ok": True,
+                "result": {"repo_root": ".ord"},
+            }
+            fixtures["agent"]["json"] = {
+                "schema": "ordinality.cli.v1",
+                "command": "agent",
+                "ok": True,
+                "data": {},
+            }
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+            errors = site_audit.audit_try_fixtures(site_copy)
+            self.assertTrue(any("missing button keys" in e for e in errors), errors)
+            self.assertTrue(any("schema_version" in e for e in errors), errors)
+            self.assertTrue(any("result" in e for e in errors), errors)
+            self.assertTrue(any("non-JSON command must have json: null" in e for e in errors), errors)
 
 
 if __name__ == "__main__":

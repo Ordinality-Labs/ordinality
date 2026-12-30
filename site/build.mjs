@@ -26,6 +26,21 @@ const pages = [
     "Ordinality 0.1.0 early developer preview status on macOS, Linux, and Windows, covering Git colocation, ord-tui, editors/vscode, docs/prototypes/, and draft format and compliance limitations."]
 ];
 const layout = read('layout.html');
+const tryFixtures = JSON.parse(read('try-fixtures.generated.json'));
+const escapeHtml = value => String(value)
+  .replaceAll('&', '&amp;')
+  .replaceAll('<', '&lt;')
+  .replaceAll('>', '&gt;')
+  .replaceAll('"', '&quot;');
+const initFixture = tryFixtures.init;
+if (!initFixture || !initFixture.json) {
+  throw new Error('site/try-fixtures.generated.json is missing the required init JSON fixture.');
+}
+const tryInitStatusHtml = escapeHtml(initFixture.status);
+const tryInitDiffHtml = escapeHtml(initFixture.diff);
+const tryInitJsonPillHtml = escapeHtml(initFixture.json_pill || 'ok: true');
+const tryInitJsonHtml = escapeHtml(JSON.stringify(initFixture.json, null, 2));
+
 const assets = {};
 function add(path, type, content) {
   const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
@@ -35,10 +50,17 @@ function renderPage(path, id, title, description) {
   const nav = navItems.map(([href, label]) =>
     `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
   const bodyClass = id === '404' ? 'not-found' : id;
-  const mainHtml = read(`${id}.html`)
+  let mainHtml = read(`${id}.html`)
     .replaceAll('{{repo}}', repo)
     .replaceAll('{{docs}}', docs)
     .replaceAll('{{walkthrough}}', walkthrough);
+  if (id === 'try') {
+    mainHtml = mainHtml
+      .replaceAll('{{try_init_status}}', () => tryInitStatusHtml)
+      .replaceAll('{{try_init_diff}}', () => tryInitDiffHtml)
+      .replaceAll('{{try_init_json_pill}}', () => tryInitJsonPillHtml)
+      .replaceAll('{{try_init_json}}', () => tryInitJsonHtml);
+  }
   const parts = { id: bodyClass, nav, title, description, path, origin, repo, docs, walkthrough,
     main: mainHtml };
   return layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]);
@@ -59,7 +81,13 @@ ${[...pages.map(([path]) => path), '/workbench/'].map(path => `  <url><loc>${ori
 </urlset>`);
 add('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'));
 add('/assets/site.css', 'text/css', read('site.css'));
-add('/assets/site.js', 'text/javascript', read('site.js'));
+const siteJsSource = read('site.js');
+const fixturesMarker = '/*__TRY_CLI_FIXTURES__*/ {}';
+if (!siteJsSource.includes(fixturesMarker)) {
+  throw new Error('site/site.js is missing the /*__TRY_CLI_FIXTURES__*/ {} placeholder.');
+}
+const siteJsBundled = siteJsSource.replace(fixturesMarker, () => JSON.stringify(tryFixtures));
+add('/assets/site.js', 'text/javascript', siteJsBundled);
 add('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'));
 add('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')));
 
