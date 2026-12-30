@@ -16,6 +16,24 @@ use super::log_graph::NodeKind;
 /// Maximum number of changed files embedded per revision in HTML DAG export.
 pub(crate) const MAX_EXPORT_FILES_PER_REV: usize = 50;
 
+/// Maximum UTF-8 byte length of an embedded unified diff patch per file in HTML export.
+pub(crate) const MAX_EXPORT_PATCH_BYTES_PER_FILE: usize = 16 * 1024;
+
+/// Truncates `patch` to [`MAX_EXPORT_PATCH_BYTES_PER_FILE`] on a UTF-8 boundary,
+/// appending a truncation notice when bounded.
+pub(crate) fn bound_export_patch(patch: &str) -> String {
+    if patch.len() <= MAX_EXPORT_PATCH_BYTES_PER_FILE {
+        return patch.to_owned();
+    }
+    let mut end = MAX_EXPORT_PATCH_BYTES_PER_FILE;
+    while end > 0 && !patch.is_char_boundary(end) {
+        end = end.saturating_sub(1);
+    }
+    let prefix = patch.get(..end).unwrap_or("");
+    let trimmed = prefix.trim_end_matches('\n');
+    format!("{trimmed}\n... (patch truncated)")
+}
+
 /// One changed file entry serialized into the HTML DAG viewer payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExportFile {
@@ -25,6 +43,8 @@ pub(crate) struct ExportFile {
     pub status: String,
     /// Optional diffstat summary (e.g. `+4 -1` or `Bin`) when `--stat` is set.
     pub stat: Option<String>,
+    /// Optional bounded unified diff patch when `--patch` is set.
+    pub patch: Option<String>,
 }
 
 /// Rendering mode for DAG exports (`ord log` vs `ord evolog`).

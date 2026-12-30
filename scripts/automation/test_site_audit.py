@@ -18,13 +18,13 @@ def _copy_site_tree(dst_root: Path) -> Path:
     shutil.copytree(
         site_audit.DEFAULT_SITE_DIR,
         dst_site,
-        ignore=shutil.ignore_patterns("dist", ".wrangler"),
+        ignore=shutil.ignore_patterns("dist", ".wrangler", "__pycache__", "*.pyc"),
     )
-    for asset_name in ("tokens.css", "control-states.css"):
-        asset_src = site_audit.REPO_ROOT / "docs" / "prototypes" / asset_name
-        asset_dst = dst_root / "docs" / "prototypes" / asset_name
-        asset_dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(asset_src, asset_dst)
+    shutil.copytree(
+        site_audit.REPO_ROOT / "docs",
+        dst_root / "docs",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
     return dst_site
 
 
@@ -106,6 +106,21 @@ class SiteAuditSyntheticTests(unittest.TestCase):
             for expected in ("ord-tui", "editors/vscode", "docs/prototypes/", "repository docs link", "/workbench/ walkthrough link"):
                 self.assertIn(expected, joined)
 
+    def test_rejects_disabled_github_pages_and_missing_doc_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_dir = _copy_site_tree(Path(tmp))
+            docs_path = site_dir / "docs.html"
+            docs_path.write_text(
+                docs_path.read_text(encoding="utf-8")
+                .replace("{{docs}}/m2/README.md", "https://ordinality-labs.github.io/ordinality/m2/index.html")
+                .replace("{{docs}}/m3/format.md", "{{docs}}/m3/missing-file.md"),
+                encoding="utf-8",
+            )
+            findings = site_audit.check_site_content(site_dir)
+            joined = "\n".join(findings)
+            self.assertIn("disabled GitHub Pages", joined)
+            self.assertIn("docs/m3/missing-file.md", joined)
+
     def test_rejects_disabled_github_pages_links(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_dir = _copy_site_tree(Path(tmp))
@@ -120,6 +135,20 @@ class SiteAuditSyntheticTests(unittest.TestCase):
                 any("ordinality-labs.github.io" in item for item in findings),
                 findings,
             )
+
+    def test_site_deploy_workflow_gates_on_audits_and_keeps_secrets_external(self) -> None:
+        workflow_path = site_audit.REPO_ROOT / ".github" / "workflows" / "site-deploy.yml"
+        self.assertTrue(workflow_path.is_file(), "missing .github/workflows/site-deploy.yml")
+        text = workflow_path.read_text(encoding="utf-8")
+        self.assertIn("site/**", text)
+        self.assertIn("docs/prototypes/**", text)
+        self.assertIn("workflow_dispatch", text)
+        self.assertIn("python3 site/site_audit.py --check-links", text)
+        self.assertIn("needs: validate", text)
+        self.assertIn("secrets.CLOUDFLARE_API_TOKEN", text)
+        self.assertIn("secrets.CLOUDFLARE_ACCOUNT_ID", text)
+        self.assertIn("wrangler", text)
+        self.assertIn("python3 site/site_audit.py --check-live", text)
 
     def test_build_check_executes_build_mjs_in_isolated_copy(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
