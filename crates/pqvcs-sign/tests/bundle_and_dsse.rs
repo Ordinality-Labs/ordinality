@@ -509,3 +509,140 @@ fn dsse_attest_verify_and_inspect_slsa_spdx_cyclonedx() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_bundle_and_dsse_overlap_revocations_and_error_precedence() {
+    let dir = temp_dir("cli-overlap");
+    let (key_path, key_id) = keygen(&dir, "signer.key");
+    let (other_key_path, _other_key_id) = keygen(&dir, "other.key");
+
+    let artifact = dir.join("release-64k.bin");
+    fs::write(&artifact, vec![0x5au8; 64 * 1024]).unwrap();
+
+    // Unrelated revocation manifest (valid signature, does not revoke signer)
+    let unrelated_rev = dir.join("unrelated-rev.json");
+    let r = run_cli(&[
+        "key",
+        "revoke",
+        "--key-file",
+        other_key_path.to_str().unwrap(),
+        "--reason",
+        "superseded",
+        "--out",
+        unrelated_rev.to_str().unwrap(),
+    ]);
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+
+    // Revocation manifest revoking signer
+    let signer_rev = dir.join("signer-rev.json");
+    let r = run_cli(&[
+        "key",
+        "revoke",
+        "--key-file",
+        key_path.to_str().unwrap(),
+        "--reason",
+        "key-compromise",
+        "--out",
+        signer_rev.to_str().unwrap(),
+    ]);
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+
+    // 1. Sign into .pqbundle with embedded unrelated revocation manifest -> verify passes
+    let sign_out = run_cli(&[
+        "sign",
+        "--key-file",
+        key_path.to_str().unwrap(),
+        "--bundle",
+        "--revocation-file",
+        unrelated_rev.to_str().unwrap(),
+        artifact.to_str().unwrap(),
+    ]);
+    assert!(
+        sign_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sign_out.stderr)
+    );
+    let sig_bundle = dir.join("release-64k.bin.pqbundle");
+    let verify_out = run_cli(&[
+        "verify",
+        "--bundle",
+        sig_bundle.to_str().unwrap(),
+        "--key",
+        &key_id,
+        "--offline",
+        "--json",
+        artifact.to_str().unwrap(),
+    ]);
+    assert!(
+        verify_out.status.success(),
+        "verify --bundle failed: {}",
+        String::from_utf8_lossy(&verify_out.stderr)
+    );
+
+    // 2. DSSE attest with embedded unrelated revocation manifest -> verify-attestation passes
+    //    with both embedded and external revocation manifests active concurrently.
+    let dsse_bundle = dir.join("release-64k.bin.intoto.pqbundle");
+    let attest_out = run_cli(&[
+        "attest",
+        "--key-file",
+        key_path.to_str().unwrap(),
+        "--revocation-file",
+        unrelated_rev.to_str().unwrap(),
+        "--out",
+        dsse_bundle.to_str().unwrap(),
+        artifact.to_str().unwrap(),
+    ]);
+    assert!(
+        attest_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&attest_out.stderr)
+    );
+    let va_ok = run_cli(&[
+        "verify-attestation",
+        "--bundle",
+        dsse_bundle.to_str().unwrap(),
+        "--key",
+        &key_id,
+        "--revocation-file",
+        unrelated_rev.to_str().unwrap(),
+        "--offline",
+        "--json",
+        artifact.to_str().unwrap(),
+    ]);
+    assert!(
+        va_ok.status.success(),
+        "verify-attestation failed: {}",
+        String::from_utf8_lossy(&va_ok.stderr)
+    );
+
+    // 3. Simultaneous revoked external manifest + missing artifact -> key_revoked wins over io_error.
+    let missing_artifact = dir.join("missing.bin");
+    let va_revoked = run_cli(&[
+        "verify-attestation",
+        "--bundle",
+        dsse_bundle.to_str().unwrap(),
+        "--key",
+        &key_id,
+        "--revocation-file",
+        signer_rev.to_str().unwrap(),
+        "--offline",
+        "--json",
+        missing_artifact.to_str().unwrap(),
+    ]);
+    assert!(!va_revoked.status.success());
+    let raw_out = if va_revoked.stdout.is_empty() {
+        String::from_utf8(va_revoked.stderr).unwrap()
+    } else {
+        String::from_utf8(va_revoked.stdout).unwrap()
+    };
+    let err_json = parse_json(&raw_out).unwrap();
+    let kind = err_json
+        .as_object()
+        .and_then(|o| o.get("error"))
+        .and_then(JsonValue::as_object)
+        .and_then(|o| o.get("kind"))
+        .and_then(JsonValue::as_str);
+    assert_eq!(kind, Some("key_revoked"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
