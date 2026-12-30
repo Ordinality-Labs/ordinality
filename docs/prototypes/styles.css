@@ -22,8 +22,7 @@ html.cli-drawer-open .app-shell {
   padding-bottom: 296px;
 }
 
-html,
-body {
+html, body {
   margin: 0;
   padding: 0;
   background-color: var(--canvas);

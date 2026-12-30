@@ -708,36 +708,29 @@ class PrototypeAuditTest(unittest.TestCase):
     def test_sticky_header_scroll_padding_tokens_and_opt_in(self) -> None:
         tokens_css = (PROTOTYPES_DIR / "tokens.css").read_text(encoding="utf-8")
         aria_state_js = (PROTOTYPES_DIR / "aria-state.js").read_text(encoding="utf-8")
-        self.assertIn("--sticky-header-height: 65px;", tokens_css)
-        self.assertIn("--sticky-header-scroll-padding: 80px;", tokens_css)
-        self.assertIn("scrollbar-gutter: stable;", tokens_css)
-        self.assertIn("html.has-sticky-header", tokens_css)
-        self.assertIn(
+        for token in (
+            "--sticky-header-height: 65px;",
+            "--sticky-header-scroll-padding: 80px;",
+            "scrollbar-gutter: stable;",
+            "html.has-sticky-header",
             "scroll-padding-top: var(--sticky-header-offset, var(--sticky-header-scroll-padding));",
-            tokens_css,
-        )
-        self.assertIn("@media (max-height: 400px)", tokens_css)
-        self.assertIn("scroll-padding-top: 0;", tokens_css)
-        self.assertIn("html.has-sticky-header .masthead", tokens_css)
-        self.assertIn("html.has-sticky-header .unified-header", tokens_css)
-
-        self.assertIn("function bindStickyMobileMenu", aria_state_js)
-        self.assertIn("--sticky-header-offset", aria_state_js)
-        self.assertIn("event.key === 'Escape'", aria_state_js)
-        self.assertIn("focusout", aria_state_js)
-
+            "@media (max-height: 400px)",
+            "scroll-padding-top: 0;",
+            "html.has-sticky-header .masthead",
+            "html.has-sticky-header .unified-header",
+        ):
+            self.assertIn(token, tokens_css)
+        for token in ("function bindStickyMobileMenu", "--sticky-header-offset", "event.key === 'Escape'", "focusout"):
+            self.assertIn(token, aria_state_js)
         for sticky_page in ("HowItWorks.html", "TryIt.html"):
             html = (PROTOTYPES_DIR / sticky_page).read_text(encoding="utf-8")
             self.assertIn('<html lang="en" class="has-sticky-header">', html)
             self.assertIn("bindStickyMobileMenu", html)
-
         index_html = (PROTOTYPES_DIR / "index.html").read_text(encoding="utf-8")
         self.assertIn('<html lang="en" class="has-sticky-header">', index_html)
-
-        for non_sticky_page in ("Home.html",):
-            html = (PROTOTYPES_DIR / non_sticky_page).read_text(encoding="utf-8")
-            self.assertIn('<html lang="en">', html)
-            self.assertNotIn("has-sticky-header", html)
+        home_html = (PROTOTYPES_DIR / "Home.html").read_text(encoding="utf-8")
+        self.assertIn('<html lang="en">', home_html)
+        self.assertNotIn("has-sticky-header", home_html)
 
     def test_target_size_audit_passes_on_shipped_files(self) -> None:
         tokens_css = (PROTOTYPES_DIR / "tokens.css").read_text(encoding="utf-8")

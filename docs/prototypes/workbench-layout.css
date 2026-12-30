@@ -389,8 +389,7 @@ body {
   }
 
   /* Wrapping top bars with static positioning at narrow widths */
-  html,
-  html.has-sticky-header {
+  html, html.has-sticky-header {
     scroll-padding-top: 0;
   }
 
