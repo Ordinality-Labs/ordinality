@@ -1,8 +1,9 @@
-"""Shared read-only check.yml edit fixtures for CI scope workflow diff tests."""
+"""Pre-committed read-only `.github/workflows/check.yml` edit fixtures for CI scope tests."""
 
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 
@@ -42,6 +43,7 @@ def remove_site_wiring_from_check_yml(workflow_text: str) -> str:
             skip_need_block = 13
             continue
         if stripped == 'if [[ "$linux_site_ok" != "true" ]]; then':
+            # 3-line block in non-Rust branch (indent 12) or 4-line block in Rust branch (indent 10).
             skip_fail_block = 2 if len(line) - len(line.lstrip(" ")) >= 12 else 3
             continue
         if stripped in (
@@ -63,98 +65,129 @@ def remove_site_wiring_from_check_yml(workflow_text: str) -> str:
     return "".join(out)
 
 
-def _remove_second_sentry_sidecar_env(workflow_text: str) -> str:
-    needle = "          SCOPE_SENTRY_SIDECAR: ${{ needs.scope.outputs.sentry_sidecar }}\n"
-    first_idx = workflow_text.index(needle)
-    second_idx = workflow_text.index(needle, first_idx + 1)
-    return workflow_text[:second_idx] + workflow_text[second_idx + len(needle) :]
+def _remove_second_occurrence(text: str, needle: str) -> str:
+    first_idx = text.index(needle)
+    second_idx = text.index(needle, first_idx + 1)
+    return text[:second_idx] + text[second_idx + len(needle) :]
 
 
 def build_check_workflow_pr_shas(
-    wf_repo: Path, base_sha: str, workflow_text: str
+    wf_repo: Path,
+    base_sha: str,
+    workflow_text: str,
+    git_fn: Callable[..., str],
 ) -> dict[str, str]:
-    """Pre-commit read-only workflow edit branches on `wf_repo` via git fast-import."""
+    """Pre-commit read-only workflow edit branches on `wf_repo` via `git fast-import`."""
+    wf_rel = ".github/workflows/check.yml"
+    stream: list[bytes] = []
+    labels: list[str] = []
+
+    def _emit_commit(
+        label: str,
+        parent_ref: str,
+        new_wf_text: str | None = None,
+        extra_files: dict[str, str] | None = None,
+        *,
+        mark: str | None = None,
+    ) -> None:
+        labels.append(label)
+        msg = f"wf-fixture {label}\n".encode("utf-8")
+        stream.append(f"commit refs/heads/wf-{label}\n".encode("utf-8"))
+        if mark is not None:
+            stream.append(f"mark {mark}\n".encode("utf-8"))
+        stream.append(b"committer Scope Test <scope-test@example.invalid> 1700000000 +0000\n")
+        stream.append(f"data {len(msg)}\n".encode("utf-8"))
+        stream.append(msg)
+        stream.append(f"from {parent_ref}\n".encode("utf-8"))
+        if new_wf_text is not None:
+            wf_bytes = new_wf_text.encode("utf-8")
+            stream.append(f"M 100644 inline {wf_rel}\ndata {len(wf_bytes)}\n".encode("utf-8"))
+            stream.append(wf_bytes)
+            stream.append(b"\n")
+        for rel_path, content in (extra_files or {}).items():
+            file_bytes = content.encode("utf-8")
+            stream.append(f"M 100644 inline {rel_path}\ndata {len(file_bytes)}\n".encode("utf-8"))
+            stream.append(file_bytes)
+            stream.append(b"\n")
+
+    _emit_commit("advanced_main", base_sha, extra_files={"README.md": "main advanced\n"})
+
+    pulumi_text = inject_comment_in_job(workflow_text, "linux_pulumi")
+    fixtures: tuple[tuple[str, str, dict[str, str] | None], ...] = (
+        ("pulumi", pulumi_text, None),
+        ("appliance", inject_comment_in_job(workflow_text, "linux_appliance_container"), None),
+        ("win_core", inject_comment_in_job(workflow_text, "windows_pr_core_build"), None),
+        ("linux_sec", inject_comment_in_job(workflow_text, "linux_secondary"), None),
+        ("macos_build", inject_comment_in_job(workflow_text, "macos_build"), None),
+        ("macos_clippy", inject_comment_in_job(workflow_text, "macos_clippy"), None),
+        ("macos_pr_core_build", inject_comment_in_job(workflow_text, "macos_pr_core_build"), None),
+        ("fc_on_header", workflow_text.replace("  push:\n", "  push: # edited\n", 1), None),
+        ("fc_concurrency_header", workflow_text.replace("concurrency:\n", "concurrency: # edited\n", 1), None),
+        ("fc_scope_job", inject_comment_in_job(workflow_text, "scope"), None),
+        (
+            "fc_scope_steps",
+            workflow_text.replace("      - name: Draft PR fast-exit\n", "      - name: Draft PR fast-exit # edited\n", 1),
+            None,
+        ),
+        (
+            "fc_unmapped_job",
+            workflow_text + "\n  brand_new_unmapped_job:\n    runs-on: ubuntu-latest\n",
+            None,
+        ),
+        ("pulumi_plus_bench", pulumi_text, {"crates/pqvcs-bench/src/lib.rs": "// bench change\n"}),
+        ("pulumi_plus_ci_scope", pulumi_text, {"scripts/ci-scope.sh": "#!/usr/bin/env bash\n# touched\n"}),
+        ("linux_automation", inject_comment_in_job(workflow_text, "linux_automation"), None),
+        ("scope_output_pulumi", workflow_text.replace("      pulumi: ${{ steps.scope.outputs.pulumi }}\n", "", 1), None),
+        ("fc_scope_permissions", workflow_text.replace("      actions: read\n", "      actions: read # edited\n", 1), None),
+        (
+            "fc_scope_skip_output",
+            workflow_text.replace(
+                "      skip: ${{ steps.gate.outputs.skip }}\n",
+                "      skip: ${{ steps.gate.outputs.skip }} # edited\n",
+                1,
+            ),
+            None,
+        ),
+        (
+            "fc_scope_mismatched_key",
+            workflow_text.replace(
+                "      pulumi: ${{ steps.scope.outputs.pulumi }}\n",
+                "      pulumi: ${{ steps.scope.outputs.rust }}\n",
+                1,
+            ),
+            None,
+        ),
+        (
+            "win_sentry_wire",
+            _remove_second_occurrence(
+                workflow_text,
+                "          SCOPE_SENTRY_SIDECAR: ${{ needs.scope.outputs.sentry_sidecar }}\n",
+            ),
+            None,
+        ),
+        ("fc_win_gate", inject_comment_in_job(workflow_text, "windows"), None),
+        ("fc_mac_gate", inject_comment_in_job(workflow_text, "macos"), None),
+        ("fc_lin_gate", inject_comment_in_job(workflow_text, "linux"), None),
+    )
+    for label, text, extra in fixtures:
+        _emit_commit(label, base_sha, text, extra)
+
     pre_site_workflow = remove_site_wiring_from_check_yml(workflow_text)
     if pre_site_workflow == workflow_text:
-        raise ValueError("remove_site_wiring_from_check_yml produced unchanged workflow")
-
-    wf_path = ".github/workflows/check.yml"
-    pulumi_wf = inject_comment_in_job(workflow_text, "linux_pulumi")
-
-    # (label, parent_label_or_None, {rel_path: content})
-    specs: list[tuple[str, str | None, dict[str, str]]] = [
-        ("advanced_main", None, {"README.md": "main advanced\n"}),
-        ("pr_pulumi", None, {wf_path: pulumi_wf}),
-        ("pr_appliance", None, {wf_path: inject_comment_in_job(workflow_text, "linux_appliance_container")}),
-        ("pr_win_core", None, {wf_path: inject_comment_in_job(workflow_text, "windows_pr_core_build")}),
-        ("pr_linux_sec", None, {wf_path: inject_comment_in_job(workflow_text, "linux_secondary")}),
-        ("pr_macos_build", None, {wf_path: inject_comment_in_job(workflow_text, "macos_build")}),
-        ("pr_macos_clippy", None, {wf_path: inject_comment_in_job(workflow_text, "macos_clippy")}),
-        ("pr_macos_pr_core_build", None, {wf_path: inject_comment_in_job(workflow_text, "macos_pr_core_build")}),
-        ("fc_on_header", None, {wf_path: workflow_text.replace("  push:\n", "  push: # edited\n", 1)}),
-        ("fc_concurrency_header", None, {wf_path: workflow_text.replace("concurrency:\n", "concurrency: # edited\n", 1)}),
-        ("fc_scope_job", None, {wf_path: inject_comment_in_job(workflow_text, "scope")}),
-        ("fc_scope_steps", None, {wf_path: workflow_text.replace("      - name: Draft PR fast-exit\n", "      - name: Draft PR fast-exit # edited\n", 1)}),
-        ("fc_unmapped_job", None, {wf_path: workflow_text + "\n  brand_new_unmapped_job:\n    runs-on: ubuntu-latest\n"}),
-        ("pr_pulumi_plus_bench", None, {wf_path: pulumi_wf, "crates/pqvcs-bench/src/lib.rs": "// bench change\n"}),
-        ("pr_pulumi_plus_ci_scope", None, {wf_path: pulumi_wf, "scripts/ci-scope.sh": "#!/usr/bin/env bash\n# touched\n"}),
-        ("pr_linux_automation", None, {wf_path: inject_comment_in_job(workflow_text, "linux_automation")}),
-        ("base_pre_site", None, {wf_path: pre_site_workflow}),
-        ("pr_add_site", "base_pre_site", {wf_path: workflow_text}),
-        ("pr_scope_output", None, {wf_path: workflow_text.replace("      pulumi: ${{ steps.scope.outputs.pulumi }}\n", "", 1)}),
-        ("fc_scope_permissions", None, {wf_path: workflow_text.replace("      actions: read\n", "      actions: read # edited\n", 1)}),
-        ("fc_scope_skip_output", None, {wf_path: workflow_text.replace("      skip: ${{ steps.gate.outputs.skip }}\n", "      skip: ${{ steps.gate.outputs.skip }} # edited\n", 1)}),
-        ("fc_scope_mismatched_key", None, {wf_path: workflow_text.replace("      pulumi: ${{ steps.scope.outputs.pulumi }}\n", "      pulumi: ${{ steps.scope.outputs.rust }}\n", 1)}),
-        ("pr_win_sentry_wire", None, {wf_path: _remove_second_sentry_sidecar_env(workflow_text)}),
-        ("fc_win_gate", None, {wf_path: inject_comment_in_job(workflow_text, "windows")}),
-        ("fc_mac_gate", None, {wf_path: inject_comment_in_job(workflow_text, "macos")}),
-        ("fc_lin_gate", None, {wf_path: inject_comment_in_job(workflow_text, "linux")}),
-    ]
-
-    marks: dict[str, int] = {}
-    stream_parts: list[bytes] = []
-    for idx, (label, parent_label, files) in enumerate(specs, 1):
-        marks[label] = idx
-        parent_ref = f":{marks[parent_label]}" if parent_label is not None else base_sha
-        msg = f"edit {label}\n".encode("utf-8")
-        stream_parts.append(
-            f"commit refs/heads/wf-{label}\n"
-            f"mark :{idx}\n"
-            f"committer Scope Test <scope-test@example.invalid> {1700000000 + idx} +0000\n"
-            f"data {len(msg)}\n".encode("utf-8")
-        )
-        stream_parts.append(msg)
-        stream_parts.append(f"from {parent_ref}\n".encode("utf-8"))
-        for rel_path, content in files.items():
-            raw = content.encode("utf-8")
-            stream_parts.append(f"M 100644 inline {rel_path}\ndata {len(raw)}\n".encode("utf-8"))
-            stream_parts.append(raw)
-            stream_parts.append(b"\n")
-    stream_parts.append(b"done\n")
+        raise ValueError("remove_site_wiring_from_check_yml produced no diff")
+    _emit_commit("pre_site_base", base_sha, pre_site_workflow, mark=":1")
+    _emit_commit("pre_site_head", ":1", workflow_text)
+    stream.append(b"done\n")
 
     proc = subprocess.run(
-        ["git", "fast-import", "--quiet"],
+        ["git", "fast-import", "--quiet", "--done"],
         cwd=wf_repo,
-        input=b"".join(stream_parts),
+        input=b"".join(stream),
         capture_output=True,
         check=False,
     )
     if proc.returncode != 0:
         raise RuntimeError(f"git fast-import failed: {proc.stderr.decode('utf-8', errors='replace')}")
 
-    ref_proc = subprocess.run(
-        ["git", "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/"],
-        cwd=wf_repo,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    shas: dict[str, str] = {}
-    for line in ref_proc.stdout.splitlines():
-        ref_name, _, oid = line.partition(" ")
-        if ref_name.startswith("wf-") and oid:
-            shas[ref_name[3:]] = oid
-    missing = [label for label, _, _ in specs if label not in shas]
-    if missing:
-        raise RuntimeError(f"Missing pre-committed workflow fixture branches: {missing!r}")
-    return shas
+    resolved = git_fn(wf_repo, "rev-parse", *(f"refs/heads/wf-{label}" for label in labels)).splitlines()
+    return dict(zip(labels, resolved, strict=True))

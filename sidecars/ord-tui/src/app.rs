@@ -269,7 +269,6 @@ pub struct App {
     pub(crate) latest_conflict_preview_req: Option<RequestId>,
     pub(crate) latest_agent_detail_req: Option<RequestId>,
     pub(crate) latest_oplog_detail_req: Option<RequestId>,
-    pub(crate) latest_git_remote_req: Option<RequestId>,
     pub(crate) latest_verify_req: Option<RequestId>,
     pub(crate) latest_proof_show_req: Option<RequestId>,
     pub(crate) latest_rehearse_req: Option<RequestId>,
@@ -401,7 +400,6 @@ impl App {
             latest_conflict_preview_req: None,
             latest_agent_detail_req: None,
             latest_oplog_detail_req: None,
-            latest_git_remote_req: None,
             latest_verify_req: None,
             latest_proof_show_req: None,
             latest_rehearse_req: None,
@@ -661,7 +659,9 @@ impl App {
             match key.code {
                 KeyCode::Char('d') | KeyCode::Char('D') => self.half_page_down(),
                 KeyCode::Char('u') | KeyCode::Char('U') => self.half_page_up(),
-                KeyCode::Char('x') | KeyCode::Char('X') => self.cancel_git_remote(),
+                KeyCode::Char('x') | KeyCode::Char('X') if !self.cancel_in_flight_remote() => {
+                    self.set_info("no remote or Git operation in flight");
+                }
                 _ => {}
             }
             return;

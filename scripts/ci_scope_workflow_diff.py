@@ -69,6 +69,7 @@ VALID_SCOPE_FLAGS: frozenset[str] = frozenset(
         "appliance_container",
         "sentry_sidecar",
         "ord_tui",
+        "ord_mcp",
         "vscode_extension",
         "sign_action",
         "verify_proof_action",
@@ -82,7 +83,7 @@ VALID_SCOPE_FLAGS: frozenset[str] = frozenset(
     }
 )
 
-# Explicit mapping for all 47 top-level job IDs in `.github/workflows/check.yml`.
+# Explicit mapping for all 48 top-level job IDs in `.github/workflows/check.yml`.
 # `None` denotes a fail-closed job (the `scope` router or a required gate job).
 CHECK_WORKFLOW_JOB_SCOPE_MAP: dict[str, tuple[str, ...] | None] = {
     "scope": None,
@@ -105,6 +106,7 @@ CHECK_WORKFLOW_JOB_SCOPE_MAP: dict[str, tuple[str, ...] | None] = {
     "linux_verify_proof_action_cold": ("verify_proof_action", "action_cold"),
     "linux_sentry_sidecar": ("sentry_sidecar",),
     "linux_ord_tui": ("ord_tui",),
+    "linux_ord_mcp": ("ord_mcp",),
     "linux_vscode_extension": ("vscode_extension",),
     "linux": None,
     "windows_build": ("windows_rust",),
@@ -462,106 +464,6 @@ def classify_workflow_diff_texts(
     )
 
 
-def _read_git_blobs_batch(
-    repo_root: Path, specs: Sequence[str]
-) -> tuple[str, ...] | None:
-    """Read multiple git blob specs in a single `git cat-file --batch` call.
-
-    Returns decoded UTF-8 strings in the same order as `specs`, or `None` on any
-    missing/ambiguous/non-blob object, binary NUL byte, or decoding/git error.
-    """
-    if not specs:
-        return ()
-    stdin_payload = ("\n".join(specs) + "\n").encode("utf-8")
-    proc = subprocess.run(
-        ["git", "cat-file", "--batch"],
-        cwd=repo_root,
-        input=stdin_payload,
-        capture_output=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        return None
-    buf = proc.stdout
-    pos = 0
-    total = len(buf)
-    texts: list[str] = []
-    for _ in specs:
-        nl = buf.find(b"\n", pos)
-        if nl == -1:
-            return None
-        header_parts = buf[pos:nl].split(b" ")
-        pos = nl + 1
-        if len(header_parts) != 3 or header_parts[1] != b"blob":
-            return None
-        try:
-            size = int(header_parts[2])
-        except ValueError:
-            return None
-        if size < 0 or pos + size >= total:
-            return None
-        blob_bytes = buf[pos : pos + size]
-        if buf[pos + size : pos + size + 1] != b"\n":
-            return None
-        pos += size + 1
-        if b"\x00" in blob_bytes:
-            return None
-        texts.append(blob_bytes.decode("utf-8", errors="strict"))
-    return tuple(texts)
-
-
-def _compute_unified0_diff(
-    base_text: str, head_text: str, workflow_path: str
-) -> str:
-    """Compute a unified-0 diff in-process with git-compatible hunk sliding."""
-    if base_text == head_text:
-        return ""
-    a = base_text.splitlines(keepends=True)
-    b = head_text.splitlines(keepends=True)
-    na, nb = len(a), len(b)
-    lo, limit = 0, min(na, nb)
-    while lo < limit and a[lo] == b[lo]:
-        lo += 1
-    hi = 0
-    while hi < (limit - lo) and a[na - 1 - hi] == b[nb - 1 - hi]:
-        hi += 1
-    opcodes = [
-        [tag, i1 + lo, i2 + lo, j1 + lo, j2 + lo]
-        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
-            None, a[lo : na - hi], b[lo : nb - hi], autojunk=False
-        ).get_opcodes()
-        if tag != "equal"
-    ]
-    if not opcodes:
-        return ""
-    for idx, op in enumerate(opcodes):
-        tag, i1, i2, j1, j2 = op
-        next_i1 = opcodes[idx + 1][1] if idx + 1 < len(opcodes) else na
-        next_j1 = opcodes[idx + 1][3] if idx + 1 < len(opcodes) else nb
-        if tag == "insert":
-            while j2 < next_j1 and i2 < next_i1 and b[j1] == b[j2]:
-                i1, i2, j1, j2 = i1 + 1, i2 + 1, j1 + 1, j2 + 1
-        elif tag == "delete":
-            while i2 < next_i1 and j2 < next_j1 and a[i1] == a[i2]:
-                i1, i2, j1, j2 = i1 + 1, i2 + 1, j1 + 1, j2 + 1
-        op[1], op[2], op[3], op[4] = i1, i2, j1, j2
-
-    def _fmt(start: int, stop: int) -> str:
-        length = stop - start
-        if length == 1:
-            return str(start + 1)
-        return f"{start if not length else start + 1},{length}"
-
-    lines = [f"--- a/{workflow_path}", f"+++ b/{workflow_path}"]
-    for tag, i1, i2, j1, j2 in opcodes:
-        lines.append(f"@@ -{_fmt(i1, i2)} +{_fmt(j1, j2)} @@")
-        if tag in ("replace", "delete"):
-            lines.extend("-" + ln.rstrip("\r\n") for ln in a[i1:i2])
-        if tag in ("replace", "insert"):
-            lines.extend("+" + ln.rstrip("\r\n") for ln in b[j1:j2])
-    return "\n".join(lines) + "\n"
-
-
 def _run_git(repo_root: Path, args: Iterable[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *args],
@@ -572,6 +474,101 @@ def _run_git(repo_root: Path, args: Iterable[str]) -> subprocess.CompletedProces
         errors="strict",
         check=False,
     )
+
+
+def _read_git_blobs_batch(repo_root: Path, specs: Sequence[str]) -> list[str] | None:
+    """Read multiple git blobs in a single `git cat-file --batch` subprocess."""
+    payload = "".join(f"{spec}\n" for spec in specs).encode("utf-8")
+    proc = subprocess.run(
+        ["git", "cat-file", "--batch"],
+        cwd=repo_root,
+        input=payload,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    raw = proc.stdout
+    pos = 0
+    total = len(raw)
+    blobs: list[str] = []
+    for _ in specs:
+        nl = raw.find(b"\n", pos)
+        if nl < 0:
+            return None
+        parts = raw[pos:nl].split()
+        if len(parts) != 3 or parts[1] != b"blob":
+            return None
+        try:
+            size = int(parts[2])
+        except ValueError:
+            return None
+        start = nl + 1
+        end = start + size
+        if size < 0 or end >= total or raw[end : end + 1] != b"\n":
+            return None
+        blob_bytes = raw[start:end]
+        if b"\x00" in blob_bytes:
+            return None
+        blobs.append(blob_bytes.decode("utf-8", errors="strict"))
+        pos = end + 1
+    if pos != total:
+        return None
+    return blobs
+
+
+def _format_unified_range(start: int, stop: int) -> str:
+    length = stop - start
+    if length == 1:
+        return str(start + 1)
+    return f"{start if length == 0 else start + 1},{length}"
+
+
+def _compute_unified0_diff(base_text: str, head_text: str, workflow_path: str) -> str:
+    """Compute unified-0 hunk headers in-process, matching git's downward hunk compaction."""
+    base_lines = base_text.splitlines()
+    head_lines = head_text.splitlines()
+    if base_lines == head_lines:
+        return ""
+    n_base, n_head = len(base_lines), len(head_lines)
+    prefix = 0
+    lim = min(n_base, n_head)
+    while prefix < lim and base_lines[prefix] == head_lines[prefix]:
+        prefix += 1
+    suffix = 0
+    lim_s = min(n_base - prefix, n_head - prefix)
+    while suffix < lim_s and base_lines[n_base - 1 - suffix] == head_lines[n_head - 1 - suffix]:
+        suffix += 1
+    base_mid = base_lines[prefix : n_base - suffix]
+    head_mid = head_lines[prefix : n_head - suffix]
+    if not base_mid or not head_mid:
+        raw_hunks = [(prefix, n_base - suffix, prefix, n_head - suffix)]
+    else:
+        sm = difflib.SequenceMatcher(None, base_mid, head_mid, autojunk=False)
+        raw_hunks = [
+            (g[0][1] + prefix, g[-1][2] + prefix, g[0][3] + prefix, g[-1][4] + prefix)
+            for g in sm.get_grouped_opcodes(0)
+        ]
+    if not raw_hunks:
+        return ""
+    out = [f"--- a/{workflow_path}", f"+++ b/{workflow_path}"]
+    for idx, (i1, i2, j1, j2) in enumerate(raw_hunks):
+        next_i1 = raw_hunks[idx + 1][0] if idx + 1 < len(raw_hunks) else n_base
+        next_j1 = raw_hunks[idx + 1][2] if idx + 1 < len(raw_hunks) else n_head
+        if i1 == i2 and j1 < j2:
+            while j2 < next_j1 and head_lines[j1] == head_lines[j2]:
+                i1 += 1
+                i2 += 1
+                j1 += 1
+                j2 += 1
+        elif j1 == j2 and i1 < i2:
+            while i2 < next_i1 and base_lines[i1] == base_lines[i2]:
+                i1 += 1
+                i2 += 1
+                j1 += 1
+                j2 += 1
+        out.append(f"@@ -{_format_unified_range(i1, i2)} +{_format_unified_range(j1, j2)} @@")
+    return "\n".join(out) + "\n"
 
 
 def classify_staged_workflow_diff(
@@ -718,7 +715,7 @@ def classify_git_workflow_diff(
             fail_closed=True,
             touched_jobs=(),
             flags=frozenset(),
-            reason="Git cat-file --batch failed or returned non-blob object",
+            reason="Git cat-file batch read failed",
         )
 
     base_text, head_text = blobs

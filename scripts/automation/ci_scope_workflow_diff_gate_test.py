@@ -5,17 +5,16 @@ from __future__ import annotations
 import subprocess
 import sys
 
-from ci_scope_test_support import ROOT, parse_kv
+from ci_scope_test_support import ROOT, git, parse_kv
 from scripts import ci_scope_workflow_diff as wf_diff
 from scripts.automation import path_maps
 
 
 class CiScopeWorkflowDiffGateMixin:
     def test_pr_3930_single_lane_site_addition_scopes_narrowly(self) -> None:
-        repo = self._check_workflow_template_repo
-        shas = self._check_workflow_pr_shas
-        base_sha = shas["base_pre_site"]
-        head_sha = shas["pr_add_site"]
+        repo, _orig_sha, shas = self.get_check_workflow_shared_repo()
+        base_sha = shas["pre_site_base"]
+        head_sha = shas["pre_site_head"]
 
         cli_proc = subprocess.run(
             [
@@ -103,15 +102,13 @@ class CiScopeWorkflowDiffGateMixin:
             )
 
     def test_scope_outputs_allowlisted_and_non_outputs_fail_closed(self) -> None:
-        repo = self._check_workflow_template_repo
-        base_sha = self._check_workflow_base_sha
-        shas = self._check_workflow_pr_shas
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
         expected_check_modules = ",".join(sorted(path_maps.EXACT_PATH_MODULES[".github/workflows/check.yml"]))
 
         # Removing an allowlisted scope output line scopes narrowly to that flag.
         out = self.run_gha_mode(
             repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": shas["pr_scope_output"]},
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": shas["scope_output_pulumi"]},
             mode="check",
             include_metadata=True,
         )
@@ -123,26 +120,19 @@ class CiScopeWorkflowDiffGateMixin:
             self.assertEqual(out[false_key], "false", f"{false_key} should be false")
 
         # Edits to scope steps, permissions, skip output, or mismatched output key fail closed globally.
-        for label, sha_key in (
-            ("scope_steps", "fc_scope_steps"),
-            ("scope_permissions", "fc_scope_permissions"),
-            ("scope_skip_output", "fc_scope_skip_output"),
-            ("scope_mismatched_key", "fc_scope_mismatched_key"),
-        ):
+        for label in ("fc_scope_steps", "fc_scope_permissions", "fc_scope_skip_output", "fc_scope_mismatched_key"):
             with self.subTest(scope_fail_closed=label):
-                res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas[sha_key], "pull_request")
+                res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas[label], "pull_request")
                 self.assertTrue(res.fail_closed, f"{label} must fail closed globally")
 
     def test_gate_job_wiring_and_per_platform_fail_closed(self) -> None:
-        repo = self._check_workflow_template_repo
-        base_sha = self._check_workflow_base_sha
-        shas = self._check_workflow_pr_shas
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
         expected_check_modules = ",".join(sorted(path_maps.EXACT_PATH_MODULES[".github/workflows/check.yml"]))
 
-        # Isolated lane wiring edit in windows gate job scopes strictly to sentry_sidecar (verified end-to-end).
+        # Isolated lane wiring edit in windows gate job scopes strictly to sentry_sidecar.
         win_wire_out = self.run_gha_mode(
             repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": shas["pr_win_sentry_wire"]},
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": shas["win_sentry_wire"]},
             mode="check",
             include_metadata=True,
         )
@@ -153,7 +143,7 @@ class CiScopeWorkflowDiffGateMixin:
 
         # Unrecognized edit in windows gate job fails closed only for Windows (in-process matrix check).
         win_fc_res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["fc_win_gate"], "pull_request")
-        self.assertFalse(win_fc_res.fail_closed)
+        self.assertFalse(win_fc_res.fail_closed, win_fc_res.reason)
         for key in (
             "windows_rust",
             "windows_fault",
@@ -166,6 +156,7 @@ class CiScopeWorkflowDiffGateMixin:
         ):
             self.assertIn(key, win_fc_res.flags, f"windows gate fallback must enable {key}")
         for key in (
+            "automation_all",
             "linux_rust",
             "linux_fault",
             "linux_no_default",
@@ -178,13 +169,12 @@ class CiScopeWorkflowDiffGateMixin:
             "prototype_browser",
             "appliance_container",
             "action_cold",
-            "automation_all",
         ):
-            self.assertNotIn(key, win_fc_res.flags, f"windows gate fallback must keep {key}=false")
+            self.assertNotIn(key, win_fc_res.flags, f"windows gate fallback must omit {key}")
 
         # Unrecognized edit in macos gate job fails closed only for macOS (in-process matrix check).
         mac_fc_res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["fc_mac_gate"], "pull_request")
-        self.assertFalse(mac_fc_res.fail_closed)
+        self.assertFalse(mac_fc_res.fail_closed, mac_fc_res.reason)
         for key in (
             "macos_rust",
             "macos_specific",
@@ -195,6 +185,7 @@ class CiScopeWorkflowDiffGateMixin:
         ):
             self.assertIn(key, mac_fc_res.flags, f"macos gate fallback must enable {key}")
         for key in (
+            "automation_all",
             "linux_rust",
             "linux_fault",
             "linux_no_default",
@@ -207,11 +198,10 @@ class CiScopeWorkflowDiffGateMixin:
             "prototype_browser",
             "appliance_container",
             "action_cold",
-            "automation_all",
         ):
-            self.assertNotIn(key, mac_fc_res.flags, f"macos gate fallback must keep {key}=false")
+            self.assertNotIn(key, mac_fc_res.flags, f"macos gate fallback must omit {key}")
 
-        # Unrecognized edit in linux gate job fails closed only for Linux (verified end-to-end in shell).
+        # Unrecognized edit in linux gate job fails closed only for Linux (shell integration check).
         lin_fc_out = self.run_gha_mode(
             repo,
             {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": shas["fc_lin_gate"]},

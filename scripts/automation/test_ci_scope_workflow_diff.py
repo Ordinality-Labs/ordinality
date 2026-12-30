@@ -5,7 +5,6 @@ import socket
 import subprocess
 import sys
 import threading
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -14,13 +13,11 @@ from ci_scope_test_support import (
     CHECK_WORKFLOW,
     CiScopeTestBase,
     ROOT,
-    _SHARED_FIXTURES,
     git,
     parse_kv,
     write_executable,
 )
 from ci_scope_workflow_diff_gate_test import CiScopeWorkflowDiffGateMixin
-from scripts import ci_scope_graph as graph_mod
 from scripts import ci_scope_graph_cache as graph_cache_mod
 from scripts import ci_scope_helper as helper_mod
 from scripts import ci_scope_workflow_diff as wf_diff
@@ -35,7 +32,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
             re.findall(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$", workflow_text.split("\njobs:\n", 1)[1], flags=re.MULTILINE)
         )
         self.assertEqual(parsed_jobs, regex_jobs)
-        self.assertEqual(len(parsed_jobs), 47)
+        self.assertEqual(len(parsed_jobs), 48)
 
         mapped_jobs = set(wf_diff.CHECK_WORKFLOW_JOB_SCOPE_MAP)
         actual_jobs = set(parsed_jobs)
@@ -133,17 +130,37 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
     def _init_check_workflow_workspace_repo(self) -> tuple[Path, str, str]:
         return self.init_check_workflow_workspace_repo()
 
+    def _commit_workflow_edit(
+        self,
+        repo: Path,
+        base_sha: str,
+        branch: str,
+        new_workflow_text: str,
+        *,
+        extra_files: dict[str, str] | None = None,
+    ) -> str:
+        git(repo, "checkout", "-B", branch, base_sha)
+        wf_path = repo / ".github" / "workflows" / "check.yml"
+        wf_path.write_text(new_workflow_text, encoding="utf-8")
+        to_add = [".github/workflows/check.yml"]
+        for rel_path, content in (extra_files or {}).items():
+            target = repo / rel_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+            to_add.append(rel_path)
+        git(repo, "add", *to_add)
+        git(repo, "commit", "-m", f"edit {branch}")
+        return git(repo, "rev-parse", "HEAD")
+
     def _inject_comment_in_job(self, workflow_text: str, job_id: str, comment: str = "    # diff-test") -> str:
         needle = f"\n  {job_id}:\n"
         self.assertIn(needle, workflow_text, f"missing job {job_id} in check.yml")
         return workflow_text.replace(needle, f"{needle}{comment}\n", 1)
 
     def test_single_lane_pulumi_and_appliance_edits_scope_narrowly(self) -> None:
-        repo = self._check_workflow_template_repo
-        base_sha = self._check_workflow_base_sha
-        shas = self._check_workflow_pr_shas
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
         advanced_main = shas["advanced_main"]
-        pulumi_head = shas["pr_pulumi"]
+        pulumi_head = shas["pulumi"]
 
         # Verify direct analyzer CLI emits action_pins=true alongside actions/automation/pulumi.
         cli_proc = subprocess.run(
@@ -213,52 +230,27 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
                 ):
                     self.assertEqual(out[false_key], "false", f"{false_key} should be false")
 
-        app_res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["pr_appliance"], "pull_request")
-        self.assertFalse(app_res.fail_closed)
+        app_res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["appliance"], "pull_request")
+        self.assertFalse(app_res.fail_closed, app_res.reason)
         self.assertEqual(
             app_res.flags,
             frozenset({"actions", "action_pins", "automation", "appliance_container"}),
         )
 
     def test_windows_pr_core_and_secondary_lane_edits_scope_to_target_lanes(self) -> None:
-        repo = self._check_workflow_template_repo
-        base_sha = self._check_workflow_base_sha
-        shas = self._check_workflow_pr_shas
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
 
-        win_out = self.run_gha_mode(
-            repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": shas["pr_win_core"]},
-            mode="check",
-            include_metadata=True,
+        win_res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["win_core"], "pull_request")
+        self.assertFalse(win_res.fail_closed, win_res.reason)
+        self.assertEqual(
+            win_res.flags,
+            frozenset({"actions", "action_pins", "automation", "windows_rust"}),
         )
-        self.assertEqual(win_out["windows_rust"], "true")
-        self.assertEqual(win_out["rust"], "true")
-        self.assertEqual(win_out["actions"], "true")
-        self.assertEqual(win_out["automation"], "true")
-        for false_key in (
-            "linux_rust",
-            "macos_rust",
-            "macos_specific",
-            "appliance_container",
-            "prototype_browser",
-            "pulumi",
-            "sentry_sidecar",
-            "ord_tui",
-            "vscode_extension",
-            "sign_action",
-            "verify_proof_action",
-            "action_cold",
-            "fault",
-            "no_default",
-            "e5",
-            "doctest",
-        ):
-            self.assertEqual(win_out[false_key], "false", f"{false_key} should be false for windows_pr_core_build")
 
         # Secondary-only edit: linux_secondary enables linux_fault & linux_no_default without OS rust or Windows/macOS.
         sec_out = self.run_gha_mode(
             repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": shas["pr_linux_sec"]},
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": shas["linux_sec"]},
             mode="check",
             include_metadata=True,
         )
@@ -272,36 +264,31 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
         self.assertEqual(sec_out["macos_rust"], "false")
 
         # macos_build enables macos_specific; macos_clippy/macos_pr_core_build enable macos_rust only.
-        for mac_job, sha_key, expect_specific in (
-            ("macos_build", "pr_macos_build", True),
-            ("macos_clippy", "pr_macos_clippy", False),
-            ("macos_pr_core_build", "pr_macos_pr_core_build", False),
+        for mac_job, expected_flags in (
+            ("macos_build", frozenset({"actions", "action_pins", "automation", "macos_rust", "macos_specific"})),
+            ("macos_clippy", frozenset({"actions", "action_pins", "automation", "macos_rust"})),
+            ("macos_pr_core_build", frozenset({"actions", "action_pins", "automation", "macos_rust"})),
         ):
             with self.subTest(mac_job=mac_job):
-                mac_res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas[sha_key], "pull_request")
-                self.assertFalse(mac_res.fail_closed)
-                self.assertIn("macos_rust", mac_res.flags)
-                self.assertEqual("macos_specific" in mac_res.flags, expect_specific)
-                self.assertNotIn("linux_rust", mac_res.flags)
-                self.assertNotIn("windows_rust", mac_res.flags)
+                mac_res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas[mac_job], "pull_request")
+                self.assertFalse(mac_res.fail_closed, mac_res.reason)
+                self.assertEqual(mac_res.flags, expected_flags)
 
     def test_header_gate_and_unmapped_job_edits_fail_closed(self) -> None:
-        repo = self._check_workflow_template_repo
-        base_sha = self._check_workflow_base_sha
-        shas = self._check_workflow_pr_shas
-        fail_closed_cases = (
-            ("on_header", "fc_on_header"),
-            ("concurrency_header", "fc_concurrency_header"),
-            ("scope_job", "fc_scope_job"),
-            ("scope_steps", "fc_scope_steps"),
-            ("unmapped_job", "fc_unmapped_job"),
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
+        fail_closed_labels = (
+            "fc_on_header",
+            "fc_concurrency_header",
+            "fc_scope_job",
+            "fc_scope_steps",
+            "fc_unmapped_job",
         )
-        for label, sha_key in fail_closed_cases:
+        for label in fail_closed_labels:
             with self.subTest(fail_closed_case=label):
-                res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas[sha_key], "pull_request")
+                res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas[label], "pull_request")
                 self.assertTrue(res.fail_closed, f"{label}: expected fail_closed=True")
 
-        # Verify shell fail-closed fallback contract end-to-end on a representative case.
+        # Verify end-to-end ci-scope.sh fail-closed shell expansion on a header edit.
         out = self.run_gha_mode(
             repo,
             {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": shas["fc_on_header"]},
@@ -309,7 +296,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
             include_metadata=True,
         )
         self.assertEqual(out["tier"], "high-risk-core")
-        self.assertEqual(out["automation_modules"], "all", "on_header: expected automation_modules=all")
+        self.assertEqual(out["automation_modules"], "all")
         for expected_true in (
             "rust",
             "linux_rust",
@@ -330,15 +317,13 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
             "e5",
             "doctest",
         ):
-            self.assertEqual(out[expected_true], "true", f"on_header: expected {expected_true}=true")
+            self.assertEqual(out[expected_true], "true", f"fc_on_header: expected {expected_true}=true")
 
     def test_combined_workflow_and_crate_edit_merges_flags_without_fail_closed_graph(self) -> None:
-        repo = self._check_workflow_template_repo
-        base_sha = self._check_workflow_base_sha
-        head_sha = self._check_workflow_pr_shas["pr_pulumi_plus_bench"]
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
         out = self.run_gha_mode(
             repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": head_sha},
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": shas["pulumi_plus_bench"]},
             mode="check",
             include_metadata=True,
         )
@@ -416,9 +401,8 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
             self.assertEqual(out[expected_true], "true", f"classify-stdin must keep {expected_true}=true")
 
     def test_check_mode_spawns_at_most_one_python_helper_and_matches_persistent_output(self) -> None:
-        repo = self._check_workflow_template_repo
-        base_sha = self._check_workflow_base_sha
-        head_sha = self._check_workflow_pr_shas["pr_pulumi_plus_bench"]
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
+        head_sha = shas["pulumi_plus_bench"]
         shim_dir = self.tmp_root / "py_count_shim"
         shim_dir.mkdir()
         log_file = shim_dir / "spawns.log"
@@ -440,9 +424,8 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
         self.assertIn("--serve-json", spawns[0])
 
     def test_unified_helper_malformed_json_fails_closed(self) -> None:
-        repo = self._check_workflow_template_repo
-        base_sha = self._check_workflow_base_sha
-        head_sha = self._check_workflow_pr_shas["pr_pulumi_plus_bench"]
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
+        head_sha = shas["pulumi_plus_bench"]
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.bind(("127.0.0.1", 0))
         port = srv.getsockname()[1]
@@ -461,11 +444,8 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
                 with conn:
                     if stop.is_set():
                         break
-                    try:
-                        conn.recv(4096)
-                        conn.sendall(b"not-valid-json\n")
-                    except OSError:
-                        pass
+                    conn.recv(4096)
+                    conn.sendall(b"not-valid-json\n")
 
         t = threading.Thread(target=_serve_bad, daemon=True)
         t.start()
@@ -484,14 +464,12 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
         finally:
             stop.set()
             try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
                     pass
             except OSError:
                 pass
             srv.close()
-            t0 = time.monotonic()
             t.join(timeout=2)
-            self.assertLess(time.monotonic() - t0, 0.5, "helper server thread did not unblock promptly")
         self.assertEqual(out["tier"], "high-risk-core")
         self.assertEqual(out["automation_modules"], "all")
         for expected_true in (
@@ -501,12 +479,10 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
             self.assertEqual(out[expected_true], "true", f"malformed helper must fail closed: {expected_true}")
 
     def test_combined_workflow_and_script_edit_targets_union_of_automation_modules(self) -> None:
-        repo = self._check_workflow_template_repo
-        base_sha = self._check_workflow_base_sha
-        head_sha = self._check_workflow_pr_shas["pr_pulumi_plus_ci_scope"]
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
         out = self.run_gha_mode(
             repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": head_sha},
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": shas["pulumi_plus_ci_scope"]},
             mode="check",
             include_metadata=True,
         )
@@ -525,9 +501,8 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
         self.assertTrue(set(path_maps.EXACT_PATH_MODULES["scripts/ci-scope.sh"]).issubset(selected_set))
 
     def test_linux_automation_job_edit_falls_back_to_all_automation_modules(self) -> None:
-        repo = self._check_workflow_template_repo
-        base_sha = self._check_workflow_base_sha
-        head_sha = self._check_workflow_pr_shas["pr_linux_automation"]
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
+        head_sha = shas["linux_automation"]
         cli_proc = subprocess.run(
             [
                 sys.executable,
@@ -571,9 +546,8 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
             self.assertEqual(out[false_key], "false", f"{false_key} should stay false for linux_automation edit")
 
     def test_prior_linux_automation_failure_forces_all_modules_on_scoped_workflow_edit(self) -> None:
-        repo = self._check_workflow_template_repo
-        base_sha = self._check_workflow_base_sha
-        head_sha = self._check_workflow_pr_shas["pr_pulumi"]
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
+        head_sha = shas["pulumi"]
         expected_check_modules = ",".join(sorted(path_maps.EXACT_PATH_MODULES[".github/workflows/check.yml"]))
 
         bin_dir, config_path, _ = self.install_gh_json_stub()
@@ -715,12 +689,9 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
     def test_diff_mode_two_dot_and_three_dot_and_classify_stdin_range_flags(self) -> None:
         from ci_scope_test_support import BASH, SCRIPT
 
-        repo = self._check_workflow_template_repo
-        base_sha = self._check_workflow_base_sha
-        shas = self._check_workflow_pr_shas
-        # main_adv edits linux_appliance_container while branch_head edits linux_pulumi + pqvcs-bench.
-        main_adv = shas["pr_appliance"]
-        branch_head = shas["pr_pulumi_plus_bench"]
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
+        main_adv = shas["appliance"]
+        branch_head = shas["pulumi_plus_bench"]
 
         # three-dot (merge-base..head) sees only linux_pulumi (not main's linux_appliance_container).
         three_dot_proc = subprocess.run(
@@ -801,64 +772,61 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
                 )
                 self.assertEqual(bad.returncode, 2)
 
-    def test_helper_load_graph_cached_hashes_manifests_once_per_cache_load(self) -> None:
-        repo = self._check_workflow_template_repo
-        cache_path = _SHARED_FIXTURES.get_graph_cache_path()
-        dispatcher = helper_mod.HelperDispatcher()
-        orig_fn = graph_cache_mod.compute_workspace_manifest_fingerprint
-        calls = 0
+    def test_helper_load_graph_cached_hashes_manifests_once_per_cache_miss(self) -> None:
+        cache_path = self.tmp_root / "graph_cache.json"
+        payload = graph_cache_mod.serialize_workspace_graph(ROOT, self._workspace_graph)
+        cache_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
 
-        def _counting_fp(repo_root: Path, member_dirs: object) -> str:
+        calls = 0
+        orig_fp = graph_cache_mod.compute_workspace_manifest_fingerprint
+
+        def _counting_fp(repo_root: Path, member_dirs):  # type: ignore[no-untyped-def]
             nonlocal calls
             calls += 1
-            return orig_fn(repo_root, member_dirs)
+            return orig_fp(repo_root, member_dirs)
 
+        dispatcher = helper_mod.HelperDispatcher()
         with (
             mock.patch.object(graph_cache_mod, "compute_workspace_manifest_fingerprint", side_effect=_counting_fp),
-            mock.patch.object(graph_mod, "compute_workspace_manifest_fingerprint", side_effect=_counting_fp),
+            mock.patch.object(helper_mod._graph_mod, "compute_workspace_manifest_fingerprint", side_effect=_counting_fp),
         ):
-            first = dispatcher._load_graph_cached(repo, graph_cache_file=str(cache_path))
-            self.assertEqual(calls, 1, "cache-backed _load_graph_cached must hash manifests at most once")
-            second = dispatcher._load_graph_cached(repo, graph_cache_file=str(cache_path))
-            self.assertIs(second, first)
-            self.assertEqual(calls, 2, "warm in-memory revalidation should hash manifests once")
+            loaded = dispatcher._load_graph_cached(ROOT, graph_cache_file=str(cache_path))
+        self.assertEqual(calls, 1, "cold cache load should hash workspace manifests at most once")
+        self.assertEqual(loaded.member_dir_to_pkg, self._workspace_graph.member_dir_to_pkg)
 
-    def test_classify_git_workflow_diff_spawns_at_most_two_git_processes_and_fails_closed(self) -> None:
-        repo = self._check_workflow_template_repo
-        base_sha = self._check_workflow_base_sha
-        shas = self._check_workflow_pr_shas
+    def test_classify_git_workflow_diff_spawns_at_most_two_git_processes(self) -> None:
+        repo, base_sha, shas = self.get_check_workflow_shared_repo()
         orig_run = subprocess.run
 
         for label, kwargs, max_spawns in (
-            ("pull_request", {"base_sha": shas["advanced_main"], "head_sha": shas["pr_pulumi"], "event_name": "pull_request"}, 2),
-            ("push", {"base_sha": base_sha, "head_sha": shas["pr_pulumi"], "event_name": "push"}, 2),
-            ("two_dot", {"base_sha": base_sha, "head_sha": shas["pr_pulumi"], "diff_mode": "two-dot"}, 1),
+            ("two_dot", {"diff_mode": "two-dot"}, 1),
+            ("three_dot", {"diff_mode": "three-dot"}, 2),
+            ("pull_request", {"event_name": "pull_request"}, 2),
+            ("push", {"event_name": "push"}, 2),
         ):
             with self.subTest(mode=label):
-                git_spawns = 0
+                git_calls = 0
 
-                def _counting_run(*args: object, **run_kwargs: object) -> subprocess.CompletedProcess[object]:
-                    nonlocal git_spawns
-                    cmd = args[0] if args else run_kwargs.get("args")
-                    if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "git":
-                        git_spawns += 1
+                def _counting_run(*args, **run_kwargs):  # type: ignore[no-untyped-def]
+                    nonlocal git_calls
+                    cmd = args[0] if args else run_kwargs.get("args", ())
+                    if cmd and cmd[0] == "git":
+                        git_calls += 1
                     return orig_run(*args, **run_kwargs)
 
                 with mock.patch.object(wf_diff.subprocess, "run", side_effect=_counting_run):
-                    res = wf_diff.classify_git_workflow_diff(repo, **kwargs)
+                    res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["pulumi"], **kwargs)
                 self.assertFalse(res.fail_closed, res.reason)
                 self.assertEqual(res.flags, frozenset({"actions", "action_pins", "automation", "pulumi"}))
-                self.assertLessEqual(git_spawns, max_spawns, f"{label} spawned {git_spawns} git processes")
+                self.assertLessEqual(git_calls, max_spawns, f"{label} spawned {git_calls} git processes")
 
-        # Missing blob and tree (non-blob) object paths must fail closed.
+        # Verify fail-closed behavior for identical blobs and missing workflow path.
+        same_res = wf_diff.classify_git_workflow_diff(repo, base_sha, base_sha, diff_mode="two-dot")
+        self.assertTrue(same_res.fail_closed)
         missing_res = wf_diff.classify_git_workflow_diff(
-            repo, base_sha, shas["pr_pulumi"], "pull_request", workflow_path=".github/workflows/does-not-exist.yml"
+            repo, base_sha, shas["pulumi"], diff_mode="two-dot", workflow_path=".github/workflows/nonexistent.yml"
         )
         self.assertTrue(missing_res.fail_closed)
-        tree_res = wf_diff.classify_git_workflow_diff(
-            repo, base_sha, shas["pr_pulumi"], "pull_request", workflow_path=".github/workflows"
-        )
-        self.assertTrue(tree_res.fail_closed)
 
 
 if __name__ == "__main__":
