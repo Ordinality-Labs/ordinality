@@ -345,6 +345,61 @@ if [[ "$stdin_staged" == true || -n "$stdin_base_sha" || -n "$stdin_head_sha" ||
     fi
 fi
 
+_resolve_py_bin() { [[ -n "${CI_SCOPE_PYTHON:-}" && -x "$CI_SCOPE_PYTHON" ]] && printf '%s' "$CI_SCOPE_PYTHON" || command -v python3 2>/dev/null || command -v python 2>/dev/null || true; }
+_helper_state=0; _helper_pid=""; _helper_dir=""; _helper_in_fd=7; _helper_out_fd=8
+_json_esc() { _esc_out="${1//\\/\\\\}"; _esc_out="${_esc_out//\"/\\\"}"; _esc_out="${_esc_out//$'\r'/}"; _esc_out="${_esc_out//$'\t'/\\t}"; _esc_out="${_esc_out//$'\n'/\\n}"; }
+_helper_close() {
+    [[ "$_helper_state" == "1" ]] || return 0
+    exec 7>&- 2>/dev/null || true; [[ "$_helper_out_fd" == "8" ]] && exec 8<&- 2>/dev/null || true
+    [[ -n "$_helper_pid" ]] && { wait "$_helper_pid" 2>/dev/null || true; _helper_pid=""; }
+    [[ -n "$_helper_dir" ]] && { rm -rf "$_helper_dir" 2>/dev/null || true; _helper_dir=""; }
+    _helper_state=0
+}
+_helper_start() {
+    [[ "$_helper_state" == "1" ]] && return 0; [[ "$_helper_state" == "2" ]] && return 1
+    if [[ -n "${CI_SCOPE_HELPER_ADDR:-}" ]]; then
+        local _h_host="${CI_SCOPE_HELPER_ADDR%:*}" _h_port="${CI_SCOPE_HELPER_ADDR##*:}"
+        if [[ -n "$_h_host" && "$_h_port" =~ ^[0-9]+$ ]] && { exec 7<>"/dev/tcp/${_h_host}/${_h_port}"; } 2>/dev/null; then
+            _helper_in_fd=7; _helper_out_fd=7; _helper_state=1; trap _helper_close EXIT; return 0
+        fi
+        _helper_state=2; return 1
+    fi
+    local _h_script="${script_dir}/ci-scope-graph.py"
+    [[ -n "$py_bin" && -f "$_h_script" ]] || { _helper_state=2; return 1; }
+    _helper_dir="$(mktemp -d 2>/dev/null || true)"
+    if [[ -z "$_helper_dir" ]] || ! mkfifo "$_helper_dir/in" "$_helper_dir/out" 2>/dev/null; then
+        [[ -n "$_helper_dir" ]] && rm -rf "$_helper_dir" 2>/dev/null || true; _helper_dir=""; _helper_state=2; return 1
+    fi
+    "$py_bin" "$_h_script" --serve-json <"$_helper_dir/in" >"$_helper_dir/out" 2>/dev/null &
+    _helper_pid=$!
+    if { exec 7>"$_helper_dir/in" 8<"$_helper_dir/out"; } 2>/dev/null; then
+        _helper_in_fd=7; _helper_out_fd=8; _helper_state=1; trap _helper_close EXIT; return 0
+    fi
+    _helper_close; _helper_state=2; return 1
+}
+_parse_helper_json() {
+    local raw="${1%$'\r'}" body key val rest ok_val=""; _helper_kv=""
+    [[ "$raw" == "{"*"}" ]] || return 1; body="${raw:1:${#raw}-2}"
+    while [[ -n "$body" ]]; do
+        if [[ "$body" =~ ^\"([a-z0-9_]+)\":\"([A-Za-z0-9_,-]*)\"(,(.*))?$ ]] || [[ "$body" =~ ^\"([a-z0-9_]+)\":(true|false)(,(.*))?$ ]]; then
+            key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"; rest="${BASH_REMATCH[4]}"
+            [[ -n "${BASH_REMATCH[3]}" && -z "$rest" ]] && return 1
+            if [[ "$key" == "ok" ]]; then ok_val="$val"; else _helper_kv+="${key}=${val}"$'\n'; fi
+            body="$rest"
+        else return 1; fi
+    done
+    [[ "$ok_val" == "true" ]]
+}
+_helper_call() {
+    local req="$1" resp=""
+    _helper_start || return 1
+    [[ -n "${CI_SCOPE_HELPER_TOKEN:-}" ]] && { _json_esc "$CI_SCOPE_HELPER_TOKEN"; req="${req%\}},\"token\":\"${_esc_out}\"}"; }
+    if ! printf '%s\n' "$req" >&"$_helper_in_fd" 2>/dev/null || ! IFS= read -r resp <&"$_helper_out_fd"; then
+        _helper_close; _helper_state=2; return 1
+    fi
+    _parse_helper_json "$resp"
+}
+
 if [[ "$classify_stdin" == true ]]; then
     check_workflow_scoped=false
     if input="$(cat)"; then
@@ -352,25 +407,33 @@ if [[ "$classify_stdin" == true ]]; then
         wf_linux_rust=false; wf_windows_rust=false; wf_macos_rust=false
         wf_flags=()
         if [[ "$mode" == "check" && ( "$stdin_staged" == true || ( -n "$stdin_base_sha" && -n "$stdin_head_sha" ) ) ]] && printf '%s\n' "$input" | tr -d '\r' | grep -Fxq ".github/workflows/check.yml"; then
-            script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-            py_bin="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
-            if [[ -n "$py_bin" && -f "${script_dir}/ci_scope_workflow_diff.py" ]]; then
+            wf_out=""; wf_ok=false
+            if [[ -n "${CI_SCOPE_HELPER_ADDR:-}" ]]; then
+                _json_esc "$PWD"; _j_root="$_esc_out"
                 if [[ "$stdin_staged" == true ]]; then
-                    wf_args=(--repo-root "$PWD" --staged)
+                    _j_idx=""; [[ -n "${GIT_INDEX_FILE:-}" ]] && { _json_esc "$GIT_INDEX_FILE"; _j_idx=",\"git_index_file\":\"${_esc_out}\""; }
+                    _wf_req="{\"op\":\"workflow_diff\",\"repo_root\":\"${_j_root}\",\"staged\":true${_j_idx}}"
                 else
-                    wf_args=(--repo-root "$PWD" --base-sha "$stdin_base_sha" --head-sha "$stdin_head_sha" --diff-mode "$stdin_diff_mode")
+                    _json_esc "$stdin_base_sha"; _j_base="$_esc_out"; _json_esc "$stdin_head_sha"; _j_head="$_esc_out"; _json_esc "$stdin_diff_mode"; _j_dm="$_esc_out"
+                    _wf_req="{\"op\":\"workflow_diff\",\"repo_root\":\"${_j_root}\",\"base_sha\":\"${_j_base}\",\"head_sha\":\"${_j_head}\",\"diff_mode\":\"${_j_dm}\"}"
                 fi
-                if wf_out="$("$py_bin" "${script_dir}/ci_scope_workflow_diff.py" "${wf_args[@]}" 2>/dev/null)"; then
-                    wf_fail_closed=true
-                    while IFS='=' read -r k v; do
-                        v="${v%$'\r'}"
-                        if [[ "$k" == "fail_closed" ]]; then wf_fail_closed="$v"
-                        elif [[ "$v" == "true" && "$k" =~ ^[a-z0-9_]+$ ]]; then wf_flags+=("$k"); fi
-                    done <<< "$wf_out"
-                    if [[ "$wf_fail_closed" == "false" ]]; then
-                        check_workflow_scoped=true
-                        classify_input="$(printf '%s\n' "$input" | tr -d '\r' | grep -Fxv ".github/workflows/check.yml" || true)"
-                    fi
+                _helper_call "$_wf_req" && { wf_out="$_helper_kv"; wf_ok=true; }
+            else
+                script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"; py_bin="$(_resolve_py_bin)"
+                if [[ -n "$py_bin" && -f "${script_dir}/ci_scope_workflow_diff.py" ]]; then
+                    [[ "$stdin_staged" == true ]] && wf_args=(--repo-root "$PWD" --staged) || wf_args=(--repo-root "$PWD" --base-sha "$stdin_base_sha" --head-sha "$stdin_head_sha" --diff-mode "$stdin_diff_mode")
+                    wf_out="$("$py_bin" "${script_dir}/ci_scope_workflow_diff.py" "${wf_args[@]}" 2>/dev/null)" && wf_ok=true
+                fi
+            fi
+            if [[ "$wf_ok" == true ]]; then
+                wf_fail_closed=true
+                while IFS='=' read -r k v; do
+                    [[ -z "$k" ]] && continue; v="${v%$'\r'}"
+                    if [[ "$k" == "fail_closed" ]]; then wf_fail_closed="$v"
+                    elif [[ "$v" == "true" && "$k" =~ ^[a-z0-9_]+$ ]]; then wf_flags+=("$k"); fi
+                done <<< "$wf_out"
+                if [[ "$wf_fail_closed" == "false" ]]; then
+                    check_workflow_scoped=true; classify_input="$(printf '%s\n' "$input" | tr -d '\r' | grep -Fxv ".github/workflows/check.yml" || true)"
                 fi
             fi
         fi
@@ -646,72 +709,6 @@ build_json_array() {
     printf ']'
 }
 
-_helper_state=0; _helper_pid=""; _helper_dir=""; _helper_in_fd=7; _helper_out_fd=8
-_json_esc() {
-    _esc_out="${1//\\/\\\\}"; _esc_out="${_esc_out//\"/\\\"}"
-    _esc_out="${_esc_out//$'\r'/}"; _esc_out="${_esc_out//$'\t'/\\t}"; _esc_out="${_esc_out//$'\n'/\\n}"
-}
-_helper_close() {
-    [[ "$_helper_state" == "1" ]] || return 0
-    exec 7>&- 2>/dev/null || true
-    [[ "$_helper_out_fd" == "8" ]] && exec 8<&- 2>/dev/null || true
-    [[ -n "$_helper_pid" ]] && { wait "$_helper_pid" 2>/dev/null || true; _helper_pid=""; }
-    [[ -n "$_helper_dir" ]] && { rm -rf "$_helper_dir" 2>/dev/null || true; _helper_dir=""; }
-    _helper_state=0
-}
-_helper_start() {
-    [[ "$_helper_state" == "1" ]] && return 0
-    [[ "$_helper_state" == "2" ]] && return 1
-    if [[ -n "${CI_SCOPE_HELPER_ADDR:-}" ]]; then
-        local _h_host="${CI_SCOPE_HELPER_ADDR%:*}" _h_port="${CI_SCOPE_HELPER_ADDR##*:}"
-        if [[ -n "$_h_host" && "$_h_port" =~ ^[0-9]+$ ]] && { exec 7<>"/dev/tcp/${_h_host}/${_h_port}"; } 2>/dev/null; then
-            _helper_in_fd=7; _helper_out_fd=7; _helper_state=1; trap _helper_close EXIT; return 0
-        fi
-        _helper_state=2; return 1
-    fi
-    local _h_script="${script_dir}/ci-scope-graph.py"
-    [[ -n "$py_bin" && -f "$_h_script" ]] || { _helper_state=2; return 1; }
-    _helper_dir="$(mktemp -d 2>/dev/null || true)"
-    if [[ -z "$_helper_dir" ]] || ! mkfifo "$_helper_dir/in" "$_helper_dir/out" 2>/dev/null; then
-        [[ -n "$_helper_dir" ]] && rm -rf "$_helper_dir" 2>/dev/null || true
-        _helper_dir=""; _helper_state=2; return 1
-    fi
-    "$py_bin" "$_h_script" --serve-json <"$_helper_dir/in" >"$_helper_dir/out" 2>/dev/null &
-    _helper_pid=$!
-    if { exec 7>"$_helper_dir/in" 8<"$_helper_dir/out"; } 2>/dev/null; then
-        _helper_in_fd=7; _helper_out_fd=8; _helper_state=1; trap _helper_close EXIT; return 0
-    fi
-    _helper_close; _helper_state=2; return 1
-}
-_parse_helper_json() {
-    local raw="${1%$'\r'}" body key val rest ok_val=""
-    _helper_kv=""
-    [[ "$raw" == "{"*"}" ]] || return 1
-    body="${raw:1:${#raw}-2}"
-    while [[ -n "$body" ]]; do
-        if [[ "$body" =~ ^\"([a-z0-9_]+)\":\"([A-Za-z0-9_,-]*)\"(,(.*))?$ ]] || [[ "$body" =~ ^\"([a-z0-9_]+)\":(true|false)(,(.*))?$ ]]; then
-            key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"; rest="${BASH_REMATCH[4]}"
-            [[ -n "${BASH_REMATCH[3]}" && -z "$rest" ]] && return 1
-            if [[ "$key" == "ok" ]]; then ok_val="$val"; else _helper_kv+="${key}=${val}"$'\n'; fi
-            body="$rest"
-        else
-            return 1
-        fi
-    done
-    [[ "$ok_val" == "true" ]]
-}
-_helper_call() {
-    local req="$1" resp=""
-    _helper_start || return 1
-    if [[ -n "${CI_SCOPE_HELPER_TOKEN:-}" ]]; then
-        _json_esc "$CI_SCOPE_HELPER_TOKEN"; req="${req%\}},\"token\":\"${_esc_out}\"}"
-    fi
-    if ! printf '%s\n' "$req" >&"$_helper_in_fd" 2>/dev/null || ! IFS= read -r resp <&"$_helper_out_fd"; then
-        _helper_close; _helper_state=2; return 1
-    fi
-    _parse_helper_json "$resp"
-}
-
 set_fail_closed_scope_defaults
 changed=""
 diff_resolved=false
@@ -811,7 +808,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
     fi
 
     script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-    py_bin="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
+    py_bin="$(_resolve_py_bin)"
     check_workflow_scoped=false; check_workflow_changed=false; wf_scope_automation_all=false
     if [[ "$diff_resolved" != true ]]; then
         set_fail_closed_scope_defaults
@@ -873,7 +870,7 @@ fi
 
 if [[ "$mode" == "check" ]]; then
     script_dir="${script_dir:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)}"
-    py_bin="${py_bin:-$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)}"
+    py_bin="${py_bin:-$(_resolve_py_bin)}"
     check_workflow_scoped="${check_workflow_scoped:-false}"; check_workflow_changed="${check_workflow_changed:-false}"; wf_scope_automation_all="${wf_scope_automation_all:-false}"
     if [[ "$automation" != "true" ]]; then
         automation_modules=""
