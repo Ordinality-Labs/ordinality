@@ -169,6 +169,13 @@ impl Hist {
         Self::new_with_hist_signer(root, hash, profile, HistSigner::from(device))
     }
 
+    /// Opens an already-initialized repository in `root` under a write lock with `device`.
+    pub fn open_with_signer(root: &Path, profile: Profile, device: Signer) -> Self {
+        let repo = Repo::open(root, LockMode::Write).unwrap();
+        debug_assert_eq!(repo.config().profile, profile);
+        Self::from_repo(root.to_path_buf(), repo, profile, HistSigner::from(device))
+    }
+
     fn new_with_hist_signer(
         root: &Path,
         hash: HashAlgorithm,
@@ -178,9 +185,13 @@ impl Hist {
         let template = hist_template(hash, profile);
         copy_dir_linking_objects(&template.ord().work().join(".ord"), &root.join(".ord"));
         let repo = Repo::open(root, LockMode::Write).unwrap();
+        Self::from_repo(root.to_path_buf(), repo, profile, device)
+    }
+
+    fn from_repo(root: PathBuf, repo: Repo, profile: Profile, device: HistSigner) -> Self {
         let (idx, _) = OpIndex::open(&repo).unwrap();
         Self {
-            root: root.to_path_buf(),
+            root,
             repo: Some(repo),
             idx: Some(idx),
             device,
@@ -205,16 +216,9 @@ impl Hist {
     /// [`Hist::for_ord`] with explicit hash algorithm and profile.
     pub fn with_ord(ord: &OrdHarness, hash: HashAlgorithm, profile: Profile) -> Self {
         let repo = Repo::init(&ord.work(), hash, profile).unwrap();
-        let (idx, _) = OpIndex::open(&repo).unwrap();
         let keys = KeyStore::file(ord.key_dir());
         let device = HistSigner::from(device_signer(&repo, &keys, &mut Vec::new()).unwrap());
-        Self {
-            root: ord.work(),
-            repo: Some(repo),
-            idx: Some(idx),
-            device,
-            profile,
-        }
+        Self::from_repo(ord.work(), repo, profile, device)
     }
 
     /// Opens an existing repository in `ord.work()` under a write lock with
@@ -222,16 +226,9 @@ impl Hist {
     pub fn open_ord(ord: &OrdHarness) -> Self {
         let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
         let profile = repo.config().profile;
-        let (idx, _) = OpIndex::open(&repo).unwrap();
         let keys = KeyStore::file(ord.key_dir());
         let device = HistSigner::from(device_signer(&repo, &keys, &mut Vec::new()).unwrap());
-        Self {
-            root: ord.work(),
-            repo: Some(repo),
-            idx: Some(idx),
-            device,
-            profile,
-        }
+        Self::from_repo(ord.work(), repo, profile, device)
     }
 
     pub fn repo(&self) -> &Repo {
@@ -600,7 +597,10 @@ impl Hist {
     /// A git import or export Operation naming this sync record.
     pub fn git_sync(&mut self, t: u64, sync: &GitSyncRecord) -> ObjectId {
         let view = self.view();
-        let sync_id = self.put(sync);
+        let sync_id = self
+            .repo()
+            .with_store_batch(|batch| Ok(Self::put_in(batch, sync)))
+            .unwrap();
         self.record(None, t, &view, &[sync_id], None).unwrap()
     }
 

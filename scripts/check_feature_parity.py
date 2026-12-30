@@ -3,13 +3,13 @@
 
 Performs two checks across workspace members:
 1. Internal feature forwarding (`cargo metadata`): fails when any workspace crate
-   disables default features on a normal/build/dev internal workspace dependency
-   that defines a `default` feature without explicitly enabling `default` on the
-   dependency or (for normal/build deps) forwarding `<dep>/default` (or
+   disables default features on an internal workspace dependency that defines a
+   `default` feature without explicitly enabling `default` on the dependency or
+   (for normal/build dependencies) forwarding `<dep>/default` (or
    `<dep>?/default`) from its own `[features] default` table. Dev-only workspace
    crates (referenced only via `kind == "dev"` and defining no `default` feature)
-   are exempt on their normal dependencies so they never re-enable default
-   features during `--no-default-features` test builds.
+   are exempted on their normal dependencies so `--no-default-features` test
+   builds stay isolated.
 2. External target feature parity (`cargo tree --locked -e no-build`): compares
    resolved target dependency features for `--workspace` against every
    single-package build (`-p <member>`). When a single-package build resolves an
@@ -71,8 +71,8 @@ class UnforwardedInternalDefault:
         if self.kind == "dev":
             return (
                 f"{self.member}: internal dev-dependency `{self.dependency}`{alias} disables "
-                f"default features without enabling `default` (Cargo cannot forward features "
-                f"to dev-dependencies)"
+                f"default features without enabling `features = [\"default\"]` "
+                f"(Cargo cannot forward `[features] default` to dev-dependencies)"
             )
         return (
             f"{self.member}: internal dependency `{self.dependency}`{alias} disables "
@@ -133,27 +133,28 @@ def find_unforwarded_internal_defaults(
     else:
         target_members = sorted(workspace_by_name)
 
-    referenced_kinds: dict[str, set[str | None]] = {}
+    referenced_as_dev: set[str] = set()
+    referenced_as_non_dev: set[str] = set()
     for pkg in workspace_by_name.values():
-        pkg_deps = pkg.get("dependencies")
-        if not isinstance(pkg_deps, list):
+        raw_deps = pkg.get("dependencies")
+        if not isinstance(raw_deps, list):
             continue
-        for dep in pkg_deps:
+        for dep in raw_deps:
             if not isinstance(dep, dict) or dep.get("source") is not None:
                 continue
             dep_name = dep.get("name")
-            if isinstance(dep_name, str) and dep_name in workspace_by_name:
-                raw_kind = dep.get("kind")
-                dep_kind = raw_kind if isinstance(raw_kind, str) else None
-                referenced_kinds.setdefault(dep_name, set()).add(dep_kind)
+            if not isinstance(dep_name, str) or dep_name not in workspace_by_name:
+                continue
+            if dep.get("kind") == "dev":
+                referenced_as_dev.add(dep_name)
+            else:
+                referenced_as_non_dev.add(dep_name)
 
-    dev_only_crates: set[str] = set()
-    for name, pkg in workspace_by_name.items():
-        if referenced_kinds.get(name) != {"dev"}:
-            continue
-        pkg_features = pkg.get("features")
-        if not isinstance(pkg_features, dict) or "default" not in pkg_features:
-            dev_only_crates.add(name)
+    dev_only_workspace_crates: set[str] = set()
+    for crate_name in referenced_as_dev - referenced_as_non_dev:
+        crate_features = workspace_by_name[crate_name].get("features")
+        if not (isinstance(crate_features, dict) and "default" in crate_features):
+            dev_only_workspace_crates.add(crate_name)
 
     violations: list[UnforwardedInternalDefault] = []
     for member in target_members:
@@ -168,13 +169,13 @@ def find_unforwarded_internal_defaults(
         raw_deps = pkg.get("dependencies")
         if not isinstance(raw_deps, list):
             continue
-        seen: set[tuple[str, str]] = set()
+        seen: set[tuple[str, str, str | None]] = set()
         for dep in raw_deps:
             if not isinstance(dep, dict):
                 continue
             raw_kind = dep.get("kind")
             dep_kind = raw_kind if isinstance(raw_kind, str) else None
-            if member in dev_only_crates and dep_kind is None:
+            if member in dev_only_workspace_crates and dep_kind is None:
                 continue
             if dep.get("uses_default_features", True):
                 continue
@@ -192,10 +193,10 @@ def find_unforwarded_internal_defaults(
                 continue
             rename = dep.get("rename")
             dep_key = rename if isinstance(rename, str) and rename else dep_name
-            if (dep_name, dep_key) in seen:
+            if (dep_name, dep_key, dep_kind) in seen:
                 continue
-            seen.add((dep_name, dep_key))
-            if not _default_forwards_dep_default(features, dep_key):
+            seen.add((dep_name, dep_key, dep_kind))
+            if dep_kind == "dev" or not _default_forwards_dep_default(features, dep_key):
                 violations.append(
                     UnforwardedInternalDefault(
                         member=member,

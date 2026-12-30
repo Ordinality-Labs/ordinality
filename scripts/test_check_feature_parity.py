@@ -243,78 +243,13 @@ class CheckFeatureParityTests(unittest.TestCase):
                             "source": None,
                             "kind": "dev",
                             "uses_default_features": False,
-                            "features": ["default"],
+                            "features": [],
                         }
                     ],
                 },
-            ],
-        }
-        violations = CHECKER.find_unforwarded_internal_defaults(metadata)
-        self.assertEqual(
-            violations,
-            [
-                CHECKER.UnforwardedInternalDefault(
-                    member="pqvcs-new-crate",
-                    dependency="pqvcs-kernel",
-                    dep_key="pqvcs-kernel",
-                )
-            ],
-        )
-        self.assertIn("pqvcs-new-crate", violations[0].format_error())
-        self.assertIn("pqvcs-kernel/default", violations[0].format_error())
-
-    def test_find_unforwarded_internal_defaults_rejects_internal_dev_dependency_split(self) -> None:
-        metadata = {
-            "workspace_members": [
-                "path+file:///repo/crates/pqvcs-kernel#0.1.0",
-                "path+file:///repo/crates/pqvcs-support-with-default#0.1.0",
-                "path+file:///repo/crates/pqvcs-support-no-default#0.1.0",
-                "path+file:///repo/crates/pqvcs-consumer-bad#0.1.0",
-                "path+file:///repo/crates/pqvcs-consumer-explicit#0.1.0",
-            ],
-            "packages": [
                 {
-                    "id": "path+file:///repo/crates/pqvcs-kernel#0.1.0",
-                    "name": "pqvcs-kernel",
-                    "features": {"default": ["mldsa-context"], "mldsa-context": []},
-                    "dependencies": [],
-                },
-                {
-                    "id": "path+file:///repo/crates/pqvcs-support-with-default#0.1.0",
-                    "name": "pqvcs-support-with-default",
-                    "features": {"default": ["mldsa-context"], "mldsa-context": []},
-                    "dependencies": [],
-                },
-                {
-                    "id": "path+file:///repo/crates/pqvcs-support-no-default#0.1.0",
-                    "name": "pqvcs-support-no-default",
-                    "features": {},
-                    "dependencies": [],
-                },
-                {
-                    "id": "path+file:///repo/crates/pqvcs-consumer-bad#0.1.0",
-                    "name": "pqvcs-consumer-bad",
-                    "features": {},
-                    "dependencies": [
-                        {
-                            "name": "pqvcs-support-with-default",
-                            "source": None,
-                            "kind": "dev",
-                            "uses_default_features": False,
-                            "features": [],
-                        },
-                        {
-                            "name": "pqvcs-support-no-default",
-                            "source": None,
-                            "kind": "dev",
-                            "uses_default_features": False,
-                            "features": [],
-                        },
-                    ],
-                },
-                {
-                    "id": "path+file:///repo/crates/pqvcs-consumer-explicit#0.1.0",
-                    "name": "pqvcs-consumer-explicit",
+                    "id": "path+file:///repo/crates/pqvcs-dev-explicit#0.1.0",
+                    "name": "pqvcs-dev-explicit",
                     "features": {},
                     "dependencies": [
                         {
@@ -328,41 +263,53 @@ class CheckFeatureParityTests(unittest.TestCase):
                 },
             ],
         }
+        metadata["workspace_members"].append(
+            "path+file:///repo/crates/pqvcs-dev-explicit#0.1.0"
+        )
         violations = CHECKER.find_unforwarded_internal_defaults(metadata)
         self.assertEqual(
             violations,
             [
                 CHECKER.UnforwardedInternalDefault(
-                    member="pqvcs-consumer-bad",
-                    dependency="pqvcs-support-with-default",
-                    dep_key="pqvcs-support-with-default",
+                    member="pqvcs-dev-only",
+                    dependency="pqvcs-kernel",
+                    dep_key="pqvcs-kernel",
                     kind="dev",
-                )
+                ),
+                CHECKER.UnforwardedInternalDefault(
+                    member="pqvcs-new-crate",
+                    dependency="pqvcs-kernel",
+                    dep_key="pqvcs-kernel",
+                ),
             ],
         )
-        self.assertIn("pqvcs-consumer-bad", violations[0].format_error())
-        self.assertIn("pqvcs-support-with-default", violations[0].format_error())
+        self.assertIn("pqvcs-dev-only", violations[0].format_error())
         self.assertIn("dev-dependency", violations[0].format_error())
+        self.assertIn("pqvcs-kernel", violations[0].format_error())
+        self.assertIn("pqvcs-new-crate", violations[1].format_error())
+        self.assertIn("pqvcs-kernel/default", violations[1].format_error())
 
-    def test_find_unforwarded_internal_defaults_exempts_dev_only_crate_without_default(self) -> None:
+    def test_find_unforwarded_internal_defaults_exempts_dev_only_crates_without_default(
+        self,
+    ) -> None:
         metadata = {
             "workspace_members": [
-                "path+file:///repo/crates/pqvcs-kernel#0.1.0",
-                "path+file:///repo/crates/pqvcs-dev-support#0.1.0",
-                "path+file:///repo/crates/pqvcs-dev-support-with-default#0.1.0",
-                "path+file:///repo/crates/pqvcs-mixed-support#0.1.0",
-                "path+file:///repo/crates/pqvcs-consumer#0.1.0",
+                "id-kernel",
+                "id-consumer",
+                "id-support-no-default",
+                "id-support-with-default",
+                "id-shared-no-default",
             ],
             "packages": [
                 {
-                    "id": "path+file:///repo/crates/pqvcs-kernel#0.1.0",
+                    "id": "id-kernel",
                     "name": "pqvcs-kernel",
                     "features": {"default": ["mldsa-context"], "mldsa-context": []},
                     "dependencies": [],
                 },
                 {
-                    "id": "path+file:///repo/crates/pqvcs-dev-support#0.1.0",
-                    "name": "pqvcs-dev-support",
+                    "id": "id-support-no-default",
+                    "name": "pqvcs-kernel-test-support",
                     "features": {},
                     "dependencies": [
                         {
@@ -375,8 +322,8 @@ class CheckFeatureParityTests(unittest.TestCase):
                     ],
                 },
                 {
-                    "id": "path+file:///repo/crates/pqvcs-dev-support-with-default#0.1.0",
-                    "name": "pqvcs-dev-support-with-default",
+                    "id": "id-support-with-default",
+                    "name": "pqvcs-bad-test-support",
                     "features": {"default": []},
                     "dependencies": [
                         {
@@ -389,8 +336,8 @@ class CheckFeatureParityTests(unittest.TestCase):
                     ],
                 },
                 {
-                    "id": "path+file:///repo/crates/pqvcs-mixed-support#0.1.0",
-                    "name": "pqvcs-mixed-support",
+                    "id": "id-shared-no-default",
+                    "name": "pqvcs-shared-helper",
                     "features": {},
                     "dependencies": [
                         {
@@ -403,35 +350,35 @@ class CheckFeatureParityTests(unittest.TestCase):
                     ],
                 },
                 {
-                    "id": "path+file:///repo/crates/pqvcs-consumer#0.1.0",
-                    "name": "pqvcs-consumer",
+                    "id": "id-consumer",
+                    "name": "pqvcs-cli",
                     "features": {},
                     "dependencies": [
                         {
-                            "name": "pqvcs-dev-support",
+                            "name": "pqvcs-kernel-test-support",
                             "source": None,
                             "kind": "dev",
                             "uses_default_features": True,
                             "features": [],
                         },
                         {
-                            "name": "pqvcs-dev-support-with-default",
+                            "name": "pqvcs-bad-test-support",
+                            "source": None,
+                            "kind": "dev",
+                            "uses_default_features": False,
+                            "features": [],
+                        },
+                        {
+                            "name": "pqvcs-shared-helper",
                             "source": None,
                             "kind": "dev",
                             "uses_default_features": True,
                             "features": [],
                         },
                         {
-                            "name": "pqvcs-mixed-support",
+                            "name": "pqvcs-shared-helper",
                             "source": None,
                             "kind": None,
-                            "uses_default_features": True,
-                            "features": [],
-                        },
-                        {
-                            "name": "pqvcs-mixed-support",
-                            "source": None,
-                            "kind": "dev",
                             "uses_default_features": True,
                             "features": [],
                         },
@@ -444,20 +391,28 @@ class CheckFeatureParityTests(unittest.TestCase):
             violations,
             [
                 CHECKER.UnforwardedInternalDefault(
-                    member="pqvcs-dev-support-with-default",
+                    member="pqvcs-bad-test-support",
                     dependency="pqvcs-kernel",
                     dep_key="pqvcs-kernel",
                 ),
                 CHECKER.UnforwardedInternalDefault(
-                    member="pqvcs-mixed-support",
+                    member="pqvcs-cli",
+                    dependency="pqvcs-bad-test-support",
+                    dep_key="pqvcs-bad-test-support",
+                    kind="dev",
+                ),
+                CHECKER.UnforwardedInternalDefault(
+                    member="pqvcs-shared-helper",
                     dependency="pqvcs-kernel",
                     dep_key="pqvcs-kernel",
                 ),
             ],
         )
-        # Filtering to the dev-only crate alone still preserves the workspace-wide exemption.
+        # Filtering to the dev-only crate still recognizes it as dev-only from workspace metadata.
         self.assertEqual(
-            CHECKER.find_unforwarded_internal_defaults(metadata, packages=["pqvcs-dev-support"]),
+            CHECKER.find_unforwarded_internal_defaults(
+                metadata, packages=["pqvcs-kernel-test-support"]
+            ),
             [],
         )
 
