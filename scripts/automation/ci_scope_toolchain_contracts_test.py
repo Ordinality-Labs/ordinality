@@ -139,7 +139,6 @@ class CiScopeToolchainContractsMixin:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         for job_name in (
             "linux_shard",
-            "linux_refusals",
             "linux_e5",
             "windows_shard",
             "windows_secondary_fault_shard",

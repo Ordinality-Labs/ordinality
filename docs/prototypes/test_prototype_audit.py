@@ -271,12 +271,12 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertAlmostEqual(contrast_ratio("#991B1B", "#FEF2F2"), 7.60, places=2)
         checked_pairs = {(pair["fg"], pair["bg"]) for pair in report["pairs"]}
         for required_pair in (
-            ("--reverted-fg", "--reverted-bg"),
-            ("--reverted-num", "--reverted-bg"),
-            ("--reverted-label", "--canvas"),
-            ("--reverted-dot-stroke", "--reverted-dot-bg"),
-            ("--reverted-dot-stroke", "--canvas"),
-            ("--reverted-dot-mark", "--reverted-dot-bg"),
+            ("--control-border", "--surface"),
+            ("--control-border", "--panel"),
+            ("--control-border", "--canvas"),
+            ("--reverted-fg", "--reverted-bg"), ("--reverted-num", "--reverted-bg"),
+            ("--reverted-label", "--canvas"), ("--reverted-dot-stroke", "--reverted-dot-bg"),
+            ("--reverted-dot-stroke", "--canvas"), ("--reverted-dot-mark", "--reverted-dot-bg"),
         ):
             self.assertIn(required_pair, checked_pairs)
 
@@ -744,9 +744,10 @@ class PrototypeAuditTest(unittest.TestCase):
         good_styles = (
             ".code-line-picker { min-width: var(--target-size-min); min-height: var(--target-size-min); }\n"
             ".json-field-btn { min-height: var(--target-size-min); }\n"
+            ".meta-value-btn { min-width: var(--target-size-min); min-height: var(--target-size-min); }\n"
+            ".meta-link { min-width: var(--target-size-min); min-height: var(--target-size-min); }\n"
         )
-        token_errors = audit_target_size_rules(bad_tokens, good_styles)
-        joined_token_errors = "\n".join(token_errors)
+        joined_token_errors = "\n".join(audit_target_size_rules(bad_tokens, good_styles))
         self.assertIn("--target-size-min", joined_token_errors)
         self.assertIn("20px", joined_token_errors)
 
@@ -754,15 +755,14 @@ class PrototypeAuditTest(unittest.TestCase):
         shrunk_styles = (
             ".code-line-picker { min-width: 18px; min-height: 20px; }\n"
             ".json-field-btn { min-height: 21px; }\n"
+            ".meta-value-btn { min-width: 24px; min-height: 18px; }\n"
+            ".meta-link { min-width: 24px; min-height: 18px; }\n"
         )
         style_errors = audit_target_size_rules(good_tokens, shrunk_styles)
-        self.assertEqual(len(style_errors), 3, style_errors)
+        self.assertEqual(len(style_errors), 5, style_errors)
         joined_style_errors = "\n".join(style_errors)
-        self.assertIn(".code-line-picker", joined_style_errors)
-        self.assertIn("18px", joined_style_errors)
-        self.assertIn("20px", joined_style_errors)
-        self.assertIn(".json-field-btn", joined_style_errors)
-        self.assertIn("21px", joined_style_errors)
+        for token in (".code-line-picker", "18px", "20px", ".json-field-btn", "21px", ".meta-value-btn", ".meta-link"):
+            self.assertIn(token, joined_style_errors)
 
         span_js = (
             'pickerHtml = \'<span class="code-line-picker">\' + '

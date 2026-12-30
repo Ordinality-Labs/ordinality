@@ -108,6 +108,10 @@ const CORE_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[
         "tests cross-device bundle trust/untrusted verification with independent device keystores",
     ),
     (
+        "cli_bundle_v2.rs",
+        "tests cross-device bundle v2 trust, tag signer revocation, and multi-ref import with independent device keystores",
+    ),
+    (
         "cli_doctor_keystore.rs",
         "mutates/corrupts device keystore directory to verify `doctor` checks",
     ),

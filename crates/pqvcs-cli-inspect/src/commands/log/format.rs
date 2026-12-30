@@ -591,7 +591,7 @@ const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
 
 /// The decoded [`DelegationRecord`] in `.ord/runs/<run>/delegation`, only if
 /// its Entry_ID is `named`, the Delegation the Operation says it ran under.
-fn read_delegation_record(repo: &Repo, run: &[u8], named: &[u8]) -> Option<DelegationRecord> {
+pub(crate) fn read_delegation(repo: &Repo, run: &[u8], named: &[u8]) -> Option<DelegationRecord> {
     let run: [u8; 16] = run.try_into().ok()?;
     let BoundedFile::Bytes(bytes) = regular_file::read_bounded_following_symlinks(
         &delegation_path(repo, &run),
@@ -614,7 +614,7 @@ fn read_delegation_record(repo: &Repo, run: &[u8], named: &[u8]) -> Option<Deleg
 /// The workload ID in `.ord/runs/<run>/delegation`, only if its Entry_ID is
 /// `named`, the Delegation the Operation says it ran under.
 pub(crate) fn read_workload(repo: &Repo, run: &[u8], named: &[u8]) -> Option<Vec<u8>> {
-    Some(read_delegation_record(repo, run, named)?.workload)
+    Some(read_delegation(repo, run, named)?.workload)
 }
 
 #[cfg(test)]

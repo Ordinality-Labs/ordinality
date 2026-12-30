@@ -1099,12 +1099,11 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
     // (inputs, (min_created, max_created), signer: Some(true) agent only, Some(false) device only)
     let (inputs, (min_created, max_created), agent) = match t {
         op_type::INIT => (0, (1, Some(1)), Some(false)),
-        op_type::SNAPSHOT
-        | op_type::RESTORE
-        | op_type::RESCUE
-        | op_type::GIT_IMPORT
-        | op_type::GIT_EXPORT
-        | op_type::SWITCH => (1, (1, Some(1)), None),
+        op_type::RESTORE | op_type::RESCUE | op_type::GIT_IMPORT | op_type::GIT_EXPORT => {
+            (1, (1, Some(1)), None)
+        }
+        op_type::SNAPSHOT => (1, (1, None), None),
+        op_type::SWITCH => (1, (0, None), None),
         op_type::SAVE => (1, (2, None), None),
         op_type::STASH_PUSH => (1, (2, Some(2)), None),
         op_type::UNDO | op_type::OP_RESTORE | op_type::STASH_DROP => (2, (0, Some(0)), None),
