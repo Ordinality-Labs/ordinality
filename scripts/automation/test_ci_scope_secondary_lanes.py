@@ -210,30 +210,29 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         )
         for expected in (
             "name: check (windows E5)",
-            "needs: [scope, windows_build, windows_pr_core_build]",
-            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && (needs.windows_pr_core_build.result == 'success' || needs.windows_pr_core_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')\"",
+            "needs: [scope, windows_build]",
+            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')\"",
             "name: windows-nextest-archive",
-            "name: windows-pr-core-e5-archive",
-            "if: needs.windows_build.result == 'success' || needs.windows_pr_core_build.result == 'success'",
+            "if: needs.windows_build.result == 'success'",
             "name: windows-e5-test-adapter",
-            "name: windows-pr-core-e5-test-adapter",
             "PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\\adapter\\pqvcs-e5-test-adapter.exe",
             'run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\\windows-nextest-archive.tar.zst"',
-            "      - name: Run Windows E5 checks (PR core archive)\n"
-            "        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result == 'success'\n"
-            "        shell: pwsh\n"
-            "        env:\n"
-            "          PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\\adapter\\pqvcs-e5-test-adapter.exe\n"
-            '        run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-e5-archive.tar.zst"',
             "key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-",
             "      - name: Run Windows E5 checks (standalone)\n"
-            "        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success'\n"
+            "        if: needs.windows_build.result != 'success'\n"
             "        shell: pwsh\n"
             '        run: ./scripts/check.ps1 -CiLane E5 -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
         ):
             self.assertIn(expected, windows_e5)
-        self.assertNotIn("rust-target-E5-", windows_e5)
-        self.assertNotIn("- name: Save target cache", windows_e5)
+        for forbidden in (
+            "windows_pr_core_build",
+            "windows-pr-core-e5-archive",
+            "windows-pr-core-e5-test-adapter",
+            "Run Windows E5 checks (PR core archive)",
+            "rust-target-E5-",
+            "- name: Save target cache",
+        ):
+            self.assertNotIn(forbidden, windows_e5)
         for removed_job in (
             "windows_fault_build",
             "windows_fault",
