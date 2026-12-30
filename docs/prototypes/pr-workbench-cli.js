@@ -48,7 +48,7 @@
   }
 
   function extractPrNumber(args) {
-    var valueFlags = { '--forge': true, '--proof': true, '--body': true, '--path': true, '--line': true, '--title': true };
+    var valueFlags = { '--forge': true, '--proof': true, '--body': true, '-b': true, '--path': true, '--line': true, '--title': true, '--thread': true };
     for (var i = 0; i < args.length; i += 1) {
       var tok = args[i];
       if (valueFlags[tok]) {
@@ -109,6 +109,10 @@
       ctx.announce(msg);
     }
 
+    function emitPr(fullCmd, sub, payload) {
+      ctx.setOutput(fullCmd, global.OrdCliEnvelope.buildPr(sub, payload, { pretty: true }));
+    }
+
     function executeCommand(rawCmd) {
       var trimmed = String(rawCmd || '').trim().replace(/^\$\s*/, '');
       if (!trimmed) return;
@@ -130,7 +134,7 @@
           return;
         }
         var rPr = resolved.pr;
-        ctx.setOutput(fullCmd, {
+        ctx.setOutput(fullCmd, global.OrdCliEnvelope.buildRehearsePr({
           forge: resolved.forge.id,
           repo: resolved.forge.repo,
           number: rPr.number,
@@ -139,16 +143,8 @@
           conflicts: rPr.rehearsal.conflicts,
           objects_written: rPr.rehearsal.objectsWritten,
           summary: rPr.rehearsal.summary
-        });
-        ctx.announce(
-          'Rehearsed ' +
-            resolved.forge.itemTerm +
-            ' ' +
-            resolved.forge.itemPrefix +
-            rPr.number +
-            ': ' +
-            rPr.rehearsal.summary
-        );
+        }, { pretty: true }));
+        ctx.announce('Rehearsed ' + resolved.forge.itemTerm + ' ' + resolved.forge.itemPrefix + rPr.number + ': ' + rPr.rehearsal.summary);
         return;
       }
 
@@ -167,19 +163,13 @@
       var pr = target.pr;
 
       if (sub === 'list') {
-        ctx.setOutput(fullCmd, {
+        emitPr(fullCmd, 'list', {
           forge: forge.id,
           cli: forge.cli,
           repo: forge.repo,
           count: forge.items.length,
           requests: forge.items.map(function (it) {
-            return {
-              number: it.number,
-              branch: it.branch,
-              base: it.base,
-              stack: it.stackLabel,
-              proof_verified: it.proofVerified
-            };
+            return { number: it.number, branch: it.branch, base: it.base, stack: it.stackLabel, proof_verified: it.proofVerified };
           })
         });
         ctx.announce('Listed ' + forge.items.length + ' requests for ' + forge.repo + ' (' + forge.label + ').');
@@ -191,11 +181,8 @@
         var useStack = hasFlag(args, '--stack');
         var useDraft = hasFlag(args, '--draft');
         var useProof = hasFlag(args, '--attach-proof') || Boolean(readFlagValue(args, '--proof'));
-        var proofPath =
-          readFlagValue(args, '--proof') ||
-          (activePr && activePr.proofPath) ||
-          ctx.getDefaultProof(forge).path;
-        ctx.setOutput(fullCmd, {
+        var proofPath = readFlagValue(args, '--proof') || (activePr && activePr.proofPath) || ctx.getDefaultProof(forge).path;
+        emitPr(fullCmd, 'create', {
           forge: forge.id,
           cli: forge.cli,
           repo: forge.repo,
@@ -210,7 +197,7 @@
       }
 
       if (sub === 'check') {
-        ctx.setOutput(fullCmd, {
+        emitPr(fullCmd, 'check', {
           repo: forge.repo,
           stack_size: forge.items.length,
           read_only: true,
@@ -229,7 +216,7 @@
       }
 
       if (sub === 'sync') {
-        ctx.setOutput(fullCmd, {
+        emitPr(fullCmd, 'sync', {
           forge: forge.id,
           repo: forge.repo,
           base: repo.branch,
@@ -243,19 +230,12 @@
 
       if (sub === 'status') {
         var statusPr = pr || forge.items[0];
-        ctx.setOutput(fullCmd, {
+        emitPr(fullCmd, 'status', {
           forge: forge.id,
           repo: forge.repo,
           current_branch: repo.branch,
-          active_request: {
-            number: statusPr.number,
-            branch: statusPr.branch,
-            state: statusPr.state,
-            review_state: statusPr.reviewState
-          },
-          open_count: forge.items.filter(function (it) {
-            return it.state !== 'closed' && it.state !== 'merged';
-          }).length
+          active_request: { number: statusPr.number, branch: statusPr.branch, state: statusPr.state, review_state: statusPr.reviewState },
+          open_count: forge.items.filter(function (it) { return it.state !== 'closed' && it.state !== 'merged'; }).length
         });
         ctx.announce('Loaded PR status for ' + forge.repo + '.');
         return;
@@ -267,7 +247,7 @@
       }
 
       if (sub === 'view') {
-        ctx.setOutput(fullCmd, {
+        emitPr(fullCmd, 'view', {
           forge: forge.id,
           repo: forge.repo,
           number: pr.number,
@@ -283,12 +263,7 @@
       }
 
       if (sub === 'checks') {
-        ctx.setOutput(fullCmd, {
-          forge: forge.id,
-          repo: forge.repo,
-          number: pr.number,
-          checks: pr.checks || []
-        });
+        emitPr(fullCmd, 'checks', { forge: forge.id, repo: forge.repo, number: pr.number, checks: pr.checks || [] });
         ctx.announce('Loaded CI checks for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
         return;
       }
@@ -301,7 +276,7 @@
         var visibleComments = unresolvedFlag
           ? allComments.filter(function (c) { return !c.resolved; })
           : allComments;
-        ctx.setOutput(fullCmd, {
+        emitPr(fullCmd, 'comments', {
           forge: forge.id,
           repo: forge.repo,
           number: pr.number,
@@ -309,18 +284,7 @@
           count: visibleComments.length,
           comments: visibleComments
         });
-        ctx.announce(
-          'Loaded ' +
-            visibleComments.length +
-            ' review comment' +
-            (visibleComments.length === 1 ? '' : 's') +
-            ' for ' +
-            forge.itemTerm +
-            ' ' +
-            forge.itemPrefix +
-            pr.number +
-            '.'
-        );
+        ctx.announce('Loaded ' + visibleComments.length + ' review comment' + (visibleComments.length === 1 ? '' : 's') + ' for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
         return;
       }
 
@@ -330,44 +294,121 @@
         var lineArg = readFlagValue(args, '--line');
         if (hasFlag(args, '--approve')) {
           pr.reviewState = 'approved';
-          ctx.setOutput(fullCmd, {
-            forge: forge.id,
-            action: 'approve',
-            number: pr.number,
-            review_state: 'approved',
-            proof_verified: pr.proofVerified
-          });
+          emitPr(fullCmd, 'review', { forge: forge.id, action: 'approve', number: pr.number, review_state: 'approved', proof_verified: pr.proofVerified });
           ctx.renderAllPr();
           ctx.announce('Approved ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
           return;
         }
         if (hasFlag(args, '--request-changes')) {
           pr.reviewState = 'changes_requested';
-          ctx.setOutput(fullCmd, {
-            forge: forge.id,
-            action: 'request_changes',
-            number: pr.number,
-            review_state: 'changes_requested'
-          });
+          emitPr(fullCmd, 'review', { forge: forge.id, action: 'request_changes', number: pr.number, review_state: 'changes_requested' });
           ctx.renderAllPr();
           ctx.announce('Requested changes on ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
           return;
         }
-        var reviewPayload = {
-          forge: forge.id,
-          action: pathArg && lineArg ? 'inline_comment' : 'comment',
-          number: pr.number,
-          body: body
-        };
+        var reviewPayload = { forge: forge.id, action: pathArg && lineArg ? 'inline_comment' : 'comment', number: pr.number, body: body };
         if (pathArg) reviewPayload.path = pathArg;
         if (lineArg) reviewPayload.line = parseInt(lineArg, 10) || lineArg;
-        ctx.setOutput(fullCmd, reviewPayload);
+        emitPr(fullCmd, 'review', reviewPayload);
         ctx.announce('Posted review comment on ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
         return;
       }
 
+      if (sub === 'reply') {
+        var threadId = readFlagValue(args, '--thread');
+        var replyBody = readFlagValue(args, '--body') || readFlagValue(args, '-b');
+        var dryRunReply = hasFlag(args, '--dry-run') || hasFlag(args, '-n');
+        if (!threadId) {
+          var missThread = 'error: reply requires --thread <ID>.';
+          ctx.setOutput(fullCmd, missThread);
+          ctx.announce(missThread);
+          return;
+        }
+        if (!replyBody || !String(replyBody).trim()) {
+          var missBody = 'error: reply requires a non-empty --body <TEXT>.';
+          ctx.setOutput(fullCmd, missBody);
+          ctx.announce(missBody);
+          return;
+        }
+        var replyComments = global.OrdPrWorkbenchComments
+          ? global.OrdPrWorkbenchComments.ensureComments(pr)
+          : pr.reviewComments || [];
+        var replyTarget = replyComments.find(function (c) { return c.id === threadId; });
+        if (!replyTarget) {
+          var noThreadMsg = 'error: thread "' + threadId + '" not found on ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.';
+          ctx.setOutput(fullCmd, noThreadMsg);
+          ctx.announce(noThreadMsg);
+          return;
+        }
+        if (!Array.isArray(replyTarget.replies)) replyTarget.replies = [];
+        var trimmedBody = String(replyBody).trim();
+        replyTarget.replies.push({ author: 'local-reviewer', body: trimmedBody, timestamp: 'just now' });
+        emitPr(fullCmd, 'reply', {
+          forge: forge.id,
+          repo: forge.repo,
+          number: pr.number,
+          thread_id: replyTarget.id,
+          body: trimmedBody,
+          dry_run: dryRunReply,
+          status: 'ok',
+          replies_count: replyTarget.replies.length
+        });
+        ctx.renderAllPr();
+        ctx.announce('Replied to thread ' + replyTarget.id + ' on ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
+        return;
+      }
+
+      if (sub === 'resolve-thread') {
+        var resThreadId = readFlagValue(args, '--thread');
+        var undoResolve = hasFlag(args, '--undo');
+        var dryRunResolve = hasFlag(args, '--dry-run') || hasFlag(args, '-n');
+        if (!resThreadId) {
+          var missResThread = 'error: resolve-thread requires --thread <ID>.';
+          ctx.setOutput(fullCmd, missResThread);
+          ctx.announce(missResThread);
+          return;
+        }
+        var resComments = global.OrdPrWorkbenchComments
+          ? global.OrdPrWorkbenchComments.ensureComments(pr)
+          : pr.reviewComments || [];
+        var resTarget = resComments.find(function (c) { return c.id === resThreadId; });
+        if (!resTarget) {
+          var noResThread = 'error: thread "' + resThreadId + '" not found on ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.';
+          ctx.setOutput(fullCmd, noResThread);
+          ctx.announce(noResThread);
+          return;
+        }
+        resTarget.resolved = !undoResolve;
+        emitPr(fullCmd, 'resolve-thread', {
+          forge: forge.id,
+          repo: forge.repo,
+          number: pr.number,
+          thread_id: resTarget.id,
+          resolved: resTarget.resolved,
+          dry_run: dryRunResolve,
+          status: 'ok'
+        });
+        ctx.renderAllPr();
+        ctx.announce((resTarget.resolved ? 'Resolved' : 'Reopened') + ' thread ' + resTarget.id + ' on ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
+        return;
+      }
+
       if (sub === 'merge') {
-        ctx.setOutput(fullCmd, {
+        var mergeTrust = evaluatePrProofTrust(pr);
+        if (mergeTrust.refused) {
+          emitPr(fullCmd, 'merge', {
+            forge: forge.id,
+            action: 'merge_refused',
+            number: pr.number,
+            status: 'refused',
+            reason: 'proof signer ' + mergeTrust.signerLabel + ' ' + mergeTrust.stateWord,
+            proof_bundle: pr.proofPath,
+            objects_written: 0
+          });
+          ctx.announce('Merge blocked for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + ': proof signer ' + mergeTrust.stateWord + '.');
+          return;
+        }
+        emitPr(fullCmd, 'merge', {
           forge: forge.id,
           action: 'merge_dry_run',
           number: pr.number,
@@ -380,14 +421,7 @@
       }
 
       if (sub === 'checkout') {
-        ctx.setOutput(fullCmd, {
-          forge: forge.id,
-          repo: forge.repo,
-          number: pr.number,
-          branch: pr.branch,
-          dry_run: true,
-          colocated_sync: 'planned'
-        });
+        emitPr(fullCmd, 'checkout', { forge: forge.id, repo: forge.repo, number: pr.number, branch: pr.branch, dry_run: true, colocated_sync: 'planned' });
         ctx.announce('Previewed checkout for ' + pr.branch + '.');
         return;
       }
@@ -395,12 +429,7 @@
       if (sub === 'edit') {
         var nextTitle = readFlagValue(args, '--title');
         if (nextTitle) pr.title = nextTitle;
-        ctx.setOutput(fullCmd, {
-          forge: forge.id,
-          number: pr.number,
-          title: pr.title,
-          dry_run: true
-        });
+        emitPr(fullCmd, 'edit', { forge: forge.id, number: pr.number, title: pr.title, dry_run: true });
         ctx.renderAllPr();
         ctx.announce('Updated title for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
         return;
@@ -408,13 +437,7 @@
 
       if (sub === 'close' || sub === 'reopen') {
         pr.state = sub === 'reopen' ? (pr.draft ? 'draft' : 'open') : 'closed';
-        ctx.setOutput(fullCmd, {
-          forge: forge.id,
-          action: sub,
-          number: pr.number,
-          state: pr.state,
-          dry_run: true
-        });
+        emitPr(fullCmd, sub, { forge: forge.id, action: sub, number: pr.number, state: pr.state, dry_run: true });
         ctx.renderAllPr();
         ctx.announce((sub === 'reopen' ? 'Reopened ' : 'Closed ') + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
         return;
@@ -426,22 +449,9 @@
         pr.state = toDraft ? 'draft' : 'open';
         pr.stackKind = toDraft ? 'draft' : 'secondary';
         pr.stackLabel = toDraft ? 'Draft' : 'Ready';
-        ctx.setOutput(fullCmd, {
-          forge: forge.id,
-          action: toDraft ? 'convert_to_draft' : 'mark_ready',
-          number: pr.number,
-          draft: pr.draft,
-          dry_run: true
-        });
+        emitPr(fullCmd, 'ready', { forge: forge.id, action: toDraft ? 'convert_to_draft' : 'mark_ready', number: pr.number, draft: pr.draft, dry_run: true });
         ctx.renderAllPr();
-        ctx.announce(
-          (toDraft ? 'Converted to draft: ' : 'Marked ready: ') +
-            forge.itemTerm +
-            ' ' +
-            forge.itemPrefix +
-            pr.number +
-            '.'
-        );
+        ctx.announce((toDraft ? 'Converted to draft: ' : 'Marked ready: ') + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
         return;
       }
 
@@ -460,7 +470,7 @@
       var errMsg =
         'error: unknown pr subcommand "' +
         sub +
-        '". Supported: list, view, create, review, merge, checks, check, comments, sync, checkout, edit, close, reopen, ready, status, diff.';
+        '". Supported: list, view, create, review, reply, resolve-thread, merge, checks, check, comments, sync, checkout, edit, close, reopen, ready, status, diff.';
       ctx.setOutput(fullCmd, errMsg);
       ctx.announce(errMsg);
     }
@@ -572,5 +582,121 @@
     };
   }
 
-  global.OrdPrWorkbenchCli = { create: create, bindOutputToolbar: bindOutputToolbar };
+  function evaluatePrProofTrust(pr) {
+    var base = {
+      refused: false,
+      verified: Boolean(pr && pr.proofVerified),
+      signerLabel: '',
+      signerShortId: '',
+      stateWord: 'trusted',
+      reason: '',
+      bundleId: ''
+    };
+    if (!pr || (!pr.proofFile && !pr.proofPath)) return base;
+    var bundleId = String(pr.proofFile || '').replace(/\.ocp$/i, '');
+    var appState = global.OrdAppBridge && typeof global.OrdAppBridge.getState === 'function'
+      ? global.OrdAppBridge.getState()
+      : null;
+    var bundles = (appState && appState.data && appState.data.proofBundles) || [];
+    var bundle = bundles.find(function (b) {
+      return b && (b.bundleId === bundleId || (pr.proofPath && b.filePath === pr.proofPath));
+    });
+    if (!bundle) return base;
+    var store = global.OrdShellBus && global.OrdShellBus.store;
+    var status = store && typeof store.getSignerStatus === 'function'
+      ? store.getSignerStatus(bundle.signer)
+      : null;
+    if (!status) return base;
+    if (!status.trusted || status.revoked) {
+      return {
+        refused: true,
+        verified: false,
+        signerLabel: status.keyLabel || bundle.signer || 'unknown-signer',
+        signerShortId: status.keyShortId || '',
+        stateWord: status.revoked ? 'revoked' : 'untrusted',
+        reason: status.reason || '',
+        bundleId: bundle.bundleId
+      };
+    }
+    return {
+      refused: false,
+      verified: Boolean(pr.proofVerified),
+      signerLabel: status.keyLabel || bundle.signer || '',
+      signerShortId: status.keyShortId || '',
+      stateWord: 'trusted',
+      reason: '',
+      bundleId: bundle.bundleId
+    };
+  }
+
+  function syncPrProofTrustUi(pr, trust, escapeHtmlFn) {
+    var bar = document.getElementById('pr-proof-refusal-bar');
+    var barText = document.getElementById('pr-proof-refusal-text');
+    var viewBtn = document.getElementById('pr-view-proof-btn');
+    var mergeBtn = document.getElementById('pr-merge-btn');
+    var mergeNote = document.getElementById('pr-merge-refusal-note');
+    var proofRowEl = document.getElementById('pr-proof-summary');
+    var esc = typeof escapeHtmlFn === 'function' ? escapeHtmlFn : function (s) { return String(s); };
+    var refused = Boolean(trust && trust.refused);
+
+    if (bar) {
+      bar.classList.toggle('is-hidden', !refused);
+      if (refused && barText) {
+        var idSuffix = trust.signerShortId ? ' (' + trust.signerShortId + ')' : '';
+        barText.textContent =
+          'Proof REFUSED: ' +
+          (pr.proofFile || trust.bundleId + '.ocp') +
+          ' signer ' +
+          trust.signerLabel +
+          idSuffix +
+          ' ' +
+          trust.stateWord +
+          ' \u2014 merge blocked';
+      }
+    }
+    if (viewBtn) {
+      viewBtn.setAttribute('data-proof-bundle-id', trust && trust.bundleId ? trust.bundleId : '');
+      if (!viewBtn.dataset.boundViewProof) {
+        viewBtn.dataset.boundViewProof = '1';
+        viewBtn.addEventListener('click', function () {
+          var bid = viewBtn.getAttribute('data-proof-bundle-id');
+          var appState = global.OrdAppBridge && typeof global.OrdAppBridge.getState === 'function'
+            ? global.OrdAppBridge.getState()
+            : null;
+          if (appState && bid) {
+            appState.selectedProofId = bid;
+            if (typeof global.OrdAppBridge.renderOfflineProofs === 'function') global.OrdAppBridge.renderOfflineProofs();
+          }
+          var tab = document.querySelector('.nav-tab[data-view="offline-proofs"]');
+          if (tab) tab.click();
+        });
+      }
+    }
+    if (mergeBtn) {
+      mergeBtn.disabled = refused;
+      mergeBtn.setAttribute('aria-disabled', refused ? 'true' : 'false');
+    }
+    if (mergeNote) {
+      mergeNote.classList.toggle('is-hidden', !refused);
+      mergeNote.textContent = refused ? 'Blocked: proof signer ' + trust.stateWord : '';
+    }
+    if (proofRowEl) {
+      if (refused) {
+        proofRowEl.innerHTML =
+          'Proof bundle: <strong>' + esc(pr.proofFile) + '</strong> (<span class="pr-proof-refused-inline">REFUSED: signer ' +
+          esc(trust.signerLabel) + ' ' + esc(trust.stateWord) + '</span>)';
+      } else if (pr.proofFile) {
+        proofRowEl.innerHTML = 'Proof bundle: <strong>' + esc(pr.proofFile) + '</strong> (' + esc(pr.proofSummary) + ')';
+      } else {
+        proofRowEl.textContent = 'Proof bundle: none attached (' + pr.proofSummary + ')';
+      }
+    }
+  }
+
+  global.OrdPrWorkbenchCli = {
+    create: create,
+    bindOutputToolbar: bindOutputToolbar,
+    evaluatePrProofTrust: evaluatePrProofTrust,
+    syncPrProofTrustUi: syncPrProofTrustUi
+  };
 })(window);

@@ -32,7 +32,6 @@ _HEX_COLOR_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 _RGBA_RE = re.compile(r"\brgba\s*\(", re.IGNORECASE)
 _OUTLINE_NONE_RE = re.compile(r"\boutline\s*:\s*(?:none|0)\b", re.IGNORECASE)
 _OFFBRAND_INDIGO_RE = re.compile(r"#4f46e5\b", re.IGNORECASE)
-_RUST_HEX_LITERAL_RE = re.compile(r'"(#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?)"')
 _SVG_ROLE_IMG_RE = re.compile(r'<svg\b[^>]*\brole\s*=\s*\\?["\']img\\?["\']', re.IGNORECASE)
 _SVG_INTERACTIVE_CHILD_RE = re.compile(
     r'<g\b[^>]*\b(?:role\s*=\s*\\?["\']button\\?["\']|tabindex\s*=\s*\\?["\']0\\?["\'])',
@@ -41,6 +40,7 @@ _SVG_INTERACTIVE_CHILD_RE = re.compile(
 
 _REQUIRED_FOCUS_MARKERS = (
     ".dag-node:focus-visible",
+    ".run-cluster-pill:focus-visible",
     ".controls button:focus-visible",
     ".conflict-chip:focus-visible",
     ".legend-btn:focus-visible",
@@ -48,12 +48,14 @@ _REQUIRED_FOCUS_MARKERS = (
     ".range-clear-btn:focus-visible",
     ".copy-btn:focus-visible",
     ".parent-btn:focus-visible",
+    ".file-patch-toggle:focus-visible",
     ".cli-copy-btn:focus-visible",
 )
 
 _REQUIRED_CLI_ACTION_MARKERS = (
     "'ord resolve --show '",
     "'ord diff -r '",
+    "'ord diff --from '",
     "'ord range-diff '",
     "'ord evolog -r '",
     "'ord rebase -s '",
@@ -121,7 +123,12 @@ DAG_VIEWER_CONTRAST_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--card-dimmed-muted", "--card-dimmed-bg", _WCAG_TEXT),
     ("--card-dimmed-border", "--bg", _WCAG_NON_TEXT),
     ("--card-dimmed-border", "--card-dimmed-bg", _WCAG_NON_TEXT),
+    ("--diff-add-fg", "--diff-add-bg", _WCAG_TEXT),
+    ("--diff-del-fg", "--diff-del-bg", _WCAG_TEXT),
+    ("--diff-hunk-fg", "--diff-hunk-bg", _WCAG_TEXT),
 )
+
+_INDEXED_TOKEN_COUNT = 6
 
 
 def _extract_rust_const(source: str, name: str) -> str:
@@ -130,18 +137,10 @@ def _extract_rust_const(source: str, name: str) -> str:
     return match.group(1) if match else ""
 
 
-def _extract_rust_hex_array(source: str, name: str) -> list[str]:
-    pattern = re.compile(rf"const\s+{name}\s*:\s*\[&str;\s*\d+\]\s*=\s*\[(.*?)\];", re.DOTALL)
-    match = pattern.search(source)
-    if not match:
-        return []
-    colors: list[str] = []
-    for raw in _RUST_HEX_LITERAL_RE.findall(match.group(1)):
-        digits = raw.lstrip("#")
-        if len(digits) == 3:
-            digits = "".join(ch * 2 for ch in digits)
-        colors.append(f"#{digits.upper()}")
-    return colors
+def _extract_indexed_css_colors(
+    tokens: dict[str, str], prefix: str, count: int = _INDEXED_TOKEN_COUNT
+) -> list[tuple[str, str | None]]:
+    return [(f"{prefix}{idx}", _resolve_hex(f"{prefix}{idx}", tokens)) for idx in range(count)]
 
 
 def _parse_tokens(css_text: str, block_re: re.Pattern[str]) -> dict[str, str]:
@@ -260,15 +259,31 @@ def audit_html_dag_viewer(
         if marker not in js_text:
             token_errors.append(f"log_export_html/assets.rs: missing CLI action preview {marker}")
 
-    # WCAG 2.2 structural ARIA, heading, zoom labels, shortcut toggle, and 320px reflow checks.
-    if 'role=\\"group\\" aria-label=\\"Ordinality revision DAG\\"' not in html_text:
-        a11y_errors.append('log_export_html.rs: #dag-svg must use role="group" around focusable .dag-node buttons')
+    # WCAG 2.2 structural ARIA, heading, zoom labels, shortcut toggle, evolog, and 320px reflow checks.
+    if 'role=\\"group\\" aria-label=\\"{svg_aria_label}\\"' not in html_text or (
+        '"Ordinality revision DAG"' not in html_text or '"Ordinality evolution DAG"' not in html_text
+    ):
+        a11y_errors.append(
+            'log_export_html.rs: #dag-svg must use role="group" with mode-aware Log and Evolog aria-labels'
+        )
     if 'role=\\"img\\" aria-label=\\"Ordinality revision DAG\\"' in html_text:
         a11y_errors.append('log_export_html.rs: #dag-svg must not use role="img" around interactive buttons')
     if '<h1 class=\\"brand-title\\">Ordinality DAG Viewer</h1>' not in html_text:
-        a11y_errors.append('log_export_html.rs: viewer header must render <h1 class="brand-title">')
+        a11y_errors.append('log_export_html.rs: viewer header must render <h1 class="brand-title"> for Log mode')
+    if '<h1 class=\\"brand-title\\">Ordinality Evolution DAG Viewer</h1>' not in html_text:
+        a11y_errors.append(
+            'log_export_html.rs: viewer header must render <h1 class="brand-title">Ordinality Evolution DAG Viewer</h1> for Evolog mode'
+        )
     if 'role=\\"button\\" aria-pressed=\\"false\\"' not in html_text:
         a11y_errors.append('log_export_html.rs: .dag-node buttons must initialize aria-pressed="false"')
+    if 'class=\\"run-cluster-pill ' not in html_text or 'role=\\"button\\" tabindex=\\"0\\" aria-pressed=\\"false\\"' not in html_text:
+        a11y_errors.append(
+            'log_export_html.rs: .run-cluster-pill elements must be keyboard-focusable filter buttons with role="button" tabindex="0" aria-pressed="false"'
+        )
+    if "makeFilterPill(node.opType" not in js_text:
+        a11y_errors.append(
+            "log_export_html/assets.rs: Evolog opType/opTag controls must use interactive makeFilterPill() buttons"
+        )
     if "setAttribute('aria-pressed'" not in js_text:
         a11y_errors.append("log_export_html/assets.rs: selectNode() must update aria-pressed on .dag-node elements")
     if 'aria-hidden=\\"true\\"' not in html_text:
@@ -282,8 +297,8 @@ def audit_html_dag_viewer(
             a11y_errors.append(f"log_export_html.rs: missing descriptive zoom button aria-label ({zoom_marker})")
     if "'Reset zoom, '" not in js_text:
         a11y_errors.append("log_export_html/assets.rs: applyTransform() must sync #zoom-reset aria-label")
-    if 'id=\\"shortcuts-toggle\\"' not in html_text or 'aria-pressed=\\"true\\">Keys: On</button>' not in html_text:
-        a11y_errors.append('log_export_html.rs: missing #shortcuts-toggle button with aria-pressed="true"')
+    if 'id=\\"shortcuts-toggle\\"' not in html_text or '>Keys</button>' not in html_text or 'aria-pressed=\\"true\\"' not in html_text:
+        a11y_errors.append('log_export_html.rs: missing compact #shortcuts-toggle button with aria-pressed="true"')
     if "if (!shortcutsEnabled) return;" not in js_text:
         a11y_errors.append("log_export_html/assets.rs: single-key shortcuts must be gated by shortcutsEnabled")
     if not re.search(r"\.brand\s*\{[^}]*flex-wrap\s*:\s*wrap", css_text, re.DOTALL):
@@ -374,38 +389,51 @@ def audit_html_dag_viewer(
                     f"for {fg_tok} ({fg_hex}) on {bg_tok} ({bg_hex})"
                 )
 
-    dark_bg_hex = _resolve_hex("--bg", dark_tokens) or "#0F172A"
-    light_bg_hex = _resolve_hex("--bg", light_tokens) or "#F8FAFC"
-    lane_colors = _extract_rust_hex_array(html_text, "LANE_COLORS")
-    run_accents = _extract_rust_hex_array(html_text, "RUN_ACCENTS")
+    for theme_name, theme_tokens in (("light", light_tokens), ("dark", dark_tokens)):
+        bg_hex = _resolve_hex("--bg", theme_tokens)
+        pill_fg_hex = _resolve_hex("--run-pill-fg", theme_tokens)
+        if bg_hex is None:
+            contrast_errors.append(f"log_export_html/assets.rs ({theme_name}): unresolved --bg token")
+            continue
+        if pill_fg_hex is None:
+            contrast_errors.append(f"log_export_html/assets.rs ({theme_name}): unresolved --run-pill-fg token")
 
-    for idx, color_hex in enumerate(lane_colors):
-        dark_ratio = _contrast_ratio(color_hex, dark_bg_hex)
-        if dark_ratio < _WCAG_NON_TEXT:
-            contrast_errors.append(
-                f"log_export_html.rs (dark): LANE_COLORS[{idx}] ({color_hex}) contrast "
-                f"{dark_ratio:.2f}:1 < {_WCAG_NON_TEXT:.1f}:1 against --bg ({dark_bg_hex})"
-            )
-        light_ratio = _contrast_ratio(color_hex, light_bg_hex)
-        if light_ratio < _WCAG_NON_TEXT:
-            contrast_errors.append(
-                f"log_export_html.rs (light): LANE_COLORS[{idx}] ({color_hex}) contrast "
-                f"{light_ratio:.2f}:1 < {_WCAG_NON_TEXT:.1f}:1 against --bg ({light_bg_hex})"
-            )
+        lane_colors = _extract_indexed_css_colors(theme_tokens, "--lane-color-")
+        run_accents = _extract_indexed_css_colors(theme_tokens, "--run-accent-")
+        run_pill_bgs = _extract_indexed_css_colors(theme_tokens, "--run-pill-bg-")
 
-    for idx, color_hex in enumerate(run_accents):
-        dark_ratio = _contrast_ratio(color_hex, dark_bg_hex)
-        if dark_ratio < _WCAG_NON_TEXT:
-            contrast_errors.append(
-                f"log_export_html.rs (dark): RUN_ACCENTS[{idx}] ({color_hex}) contrast "
-                f"{dark_ratio:.2f}:1 < {_WCAG_NON_TEXT:.1f}:1 against --bg ({dark_bg_hex})"
-            )
-        white_ratio = _contrast_ratio("#FFFFFF", color_hex)
-        if white_ratio < _WCAG_TEXT:
-            contrast_errors.append(
-                f"log_export_html.rs (pill): RUN_ACCENTS[{idx}] ({color_hex}) contrast "
-                f"{white_ratio:.2f}:1 < {_WCAG_TEXT:.1f}:1 against white pill text (#FFFFFF)"
-            )
+        for tok_name, color_hex in lane_colors + run_accents:
+            if color_hex is None:
+                contrast_errors.append(
+                    f"log_export_html/assets.rs ({theme_name}): unresolved CSS token {tok_name}"
+                )
+                continue
+            ratio = _contrast_ratio(color_hex, bg_hex)
+            if ratio < _WCAG_NON_TEXT:
+                contrast_errors.append(
+                    f"log_export_html/assets.rs ({theme_name}): {tok_name} ({color_hex}) contrast "
+                    f"{ratio:.2f}:1 < {_WCAG_NON_TEXT:.1f}:1 against --bg ({bg_hex})"
+                )
+
+        for tok_name, pill_bg_hex in run_pill_bgs:
+            if pill_bg_hex is None:
+                contrast_errors.append(
+                    f"log_export_html/assets.rs ({theme_name}): unresolved CSS token {tok_name}"
+                )
+                continue
+            bg_ratio = _contrast_ratio(pill_bg_hex, bg_hex)
+            if bg_ratio < _WCAG_NON_TEXT:
+                contrast_errors.append(
+                    f"log_export_html/assets.rs ({theme_name}): {tok_name} ({pill_bg_hex}) contrast "
+                    f"{bg_ratio:.2f}:1 < {_WCAG_NON_TEXT:.1f}:1 against --bg ({bg_hex})"
+                )
+            if pill_fg_hex is not None:
+                pill_ratio = _contrast_ratio(pill_fg_hex, pill_bg_hex)
+                if pill_ratio < _WCAG_TEXT:
+                    contrast_errors.append(
+                        f"log_export_html/assets.rs ({theme_name}): --run-pill-fg ({pill_fg_hex}) on "
+                        f"{tok_name} ({pill_bg_hex}) contrast {pill_ratio:.2f}:1 < {_WCAG_TEXT:.1f}:1"
+                    )
 
     if _SVG_ROLE_IMG_RE.search(html_text) and _SVG_INTERACTIVE_CHILD_RE.search(html_text):
         aria_errors.append(

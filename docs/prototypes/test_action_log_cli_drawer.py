@@ -50,9 +50,60 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.locator("#tab-btn-diffs").click()
             assert page.locator("#tab-diffs").is_visible()
 
-            # 2. Inline dry-run undo preview, cancel, and confirm + CLI drawer logging
+            # 2a. Invalid undo target in #cli-command-form rejects with exit 1 error badge and leaves #4091 untouched
             page.locator("#toggle-cli-btn").click()
             assert page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
+
+            page.locator("#cli-command-input").fill("ord undo --run nonexistent")
+            page.locator("#cli-run-btn").click()
+            latest_entry = page.locator("#cli-log-entries .cli-entry").first
+            assert latest_entry.evaluate("el => el.classList.contains('is-error')")
+            assert "exit 1" in (latest_entry.locator(".cli-entry-status").text_content() or "")
+            assert "nonexistent" in (latest_entry.locator(".cli-entry-out").text_content() or "")
+            assert "(Reverted)" not in (page.locator("#card-4091-badge").text_content() or "")
+
+            # Empty submission in #cli-command-form returns consistent usage hint with exit 1 (never silent)
+            entries_before_empty = page.locator("#cli-log-entries .cli-entry").count()
+            page.locator("#cli-command-input").fill("")
+            page.locator("#cli-run-btn").click()
+            assert page.locator("#cli-log-entries .cli-entry").count() == entries_before_empty + 1
+            empty_entry = page.locator("#cli-log-entries .cli-entry").first
+            assert empty_entry.evaluate("el => el.classList.contains('is-error')")
+            assert "exit 1" in (empty_entry.locator(".cli-entry-status").text_content() or "")
+            assert "Usage: ord <" in (empty_entry.locator(".cli-entry-out").text_content() or "")
+            assert "colocated" not in (empty_entry.locator(".cli-entry-out").text_content() or "")
+
+            # Working Copy verbs (ord diff, ord save) execute real handlers from #cli-drawer
+            page.locator("#cli-command-input").fill("ord diff")
+            page.locator("#cli-run-btn").click()
+            diff_entry = page.locator("#cli-log-entries .cli-entry").first
+            assert not diff_entry.evaluate("el => el.classList.contains('is-error')")
+            assert "exit 0" in (diff_entry.locator(".cli-entry-status").text_content() or "")
+            diff_out = diff_entry.locator(".cli-entry-out").text_content() or ""
+            assert "diff --ord" in diff_out and "Supported ord commands" not in diff_out
+
+            page.locator("#cli-command-input").fill("ord save")
+            page.locator("#cli-run-btn").click()
+            save_entry = page.locator("#cli-log-entries .cli-entry").first
+            assert not save_entry.evaluate("el => el.classList.contains('is-error')")
+            assert "Saved local snapshot" in (save_entry.locator(".cli-entry-out").text_content() or "")
+
+            # Explicit help exits 0; unknown command ord foo exits 1 with error badge
+            page.locator("#cli-command-input").fill("ord help")
+            page.locator("#cli-run-btn").click()
+            help_entry = page.locator("#cli-log-entries .cli-entry").first
+            assert not help_entry.evaluate("el => el.classList.contains('is-error')")
+            assert "exit 0" in (help_entry.locator(".cli-entry-status").text_content() or "")
+            assert "Supported ord commands:" in (help_entry.locator(".cli-entry-out").text_content() or "")
+
+            page.locator("#cli-command-input").fill("ord foo")
+            page.locator("#cli-run-btn").click()
+            foo_entry = page.locator("#cli-log-entries .cli-entry").first
+            assert foo_entry.evaluate("el => el.classList.contains('is-error')")
+            assert "exit 1" in (foo_entry.locator(".cli-entry-status").text_content() or "")
+            assert 'Unknown command: "ord foo"' in (foo_entry.locator(".cli-entry-out").text_content() or "")
+
+            # 2. Inline dry-run undo preview, cancel, and confirm + CLI drawer logging
 
             page.locator("#preview-undo-btn").click()
             assert page.locator("#dry-run-panel").is_visible()
