@@ -200,11 +200,7 @@
               }
               appendCliLog(
                 '$ ord key untrust ' + target.short_id + scopeFlag,
-                cliEnvelope('key list', {
-                  updated: target.short_id,
-                  trusted: false,
-                  scope: 'none'
-                })
+                'untrusted ' + target.short_id + ' (' + target.label + ', scope: none)'
               );
               var untrustMsg =
                 'Cleared local trust for ' + target.label + ' (' + target.short_id + ').';
@@ -225,11 +221,7 @@
               }
               appendCliLog(
                 '$ ord key trust ' + target.short_id + ' --label ' + target.label + scopeFlag,
-                cliEnvelope('key list', {
-                  updated: target.short_id,
-                  trusted: true,
-                  scope: target.scope
-                })
+                'trusted ' + target.short_id + ' (' + target.label + ', scope: ' + target.scope + ')'
               );
               var trustMsg = 'Trusted ' + target.label + ' in ' + target.scope + ' trust store.';
               document.getElementById('key-trust-feedback').textContent = trustMsg;
@@ -560,7 +552,7 @@
             st.target = e.target.value;
             preset.target = e.target.value;
             preset.preview_digest = computeHostedPreviewDigest(preset, state.hostedDisabledItems);
-            appendCliLog('$ ord hosted status --json', cliEnvelope('hosted status', st));
+            appendCliLog('$ ord hosted status --json', window.OrdCliEnvelope.buildHosted('status', st));
             var msg = 'Updated target ref to ' + st.target + '.';
             document.getElementById('hosted-sync-feedback').textContent = msg;
             announceStatus(msg);
@@ -575,7 +567,7 @@
             var val = key === 'hosted-team' ? st.team : st.trusted_policy_publisher;
             var lbl = key === 'hosted-team' ? 'Team ID' : 'Publisher key';
             copyValueText(lbl, val, document.getElementById('hosted-sync-feedback'));
-            appendCliLog('$ ord hosted status --json', cliEnvelope('hosted status', st));
+            appendCliLog('$ ord hosted status --json', window.OrdCliEnvelope.buildHosted('status', st));
             renderHostedPolicy();
           });
         });
@@ -590,7 +582,7 @@
             if (activeRel) {
               state.selectedHostedRelease = activeRel.id;
             }
-            appendCliLog('$ ord hosted status --json', cliEnvelope('hosted status', st));
+            appendCliLog('$ ord hosted status --json', window.OrdCliEnvelope.buildHosted('status', st));
             var msg = 'Focused active policy release v' + st.active_policy_version + '.';
             document.getElementById('hosted-sync-feedback').textContent = msg;
             announceStatus(msg);
@@ -688,7 +680,7 @@
             preset.preview_digest = computeHostedPreviewDigest(preset, state.hostedDisabledItems);
             appendCliLog(
               '$ ord hosted preview --target ' + preset.target + ' --json',
-              cliEnvelope('hosted preview', preset)
+              window.OrdCliEnvelope.buildHosted('preview', preset)
             );
             announceStatus('Preview target set to ' + preset.target + '.');
             renderHostedPolicy();
@@ -704,7 +696,7 @@
             preset.preview_digest = computeHostedPreviewDigest(preset, state.hostedDisabledItems);
             appendCliLog(
               '$ ord hosted preview --target ' + preset.target + ' --json',
-              cliEnvelope('hosted preview', preset)
+              window.OrdCliEnvelope.buildHosted('preview', preset)
             );
             announceStatus('Retention updated to ' + preset.retention_days + 'd.');
             renderHostedPolicy();
@@ -720,7 +712,7 @@
             preset.preview_digest = computeHostedPreviewDigest(preset, state.hostedDisabledItems);
             appendCliLog(
               '$ ord hosted preview --target ' + preset.target + ' --json',
-              cliEnvelope('hosted preview', preset)
+              window.OrdCliEnvelope.buildHosted('preview', preset)
             );
             announceStatus('Export window updated to ' + preset.cancellation_export_days + 'd.');
             renderHostedPolicy();
@@ -738,7 +730,7 @@
             );
             appendCliLog(
               '$ ord hosted preview --target ' + preset.target + ' --json',
-              cliEnvelope('hosted preview', preset)
+              window.OrdCliEnvelope.buildHosted('preview', preset)
             );
             renderHostedPolicy();
           });
@@ -805,7 +797,7 @@
             preset.preview_digest = computeHostedPreviewDigest(preset, state.hostedDisabledItems);
             appendCliLog(
               '$ ord hosted preview --target ' + preset.target + ' --json',
-              cliEnvelope('hosted preview', {
+              window.OrdCliEnvelope.buildHosted('preview', {
                 target: preset.target,
                 toggled: kind + ':' + val,
                 enabled: isEnabled,
@@ -868,7 +860,7 @@
               state.selectedHostedRelease = nextRel.id;
               appendCliLog(
                 '$ ord hosted policy-import ' + nextRel.id + ' --dry-run --json',
-                cliEnvelope('hosted policy-import', Object.assign({ dry_run: true }, nextRel))
+                window.OrdCliEnvelope.buildHosted('policy-import', Object.assign({ dry_run: true }, nextRel))
               );
               announceStatus('Switched policy release to v' + nextRel.version + '.');
               renderHostedPolicy();
@@ -879,7 +871,7 @@
         var sigJumpBtn = document.getElementById('hosted-sig-jump-btn');
         if (sigJumpBtn) {
           sigJumpBtn.addEventListener('click', function () {
-            appendCliLog('$ ord key list --json', cliEnvelope('key list', state.data.keyTrustBlame.keys));
+            appendCliLog('$ ord key list --json', window.OrdCliEnvelope.buildKeyList(state.data.keyTrustBlame.keys));
             announceStatus('Opened Key Trust & Blame to inspect publisher signing key.');
             renderKeyTrustBlame();
             switchView('key-trust-blame');
@@ -895,7 +887,7 @@
             announceStatus(dryRunMsg);
             appendCliLog(
               '$ ord hosted policy-import ' + release.id + ' --dry-run --json',
-              cliEnvelope('hosted policy-import', Object.assign({ dry_run: true }, release))
+              window.OrdCliEnvelope.buildHosted('policy-import', Object.assign({ dry_run: true }, release))
             );
           });
         }
