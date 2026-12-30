@@ -644,3 +644,65 @@ class CiScopeWorkerPlanMixin:
         self.assertIn("CLIPPY_NO_DEFAULT=0", readme_lines)
         self.assertEqual([ln for ln in readme_lines if ln.startswith("CLIPPY_CRATE=")], [])
         self.assertEqual([ln for ln in readme_lines if ln.startswith("CRATE=")], [])
+
+    def test_worker_plan_non_graph_scoping_scripts_allowlisted_and_graph_scripts_fail_closed(self) -> None:
+        graph_mod = self._ci_scope_graph
+        non_graph_scripts = (
+            "scripts/ci-scope.sh",
+            "scripts/ci_scope_workflow_diff.py",
+            "scripts/ci_scope_workflow_subjob.py",
+            "scripts/ci_scope_helper.py",
+        )
+        graph_closure_scripts = (
+            "scripts/ci-scope-graph.py",
+            "scripts/ci_scope_graph.py",
+            "scripts/ci_scope_graph_cache.py",
+            "scripts/ci_scope_fixture_patterns.py",
+        )
+        for path in non_graph_scripts:
+            with self.subTest(allowlisted_scoping_script=path):
+                self.assertFalse(graph_mod._matches_any(path, graph_mod.FAIL_CLOSED_PATTERNS))
+                self.assertTrue(graph_mod._matches_any(path, graph_mod.NON_RUST_ALLOWLIST_PATTERNS))
+                lines = self._run_worker_plan(
+                    f"crates/pqvcs-cli-core/src/lib.rs\n{path}\n",
+                    use_subprocess=(path == "scripts/ci-scope.sh"),
+                )
+                self.assertIn("FAIL_CLOSED=0", lines)
+                self.assertIn("e5=false", lines)
+                self.assertIn("doctest=false", lines)
+                self.assertIn("sign_action=false", lines)
+                self.assertEqual([ln for ln in lines if ln.startswith("CRATE=")], ["CRATE=pqvcs-cli-core"])
+                self.assertEqual([ln for ln in lines if ln.startswith("CLIPPY_CRATE=")], ["CLIPPY_CRATE=pqvcs-cli-core"])
+                clippy_plan = graph_mod.compute_static_clippy_plan_for_graph(
+                    self._workspace_graph, ["crates/pqvcs-cli-core/src/lib.rs", path]
+                )
+                self.assertFalse(clippy_plan.fail_closed)
+                self.assertIn("pqvcs-cli-core", clippy_plan.packages)
+
+        for path in graph_closure_scripts:
+            with self.subTest(fail_closed_graph_script=path):
+                self.assertTrue(graph_mod._matches_any(path, graph_mod.FAIL_CLOSED_PATTERNS))
+                self.assertFalse(graph_mod._matches_any(path, graph_mod.NON_RUST_ALLOWLIST_PATTERNS))
+                lines = self._run_worker_plan(
+                    f"crates/pqvcs-cli-core/src/lib.rs\n{path}\n",
+                    use_subprocess=(path == "scripts/ci_scope_graph.py"),
+                )
+                self.assertIn("FAIL_CLOSED=1", lines)
+                self.assertIn("e5=true", lines)
+                self.assertIn("doctest=true", lines)
+                clippy_plan = graph_mod.compute_static_clippy_plan_for_graph(
+                    self._workspace_graph, ["crates/pqvcs-cli-core/src/lib.rs", path]
+                )
+                self.assertTrue(clippy_plan.fail_closed)
+
+        for preserved in (
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            ".cargo/*",
+            "deny.toml",
+            "supply-chain/*",
+            "scripts/check.sh",
+            "scripts/check.ps1",
+        ):
+            self.assertIn(preserved, graph_mod.FAIL_CLOSED_PATTERNS)
