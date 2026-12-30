@@ -245,6 +245,7 @@ pub mod save_helpers;
 pub mod shelve_store;
 pub mod undo_engine;
 pub mod undo_helpers;
+pub mod workspace;
 
 use std::path::Path;
 use std::sync::OnceLock;
