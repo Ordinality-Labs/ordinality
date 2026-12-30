@@ -905,7 +905,6 @@ def scan_paths(repo_root: Path, paths: Sequence[str | Path]) -> list[str]:
     violations: list[str] = []
     seen: set[Path] = set()
     check_dockerfile_pin = False
-    check_appliance_preview = False
     check_cli_help = False
     for raw in paths:
         rel = _normalize_repo_rel_path(repo_root, raw)
@@ -918,7 +917,7 @@ def scan_paths(repo_root: Path, paths: Sequence[str | Path]) -> list[str]:
         if rel in (_appliance.APPLIANCE_DOCKERFILE_REL_PATH, _appliance.RUST_TOOLCHAIN_REL_PATH):
             check_dockerfile_pin = True
         if rel in _appliance.APPLIANCE_PREVIEW_README_REL_PATHS:
-            check_appliance_preview = True
+            violations.extend(_appliance.check_appliance_readme_path(repo_root, rel))
         if rel == _appliance.PROTOTYPE_INDEX_REL_PATH or rel in _appliance.CLI_HELP_SOURCE_FILES:
             check_cli_help = True
         if rel == _appliance.DEMO_CONTRACT_REL_PATH:
@@ -951,8 +950,6 @@ def scan_paths(repo_root: Path, paths: Sequence[str | Path]) -> list[str]:
             violations.extend(scan_spec_paths_in_text(repo_root, rel, content))
     if check_dockerfile_pin:
         violations.extend(_appliance.check_appliance_dockerfile_rust_pin(repo_root))
-    if check_appliance_preview:
-        violations.extend(_appliance.check_appliance_preview_disclaimer(repo_root))
     if check_cli_help:
         violations.extend(_appliance.scan_cli_help_and_prototype_sources(repo_root))
     return violations
