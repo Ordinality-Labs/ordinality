@@ -59,7 +59,7 @@
     "crates/pqvcs-cli-inspect/src/commands/config.rs": 964,
     "crates/pqvcs-cli-inspect/src/commands/doctor.rs": 805,
     "crates/pqvcs-cli-inspect/src/commands/doctor/repair.rs": 857,
-    "crates/pqvcs-cli-inspect/src/commands/file.rs": 945,
+    "crates/pqvcs-cli-inspect/src/commands/file.rs": 942,
     "crates/pqvcs-cli-inspect/src/commands/gc.rs": 897,
     "crates/pqvcs-cli-inspect/src/commands/key.rs": 817,
     "crates/pqvcs-cli-inspect/src/commands/log.rs": 1149,
