@@ -7,14 +7,12 @@ workspace members or local path dependencies live outside `crates/`.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from pathlib import Path
-from typing import Any
+import os
 
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - Python < 3.11 fallback
-    tomllib = None  # type: ignore[assignment]
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from typing import Any
 
 WORKSPACE_MAP_SCHEMA = "ordinality.workspace-map.v1"
 _GLOB_CHARS = frozenset({"*", "?", "[", "]"})
@@ -25,21 +23,51 @@ _DEP_TABLE_KEYS: tuple[tuple[str, str], ...] = (
 )
 
 
-def _load_toml(path: Path) -> dict[str, Any]:
-    if tomllib is None:  # pragma: no cover - Python < 3.11 fallback
-        raise ValueError("Python 3.11+ tomllib is required for workspace-map")
-    if not path.is_file():
-        raise ValueError(f"missing Cargo manifest: {path}")
+def _dir_prefix(resolved_dir: str) -> str:
+    return resolved_dir if resolved_dir.endswith(os.sep) else resolved_dir + os.sep
+
+
+def _can_normpath_rel(raw_clean: str) -> bool:
+    """Return True if raw_clean has no `<segment>/..` that could traverse a symlink."""
+    seen_dir = False
+    for part in raw_clean.split("/"):
+        if not part or part == ".":
+            continue
+        if part == "..":
+            if seen_dir:
+                return False
+        else:
+            seen_dir = True
+    return True
+
+
+def _load_toml(path: str | os.PathLike[str]) -> dict[str, Any]:
     try:
-        parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+        import tomllib
+    except ModuleNotFoundError:  # pragma: no cover - Python < 3.11 fallback
+        raise ValueError("Python 3.11+ tomllib is required for workspace-map") from None
+    path_str = os.fspath(path)
+    try:
+        with open(path_str, encoding="utf-8") as fh:
+            raw = fh.read()
+    except (FileNotFoundError, IsADirectoryError):
+        raise ValueError(f"missing Cargo manifest: {path_str}") from None
+    try:
+        parsed = tomllib.loads(raw)
     except tomllib.TOMLDecodeError as exc:
-        raise ValueError(f"invalid TOML in {path}: {exc}") from exc
+        raise ValueError(f"invalid TOML in {path_str}: {exc}") from exc
     if not isinstance(parsed, dict):
-        raise ValueError(f"expected TOML table in {path}")
+        raise ValueError(f"expected TOML table in {path_str}")
     return parsed
 
 
-def _normalize_crates_member(raw_member: Any, repo_root: Path) -> str:
+def _normalize_crates_member(
+    raw_member: Any,
+    repo_root: str | os.PathLike[str],
+    *,
+    resolved_crates: str | None = None,
+    realpath_cache: dict[str, str] | None = None,
+) -> str:
     if not isinstance(raw_member, str) or not raw_member.strip():
         raise ValueError(f"invalid workspace member entry: {raw_member!r}")
     normalized = raw_member.strip().replace("\\", "/")
@@ -55,15 +83,31 @@ def _normalize_crates_member(raw_member: Any, repo_root: Path) -> str:
         raise ValueError(
             f"workspace member {raw_member!r} is outside 'crates/' (expected 'crates/<name>')"
         )
-    resolved_crates = (repo_root / "crates").resolve()
-    resolved_member = (repo_root / normalized).resolve()
-    try:
-        rel_inside_crates = resolved_member.relative_to(resolved_crates)
-    except ValueError as exc:
+    root_str = os.fspath(repo_root)
+    crates_dir = (
+        resolved_crates
+        if resolved_crates is not None
+        else os.path.realpath(os.path.join(root_str, "crates"))
+    )
+    member_path = os.path.join(root_str, "crates", parts[1])
+    if realpath_cache is not None:
+        resolved_member = realpath_cache.get(member_path)
+        if resolved_member is None:
+            resolved_member = os.path.realpath(member_path)
+            realpath_cache[member_path] = resolved_member
+    else:
+        resolved_member = os.path.realpath(member_path)
+    crates_prefix = _dir_prefix(crates_dir)
+    if resolved_member == crates_dir:
+        raise ValueError(
+            f"workspace member {raw_member!r} resolves outside direct 'crates/<name>' layout"
+        )
+    if not resolved_member.startswith(crates_prefix):
         raise ValueError(
             f"workspace member {raw_member!r} resolves outside 'crates/'"
-        ) from exc
-    if len(rel_inside_crates.parts) != 1:
+        )
+    rel_inside = resolved_member[len(crates_prefix):]
+    if not rel_inside or os.sep in rel_inside or (os.altsep is not None and os.altsep in rel_inside):
         raise ValueError(
             f"workspace member {raw_member!r} resolves outside direct 'crates/<name>' layout"
         )
@@ -72,24 +116,43 @@ def _normalize_crates_member(raw_member: Any, repo_root: Path) -> str:
 
 def _resolve_local_dep(
     raw_path: Any,
-    base_dir: Path,
-    resolved_root: Path,
+    base_dir: str | os.PathLike[str],
+    resolved_root: str | os.PathLike[str],
     member_dir_to_pkg: dict[str, str],
     *,
     context: str,
     dep_key: str,
     expected_pkg: str | None = None,
+    realpath_cache: dict[str, str] | None = None,
+    root_prefix: str | None = None,
 ) -> str:
     if not isinstance(raw_path, str) or not raw_path.strip():
         raise ValueError(f"{context}: dependency {dep_key!r} has invalid empty path {raw_path!r}")
-    resolved_target = (base_dir / raw_path).resolve()
-    try:
-        rel_posix = resolved_target.relative_to(resolved_root).as_posix()
-    except ValueError as exc:
+    base_str = os.fspath(base_dir)
+    root_str = os.fspath(resolved_root)
+    raw_clean = raw_path.strip().replace("\\", "/")
+    raw_native = raw_clean if os.sep == "/" else raw_clean.replace("/", os.sep)
+    candidate = os.path.join(base_str, raw_native)
+    cache_key = os.path.normpath(candidate) if _can_normpath_rel(raw_clean) else candidate
+    if realpath_cache is not None:
+        resolved_target = realpath_cache.get(cache_key)
+        if resolved_target is None:
+            resolved_target = os.path.realpath(cache_key)
+            realpath_cache[cache_key] = resolved_target
+    else:
+        resolved_target = os.path.realpath(cache_key)
+
+    prefix = root_prefix if root_prefix is not None else _dir_prefix(root_str)
+    if resolved_target == root_str:
+        rel_posix = "."
+    elif resolved_target.startswith(prefix):
+        rel = resolved_target[len(prefix):]
+        rel_posix = rel if os.sep == "/" else rel.replace(os.sep, "/")
+    else:
         raise ValueError(
             f"{context}: local path dependency {dep_key!r} ({raw_path!r}) "
             f"resolves outside repository 'crates/' workspace members"
-        ) from exc
+        )
     pkg_name = member_dir_to_pkg.get(rel_posix)
     if pkg_name is None:
         raise ValueError(
@@ -119,27 +182,33 @@ def _collect_dep_tables(manifest: dict[str, Any], table_key: str) -> list[dict[s
     return tables
 
 
-def _collect_sidecars(resolved_root: Path) -> list[dict[str, str]]:
-    sidecars_root = resolved_root / "sidecars"
-    if not sidecars_root.is_dir():
+def _collect_sidecars(resolved_root: str | os.PathLike[str]) -> list[dict[str, str]]:
+    sidecars_root = os.path.join(os.fspath(resolved_root), "sidecars")
+    if not os.path.isdir(sidecars_root):
         return []
-    resolved_sidecars_root = sidecars_root.resolve()
+    resolved_sidecars_root = os.path.realpath(sidecars_root)
+    sidecars_prefix = _dir_prefix(resolved_sidecars_root)
     seen_names: set[str] = set()
     sidecar_entries: list[dict[str, str]] = []
-    for entry in sorted(sidecars_root.iterdir(), key=lambda p: p.name):
+    with os.scandir(sidecars_root) as it:
+        entries = sorted(it, key=lambda e: e.name)
+    for entry in entries:
         if not entry.is_dir():
             continue
-        manifest_path = entry / "Cargo.toml"
-        if not manifest_path.is_file():
+        manifest_path = os.path.join(entry.path, "Cargo.toml")
+        if not os.path.isfile(manifest_path):
             continue
-        resolved_entry = entry.resolve()
-        try:
-            rel_inside = resolved_entry.relative_to(resolved_sidecars_root)
-        except ValueError as exc:
+        resolved_entry = os.path.realpath(entry.path)
+        if resolved_entry == resolved_sidecars_root:
+            raise ValueError(
+                f"sidecar directory 'sidecars/{entry.name}' resolves outside direct 'sidecars/<name>' layout"
+            )
+        if not resolved_entry.startswith(sidecars_prefix):
             raise ValueError(
                 f"sidecar directory 'sidecars/{entry.name}' resolves outside 'sidecars/'"
-            ) from exc
-        if len(rel_inside.parts) != 1:
+            )
+        rel_inside = resolved_entry[len(sidecars_prefix):]
+        if not rel_inside or os.sep in rel_inside or (os.altsep is not None and os.altsep in rel_inside):
             raise ValueError(
                 f"sidecar directory 'sidecars/{entry.name}' resolves outside direct 'sidecars/<name>' layout"
             )
@@ -175,13 +244,14 @@ def _collect_sidecars(resolved_root: Path) -> list[dict[str, str]]:
 
 
 def build_workspace_map(
-    repo_root: Path,
+    repo_root: str | os.PathLike[str],
     *,
-    parse_crates_fn: Callable[[Path], list[str]],
+    parse_crates_fn: Callable[[str | os.PathLike[str]], list[str]] | None = None,
 ) -> dict[str, Any]:
     """Build an offline JSON-serializable map of workspace crates and local path dependencies."""
-    resolved_root = repo_root.resolve()
-    root_manifest = _load_toml(resolved_root / "Cargo.toml")
+    resolved_root = os.path.realpath(os.fspath(repo_root))
+    root_prefix = _dir_prefix(resolved_root)
+    root_manifest = _load_toml(os.path.join(resolved_root, "Cargo.toml"))
     workspace = root_manifest.get("workspace")
     if not isinstance(workspace, dict):
         raise ValueError("Cargo.toml missing [workspace] table")
@@ -192,16 +262,24 @@ def build_workspace_map(
     if not isinstance(ws_deps, dict):
         raise ValueError("Cargo.toml [workspace].dependencies must be a table")
 
+    resolved_crates = os.path.realpath(os.path.join(resolved_root, "crates"))
+    realpath_cache: dict[str, str] = {}
     member_dir_to_pkg: dict[str, str] = {}
     pkg_to_member_dir: dict[str, str] = {}
-    manifests: dict[str, tuple[str, Path, dict[str, Any]]] = {}
+    manifests: dict[str, tuple[str, str, dict[str, Any]]] = {}
 
     for raw_member in raw_members:
-        member_rel = _normalize_crates_member(raw_member, resolved_root)
+        member_rel = _normalize_crates_member(
+            raw_member,
+            resolved_root,
+            resolved_crates=resolved_crates,
+            realpath_cache=realpath_cache,
+        )
         if member_rel in member_dir_to_pkg:
             raise ValueError(f"duplicate workspace member {member_rel!r} in Cargo.toml")
-        member_dir = resolved_root / member_rel
-        manifest = _load_toml(member_dir / "Cargo.toml")
+        member_path = os.path.join(resolved_root, "crates", member_rel.split("/", 1)[1])
+        member_dir = realpath_cache.get(member_path, member_path)
+        manifest = _load_toml(os.path.join(member_dir, "Cargo.toml"))
         pkg_table = manifest.get("package")
         if not isinstance(pkg_table, dict) or not isinstance(pkg_table.get("name"), str):
             raise ValueError(f"missing [package].name in {member_rel}/Cargo.toml")
@@ -214,7 +292,14 @@ def build_workspace_map(
         pkg_to_member_dir[pkg_name] = member_rel
         manifests[pkg_name] = (member_rel, member_dir, manifest)
 
-    expected_crates = parse_crates_fn(resolved_root)
+    if parse_crates_fn is not None:
+        expected_crates = parse_crates_fn(resolved_root)
+    else:
+        expected_crates = sorted(
+            member.strip().replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+            for member in raw_members
+            if isinstance(member, str) and member.strip()
+        )
     actual_crates = sorted(pkg_to_member_dir)
     if actual_crates != expected_crates:
         raise ValueError(
@@ -239,6 +324,8 @@ def build_workspace_map(
                 context="Cargo.toml [workspace.dependencies]",
                 dep_key=dep_key,
                 expected_pkg=expected_pkg,
+                realpath_cache=realpath_cache,
+                root_prefix=root_prefix,
             )
 
     crate_entries: list[dict[str, Any]] = []
@@ -269,6 +356,8 @@ def build_workspace_map(
                                 context=f"{member_rel}/Cargo.toml",
                                 dep_key=dep_key,
                                 expected_pkg=expected_pkg,
+                                realpath_cache=realpath_cache,
+                                root_prefix=root_prefix,
                             )
                         )
             deps_out[json_key] = sorted(found)
@@ -295,10 +384,10 @@ def build_workspace_map(
 
 
 def run_workspace_map_cli(
-    repo_root: Path,
+    repo_root: str | os.PathLike[str],
     *,
     compact: bool = False,
-    parse_crates_fn: Callable[[Path], list[str]] | None = None,
+    parse_crates_fn: Callable[[str | os.PathLike[str]], list[str]] | None = None,
 ) -> int:
     import json
     import sys
