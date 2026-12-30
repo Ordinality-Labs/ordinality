@@ -299,7 +299,7 @@ pub(super) fn verify_bundle_file(
             Some(InspectedObject::Change(_)) => {}
             Some(other) => {
                 return Err(CliError::Bundle(format!(
-                    "exported revision {} has unexpected object kind {:?}",
+                    "exported revision {} has unexpected object kind {}",
                     rev_id.render(),
                     other.kind()
                 )));
@@ -355,7 +355,7 @@ pub(super) fn verify_bundle_file(
             match child.expect {
                 ChildExpect::Change if target.kind() != ObjectKind::Change => {
                     return Err(CliError::Bundle(format!(
-                        "object {} expected Change child {}, found {:?}",
+                        "object {} expected Change child {}, found {}",
                         id.render(),
                         child.id.render(),
                         target.kind()
@@ -363,7 +363,7 @@ pub(super) fn verify_bundle_file(
                 }
                 ChildExpect::Tree if target.kind() != ObjectKind::Tree => {
                     return Err(CliError::Bundle(format!(
-                        "object {} expected Tree child {}, found {:?}",
+                        "object {} expected Tree child {}, found {}",
                         id.render(),
                         child.id.render(),
                         target.kind()
@@ -379,7 +379,7 @@ pub(super) fn verify_bundle_file(
                     }
                     other => {
                         return Err(CliError::Bundle(format!(
-                            "object {} expected Chunk child {}, found {:?}",
+                            "object {} expected Chunk child {}, found {}",
                             id.render(),
                             child.id.render(),
                             other.kind()
@@ -388,7 +388,7 @@ pub(super) fn verify_bundle_file(
                 },
                 ChildExpect::GitCommit if target.kind() != ObjectKind::GitCommit => {
                     return Err(CliError::Bundle(format!(
-                        "object {} expected GitCommit child {}, found {:?}",
+                        "object {} expected GitCommit child {}, found {}",
                         id.render(),
                         child.id.render(),
                         target.kind()

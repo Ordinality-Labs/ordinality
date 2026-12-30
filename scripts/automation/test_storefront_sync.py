@@ -455,14 +455,14 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
         self.assertIn("dry-run", stdout_buf.getvalue())
         self.assertIn("Homepage target: `https://ordinality.dev/`", stdout_buf.getvalue())
 
-    def test_storefront_sync_workflow_is_dispatch_only_read_only_top_level_and_environment_gated(
+    def test_storefront_sync_workflow_supports_schedule_and_dispatch_with_environment_gate(
         self,
     ) -> None:
         self.assertTrue(SYNC_WORKFLOW.is_file())
         text = SYNC_WORKFLOW.read_text(encoding="utf-8")
 
         triggers = wf_concurrency.extract_on_triggers(text)
-        self.assertEqual(set(triggers.keys()), {"workflow_dispatch"})
+        self.assertEqual(set(triggers.keys()), {"schedule", "workflow_dispatch"})
 
         self.assertEqual(
             wf_permissions.check_workflow_top_level_permissions("storefront-sync.yml", text),
@@ -473,8 +473,12 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
             [],
         )
         self.assertIn("name: storefront-remediation", text)
-        self.assertIn("if: ${{ inputs.apply == true }}", text)
+        self.assertIn("if: ${{ github.event_name == 'schedule' || inputs.apply == true }}", text)
         self.assertIn("needs: plan", text)
+        self.assertIn("MAX_BRANCH_DELETIONS: ${{ github.event_name == 'schedule' && '50'", text)
+        self.assertIn("MAX_PR_CLOSURES: ${{ github.event_name == 'schedule' && '25'", text)
+        self.assertIn("if: steps.token_check.outputs.token_configured == 'true'", text)
+        self.assertIn("scripts/automation/storefront_audit.py", text)
         self.assertIsNone(
             re.search(r":\s*write\b", text),
             "storefront-sync.yml should keep least-privilege read-only permissions and use environment-gated secret",
@@ -515,46 +519,31 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
         script = "\n".join(script_lines) + "\n"
 
         with tempfile.TemporaryDirectory() as tmp:
+            def run_preflight_bash(label: str, token_val: str, event_name: str) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+                summary_file, out_file = Path(tmp) / f"summary-{label}.md", Path(tmp) / f"out-{label}.txt"
+                env = {**os.environ, "STOREFRONT_SYNC_TOKEN": token_val, "EVENT_NAME": event_name, "GITHUB_OUTPUT": str(out_file), "GITHUB_STEP_SUMMARY": str(summary_file)}
+                return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False), out_file, summary_file
+
             for label, token_val in (("empty", ""), ("whitespace", "   \t  ")):
                 with self.subTest(case=label):
-                    summary_file = Path(tmp) / f"summary-{label}.md"
-                    env = {
-                        **os.environ,
-                        "STOREFRONT_SYNC_TOKEN": token_val,
-                        "GITHUB_STEP_SUMMARY": str(summary_file),
-                    }
-                    proc = subprocess.run(
-                        ["bash", "-c", script],
-                        env=env,
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
+                    proc, out_file, summary_file = run_preflight_bash(label, token_val, "workflow_dispatch")
                     self.assertNotEqual(proc.returncode, 0)
+                    self.assertEqual(out_file.read_text(encoding="utf-8").strip(), "token_configured=false")
                     self.assertIn("::error::", proc.stderr)
-                    for expected in (
-                        "STOREFRONT_SYNC_TOKEN",
-                        "storefront-remediation",
-                        "Required reviewers",
-                        "docs/github-storefront-and-branch-hygiene.md",
-                    ):
+                    for expected in ("STOREFRONT_SYNC_TOKEN", "storefront-remediation", "Required reviewers", "docs/github-storefront-and-branch-hygiene.md"):
                         self.assertIn(expected, proc.stderr)
                         self.assertIn(expected, summary_file.read_text(encoding="utf-8"))
 
-            summary_ok = Path(tmp) / "summary-ok.md"
+            proc_sched, sched_out, sched_summary = run_preflight_bash("sched", "", "schedule")
+            self.assertEqual(proc_sched.returncode, 0, proc_sched.stderr)
+            self.assertEqual(sched_out.read_text(encoding="utf-8").strip(), "token_configured=false")
+            self.assertIn("::warning::", proc_sched.stdout)
+            self.assertIn("STOREFRONT_SYNC_TOKEN", sched_summary.read_text(encoding="utf-8"))
+
             secret_value = "test-storefront-sync-token-value"
-            proc_ok = subprocess.run(
-                ["bash", "-c", script],
-                env={
-                    **os.environ,
-                    "STOREFRONT_SYNC_TOKEN": secret_value,
-                    "GITHUB_STEP_SUMMARY": str(summary_ok),
-                },
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            proc_ok, out_ok, summary_ok = run_preflight_bash("ok", secret_value, "schedule")
             self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
+            self.assertEqual(out_ok.read_text(encoding="utf-8").strip(), "token_configured=true")
             self.assertNotIn(secret_value, proc_ok.stdout)
             self.assertNotIn(secret_value, proc_ok.stderr)
             self.assertFalse(summary_ok.exists())
@@ -689,14 +678,14 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
                     )
                 return rc, gh_out, summary, out_buf.getvalue(), err_buf.getvalue()
 
-            # Disabled on push -> warn, write pages_enabled=false & summary, exit 0
+            # Disabled on push -> fail closed (exit 1), write pages_enabled=false & summary
             rc, gh_out, summary, stdout, stderr = invoke("push", "push", False)
-            self.assertEqual(rc, 0, stderr)
+            self.assertEqual(rc, 1)
             self.assertEqual(gh_out.read_text(encoding="utf-8").strip(), "pages_enabled=false")
-            self.assertIn("GitHub Pages deployment skipped", summary.read_text(encoding="utf-8"))
-            self.assertIn("::warning::", stdout)
-            self.assertIn("storefront_sync.py --apply", stdout)
-            self.assertEqual(stderr, "")
+            self.assertIn("GitHub Pages deployment blocked", summary.read_text(encoding="utf-8"))
+            self.assertIn("ERROR: GitHub Pages is disabled", stderr)
+            self.assertIn("storefront_sync.py --apply", stderr)
+            self.assertEqual(stdout, "")
 
             # Disabled on workflow_dispatch -> fail closed (exit 1)
             rc, gh_out, summary, _, stderr = invoke("dispatch", "workflow_dispatch", False)
@@ -765,13 +754,13 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("pages_enabled=true", out_text)
 
-            # 2. Pages disabled on push -> pages_enabled=false, warning + summary remediation, exit 0
+            # 2. Pages disabled on push -> pages_enabled=false, fail closed (exit 1) + remediation
             response_state.update({"status": 200, "body": {"has_pages": False}})
             proc, out_text, summary_text = run_preflight("push")
-            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.returncode, 1)
             self.assertIn("pages_enabled=false", out_text)
-            self.assertIn("::warning::", proc.stdout)
-            self.assertIn("storefront_sync.py --apply", proc.stdout)
+            self.assertIn("ERROR: GitHub Pages is disabled", proc.stderr)
+            self.assertIn("storefront_sync.py --apply", proc.stderr)
             self.assertIn("storefront_sync.py --apply", summary_text)
 
             # 3. Pages disabled on workflow_dispatch -> pages_enabled=false, fail closed

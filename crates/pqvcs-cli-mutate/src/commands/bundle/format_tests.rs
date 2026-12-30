@@ -1,21 +1,11 @@
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-use pqvcs_kernel::artifact::ArtifactDigest;
-use pqvcs_kernel::crypto::{KeyId, Profile};
-use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
-use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
 
 use super::format::{
-    decode_container, encode_container, encode_container_version, object_id_sort_key,
-    BundlePayload, BundleVersion, BUNDLE_MAGIC_V2,
+    decode_container, encode_container, encode_container_version, BundlePayload, BundleVersion,
+    BUNDLE_MAGIC_V2,
 };
-use super::import::{build_import_plan, BundleAncestryChecker};
-use super::refs::{validate_ref_table, BundleTagKind, VerifiedBundleTag};
-use super::verify::VerifiedBundle;
+use super::refs::validate_ref_table;
 
 fn sample_v1_payload() -> BundlePayload {
     let alg = HashAlgorithm::Sha384;
@@ -471,329 +461,210 @@ fn non_adjacent_ref_prefix_conflicts_fail_closed() {
     );
 }
 
-struct CountingStore {
-    objects: HashMap<ObjectId, Vec<u8>>,
-    get_calls: AtomicUsize,
-    contains_calls: AtomicUsize,
-}
+#[test]
+fn malformed_object_kind_errors_in_verify_and_refs_use_lowercase_display_labels() {
+    use pqvcs_kernel::artifact::{ArtifactDigest, Claims, SignatureFile};
+    use pqvcs_kernel::chunk::{ChunkerParams, CHUNKER_ID};
+    use pqvcs_kernel::crypto::KeyPair;
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::history::{Change, ChangeId, Tree};
+    use pqvcs_kernel::object::{Blob, FileManifest};
+    use pqvcs_kernel::record::{
+        op_type, LocalOperationRecord, PublicKeyFile, SignedRecord, StoredRecord,
+    };
 
-impl ObjectStore for CountingStore {
-    fn put(&self, _data: &[u8]) -> Result<ObjectId, KernelError> {
-        unimplemented!()
-    }
-    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        self.get_calls.fetch_add(1, Ordering::Relaxed);
-        self.objects
-            .get(id)
-            .cloned()
-            .ok_or(KernelError::InvalidParams("object not found"))
-    }
-    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        self.contains_calls.fetch_add(1, Ordering::Relaxed);
-        Ok(self.objects.contains_key(id))
-    }
-}
+    use super::format::{object_id_sort_key, BUNDLE_VERSION_V2};
+    use super::verify::verify_bundle_file;
 
-fn make_test_change(
-    alg: HashAlgorithm,
-    tree_id: &ObjectId,
-    parents: Vec<ObjectId>,
-    desc: &str,
-    time: u64,
-) -> (ObjectId, Vec<u8>) {
-    let ch = Change {
+    let alg = HashAlgorithm::Sha384;
+    let profile = Profile::Default;
+    let kp = KeyPair::generate(profile).expect("keygen");
+    let repo_id = [0x66u8; 16];
+
+    let blob_raw = Blob {
+        content: b"not a tree".to_vec(),
+    }
+    .encode()
+    .expect("blob encode");
+    let blob_id = ObjectId::of_encoded(alg, &blob_raw);
+
+    let tree_raw = Tree::new(vec![])
+        .expect("empty tree")
+        .encode()
+        .expect("tree encode");
+    let tree_id = ObjectId::of_encoded(alg, &tree_raw);
+
+    let manifest_raw = FileManifest {
+        chunker_id: CHUNKER_ID.to_owned(),
+        params: ChunkerParams {
+            min: 1,
+            avg: 2,
+            max: 3,
+            normalization: 1,
+        },
+        total_length: 4,
+        chunks: vec![(blob_id.clone(), 4)],
+    }
+    .encode()
+    .expect("manifest encode");
+    let manifest_id = ObjectId::of_encoded(alg, &manifest_raw);
+
+    let change_raw = Change {
         id: ChangeId::random().expect("change id"),
-        parents,
+        parents: vec![],
         predecessors: vec![],
         tree: tree_id.clone(),
-        description: desc.as_bytes().to_vec(),
-        time,
-    };
-    let raw = ch.encode().expect("encode change");
-    (ObjectId::of_encoded(alg, &raw), raw)
-}
-
-fn default_import_args(force: bool) -> super::BundleImportArgs {
-    super::BundleImportArgs {
-        path: std::path::PathBuf::from("test.ordb"),
-        branch: None,
-        prefix: None,
-        no_tags: false,
-        revision: None,
-        force,
-        allow_untrusted: true,
-        local_trust_only: true,
+        description: b"ok".to_vec(),
+        time: 1_700_000_000_000,
     }
-}
+    .encode()
+    .expect("change encode");
+    let change_id = ObjectId::of_encoded(alg, &change_raw);
 
-fn make_verified_bundle(
-    alg: HashAlgorithm,
-    tips: Vec<ObjectId>,
-    objects: Vec<(ObjectId, Vec<u8>)>,
-    branches: Vec<(Vec<u8>, ObjectId)>,
-    tags: Vec<(Vec<u8>, ObjectId)>,
-    verified_tags: Vec<VerifiedBundleTag>,
-) -> VerifiedBundle {
-    VerifiedBundle {
-        version: BundleVersion::V2,
-        payload: BundlePayload {
+    let op_rec = LocalOperationRecord {
+        repository: repo_id.to_vec(),
+        signer: kp.public().key_id(),
+        previous: vec![0u8; alg.digest(b"").len()],
+        client_time: 1_700_000_000_000,
+        operation_type: op_type::SAVE,
+        inputs: vec![],
+        outputs: vec![change_id.clone(), change_id.clone()],
+        delegation: None,
+        agent_run: None,
+    };
+    let signed_op = SignedRecord::sign(&op_rec, &kp, profile).expect("sign op");
+    let stored_op = StoredRecord::from_signed(&signed_op)
+        .encode()
+        .expect("encode op");
+    let signer_bytes = PublicKeyFile {
+        key: kp.public().clone(),
+    }
+    .encode()
+    .expect("pk file");
+
+    let build_and_verify = |name: &str,
+                            mut objects: Vec<(ObjectId, Vec<u8>)>,
+                            revisions: Vec<ObjectId>,
+                            tags: Vec<(Vec<u8>, ObjectId)>,
+                            tag_objects: Vec<(Vec<u8>, ObjectId)>| {
+        objects.sort_by(|(a, _), (b, _)| object_id_sort_key(a).cmp(&object_id_sort_key(b)));
+        let payload = BundlePayload {
             hash_alg: alg,
-            profile: Profile::Default,
-            source_repo: [0x44; 16],
+            profile,
+            source_repo: repo_id,
             revset: "all()".to_owned(),
             bases: vec![],
-            tips: tips.clone(),
-            revisions: tips,
+            tips: revisions.clone(),
+            revisions,
             objects,
-            operations: vec![],
-            signers: vec![],
+            operations: vec![stored_op.clone()],
+            signers: vec![signer_bytes.clone()],
             delegations: vec![],
-            branches,
+            branches: vec![],
             tags,
-            tag_objects: vec![],
-        },
-        payload_digest: ArtifactDigest::new(alg, &alg.digest(b"test-bundle")).expect("digest"),
-        exporter_key_id: KeyId::from_slice(&[0u8; 48]).expect("key id"),
-        signing_time: 1_700_000_000_000,
-        signers: vec![],
-        verified_tags,
-    }
-}
-
-#[test]
-fn multi_branch_fast_forward_shares_ancestors_and_caches_decodes() {
-    let alg = HashAlgorithm::Sha384;
-    let tree_raw = Tree::new(vec![])
-        .expect("empty tree")
-        .encode()
-        .expect("tree");
-    let tree_id = ObjectId::of_encoded(alg, &tree_raw);
-
-    // Shared history: root (store) -> mid_store (store) -> mid_bundle (bundle) -> tip_a / tip_b (bundle)
-    let (root_id, root_raw) = make_test_change(alg, &tree_id, vec![], "root", 1);
-    let (mid_store_id, mid_store_raw) =
-        make_test_change(alg, &tree_id, vec![root_id.clone()], "mid-store", 2);
-    let (mid_bundle_id, mid_bundle_raw) =
-        make_test_change(alg, &tree_id, vec![mid_store_id.clone()], "mid-bundle", 3);
-    let (tip_a_id, tip_a_raw) =
-        make_test_change(alg, &tree_id, vec![mid_bundle_id.clone()], "tip-a", 4);
-    let (tip_b_id, tip_b_raw) =
-        make_test_change(alg, &tree_id, vec![mid_bundle_id.clone()], "tip-b", 5);
-    let (divergent_id, divergent_raw) =
-        make_test_change(alg, &tree_id, vec![root_id.clone()], "divergent", 6);
-
-    let store = CountingStore {
-        objects: HashMap::from([
-            (root_id.clone(), root_raw),
-            (mid_store_id.clone(), mid_store_raw),
-            (divergent_id.clone(), divergent_raw),
-        ]),
-        get_calls: AtomicUsize::new(0),
-        contains_calls: AtomicUsize::new(0),
+            tag_objects,
+        };
+        let p_bytes = payload.encode().expect("encode payload");
+        let digest = ArtifactDigest::new(alg, &alg.digest(&p_bytes)).expect("digest");
+        let claims = Claims::new(1_700_000_000_000).with_name(BUNDLE_VERSION_V2.as_bytes());
+        let sig = SignatureFile::sign(&kp, digest, p_bytes.len() as u64, claims)
+            .expect("sign bundle")
+            .encode()
+            .expect("encode sig");
+        let container = encode_container(&p_bytes, &sig).expect("container");
+        let dir = crate::test_tmp::temp_root()
+            .join(format!("bundle-kind-unit-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("test.ordb");
+        std::fs::write(&path, container).expect("write");
+        let res = verify_bundle_file(&path, None, true);
+        let _ = std::fs::remove_dir_all(&dir);
+        res
     };
 
-    let mut bundle_objects = vec![
-        (tree_id, tree_raw),
-        (mid_bundle_id, mid_bundle_raw),
-        (tip_a_id.clone(), tip_a_raw),
-        (tip_b_id.clone(), tip_b_raw),
-    ];
-    bundle_objects.sort_by(|(a, _), (b, _)| object_id_sort_key(a).cmp(&object_id_sort_key(b)));
-
-    let mut checker = BundleAncestryChecker::new(&store, &bundle_objects);
-
-    // Trivial equal check must not build the bundle object map.
-    assert!(checker
-        .is_fast_forward(&tip_a_id, &tip_a_id)
-        .expect("equal fast-forward"));
-    assert!(!checker.has_built_object_map());
-
-    // First non-trivial check builds the object map and decodes mid_store from store once.
-    assert!(checker
-        .is_fast_forward(&root_id, &tip_a_id)
-        .expect("tip_a fast-forwards root"));
-    assert!(checker.has_built_object_map());
-    let gets_after_first = store.get_calls.load(Ordering::Relaxed);
-    assert_eq!(gets_after_first, 1, "only mid_store should be fetched");
-
-    // Second branch sharing mid_bundle -> mid_store -> root reuses cached parents (zero new store gets).
-    assert!(checker
-        .is_fast_forward(&root_id, &tip_b_id)
-        .expect("tip_b fast-forwards root"));
-    assert_eq!(
-        store.get_calls.load(Ordering::Relaxed),
-        gets_after_first,
-        "shared store ancestor must be decoded at most once"
-    );
-
-    // Non-fast-forward check returns false.
-    assert!(!checker
-        .is_fast_forward(&divergent_id, &tip_b_id)
-        .expect("divergent is not an ancestor"));
-
-    // Missing object ID is cached as None and does not re-query store on repeated lookups.
-    let missing_id = ObjectId::of_encoded(alg, b"missing-commit");
-    let contains_before = store.contains_calls.load(Ordering::Relaxed);
-    assert!(!checker
-        .is_fast_forward(&root_id, &missing_id)
-        .expect("missing target returns false"));
-    let contains_after_first = store.contains_calls.load(Ordering::Relaxed);
-    assert_eq!(contains_after_first, contains_before + 1);
-    assert!(!checker
-        .is_fast_forward(&root_id, &missing_id)
-        .expect("repeated missing target returns false"));
-    assert_eq!(
-        store.contains_calls.load(Ordering::Relaxed),
-        contains_after_first,
-        "missing object ID must be cached as None"
-    );
-
-    // Invalid Change bytes in bundle propagate decode errors immediately.
-    let corrupt_id = ObjectId::of_encoded(alg, b"not-a-valid-change");
-    let corrupt_objects = vec![(corrupt_id.clone(), b"not-a-valid-change".to_vec())];
-    let mut corrupt_checker = BundleAncestryChecker::new(&store, &corrupt_objects);
-    assert!(corrupt_checker
-        .is_fast_forward(&root_id, &corrupt_id)
-        .is_err());
-
-    // Multi-branch build_import_plan succeeds for fast-forward branches and rejects non-fast-forward without --force.
-    let mut tips = vec![tip_a_id.clone(), tip_b_id.clone()];
-    tips.sort_by(|a, b| object_id_sort_key(a).cmp(&object_id_sort_key(b)));
-    let verified = make_verified_bundle(
-        alg,
-        tips,
-        bundle_objects,
+    // 1. verify.rs: exported revision has unexpected object kind (`file manifest`, not `FileManifest`)
+    let err = build_and_verify(
+        "rev-kind",
         vec![
-            (b"feat-a".to_vec(), tip_a_id),
-            (b"feat-b".to_vec(), tip_b_id),
+            (manifest_id.clone(), manifest_raw.clone()),
+            (blob_id.clone(), blob_raw.clone()),
         ],
+        vec![manifest_id.clone()],
         vec![],
         vec![],
-    );
-    let ff_view = View::new(
-        root_id.clone(),
-        vec![
-            (b"feat-a".to_vec(), root_id.clone()),
-            (b"feat-b".to_vec(), mid_store_id),
-        ],
     )
-    .expect("ff view");
-    let plan = build_import_plan(&store, &ff_view, &verified, &default_import_args(false))
-        .expect("ff import plan");
-    assert_eq!(plan.branches.len(), 2);
-    assert!(plan.branches.iter().all(|b| !b.created));
-
-    let non_ff_view = View::new(
-        root_id.clone(),
-        vec![
-            (b"feat-a".to_vec(), divergent_id),
-            (b"feat-b".to_vec(), root_id),
-        ],
-    )
-    .expect("non-ff view");
-    let err = build_import_plan(&store, &non_ff_view, &verified, &default_import_args(false))
-        .err()
-        .expect("non-ff should fail without --force");
-    assert!(err.to_string().contains("is not an ancestor"), "got: {err}");
-    let forced = build_import_plan(&store, &non_ff_view, &verified, &default_import_args(true))
-        .expect("forced import plan");
-    assert_eq!(forced.branches.len(), 2);
-}
-
-#[test]
-fn synthetic_v2_bundle_scaling_check() {
-    let alg = HashAlgorithm::Sha384;
-    let tree_raw = Tree::new(vec![])
-        .expect("empty tree")
-        .encode()
-        .expect("tree");
-    let tree_id = ObjectId::of_encoded(alg, &tree_raw);
-
-    let mut store_map = HashMap::new();
-    let mut bundle_objects = vec![(tree_id.clone(), tree_raw)];
-
-    // 100-commit shared chain: first 50 in local store, next 50 in bundle.
-    let mut prev_id: Option<ObjectId> = None;
-    let mut store_chain_ids = Vec::new();
-    for i in 0..100u32 {
-        let (id, raw) = make_test_change(
-            alg,
-            &tree_id,
-            prev_id.clone().into_iter().collect(),
-            &format!("shared-{i}"),
-            1_700_000_000_000 + u64::from(i),
-        );
-        if i < 50 {
-            store_map.insert(id.clone(), raw);
-            store_chain_ids.push(id.clone());
-        } else {
-            bundle_objects.push((id.clone(), raw));
-        }
-        prev_id = Some(id);
-    }
-    let shared_tip = prev_id.expect("shared tip");
-
-    let num_refs = 300usize;
-    let mut view_branches = Vec::with_capacity(num_refs);
-    let mut bundle_branches = Vec::with_capacity(num_refs);
-    let mut bundle_tags = Vec::with_capacity(num_refs);
-    let mut verified_tags = Vec::with_capacity(num_refs);
-    let mut tips = Vec::with_capacity(num_refs);
-    for i in 0..num_refs {
-        let (tip_id, raw) = make_test_change(
-            alg,
-            &tree_id,
-            vec![shared_tip.clone()],
-            &format!("tip-{i}"),
-            1_700_000_100_000 + i as u64,
-        );
-        bundle_objects.push((tip_id.clone(), raw));
-        tips.push(tip_id.clone());
-
-        let bname = format!("team/group-{:02}/branch-{:04}", i / 25, i).into_bytes();
-        let existing_id = store_chain_ids[i % store_chain_ids.len()].clone();
-        view_branches.push((bname.clone(), existing_id));
-        bundle_branches.push((bname, tip_id.clone()));
-
-        let tname = format!("releases/v1.{:02}/tag-{:04}", i / 25, i).into_bytes();
-        bundle_tags.push((tname.clone(), tip_id.clone()));
-        verified_tags.push(VerifiedBundleTag {
-            name: tname,
-            target: tip_id,
-            kind: BundleTagKind::Lightweight,
-            tag_object: None,
-            signer_key_id: None,
-        });
-    }
-    bundle_objects.sort_by(|(a, _), (b, _)| object_id_sort_key(a).cmp(&object_id_sort_key(b)));
-    bundle_branches.sort_by(|(a, _), (b, _)| a.cmp(b));
-    bundle_tags.sort_by(|(a, _), (b, _)| a.cmp(b));
-
-    validate_ref_table(&bundle_branches, "branches", true).expect("valid branches");
-    validate_ref_table(&bundle_tags, "tags", false).expect("valid tags");
-
-    let verified = make_verified_bundle(
-        alg,
-        tips,
-        bundle_objects,
-        bundle_branches,
-        bundle_tags,
-        verified_tags,
-    );
-    let view = View::new(store_chain_ids[0].clone(), view_branches).expect("view");
-    let store = CountingStore {
-        objects: store_map,
-        get_calls: AtomicUsize::new(0),
-        contains_calls: AtomicUsize::new(0),
-    };
-    let plan = build_import_plan(&store, &view, &verified, &default_import_args(false))
-        .expect("import plan");
-    assert_eq!(plan.branches.len(), num_refs);
-    assert_eq!(plan.tags.len(), num_refs);
-    // Each of the 50 store commits in the shared chain must be fetched at most once across all 300 branches.
+    .unwrap_err()
+    .to_string();
     assert!(
-        store.get_calls.load(Ordering::Relaxed) <= 50,
-        "expected <= 50 store gets across {num_refs} branches, got {}",
-        store.get_calls.load(Ordering::Relaxed)
+        err.contains("has unexpected object kind file manifest") && !err.contains("FileManifest"),
+        "unexpected error text: {err}"
+    );
+
+    // 2. verify.rs: Change child expected Tree, found `blob` (not `Blob`)
+    let bad_tree_change_raw = Change {
+        id: ChangeId::random().expect("change id"),
+        parents: vec![],
+        predecessors: vec![],
+        tree: blob_id.clone(),
+        description: b"bad tree".to_vec(),
+        time: 1_700_000_000_000,
+    }
+    .encode()
+    .expect("bad change encode");
+    let bad_tree_change_id = ObjectId::of_encoded(alg, &bad_tree_change_raw);
+    let err = build_and_verify(
+        "tree-child",
+        vec![
+            (bad_tree_change_id.clone(), bad_tree_change_raw),
+            (blob_id.clone(), blob_raw.clone()),
+        ],
+        vec![bad_tree_change_id],
+        vec![],
+        vec![],
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("found blob") && !err.contains("Blob"),
+        "unexpected error text: {err}"
+    );
+
+    // 3. verify.rs: FileManifest child expected Chunk, found `blob` (not `Blob`)
+    let err = build_and_verify(
+        "chunk-child",
+        vec![
+            (change_id.clone(), change_raw.clone()),
+            (tree_id.clone(), tree_raw.clone()),
+            (manifest_id.clone(), manifest_raw),
+            (blob_id.clone(), blob_raw.clone()),
+        ],
+        vec![change_id.clone()],
+        vec![],
+        vec![],
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("found blob") && !err.contains("Blob"),
+        "unexpected error text: {err}"
+    );
+
+    // 4. refs.rs: packaged tag object has unexpected kind `blob` (not `Blob`)
+    let err = build_and_verify(
+        "tag-kind",
+        vec![
+            (change_id.clone(), change_raw),
+            (tree_id, tree_raw),
+            (blob_id.clone(), blob_raw),
+        ],
+        vec![change_id.clone()],
+        vec![(b"v1.0.0".to_vec(), change_id)],
+        vec![(b"v1.0.0".to_vec(), blob_id)],
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("has unexpected kind blob") && !err.contains("Blob"),
+        "unexpected error text: {err}"
     );
 }

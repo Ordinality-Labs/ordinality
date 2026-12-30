@@ -58,4 +58,13 @@ pub(super) fn build_scoped_tree_with_cache<'a>(
     Ok((tree, Some(cache)))
 }
 
+pub(super) fn trees_eq(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    old: &ObjectId,
+    new: &ObjectId,
+) -> Result<bool, CliError> {
+    pqvcs_cli_git::git::promisor::trees_promisor_equivalent(repo, store, old, new)
+}
+
 pub use pqvcs_cli_core::tree_path::paths_for_repo;
