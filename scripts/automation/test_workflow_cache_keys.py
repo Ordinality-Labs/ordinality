@@ -726,12 +726,11 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         action_path = by_rel["actions/verify-proof/action.yml"]
         text = action_path.read_text(encoding="utf-8")
         assert_verify_proof_source_hash_closure_and_pruning(self, text)
-        self.assertIn("local-bin-hit=", text)
-        self.assertIn("steps.cache_keys.outputs.local-bin-hit != 'true'", text)
-        self.assertIn("ord.cache-stamp", text)
+        for token in ("local-bin-hit=", "steps.cache_keys.outputs.local-bin-hit != 'true'", "ord.cache-stamp", "deps-env-hash=", 'build_stamp="${build_profile}:${toolchain_hash}:${cargo_lock_hash}:${source_hash}:${deps_env_hash}"'):
+            self.assertIn(token, text)
         expected_bin_path = "${{ runner.temp }}/ord-verify-proof-target/${{ steps.cache_keys.outputs.build-profile }}/${{ steps.cache_keys.outputs.bin-name }}"
         self.assertIn(
-            "key: ord-verify-proof-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}",
+            "key: ord-verify-proof-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.deps-env-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}",
             text,
         )
         for forbidden in (
@@ -760,6 +759,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             save_name="Save pqvcs-cli dependency cache",
             target_dir="ord-verify-proof-target",
             key_prefix="ord-verify-proof-deps",
+            include_deps_env_hash=True,
         )
         save_step = re.search(
             r"    - name: Save pqvcs-cli build cache\n(.*?)(?=    - name:|\Z)",
