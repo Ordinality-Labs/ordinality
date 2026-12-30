@@ -498,7 +498,7 @@ impl App {
         }
     }
 
-    fn submit_picker(&mut self, picker: PickerModal) {
+    pub(crate) fn submit_picker(&mut self, picker: PickerModal) {
         let Some(item) = picker.selected_item().cloned() else {
             return;
         };
@@ -712,5 +712,33 @@ impl App {
             " Loading Abandon Preview ",
             message,
         );
+    }
+
+    /// Triggers a read-only dry-run preview for `ord undo --run <selected>` in the background.
+    pub fn preview_undo_selected_run(&mut self) {
+        let Some(run) = self.selected_agent_run() else {
+            self.set_info("no agent run selected");
+            return;
+        };
+        let run_id = run.run_id.clone();
+        let id = self.dispatch_modal_read(
+            RequestKind::UndoDryRun {
+                run_id: run_id.clone(),
+            },
+            " Loading Agent Undo Preview ",
+            format!("Running `ord undo --run {run_id} --dry-run`..."),
+        );
+        self.latest_undo_dry_run_req = Some(id);
+    }
+
+    pub(crate) fn dispatch_undo_run_confirm(&mut self, run_id: String) {
+        let label = format!("Running `ord undo --run {run_id} --yes`...");
+        if let Some(id) = self.dispatch_write_mutation(
+            RequestKind::UndoConfirm { run_id },
+            " Undoing Agent Run ",
+            label,
+        ) {
+            self.latest_undo_confirm_req = Some(id);
+        }
     }
 }
