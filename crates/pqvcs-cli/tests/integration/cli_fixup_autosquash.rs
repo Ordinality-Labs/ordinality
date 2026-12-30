@@ -7,10 +7,12 @@ use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
+#[cfg(unix)]
 use pqvcs_cli::commands::save::{save_with_terminal_for_test, SaveArgs};
 use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
+#[cfg(unix)]
 use pqvcs_keystore::KeyStore;
 
 use pqvcs_cli_test_support::fixture::Hist;
