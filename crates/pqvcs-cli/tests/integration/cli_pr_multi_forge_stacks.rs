@@ -546,6 +546,38 @@ exit 1
         assert!(blocked_err.contains("--skip-checks"), "{blocked_err}");
         assert!(!read_log(&log_file).contains("pulls merge"));
 
+        // 5b. `ord pr merge --stack --skip-checks --dry-run` emits skip warnings for unsupported
+        //     `edit` steps without failing or mutating PR state.
+        let dry_merge = run_ord_with_env(
+            &ord,
+            &[
+                "pr",
+                "merge",
+                "--forge",
+                "forgejo",
+                "--repo",
+                "acme/widgets",
+                "--stack",
+                "--skip-checks",
+                "--dry-run",
+                "--json",
+            ],
+            &env,
+        );
+        assert!(
+            dry_merge.status.success(),
+            "stderr={}",
+            String::from_utf8_lossy(&dry_merge.stderr)
+        );
+        let dry_merge_json = stdout(&dry_merge);
+        assert!(
+            dry_merge_json.contains("\"dry_run\":true")
+                && dry_merge_json.contains("\"warnings\":")
+                && dry_merge_json.contains("pr edit is not supported"),
+            "{dry_merge_json}"
+        );
+        assert!(!read_log(&log_file).contains("pulls merge"));
+
         // 6. `ord pr merge --stack --skip-checks` merges both PRs and warns on skipped retarget.
         let merged = run_ord_with_env(
             &ord,

@@ -18,6 +18,7 @@ try:
         NOOP_STUB_MARKER,
         NOOP_UNITTEST_STUB,
         ROOT,
+        git,
         link_tool,
         python3_noop_shim_script,
         shell_path,
@@ -30,6 +31,7 @@ except ModuleNotFoundError:
         NOOP_STUB_MARKER,
         NOOP_UNITTEST_STUB,
         ROOT,
+        git,
         link_tool,
         python3_noop_shim_script,
         shell_path,
@@ -128,7 +130,7 @@ class CargoEnvConfigTest(GitHooksTestBase):
             if extra_env:
                 env.update(extra_env)
             res = subprocess.run(
-                [str(wrapper), "-o", "out.bin", "main.o"],
+                [str(wrapper), "-o", "out.bin", "main.o", "-B/fake/rustlib/gcc-ld", "-fuse-ld=lld"],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -136,10 +138,12 @@ class CargoEnvConfigTest(GitHooksTestBase):
             calls = log_file.read_text(encoding="utf-8").splitlines() if log_file.exists() else []
             return res, calls
 
-        # 1. Uses mold when available and supported.
+        forwarded = "-o out.bin main.o -B/fake/rustlib/gcc-ld -fuse-ld=lld"
+
+        # 1. Uses mold when available and supported, overriding trailing -fuse-ld=lld from rustc.
         res, calls = run_wrapper("mold", with_mold=True, with_lld=True)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertEqual(calls, ["-fuse-ld=mold -o out.bin main.o"])
+        self.assertEqual(calls, [f"{forwarded} -fuse-ld=mold"])
 
         # 2. Respects ORD_DISABLE_MOLD=1 opt-out and falls back to lld.
         res, calls = run_wrapper(
@@ -149,27 +153,29 @@ class CargoEnvConfigTest(GitHooksTestBase):
             extra_env={"ORD_DISABLE_MOLD": "1"},
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertEqual(calls, ["-fuse-ld=lld -o out.bin main.o"])
+        self.assertEqual(calls, [f"{forwarded} -fuse-ld=lld"])
 
         # 3. Falls back to lld when mold is absent.
         res, calls = run_wrapper("lld_only", with_mold=False, with_lld=True)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertEqual(calls, ["-fuse-ld=lld -o out.bin main.o"])
+        self.assertEqual(calls, [f"{forwarded} -fuse-ld=lld"])
 
         # 4. Falls back to default cc when neither mold nor ld.lld is available.
         res, calls = run_wrapper("cc_only", with_mold=False, with_lld=False)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertEqual(calls, ["-o out.bin main.o"])
+        self.assertEqual(calls, [forwarded])
 
         # 5. Falls back to lld when driver rejects -fuse-ld=mold (e.g. unpatched GCC 11).
         gcc11_log = self.tmp_root / "linker_gcc11" / "invocations.log"
         gcc11_cc = (
             "#!/bin/sh\n"
             f'printf "%s\\n" "$*" >> "{shell_path(gcc11_log)}"\n'
-            'if [ "${1:-}" = "-fuse-ld=mold" ]; then\n'
-            '  printf "cc: error: unrecognized argument in option \'-fuse-ld=mold\'\\n" >&2\n'
-            "  exit 1\n"
-            "fi\n"
+            'case " $* " in\n'
+            '  *" -fuse-ld=mold "*)\n'
+            '    printf "cc: error: unrecognized argument in option \'-fuse-ld=mold\'\\n" >&2\n'
+            "    exit 1\n"
+            "    ;;\n"
+            "esac\n"
             "exit 0\n"
         )
         res, calls = run_wrapper("gcc11", with_mold=True, with_lld=True, cc_script=gcc11_cc)
@@ -177,9 +183,9 @@ class CargoEnvConfigTest(GitHooksTestBase):
         self.assertEqual(
             calls,
             [
-                "-fuse-ld=mold -o out.bin main.o",
+                f"{forwarded} -fuse-ld=mold",
                 "-fuse-ld=mold -Wl,--version",
-                "-fuse-ld=lld -o out.bin main.o",
+                f"{forwarded} -fuse-ld=lld",
             ],
         )
 
@@ -201,10 +207,69 @@ class CargoEnvConfigTest(GitHooksTestBase):
         self.assertEqual(
             calls,
             [
-                "-fuse-ld=mold -o out.bin main.o",
+                f"{forwarded} -fuse-ld=mold",
                 "-fuse-ld=mold -Wl,--version",
             ],
         )
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux x86-64 linker driver test requires Linux cc")
+    def test_linux_x86_64_linker_wrapper_real_cc_overrides_trailing_fuse_ld_lld(self):
+        cc_bin = shutil.which("cc")
+        if cc_bin is None:
+            self.skipTest("cc is not available on PATH")
+
+        wrapper = ROOT / ".cargo" / "linux-x86_64-linker.sh"
+        case_dir = self.tmp_root / "linker_real_cc_override"
+        stub_bin = case_dir / "bin"
+        gcc_ld_dir = case_dir / "gcc-ld"
+        stub_bin.mkdir(parents=True, exist_ok=True)
+        gcc_ld_dir.mkdir(parents=True, exist_ok=True)
+
+        mold_log = case_dir / "ld_mold.log"
+        lld_log = case_dir / "ld_lld.log"
+        write_executable(stub_bin / "mold", "#!/bin/sh\nexit 0\n")
+        write_executable(
+            stub_bin / "ld.mold",
+            "#!/bin/sh\n"
+            f'printf "ld.mold:%s\\n" "$*" >> "{shell_path(mold_log)}"\n'
+            "exit 0\n",
+        )
+        write_executable(
+            gcc_ld_dir / "ld.lld",
+            "#!/bin/sh\n"
+            f'printf "ld.lld:%s\\n" "$*" >> "{shell_path(lld_log)}"\n'
+            "exit 0\n",
+        )
+
+        env = os.environ.copy()
+        env["PATH"] = f"{stub_bin}{os.pathsep}{env.get('PATH', '')}"
+        env["ORD_LINUX_LINKER_DRIVER"] = cc_bin
+        env.pop("ORD_DISABLE_MOLD", None)
+
+        probe = subprocess.run(
+            [cc_bin, "-fuse-ld=mold", "-Wl,--version"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if probe.returncode != 0 and any(
+            token in (probe.stdout + probe.stderr)
+            for token in ("unrecognized", "invalid", "unsupported")
+        ):
+            self.skipTest(f"host cc does not support -fuse-ld=mold: {probe.stderr.strip()}")
+        if mold_log.exists():
+            mold_log.unlink()
+
+        res = subprocess.run(
+            [str(wrapper), "-nostdlib", f"-B{gcc_ld_dir}", "-fuse-ld=lld", "-Wl,--version"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue(mold_log.exists(), f"expected stub ld.mold to execute; stderr={res.stderr}")
+        self.assertIn("ld.mold:", mold_log.read_text(encoding="utf-8"))
+        self.assertFalse(lld_log.exists(), f"expected ld.lld not to execute, got: {lld_log.read_text(encoding='utf-8') if lld_log.exists() else ''}")
 
 
 class PrePushLauncherTest(unittest.TestCase):
@@ -580,6 +645,102 @@ class PrePushLauncherTest(unittest.TestCase):
             self.assertEqual(fallback_res.returncode, 0, fallback_res.stdout + fallback_res.stderr)
             self.assertIn("ord-pre-push-metadata-", fallback_res.stdout)
             self.assertIn("ord-pre-push-changed-", fallback_res.stdout)
+
+
+class HookUnameCacheTest(GitHooksTestBase):
+    def _write_counting_uname(self, bin_dir, count_file, value):
+        write_executable(
+            bin_dir / "uname",
+            "#!/bin/sh\n"
+            f'printf "1\\n" >> "{shell_path(count_file)}"\n'
+            f"printf '{value}\\n'\n",
+        )
+        write_text(self.tmp_root / "uname_value", f"{value}\n")
+
+    def _uname_count(self, count_file):
+        return len(count_file.read_text(encoding="utf-8").splitlines()) if count_file.exists() else 0
+
+    @unittest.skipIf(os.name == "nt", "Git for Windows sh prefers /usr/bin/uname over PATH stub; POSIX CI covers counting stub")
+    def test_pre_commit_invokes_uname_at_most_once_and_keeps_cache_unexported(self):
+        self.init_hook_repo()
+        bin_dir = self.make_cargo_stubs()
+        write_executable(
+            bin_dir / "cargo",
+            "#!/bin/sh\n"
+            'printf "%s|exported=%s\\n" "$*" "${hook_host_uname_s-<unset>}" >> "$HOOK_TEST_CARGO_LOG"\n'
+            "exit 0\n",
+        )
+
+        # Linux host: scripts/check.sh triggers automation, cargo-env.sh, and cargo clippy.
+        linux_count = self.tmp_root / "pc_linux_uname.log"
+        self._write_counting_uname(bin_dir, linux_count, "Linux")
+        cargo_log = self.tmp_root / "pc_linux_cargo.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log, hook_host_uname_s="STALE_VALUE")
+        write_text(self.repo / "scripts" / "check.sh", "#!/usr/bin/env bash\n# linux edit\n")
+        git(self.repo, "add", "scripts/check.sh")
+        res = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(self._uname_count(linux_count), 1)
+        cargo_out = cargo_log.read_text(encoding="utf-8")
+        self.assertIn("clippy", cargo_out)
+        self.assertIn("exported=<unset>", cargo_out)
+
+        # Windows host: scripts/check.ps1 triggers automation, cargo-env.sh, and cargo clippy.
+        git(self.repo, "reset", "HEAD", "scripts/check.sh")
+        write_text(self.repo / "scripts" / "check.ps1", "# windows edit\n")
+        git(self.repo, "add", "scripts/check.ps1")
+        win_count = self.tmp_root / "pc_win_uname.log"
+        self._write_counting_uname(bin_dir, win_count, "MINGW64_NT-10.0")
+        cargo_log = self.tmp_root / "pc_win_cargo.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log, hook_host_uname_s="STALE_VALUE")
+        res = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(self._uname_count(win_count), 1)
+        cargo_out = cargo_log.read_text(encoding="utf-8")
+        self.assertIn("clippy", cargo_out)
+        self.assertIn("exported=<unset>", cargo_out)
+
+    @unittest.skipIf(os.name == "nt", "Git for Windows sh prefers /usr/bin/uname over PATH stub; POSIX CI covers counting stub")
+    def test_pre_push_invokes_uname_at_most_once_across_worker_and_full_modes(self):
+        base_sha = self.init_hook_repo()
+        bin_dir = self.tmp_root / "pp_uname_bin"
+        bin_dir.mkdir()
+        write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\n"
+            'printf "pwsh:%s|exported=%s\\n" "$*" "${hook_host_uname_s-<unset>}" >> "$HOOK_TEST_CHECK_LOG"\n'
+            "exit 0\n",
+        )
+        write_text(self.repo / "scripts" / "check.ps1", "# windows check edit\n")
+        git(self.repo, "add", "scripts/check.ps1")
+        git(self.repo, "commit", "-m", "edit check.ps1")
+        ps1_sha = git(self.repo, "rev-parse", "HEAD")
+
+        write_executable(
+            self.repo / "scripts" / "check.sh",
+            "#!/usr/bin/env bash\n"
+            'printf "sh:%s|exported=%s\\n" "$*" "${hook_host_uname_s-<unset>}" >> "$HOOK_TEST_CHECK_LOG"\n',
+        )
+        git(self.repo, "add", "scripts/check.sh")
+        git(self.repo, "commit", "-m", "edit check.sh")
+        sh_sha = git(self.repo, "rev-parse", "HEAD")
+
+        cases = (
+            ("linux_worker", "Linux", f"refs/heads/main {sh_sha} refs/heads/main {ps1_sha}\n", {}, "sh:--worker --workspace|exported=<unset>"),
+            ("linux_full", "Linux", f"refs/heads/main {sh_sha} refs/heads/main {ps1_sha}\n", {"ORD_FULL_PREPUSH": "1"}, "sh:|exported=<unset>"),
+            ("win_worker", "MINGW64_NT-10.0", f"refs/heads/main {ps1_sha} refs/heads/main {base_sha}\n", {}, "pwsh:scripts/check.ps1 -Worker --workspace|exported=<unset>"),
+            ("win_full", "MINGW64_NT-10.0", f"refs/heads/main {ps1_sha} refs/heads/main {base_sha}\n", {"ORD_FULL_PREPUSH": "1"}, "pwsh:scripts/check.ps1|exported=<unset>"),
+        )
+        for name, uname_val, ref_line, extra, expected in cases:
+            with self.subTest(case=name):
+                count_file = self.tmp_root / f"pp_{name}_uname.log"
+                check_log = self.tmp_root / f"pp_{name}_check.log"
+                self._write_counting_uname(bin_dir, count_file, uname_val)
+                env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log, hook_host_uname_s="STALE_VALUE", **extra)
+                res = self.run_hook(".githooks/pre-push", env, ref_line)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(self._uname_count(count_file), 1)
+                self.assertIn(expected, check_log.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
