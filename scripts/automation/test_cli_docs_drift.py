@@ -629,6 +629,33 @@ Preferences: `core.editor`, `ui.color`, `agent.profile.<name>.<name|ttl>`, `alia
             self.assertEqual(coverage.main(["--changed-files", "README.md"]), 0)
             self.assertEqual(coverage.main(["--changed-files", "docs/README.md"]), 0)
 
+    def test_reverse_primary_flags_covers_rebase_next_prev_and_edit(self) -> None:
+        for cmd in ("rebase", "next", "prev", "edit"):
+            self.assertIn(cmd, drift.REVERSE_FLAG_PARITY_COMMANDS)
+
+        _, commands = parity.load_clap_cli_schema(
+            (ROOT / "crates" / "pqvcs-cli" / "src" / "cli.rs",),
+            coverage._resolve_command_source_dirs(ROOT / "crates" / "pqvcs-cli" / "src" / "commands"),
+        )
+        for cmd, sample_flag in (
+            ("rebase", "--interactive"),
+            ("rebase", "--insert-after"),
+            ("next", "--edit"),
+            ("prev", "--edit"),
+            ("edit", "--carry"),
+        ):
+            with self.subTest(cmd=cmd, sample_flag=sample_flag):
+                self.assertIn(sample_flag, commands[cmd].primary_longs)
+                errs = drift.check_reverse_primary_flags(
+                    {cmd: [f"### `ord {cmd}`\n\nNo flags documented here.\n"]},
+                    commands,
+                    checked_commands=(cmd,),
+                )
+                self.assertTrue(
+                    any(sample_flag in e for e in errs),
+                    f"Expected missing `{sample_flag}` error for `ord {cmd}`, got: {errs}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
