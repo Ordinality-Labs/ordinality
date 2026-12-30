@@ -127,7 +127,10 @@ pub(super) fn checkin_admin_stream(key: AdminPoolKey, entry: PooledEntry<PooledA
 pub(super) fn is_stale_io_error(kind: ErrorKind) -> bool {
     matches!(
         kind,
-        ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::BrokenPipe
+        ErrorKind::UnexpectedEof
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::BrokenPipe
     )
 }
 
