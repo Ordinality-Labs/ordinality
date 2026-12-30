@@ -304,6 +304,8 @@ jobs:
     name: nightly (verify-proof action cold runner)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      VERIFY_PROOF_BUILD_PROFILE: release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -327,13 +329,14 @@ jobs:
           trust-anchors: ${{ steps.bootstrap.outputs.fixture-dir }}/bootstrap-signers
           cache: "false"
           build-from-source: "true"
+          build-profile: ${{ env.VERIFY_PROOF_BUILD_PROFILE }}
       - name: Generate proof fixtures and package local preview archive
         shell: bash
         env:
           FIXTURE_DIR: ${{ steps.bootstrap.outputs.fixture-dir }}
         run: |
           set -euo pipefail
-          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord"
+          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/${VERIFY_PROOF_BUILD_PROFILE}/ord"
           if [[ ! -x "$ord_bin" ]]; then
             echo "Cold source-build bootstrap did not produce $ord_bin" >&2
             exit 1
@@ -382,6 +385,7 @@ jobs:
           trust-anchors: ${{ steps.bootstrap.outputs.fixture-dir }}/signers
           cache: "false"
           build-from-source: "true"
+          build-profile: ${{ env.VERIFY_PROOF_BUILD_PROFILE }}
       - name: Verify cold-runner source-build fallback outcome
         shell: bash
         env:
@@ -390,7 +394,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$SOURCE_STATUS" == "accepted" && "$SOURCE_COUNT" == "1" ]]
-          [[ -x "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" ]]
+          [[ -x "$RUNNER_TEMP/ord-verify-proof-target/${VERIFY_PROOF_BUILD_PROFILE}/ord" ]]
       - name: Clear source-built binary, start local preview server, and test checksum mismatch fail-closed
         id: prepare
         shell: bash
