@@ -85,6 +85,7 @@ pub(super) fn command_label(command: &Command) -> &'static str {
         Command::Blame(_) => "blame",
         Command::Branch(_) => "branch",
         Command::Switch(_) => "switch",
+        Command::Edit(_) => "edit",
         Command::Next(_) => "next",
         Command::Prev(_) => "prev",
         Command::Stash(_) => "stash",

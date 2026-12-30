@@ -15,9 +15,9 @@ use super::{
     validate_branch_name, BranchRenameArgs, BranchTrackArgs, BranchUntrackArgs,
 };
 use crate::bridge_context::DesiredHead;
+use crate::commands::edit::branch_checked_out_elsewhere;
 use crate::commands::integrate::after_snapshot;
 use crate::commands::save::{id_prefix, print_snapshot_warnings, write_stdout};
-use crate::commands::switch::branch_checked_out_elsewhere;
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
