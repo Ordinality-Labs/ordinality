@@ -62,6 +62,21 @@ const expectedRoutes = [...unhashedRoutes, ...fingerprintedRoutes];
 assert.ok(unhashedRoutes.length > 0, 'Worker routes manifest must include unhashed servable routes.');
 assert.ok(fingerprintedRoutes.length > 0, 'Worker routes manifest must include fingerprinted static routes.');
 
+const expectedJsonLdTypes = {
+  '/': ['Organization', 'WebSite', 'SoftwareApplication'],
+  '/how-it-works/': ['HowTo', 'BreadcrumbList'],
+  '/try/': ['HowTo', 'BreadcrumbList'],
+  '/docs/': ['TechArticle', 'BreadcrumbList'],
+  '/status/': ['FAQPage', 'BreadcrumbList'],
+  '/workbench/': ['WebApplication', 'BreadcrumbList'],
+};
+
+function extractJsonLdBlocks(html) {
+  return [...html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)].map(
+    match => match[1]
+  );
+}
+
 const expectedHsts = 'max-age=31536000; includeSubDomains';
 
 function assertSecurityHeaders(res, label, { expectHsts = true } = {}) {
@@ -234,6 +249,20 @@ for (const [path, expectedType] of expectedRoutes) {
       !html.includes('<meta name="robots" content="noindex">'),
       `GET ${path}: unexpected noindex robots meta tag`
     );
+
+    const blocks = extractJsonLdBlocks(html);
+    assert.equal(blocks.length, 1, `GET ${path}: expected exactly 1 JSON-LD script block, got ${blocks.length}`);
+    assert.ok(!blocks[0].includes('<'), `GET ${path}: JSON-LD payload must escape '<' characters`);
+    const doc = JSON.parse(blocks[0]);
+    assert.equal(doc['@context'], 'https://schema.org', `GET ${path}: unexpected JSON-LD @context`);
+    assert.ok(Array.isArray(doc['@graph']), `GET ${path}: JSON-LD @graph must be an array`);
+    const types = new Set(doc['@graph'].map(node => node?.['@type']).filter(Boolean));
+    for (const expectedNodeType of expectedJsonLdTypes[path]) {
+      assert.ok(
+        types.has(expectedNodeType),
+        `GET ${path}: missing expected JSON-LD @type ${expectedNodeType}`
+      );
+    }
     if (path === '/workbench/') {
       assert.ok(
         !/<title>[^<]*\(1280px\)[^<]*<\/title>/i.test(html),
@@ -502,6 +531,11 @@ for (const notFoundPath of ['/no-such-route', '/404.html', '/missing/index.html'
   assert.ok(!notFoundHtml.includes('rel="canonical"'), `GET ${notFoundPath}: must not emit rel="canonical"`);
   assert.ok(!notFoundHtml.includes('og:'), `GET ${notFoundPath}: must not emit og: tags`);
   assert.ok(!notFoundHtml.includes('twitter:'), `GET ${notFoundPath}: must not emit twitter: tags`);
+  assert.equal(
+    extractJsonLdBlocks(notFoundHtml).length,
+    0,
+    `GET ${notFoundPath}: 404 response must not include JSON-LD script tags`
+  );
 
   const notFoundWithInm = await worker.fetch(
     new Request(`${origin}${notFoundPath}`, { method: 'GET', headers: { 'If-None-Match': '*' } })
