@@ -10,10 +10,8 @@ use pqvcs_kernel::artifact::{ArtifactDigest, Claims, SignatureFile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
 
-use pqvcs_cli_test_support::git::{
-    colocated_with_save_repo, git_ok, git_text, ok_ord_in_process, run_ord_in_process,
-};
-use pqvcs_cli_test_support::{ok_output as ok, stderr, stdout, with_write_repo, OrdHarness};
+use pqvcs_cli_test_support::git::{colocated_with_save_repo, git_ok};
+use pqvcs_cli_test_support::{ok_output as ok, stdout, with_write_repo, OrdHarness};
 
 fn copy_dir_recursive(src: &Path, dst: &Path) {
     fs::create_dir_all(dst).unwrap();
@@ -624,149 +622,160 @@ fn setup_colocated_pair(prefix: &str) -> (OrdHarness, OrdHarness) {
     (alice, bob)
 }
 
-fn create_branch_bundle(
-    alice: &OrdHarness,
-    branch: &str,
-    file: &str,
-    tag: Option<(&str, Option<&str>)>,
-    bundle_name: &str,
-) -> PathBuf {
-    ok_ord_in_process(alice, &["branch", "create", branch, "-r", "main"]);
-    ok_ord_in_process(alice, &["switch", branch]);
-    fs::write(alice.work().join(file), format!("{branch}\n")).unwrap();
-    ok_ord_in_process(alice, &["save", "-m", &format!("{branch} commit")]);
-    if let Some((tag_name, msg)) = tag {
-        if let Some(m) = msg {
-            ok_ord_in_process(alice, &["tag", "set", tag_name, "-m", m, "-r", branch]);
-        } else {
-            ok_ord_in_process(alice, &["tag", "set", tag_name, "-r", branch]);
-        }
-    }
-    let path = alice.dir().join(bundle_name);
-    let revset = format!("main..{branch}");
-    ok_ord_in_process(
-        alice,
-        &["bundle", "create", &revset, "-o", path.to_str().unwrap()],
-    );
-    path
-}
-
 #[test]
-fn colocated_bundle_import_exports_branches_and_annotated_tags_immediately() {
-    let (alice, bob) = setup_colocated_pair("bundle-v2-colocated-export");
+fn v2_import_in_colocated_git_repo_syncs_branches_and_tags_immediately() {
+    let alice = OrdHarness::new("bundle-v2-colocated-alice");
+    ok(alice.run_in_process(["init"]));
+    fs::write(alice.work().join("base.txt"), "base content\n").unwrap();
+    ok(alice.run_in_process(["save", "-m", "base"]));
+
+    let bob = OrdHarness::new("bundle-v2-colocated-bob");
+    copy_dir_recursive(&alice.work(), &bob.work());
+
+    ok(alice.run_in_process(["branch", "create", "feat-a", "-r", "main"]));
+    ok(alice.run_in_process(["switch", "feat-a"]));
+    fs::write(alice.work().join("a.txt"), "feature a\n").unwrap();
+    ok(alice.run_in_process(["save", "-m", "feat-a work"]));
+    ok(alice.run_in_process(["tag", "set", "lw-a", "-r", "feat-a"]));
+
+    ok(alice.run_in_process(["branch", "create", "feat-b", "-r", "feat-a"]));
+    ok(alice.run_in_process(["switch", "feat-b"]));
+    fs::write(alice.work().join("b.txt"), "feature b\n").unwrap();
+    ok(alice.run_in_process(["save", "-m", "feat-b work"]));
+    ok(alice.run_in_process([
+        "tag",
+        "set",
+        "ann-b",
+        "-m",
+        "annotated tag b",
+        "-r",
+        "feat-b",
+    ]));
+
+    let bundle_path = alice.dir().join("colocated.ordb");
+    ok(alice.run_in_process([
+        "bundle",
+        "create",
+        "main..feat-b",
+        "-o",
+        bundle_path.to_str().unwrap(),
+    ]));
+
     trust_alice_on_bob(&alice, &bob);
-    let bundle = create_branch_bundle(
-        &alice,
-        "feature/v2",
-        "feat.txt",
-        Some(("rel-v2", Some("release v2"))),
-        "colocated.ordb",
-    );
+    ok(bob.run_in_process(["bundle", "import", bundle_path.to_str().unwrap()]));
 
-    ok_ord_in_process(&bob, &["bundle", "import", bundle.to_str().unwrap()]);
-
-    let branch_oid = git_text(&bob, &["rev-parse", "--verify", "refs/heads/feature/v2"]);
-    let tag_type = git_text(&bob, &["cat-file", "-t", "refs/tags/rel-v2"]);
-    let tag_commit = git_text(
+    // Immediately after `ord bundle import` (without running `ord git sync`),
+    // colocated Git branches and tags must be exported to `.git/refs/heads/*` and `.git/refs/tags/*`.
+    let heads_refs = String::from_utf8(git_ok(
         &bob,
-        &["rev-parse", "--verify", "refs/tags/rel-v2^{commit}"],
-    );
-    assert_eq!(tag_type, "tag");
-    assert_eq!(tag_commit, branch_oid);
-    ok_ord_in_process(&bob, &["verify"]);
-}
-
-#[test]
-fn colocated_bundle_import_rejects_non_ff_against_unimported_git_commit() {
-    let (alice, bob) = setup_colocated_pair("bundle-v2-colocated-nonff");
-    trust_alice_on_bob(&alice, &bob);
-    let bundle = create_branch_bundle(&alice, "feature/v2", "alice.txt", None, "nonff.ordb");
-
-    // Create an unimported Git commit on Bob's `feature/v2` directly via Git.
-    git_ok(&bob, &["checkout", "-b", "feature/v2"]);
-    fs::write(bob.work().join("bob.txt"), "bob git commit\n").unwrap();
-    git_ok(&bob, &["add", "bob.txt"]);
-    git_ok(&bob, &["commit", "-m", "bob unimported git commit"]);
-    let bob_git_head = git_text(&bob, &["rev-parse", "refs/heads/feature/v2"]);
-
-    let out = run_ord_in_process(&bob, &["bundle", "import", bundle.to_str().unwrap()]);
-    assert!(!out.status.success(), "expected non-ff rejection: {out:?}");
-    let err = stderr(&out);
+        &["for-each-ref", "--format=%(refname)", "refs/heads"],
+    ))
+    .unwrap();
     assert!(
-        err.contains("feature/v2") && err.contains("--force"),
-        "{err}"
+        heads_refs.lines().any(|l| l == "refs/heads/feat-a")
+            && heads_refs.lines().any(|l| l == "refs/heads/feat-b"),
+        "expected feat-a and feat-b in colocated Git refs/heads: {heads_refs}"
     );
-    assert_eq!(
-        git_text(&bob, &["rev-parse", "refs/heads/feature/v2"]),
-        bob_git_head
+
+    let tags_refs = String::from_utf8(git_ok(
+        &bob,
+        &["for-each-ref", "--format=%(refname)", "refs/tags"],
+    ))
+    .unwrap();
+    assert!(
+        tags_refs.lines().any(|l| l == "refs/tags/lw-a")
+            && tags_refs.lines().any(|l| l == "refs/tags/ann-b"),
+        "expected lw-a and ann-b in colocated Git refs/tags: {tags_refs}"
     );
-    ok_ord_in_process(&bob, &["verify"]);
+
+    // Git branch and tag targets match between feat-a/lw-a and feat-b/ann-b.
+    let git_feat_a = git_ok(&bob, &["rev-parse", "refs/heads/feat-a^{commit}"]);
+    let git_lw_a = git_ok(&bob, &["rev-parse", "refs/tags/lw-a^{commit}"]);
+    assert_eq!(git_feat_a, git_lw_a);
+
+    let git_feat_b = git_ok(&bob, &["rev-parse", "refs/heads/feat-b^{commit}"]);
+    let git_ann_b = git_ok(&bob, &["rev-parse", "refs/tags/ann-b^{commit}"]);
+    assert_eq!(git_feat_b, git_ann_b);
+
+    ok(bob.run_in_process(["verify"]));
 }
 
 #[test]
-fn colocated_bundle_import_rejects_folded_refs_under_ignorecase() {
-    let (alice, bob) = setup_colocated_pair("bundle-v2-colocated-fold");
-    trust_alice_on_bob(&alice, &bob);
+fn v2_import_with_branch_imports_tags_by_default_and_skips_with_no_tags() {
+    let (alice, bob_default) = setup_pair_with_shared_base("bundle-v2-branch-tags");
+    let bob_no_tags = OrdHarness::new("bundle-v2-branch-notags-bob");
+    copy_dir_recursive(&bob_default.work(), &bob_no_tags.work());
 
-    // Make Alice non-colocated so mixed-case refs can be authored on any OS.
-    fs::remove_dir_all(alice.work().join(".ord").join("git")).unwrap();
-    fs::remove_dir_all(alice.work().join(".git")).unwrap();
+    let (_rev_a, rev_b) = create_stacked_branches_and_tags(&alice);
+    let bundle_path = alice.dir().join("release.ordb");
+    ok(alice.run_in_process([
+        "bundle",
+        "create",
+        "main..feat-b",
+        "-o",
+        bundle_path.to_str().unwrap(),
+    ]));
 
-    // Configure Bob as a case-insensitive files ref backend with existing refs.
-    git_ok(&bob, &["config", "--local", "core.ignorecase", "true"]);
-    ok_ord_in_process(&bob, &["branch", "create", "foo/bar", "-r", "main"]);
-    ok_ord_in_process(&bob, &["tag", "set", "rel/1", "-r", "main"]);
-
-    let exact = create_branch_bundle(&alice, "Main", "case.txt", None, "exact-fold.ordb");
-    let df = create_branch_bundle(&alice, "Foo", "df.txt", None, "df-fold.ordb");
-    let tag_df = create_branch_bundle(
-        &alice,
-        "ok-branch",
-        "tagdf.txt",
-        Some(("Rel", None)),
-        "tag-fold.ordb",
+    // 1. Default `--branch incoming` imports packaged tags as well.
+    trust_alice_on_bob(&alice, &bob_default);
+    let import_json = stdout(&ok(bob_default.run_in_process([
+        "bundle",
+        "import",
+        bundle_path.to_str().unwrap(),
+        "--branch",
+        "incoming",
+        "--json",
+    ])));
+    assert!(
+        import_json.contains("\"branch\":\"incoming\"")
+            && import_json.contains("\"name\":\"lw-a\"")
+            && import_json.contains("\"name\":\"ann-b\"")
+            && import_json.contains("\"name\":\"v1.0.0\""),
+        "expected --branch import to include packaged tags by default: {import_json}"
     );
-
-    let before_objects = snapshot_dir_tree(&bob.work().join(".ord").join("objects"));
-    for (bundle, left, right) in [
-        (&exact, "Main", "main"),
-        (&df, "Foo", "foo/bar"),
-        (&tag_df, "Rel", "rel/1"),
-    ] {
-        let out = run_ord_in_process(&bob, &["bundle", "import", bundle.to_str().unwrap()]);
-        assert!(!out.status.success(), "expected folded rejection: {out:?}");
-        let err = stderr(&out);
-        assert!(err.contains(left) && err.contains(right), "{err}");
-    }
     assert_eq!(
-        snapshot_dir_tree(&bob.work().join(".ord").join("objects")),
-        before_objects
+        extract_json_str(
+            &stdout(&ok(
+                bob_default.run_in_process(["show", "incoming", "--json"])
+            )),
+            "revision"
+        ),
+        rev_b
     );
+    let tags_default = stdout(&ok(bob_default.run_in_process(["tag", "list", "--json"])));
+    assert!(
+        tags_default.contains("\"name\":\"lw-a\"")
+            && tags_default.contains("\"name\":\"ann-b\"")
+            && tags_default.contains("\"name\":\"v1.0.0\""),
+        "{tags_default}"
+    );
+    ok(bob_default.run_in_process(["tag", "verify", "v1.0.0"]));
+    ok(bob_default.run_in_process(["verify"]));
+
+    // 2. `--branch incoming --no-tags` skips packaged tags.
+    trust_alice_on_bob(&alice, &bob_no_tags);
+    let import_no_tags_json = stdout(&ok(bob_no_tags.run_in_process([
+        "bundle",
+        "import",
+        bundle_path.to_str().unwrap(),
+        "--branch",
+        "incoming",
+        "--no-tags",
+        "--json",
+    ])));
+    assert!(
+        import_no_tags_json.contains("\"branch\":\"incoming\"")
+            && import_no_tags_json.contains("\"tags\":[]"),
+        "expected --branch --no-tags to skip tags: {import_no_tags_json}"
+    );
+    let tags_skipped = stdout(&ok(bob_no_tags.run_in_process(["tag", "list", "--json"])));
+    assert!(
+        !tags_skipped.contains("\"name\":\"lw-a\"")
+            && !tags_skipped.contains("\"name\":\"ann-b\"")
+            && !tags_skipped.contains("\"name\":\"v1.0.0\""),
+        "{tags_skipped}"
+    );
+    ok(bob_no_tags.run_in_process(["verify"]));
 }
 
-#[test]
-fn colocated_bundle_import_fails_untrusted_before_prepare_runs() {
-    let (alice, bob) = setup_colocated_pair("bundle-v2-colocated-untrusted");
-    let bundle = create_branch_bundle(
-        &alice,
-        "feat-untrusted",
-        "untrusted.txt",
-        None,
-        "untrusted.ordb",
-    );
-
-    // Create both an unimported Git commit and a dirty working-copy file on Bob.
-    fs::write(bob.work().join("local-git.txt"), "unimported git\n").unwrap();
-    git_ok(&bob, &["add", "local-git.txt"]);
-    git_ok(&bob, &["commit", "-m", "unimported git commit"]);
-    fs::write(bob.work().join("dirty.txt"), "dirty working copy\n").unwrap();
-
-    let before_ord = snapshot_dir_tree(&bob.work().join(".ord"));
-    let out = run_ord_in_process(&bob, &["bundle", "import", bundle.to_str().unwrap()]);
-    assert!(!out.status.success(), "expected untrusted failure: {out:?}");
-    assert_eq!(
-        snapshot_dir_tree(&bob.work().join(".ord")),
-        before_ord,
-        "untrusted bundle import must fail before prepare imports Git or snapshots WC"
-    );
-}
+mod colocated;

@@ -96,8 +96,9 @@ pub(super) fn import(args: &BundleImportArgs, ctx: &RunContext) -> Result<(), Cl
         )));
     }
 
-    // 4. Synchronize colocated Git state and working-copy snapshot before
-    //    checking prerequisites and planning ref updates.
+    // 4. Open index and run pre-command preparation (working-copy snapshot +
+    //    colocated Git import) ONLY after cryptographic verification, trust
+    //    checks, and hash-algorithm compatibility have passed.
     let mut idx = crate::commands::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
@@ -358,8 +359,8 @@ fn build_import_plan(
 
     // Single-branch / legacy mode: `--branch` was passed, or the bundle carries no importable refs.
     if args.branch.is_some() || !has_importable_refs {
-        let selected_tip = select_target_tip(verified, args.revision.as_deref())?;
         if let Some(branch_name) = args.branch.as_deref() {
+            let selected_tip = select_target_tip(verified, args.revision.as_deref())?;
             validate_branch_name(branch_name)?;
             let name_bytes = branch_name.as_bytes();
             if let Some(conflict) = find_ref_conflict(view.branches(), name_bytes, folding) {
@@ -382,6 +383,7 @@ fn build_import_plan(
                 )));
             }
             let created = previous.is_none();
+            let planned_tags = plan_tags(view, verified, args, folding)?;
             return Ok(ImportPlan {
                 selected_tip: Some(selected_tip.clone()),
                 single_branch: Some((branch_name.to_owned(), created)),
@@ -390,11 +392,19 @@ fn build_import_plan(
                     target: selected_tip,
                     created,
                 }],
-                tags: Vec::new(),
+                tags: planned_tags,
             });
         }
+        let selected_tip = if args.revision.is_some() {
+            Some(select_target_tip(verified, args.revision.as_deref())?)
+        } else {
+            match verified.payload.tips.as_slice() {
+                [only] => Some(only.clone()),
+                _ => None,
+            }
+        };
         return Ok(ImportPlan {
-            selected_tip: Some(selected_tip),
+            selected_tip,
             single_branch: None,
             branches: Vec::new(),
             tags: Vec::new(),
@@ -458,48 +468,7 @@ fn build_import_plan(
         });
     }
 
-    let mut planned_tags = Vec::new();
-    if !args.no_tags {
-        planned_tags.reserve(verified.verified_tags.len());
-        let mut planned_tag_pairs: Vec<(Vec<u8>, ObjectId)> =
-            Vec::with_capacity(verified.verified_tags.len());
-        for tag in &verified.verified_tags {
-            if let Some(conflict) = find_tag_conflict(view.tags(), &tag.name, folding) {
-                return Err(CliError::Tag(format!(
-                    "cannot import tag '{}': conflicts with existing tag '{}'",
-                    escape(&tag.name),
-                    escape(conflict),
-                )));
-            }
-            if let Some(conflict) = find_tag_conflict(&planned_tag_pairs, &tag.name, folding) {
-                return Err(CliError::Tag(format!(
-                    "cannot import tag '{}': conflicts with imported tag '{}'",
-                    escape(&tag.name),
-                    escape(conflict),
-                )));
-            }
-            let previous = view.tag(&tag.name);
-            if let Some(prev_target) = previous {
-                let prev_tag_obj = view.tag_object(&tag.name);
-                if !args.force
-                    && (prev_target != &tag.target || prev_tag_obj != tag.tag_object.as_ref())
-                {
-                    return Err(CliError::Tag(format!(
-                        "tag '{}' already exists; pass --force to overwrite it",
-                        escape(&tag.name),
-                    )));
-                }
-            }
-            planned_tag_pairs.push((tag.name.clone(), tag.target.clone()));
-            planned_tags.push(PlannedTag {
-                name: tag.name.clone(),
-                target: tag.target.clone(),
-                kind: tag.kind,
-                tag_object: tag.tag_object.clone(),
-                created: previous.is_none(),
-            });
-        }
-    }
+    let planned_tags = plan_tags(view, verified, args, folding)?;
 
     let selected_tip = match verified.payload.tips.as_slice() {
         [only] => Some(only.clone()),
@@ -512,6 +481,57 @@ fn build_import_plan(
         branches: planned_branches,
         tags: planned_tags,
     })
+}
+
+fn plan_tags(
+    view: &View,
+    verified: &VerifiedBundle,
+    args: &BundleImportArgs,
+    folding: NameFolding,
+) -> Result<Vec<PlannedTag>, CliError> {
+    if args.no_tags {
+        return Ok(Vec::new());
+    }
+    let mut planned_tags = Vec::with_capacity(verified.verified_tags.len());
+    let mut planned_tag_pairs: Vec<(Vec<u8>, ObjectId)> =
+        Vec::with_capacity(verified.verified_tags.len());
+    for tag in &verified.verified_tags {
+        if let Some(conflict) = find_tag_conflict(view.tags(), &tag.name, folding) {
+            return Err(CliError::Tag(format!(
+                "cannot import tag '{}': conflicts with existing tag '{}'",
+                escape(&tag.name),
+                escape(conflict),
+            )));
+        }
+        if let Some(conflict) = find_tag_conflict(&planned_tag_pairs, &tag.name, folding) {
+            return Err(CliError::Tag(format!(
+                "cannot import tag '{}': conflicts with imported tag '{}'",
+                escape(&tag.name),
+                escape(conflict),
+            )));
+        }
+        let previous = view.tag(&tag.name);
+        if let Some(prev_target) = previous {
+            let prev_tag_obj = view.tag_object(&tag.name);
+            if !args.force
+                && (prev_target != &tag.target || prev_tag_obj != tag.tag_object.as_ref())
+            {
+                return Err(CliError::Tag(format!(
+                    "tag '{}' already exists; pass --force to overwrite it",
+                    escape(&tag.name),
+                )));
+            }
+        }
+        planned_tag_pairs.push((tag.name.clone(), tag.target.clone()));
+        planned_tags.push(PlannedTag {
+            name: tag.name.clone(),
+            target: tag.target.clone(),
+            kind: tag.kind,
+            tag_object: tag.tag_object.clone(),
+            created: previous.is_none(),
+        });
+    }
+    Ok(planned_tags)
 }
 
 fn planned_branches_to_json(branches: &[PlannedBranch]) -> Json {
