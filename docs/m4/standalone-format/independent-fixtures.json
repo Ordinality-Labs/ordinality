@@ -1,5 +1,5 @@
 {
-  "caseCount": 144,
+  "caseCount": 143,
   "conformance": {
     "canonicalErrors": [
       "UnknownRecord",
@@ -19,7 +19,6 @@
       "EcdsaFailed / MlDsaFailed / StrictFailed"
     ],
     "reservedNames": [
-      "tag/v1",
       "coauthorattestation/v1",
       "deppointer/v1",
       "logfreeze/v1",
@@ -38,7 +37,7 @@
       "namespace-event"
     ],
     "vectorHashAlgorithm": "SHA-384(canonical-case-json)",
-    "wireTableSha256": "10ec746cb187c5b07c4ced33cd28521c0423b569ba13e4929d06d00b0a5ef549"
+    "wireTableSha256": "b9422c61d3af3ee6fe63d53abe75300caeb4e02896b7c450d03090d8a306c388"
   },
   "decodePositiveRecordTypeCount": 35,
   "familyCounts": {
@@ -51,14 +50,14 @@
     "merge": 2,
     "prefix": 2,
     "redaction": 2,
-    "reserved-refusal": 14,
+    "reserved-refusal": 13,
     "signed-record": 2
   },
   "fixtureManifest": {
-    "byteLength": 436190,
+    "byteLength": 435207,
     "path": "docs/m4/df09-vectors/manifest.json",
     "schema": "m4-df09-verifier-manifest/v1",
-    "sha256": "d55b1425359af6bea50dbd0ea0fc0055a745ea4582858b484cde20c4aab28e26"
+    "sha256": "a361563a5fbed1f486fcbb288940c1cb4ff878b89be785dd2c1547f05bcd0234"
   },
   "generator": {
     "implementation": "independent Python; no production Rust parser, encoder or replay code",
@@ -84,7 +83,7 @@
     "structuralSeed": "m4-df09-structural-v1"
   },
   "keyReferenceCount": 3,
-  "negativeMutationCount": 102,
+  "negativeMutationCount": 101,
   "schema": "m4-standalone-fixture-pin/v1",
   "status": "private-candidate"
 }

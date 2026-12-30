@@ -698,3 +698,28 @@ fn child_refs_extracts_all_object_edges_and_expectations() {
     assert!(InspectedObject::Blob { len: 1 }.child_refs().is_empty());
     assert!(InspectedObject::Chunk { len: 1 }.child_refs().is_empty());
 }
+
+#[test]
+fn object_kind_as_str_and_display_emit_lowercase_labels() {
+    let cases = [
+        (ObjectKind::Blob, "blob"),
+        (ObjectKind::Chunk, "chunk"),
+        (ObjectKind::FileManifest, "file manifest"),
+        (ObjectKind::Tree, "tree"),
+        (ObjectKind::Change, "change"),
+        (ObjectKind::View, "view"),
+        (ObjectKind::Tag, "tag"),
+        (ObjectKind::Conflict, "conflict"),
+        (ObjectKind::GitCommit, "git commit"),
+        (ObjectKind::GitSync, "git sync"),
+        (ObjectKind::GitLink, "git link"),
+        (ObjectKind::GitPromisorRef, "git promisor ref"),
+        (ObjectKind::AgentChangeWarrant, "agent change warrant"),
+    ];
+    for (kind, expected) in cases {
+        assert_eq!(kind.as_str(), expected);
+        assert_eq!(kind.to_string(), expected);
+        assert_eq!(format!("{kind}"), expected);
+        assert_eq!(expected, expected.to_lowercase());
+    }
+}

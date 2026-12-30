@@ -258,8 +258,8 @@
       '  ord save | ord save -p | ord split -p | ord squash -p | ord absorb --dry-run',
       '  ord undo --dry-run --run 8f2a | ord undo --op op_91f4c2',
       '  ord log [--author all|human|agent|bridge]',
-      '  ord proof verify ' + proofPath,
-      '  ord stash list | ord shelve show | ord git sparse list | ord bisect status | ord workspace list',
+      '  ord proof verify ' + proofPath + ' --trust-anchors .ord/signers',
+      '  ord stash list | ord shelve show wip-hunks | ord git sparse list | ord bisect status | ord workspace list',
       '  ord pr list | ord pr view 1786',
       '  ord clone https://github.com/' + repoName + '.git | ord pull --dry-run',
       '  help'
@@ -363,9 +363,9 @@
     } else if (parsed.verb === 'status' || parsed.verb === 'log' || parsed.verb === 'proof') {
       var hasActionLogFilterFlag =
         parsed.verb === 'log' &&
-        (parsed.args.indexOf('--author') !== -1 ||
-          parsed.args.indexOf('--actor') !== -1 ||
-          parsed.args.indexOf('--node') !== -1);
+        parsed.args.some(function (a) {
+          return a === '--author' || a.indexOf('--author=') === 0 || a === '--actor' || a === '--node';
+        });
       if (isWorkingCopyContext && !hasActionLogFilterFlag && wcAdapter && typeof wcAdapter.execute === 'function') {
         rawResult = wcAdapter.execute(parsed, { activeView: activeView, surface: surface });
         if (rawResult) rawResult.syncWorkingCopy = true;
