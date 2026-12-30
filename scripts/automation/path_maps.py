@@ -337,6 +337,11 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "actions/restore-aws-lc-prefix/action.yml": ("test_aws_lc_prefix", "test_workflow_cache_keys"),
     "actions/configure-windows-lld-link/action.yml": ("test_configure_windows_lld_link",),
     "actions/compare-repro-records/action.yml": ("test_workflow_cache_keys",),
+    "actions/push-and-attest-ghcr/action.yml": (
+        "test_check_action_pins",
+        "test_preview_release",
+        "test_release_distribution",
+    ),
     "actions/sign/action.yml": (
         "test_preview_release",
         "test_release_distribution",
@@ -384,6 +389,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/path_maps.py": ("test_ci_scope_automation_runner", "test_run_tests", "test_run_tests_selection"),
     "scripts/automation/pr_brief.py": ("test_preflight",),
     "scripts/automation/pr_status.py": ("test_pr_status",),
+    "scripts/automation/ghcr_attestation_test_support.py": ("test_preview_release", "test_release_distribution"),
     "scripts/automation/release_workflow_test_support.py": ("test_preview_release", "test_release_distribution"),
     "scripts/automation/review_check.py": ("test_preflight",),
     "scripts/automation/run_tests_batching.py": ("test_ci_scope_automation_runner", "test_run_tests"),

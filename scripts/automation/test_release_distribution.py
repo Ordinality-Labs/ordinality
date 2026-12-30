@@ -906,6 +906,8 @@ exit 1
         wf_support.assert_release_workflow_publish_isolation(self, release_text)
         wf_support.assert_workflows_have_no_step_local_env_in_if(self, workflows_dir)
         wf_support.assert_release_contract_guards_catch_regressions(self, release_text, preview_text)
+        self.assertNotIn("outputs.digest != ''", release_text)
+        self.assertIn("uses: ./actions/push-and-attest-ghcr", release_text)
         self.assertIn("--locked --profile release-dist", release_text)
         targets = (
             "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
@@ -915,10 +917,8 @@ exit 1
         for target in targets:
             self.assertIn(target, release_text)
         for runner in (
-            "ubuntu-latest",
-            "ubuntu-24.04-arm",
-            "macos-15-intel",
-            "macos-15",
+            "ubuntu-latest", "ubuntu-24.04-arm",
+            "macos-15-intel", "macos-15",
             "windows-latest",
             "windows-11-arm",
         ):

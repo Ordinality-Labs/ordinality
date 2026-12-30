@@ -690,39 +690,26 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
       - name: Download appliance image archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-appliance-image
           path: ${{ runner.temp }}/container-archive
 
-      - name: Push appliance image to GHCR
-        id: push
+      - name: Push and attest appliance image to GHCR
         if: needs.resolve.outputs.publish == 'true'
-        shell: bash
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-          GHCR_ACTOR: ${{ github.actor }}
-          TAG: ${{ needs.resolve.outputs.tag }}
-        run: |
-          set -euo pipefail
-          image="ghcr.io/ordinality-labs/ordinality-appliance"
-          docker load -i "${RUNNER_TEMP}/container-archive/ordinality-appliance-image.tar.gz"
-          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
-          docker push "${image}:${TAG}"
-          if [[ "$TAG" != *-* ]]; then
-            docker push "${image}:latest"
-          fi
-          digest="$(docker inspect --format='{{index .RepoDigests 0}}' "${image}:${TAG}" | awk -F'@' '{print $2}')"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-
-      - name: Attest appliance container provenance
-        if: needs.resolve.outputs.publish == 'true' && steps.push.outputs.digest != ''
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: ./actions/push-and-attest-ghcr
         with:
-          subject-name: ghcr.io/ordinality-labs/ordinality-appliance
-          subject-digest: ${{ steps.push.outputs.digest }}
-          push-to-registry: true
+          archive-path: ${{ runner.temp }}/container-archive/ordinality-appliance-image.tar.gz
+          image: ghcr.io/ordinality-labs/ordinality-appliance
+          tag: ${{ needs.resolve.outputs.tag }}
+          secondary-tag: ${{ needs.resolve.outputs.is_prerelease != 'true' && 'latest' || '' }}
+          ghcr-token: ${{ github.token }}
+          ghcr-actor: ${{ github.actor }}
 
   publish_vscode:
     name: publish VS Code extension (Marketplace & Open VSX)
