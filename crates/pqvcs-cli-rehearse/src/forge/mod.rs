@@ -8,6 +8,7 @@ pub(crate) mod azure_api;
 pub(crate) mod azure_parse;
 #[cfg(test)]
 mod azure_tests;
+pub(crate) mod capabilities;
 #[cfg(test)]
 mod failure_tests;
 pub(crate) mod github;
@@ -29,6 +30,9 @@ mod tea_tests;
 #[cfg(test)]
 mod thread_and_checks_tests;
 
+pub(crate) use self::capabilities::{
+    require_capability, require_planned_op_capability, ForgeCapabilities,
+};
 pub(crate) use self::reviews::{
     derive_decision_from_reviews, InlineComment, InlineThread, ReviewEntry, ReviewFeedback,
     TopLevelComment,
@@ -99,51 +103,6 @@ impl ForgeKind {
             Self::GitLab => "MR",
             Self::GitHub | Self::Gitea | Self::Forgejo | Self::AzureDevOps => "PR",
         }
-    }
-}
-
-/// Capability descriptor advertising which optional workflows a forge adapter supports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ForgeCapabilities {
-    pub checks: bool,
-    pub reviews: bool,
-    pub inline_comments: bool,
-    pub thread_actions: bool,
-    pub merge_queue: bool,
-    pub draft_toggle: bool,
-    pub diff: bool,
-    pub edit: bool,
-}
-
-impl ForgeCapabilities {
-    /// Full capability set supported by GitHub and GitLab adapters.
-    pub(crate) const fn full() -> Self {
-        Self {
-            checks: true,
-            reviews: true,
-            inline_comments: true,
-            thread_actions: true,
-            merge_queue: true,
-            draft_toggle: true,
-            diff: true,
-            edit: true,
-        }
-    }
-}
-
-/// Fails fast with a clear message when an adapter does not support `operation`.
-pub(crate) fn require_capability(
-    kind: ForgeKind,
-    supported: bool,
-    operation: &str,
-) -> Result<(), CliError> {
-    if supported {
-        Ok(())
-    } else {
-        Err(CliError::Forge(format!(
-            "{operation} is not supported by the {} adapter",
-            kind.as_str()
-        )))
     }
 }
 
@@ -643,7 +602,11 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
     ) -> Result<(), CliError>;
 
     /// Returns the argv that would be executed for a mutating operation (used by `--dry-run`).
-    fn plan_command(&self, target: &ForgeTarget, op: PlannedForgeOp<'_>) -> Vec<String>;
+    fn plan_command(
+        &self,
+        target: &ForgeTarget,
+        op: PlannedForgeOp<'_>,
+    ) -> Result<Vec<String>, CliError>;
 }
 
 /// Constructs the [`ForgeAdapter`] implementation for `kind`.
