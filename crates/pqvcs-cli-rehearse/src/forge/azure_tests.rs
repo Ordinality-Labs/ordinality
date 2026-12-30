@@ -52,7 +52,9 @@ fn plans_az_commands_and_enforces_capabilities() {
         ..CreateChangeRequest::default()
     };
     assert_eq!(
-        AzureDevOpsAdapter.plan_command(&target, PlannedForgeOp::Create(&create)),
+        AzureDevOpsAdapter
+            .plan_command(&target, PlannedForgeOp::Create(&create))
+            .unwrap(),
         vec![
             "az",
             "repos",
@@ -90,7 +92,9 @@ fn plans_az_commands_and_enforces_capabilities() {
         queue: false,
     };
     assert_eq!(
-        AzureDevOpsAdapter.plan_command(&target, PlannedForgeOp::Merge(&merge)),
+        AzureDevOpsAdapter
+            .plan_command(&target, PlannedForgeOp::Merge(&merge))
+            .unwrap(),
         vec![
             "az",
             "repos",
@@ -116,7 +120,9 @@ fn plans_az_commands_and_enforces_capabilities() {
         thread_id: "17".to_owned(),
         body: "Fixed!".to_owned(),
     };
-    let reply_cmd = AzureDevOpsAdapter.plan_command(&target, PlannedForgeOp::ReplyThread(&reply));
+    let reply_cmd = AzureDevOpsAdapter
+        .plan_command(&target, PlannedForgeOp::ReplyThread(&reply))
+        .unwrap();
     assert!(reply_cmd.contains(&"devops".to_owned()), "{reply_cmd:?}");
     assert!(reply_cmd.contains(&"invoke".to_owned()), "{reply_cmd:?}");
     assert!(
@@ -131,8 +137,9 @@ fn plans_az_commands_and_enforces_capabilities() {
         thread_id: "17".to_owned(),
         resolved: true,
     };
-    let resolve_cmd =
-        AzureDevOpsAdapter.plan_command(&target, PlannedForgeOp::ResolveThread(&resolve));
+    let resolve_cmd = AzureDevOpsAdapter
+        .plan_command(&target, PlannedForgeOp::ResolveThread(&resolve))
+        .unwrap();
     assert!(
         resolve_cmd.contains(&"pullRequestThreads".to_owned()),
         "{resolve_cmd:?}"
@@ -150,8 +157,9 @@ fn plans_az_commands_and_enforces_capabilities() {
         resolve: None,
         unresolve: None,
     };
-    let inline_cmd =
-        AzureDevOpsAdapter.plan_command(&target, PlannedForgeOp::Review(&inline_review));
+    let inline_cmd = AzureDevOpsAdapter
+        .plan_command(&target, PlannedForgeOp::Review(&inline_review))
+        .unwrap();
     assert!(
         inline_cmd.contains(&"pullRequestThreads".to_owned()),
         "{inline_cmd:?}"
@@ -162,6 +170,25 @@ fn plans_az_commands_and_enforces_capabilities() {
         queue: true,
         ..merge
     };
+    let queue_plan_err = AzureDevOpsAdapter
+        .plan_command(&target, PlannedForgeOp::Merge(&queue_merge))
+        .unwrap_err();
+    assert!(
+        queue_plan_err.to_string().contains("merge queue"),
+        "{queue_plan_err}"
+    );
+    let invalid_target = ForgeTarget {
+        kind: ForgeKind::AzureDevOps,
+        host: None,
+        repo: "missing-repo-segment/only-two".to_owned(),
+    };
+    let invalid_err = AzureDevOpsAdapter
+        .plan_command(&invalid_target, PlannedForgeOp::Create(&create))
+        .unwrap_err();
+    assert!(
+        invalid_err.to_string().contains("ORG/PROJECT/REPO"),
+        "{invalid_err}"
+    );
     let approval =
         pqvcs_cli_runtime::RunContext::without_directory(crate::term::Presentation::plain())
             .without_agent_credentials()

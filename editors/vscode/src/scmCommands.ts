@@ -292,8 +292,7 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
     vscode.commands.registerCommand(
       "ordinality.abandon",
       async (target?: string | vscode.SourceControl | LogTreeItem) => {
-        const repoHint = target instanceof LogTreeItem ? target.repoRoot : target;
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
         if (!repoRoot) {
           return;
         }
