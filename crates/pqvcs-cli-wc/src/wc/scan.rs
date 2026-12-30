@@ -250,7 +250,7 @@ fn scan_revision_with_store_and_rules_configured(
             if root != old_rev.tree {
                 Some(store_changed_view(
                     repo,
-                    scan_store,
+                    &mut tree_cache,
                     &view,
                     &ws_rev,
                     &old_rev,
@@ -301,7 +301,7 @@ fn scan_revision_with_store_and_rules_configured(
                 .then_some(old_state.base_tree_stats)
                 .flatten()
         });
-        let pending_tree_stats = tree_cache.take_dirty_stats();
+        let pending_tree_stats = tree_cache.take_dirty_records();
         let (changed, created, snap_view_id, snap_view, snap_wc) = match changed_parts {
             Some(s) => (
                 Some((s.view.clone(), s.rev)),
@@ -445,7 +445,7 @@ fn scan_revision_with_store_and_rules_configured(
         if root != *base_tree_id {
             Some(store_changed_view(
                 repo,
-                scan_store,
+                &mut tree_cache,
                 &view,
                 &ws_rev,
                 &old_rev,
@@ -474,7 +474,7 @@ fn scan_revision_with_store_and_rules_configured(
     let new_base_tree_stats = new_base_tree
         .as_ref()
         .and_then(|id| tree_cache.cached_root_stats(id));
-    let pending_tree_stats = tree_cache.take_dirty_stats();
+    let pending_tree_stats = tree_cache.take_dirty_records();
     // Step 6.
     let added_paths =
         collect_added_paths(check_portability, &entry_delta, OldTree::Flattened(&old));

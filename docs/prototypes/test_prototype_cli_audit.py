@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -11,11 +12,23 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from docs.prototypes import prototype_content_audit
+from docs.prototypes import prototype_audit, prototype_audit_a11y, prototype_content_audit
+from docs.prototypes.prototype_audit import CORE_VIEWS, PROTOTYPE_DIR, is_core_view_covered
+from docs.prototypes.prototype_audit_a11y import (
+    index_panel_interactive_controls,
+    panel_has_interactive_controls,
+)
+from docs.prototypes.prototype_cli_coverage import (
+    _index_ord_commands,
+    audit_cli_family_prototype_coverage,
+    is_static_or_fixture_file,
+)
 from docs.prototypes.prototype_content_audit import (
     CLI_COMMAND_DIRS,
+    CLI_SCAN_EXTENSIONS,
     audit_cli_commands,
     audit_live_prototype_execution,
+    collect_prototype_files,
     extract_ord_commands_from_text,
     load_ord_cli_schema,
     validate_ord_command,
@@ -298,6 +311,144 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
                 any("nothing to save" in str(e["error"]) and e["file"] == "TryIt.html" for e in fail_report["errors"]),
                 fail_report,
             )
+
+    def test_single_pass_cli_coverage_matches_legacy_regex_on_live_prototypes(self) -> None:
+        _, commands = load_ord_cli_schema()
+        visible_commands = {name: spec for name, spec in commands.items() if not spec.hidden}
+        live_commands = sorted(visible_commands.keys())
+        interactive_texts: list[tuple[str, str]] = []
+        static_texts: list[tuple[str, str]] = []
+        for path in collect_prototype_files(PROTOTYPE_DIR, CLI_SCAN_EXTENSIONS):
+            rel = path.relative_to(PROTOTYPE_DIR).as_posix()
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            if is_static_or_fixture_file(rel):
+                static_texts.append((rel, text))
+            else:
+                interactive_texts.append((rel, text))
+
+        report = audit_cli_family_prototype_coverage(PROTOTYPE_DIR)
+        expected_covered_sources: dict[str, list[str]] = {}
+        expected_doc_only_sources: dict[str, list[str]] = {}
+        for cmd in live_commands:
+            pattern = re.compile(rf"\bord\s+{re.escape(cmd)}\b")
+            hits = [rel for rel, text in interactive_texts if pattern.search(text)]
+            static_hits = [rel for rel, text in static_texts if pattern.search(text)]
+            if hits:
+                expected_covered_sources[cmd] = hits
+            elif static_hits:
+                expected_doc_only_sources[cmd] = static_hits
+
+        self.assertEqual(report["covered_sources"], expected_covered_sources)
+        self.assertEqual(report["doc_only_sources"], expected_doc_only_sources)
+        self.assertEqual(report["interactive_file_count"], len(interactive_texts))
+        self.assertEqual(report["static_file_count"], len(static_texts))
+
+        expected_sub_covered: dict[str, list[str]] = {}
+        expected_doc_only_sub_sources: dict[str, list[str]] = {}
+        for family in sorted(name for name in expected_covered_sources if visible_commands[name].subcommands):
+            covered_subs: list[str] = []
+            for sub in sorted(
+                sub_name
+                for sub_name, sub_spec in visible_commands[family].subcommands.items()
+                if not sub_spec.hidden
+            ):
+                sub_pattern = re.compile(rf"\bord\s+{re.escape(family)}\s+{re.escape(sub)}\b")
+                if any(sub_pattern.search(text) for _, text in interactive_texts):
+                    covered_subs.append(sub)
+                else:
+                    static_sub_hits = [rel for rel, text in static_texts if sub_pattern.search(text)]
+                    if static_sub_hits:
+                        expected_doc_only_sub_sources[f"{family} {sub}"] = static_sub_hits
+            expected_sub_covered[family] = covered_subs
+
+        self.assertEqual(report["subcommand_covered"], expected_sub_covered)
+        self.assertEqual(report["doc_only_subcommand_sources"], expected_doc_only_sub_sources)
+
+    def test_single_pass_token_index_matches_legacy_regex_on_edge_cases(self) -> None:
+        samples = (
+            "ord status\nord diff",
+            "ord ord status",
+            "ord git-custom",
+            "ord git-custom status",
+            "ord git- status",
+            "ord   git\t\n  status",
+            "ord key export-manifest-extra",
+            "ord range-diff --json",
+            "word status record diff ord_status",
+            "ord status_extra ord git_custom",
+            "ord --help ord.status ord/diff",
+            "ord pr\ncreate\nord pr list-all",
+        )
+        probe_commands = ("status", "diff", "ord", "git", "git-custom", "key", "range-diff", "pr")
+        probe_subcommands = (
+            ("git", "status"),
+            ("git-custom", "status"),
+            ("key", "export"),
+            ("key", "export-manifest"),
+            ("key", "export-manifest-extra"),
+            ("pr", "create"),
+            ("pr", "list"),
+            ("pr", "list-all"),
+            ("status", "ord"),
+            ("ord", "status"),
+        )
+        for sample in samples:
+            cmds_seen, subs_seen = _index_ord_commands(sample)
+            for cmd in probe_commands:
+                expected = bool(re.search(rf"\bord\s+{re.escape(cmd)}\b", sample))
+                with self.subTest(sample=sample, cmd=cmd):
+                    self.assertEqual(cmd in cmds_seen, expected)
+            for family, sub in probe_subcommands:
+                expected = bool(re.search(rf"\bord\s+{re.escape(family)}\s+{re.escape(sub)}\b", sample))
+                with self.subTest(sample=sample, sub=f"{family} {sub}"):
+                    self.assertEqual((family, sub) in subs_seen, expected)
+
+    def test_single_pass_panel_index_matches_per_panel_parser_and_parses_once_in_audit(self) -> None:
+        html_text = (PROTOTYPE_DIR / "index.html").read_text(encoding="utf-8")
+        app_js_text = prototype_audit.read_prototype_sources(prototype_audit.APP_SCRIPT_FILES)
+        panel_index = index_panel_interactive_controls(html_text)
+        for name, marker in CORE_VIEWS:
+            with self.subTest(view=name):
+                legacy = is_core_view_covered(name, marker, html_text, app_js_text)
+                indexed = is_core_view_covered(name, marker, html_text, app_js_text, panel_index=panel_index)
+                self.assertEqual(indexed, legacy)
+                if marker.startswith('data-view-panel="'):
+                    self.assertEqual(
+                        panel_has_interactive_controls(name, html_text, app_js_text, panel_index=panel_index),
+                        panel_has_interactive_controls(name, html_text, app_js_text),
+                    )
+
+        synthetic_html = (
+            '<section data-view-panel="outer"><div id="outer-mount"></div>'
+            '<section data-view-panel="inner"><button>Run</button></section></section>'
+            '<section data-view-panel="passive"><p>Static only</p></section>'
+            '<section data-view-panel="js-bound"><div id="js-target"></div></section>'
+            '<section data-view-panel="split"><p>First</p></section>'
+            '<section data-view-panel="split"><a href="#go">Second</a></section>'
+        )
+        synthetic_js = 'document.getElementById("js-target").addEventListener("click", () => {});'
+        synthetic_index = index_panel_interactive_controls(synthetic_html)
+        for panel in ("outer", "inner", "passive", "js-bound", "split", "missing"):
+            with self.subTest(synthetic_panel=panel):
+                self.assertEqual(
+                    panel_has_interactive_controls(panel, synthetic_html, synthetic_js, panel_index=synthetic_index),
+                    panel_has_interactive_controls(panel, synthetic_html, synthetic_js),
+                )
+
+        with (
+            patch(
+                "docs.prototypes.prototype_audit.index_panel_interactive_controls",
+                wraps=index_panel_interactive_controls,
+            ) as mock_index,
+            patch(
+                "docs.prototypes.prototype_audit_a11y._AllPanelsInteractiveControlParser",
+                wraps=prototype_audit_a11y._AllPanelsInteractiveControlParser,
+            ) as mock_parser,
+        ):
+            report = prototype_audit.audit()
+            self.assertTrue(report["passed"], report)
+            self.assertEqual(mock_index.call_count, 1)
+            self.assertEqual(mock_parser.call_count, 1)
 
     def test_hidden_commands_rejected_in_interactive_prototypes_only(self) -> None:
         global_flags, commands = load_ord_cli_schema()
