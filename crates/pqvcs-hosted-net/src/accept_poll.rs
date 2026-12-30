@@ -260,24 +260,24 @@ fn wait_for_accept_or_wakeup(
 }
 
 /// A keep-alive session parked in the idle reactor between requests.
-pub(crate) trait ParkedSession: Send + 'static {
+pub trait ParkedSession: Send + 'static {
     /// Returns the underlying TCP stream monitored for readability or EOF.
     fn tcp_stream(&self) -> &TcpStream;
     /// Closes the parked session cleanly, releasing OS resources and recording
     /// any clean-close observations.
     fn close_clean(self);
 }
-
 /// Work dispatched from the accept/reactor loop to the bounded worker pool.
-pub(crate) enum WorkItem<S> {
+#[allow(missing_docs)]
+pub enum WorkItem<S> {
     /// A newly accepted TCP connection.
     New(TcpStream),
     /// A parked keep-alive session whose socket became readable before expiry.
     Parked { session: S, deadline: Instant },
 }
-
 /// Outcome returned by a worker after handling one [`WorkItem`].
-pub(crate) enum WorkerOutcome<S> {
+#[allow(missing_docs)]
+pub enum WorkerOutcome<S> {
     /// Session finished or closed; nothing to park.
     Done,
     /// Session is idle between requests and should be parked until `deadline`.
@@ -406,7 +406,7 @@ fn poll_reactor_once<S: ParkedSession>(
 /// sessions are parked in the reactor until they become readable, close, expire
 /// (`idle_timeout` / `max_lifetime`), are evicted by `max_idle_connections`, or
 /// are cancelled.
-pub(crate) fn serve_accept_loop_with_reactor<S, F>(
+pub fn serve_accept_loop_with_reactor<S, F>(
     listener: &TcpListener,
     cancel: &CancellationToken,
     worker_count: usize,

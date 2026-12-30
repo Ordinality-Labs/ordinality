@@ -3,21 +3,17 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use rustls::crypto::aws_lc_rs::default_provider;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
-use rustls::{ClientConfig, ClientConnection, StreamOwned};
+use rustls::pki_types::ServerName;
 use serde_json::{json, Value};
 
-use super::iam_types::{RegisterRepoOptions, RegisteredRepository, RevokeUserResult};
-use super::jwks_cache::{
-    decode_chunked_body, load_cached_root_store, load_cached_tls13_client_config, parse_host_port,
+use super::admin_client_pool::{
+    execute_pooled_admin_http, load_cached_admin_tls_config, AdminPoolKey,
 };
+use super::iam_types::{RegisterRepoOptions, RegisteredRepository, RevokeUserResult};
+use super::jwks_cache::parse_host_port;
 use super::oidc::OidcConfig;
 use super::saml::SamlConfig;
 use super::write_file;
@@ -268,27 +264,11 @@ pub(super) fn send_admin_json(
     let authority = validated.authority;
     let full_path = validated.full_path;
 
-    let ca_str = cfg
-        .ca_cert_file
-        .as_ref()
-        .map(|p| p.to_string_lossy().into_owned());
-    let tls_cfg = if let Some(cred_path) = &cfg.operator_credentials_file {
-        let roots = load_cached_root_store(ca_str.as_deref())?;
-        let (cert_der, key_der) = load_client_cert_and_key(cred_path)?;
-        Arc::new(
-            ClientConfig::builder_with_provider(Arc::new(default_provider()))
-                .with_protocol_versions(&[&rustls::version::TLS13])
-                .map_err(|err| format!("configure TLS 1.3 for admin client: {err}"))?
-                .with_root_certificates(roots)
-                .with_client_auth_cert(
-                    vec![CertificateDer::from(cert_der)],
-                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der)),
-                )
-                .map_err(|err| format!("configure operator mTLS client cert: {err}"))?,
-        )
-    } else {
-        load_cached_tls13_client_config(ca_str.as_deref())?
-    };
+    let cached_tls = load_cached_admin_tls_config(
+        cfg.ca_cert_file.as_deref(),
+        cfg.operator_credentials_file.as_deref(),
+        load_client_cert_and_key,
+    )?;
 
     let sni_host = cfg
         .server_name
@@ -298,36 +278,6 @@ pub(super) fn send_admin_json(
     let server_name = ServerName::try_from(sni_host.to_owned())
         .map_err(|_| format!("invalid TLS server name `{sni_host}`"))?;
 
-    let addrs: Vec<_> = format!("{host}:{port}")
-        .to_socket_addrs()
-        .map_err(|err| format!("resolve admin endpoint {host}:{port}: {err}"))?
-        .collect();
-    let start = Instant::now();
-    let mut connected = None;
-    let mut last_err = None;
-    for addr in &addrs {
-        let remaining = ADMIN_CLIENT_TIMEOUT.saturating_sub(start.elapsed());
-        if remaining.is_zero() {
-            return Err("connect admin endpoint timed out".to_owned());
-        }
-        match TcpStream::connect_timeout(addr, remaining) {
-            Ok(s) => {
-                connected = Some(s);
-                break;
-            }
-            Err(err) => last_err = Some(format!("connect {addr}: {err}")),
-        }
-    }
-    let stream = connected.ok_or_else(|| {
-        last_err.unwrap_or_else(|| format!("connect admin endpoint {host}:{port} failed"))
-    })?;
-    let _ = stream.set_read_timeout(Some(ADMIN_CLIENT_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(ADMIN_CLIENT_TIMEOUT));
-
-    let conn = ClientConnection::new(tls_cfg, server_name)
-        .map_err(|err| format!("init TLS 1.3 admin client: {err}"))?;
-    let mut tls = StreamOwned::new(conn, stream);
-
     let payload = match body {
         Some(v) => serde_json::to_vec(v).map_err(|err| format!("encode JSON body: {err}"))?,
         None => Vec::new(),
@@ -336,7 +286,7 @@ pub(super) fn send_admin_json(
         "{method} {full_path} HTTP/1.1\r\n\
          Host: {authority}\r\n\
          Accept: application/json\r\n\
-         Connection: close\r\n\
+         Connection: keep-alive\r\n\
          User-Agent: pqvcs-appliance-admin/1\r\n"
     );
     if !payload.is_empty() {
@@ -348,61 +298,27 @@ pub(super) fn send_admin_json(
     }
     req.push_str("\r\n");
 
-    tls.write_all(req.as_bytes())
-        .and_then(|()| {
-            if !payload.is_empty() {
-                tls.write_all(&payload)
-            } else {
-                Ok(())
-            }
-        })
-        .and_then(|()| tls.flush())
-        .map_err(|err| format!("send remote admin HTTP request: {err}"))?;
-
-    let mut raw = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        if start.elapsed() >= ADMIN_CLIENT_TIMEOUT {
-            return Err("remote admin request timed out".to_owned());
-        }
-        match tls.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                if raw.len().saturating_add(n) > MAX_ADMIN_RESPONSE_BYTES {
-                    return Err("remote admin response exceeded maximum allowed size".to_owned());
-                }
-                raw.extend_from_slice(&chunk[..n]);
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(err) => return Err(format!("read remote admin HTTP response: {err}")),
-        }
-    }
-
-    let header_end = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| "malformed HTTP response from admin endpoint".to_owned())?;
-    let head = std::str::from_utf8(&raw[..header_end])
-        .map_err(|_| "non-UTF-8 HTTP headers from admin endpoint".to_owned())?;
-    let status = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| "invalid HTTP status line from admin endpoint".to_owned())?;
-
-    let is_chunked = head.lines().skip(1).any(|line| {
-        line.split_once(':').is_some_and(|(k, v)| {
-            k.trim().eq_ignore_ascii_case("transfer-encoding")
-                && v.to_ascii_lowercase().contains("chunked")
-        })
-    });
-    let raw_body = &raw[header_end + 4..];
-    let body_bytes = if is_chunked {
-        decode_chunked_body(raw_body, MAX_ADMIN_RESPONSE_BYTES)?
-    } else {
-        raw_body.to_vec()
+    let pool_key = AdminPoolKey {
+        host: host.to_ascii_lowercase(),
+        port,
+        sni_host: sni_host.to_ascii_lowercase(),
+        ca_fingerprint: cached_tls.ca_fingerprint,
+        client_cert_fingerprint: cached_tls.client_cert_fingerprint,
     };
+    let resp = execute_pooled_admin_http(
+        pool_key,
+        host,
+        port,
+        &cached_tls.config,
+        &server_name,
+        req.as_bytes(),
+        &payload,
+        method,
+        ADMIN_CLIENT_TIMEOUT,
+        MAX_ADMIN_RESPONSE_BYTES,
+    )?;
+    let status = resp.status;
+    let body_bytes = resp.body;
 
     let parsed: Value = if body_bytes.is_empty() {
         json!({})

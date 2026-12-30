@@ -32,9 +32,8 @@ pub mod tls;
 
 #[cfg(test)]
 pub(crate) use crate::accept_poll::serve_accept_loop;
-pub use crate::accept_poll::CancellationToken;
-pub(crate) use crate::accept_poll::{
-    serve_accept_loop_with_reactor, ParkedSession, WorkItem, WorkerOutcome,
+pub use crate::accept_poll::{
+    serve_accept_loop_with_reactor, CancellationToken, ParkedSession, WorkItem, WorkerOutcome,
 };
 pub(crate) use crate::session::{
     configure_plain_socket, drive_plain_work_item, serve_framed_session, ExchangeStepOutcome,
@@ -91,7 +90,7 @@ pub const DEFAULT_SERVER_MAX_REQUESTS: usize = 256;
 /// Default maximum total lifetime of one persistent server connection.
 pub const DEFAULT_SERVER_MAX_LIFETIME: Duration = Duration::from_secs(60);
 /// Default maximum number of idle keep-alive connections parked in the server reactor.
-pub(crate) const DEFAULT_SERVER_MAX_IDLE_CONNECTIONS: usize = 256;
+pub const DEFAULT_SERVER_MAX_IDLE_CONNECTIONS: usize = 256;
 /// Default maximum number of idle connections retained per client pool.
 pub const DEFAULT_CLIENT_MAX_IDLE: usize = 8;
 /// Default client-side idle TTL for pooled connections (shorter than server idle timeout).
@@ -163,32 +162,32 @@ impl ClientPoolConfig {
     }
 }
 
-pub(crate) struct PooledEntry<T> {
-    pub(crate) conn: T,
-    pub(crate) created_at: Instant,
-    pub(crate) last_used: Instant,
+/// A pooled connection entry paired with its creation and last-used timestamps.
+#[allow(missing_docs)]
+pub struct PooledEntry<T> {
+    pub conn: T,
+    pub created_at: Instant,
+    pub last_used: Instant,
 }
-
+#[allow(missing_docs)]
 impl<T> PooledEntry<T> {
-    pub(crate) fn new(conn: T, now: Instant) -> Self {
+    pub fn new(conn: T, now: Instant) -> Self {
         Self {
             conn,
             created_at: now,
             last_used: now,
         }
     }
-
     fn is_expired(&self, config: ClientPoolConfig, now: Instant) -> bool {
         now.saturating_duration_since(self.last_used) >= config.idle_ttl
             || now.saturating_duration_since(self.created_at) >= config.max_age
     }
 }
-
-pub(crate) struct ConnectionPool<T> {
+/// Bounded LIFO pool of idle client connections enforcing idle TTL and max-age limits.
+pub struct ConnectionPool<T> {
     config: ClientPoolConfig,
     idle: VecDeque<PooledEntry<T>>,
 }
-
 impl<T> fmt::Debug for ConnectionPool<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConnectionPool")
@@ -197,9 +196,9 @@ impl<T> fmt::Debug for ConnectionPool<T> {
             .finish()
     }
 }
-
+#[allow(missing_docs)]
 impl<T> ConnectionPool<T> {
-    pub(crate) fn new(config: ClientPoolConfig) -> Self {
+    pub fn new(config: ClientPoolConfig) -> Self {
         Self {
             config,
             idle: VecDeque::with_capacity(config.max_idle.min(16)),
@@ -211,7 +210,7 @@ impl<T> ConnectionPool<T> {
         self.idle.retain(|entry| !entry.is_expired(config, now));
     }
 
-    pub(crate) fn checkout(&mut self, now: Instant) -> Option<PooledEntry<T>> {
+    pub fn checkout(&mut self, now: Instant) -> Option<PooledEntry<T>> {
         if self.config.max_idle == 0 {
             self.idle.clear();
             return None;
@@ -221,7 +220,7 @@ impl<T> ConnectionPool<T> {
         self.idle.pop_back()
     }
 
-    pub(crate) fn checkin(&mut self, mut entry: PooledEntry<T>, now: Instant) {
+    pub fn checkin(&mut self, mut entry: PooledEntry<T>, now: Instant) {
         if self.config.max_idle == 0 {
             return;
         }

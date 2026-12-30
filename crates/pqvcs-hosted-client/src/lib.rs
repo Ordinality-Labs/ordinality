@@ -18,6 +18,7 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 pub mod hosted_transport;
+mod https_pool;
 
 pub use hosted_transport::{
     fetch_https_bundle, post_https_form, post_https_json, ClientCredentials,

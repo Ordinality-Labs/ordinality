@@ -2,10 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::time::Duration;
 
 use pqvcs_hosted_net::tls::{PeerPin, TlsClient, TlsIdentityMaterial, TlsTrust};
 use pqvcs_hosted_net::{
@@ -13,9 +11,9 @@ use pqvcs_hosted_net::{
     HostedTransport, PeerCredential, PeerRole, TransportError,
 };
 use pqvcs_wire::hosted_enrollment::{LocalEnrollmentPin, TransferKind};
-use rustls::crypto::aws_lc_rs::default_provider;
-use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use rustls::pki_types::ServerName;
+
+use crate::https_pool::{execute_pooled_https, load_cached_https_client_config, HttpsPoolKey};
 
 /// Exact schema identifier for local appliance transport profiles (`.ord/hosted-transport`).
 pub const TRANSPORT_PROFILE_SCHEMA: &str = "pqvcs/hosted-transport-profile/v1";
@@ -423,44 +421,15 @@ fn https_request(
         .copied()
         .ok_or_else(|| TransportError::Io("no address resolved".to_owned()))?;
 
-    let mut roots = RootCertStore::empty();
-    if let Some(ca_der) = ca_cert_der {
-        roots
-            .add(CertificateDer::from(ca_der.to_vec()))
-            .map_err(|_| TransportError::AuthenticationFailed)?;
-    } else {
-        return Err(TransportError::AuthenticationFailed);
-    }
-
-    let config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|_| TransportError::AuthenticationFailed)?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let ca_der = ca_cert_der.ok_or(TransportError::AuthenticationFailed)?;
+    let (ca_digest, tls_config) = load_cached_https_client_config(ca_der)?;
 
     let sni_host = server_name_override.unwrap_or(host);
     let server_name = ServerName::try_from(sni_host.to_owned())
         .map_err(|_| TransportError::AuthenticationFailed)?;
-    let start = Instant::now();
-    let stream = TcpStream::connect_timeout(&addr, timeout)
-        .map_err(|err| TransportError::Io(err.to_string()))?;
-    let remaining = timeout.saturating_sub(start.elapsed());
-    if remaining.is_zero() {
-        return Err(TransportError::DeadlineExceeded);
-    }
-    stream
-        .set_read_timeout(Some(remaining))
-        .map_err(|err| TransportError::Io(err.to_string()))?;
-    stream
-        .set_write_timeout(Some(remaining))
-        .map_err(|err| TransportError::Io(err.to_string()))?;
-
-    let conn = ClientConnection::new(Arc::new(config), server_name)
-        .map_err(|_| TransportError::AuthenticationFailed)?;
-    let mut tls = StreamOwned::new(conn, stream);
 
     let mut req_head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nUser-Agent: ordinality-ord/1\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: keep-alive\r\nUser-Agent: ordinality-ord/1\r\n"
     );
     if let Some(ct) = content_type {
         req_head.push_str(&format!(
@@ -469,79 +438,31 @@ fn https_request(
         ));
     }
     req_head.push_str("\r\n");
-    tls.write_all(req_head.as_bytes())
-        .and_then(|()| {
-            if !req_body.is_empty() {
-                tls.write_all(req_body)
-            } else {
-                Ok(())
-            }
-        })
-        .and_then(|()| tls.flush())
-        .map_err(|err| TransportError::Io(err.to_string()))?;
 
-    let header_budget = 8_192usize;
-    let total_budget = max_bytes.saturating_add(header_budget);
-    let mut raw = Vec::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        if start.elapsed() >= timeout {
-            return Err(TransportError::DeadlineExceeded);
-        }
-        match tls.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                let slice = buf.get(..n).ok_or(TransportError::FrameTooLarge)?;
-                if raw.len().saturating_add(slice.len()) > total_budget {
-                    return Err(TransportError::FrameTooLarge);
-                }
-                raw.extend_from_slice(slice);
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) =>
-            {
-                return Err(TransportError::DeadlineExceeded);
-            }
-            Err(err) => return Err(TransportError::Io(err.to_string())),
-        }
-    }
+    let pool_key = HttpsPoolKey {
+        host: host.to_ascii_lowercase(),
+        port,
+        sni_host: sni_host.to_ascii_lowercase(),
+        ca_digest,
+    };
+    let resp = execute_pooled_https(
+        pool_key,
+        addr,
+        &tls_config,
+        &server_name,
+        req_head.as_bytes(),
+        req_body,
+        method,
+        timeout,
+        max_bytes,
+    )?;
 
-    let split = find_header_end(&raw).ok_or(TransportError::MalformedFrame(
-        "missing HTTP header terminator",
-    ))?;
-    let header_bytes = raw
-        .get(..split)
-        .ok_or(TransportError::MalformedFrame("http headers"))?;
-    let body_start = split
-        .checked_add(4)
-        .ok_or(TransportError::MalformedFrame("http body offset"))?;
-    let body = raw
-        .get(body_start..)
-        .ok_or(TransportError::MalformedFrame("http body"))?;
-    if body.len() > max_bytes {
-        return Err(TransportError::FrameTooLarge);
-    }
-
-    let header_text = std::str::from_utf8(header_bytes)
-        .map_err(|_| TransportError::MalformedFrame("http headers utf8"))?;
-    let status_line = header_text
-        .lines()
-        .next()
-        .ok_or(TransportError::MalformedFrame("missing HTTP status line"))?;
-    let status_code = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or(TransportError::MalformedFrame("invalid HTTP status code"))?;
+    let status_code = resp.status_code;
     if (300..400).contains(&status_code) {
         return Err(TransportError::RedirectDenied);
     }
     if status_code != 200 {
-        let detail = std::str::from_utf8(body).unwrap_or("").trim();
+        let detail = std::str::from_utf8(&resp.body).unwrap_or("").trim();
         if detail.is_empty() {
             return Err(TransportError::Rejected(format!(
                 "HTTPS {method} returned HTTP {status_code}"
@@ -551,11 +472,7 @@ fn https_request(
             "HTTPS {method} returned HTTP {status_code}: {detail}"
         )));
     }
-    Ok(body.to_vec())
-}
-
-fn find_header_end(bytes: &[u8]) -> Option<usize> {
-    bytes.windows(4).position(|window| window == b"\r\n\r\n")
+    Ok(resp.body)
 }
 
 fn parse_host_port(authority: &str) -> Result<(&str, u16), TransportError> {
@@ -626,10 +543,9 @@ mod tests {
         HostedScope as EnrollmentScope, RetentionTerms, TransferChoices,
     };
     use std::collections::BTreeSet;
-    use std::net::TcpListener;
+    use std::io::{Read, Write};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::thread;
-
+    use std::sync::Arc;
     fn pin() -> LocalEnrollmentPin {
         let identity = HostedRepositoryIdentity::new(
             [2; 16],
@@ -674,19 +590,19 @@ mod tests {
 
     #[test]
     fn disabled_sync_is_refused_before_connection() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         listener.set_nonblocking(true).unwrap();
         let accepted = Arc::new(AtomicUsize::new(0));
         let accepted_bg = Arc::clone(&accepted);
         let stop = Arc::new(AtomicUsize::new(0));
         let stop_bg = Arc::clone(&stop);
-        let handle = thread::spawn(move || {
+        let handle = std::thread::spawn(move || {
             while stop_bg.load(Ordering::SeqCst) == 0 {
                 if listener.accept().is_ok() {
                     accepted_bg.fetch_add(1, Ordering::SeqCst);
                 }
-                thread::sleep(Duration::from_millis(2));
+                std::thread::sleep(Duration::from_millis(2));
             }
         });
 
@@ -825,8 +741,9 @@ mod tests {
         let issuer = Issuer::from_params(&ca_params, &ca_key);
         let srv_cert = srv_params.signed_by(&srv_key, &issuer).unwrap();
 
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let server_cfg = Arc::new(
-            ServerConfig::builder_with_provider(Arc::new(default_provider()))
+            ServerConfig::builder_with_provider(provider)
                 .with_protocol_versions(&[&rustls::version::TLS13])
                 .unwrap()
                 .with_no_client_auth()
@@ -837,11 +754,11 @@ mod tests {
                 .unwrap(),
         );
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let expected_body = b"schema = pqvcs/hosted-enrollment-bundle/v1\ntest = ok\n".to_vec();
         let body_clone = expected_body.clone();
-        let server_handle = thread::spawn(move || {
+        let server_handle = std::thread::spawn(move || {
             for (idx, resp_status) in [(0, "200 OK"), (1, "302 Found")] {
                 let (stream, _) = listener.accept().unwrap();
                 let conn = ServerConnection::new(Arc::clone(&server_cfg)).unwrap();
