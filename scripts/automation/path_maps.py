@@ -359,6 +359,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_ci_scope_action_cold",
         "test_preview_release",
         "test_release_distribution",
+        "test_verify_proof_action_contracts",
         "test_workflow_cache_keys",
     ),
     "actions/verify-proof/README.md": ("test_preview_release",),
