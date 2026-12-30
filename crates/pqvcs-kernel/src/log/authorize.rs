@@ -203,7 +203,7 @@ pub struct IdentityState {
 
 /// What an accepted identity-log entry changes, applied after it is persisted.
 #[doc(hidden)]
-pub enum IdentityChangeToApply {
+pub(crate) enum IdentityChangeToApply {
     /// An identity record to commit to the key-state model.
     Record(Box<IdentityRecord>),
     Approval(Vec<u8>, Approval),
@@ -225,7 +225,7 @@ pub(crate) enum PreverifiedIdentityEntry {
 /// O(1) rollback payload for a tentative [`IdentityChangeToApply::Record`].
 #[derive(Debug)]
 #[doc(hidden)]
-pub struct RecordUndo {
+pub(crate) struct RecordUndo {
     model_undo: KeyStateUndo,
     by_header: Option<(SignedHeader, Option<PublicKey>)>,
 }
@@ -233,7 +233,7 @@ pub struct RecordUndo {
 /// O(1) rollback record for a tentative [`IdentityState::apply_tentative`] call.
 #[derive(Debug)]
 #[doc(hidden)]
-pub enum IdentityUndo {
+pub(crate) enum IdentityUndo {
     Record(Box<RecordUndo>),
     Approval { approved: Vec<u8> },
 }
@@ -535,7 +535,7 @@ pub fn record_type(identity: bool, payload: &[u8]) -> Result<(RecordType, Domain
 
 /// A repository log payload decoded in a single pass.
 #[doc(hidden)]
-pub enum DecodedRepoEntry {
+pub(crate) enum DecodedRepoEntry {
     Action {
         header: SignedHeader,
         record: ActionRecord,
@@ -552,7 +552,7 @@ pub enum DecodedRepoEntry {
 /// Preserves the exact error precedence of [`record_type`], [`check_profile`],
 /// and [`Payload::decode`].
 #[doc(hidden)]
-pub fn decode_repo_entry(
+pub(crate) fn decode_repo_entry(
     profile: Profile,
     payload: &[u8],
 ) -> Result<DecodedRepoEntry, KernelError> {
@@ -593,7 +593,7 @@ pub fn decode_repo_entry(
 
 /// An identity log payload decoded in a single pass.
 #[doc(hidden)]
-pub enum DecodedIdentityEntry {
+pub(crate) enum DecodedIdentityEntry {
     Identity {
         header: SignedHeader,
         record: Box<IdentityRecord>,
@@ -610,7 +610,7 @@ pub enum DecodedIdentityEntry {
 /// Preserves the exact error precedence of [`record_type`], [`check_profile`],
 /// and [`Payload::decode`].
 #[doc(hidden)]
-pub fn decode_identity_entry(
+pub(crate) fn decode_identity_entry(
     profile: Profile,
     payload: &[u8],
 ) -> Result<DecodedIdentityEntry, KernelError> {
@@ -655,7 +655,7 @@ pub fn decode_identity_entry(
 /// Checks that `header` binds `sig` and `key`, matching steps 3 and 4 of
 /// [`verify_payload`] without re-decoding the payload or re-hashing key IDs.
 #[doc(hidden)]
-pub fn check_header_binding(
+pub(crate) fn check_header_binding(
     header: &SignedHeader,
     key: &ParsedVerifyKey,
     sig: &Signature,
