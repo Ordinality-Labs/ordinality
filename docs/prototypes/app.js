@@ -448,9 +448,17 @@
     }
   }
 
+  var REPO_FIXTURE_CHUNKS = { 'my-team/app-repo@feat/auth-v2': 'repo-fixtures-auth-v2', 'my-team/core-sdk@main': 'repo-fixtures-core-sdk' };
+  var repoSwitchToken = 0, viewSwitchToken = 0;
+
   function applyRepositoryState(repoId, options) {
-    var opts = options || {};
-    var byRepo = window.ORD_FIXTURES_BY_REPO || {};
+    var opts = options || {}, byRepo = window.ORD_FIXTURES_BY_REPO || {}, fixtureChunk = REPO_FIXTURE_CHUNKS[repoId];
+    if (fixtureChunk && !byRepo[repoId] && window.OrdWorkbenchLoader) {
+      var token = ++repoSwitchToken;
+      window.OrdWorkbenchLoader.loadChunk(fixtureChunk).then(function () { if (token === repoSwitchToken) applyRepositoryState(repoId, options); });
+      return;
+    }
+    repoSwitchToken += 1;
     var resolvedRepoId = byRepo[repoId] ? repoId : 'my-team/app-repo@main';
     if (!opts.skipSave && state && state.repoId && shellBus.saveStateSnapshot) {
       shellBus.saveStateSnapshot(state.repoId, state.activeWorkspaceName || 'default', state);
@@ -515,10 +523,14 @@
       shellBus.store.flushPendingRenders(viewName);
       shellBus.store.syncNavImpactBadges(viewName);
     }
-    if (viewName === 'conflict-resolver') renderConflictResolver();
-    else if (viewName === 'action-log') renderActionLog();
-    else if (viewName === 'offline-proofs') renderOfflineProofs();
-    else if (viewName === 'git-bridge') renderGitBridge();
+    if ((viewName === 'pr-workbench' || viewName === 'git-bridge') && !window.OrdPrWorkbench && window.OrdWorkbenchLoader) {
+      var prToken = ++viewSwitchToken;
+      window.OrdWorkbenchLoader.loadChunk('pr-workbench').then(function () {
+        if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.setRepository === 'function') window.OrdPrWorkbench.setRepository(state.repoId, { silent: true, workspaceName: state.activeWorkspaceName || 'default' });
+        if (prToken === viewSwitchToken && state.activeView === 'git-bridge') renderGitBridge();
+      });
+    } else { viewSwitchToken += 1; }
+    renderViewByName(viewName);
     if (VIEW_TITLES[viewName]) document.title = VIEW_TITLES[viewName];
     if (updateHash !== false) window.history.replaceState(null, '', serializeHashRoute(viewName));
     if (shouldRelocateFocus && incomingPanel && window.OrdFocusManager && window.OrdFocusManager.focusContainer) window.OrdFocusManager.focusContainer(incomingPanel, { focusTarget: opts.focusTarget });
@@ -534,10 +546,7 @@
       }
     } else if (parsed.rev) {
       syncSharedRevisionContext(parsed.rev, {});
-      renderConflictResolver();
-      renderGitBridge();
-      renderOfflineProofs();
-      renderActionLog();
+      renderActiveView();
     }
     if (parsed.view) {
       switchView(parsed.view, false, { silent: true });
@@ -3405,91 +3414,53 @@
     }
   }
 
-  var agentOpsViews = window.OrdAgentOpsViews.create({
-    getState: function () {
-      return state;
-    },
-    announceStatus: announceStatus,
-    appendCliLog: appendCliLog,
-    cliEnvelope: cliEnvelope,
-    copyValueText: copyValueText,
-    escapeHtml: escapeHtml,
-    globMatchesPath: globMatchesPath,
-    moveFocusSafely: moveFocusSafely,
-    preserveFocus: preserveFocus,
-    renderKeyTrustBlame: function () {
-      return renderKeyTrustBlame.apply(null, arguments);
-    },
-    switchView: switchView,
-    syncSelectOptions: syncSelectOptions
-  });
-  var renderAgentGuardrails = agentOpsViews.renderAgentGuardrails;
-  var renderOpDiffEvolog = agentOpsViews.renderOpDiffEvolog;
+  function runLazyView(chunkName, ensureFn, method, viewName, args) {
+    var mod = ensureFn();
+    if (mod) return mod[method].apply(null, args);
+    if (window.OrdWorkbenchLoader) {
+      var token = viewSwitchToken;
+      window.OrdWorkbenchLoader.loadChunk(chunkName).then(function () {
+        var loaded = ensureFn();
+        if (loaded && token === viewSwitchToken && state.activeView === viewName) loaded[method]();
+      });
+    }
+  }
+  var agentOpsViews = null;
+  function ensureAgentOpsViews() {
+    if (!agentOpsViews && window.OrdAgentOpsViews) {
+      agentOpsViews = window.OrdAgentOpsViews.create({ getState: function () { return state; }, announceStatus: announceStatus, appendCliLog: appendCliLog, cliEnvelope: cliEnvelope, copyValueText: copyValueText, escapeHtml: escapeHtml, globMatchesPath: globMatchesPath, moveFocusSafely: moveFocusSafely, preserveFocus: preserveFocus, renderKeyTrustBlame: function () { return renderKeyTrustBlame.apply(null, arguments); }, switchView: switchView, syncSelectOptions: syncSelectOptions });
+    }
+    return agentOpsViews;
+  }
+  function renderAgentGuardrails() { return runLazyView('view-agent-ops', ensureAgentOpsViews, 'renderAgentGuardrails', 'agent-guardrails', arguments); }
+  function renderOpDiffEvolog() { return runLazyView('view-agent-ops', ensureAgentOpsViews, 'renderOpDiffEvolog', 'op-diff-evolog', arguments); }
 
-  var resolverReceipt = window.OrdResolverReceipt.create({
-    getState: function () { return state; },
-    getSelectedConflict: getSelectedConflict,
-    evaluateLiveProofBundle: evaluateLiveProofBundle,
-    runOfflineProofVerification: runOfflineProofVerification,
-    checkBadgeClass: checkBadgeClass,
-    copyValueText: copyValueText,
-    announceStatus: announceStatus,
-    appendCliLog: appendCliLog,
-    cliEnvelope: cliEnvelope,
-    renderAgentGuardrails: function () { return renderAgentGuardrails.apply(null, arguments); },
-    switchView: switchView
-  });
+  var resolverReceipt = window.OrdResolverReceipt.create({ getState: function () { return state; }, getSelectedConflict: getSelectedConflict, evaluateLiveProofBundle: evaluateLiveProofBundle, runOfflineProofVerification: runOfflineProofVerification, checkBadgeClass: checkBadgeClass, copyValueText: copyValueText, announceStatus: announceStatus, appendCliLog: appendCliLog, cliEnvelope: cliEnvelope, renderAgentGuardrails: function () { return renderAgentGuardrails.apply(null, arguments); }, switchView: switchView });
 
-  var trustHostedViews = window.OrdTrustHostedViews.create({
-    getState: function () {
-      return state;
-    },
-    announceStatus: announceStatus,
-    appendCliLog: appendCliLog,
-    cliEnvelope: cliEnvelope,
-    computeHostedPreviewDigest: computeHostedPreviewDigest,
-    copyValueText: copyValueText,
-    escapeHtml: escapeHtml,
-    findOpForBlameRev: findOpForBlameRev,
-    moveFocusSafely: moveFocusSafely,
-    preserveFocus: preserveFocus,
-    renderAgentGuardrails: function () {
-      return renderAgentGuardrails.apply(null, arguments);
-    },
-    renderOpDiffEvolog: function () {
-      return renderOpDiffEvolog.apply(null, arguments);
-    },
-    switchView: switchView,
-    syncSelectOptions: syncSelectOptions
-  });
-  var renderKeyTrustBlame = trustHostedViews.renderKeyTrustBlame;
-  var renderHostedPolicy = trustHostedViews.renderHostedPolicy;
+  var trustHostedViews = null;
+  function ensureTrustHostedViews() {
+    if (!trustHostedViews && window.OrdTrustHostedViews) {
+      trustHostedViews = window.OrdTrustHostedViews.create({ getState: function () { return state; }, announceStatus: announceStatus, appendCliLog: appendCliLog, cliEnvelope: cliEnvelope, computeHostedPreviewDigest: computeHostedPreviewDigest, copyValueText: copyValueText, escapeHtml: escapeHtml, findOpForBlameRev: findOpForBlameRev, moveFocusSafely: moveFocusSafely, preserveFocus: preserveFocus, renderAgentGuardrails: function () { return renderAgentGuardrails.apply(null, arguments); }, renderOpDiffEvolog: function () { return renderOpDiffEvolog.apply(null, arguments); }, switchView: switchView, syncSelectOptions: syncSelectOptions });
+    }
+    return trustHostedViews;
+  }
+  function renderKeyTrustBlame() { return runLazyView('view-trust-hosted', ensureTrustHostedViews, 'renderKeyTrustBlame', 'key-trust-blame', arguments); }
+  function renderHostedPolicy() { return runLazyView('view-trust-hosted', ensureTrustHostedViews, 'renderHostedPolicy', 'hosted-policy-gates', arguments); }
 
-  var cliDrawerModule = window.OrdCliDrawer.create({
-    getState: function () {
-      return state;
-    },
-    announceAlert: announceAlert,
-    announceStatus: announceStatus,
-    appendCliLog: appendCliLog,
-    cliEnvelope: cliEnvelope,
-    escapeHtml: escapeHtml,
-    evaluateProofBundle: evaluateProofBundle,
-    formatActionStreamAnnouncement: formatActionStreamAnnouncement,
-    getActionLogUndo: getActionLogUndo,
-    getParkedCount: getParkedCount,
-    getSelectedActionLogEntry: getSelectedActionLogEntry,
-    matchesActionLogFilters: matchesActionLogFilters,
-    preserveFocus: preserveFocus,
-    renderActionLog: renderActionLog,
-    renderConflictResolver: renderConflictResolver,
-    renderOfflineProofs: renderOfflineProofs,
-    shellBus: shellBus,
-    syncSharedRevisionContext: syncSharedRevisionContext
-  });
-  var copyCliText = cliDrawerModule.copyCliText;
-  var executeCliCommand = cliDrawerModule.executeCliCommand;
-  var renderCliDrawer = cliDrawerModule.renderCliDrawer;
+  var cliDrawerModule = null;
+  function ensureCliDrawerModule() {
+    if (!cliDrawerModule && window.OrdCliDrawer) {
+      cliDrawerModule = window.OrdCliDrawer.create({ getState: function () { return state; }, announceAlert: announceAlert, announceStatus: announceStatus, appendCliLog: appendCliLog, cliEnvelope: cliEnvelope, escapeHtml: escapeHtml, evaluateProofBundle: evaluateProofBundle, formatActionStreamAnnouncement: formatActionStreamAnnouncement, getActionLogUndo: getActionLogUndo, getParkedCount: getParkedCount, getSelectedActionLogEntry: getSelectedActionLogEntry, matchesActionLogFilters: matchesActionLogFilters, preserveFocus: preserveFocus, renderActionLog: renderActionLog, renderConflictResolver: renderConflictResolver, renderOfflineProofs: renderOfflineProofs, shellBus: shellBus, syncSharedRevisionContext: syncSharedRevisionContext });
+    }
+    return cliDrawerModule;
+  }
+  function copyCliText(text, btn) { var mod = ensureCliDrawerModule(); return mod ? mod.copyCliText(text, btn) : copyValueText(text, btn); }
+  function executeCliCommand(rawCmd) {
+    var mod = ensureCliDrawerModule();
+    if (mod) return mod.executeCliCommand(rawCmd);
+    if (window.OrdWorkbenchLoader) window.OrdWorkbenchLoader.loadChunk('cli-drawer').then(function () { var loaded = ensureCliDrawerModule(); if (loaded) loaded.executeCliCommand(rawCmd); });
+  }
+  function renderCliDrawer() { var mod = ensureCliDrawerModule(); if (mod) return mod.renderCliDrawer(); }
 
   /* ── Event Wiring ─────────────────────────────────────────────────────── */
 
@@ -4688,6 +4659,8 @@
     function openCliDrawer() {
       setOverlayOpen(cliDrawer, toggleCliBtn, true, { rootClass: 'cli-drawer-open', initialFocusEl: closeCliBtn });
       syncSharedOverlay('cli-drawer', true, { panel: cliDrawer, returnFocusEl: toggleCliBtn, isOpen: function () { return cliDrawer.classList.contains('is-open'); }, close: closeCliDrawer });
+      if (ensureCliDrawerModule()) renderCliDrawer();
+      else if (window.OrdWorkbenchLoader) window.OrdWorkbenchLoader.loadChunk('cli-drawer').then(renderCliDrawer);
     }
     function closeCliDrawer() {
       syncSharedOverlay('cli-drawer', false);
@@ -4829,11 +4802,13 @@
     var map = { 'conflict-resolver': renderConflictResolver, 'git-bridge': renderGitBridge, 'offline-proofs': renderOfflineProofs, 'action-log': renderActionLog, 'rehearsal-matrix': renderRehearsalMatrix, 'agent-guardrails': renderAgentGuardrails, 'op-diff-evolog': renderOpDiffEvolog, 'key-trust-blame': renderKeyTrustBlame, 'hosted-policy-gates': renderHostedPolicy };
     if (map[viewName]) map[viewName]();
   }
-  function renderAll() {
-    renderConflictResolver(); renderGitBridge(); renderOfflineProofs(); renderActionLog();
-    renderRehearsalMatrix(); renderAgentGuardrails(); renderOpDiffEvolog(); renderKeyTrustBlame(); renderHostedPolicy(); renderCliDrawer();
+  function renderActiveView() {
+    renderViewByName(state.activeView);
+    var drawerEl = document.getElementById('cli-drawer');
+    if (drawerEl && drawerEl.classList.contains('is-open')) renderCliDrawer();
     if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state);
   }
+  function renderAll() { renderActiveView(); }
   if (shellBus.store) shellBus.store.init(state, { recordActionLogEntry: recordActionLogEntry, renderView: renderViewByName });
   window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, getRepoId: function () { return state.repoId; }, getState: function () { return state; }, cliEnvelope: cliEnvelope, renderRehearsalMatrix: renderRehearsalMatrix, renderOfflineProofs: renderOfflineProofs, renderGitBridge: renderGitBridge, refreshIndicators: function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } };
   var mainEl = document.getElementById('main-content');
@@ -4841,8 +4816,8 @@
     var syncAfterUi = function () { Promise.resolve().then(function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); }); };
     mainEl.addEventListener('click', syncAfterUi); mainEl.addEventListener('change', syncAfterUi);
   }
-  wireEvents(); renderAll();
-  if (shellBus.registerAppBaseline) { shellBus.registerAppBaseline(state.repoId, state.activeWorkspaceName || 'default', state); shellBus.updateHeaderIndicators(state); }
+  wireEvents();
   if (window.location.hash) applyHashRoute(window.location.hash);
-  else if (VIEW_TITLES[state.activeView]) document.title = VIEW_TITLES[state.activeView];
+  else { renderActiveView(); if (VIEW_TITLES[state.activeView]) document.title = VIEW_TITLES[state.activeView]; }
+  if (shellBus.registerAppBaseline) { shellBus.registerAppBaseline(state.repoId, state.activeWorkspaceName || 'default', state); shellBus.updateHeaderIndicators(state); }
 })();

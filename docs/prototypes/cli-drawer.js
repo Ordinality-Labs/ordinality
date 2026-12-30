@@ -337,6 +337,12 @@
         var prCmd = tokens[0] === 'ord' ? trimmed : 'ord ' + trimmed;
         if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.executeCommand === 'function') {
           window.OrdPrWorkbench.executeCommand(prCmd);
+        } else if (window.OrdWorkbenchLoader) {
+          window.OrdWorkbenchLoader.loadChunk('pr-workbench').then(function () {
+            if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.executeCommand === 'function') {
+              window.OrdPrWorkbench.executeCommand(prCmd);
+            }
+          });
         } else {
           appendCliLog(displayCmd, 'Executed ' + prCmd + ' (local fixture preview).');
           announceStatus(prCmd + ' exited 0.');

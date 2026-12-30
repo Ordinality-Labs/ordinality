@@ -25,6 +25,16 @@ const expectedRoutes = [
   ['/assets/site.js', 'text/javascript; charset=utf-8', false],
   ['/assets/ordinality-icon.svg', 'image/svg+xml; charset=utf-8', false],
   ['/assets/social.jpg', 'image/jpeg', false],
+  ['/workbench/', 'text/html; charset=utf-8', true],
+  ['/workbench/workbench-core.css', 'text/css; charset=utf-8', false],
+  ['/workbench/workbench-core.js', 'text/javascript; charset=utf-8', false],
+  ['/workbench/chunks/pr-workbench.js', 'text/javascript; charset=utf-8', false],
+  ['/workbench/chunks/view-agent-ops.js', 'text/javascript; charset=utf-8', false],
+  ['/workbench/chunks/view-trust-hosted.js', 'text/javascript; charset=utf-8', false],
+  ['/workbench/chunks/cli-drawer.js', 'text/javascript; charset=utf-8', false],
+  ['/workbench/chunks/workbench-controls-cmds.js', 'text/javascript; charset=utf-8', false],
+  ['/workbench/chunks/repo-fixtures-auth-v2.js', 'text/javascript; charset=utf-8', false],
+  ['/workbench/chunks/repo-fixtures-core-sdk.js', 'text/javascript; charset=utf-8', false],
 ];
 
 function assertSecurityHeaders(res, label) {
@@ -89,6 +99,29 @@ for (const [fromPath, expectedLocation] of expectedRedirects) {
     expectedLocation,
     `GET ${fromPath}: unexpected Location`
   );
+}
+
+const wbRes = await worker.fetch(new Request(`${origin}/workbench/`, { method: 'GET' }));
+const wbHtml = await wbRes.text();
+const wbStylesheets = wbHtml.match(/<link\b[^>]*rel="stylesheet"[^>]*>/gi) || [];
+assert.equal(wbStylesheets.length, 1, 'GET /workbench/: expected exactly 1 stylesheet link');
+assert.match(wbStylesheets[0], /href="\/workbench\/workbench-core\.css"/, 'GET /workbench/: expected core CSS bundle');
+const wbScripts = wbHtml.match(/<script\b[^>]*src="[^"]+"[^>]*>/gi) || [];
+assert.equal(wbScripts.length, 1, 'GET /workbench/: expected exactly 1 script tag');
+assert.match(wbScripts[0], /src="\/workbench\/workbench-core\.js"/, 'GET /workbench/: expected core JS bundle');
+assert.match(wbScripts[0], /\bdefer\b/, 'GET /workbench/: expected deferred core JS bundle');
+assert.ok(!wbHtml.includes('./tokens.css') && !wbHtml.includes('./app.js'), 'GET /workbench/: must not reference raw prototype files');
+
+for (const excludedPath of [
+  '/workbench/Home.html',
+  '/workbench/HowItWorks.html',
+  '/workbench/TryIt.html',
+  '/workbench/tokens.css',
+  '/workbench/app.js',
+]) {
+  const excludedRes = await worker.fetch(new Request(`${origin}${excludedPath}`, { method: 'GET' }));
+  assert.equal(excludedRes.status, 404, `GET ${excludedPath}: expected 404 (excluded from Worker asset map)`);
+  assertSecurityHeaders(excludedRes, `GET ${excludedPath}`);
 }
 
 const notFoundRes = await worker.fetch(new Request(`${origin}/no-such-route`, { method: 'GET' }));

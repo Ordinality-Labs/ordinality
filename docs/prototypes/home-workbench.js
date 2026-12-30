@@ -1094,16 +1094,9 @@
       return;
     }
 
-    if (controls && controls.executeControlCommand(cleaned)) {
-      return;
-    }
-
-    setCommandOutput(
-      'Unknown command: "' +
-        cleaned +
-        '". Try: ord status --json, ord diff, ord save, ord undo --run 8f2a, ord log, ord proof verify',
-      1
-    );
+    if (controls && controls.executeControlCommand(cleaned)) return;
+    if (global.OrdWorkbenchLoader && (!global.OrdWorkbenchControlCmds || !global.OrdRepoDoctor)) { global.OrdWorkbenchLoader.loadChunk('workbench-controls-cmds').then(function () { executeCommand(cleaned); }); return; }
+    setCommandOutput('Unknown command: "' + cleaned + '". Try: ord status --json, ord diff, ord save, ord undo --run 8f2a, ord log, ord proof verify', 1);
   }
 
   // Event bindings

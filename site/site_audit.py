@@ -492,14 +492,48 @@ if (homeRedirect.status !== 308 || homeRedirect.location !== '/workbench/#workin
   errors.push(`GET /Home.html: expected 308 -> /workbench/#working-copy, got ${homeRedirect.status} -> ${homeRedirect.location}`);
 }
 
-const wbCss = await check('/workbench/tokens.css', 'GET');
-if (wbCss.status !== 200 || wbCss.ct !== 'text/css; charset=utf-8' || wbCss.xcto !== 'nosniff') {
-  errors.push(`GET /workbench/tokens.css: unexpected response ${wbCss.status} ${wbCss.ct}`);
+const wbStylesheets = wbRoot.text.match(/<link\\b[^>]*rel="stylesheet"[^>]*>/gi) || [];
+if (wbStylesheets.length !== 1 || !wbStylesheets[0].includes('href="/workbench/workbench-core.css"')) {
+  errors.push(`GET /workbench/: expected single bundled stylesheet /workbench/workbench-core.css, got ${wbStylesheets.length}`);
+}
+const wbScripts = wbRoot.text.match(/<script\\b[^>]*src="[^"]+"[^>]*>/gi) || [];
+if (wbScripts.length !== 1 || !wbScripts[0].includes('src="/workbench/workbench-core.js"') || !/\\bdefer\\b/.test(wbScripts[0])) {
+  errors.push(`GET /workbench/: expected single deferred script /workbench/workbench-core.js, got ${wbScripts.length}`);
+}
+if (wbRoot.text.includes('./tokens.css') || wbRoot.text.includes('./app.js')) {
+  errors.push('GET /workbench/: must not reference unbundled raw prototype assets');
 }
 
-const wbJs = await check('/workbench/app.js', 'GET');
+const wbCss = await check('/workbench/workbench-core.css', 'GET');
+if (wbCss.status !== 200 || wbCss.ct !== 'text/css; charset=utf-8' || wbCss.xcto !== 'nosniff') {
+  errors.push(`GET /workbench/workbench-core.css: unexpected response ${wbCss.status} ${wbCss.ct}`);
+}
+
+const wbJs = await check('/workbench/workbench-core.js', 'GET');
 if (wbJs.status !== 200 || wbJs.ct !== 'text/javascript; charset=utf-8' || wbJs.xcto !== 'nosniff') {
-  errors.push(`GET /workbench/app.js: unexpected response ${wbJs.status} ${wbJs.ct}`);
+  errors.push(`GET /workbench/workbench-core.js: unexpected response ${wbJs.status} ${wbJs.ct}`);
+}
+
+for (const chunk of [
+  '/workbench/chunks/pr-workbench.js',
+  '/workbench/chunks/view-agent-ops.js',
+  '/workbench/chunks/view-trust-hosted.js',
+  '/workbench/chunks/cli-drawer.js',
+  '/workbench/chunks/workbench-controls-cmds.js',
+  '/workbench/chunks/repo-fixtures-auth-v2.js',
+  '/workbench/chunks/repo-fixtures-core-sdk.js'
+]) {
+  const c = await check(chunk, 'GET');
+  if (c.status !== 200 || c.ct !== 'text/javascript; charset=utf-8' || c.xcto !== 'nosniff') {
+    errors.push(`GET ${chunk}: unexpected response ${c.status} ${c.ct}`);
+  }
+}
+
+for (const excluded of ['/workbench/Home.html', '/workbench/HowItWorks.html', '/workbench/TryIt.html']) {
+  const ex = await check(excluded, 'GET');
+  if (ex.status !== 404) {
+    errors.push(`GET ${excluded}: expected 404 (excluded standalone prototype), got ${ex.status}`);
+  }
 }
 
 const nfGet = await check('/definitely-not-a-route', 'GET');

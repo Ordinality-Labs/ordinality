@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
+import { minifyCss, minifyJs } from './minify.mjs';
 
 const file = name => new URL(name, import.meta.url);
 const read = name => readFileSync(file(name), 'utf8');
@@ -63,31 +64,122 @@ add('/assets/site.js', 'text/javascript', read('site.js'));
 add('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'));
 add('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')));
 
-// Package runtime workbench HTML, CSS, and JS assets under /workbench/, excluding Python scripts and docs.
+// Bundle runtime /workbench/ core CSS, deferred core JS, and lazy view/fixture chunks.
+// Standalone prototype HTML pages (Home.html, HowItWorks.html, TryIt.html) are excluded;
+// top-level 308 redirects in handler.mjs continue to serve /Home.html, /HowItWorks.html, /TryIt.html.
 const protoDir = new URL('../docs/prototypes/', import.meta.url);
-const mimeByExt = {
-  '.html': 'text/html',
-  '.css': 'text/css',
-  '.js': 'text/javascript'
+const readProto = name => readFileSync(new URL(name, protoDir), 'utf8');
+
+const workbenchCoreCssFiles = [
+  'tokens.css',
+  'styles.css',
+  'workbench-views.css',
+  'workbench-layout.css',
+  'walkthrough-chrome.css',
+  'pr-workbench.css',
+  'workbench-controls.css',
+  'workbench-extensions.css',
+  'interactive-readouts.css'
+];
+
+const workbenchCoreJsFiles = [
+  'live-announcer.js',
+  'focus-manager.js',
+  'aria-state.js',
+  'keyboard-widgets.js',
+  'home-fixtures.js',
+  'hunk-selection.js',
+  'workbench-branches-history.js',
+  'workbench-controls.js',
+  'home-workbench.js',
+  'fixtures.js',
+  'repo-fixtures.js',
+  'shell-bus.js',
+  'shell-state-cache.js',
+  'resolver-receipt.js',
+  'action-log-controls.js',
+  'app.js',
+  'workbench-extensions.js'
+];
+
+const workbenchLazyChunks = {
+  'pr-workbench': [
+    'pr-fixtures.js',
+    'pr-workbench-comments.js',
+    'pr-workbench-cli.js',
+    'pr-workbench.js'
+  ],
+  'view-agent-ops': [
+    'view-agent-controls.js',
+    'view-agent-ops.js'
+  ],
+  'view-trust-hosted': [
+    'view-trust-hosted-controls.js',
+    'view-trust-hosted.js'
+  ],
+  'cli-drawer': [
+    'cli-drawer.js'
+  ],
+  'workbench-controls-cmds': [
+    'repo-doctor.js',
+    'workbench-controls-cmds.js'
+  ],
+  'repo-fixtures-auth-v2': [
+    'repo-fixtures-auth-v2.js'
+  ],
+  'repo-fixtures-core-sdk': [
+    'repo-fixtures-core-sdk.js'
+  ]
 };
-const protoFiles = existsSync(protoDir)
-  ? readdirSync(protoDir)
-      .filter(name => /\.(html|css|js)$/.test(name))
-      .sort()
-  : [];
-for (const name of protoFiles) {
-  const ext = name.slice(name.lastIndexOf('.'));
-  const mime = mimeByExt[ext];
-  let content = readFileSync(new URL(name, protoDir), 'utf8');
-  if (name === 'index.html') {
-    content = content
-      .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
-      .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
-      .replaceAll('href="TryIt.html"', 'href="/try/"');
-    add('/workbench/', mime, content);
-  } else {
-    add(`/workbench/${name}`, mime, content);
+
+const chunkUrlMap = Object.fromEntries(
+  Object.keys(workbenchLazyChunks).map(name => [name, `/workbench/chunks/${name}.js`])
+);
+
+const chunkLoaderSnippet = `(function(global){'use strict';var CHUNKS=${JSON.stringify(chunkUrlMap)};var inflight=Object.create(null);var loaded=Object.create(null);function loadChunk(name){if(loaded[name])return Promise.resolve();if(inflight[name])return inflight[name];var url=CHUNKS[name];if(!url)return Promise.resolve();inflight[name]=new Promise(function(resolve,reject){var s=document.createElement('script');s.src=url;s.async=true;s.onload=function(){loaded[name]=true;resolve();};s.onerror=function(){delete inflight[name];reject(new Error('Failed to load workbench chunk: '+name));};document.head.appendChild(s);});return inflight[name];}global.OrdWorkbenchLoader={chunks:CHUNKS,loadChunk:loadChunk,isLoaded:function(name){return Boolean(loaded[name]);}};})(window);\n`;
+
+if (existsSync(protoDir)) {
+  const coreCssRaw = workbenchCoreCssFiles.map(readProto).join('\n');
+  add('/workbench/workbench-core.css', 'text/css', minifyCss(coreCssRaw));
+
+  const coreJsRaw =
+    chunkLoaderSnippet + workbenchCoreJsFiles.map(name => `${readProto(name)}\n;`).join('\n');
+  add('/workbench/workbench-core.js', 'text/javascript', minifyJs(coreJsRaw, 'workbench-core.js'));
+
+  for (const [chunkName, files] of Object.entries(workbenchLazyChunks)) {
+    const chunkRaw = files.map(name => `${readProto(name)}\n;`).join('\n');
+    add(
+      `/workbench/chunks/${chunkName}.js`,
+      'text/javascript',
+      minifyJs(chunkRaw, `chunks/${chunkName}.js`)
+    );
   }
+
+  const rawIndexHtml = readProto('index.html');
+  const stylesheetRe = /\s*<link\s+rel="stylesheet"\s+href="\.\/[^"]+\.css"\s*>/g;
+  const scriptRe = /\s*<script\s+src="\.\/[^"]+\.js"><\/script>/g;
+  let coreCssInserted = false;
+  let coreJsInserted = false;
+
+  const bundledHtml = rawIndexHtml
+    .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
+    .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
+    .replaceAll('href="TryIt.html"', 'href="/try/"')
+    .replace(stylesheetRe, () => {
+      if (coreCssInserted) return '';
+      coreCssInserted = true;
+      return '\n  <link rel="stylesheet" href="/workbench/workbench-core.css">';
+    })
+    .replace(scriptRe, () => {
+      if (coreJsInserted) return '';
+      coreJsInserted = true;
+      return '\n  <script src="/workbench/workbench-core.js" defer></script>';
+    });
+
+  if (!coreCssInserted || !coreJsInserted) {
+    throw new Error('Failed to rewrite workbench core stylesheet or script tags in docs/prototypes/index.html');
+  }
+  add('/workbench/', 'text/html', bundledHtml);
 }
 
 // The live Worker serves an explicit asset map, not the workspace directory.
