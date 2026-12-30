@@ -139,6 +139,11 @@ pub(super) fn build_json_payload(
                 escape_json_string(&file.status),
             );
             write_json_opt_str(&mut out, file.stat.as_deref());
+            if let Some(patch) = file.patch.as_deref() {
+                out.push_str(",\"patch\":\"");
+                out.push_str(&escape_json_string(patch));
+                out.push('"');
+            }
             out.push('}');
         }
         let _ = write!(out, "],\"filesOverflow\":{}}}", node.files_overflow);
