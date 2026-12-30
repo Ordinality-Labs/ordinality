@@ -261,6 +261,8 @@ class PrototypeAuditParityTest(unittest.TestCase):
         base_styles = (
             ".code-line-picker { min-width: var(--target-size-min); min-height: var(--target-size-min); }\n"
             ".json-field-btn { min-height: var(--target-size-min); }\n"
+            ".meta-value-btn { min-width: var(--target-size-min); min-height: var(--target-size-min); }\n"
+            ".meta-link { min-width: var(--target-size-min); min-height: var(--target-size-min); }\n"
         )
         shrunk_checkbox_css = (
             base_styles
@@ -279,6 +281,34 @@ class PrototypeAuditParityTest(unittest.TestCase):
             + ".hunk-select-checkbox { width: var(--target-size-min, 24px); height: var(--target-size-min, 24px); }\n"
         )
         self.assertEqual(audit_target_size_rules(good_tokens, fixed_checkbox_css), [])
+
+        # Scoped and compound selector overrides below 24px must be rejected regardless of order.
+        override_css = (
+            "#view-offline-proofs .json-field-btn { min-height: 20px; }\n"
+            + base_styles
+            + ".meta-link.meta-link-secondary { height: 18px; }\n"
+            + "#proof-detail-meta .meta-value-btn { min-width: 16px; }\n"
+            + ".meta-link svg { width: 12px; height: 12px; }\n"
+        )
+        override_errors = audit_target_size_rules(good_tokens, override_css)
+        joined_overrides = "\n".join(override_errors)
+        self.assertEqual(len(override_errors), 3, override_errors)
+        self.assertIn("#view-offline-proofs .json-field-btn", joined_overrides)
+        self.assertIn("20px", joined_overrides)
+        self.assertIn(".meta-link.meta-link-secondary", joined_overrides)
+        self.assertIn("18px", joined_overrides)
+        self.assertIn("#proof-detail-meta .meta-value-btn", joined_overrides)
+        self.assertIn("16px", joined_overrides)
+
+        # Missing metadata rules must be rejected.
+        missing_meta_css = (
+            ".code-line-picker { min-width: var(--target-size-min); min-height: var(--target-size-min); }\n"
+            ".json-field-btn { min-height: var(--target-size-min); }\n"
+        )
+        missing_meta_errors = audit_target_size_rules(good_tokens, missing_meta_css)
+        joined_missing = "\n".join(missing_meta_errors)
+        self.assertIn(".meta-value-btn", joined_missing)
+        self.assertIn(".meta-link", joined_missing)
 
         # Passive data-view-panel without interactive controls or JS binding must fail.
         passive_panel = '<section data-view-panel="pr-workbench"><div id="pr-workbench-root"></div></section>'
