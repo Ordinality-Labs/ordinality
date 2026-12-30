@@ -2152,6 +2152,7 @@ def run_audit(
     summary_md: Path | None = None,
     repo_root: Path | None = None,
     *,
+    skip_build: bool = False,
     check_external_links: bool = False,
     external_link_timeout: float = DEFAULT_EXTERNAL_LINK_TIMEOUT,
     external_link_fetcher: Callable[[str, float], tuple[int | None, str | None]] | None = None,
@@ -2169,11 +2170,12 @@ def run_audit(
         "docs_links": audit_docs_links(site_dir, summary_md),
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
-        "try_cli_sandbox": audit_try_cli_sandbox(site_dir, repo_root),
-        "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
-        "cli_fixtures_and_scopes": audit_cli_fixtures_and_scopes(site_dir),
-        "build_and_worker": audit_build_and_worker(site_dir),
     }
+    if not skip_build:
+        checks["try_cli_sandbox"] = audit_try_cli_sandbox(site_dir, repo_root)
+        checks["cli_sandbox_parity"] = audit_cli_sandbox_parity(site_dir, repo_root)
+        checks["cli_fixtures_and_scopes"] = audit_cli_fixtures_and_scopes(site_dir)
+        checks["build_and_worker"] = audit_build_and_worker(site_dir)
     if check_external_links:
         checks["external_links"] = audit_external_links(
             site_dir,
@@ -2199,6 +2201,11 @@ def run_audit(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit site/ parity, CSS cascade, 404, and Worker build.")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON report.")
+    parser.add_argument(
+        "--skip-build",
+        action="store_true",
+        help="Run static parity checks only and skip Node build/Worker runtime probe.",
+    )
     parser.add_argument(
         "--check-external-links",
         action="store_true",
@@ -2228,6 +2235,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     report = run_audit(
+        skip_build=args.skip_build,
         check_external_links=args.check_external_links,
         external_link_timeout=args.external_link_timeout,
         check_links=args.check_links,

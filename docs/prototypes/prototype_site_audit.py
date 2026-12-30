@@ -165,3 +165,26 @@ def audit_site_assets(
         "errors": errors,
         "hits": hits,
     }
+
+
+def run_site_only_audit(
+    *,
+    emit_json: bool = False,
+    external_cdn_patterns: tuple[tuple[str, re.Pattern[str]], ...] = SITE_EXTERNAL_CDN_PATTERNS,
+    audit_fn=audit_site_assets,
+) -> int:
+    """Run the fast site-only asset audit CLI path and return process exit code."""
+    import json
+    import sys
+
+    report = audit_fn(external_cdn_patterns=external_cdn_patterns)
+    if emit_json:
+        print(json.dumps(report, indent=2))
+        return 0 if report["passed"] else 1
+    print(f"SITE AUDIT: files_checked={report['files_checked']}, errors={report['error_count']}")
+    for err in report["errors"]:
+        print(f"  FAIL: {err}", file=sys.stderr)
+    if not report["passed"]:
+        print(f"AUDIT FAILED: Prototype site audit failed: {report['error_count']} error(s)", file=sys.stderr)
+        return 1
+    return 0

@@ -24,6 +24,7 @@ _MODULE_TEST_WEIGHTS: dict[str, float] = {
     "test_githooks_launcher_env": 10.0,
     "test_githooks_pre_commit": 10.0,
     "test_githooks_pre_push": 10.0,
+    "test_githooks_site": 10.0,
     "test_githooks_worker": 10.0,
     "test_githooks_zero_diff": 10.0,
     "test_agent_navigation_hygiene": 8.0,
