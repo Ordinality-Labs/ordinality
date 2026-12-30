@@ -88,7 +88,7 @@ mod unix_pr_proof_security_tests {
     }
 
     fn setup_colocated_feature_repo(name: &str) -> (OrdHarness, PathBuf) {
-        let ord = OrdHarness::new(name);
+        let ord = OrdHarness::shared(name);
         run_git(&ord.work(), &["init", "-b", "main"]);
         run_git(
             &ord.work(),
