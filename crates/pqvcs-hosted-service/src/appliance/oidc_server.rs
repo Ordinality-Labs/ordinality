@@ -10,6 +10,8 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(not(unix))]
+use pqvcs_hosted_net::ParkedSession;
 use pqvcs_hosted_net::{
     serve_accept_loop_with_reactor, CancellationToken, KeepAliveConfig, WorkItem, WorkerOutcome,
     DEFAULT_SERVER_MAX_IDLE_CONNECTIONS,
@@ -358,7 +360,7 @@ impl OidcExchangeServer {
             worker_count,
             queue_capacity,
             max_idle_connections,
-            move |work, worker_cancel| {
+            move |work: WorkItem<ParkedHttpSession>, worker_cancel| {
                 with_allowed_private_jwks_hosts(&allowed_private_jwks_hosts, || match work {
                     WorkItem::New(stream) => {
                         accepted_connections.fetch_add(1, Ordering::SeqCst);
