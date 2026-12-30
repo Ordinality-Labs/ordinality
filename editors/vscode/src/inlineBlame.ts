@@ -43,6 +43,7 @@ export class InlineBlameController
   private readonly getClient: (repoRoot?: string) => OrdClient | undefined;
   private readonly cache = new Map<string, CachedBlame>();
   private readonly inflight = new Map<string, Promise<CachedBlame | undefined>>();
+  private readonly inflightControllers = new Map<string, AbortController>();
   private readonly showCache = new Map<string, ShowData>();
   private readonly showInflight = new Map<string, Promise<ShowData | undefined>>();
   private readonly keyInvalidationGen = new Map<string, number>();
@@ -250,12 +251,24 @@ export class InlineBlameController
     return this.enabled;
   }
 
+  private abortAllInflight(): void {
+    for (const controller of this.inflightControllers.values()) {
+      controller.abort();
+    }
+    this.inflightControllers.clear();
+  }
+
   public invalidateDocument(uri: vscode.Uri): void {
     const key = this.cacheKey(uri);
     this.cacheGeneration += 1;
     this.keyInvalidationGen.set(key, this.cacheGeneration);
     this.cache.delete(key);
     this.inflight.delete(key);
+    const controller = this.inflightControllers.get(key);
+    if (controller) {
+      this.inflightControllers.delete(key);
+      controller.abort();
+    }
   }
 
   public invalidateAll(): void {
@@ -264,6 +277,7 @@ export class InlineBlameController
     this.keyInvalidationGen.clear();
     this.cache.clear();
     this.inflight.clear();
+    this.abortAllInflight();
     this.showCache.clear();
     this.showInflight.clear();
     if (this.disposed) {
@@ -653,12 +667,18 @@ export class InlineBlameController
       return undefined;
     }
 
+    const controller = new AbortController();
+    this.inflightControllers.set(key, controller);
     const startGen = this.cacheGeneration;
     let promise: Promise<CachedBlame | undefined>;
     promise = client
-      .blame(relPath)
+      .blame(relPath, { signal: controller.signal })
       .then((data) => {
-        if (this.disposed || this.isKeyInvalidatedSince(key, startGen)) {
+        if (
+          this.disposed ||
+          controller.signal.aborted ||
+          this.isKeyInvalidatedSince(key, startGen)
+        ) {
           return undefined;
         }
         const snapshot: CachedBlame = {
@@ -672,6 +692,9 @@ export class InlineBlameController
       .finally(() => {
         if (this.inflight.get(key) === promise) {
           this.inflight.delete(key);
+        }
+        if (this.inflightControllers.get(key) === controller) {
+          this.inflightControllers.delete(key);
         }
       });
 
@@ -689,6 +712,7 @@ export class InlineBlameController
 
   public dispose(): void {
     this.disposed = true;
+    this.abortAllInflight();
     this.clearSelectionTimers();
     for (const editor of this.getTargetEditors()) {
       this.clearEditor(editor);

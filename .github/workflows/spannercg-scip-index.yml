@@ -3,6 +3,18 @@ name: SpannerCG SCIP Index
 on:
   push:
     branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - '.cargo/**'
+      - 'sidecars/**'
+      - 'scripts/**'
+      - 'editors/vscode/**'
+      - 'rust-toolchain.toml'
+      - '.spannercgignore'
+      - 'spannercg.json'
+      - '.github/workflows/spannercg-scip-index.yml'
   schedule:
     - cron: '23 6 * * *'
   workflow_dispatch:
@@ -20,21 +32,15 @@ permissions:
   contents: read
 
 jobs:
-  scip_index:
-    name: Build and Publish SCIP Indexes
+  gate:
+    name: Check SpannerCG WIF Credentials
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 5
     permissions:
       contents: read
-      id-token: write
-    concurrency:
-      group: spannercg-scip-index-${{ github.ref }}
-      cancel-in-progress: false
+    outputs:
+      enabled: ${{ steps.gate.outputs.enabled }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 5
-
       - name: Check SpannerCG WIF credentials
         id: gate
         if: github.repository == 'Ordinality-Labs/ordinality'
@@ -90,65 +96,197 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Authenticate to Google Cloud via keyless WIF
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
-        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+  index_rust:
+    name: Index Rust SCIP (${{ matrix.target }})
+    needs: [gate]
+    if: github.repository == 'Ordinality-Labs/ordinality' && needs.gate.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    concurrency:
+      group: spannercg-scip-index-rust-${{ matrix.target }}-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: rust-root
+            workspace: '.'
+            lockfile: Cargo.lock
+            target_dir: target
+          - target: rust-ord-mcp
+            workspace: sidecars/ord-mcp
+            lockfile: sidecars/ord-mcp/Cargo.lock
+            target_dir: sidecars/ord-mcp/target
+          - target: rust-ord-tui
+            workspace: sidecars/ord-tui
+            lockfile: sidecars/ord-tui/Cargo.lock
+            target_dir: sidecars/ord-tui/target
+          - target: rust-sentry-telemetry
+            workspace: sidecars/sentry-telemetry
+            lockfile: sidecars/sentry-telemetry/Cargo.lock
+            target_dir: sidecars/sentry-telemetry/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT }}
+          fetch-depth: 1
 
       - name: Set up pinned Rust toolchain
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
         uses: ./actions/setup-rust-toolchain
 
       - name: Cache Cargo registry
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
         uses: ./actions/cargo-registry-cache
+        with:
+          lockfile: ${{ matrix.lockfile }}
+
+      - name: Cache Cargo target for rust-analyzer SCIP
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ matrix.target_dir }}
+          key: scip-cargo-target-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles(matrix.lockfile) }}
+          restore-keys: |
+            scip-cargo-target-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+            scip-cargo-target-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install rust-analyzer component for SCIP generation
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
         shell: bash
         run: |
           set -euo pipefail
           rustup component add rust-analyzer
           rust-analyzer --version
 
-      - name: Set up Node.js for SCIP indexers and SpannerCG CLI
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
+      - name: Generate Rust SCIP index (${{ matrix.target }})
+        shell: bash
+        env:
+          SCIP_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          scip_dir="${RUNNER_TEMP}/scip-indexes"
+          mkdir -p "$scip_dir"
+
+          case "$SCIP_TARGET" in
+            rust-root)
+              rust-analyzer scip . --output "${scip_dir}/rust-root.scip"
+              ;;
+            rust-ord-mcp)
+              rust-analyzer scip sidecars/ord-mcp --output "${scip_dir}/rust-ord-mcp.scip"
+              ;;
+            rust-ord-tui)
+              rust-analyzer scip sidecars/ord-tui --output "${scip_dir}/rust-ord-tui.scip"
+              ;;
+            rust-sentry-telemetry)
+              rust-analyzer scip sidecars/sentry-telemetry --output "${scip_dir}/rust-sentry-telemetry.scip"
+              ;;
+            *)
+              echo "::error::Unknown Rust SCIP target: ${SCIP_TARGET}"
+              exit 1
+              ;;
+          esac
+
+      - name: Upload Rust SCIP artifact (${{ matrix.target }})
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scip-${{ matrix.target }}
+          path: ${{ runner.temp }}/scip-indexes/${{ matrix.target }}.scip
+          retention-days: 1
+          if-no-files-found: error
+
+  index_python:
+    name: Index Python SCIP (scripts/)
+    needs: [gate]
+    if: github.repository == 'Ordinality-Labs/ordinality' && needs.gate.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    concurrency:
+      group: spannercg-scip-index-python-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Set up Node.js for Python SCIP indexer
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+
+      - name: Cache scip-python CLI
+        id: scip_python_cli_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/scip-python-cli
+          key: scip-python-cli-${{ runner.os }}-${{ runner.arch }}-node22-0.6.8
+
+      - name: Install scip-python CLI
+        if: steps.scip_python_cli_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.cache/scip-python-cli
+          npm install --prefix ~/.cache/scip-python-cli --no-save --no-audit --no-fund @sourcegraph/scip-python@0.6.8
+
+      - name: Generate Python SCIP index (scripts/)
+        shell: bash
+        run: |
+          set -euo pipefail
+          scip_dir="${RUNNER_TEMP}/scip-indexes"
+          mkdir -p "$scip_dir"
+
+          ~/.cache/scip-python-cli/node_modules/.bin/scip-python index \
+            --project-name ordinality-scripts \
+            --target-only scripts \
+            --output "${scip_dir}/python-scripts.scip"
+
+      - name: Upload Python SCIP artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scip-python-scripts
+          path: ${{ runner.temp }}/scip-indexes/python-scripts.scip
+          retention-days: 1
+          if-no-files-found: error
+
+  index_typescript:
+    name: Index TypeScript SCIP (editors/vscode/)
+    needs: [gate]
+    if: github.repository == 'Ordinality-Labs/ordinality' && needs.gate.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    concurrency:
+      group: spannercg-scip-index-typescript-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Set up Node.js for TypeScript SCIP indexer
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
           cache: 'npm'
           cache-dependency-path: editors/vscode/package-lock.json
 
-      - name: Generate Rust SCIP indexes (root workspace and standalone sidecars)
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
+      - name: Cache scip-typescript CLI
+        id: scip_typescript_cli_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/scip-typescript-cli
+          key: scip-typescript-cli-${{ runner.os }}-${{ runner.arch }}-node22-0.6.2
+
+      - name: Install scip-typescript CLI
+        if: steps.scip_typescript_cli_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
-          scip_dir="${RUNNER_TEMP}/scip-indexes"
-          mkdir -p "$scip_dir"
-
-          rust-analyzer scip . --output "${scip_dir}/rust-root.scip"
-          rust-analyzer scip sidecars/ord-mcp --output "${scip_dir}/rust-ord-mcp.scip"
-          rust-analyzer scip sidecars/ord-tui --output "${scip_dir}/rust-ord-tui.scip"
-          rust-analyzer scip sidecars/sentry-telemetry --output "${scip_dir}/rust-sentry-telemetry.scip"
-
-      - name: Generate Python SCIP index (scripts/)
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          scip_dir="${RUNNER_TEMP}/scip-indexes"
-          mkdir -p "$scip_dir"
-
-          npx --yes @sourcegraph/scip-python@0.6.8 index \
-            --project-name ordinality-scripts \
-            --target-only scripts \
-            --output "${scip_dir}/python-scripts.scip"
+          mkdir -p ~/.cache/scip-typescript-cli
+          npm install --prefix ~/.cache/scip-typescript-cli --no-save --no-audit --no-fund @sourcegraph/scip-typescript@0.6.2
 
       - name: Generate TypeScript SCIP index (editors/vscode/)
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -156,13 +294,70 @@ jobs:
           mkdir -p "$scip_dir"
 
           npm --prefix editors/vscode ci --ignore-scripts
-          npx --yes @sourcegraph/scip-typescript@0.6.2 index \
+          ~/.cache/scip-typescript-cli/node_modules/.bin/scip-typescript index \
             --cwd editors/vscode \
             --no-progress-bar \
             --output "${scip_dir}/ts-vscode.scip"
 
+      - name: Upload TypeScript SCIP artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scip-ts-vscode
+          path: ${{ runner.temp }}/scip-indexes/ts-vscode.scip
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish SCIP Indexes to SpannerCG
+    needs: [gate, index_rust, index_python, index_typescript]
+    if: github.repository == 'Ordinality-Labs/ordinality' && needs.gate.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: spannercg-scip-publish-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 5
+
+      - name: Authenticate to Google Cloud via keyless WIF
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT }}
+
+      - name: Set up Node.js for SpannerCG CLI
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+
+      - name: Cache SpannerCG CLI
+        id: spannercg_cli_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/spannercg-cli
+          key: spannercg-cli-${{ runner.os }}-${{ runner.arch }}-node22-0.1.19
+
+      - name: Install SpannerCG CLI
+        if: steps.spannercg_cli_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.cache/spannercg-cli
+          npm install --prefix ~/.cache/spannercg-cli --no-save --no-audit --no-fund @google-cloud/spannercg@0.1.19
+
+      - name: Download SCIP index artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: scip-*
+          path: ${{ runner.temp }}/scip-indexes
+          merge-multiple: true
+
       - name: Publish SCIP indexes to SpannerCG
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -180,8 +375,21 @@ jobs:
           set -euo pipefail
           trap 'rm -f "${GOOGLE_GHA_CREDS_PATH:-}"' EXIT
           scip_dir="${RUNNER_TEMP}/scip-indexes"
+          for expected_scip in \
+            rust-root.scip \
+            rust-ord-mcp.scip \
+            rust-ord-tui.scip \
+            rust-sentry-telemetry.scip \
+            python-scripts.scip \
+            ts-vscode.scip; do
+            if [[ ! -f "${scip_dir}/${expected_scip}" ]]; then
+              echo "::error::Missing expected SCIP artifact: ${scip_dir}/${expected_scip}"
+              exit 1
+            fi
+          done
           ls -lh "$scip_dir"/*.scip
 
+          spannercg_bin="${HOME}/.cache/spannercg-cli/node_modules/.bin/spannercg"
           subcommand="sync"
           if [[ "$EVENT_NAME" == "schedule" ]]; then
             subcommand="index"
@@ -189,7 +397,7 @@ jobs:
             subcommand="${DISPATCH_MODE:-index}"
           else
             # On push, upgrade to full `index` if the remote graph has no compiler-verified SCIP coverage yet.
-            if npx --yes @google-cloud/spannercg@0.1.19 status --json --repo "$SPANNERCG_REPO_ID" \
+            if "$spannercg_bin" status --json --repo "$SPANNERCG_REPO_ID" \
               > "${RUNNER_TEMP}/spannercg-pre-status.json" 2>/dev/null; then
               if python3 -c '
           import json, sys
@@ -206,11 +414,11 @@ jobs:
             fi
           fi
 
-          npx --yes @google-cloud/spannercg@0.1.19 "$subcommand" \
+          "$spannercg_bin" "$subcommand" \
             --scip "$scip_dir" \
             --no-local-state
 
-          npx --yes @google-cloud/spannercg@0.1.19 status --json --repo "$SPANNERCG_REPO_ID" \
+          "$spannercg_bin" status --json --repo "$SPANNERCG_REPO_ID" \
             > "${RUNNER_TEMP}/spannercg-post-status.json"
 
           python3 - "${RUNNER_TEMP}/spannercg-post-status.json" "$subcommand" "$GITHUB_STEP_SUMMARY" <<'PY'

@@ -4,7 +4,7 @@ Verifies portable Ordinality `.ocp` proof bundles offline in GitHub Actions usin
 
 > **Early developer preview.** Default `ord` is local-first early developer preview software with zero hosted network calls, no background daemon, no hosted multi-tenant SaaS or multi-user landing service (an opt-in self-hosted single-tenant governance appliance is packaged separately under [`deploy/appliance/`](../../deploy/appliance/README.md)), no numbered stable release, and no GitHub Marketplace listings. Tagged releases and preview prereleases (`v0.1.0-preview.N`) ship checksummed (`SHA256SUMS`) binaries for Linux (`x86_64`, `aarch64`), macOS (Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin`; ad-hoc signed / unsigned, not Apple Developer notarized), and Windows (`x86_64`, `aarch64`), while file formats remain drafts and not frozen, Git author and committer identities remain unverified claims, and neither the default composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant. No FIPS-validated build or cryptographic certification is offered, and `ord` device keys are software keys, not hardware-backed keys.
 
-**Availability.** Workflows in other repositories can reference `uses: Ordinality-Labs/ordinality/actions/verify-proof@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1` because this repository is public. See the copy-pasteable starter workflow in [`examples/ci/verify-proofs.yml`](../../examples/ci/verify-proofs.yml) and the CLI reference in [`docs/guides/proofs-and-hosted.md`](../../docs/guides/proofs-and-hosted.md).
+**Availability.** Workflows in other repositories can reference `uses: Ordinality-Labs/ordinality/actions/verify-proof@9b762cca91083515fb0d4bd026b8cb899133de74 # main` because this repository is public. See the copy-pasteable starter workflow in [`examples/ci/verify-proofs.yml`](../../examples/ci/verify-proofs.yml) and the CLI reference in [`docs/guides/proofs-and-hosted.md`](../../docs/guides/proofs-and-hosted.md).
 
 ## Example pull-request workflow
 
@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify .ocp proof bundles
         id: verify
-        uses: Ordinality-Labs/ordinality/actions/verify-proof@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1
+        uses: Ordinality-Labs/ordinality/actions/verify-proof@9b762cca91083515fb0d4bd026b8cb899133de74 # main
         with:
           files: |
             proofs/**/*.ocp

@@ -1,9 +1,8 @@
 // build.mjs passes { archive, text, blobs, binary } into createHandler(data).
-const redirects = {
+export const redirects = {
   '/Home.html': '/workbench/#working-copy',
   '/HowItWorks.html': '/how-it-works/',
   '/TryIt.html': '/try/',
-  '/workbench/index.html': '/workbench/',
   '/workbench/Home.html': '/workbench/#working-copy',
   '/workbench/HowItWorks.html': '/how-it-works/',
   '/workbench/TryIt.html': '/try/'
@@ -114,12 +113,20 @@ export function createHandler(data) {
         headers.set('Cache-Control', 'public, max-age=3600');
         return new Response(null, { status: 308, headers });
       }
-      if (
-        Object.hasOwn(redirects, pathname) ||
-        Object.hasOwn(textRoutes, pathname + '/') ||
-        Object.hasOwn(binaryRoutes, pathname + '/')
-      ) {
-        headers.set('Location', withSearch(redirects[pathname] ?? pathname + '/', search));
+      const indexTarget = pathname.endsWith('/index.html')
+        ? pathname.slice(0, -'index.html'.length)
+        : null;
+      const hasRoute = routePath =>
+        Object.hasOwn(textRoutes, routePath) || Object.hasOwn(binaryRoutes, routePath);
+      const redirectTarget = Object.hasOwn(redirects, pathname)
+        ? redirects[pathname]
+        : indexTarget && hasRoute(indexTarget)
+          ? indexTarget
+          : hasRoute(pathname + '/')
+            ? pathname + '/'
+            : null;
+      if (redirectTarget) {
+        headers.set('Location', withSearch(redirectTarget, search));
         headers.set('Cache-Control', 'public, max-age=3600');
         return new Response(null, { status: 308, headers });
       }
