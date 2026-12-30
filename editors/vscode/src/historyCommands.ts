@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { showMutationToast } from "./dialogFormatting";
 import { OrdClient } from "./ordClient";
 import { pickRevision, pickRevisionFiles, pickRevisions } from "./pickers";
 import { LogTreeItem } from "./providers";
@@ -77,9 +78,14 @@ export function registerHistoryCommands(
           }
           const applied = await client.merge(revisions, opts);
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
+          showMutationToast(
             applied.summary ||
-              `Merged ${revisions.join(", ")} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`
+              `Merged ${revisions.join(", ")} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
+            {
+              repoRoot,
+              hasConflicts: (applied.conflicts?.length ?? 0) > 0,
+              showError,
+            }
           );
         } catch (err) {
           showError(err);
@@ -144,8 +150,13 @@ export function registerHistoryCommands(
           }
           const applied = await client.split(opts);
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
-            `Split ${applied.target_change_prefix} into ${applied.first_change_prefix} and ${applied.second_change_prefix}.`
+          showMutationToast(
+            `Split ${applied.target_change_prefix} into ${applied.first_change_prefix} and ${applied.second_change_prefix}.`,
+            {
+              repoRoot,
+              hasConflicts: (applied.conflicts?.length ?? 0) > 0,
+              showError,
+            }
           );
         } catch (err) {
           showError(err);
@@ -210,9 +221,14 @@ export function registerHistoryCommands(
           }
           const applied = await client.revert(revisions, opts);
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
+          showMutationToast(
             applied.summary.join("; ") ||
-              `Reverted ${revisions.join(", ")} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`
+              `Reverted ${revisions.join(", ")} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
+            {
+              repoRoot,
+              hasConflicts: (applied.conflicts?.length ?? 0) > 0,
+              showError,
+            }
           );
         } catch (err) {
           showError(err);
