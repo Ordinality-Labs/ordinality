@@ -59,6 +59,7 @@ if __name__ == "__main__" and "--readme-anchors-only" in sys.argv[1:]:
 import argparse
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 try:
@@ -66,7 +67,7 @@ try:
         StructuralA11yParser, _IconAndWordmarkA11yParser, audit_control_border_contrast,
         audit_core_suite_structure, audit_html_icon_and_wordmark_a11y, audit_page_structural_a11y,
         audit_prototype_html_a11y, audit_target_size_rules, audit_walkthrough_chrome_css,
-        audit_walkthrough_structural_a11y, panel_has_interactive_controls,
+        audit_walkthrough_structural_a11y, index_panel_interactive_controls, panel_has_interactive_controls,
     )
     from docs.prototypes.prototype_cli_coverage import (
         CLI_FAMILY_PROTOTYPE_EXCLUSIONS, audit_cli_family_prototype_coverage, run_cli_only_audit,
@@ -85,7 +86,7 @@ except ModuleNotFoundError:
         StructuralA11yParser, _IconAndWordmarkA11yParser, audit_control_border_contrast,
         audit_core_suite_structure, audit_html_icon_and_wordmark_a11y, audit_page_structural_a11y,
         audit_prototype_html_a11y, audit_target_size_rules, audit_walkthrough_chrome_css,
-        audit_walkthrough_structural_a11y, panel_has_interactive_controls,
+        audit_walkthrough_structural_a11y, index_panel_interactive_controls, panel_has_interactive_controls,
     )
     from prototype_cli_coverage import (  # type: ignore[import-not-found,no-redef]
         CLI_FAMILY_PROTOTYPE_EXCLUSIONS, audit_cli_family_prototype_coverage, run_cli_only_audit,
@@ -320,16 +321,17 @@ CLI_DRAWER_INTERACTIVE_JS_MARKERS = (
 )
 
 
-def is_core_view_covered(name: str, marker: str, html_text: str, app_js_text: str) -> bool:
+def is_core_view_covered(
+    name: str, marker: str, html_text: str, app_js_text: str,
+    *, panel_index: Mapping[str, tuple[bool, tuple[str, ...]]] | None = None,
+) -> bool:
     """Return True when a core view has its panel marker and required interactive controls."""
     if marker not in html_text:
         return False
     if name == "cli-command-drawer":
-        return all(token in html_text for token in CLI_DRAWER_INTERACTIVE_HTML_MARKERS) and all(
-            token in app_js_text for token in CLI_DRAWER_INTERACTIVE_JS_MARKERS
-        )
+        return all(t in html_text for t in CLI_DRAWER_INTERACTIVE_HTML_MARKERS) and all(t in app_js_text for t in CLI_DRAWER_INTERACTIVE_JS_MARKERS)
     if marker.startswith('data-view-panel="'):
-        return panel_has_interactive_controls(name, html_text, app_js_text)
+        return panel_has_interactive_controls(name, html_text, app_js_text, panel_index=panel_index)
     return True
 
 
@@ -772,12 +774,10 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     layout_css_path = PROTOTYPE_DIR / "workbench-layout.css"
     layout_css_text = layout_css_path.read_text(encoding="utf-8") if layout_css_path.exists() else ""
 
-    covered_views = [
-        name for name, marker in CORE_VIEWS if is_core_view_covered(name, marker, html_text, app_js_text)
-    ]
-    missing_views = [
-        name for name, marker in CORE_VIEWS if not is_core_view_covered(name, marker, html_text, app_js_text)
-    ]
+    panel_index = index_panel_interactive_controls(html_text)
+    view_coverage = [(n, is_core_view_covered(n, m, html_text, app_js_text, panel_index=panel_index)) for n, m in CORE_VIEWS]
+    covered_views = [n for n, ok in view_coverage if ok]
+    missing_views = [n for n, ok in view_coverage if not ok]
 
     for required_token in (
         '<html lang="en">',
