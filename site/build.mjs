@@ -6,7 +6,9 @@ const file = name => new URL(name, import.meta.url);
 const read = name => readFileSync(file(name), 'utf8');
 const origin = 'https://ordinality.dev';
 const repo = 'https://github.com/Ordinality-Labs/ordinality';
-const docs = 'https://github.com/Ordinality-Labs/ordinality/blob/main/docs';
+const defaultDocs = 'https://github.com/Ordinality-Labs/ordinality/blob/main/docs';
+const docs = (process.env.DOCS_BASE_URL || defaultDocs).replace(/\/+$/, '');
+const docsIsRepoBlob = docs.includes('/blob/');
 const walkthrough = '/workbench/';
 const navItems = [
   ['/how-it-works/', 'How it works'],
@@ -42,6 +44,15 @@ const cliFixtures = JSON.parse(cliFixturesRaw);
 const initFixture = cliFixtures.init;
 if (!initFixture || typeof initFixture !== 'object') {
   throw new Error('site/cli-fixtures.json must define an "init" fixture');
+}
+function expandDocsLinks(html) {
+  if (docsIsRepoBlob) return html.replaceAll('{{docs}}', docs);
+  return html.replace(/\{\{docs\}\}\/([^\s"'<>]*)/g, (_, relPath) => {
+    if (!relPath || relPath === 'index.md') return `${docs}/`;
+    if (relPath.endsWith('/README.md')) return `${docs}/${relPath.slice(0, -'README.md'.length)}index.html`;
+    if (relPath.endsWith('.md')) return `${docs}/${relPath.slice(0, -3)}.html`;
+    return `${docs}/${relPath}`;
+  }).replaceAll('{{docs}}', docs);
 }
 const escapeHtmlText = text =>
   String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -141,9 +152,8 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '') 
         `<meta name="twitter:image" content="${origin}/assets/social.jpg">`,
         `<meta name="twitter:image:alt" content="${escapedOgImageAlt}">`
       ].join('\n  ');
-  let mainHtml = read(`${id}.html`)
+  let mainHtml = expandDocsLinks(read(`${id}.html`))
     .replaceAll('{{repo}}', repo)
-    .replaceAll('{{docs}}', docs)
     .replaceAll('{{walkthrough}}', walkthrough);
   if (id === 'try') {
     mainHtml = mainHtml
