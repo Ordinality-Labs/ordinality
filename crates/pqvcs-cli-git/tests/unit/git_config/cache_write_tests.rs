@@ -442,7 +442,8 @@ fn read_logged_subcommands(log_path: &std::path::Path) -> Vec<String> {
 fn rebind_cache_to_fresh_wrapper(repo: &Repo, wrapper: &std::path::Path) {
     let cache_path = repo.dir().join("git").join("config-cache");
     let mut cache = read_cache(&cache_path).expect("config-cache should exist");
-    cache.binary = test_file_key(wrapper);
+    let resolved = pqvcs_cli_git::git::binary::resolved_path(wrapper);
+    cache.binary = test_file_key(&resolved);
     cache.ord_git = Some(wrapper.as_os_str().as_encoded_bytes().to_vec());
     write_cache(&cache_path, &cache).unwrap();
 }
@@ -565,16 +566,26 @@ fn strict_read_only_and_git_find_reuse_cached_version_without_writing_cache() {
 
     // `Git::find` (via `config::cached_version`) on a second uncached wrapper
     // must also reuse `cache.version` after `.git/config` changed with 0 spawns.
+    // On Unix, route `ORD_GIT` through a symlinked directory so this test
+    // exercises non-canonical `ORD_GIT` vs canonical `cache.binary.path` even
+    // on Linux (matching macOS `/var` -> `/private/var` and Windows `\\?\`).
     let log_path_find = dir.path().join("git-spawns-find.log");
     let find_wrapper = logging_git(&bin_dir, "git-fresh-find", &real, &log_path_find);
+    #[cfg(unix)]
+    let find_wrapper = {
+        let bin_link = dir.path().join("bin-link");
+        std::os::unix::fs::symlink(&bin_dir, &bin_link).unwrap();
+        bin_link.join(find_wrapper.file_name().unwrap())
+    };
     rebind_cache_to_fresh_wrapper(&repo, &find_wrapper);
     env.set("ORD_GIT", &find_wrapper);
 
     let found_git = Git::find(&root).unwrap();
     assert_eq!(found_git.version(), git.version());
+    let find_spawns = read_logged_subcommands(&log_path_find);
     assert!(
-        read_logged_subcommands(&log_path_find).is_empty(),
-        "Git::find must reuse cached binary version even after .git/config changed"
+        find_spawns.is_empty(),
+        "Git::find must reuse cached binary version even after .git/config changed: {find_spawns:?}"
     );
 }
 
