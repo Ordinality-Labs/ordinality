@@ -55,7 +55,7 @@ macOS prebuilt binaries (`aarch64-apple-darwin` and `x86_64-apple-darwin`) are a
        steps:
          - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
          - run: make dist
-         - uses: Ordinality-Labs/ordinality/actions/sign@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1
+         - uses: Ordinality-Labs/ordinality/actions/sign@9b762cca91083515fb0d4bd026b8cb899133de74 # main
            with:
              files: dist/*
              key: ${{ secrets.PQVCS_SIGNING_KEY }}
@@ -196,7 +196,7 @@ Verifies one or more files against pinned public Key_IDs or OIDC-attested epheme
 - `--tag <T>`: Signed release tag claim to expect.
 - `--run <U>`: Signed CI run claim to expect.
 
-#### `pqvcs-sign inspect [OPTIONS] <FILE.pqsig>`
+#### `pqvcs-sign inspect [OPTIONS] <FILE>`
 
 Shows what a `.pqsig` file or `.pqbundle` bundle (artifact signature or DSSE attestation) contains without verifying its signature or trusting its claims. Accepts no subcommand-specific flags.
 
@@ -240,6 +240,8 @@ Verifies a post-quantum DSSE / in-toto Statement v1 `.pqbundle` attestation agai
 - `--offline`: Disable online HTTPS OIDC discovery; require `--oidc-jwks` or cached JWKS.
 - `--ca-bundle <PATH>`: Optional PEM CA bundle for HTTPS OIDC discovery (requires `--features https-transport`).
 - `--tsa-cert <PATH>`: Trusted RFC 3161 TSA certificate (PEM or DER) to verify bound timestamp tokens.
+- `--tlog-key <KEY_ID>`: Require and pin this transparency log operator Key_ID (96 hex characters).
+- `--tlog-root <HEX>`: Require and pin this transparency log checkpoint Merkle root hash (hex).
 - `--revocation-file <PATH>`: Signed revocation manifest checked offline (in addition to any manifest embedded in the bundle).
 - `--revocation-authority <KEY_ID>`: Pinned revocation authority Key_ID allowed to sign revocations for other keys (96 hex characters). Repeatable.
 
@@ -355,7 +357,7 @@ GPG-compatible `gpg.program` adapter for signing and verifying Git commits and t
 | --- | --- | --- |
 | `PQVCS_SIGNING_KEY` | `sign`, `attest`, `key`, `key rotate`, `key revoke`, `key attest-oidc`, `git-signer` | Private signing key (`Secret_Key_Text`), used when `--key-file` is not passed. |
 | `PQVCS_SIGNING_KEY_URI` | `sign`, `attest`, `key`, `key rotate`, `key revoke`, `key attest-oidc`, `git-signer` | Default key URI for a pluggable signer backend (`keychain://...` on macOS Keychain, Linux Secret Service, and Windows Credential Manager; `pkcs11:...` via opt-in native `cryptoki` module loading (`--features pkcs11`) or external `PQVCS_PKCS11_HELPER`; or `awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...` via native HTTPS cloud KMS with `--features https-transport` or optional `PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`) when `--key-uri` is not passed. |
-| `PQVCS_SIGN_KEY_DIR` | `sign`, `attest`, `key`, `verify`, `verify-attestation` (OIDC cache) | Override the default key-store and OIDC JWKS cache directory. |
+| `PQVCS_SIGN_KEY_DIR` | `sign`, `attest`, `key`, `verify` (OIDC cache), `verify-attestation` (OIDC cache) | Override the default key-store and OIDC JWKS cache directory. |
 | `PQVCS_TLOG_URL` | `sign` | Default HTTPS transparency log URL when `--tlog-url` is not passed. |
 | `PQVCS_TLOG_PROTOCOL` | `sign` | Override the transparency log protocol (`ordinality` or `rekor`) when submitting statements via `--tlog-url` / `PQVCS_TLOG_URL`. |
 | `PQVCS_OIDC_TOKEN` | `key attest-oidc` | Raw compact OIDC JWT bound to `pqvcs-sign:<ephemeral_key_id>`. |
