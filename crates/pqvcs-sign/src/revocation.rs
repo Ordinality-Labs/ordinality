@@ -9,12 +9,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{
-    verify_signature, KeyId, KeyPair, ParsedVerifyKey, Profile, PublicKey, SigAlgorithm, Signature,
+    verify_signature, KeyId, KeyPair, ParsedVerifyKey, PublicKey, SigAlgorithm, Signature,
     VerifyTask, VerifyWorkerPool,
 };
 use pqvcs_kernel::encoding::DomainTag;
@@ -24,12 +23,12 @@ use crate::display::escape;
 use crate::error::ToolError;
 use crate::json::{self, parse_json, Json, JsonValue};
 use crate::keys::{
-    create_private, create_temp, profile_name, select_signer_with_env_and_mode, sync_dir,
-    write_key, ProfileArg, SignerBackendArg, KEY_URI_HELP, SIGNER_BACKEND_HELP, SIGNING_KEY_VAR,
+    create_private, create_temp, profile_from_arg, profile_name, select_signer_with_env_and_mode,
+    sync_dir, write_key, SIGNING_KEY_VAR,
 };
 use crate::output::{self, OutputFormat, OutputMode};
 use crate::regular_file::open_regular_file;
-use crate::verify::parse_key_id;
+use crate::verify::{key_id_from_arg, parse_key_id};
 
 /// Schema identifier for signed revocation and rotation manifests.
 pub const REVOCATION_SCHEMA: &str = "ordinality.revocation.v1";
@@ -38,66 +37,7 @@ const MAX_MANIFEST_LEN: usize = 256 * 1024;
 /// Read cap for revocation manifests: one byte over [`MAX_MANIFEST_LEN`].
 const MANIFEST_READ_CAP: u64 = 262_145;
 
-/// Flags for `pqvcs-sign key revoke`.
-#[derive(Debug, Args)]
-pub struct KeyRevokeArgs {
-    /// Path to write or update the signed revocation manifest.
-    #[arg(long, value_name = "PATH")]
-    pub out: PathBuf,
-    /// Key_ID to revoke (96 hex chars; defaults to the signing key's own Key_ID).
-    #[arg(long, value_name = "KEY_ID", value_parser = parse_key_id)]
-    pub target_key: Option<KeyId>,
-    /// Optional replacement Key_ID (96 hex chars).
-    #[arg(long, value_name = "KEY_ID", value_parser = parse_key_id)]
-    pub replacement_key: Option<KeyId>,
-    /// Human-readable revocation reason.
-    #[arg(long, value_name = "REASON", default_value = "key_compromise")]
-    pub reason: String,
-    /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
-    #[arg(long, value_name = "F")]
-    pub key_file: Option<PathBuf>,
-    /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
-    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND", help = SIGNER_BACKEND_HELP)]
-    pub signer_backend: Option<SignerBackendArg>,
-    /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
-    #[arg(long = "key-uri", value_name = "URI", help = KEY_URI_HELP)]
-    pub key_uri: Option<String>,
-    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
-    #[arg(long = "ca-bundle", value_name = "PATH")]
-    pub ca_bundle: Option<PathBuf>,
-    /// The profile the signing key must have.
-    #[arg(long, value_enum, value_name = "P")]
-    pub profile: Option<ProfileArg>,
-}
-
-/// Flags for `pqvcs-sign key rotate`.
-#[derive(Debug, Args)]
-pub struct KeyRotateArgs {
-    /// Path to write the newly generated replacement key (must not exist).
-    #[arg(long, value_name = "PATH")]
-    pub new_key_out: PathBuf,
-    /// Path to write or update the signed rotation/revocation manifest.
-    #[arg(long, value_name = "PATH")]
-    pub manifest_out: PathBuf,
-    /// Human-readable rotation reason.
-    #[arg(long, value_name = "REASON", default_value = "superseded")]
-    pub reason: String,
-    /// Existing key file to rotate instead of PQVCS_SIGNING_KEY or the laptop key.
-    #[arg(long, value_name = "F")]
-    pub key_file: Option<PathBuf>,
-    /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
-    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND", help = SIGNER_BACKEND_HELP)]
-    pub signer_backend: Option<SignerBackendArg>,
-    /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
-    #[arg(long = "key-uri", value_name = "URI", help = KEY_URI_HELP)]
-    pub key_uri: Option<String>,
-    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
-    #[arg(long = "ca-bundle", value_name = "PATH")]
-    pub ca_bundle: Option<PathBuf>,
-    /// Profile for the new replacement key (defaults to the existing key's profile).
-    #[arg(long, value_enum, value_name = "P")]
-    pub profile: Option<ProfileArg>,
-}
+pub use pqvcs_sign_cli_schema::{KeyRevokeArgs, KeyRotateArgs};
 
 /// Kind of manifest entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -618,7 +558,7 @@ pub fn key_revoke_with_mode(args: &KeyRevokeArgs, mode: OutputMode) -> Result<()
         args.key_uri.as_deref(),
         args.key_file.as_deref(),
         args.ca_bundle.as_deref(),
-        args.profile.map(Profile::from),
+        args.profile.map(profile_from_arg),
         |name| std::env::var_os(name),
         mode,
     )?;
@@ -629,13 +569,14 @@ pub fn key_revoke_with_mode(args: &KeyRevokeArgs, mode: OutputMode) -> Result<()
     } else {
         RevocationManifest::default()
     };
-    let revoked_key_id = args.target_key.unwrap_or(signer_id);
+    let revoked_key_id = args.target_key.map_or(signer_id, key_id_from_arg);
+    let replacement_key = args.replacement_key.map(key_id_from_arg);
     let now_ms = SystemClock.now();
     let entry = sign_entry_with_backend(
         selected.signer.as_ref(),
         EntryKind::Revoke,
         revoked_key_id,
-        args.replacement_key,
+        replacement_key,
         args.reason.clone(),
         now_ms,
     )?;
@@ -695,7 +636,7 @@ pub fn key_rotate_with_mode(args: &KeyRotateArgs, mode: OutputMode) -> Result<()
     )?;
     let new_profile = args
         .profile
-        .map_or_else(|| selected.signer.profile(), Profile::from);
+        .map_or_else(|| selected.signer.profile(), profile_from_arg);
     let signer_id = selected.signer.key_id();
     let trusted_authorities = [signer_id];
     let mut manifest = if args.manifest_out.exists() {

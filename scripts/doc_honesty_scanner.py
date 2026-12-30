@@ -66,7 +66,7 @@ PUBLIC_DOC_DIRS = tuple(
         "docs/m8", "docs/m9", "actions", "deploy", "examples", "infra", "sidecars", "site",
     )
 )
-RUST_CLI_DOC_DIRS = (Path("crates/pqvcs-sign/src"),)
+RUST_CLI_DOC_DIRS = (Path("crates/pqvcs-sign/src"), Path("crates/pqvcs-sign-cli-schema/src"))
 ISSUE_TEMPLATE_DIR = Path(".github/ISSUE_TEMPLATE")
 BUG_REPORT_TEMPLATE_REL_PATH = ISSUE_TEMPLATE_DIR / "bug_report.yml"
 LOCK_MODE_RE = re.compile(r"\bLockMode::\w+")

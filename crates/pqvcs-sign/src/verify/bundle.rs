@@ -119,12 +119,13 @@ pub(super) fn verify_one_bundle(
 
     let embedded_rev = match bundle.revocation_manifest_json() {
         Some(rev_json) => {
-            let rev = parse_and_verify_manifest(&rev_json, &args.revocation_authorities).map_err(
-                |reason| ToolError::RevocationManifest {
+            let authorities = super::key_ids_from_args(&args.revocation_authorities);
+            let rev = parse_and_verify_manifest(&rev_json, &authorities).map_err(|reason| {
+                ToolError::RevocationManifest {
                     path: bundle_path.to_path_buf(),
                     reason,
-                },
-            )?;
+                }
+            })?;
             Some(rev)
         }
         None => None,

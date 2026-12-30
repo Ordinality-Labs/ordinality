@@ -35,7 +35,7 @@ fn generate_completions(out_dir: &Path) -> io::Result<()> {
         (Shell::PowerShell, "_pqvcs-sign.ps1"),
     ];
     for (shell, filename) in shells {
-        let mut cmd = pqvcs_sign::cli_command();
+        let mut cmd = pqvcs_sign_cli_schema::build_cli_command();
         let mut buf = Vec::new();
         generate(shell, &mut cmd, BIN_NAME, &mut buf);
         fs::write(out_dir.join(filename), buf)?;
@@ -45,7 +45,7 @@ fn generate_completions(out_dir: &Path) -> io::Result<()> {
 
 fn generate_man_pages(out_dir: &Path) -> io::Result<usize> {
     fs::create_dir_all(out_dir)?;
-    let mut root = pqvcs_sign::cli_command().bin_name(BIN_NAME);
+    let mut root = pqvcs_sign_cli_schema::build_cli_command().bin_name(BIN_NAME);
     root.build();
     let mut written = 0usize;
     let mut segments = vec![BIN_NAME.to_owned()];

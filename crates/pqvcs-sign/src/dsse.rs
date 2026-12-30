@@ -11,9 +11,8 @@ use std::ffi::OsString;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use clap::Args;
 use pqvcs_kernel::artifact::ArtifactDigest;
-use pqvcs_kernel::crypto::{verify_signature, KeyId, Profile, PublicKey, SigAlgorithm, Signature};
+use pqvcs_kernel::crypto::{verify_signature, KeyId, PublicKey, SigAlgorithm, Signature};
 use pqvcs_kernel::hash::HashAlgorithm;
 
 use crate::base64::{decode_standard_whitespace, encode_standard};
@@ -24,10 +23,7 @@ use crate::bundle::{
 use crate::display::escape;
 use crate::error::ToolError;
 use crate::json::{self, parse_json, write_json_object_field, JsonValue, JsonWriter};
-use crate::keys::{
-    profile_name, select_signer_with_env_and_mode, ProfileArg, SignerBackendArg, KEY_URI_HELP,
-    SIGNER_BACKEND_HELP,
-};
+use crate::keys::{profile_from_arg, profile_name, select_signer_with_env_and_mode};
 use crate::oidc::{
     load_trusted_tsa_keys, verify_oidc_attestation_text_with_tsa_keys, JwksResolver,
     VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
@@ -35,8 +31,8 @@ use crate::oidc::{
 use crate::output::{BatchOut, OutputFormat, OutputMode};
 use crate::regular_file::open_regular_file;
 use crate::revocation::{load_revocation_manifest, parse_and_verify_manifest};
-use crate::sign::HashArg;
-use crate::verify::{load_key_file_public, parse_key_id};
+use crate::sign::hash_algorithm_from_arg;
+use crate::verify::{key_ids_from_args, load_key_file_public, parse_key_id};
 
 /// Standard DSSE payload type for in-toto statements.
 pub const INTOTO_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
@@ -53,133 +49,7 @@ const MAX_PREDICATE_LEN: u64 = 512 * 1024;
 /// Default suffix for DSSE attestation bundles when `--out` is omitted.
 const ATTESTATION_BUNDLE_SUFFIX: &str = ".intoto.pqbundle";
 
-/// Flags for `pqvcs-sign attest`.
-#[derive(Debug, Args)]
-pub struct AttestArgs {
-    /// Subject artifact file to attest.
-    #[arg(value_name = "FILE")]
-    pub file: PathBuf,
-    /// Predicate type (`slsa-provenance`, `spdx`, `cyclonedx`, or a full URI).
-    #[arg(
-        long = "predicate-type",
-        value_name = "TYPE",
-        default_value = "slsa-provenance"
-    )]
-    pub predicate_type: String,
-    /// Path to a JSON predicate file (optional for `slsa-provenance`, required for other types).
-    #[arg(long = "predicate", value_name = "PATH")]
-    pub predicate: Option<PathBuf>,
-    /// Output `.pqbundle` path (defaults to `<FILE>.intoto.pqbundle`).
-    #[arg(short = 'o', long = "out", value_name = "PATH")]
-    pub out: Option<PathBuf>,
-    /// Subject digest hash algorithm.
-    #[arg(long, value_enum, value_name = "ALG", default_value = "sha384")]
-    pub hash: HashArg,
-    /// Subject name to record (defaults to FILE's file name).
-    #[arg(long, value_name = "NAME")]
-    pub name: Option<String>,
-    /// Optional source repository URI for synthesized SLSA provenance.
-    #[arg(long, value_name = "REPO")]
-    pub repo: Option<String>,
-    /// Optional source revision for synthesized SLSA provenance.
-    #[arg(long, value_name = "REV")]
-    pub revision: Option<String>,
-    /// Optional CI run URI for synthesized SLSA provenance.
-    #[arg(long, value_name = "RUN")]
-    pub run: Option<String>,
-    /// Replace an existing output bundle file.
-    #[arg(short = 'f', long)]
-    pub force: bool,
-    /// Optional OIDC attestation JSON file to embed in the `.pqbundle`.
-    #[arg(long = "oidc-attestation", value_name = "PATH")]
-    pub oidc_attestation: Option<PathBuf>,
-    /// Optional transparency log proof JSON file to embed in the `.pqbundle`.
-    #[arg(long = "tlog-proof", value_name = "PATH")]
-    pub tlog_proof: Option<PathBuf>,
-    /// Optional signed revocation manifest JSON file to embed in the `.pqbundle`.
-    #[arg(long = "revocation-file", value_name = "PATH")]
-    pub revocation_file: Option<PathBuf>,
-    /// Optional RFC 3161 DER timestamp token file to embed in the `.pqbundle`.
-    #[arg(long = "timestamp-token", value_name = "PATH")]
-    pub timestamp_token: Option<PathBuf>,
-    /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
-    #[arg(long, value_name = "F")]
-    pub key_file: Option<PathBuf>,
-    /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
-    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND", help = SIGNER_BACKEND_HELP)]
-    pub signer_backend: Option<SignerBackendArg>,
-    /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
-    #[arg(long = "key-uri", value_name = "URI", help = KEY_URI_HELP)]
-    pub key_uri: Option<String>,
-    /// Trusted PEM CA bundle for custom HTTPS endpoints (requires `--features https-transport`).
-    #[arg(long = "ca-bundle", value_name = "PATH")]
-    pub ca_bundle: Option<PathBuf>,
-    /// The profile the key must have.
-    #[arg(long, value_enum, value_name = "P")]
-    pub profile: Option<ProfileArg>,
-}
-
-/// Flags for `pqvcs-sign verify-attestation`.
-#[derive(Debug, Args)]
-pub struct VerifyAttestationArgs {
-    /// Subject artifact file whose digest must match the attestation.
-    #[arg(value_name = "FILE")]
-    pub file: PathBuf,
-    /// Path to the `.pqbundle` attestation file.
-    #[arg(long = "bundle", value_name = "PATH")]
-    pub bundle: PathBuf,
-    /// A pinned Key_ID (96 hex characters). Repeat for several.
-    #[arg(
-        long = "key",
-        value_name = "KEY_ID",
-        value_parser = parse_key_id,
-        required_unless_present_any = ["key_files", "oidc_repo", "oidc_issuer", "oidc_subject"]
-    )]
-    pub keys: Vec<KeyId>,
-    /// Read pinned Key_IDs from this file. Repeat for several.
-    #[arg(
-        long = "key-file",
-        value_name = "PATH",
-        required_unless_present_any = ["keys", "oidc_repo", "oidc_issuer", "oidc_subject"]
-    )]
-    pub key_files: Vec<PathBuf>,
-    /// Expected predicate type (`slsa-provenance`, `spdx`, `cyclonedx`, or a full URI).
-    #[arg(long = "predicate-type", value_name = "TYPE")]
-    pub predicate_type: Option<String>,
-    /// Expected subject name (if omitted, any subject matching the file digest is accepted).
-    #[arg(long, value_name = "NAME")]
-    pub name: Option<String>,
-    /// Verify an OIDC-attested ephemeral key issued by this issuer URL.
-    #[arg(long = "oidc-issuer", value_name = "URL")]
-    pub oidc_issuer: Option<String>,
-    /// Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`).
-    #[arg(long = "oidc-repo", value_name = "OWNER/NAME")]
-    pub oidc_repo: Option<String>,
-    /// Verify an OIDC-attested ephemeral key scoped to this subject (`sub` or verified `email`).
-    #[arg(long = "oidc-subject", value_name = "SUBJECT")]
-    pub oidc_subject: Option<String>,
-    /// Path to an offline OIDC JWKS JSON snapshot (or set PQVCS_OIDC_JWKS_FILE).
-    #[arg(long = "oidc-jwks", value_name = "PATH")]
-    pub oidc_jwks: Option<PathBuf>,
-    /// Explicit OIDC attestation file (otherwise uses embedded bundle material).
-    #[arg(long = "oidc-attestation", value_name = "PATH")]
-    pub oidc_attestation: Option<PathBuf>,
-    /// Disable online HTTPS OIDC discovery; require `--oidc-jwks` or cached JWKS.
-    #[arg(long)]
-    pub offline: bool,
-    /// Optional PEM CA bundle for HTTPS OIDC discovery.
-    #[arg(long = "ca-bundle", value_name = "PATH")]
-    pub ca_bundle: Option<PathBuf>,
-    /// Trusted RFC 3161 TSA certificate (PEM or DER) to verify bound timestamp tokens.
-    #[arg(long = "tsa-cert", value_name = "PATH")]
-    pub tsa_cert: Option<PathBuf>,
-    /// Signed revocation manifest checked offline (in addition to any manifest embedded in the bundle).
-    #[arg(long = "revocation-file", value_name = "PATH")]
-    pub revocation_file: Option<PathBuf>,
-    /// Pinned revocation authority Key_ID allowed to sign revocations for other keys.
-    #[arg(long = "revocation-authority", value_name = "KEY_ID", value_parser = parse_key_id)]
-    pub revocation_authorities: Vec<KeyId>,
-}
+pub use pqvcs_sign_cli_schema::{AttestArgs, VerifyAttestationArgs};
 
 /// Expands well-known predicate shorthands (`slsa-provenance`, `spdx`, `cyclonedx`)
 /// to their canonical in-toto URI, passing full URIs through unchanged.
@@ -284,20 +154,21 @@ pub(crate) fn attest_with_env_and_mode(
         args.key_uri.as_deref(),
         args.key_file.as_deref(),
         args.ca_bundle.as_deref(),
-        args.profile.map(Profile::from),
+        args.profile.map(profile_from_arg),
         env,
         mode,
     )?;
     let signer = selected.signer.as_ref();
 
     let mut input_file = open_regular_file(&args.file)?;
-    let (digest, _len) =
-        ArtifactDigest::of_reader(args.hash.into(), &mut BufReader::new(&mut input_file)).map_err(
-            |source| ToolError::Io {
-                path: args.file.clone(),
-                source,
-            },
-        )?;
+    let (digest, _len) = ArtifactDigest::of_reader(
+        hash_algorithm_from_arg(args.hash),
+        &mut BufReader::new(&mut input_file),
+    )
+    .map_err(|source| ToolError::Io {
+        path: args.file.clone(),
+        source,
+    })?;
     let digest_rendered = digest.render();
     let (alg_name, hex_digest) = split_rendered_digest(&digest_rendered)?;
 
@@ -655,7 +526,7 @@ pub fn verify_attestation_with_mode(
 ) -> Result<(), ToolError> {
     let oidc_mode =
         args.oidc_repo.is_some() || args.oidc_issuer.is_some() || args.oidc_subject.is_some();
-    let mut pins = args.keys.clone();
+    let mut pins = key_ids_from_args(&args.keys);
     for path in &args.key_files {
         for id in load_key_file_public(path)? {
             if !pins.contains(&id) {
@@ -739,17 +610,19 @@ pub fn verify_attestation_with_mode(
     let (key_id, alg, payload_bytes) =
         verify_dsse_signature(envelope, &pins, oidc.as_ref().map(|a| &a.key_id))?;
 
+    let revocation_authorities = key_ids_from_args(&args.revocation_authorities);
     if let Some(rev_json) = bundle.revocation_manifest_json() {
-        let rev = parse_and_verify_manifest(&rev_json, &args.revocation_authorities).map_err(
-            |reason| ToolError::RevocationManifest {
-                path: args.bundle.clone(),
-                reason,
-            },
-        )?;
+        let rev =
+            parse_and_verify_manifest(&rev_json, &revocation_authorities).map_err(|reason| {
+                ToolError::RevocationManifest {
+                    path: args.bundle.clone(),
+                    reason,
+                }
+            })?;
         rev.check_not_revoked(&key_id)?;
     }
     if let Some(rev_path) = &args.revocation_file {
-        let rev = load_revocation_manifest(rev_path, &args.revocation_authorities)?;
+        let rev = load_revocation_manifest(rev_path, &revocation_authorities)?;
         rev.check_not_revoked(&key_id)?;
     }
 

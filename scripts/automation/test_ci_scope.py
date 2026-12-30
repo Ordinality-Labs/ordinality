@@ -967,7 +967,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
         _, cli_deps = self._workspace_graph.closures["verify_proof_action"]
         self.assertEqual(
             sign_deps,
-            frozenset({"pqvcs-kernel", "pqvcs-keystore", "pqvcs-path-guard", "pqvcs-platform-signers"}),
+            frozenset({"pqvcs-kernel", "pqvcs-keystore", "pqvcs-path-guard", "pqvcs-platform-signers", "pqvcs-sign-cli-schema"}),
         )
         self.assertGreaterEqual(len(cli_deps), 21)
         for dep in sorted(sign_deps):

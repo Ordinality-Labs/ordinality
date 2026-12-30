@@ -5,13 +5,13 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use pqvcs_kernel::crypto::KeyId;
+use pqvcs_sign_cli_schema::{parse_key_id, KeyIdArg};
 
 use super::ColorChoice;
 use crate::git_signer::GitSignerArgs;
 use crate::keys::ProfileArg;
 use crate::output::OutputMode;
-use crate::verify::{parse_key_id, InspectArgs, VerifyArgs};
+use crate::verify::{InspectArgs, VerifyArgs};
 
 /// Per-command maximum CLI token counts (after `argv[0]`) handled by the fast path.
 const MAX_VERSION_FAST_PATH_ARGS: usize = 5;
@@ -278,7 +278,7 @@ fn match_verify_rest(
         return None;
     }
     let mut files: Vec<PathBuf> = Vec::new();
-    let mut keys: Vec<KeyId> = Vec::new();
+    let mut keys: Vec<KeyIdArg> = Vec::new();
     let mut key_files: Vec<PathBuf> = Vec::new();
     let mut sig: Option<PathBuf> = None;
     let mut sig_dir: Option<PathBuf> = None;

@@ -5,7 +5,6 @@ use std::io::Write;
 use std::path::Path;
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::Profile;
 use zeroize::Zeroizing;
 
 use super::{
@@ -17,7 +16,7 @@ use crate::base64::encode_standard;
 use crate::display::escape;
 use crate::error::ToolError;
 use crate::json::{self, Json};
-use crate::keys::{create_temp, select_signer_with_env_and_mode, sync_dir};
+use crate::keys::{create_temp, profile_from_arg, select_signer_with_env_and_mode, sync_dir};
 use crate::oidc_jwks::{load_tsa_cert, read_bounded_bytes};
 use crate::output::{self, OutputFormat, OutputMode};
 use crate::rfc3161;
@@ -31,7 +30,7 @@ pub(super) fn attest_oidc_with_mode(
         args.key_uri.as_deref(),
         args.key_file.as_deref(),
         args.ca_bundle.as_deref(),
-        args.profile.map(Profile::from),
+        args.profile.map(profile_from_arg),
         |name| std::env::var_os(name),
         mode,
     )?;

@@ -871,7 +871,7 @@ def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScop
             load_ord_full = load_ord_top_level = True
             check_guides = check_all_extra_docs = check_readme = check_cmd_ref = True
             check_docs_readme = check_guide_detail = True
-        elif p.startswith("crates/pqvcs-sign/src/") or p == "docs/onramp/README.md":
+        elif p.startswith(("crates/pqvcs-sign/src/", "crates/pqvcs-sign-cli-schema/src/")) or p == "docs/onramp/README.md":
             matched_any = True
             check_pqvcs_sign = True
         elif p.startswith("actions/") and p.endswith(("/README.md", "/action.yml", "/action.yaml")):

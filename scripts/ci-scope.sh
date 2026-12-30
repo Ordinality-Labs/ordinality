@@ -135,7 +135,7 @@ classify_paths() {
             docs/wire_cursor_common.py|docs/harness_common.py|docs/m4/*|docs/m5/*|docs/m6/*|docs/m7/*|docs/m8/*|docs/m9/*|docs/prototypes/*|scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py) conformance_static=true ;;
         esac
         case "$path" in
-            *.md|LICENSE-COMMERCIAL|book.toml|docs/*|site/*|sidecars/*|.github/ISSUE_TEMPLATE/*|.github/workflows/release.yml|.github/workflows/preview-release.yml|packaging/homebrew/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/help.rs|crates/pqvcs-cli/src/cli/dispatch.rs|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*|actions/*/action.yml|actions/*/action.yaml|deploy/*|infra/*|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|docs/prototypes/prototype_audit.py) docs_static=true ;;
+            *.md|LICENSE-COMMERCIAL|book.toml|docs/*|site/*|sidecars/*|.github/ISSUE_TEMPLATE/*|.github/workflows/release.yml|.github/workflows/preview-release.yml|packaging/homebrew/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/help.rs|crates/pqvcs-cli/src/cli/dispatch.rs|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*|crates/pqvcs-sign-cli-schema/src/*|actions/*/action.yml|actions/*/action.yaml|deploy/*|infra/*|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|docs/prototypes/prototype_audit.py) docs_static=true ;;
         esac
         case "$path" in docs/prototypes/*|.github/workflows/check.yml) prototype_browser=true ;; esac
         if [[ "$mode" == "codeql" ]]; then
@@ -208,7 +208,7 @@ classify_paths() {
             Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|deny.toml|supply-chain/*|crates/pqvcs-build-firewall/*|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml)
                 deps=true; path_deps=true ;;
         esac
-        case "$path" in actions/sign/*.md) ;; actions/sign/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|scripts/onramp-action-test.sh|crates/pqvcs-sign/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) sign_action=true ;; esac
+        case "$path" in actions/sign/*.md) ;; actions/sign/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|scripts/onramp-action-test.sh|crates/pqvcs-sign/*|crates/pqvcs-sign-cli-schema/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) sign_action=true ;; esac
         case "$path" in
             actions/verify-proof/*.md|crates/pqvcs-cli-test-support/*) ;;
             actions/verify-proof/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) verify_proof_action=true ;;

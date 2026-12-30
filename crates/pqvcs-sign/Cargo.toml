@@ -36,6 +36,7 @@ https-transport = ["dep:rustls"]
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 pqvcs-platform-signers = { path = "../pqvcs-platform-signers", default-features = false }
+pqvcs-sign-cli-schema = { path = "../pqvcs-sign-cli-schema" }
 clap.workspace = true
 hex.workspace = true
 rustls = { workspace = true, optional = true }

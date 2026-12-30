@@ -8,19 +8,7 @@
 use std::ffi::OsString;
 use std::io::{self, IsTerminal as _};
 
-use clap::ValueEnum;
-
-/// Global `--color` flag value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
-pub(crate) enum ColorChoice {
-    /// Enable ANSI color automatically on interactive terminals unless disabled by environment.
-    #[default]
-    Auto,
-    /// Always emit ANSI color for human-readable output (still forced off for JSON output).
-    Always,
-    /// Never emit ANSI color.
-    Never,
-}
+pub(crate) use pqvcs_sign_cli_schema::ColorChoice;
 
 /// Resolves whether a single output stream (stdout or stderr) should emit ANSI
 /// SGR styling, using standard precedence:

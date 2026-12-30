@@ -25,9 +25,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Seek, Write};
 use std::path::{Path, PathBuf};
 
-use clap::{Args, ValueEnum};
 use pqvcs_kernel::artifact::{verify_artifact, ArtifactDigest, ParsedVerifyKey, SignatureFile};
-use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_keystore::SignerBackend;
@@ -36,9 +34,8 @@ use crate::display::escape;
 use crate::error::ToolError;
 use crate::json;
 use crate::keys::{
-    create_temp, profile_name, select_key_with_env_and_mode, select_signer_with_env_and_mode,
-    sync_dir, ProfileArg, SelectedKey, SelectedSigner, SignerBackendArg, KEY_URI_HELP,
-    SIGNER_BACKEND_HELP,
+    create_temp, profile_from_arg, profile_name, select_key_with_env_and_mode,
+    select_signer_with_env_and_mode, sync_dir, SelectedKey, SelectedSigner,
 };
 use crate::output::{BatchOut, OutputFormat, OutputMode};
 use crate::regular_file::{open_regular_file, read_signature_regular_file};
@@ -62,84 +59,14 @@ use self::tlog_batch::{
 /// The Signature_File suffix (Requirement 7.3).
 pub const SIGNATURE_SUFFIX: &str = ".pqsig";
 
-/// A `--hash` value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum HashArg {
-    /// SHA-384.
-    Sha384,
-    /// SHA-512.
-    Sha512,
-}
+pub use pqvcs_sign_cli_schema::{HashArg, SignArgs};
 
-impl From<HashArg> for HashAlgorithm {
-    fn from(h: HashArg) -> Self {
-        match h {
-            HashArg::Sha384 => HashAlgorithm::Sha384,
-            HashArg::Sha512 => HashAlgorithm::Sha512,
-        }
+/// Converts a CLI [`HashArg`] into the kernel [`HashAlgorithm`].
+pub(crate) fn hash_algorithm_from_arg(h: HashArg) -> HashAlgorithm {
+    match h {
+        HashArg::Sha384 => HashAlgorithm::Sha384,
+        HashArg::Sha512 => HashAlgorithm::Sha512,
     }
-}
-
-/// Flags for `pqvcs-sign sign`.
-#[derive(Debug, Args)]
-pub struct SignArgs {
-    /// The files to sign.
-    #[arg(required = true, value_name = "FILES")]
-    pub files: Vec<PathBuf>,
-    /// Write the .pqsig files here instead of next to each file.
-    #[arg(long, value_name = "D")]
-    pub out_dir: Option<PathBuf>,
-    /// The artifact digest's hash algorithm.
-    #[arg(long, value_enum, value_name = "ALG", default_value = "sha384")]
-    pub hash: HashArg,
-    /// The artifact name to sign, instead of the file name (one input only).
-    #[arg(long, value_name = "N")]
-    pub name: Option<String>,
-    /// Source repository claim.
-    #[arg(long, value_name = "R")]
-    pub repo: Option<String>,
-    /// Source revision claim.
-    #[arg(long, value_name = "V")]
-    pub revision: Option<String>,
-    /// Release tag claim.
-    #[arg(long, value_name = "T")]
-    pub tag: Option<String>,
-    /// CI run claim.
-    #[arg(long, value_name = "U")]
-    pub run: Option<String>,
-    /// Replace existing .pqsig files.
-    #[arg(short = 'f', long)]
-    pub force: bool,
-    /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
-    #[arg(long, value_name = "F")]
-    pub key_file: Option<PathBuf>,
-    /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
-    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND", help = SIGNER_BACKEND_HELP)]
-    pub signer_backend: Option<SignerBackendArg>,
-    /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
-    #[arg(long = "key-uri", value_name = "URI", help = KEY_URI_HELP)]
-    pub key_uri: Option<String>,
-    /// Submit signed statements to this HTTPS transparency log and write <FILE>.pqsig.tlog.json (or set PQVCS_TLOG_URL; requires `--features https-transport`).
-    #[arg(long = "tlog-url", value_name = "URL")]
-    pub tlog_url: Option<String>,
-    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy (`PQVCS_KMS_ENDPOINT`) or transparency log endpoints (requires `--features https-transport`).
-    #[arg(long = "ca-bundle", value_name = "PATH")]
-    pub ca_bundle: Option<PathBuf>,
-    /// Write one self-contained `.pqbundle` (`ordinality.bundle.v1`) per file instead of separate `.pqsig` / `.tlog.json` sidecars.
-    #[arg(long)]
-    pub bundle: bool,
-    /// Optional OIDC attestation JSON file to embed when `--bundle` is set.
-    #[arg(long = "oidc-attestation", value_name = "PATH", requires = "bundle")]
-    pub oidc_attestation: Option<PathBuf>,
-    /// Optional signed revocation manifest JSON file to embed when `--bundle` is set.
-    #[arg(long = "revocation-file", value_name = "PATH", requires = "bundle")]
-    pub revocation_file: Option<PathBuf>,
-    /// Optional RFC 3161 DER timestamp token file to embed when `--bundle` is set.
-    #[arg(long = "timestamp-token", value_name = "PATH", requires = "bundle")]
-    pub timestamp_token: Option<PathBuf>,
-    /// The profile the key must have.
-    #[arg(long, value_enum, value_name = "P")]
-    pub profile: Option<ProfileArg>,
 }
 
 /// One input and where its Signature_File goes.
@@ -191,7 +118,7 @@ pub(crate) fn sign_with_signer_env_and_mode(
         args.key_uri.as_deref(),
         args.key_file.as_deref(),
         args.ca_bundle.as_deref(),
-        args.profile.map(Profile::from),
+        args.profile.map(profile_from_arg),
         env,
         mode,
     )?;
@@ -224,7 +151,7 @@ pub fn sign_with_env_and_mode(
     let tlog_url = resolve_tlog_url(args, &env)?;
     let selected = select_key_with_env_and_mode(
         args.key_file.as_deref(),
-        args.profile.map(Profile::from),
+        args.profile.map(profile_from_arg),
         env,
         mode,
     )?;
@@ -649,9 +576,11 @@ fn sign_one_with_bytes(
     retain_sig_bytes: bool,
 ) -> Result<(String, Option<Vec<u8>>), ToolError> {
     let mut input_file = open_regular_file(p.input)?;
-    let (digest, length) =
-        ArtifactDigest::of_reader(args.hash.into(), &mut BufReader::new(&mut input_file))
-            .map_err(|source| io_error(p.input, source))?;
+    let (digest, length) = ArtifactDigest::of_reader(
+        hash_algorithm_from_arg(args.hash),
+        &mut BufReader::new(&mut input_file),
+    )
+    .map_err(|source| io_error(p.input, source))?;
     let rendered = digest.render();
 
     let claims = build_claims(p, args);
