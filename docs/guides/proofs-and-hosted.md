@@ -113,7 +113,7 @@ To verify `.ocp` proof bundles automatically on pull requests, use the [`actions
 
 ### `ord bundle <create | verify | list-refs | import>`
 
-`ord bundle` exports, offline-verifies, inspects packaged refs in, and atomically imports self-contained signed history bundles (`.ordb`, format `ordinality-bundle/v2`, with backward-compatible verification and import of `ordinality-bundle/v1`) for transferring signed revision ranges, branches, and tags across air-gapped repositories and agent workflows without a network server or Git bridge.
+`ord bundle` exports, offline-verifies, inspects packaged refs in, and atomically imports self-contained signed history bundles (`.ordb`, format `ordinality-bundle/v2`, with backward-compatible verification and import of `ordinality-bundle/v1`; see the [Bundle Wire Format specification](../format-spec/bundle.md)) for transferring signed revision ranges, branches, and tags across air-gapped repositories and agent workflows without a network server or Git bridge.
 
 #### `ord bundle create <REVSET> -o <PATH> [--no-refs] [--no-tags] [--json]`
 
