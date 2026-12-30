@@ -15,19 +15,31 @@ function selector(container, select) {
 
 for (const tablist of document.querySelectorAll('[role="tablist"]')) {
   const tabs = [...tablist.querySelectorAll('[role="tab"]')];
+  if (!tabs.length) continue;
   const panels = tabs.map(tab => {
     const id = tab.getAttribute('aria-controls');
     return id ? byId(id) : null;
   });
+  const panelRefs = new Map();
+  for (const panel of panels) {
+    if (panel) panelRefs.set(panel, (panelRefs.get(panel) || 0) + 1);
+  }
   function activate(index, moveFocus = false) {
+    const activeTab = tabs[index];
+    const activePanel = panels[index];
     tabs.forEach((tab, i) => {
       const selected = i === index;
       tab.setAttribute('aria-selected', String(selected));
       tab.tabIndex = selected ? 0 : -1;
-      if (panels[i]) panels[i].hidden = !selected;
     });
-    if (moveFocus) tabs[index].focus();
-    tablist.dispatchEvent(new CustomEvent('tabchange', { detail: { index, tab: tabs[index] } }));
+    for (const panel of panelRefs.keys()) {
+      panel.hidden = panel !== activePanel;
+    }
+    if (activePanel && panelRefs.get(activePanel) > 1 && activeTab.id) {
+      activePanel.setAttribute('aria-labelledby', activeTab.id);
+    }
+    if (moveFocus) activeTab.focus();
+    tablist.dispatchEvent(new CustomEvent('tabchange', { detail: { index, tab: activeTab } }));
   }
   tabs.forEach((tab, i) => {
     tab.addEventListener('click', () => activate(i));

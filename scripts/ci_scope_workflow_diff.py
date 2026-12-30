@@ -81,7 +81,7 @@ VALID_SCOPE_FLAGS: frozenset[str] = frozenset(
     }
 )
 
-# Explicit mapping for all 44 top-level job IDs in `.github/workflows/check.yml`.
+# Explicit mapping for all 47 top-level job IDs in `.github/workflows/check.yml`.
 # `None` denotes a fail-closed job (the `scope` router or a required gate job).
 CHECK_WORKFLOW_JOB_SCOPE_MAP: dict[str, tuple[str, ...] | None] = {
     "scope": None,
@@ -96,7 +96,6 @@ CHECK_WORKFLOW_JOB_SCOPE_MAP: dict[str, tuple[str, ...] | None] = {
     "linux_static": ("linux_rust", "static_scripts", "doctest"),
     "linux_secondary": ("linux_fault", "linux_no_default"),
     "linux_shard": ("linux_rust",),
-    "linux_refusals": ("linux_rust",),
     "linux_e5": ("linux_rust", "e5"),
     "linux_cli_smoke": ("linux_rust",),
     "linux_sign_action": ("sign_action",),
@@ -116,6 +115,8 @@ CHECK_WORKFLOW_JOB_SCOPE_MAP: dict[str, tuple[str, ...] | None] = {
     "windows_secondary_no_default_shard": ("windows_no_default",),
     "windows_shard": ("windows_rust",),
     "windows_sentry_sidecar": ("sentry_sidecar",),
+    "windows_ord_tui": ("ord_tui",),
+    "windows_vscode_extension": ("vscode_extension",),
     "windows_pr_core_build": ("windows_rust",),
     "windows_pr_core_shard": ("windows_rust",),
     "windows": None,
@@ -125,6 +126,8 @@ CHECK_WORKFLOW_JOB_SCOPE_MAP: dict[str, tuple[str, ...] | None] = {
     "macos_pr_core_shard": ("macos_rust",),
     "macos_secondary": ("macos_specific", "macos_fault", "macos_no_default"),
     "macos_shard": ("macos_rust", "macos_specific"),
+    "macos_ord_tui": ("ord_tui",),
+    "macos_vscode_extension": ("vscode_extension",),
     "macos": None,
     "prune_target_caches": ("cache_pruning",),
     "prune_target_caches_dry_run": ("cache_pruning",),

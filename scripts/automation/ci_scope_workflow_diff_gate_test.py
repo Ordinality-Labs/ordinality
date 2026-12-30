@@ -252,7 +252,17 @@ class CiScopeWorkflowDiffGateMixin:
             mode="check",
             include_metadata=True,
         )
-        for key in ("rust", "windows_rust", "windows_fault", "windows_no_default", "e5", "doctest", "sentry_sidecar"):
+        for key in (
+            "rust",
+            "windows_rust",
+            "windows_fault",
+            "windows_no_default",
+            "e5",
+            "doctest",
+            "sentry_sidecar",
+            "ord_tui",
+            "vscode_extension",
+        ):
             self.assertEqual(win_fc_out[key], "true", f"windows gate fallback must enable {key}")
         self.assertEqual(win_fc_out["automation_modules"], expected_check_modules)
         for key in (
@@ -267,8 +277,6 @@ class CiScopeWorkflowDiffGateMixin:
             "site",
             "prototype_browser",
             "appliance_container",
-            "ord_tui",
-            "vscode_extension",
             "action_cold",
         ):
             self.assertEqual(win_fc_out[key], "false", f"windows gate fallback must keep {key}=false")
@@ -283,7 +291,15 @@ class CiScopeWorkflowDiffGateMixin:
             mode="check",
             include_metadata=True,
         )
-        for key in ("rust", "macos_rust", "macos_specific", "macos_fault", "macos_no_default"):
+        for key in (
+            "rust",
+            "macos_rust",
+            "macos_specific",
+            "macos_fault",
+            "macos_no_default",
+            "ord_tui",
+            "vscode_extension",
+        ):
             self.assertEqual(mac_fc_out[key], "true", f"macos gate fallback must enable {key}")
         self.assertEqual(mac_fc_out["automation_modules"], expected_check_modules)
         for key in (

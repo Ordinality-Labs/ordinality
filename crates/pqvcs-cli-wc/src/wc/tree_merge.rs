@@ -79,7 +79,7 @@ pub fn merge_trees(
     origin: ConflictOrigin,
 ) -> Result<TreeMergeResult, CliError> {
     let mut cache = TreeCache::new(store);
-    merge_trees_with_cache(
+    merge_trees_deterministic(
         &mut cache,
         hash_alg,
         base_tree,
@@ -100,10 +100,9 @@ struct MergeCtx<'a, 'b, 'c> {
     now: u64,
 }
 
-/// Performs a deterministic recursive 3-way tree merge using a shared
-/// [`TreeCache`], short-circuiting untouched subtrees in O(1) and enforcing
-/// [`TreeBudget`] limits, without consulting any local resolution cache.
-pub fn merge_trees_with_cache(
+/// Deterministic recursive 3-way tree merge using a shared [`TreeCache`] without
+/// consulting any local resolution cache (for rehearsal, merge-base, and parent trees).
+pub fn merge_trees_deterministic(
     cache: &mut TreeCache<'_>,
     hash_alg: HashAlgorithm,
     base_tree: &ObjectId,

@@ -90,32 +90,22 @@ def build_scope_output_flag_map(valid_scope_flags: frozenset[str]) -> dict[str, 
 def build_platform_gate_fallback_flags(
     job_scope_map: dict[str, tuple[str, ...] | None],
 ) -> dict[str, tuple[str, ...]]:
-    linux_flags = tuple(
-        sorted(
-            {
-                flag
-                for jid, jflags in job_scope_map.items()
-                if jflags and (jid.startswith("linux_") or jid == "prune_target_caches_dry_run")
-                for flag in jflags
-            }
+    def _collect(prefix: str, extra_jobs: tuple[str, ...] = ()) -> tuple[str, ...]:
+        return tuple(
+            sorted(
+                {
+                    flag
+                    for jid, jflags in job_scope_map.items()
+                    if jflags and (jid.startswith(prefix) or jid in extra_jobs)
+                    for flag in jflags
+                }
+            )
         )
-    )
+
     return {
-        "linux": linux_flags,
-        "windows": (
-            "windows_rust",
-            "windows_fault",
-            "windows_no_default",
-            "e5",
-            "doctest",
-            "sentry_sidecar",
-        ),
-        "macos": (
-            "macos_rust",
-            "macos_specific",
-            "macos_fault",
-            "macos_no_default",
-        ),
+        "linux": _collect("linux_", extra_jobs=("prune_target_caches_dry_run",)),
+        "windows": _collect("windows_"),
+        "macos": _collect("macos_"),
     }
 
 

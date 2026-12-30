@@ -191,7 +191,7 @@ class VisualToolsCiScopeTests(unittest.TestCase):
         self.assertEqual(flags["ord_tui"], "true")
         self.assertEqual(flags["vscode_extension"], "true")
 
-    def test_pqvcs_cli_subcrates_trigger_vscode_extension_scope(self) -> None:
+    def test_pqvcs_cli_subcrates_trigger_both_visual_tools_scopes(self) -> None:
         for path in (
             "crates/pqvcs-cli-mutate/src/commands/switch.rs",
             "crates/pqvcs-cli-mutate/src/commands/rebase.rs",
@@ -199,6 +199,7 @@ class VisualToolsCiScopeTests(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 flags = classify_paths([path])
+                self.assertEqual(flags["ord_tui"], "true")
                 self.assertEqual(flags["vscode_extension"], "true")
 
         for path in (
@@ -207,6 +208,7 @@ class VisualToolsCiScopeTests(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 flags = classify_paths([path])
+                self.assertEqual(flags["ord_tui"], "false")
                 self.assertEqual(flags["vscode_extension"], "false")
 
     def test_docs_only_skips_both_visual_tools(self) -> None:
@@ -510,7 +512,6 @@ class VisualToolsCiScopeTests(unittest.TestCase):
             "LINUX_STATIC_RESULT": "skipped",
             "LINUX_SECONDARY_RESULT": "skipped",
             "LINUX_SHARD_RESULT": "skipped",
-            "LINUX_REFUSALS_RESULT": "skipped",
             "LINUX_E5_RESULT": "skipped",
             "LINUX_CLI_SMOKE_RESULT": "skipped",
             "LINUX_SIGN_ACTION_RESULT": "skipped",
@@ -528,7 +529,6 @@ class VisualToolsCiScopeTests(unittest.TestCase):
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
-                    "LINUX_REFUSALS_RESULT": "success",
                     "LINUX_CLI_SMOKE_RESULT": "success",
                 },
                 0,
@@ -543,7 +543,6 @@ class VisualToolsCiScopeTests(unittest.TestCase):
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
-                    "LINUX_REFUSALS_RESULT": "success",
                     "LINUX_CLI_SMOKE_RESULT": "success",
                     "LINUX_ORD_TUI_RESULT": "success",
                     "LINUX_VSCODE_EXTENSION_RESULT": "success",
@@ -604,6 +603,50 @@ class VisualToolsCiScopeTests(unittest.TestCase):
                         expected_rc,
                         f"{label}: stdout={proc.stdout!r} stderr={proc.stderr!r}",
                     )
+
+    def test_check_yml_wires_windows_and_macos_visual_tools(self) -> None:
+        text = CHECK_YML.read_text(encoding="utf-8")
+
+        windows_build = extract_job_body(text, "windows_build")
+        self.assertIn("name: windows-ord-binary", windows_build)
+        self.assertIn("path: target/debug/ord.exe", windows_build)
+
+        macos_build = extract_job_body(text, "macos_build")
+        self.assertIn("name: macos-ord-binary", macos_build)
+        self.assertIn("path: target/debug/ord", macos_build)
+
+        for job_name, scope_key, build_job, artifact_name in (
+            ("windows_ord_tui", "ord_tui", "windows_build", "windows-ord-binary"),
+            ("windows_vscode_extension", "vscode_extension", "windows_build", "windows-ord-binary"),
+            ("macos_ord_tui", "ord_tui", "macos_build", "macos-ord-binary"),
+            ("macos_vscode_extension", "vscode_extension", "macos_build", "macos-ord-binary"),
+        ):
+            with self.subTest(job=job_name):
+                body = extract_job_body(text, job_name)
+                self.assertIn(f"needs: [scope, {build_job}]", body)
+                self.assertIn(f"needs.scope.outputs.{scope_key} == 'true'", body)
+                self.assertIn(f"name: {artifact_name}", body)
+                self.assertIn("id: ord_cache", body)
+                self.assertIn("uses: ./actions/restore-aws-lc-prefix", body)
+                self.assertIn("uses: ./actions/cargo-registry-cache", body)
+                self.assertIn("- name: Restore target cache", body)
+                self.assertNotIn("- name: Save target cache", body)
+
+        windows_gate = extract_job_body(text, "windows")
+        self.assertIn("windows_ord_tui", windows_gate)
+        self.assertIn("windows_vscode_extension", windows_gate)
+        self.assertIn("WINDOWS_ORD_TUI_RESULT", windows_gate)
+        self.assertIn("WINDOWS_VSCODE_EXTENSION_RESULT", windows_gate)
+
+        macos_gate = extract_job_body(text, "macos")
+        self.assertIn("macos_ord_tui", macos_gate)
+        self.assertIn("macos_vscode_extension", macos_gate)
+        self.assertIn("MACOS_ORD_TUI_RESULT", macos_gate)
+        self.assertIn("MACOS_VSCODE_EXTENSION_RESULT", macos_gate)
+
+        prune_body = extract_job_body(text, "prune_target_caches")
+        self.assertIn("windows_ord_tui", prune_body)
+        self.assertIn("macos_ord_tui", prune_body)
 
     def test_release_yml_packages_ord_tui_and_vscode_vsix(self) -> None:
         release_text = (ROOT / ".github" / "workflows" / "release.yml").read_text(

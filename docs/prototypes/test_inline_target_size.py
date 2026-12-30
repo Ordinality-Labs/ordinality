@@ -20,6 +20,7 @@ VIEWS: tuple[str, ...] = (
     "agent-guardrails",
     "hosted-policy-gates",
     "key-trust-blame",
+    "offline-proofs",
 )
 CONTROL_SELECTORS: tuple[str, ...] = (
     ".stepper-btn",
@@ -29,6 +30,16 @@ CONTROL_SELECTORS: tuple[str, ...] = (
     ".inline-link-btn",
     ".inline-copy-btn",
     ".blame-rev-btn",
+    ".json-field-btn",
+    ".meta-value-btn",
+    ".meta-link",
+    ".meta-link.meta-link-secondary",
+)
+OFFLINE_PROOFS_REQUIRED_SELECTORS: tuple[tuple[str, int], ...] = (
+    (".json-field-btn", 14),
+    (".meta-value-btn", 3),
+    (".meta-link", 3),
+    (".meta-link.meta-link-secondary", 2),
 )
 MIN_TARGET_PX = 24.0
 
@@ -89,6 +100,53 @@ def run_verification() -> None:
                         assert item["width"] >= MIN_TARGET_PX and item["height"] >= MIN_TARGET_PX, (
                             f"[{width}x{height} #{view}] {item['sel']} ({item['label']!r}) "
                             f"measured {item['width']}x{item['height']}px (< {MIN_TARGET_PX:g}px)"
+                        )
+
+                    if view == "offline-proofs":
+                        for req_sel, min_count in OFFLINE_PROOFS_REQUIRED_SELECTORS:
+                            matched = [item for item in measurements if item["sel"] == req_sel]
+                            assert len(matched) >= min_count, (
+                                f"[{width}x{height} #offline-proofs] expected >= {min_count} {req_sel} controls, "
+                                f"found {len(matched)}"
+                            )
+                        overlap_issues = page.evaluate(
+                            """() => {
+                                const issues = [];
+                                const checkPairwise = (els, groupName) => {
+                                    const rects = Array.from(els)
+                                        .map(el => ({
+                                            id: el.id || (el.textContent || '').trim().slice(0, 24),
+                                            r: el.getBoundingClientRect(),
+                                        }))
+                                        .filter(item => item.r.width > 0 && item.r.height > 0);
+                                    for (let i = 0; i < rects.length; i += 1) {
+                                        for (let j = i + 1; j < rects.length; j += 1) {
+                                            const a = rects[i].r;
+                                            const b = rects[j].r;
+                                            const xOverlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+                                            const yOverlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+                                            if (xOverlap > 0.5 && yOverlap > 0.5) {
+                                                issues.push(
+                                                    `${groupName}: '${rects[i].id}' overlaps '${rects[j].id}' `
+                                                    + `(${xOverlap.toFixed(1)}x${yOverlap.toFixed(1)}px)`
+                                                );
+                                            }
+                                        }
+                                    }
+                                };
+                                checkPairwise(
+                                    document.querySelectorAll('#proof-json-viewer .json-field-btn'),
+                                    'json-field-btn'
+                                );
+                                checkPairwise(
+                                    document.querySelectorAll('#proof-detail-meta .meta-value-btn, #proof-detail-meta .meta-link'),
+                                    'proof-detail-meta'
+                                );
+                                return issues;
+                            }"""
+                        )
+                        assert not overlap_issues, (
+                            f"[{width}x{height} #offline-proofs] overlapping hit boxes: {overlap_issues}"
                         )
 
                     if steppers:
