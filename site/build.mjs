@@ -31,16 +31,63 @@ function add(path, type, content) {
   const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
   assets[path] = [mime, gzipSync(content, { level: 9 }).toString('base64')];
 }
+const socialAlt = 'Ordinality. Order matters. Verifiable version control for humans and coding agents.';
+const workbenchTitle = 'Ordinality Interactive Workbench | Working Copy, Action Log & Proof Verifier';
+const workbenchDescription =
+  'Explore Ordinality in an offline browser workbench: inspect working-copy diffs, signed action logs, selective undo, and offline proof verification.';
+
+function serializeJsonLd(payload) {
+  return JSON.stringify(payload).replaceAll('</', '<\\/');
+}
+
+function buildRouteJsonLd(path, title, description) {
+  const isHome = path === '/';
+  return serializeJsonLd({
+    '@context': 'https://schema.org',
+    '@type': isHome ? 'WebSite' : 'WebPage',
+    name: title,
+    description,
+    url: `${origin}${path}`,
+    inLanguage: 'en',
+    publisher: {
+      '@type': 'Organization',
+      name: 'Ordinality Labs',
+      url: `${origin}/`
+    }
+  });
+}
+
 function renderPage(path, id, title, description) {
   const nav = navItems.map(([href, label]) =>
     `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
-  const bodyClass = id === '404' ? 'not-found' : id;
+  const is404 = id === '404';
+  const bodyClass = is404 ? 'not-found' : id;
   const mainHtml = read(`${id}.html`)
     .replaceAll('{{repo}}', repo)
     .replaceAll('{{docs}}', docs)
     .replaceAll('{{walkthrough}}', walkthrough);
-  const parts = { id: bodyClass, nav, title, description, path, origin, repo, docs, walkthrough,
-    main: mainHtml };
+  const canonicalOrRobots = is404
+    ? '<meta name="robots" content="noindex, nofollow">'
+    : `<link rel="canonical" href="${origin}${path}">`;
+  const ogUrlMeta = is404 ? '' : `<meta property="og:url" content="${origin}${path}">`;
+  const jsonLd = is404
+    ? ''
+    : `<script type="application/ld+json">${buildRouteJsonLd(path, title, description)}</script>`;
+  const parts = {
+    id: bodyClass,
+    nav,
+    title,
+    description,
+    path,
+    origin,
+    repo,
+    docs,
+    walkthrough,
+    canonicalOrRobots,
+    ogUrlMeta,
+    jsonLd,
+    main: mainHtml
+  };
   return layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]);
 }
 for (const [path, id, title, description] of pages) {
@@ -63,6 +110,49 @@ add('/assets/site.js', 'text/javascript', read('site.js'));
 add('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'));
 add('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')));
 
+const workbenchJsonLd = serializeJsonLd({
+  '@context': 'https://schema.org',
+  '@type': 'WebApplication',
+  name: workbenchTitle,
+  description: workbenchDescription,
+  url: `${origin}/workbench/`,
+  applicationCategory: 'DeveloperApplication',
+  operatingSystem: 'Any',
+  inLanguage: 'en',
+  publisher: {
+    '@type': 'Organization',
+    name: 'Ordinality Labs',
+    url: `${origin}/`
+  }
+});
+const workbenchHeadSeo = [
+  `  <meta name="description" content="${workbenchDescription}">`,
+  '  <meta name="theme-color" content="#F8FAFC">',
+  `  <link rel="canonical" href="${origin}/workbench/">`,
+  '  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">',
+  '  <meta property="og:type" content="website">',
+  '  <meta property="og:site_name" content="Ordinality">',
+  `  <meta property="og:url" content="${origin}/workbench/">`,
+  `  <meta property="og:title" content="${workbenchTitle}">`,
+  `  <meta property="og:description" content="${workbenchDescription}">`,
+  `  <meta property="og:image" content="${origin}/assets/social.jpg">`,
+  '  <meta property="og:image:width" content="1200">',
+  '  <meta property="og:image:height" content="630">',
+  `  <meta property="og:image:alt" content="${socialAlt}">`,
+  '  <meta name="twitter:card" content="summary_large_image">',
+  `  <meta name="twitter:title" content="${workbenchTitle}">`,
+  `  <meta name="twitter:description" content="${workbenchDescription}">`,
+  `  <meta name="twitter:image" content="${origin}/assets/social.jpg">`,
+  `  <meta name="twitter:image:alt" content="${socialAlt}">`,
+  `  <script type="application/ld+json">${workbenchJsonLd}</script>`
+].join('\n');
+
+const auxiliaryProtoCanonicals = {
+  'Home.html': '/workbench/',
+  'HowItWorks.html': '/how-it-works/',
+  'TryIt.html': '/try/'
+};
+
 // Package runtime workbench HTML, CSS, and JS assets under /workbench/, excluding Python scripts and docs.
 const protoDir = new URL('../docs/prototypes/', import.meta.url);
 const mimeByExt = {
@@ -81,11 +171,20 @@ for (const name of protoFiles) {
   let content = readFileSync(new URL(name, protoDir), 'utf8');
   if (name === 'index.html') {
     content = content
-      .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
+      .replace('</title>', `</title>\n${workbenchHeadSeo}`)
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
       .replaceAll('href="TryIt.html"', 'href="/try/"');
     add('/workbench/', mime, content);
   } else {
+    if (ext === '.html' && Object.hasOwn(auxiliaryProtoCanonicals, name)) {
+      const targetPath = auxiliaryProtoCanonicals[name];
+      content = content
+        .replace(/<link\b[^>]*\brel\s*=\s*["']canonical["'][^>]*>\r?\n?/gi, '')
+        .replace(
+          '</head>',
+          `  <meta name="robots" content="noindex, follow">\n  <link rel="canonical" href="${origin}${targetPath}">\n</head>`
+        );
+    }
     add(`/workbench/${name}`, mime, content);
   }
 }

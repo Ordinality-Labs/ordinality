@@ -189,6 +189,84 @@ class CheckBookLinksTest(unittest.TestCase):
         self.assertGreater(check_pos, prune_pos, "check_book_links.py must run after pruning")
         self.assertGreater(upload_pos, check_pos, "check_book_links.py must run before artifact upload")
 
+    def _build_valid_seo_book(self, book: Path) -> None:
+        try:
+            from scripts.automation import postprocess_book_seo
+        except ModuleNotFoundError:
+            import postprocess_book_seo  # type: ignore[no-redef]
+
+        self._write(
+            book,
+            "index.html",
+            (
+                '<!DOCTYPE HTML><html><head><title>Home</title></head>'
+                '<body><main><h1>Home</h1><p>Ordinality documentation home page with overview.</p>'
+                '<a href="guides/tutorial.html">Tutorial</a></main></body></html>'
+            ),
+        )
+        self._write(
+            book,
+            "guides/tutorial.html",
+            (
+                '<!DOCTYPE HTML><html><head><title>Tutorial</title></head>'
+                '<body><main><h1>Tutorial</h1><p>Five-minute onboarding tutorial for ord CLI workflows.</p>'
+                '<a href="../index.html">Home</a></main></body></html>'
+            ),
+        )
+        self._write(book, "print.html", "<!DOCTYPE HTML><html><head><title>Print</title></head><body></body></html>")
+        self._write(book, "404.html", "<!DOCTYPE HTML><html><head><title>404</title></head><body></body></html>")
+        self._write(
+            book,
+            "prototypes/index.html",
+            "<!DOCTYPE HTML><html><head><title>Workbench</title></head><body></body></html>",
+        )
+        postprocess_book_seo.postprocess_book_seo(book, book_toml=ROOT / "book.toml")
+
+    def test_check_book_seo_passes_on_postprocessed_book(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book"
+            self._build_valid_seo_book(book)
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = check_book_links.main(
+                    ["--book-dir", str(book), "--book-toml", str(ROOT / "book.toml")]
+                )
+            self.assertEqual(code, 0, stderr.getvalue())
+
+    def test_check_book_seo_fails_on_invalid_json_ld_missing_noindex_and_incomplete_sitemap(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book"
+            self._build_valid_seo_book(book)
+
+            # Corrupt JSON-LD in tutorial.html
+            tut = book / "guides/tutorial.html"
+            tut.write_text(
+                tut.read_text(encoding="utf-8").replace('"@context"', "{broken"),
+                encoding="utf-8",
+            )
+            # Strip noindex from 404.html
+            not_found = book / "404.html"
+            not_found.write_text(
+                not_found.read_text(encoding="utf-8").replace("noindex, nofollow", "index, follow"),
+                encoding="utf-8",
+            )
+            # Remove tutorial.html from sitemap.xml
+            sitemap = book / "sitemap.xml"
+            sitemap.write_text(
+                sitemap.read_text(encoding="utf-8").replace(
+                    "  <url><loc>https://ordinality-labs.github.io/ordinality/guides/tutorial.html</loc></url>\n",
+                    "",
+                ),
+                encoding="utf-8",
+            )
+
+            errors = check_book_links.check_book_seo(book, site_url="/ordinality/")
+            formatted = "\n".join(e.format() for e in errors)
+            self.assertIn("invalid JSON-LD", formatted)
+            self.assertIn("404.html", formatted)
+            self.assertIn("missing canonical chapter URL", formatted)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,12 +12,22 @@ assert.equal(typeof worker?.fetch, 'function', 'Worker bundle must export defaul
 
 const origin = 'https://ordinality.dev';
 
+const indexableHtmlPaths = [
+  '/',
+  '/how-it-works/',
+  '/try/',
+  '/docs/',
+  '/status/',
+  '/workbench/',
+];
+
 const expectedRoutes = [
   ['/', 'text/html; charset=utf-8', true],
   ['/how-it-works/', 'text/html; charset=utf-8', true],
   ['/try/', 'text/html; charset=utf-8', true],
   ['/docs/', 'text/html; charset=utf-8', true],
   ['/status/', 'text/html; charset=utf-8', true],
+  ['/workbench/', 'text/html; charset=utf-8', true],
   ['/robots.txt', 'text/plain; charset=utf-8', false],
   ['/sitemap.xml', 'application/xml; charset=utf-8', false],
   ['/assets/tokens.css', 'text/css; charset=utf-8', false],
@@ -38,6 +48,41 @@ function assertSecurityHeaders(res, label) {
     'no-referrer',
     `${label}: expected Referrer-Policy: no-referrer`
   );
+}
+
+function assertSeoMetadata(html, path) {
+  const expectedCanonical = `${origin}${path}`;
+  assert.ok(
+    html.includes(`<link rel="canonical" href="${expectedCanonical}">`),
+    `GET ${path}: missing canonical ${expectedCanonical}`
+  );
+  assert.match(
+    html,
+    /<meta\s+name="description"\s+content="[^"]+"/i,
+    `GET ${path}: missing non-empty meta description`
+  );
+  for (const prop of ['og:type', 'og:site_name', 'og:url', 'og:title', 'og:description', 'og:image']) {
+    assert.match(
+      html,
+      new RegExp(`<meta\\s+property="${prop}"\\s+content="[^"]+"`, 'i'),
+      `GET ${path}: missing OpenGraph ${prop}`
+    );
+  }
+  for (const name of ['twitter:card', 'twitter:title', 'twitter:description', 'twitter:image']) {
+    assert.match(
+      html,
+      new RegExp(`<meta\\s+name="${name}"\\s+content="[^"]+"`, 'i'),
+      `GET ${path}: missing Twitter Card ${name}`
+    );
+  }
+  const ldMatches = [...html.matchAll(/<script\s+type="application\/ld\+json">([\s\S]*?)<\/script>/gi)];
+  assert.ok(ldMatches.length >= 1, `GET ${path}: missing application/ld+json block`);
+  for (const match of ldMatches) {
+    const parsed = JSON.parse(match[1]);
+    assert.ok(parsed && typeof parsed === 'object', `GET ${path}: JSON-LD must parse to object`);
+    assert.ok(parsed['@context'], `GET ${path}: JSON-LD missing @context`);
+    assert.ok(parsed['@type'], `GET ${path}: JSON-LD missing @type`);
+  }
 }
 
 for (const [path, expectedType, isHtml] of expectedRoutes) {
@@ -62,6 +107,16 @@ for (const [path, expectedType, isHtml] of expectedRoutes) {
     const html = new TextDecoder().decode(bytes);
     assert.match(html, /<!doctype html>/i, `GET ${path}: missing <!doctype html>`);
     assert.ok(!/\{\{\w+\}\}/.test(html), `GET ${path}: unresolved template placeholder found`);
+    assertSeoMetadata(html, path);
+  } else if (path === '/sitemap.xml') {
+    const xml = new TextDecoder().decode(bytes);
+    for (const route of indexableHtmlPaths) {
+      assert.ok(
+        xml.includes(`<loc>${origin}${route}</loc>`),
+        `GET /sitemap.xml: missing <loc>${origin}${route}</loc>`
+      );
+    }
+    assert.ok(!xml.includes('404'), 'GET /sitemap.xml: must not include 404 route');
   }
 
   const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }));
@@ -91,9 +146,21 @@ for (const [fromPath, expectedLocation] of expectedRedirects) {
   );
 }
 
-const notFoundRes = await worker.fetch(new Request(`${origin}/no-such-route`, { method: 'GET' }));
-assert.equal(notFoundRes.status, 404, 'GET /no-such-route: expected 404');
-assertSecurityHeaders(notFoundRes, 'GET /no-such-route');
+for (const notFoundPath of ['/no-such-route', '/404.html']) {
+  const notFoundRes = await worker.fetch(new Request(`${origin}${notFoundPath}`, { method: 'GET' }));
+  assert.equal(notFoundRes.status, 404, `GET ${notFoundPath}: expected 404`);
+  assertSecurityHeaders(notFoundRes, `GET ${notFoundPath}`);
+  const notFoundHtml = await notFoundRes.text();
+  assert.match(
+    notFoundHtml,
+    /<meta\s+name="robots"\s+content="[^"]*noindex[^"]*"/i,
+    `GET ${notFoundPath}: missing noindex robots meta tag`
+  );
+  assert.ok(
+    !/<link\b[^>]*\brel\s*=\s*["']canonical["']/i.test(notFoundHtml),
+    `GET ${notFoundPath}: 404 page must not emit rel=canonical`
+  );
+}
 
 const methodNotAllowedRes = await worker.fetch(new Request(`${origin}/`, { method: 'POST' }));
 assert.equal(methodNotAllowedRes.status, 405, 'POST /: expected 405');
@@ -101,5 +168,5 @@ assertSecurityHeaders(methodNotAllowedRes, 'POST /');
 assert.equal(methodNotAllowedRes.headers.get('Allow'), 'GET, HEAD', 'POST /: expected Allow: GET, HEAD');
 
 console.log(
-  `Verified ${expectedRoutes.length} routes, ${expectedRedirects.length} redirects, 404/405 responses, and security headers.`
+  `Verified ${expectedRoutes.length} routes (with SEO/JSON-LD), ${expectedRedirects.length} redirects, 404 noindex, 405, and security headers.`
 );

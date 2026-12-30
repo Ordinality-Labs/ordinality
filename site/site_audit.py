@@ -467,6 +467,43 @@ async function check(path, method = 'GET') {
   };
 }
 
+function checkSeo(route, html) {
+  const expectedCanonical = `https://ordinality.dev${route}`;
+  if (!html.includes(`<link rel="canonical" href="${expectedCanonical}">`)) {
+    errors.push(`${route}: missing canonical ${expectedCanonical}`);
+  }
+  if (!/<meta\\s+name="description"\\s+content="[^"]+"/i.test(html)) {
+    errors.push(`${route}: missing non-empty meta description`);
+  }
+  for (const prop of ['og:type', 'og:site_name', 'og:url', 'og:title', 'og:description', 'og:image']) {
+    if (!new RegExp(`<meta\\\\s+property="${prop}"\\\\s+content="[^"]+"`, 'i').test(html)) {
+      errors.push(`${route}: missing OpenGraph ${prop}`);
+    }
+  }
+  for (const name of ['twitter:card', 'twitter:title', 'twitter:description', 'twitter:image']) {
+    if (!new RegExp(`<meta\\\\s+name="${name}"\\\\s+content="[^"]+"`, 'i').test(html)) {
+      errors.push(`${route}: missing Twitter Card ${name}`);
+    }
+  }
+  const ldMatches = [...html.matchAll(/<script\\s+type="application\\/ld\\+json">([\\s\\S]*?)<\\/script>/gi)];
+  if (ldMatches.length === 0) {
+    errors.push(`${route}: missing JSON-LD script block`);
+  } else {
+    for (const [idx, match] of ldMatches.entries()) {
+      try {
+        const parsed = JSON.parse(match[1]);
+        if (!parsed || typeof parsed !== 'object' || !parsed['@context'] || !parsed['@type']) {
+          errors.push(`${route}: JSON-LD block #${idx + 1} missing @context or @type`);
+        }
+      } catch (err) {
+        errors.push(`${route}: invalid JSON-LD block #${idx + 1}: ${err.message}`);
+      }
+    }
+  }
+}
+
+const expectedSitemapRoutes = ['/', '/how-it-works/', '/try/', '/docs/', '/status/', '/workbench/'];
+
 for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   const r = await check(route, 'GET');
   if (r.status !== 200) errors.push(`${route}: expected 200, got ${r.status}`);
@@ -474,6 +511,7 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   if (/\\{\\{\\w+\\}\\}/.test(r.text)) errors.push(`${route}: unexpanded template placeholder`);
   if (r.text.includes('/404.html')) errors.push(`${route}: nav or page references /404.html`);
   if (!r.text.includes('href="/workbench/"')) errors.push(`${route}: missing Workbench nav link`);
+  checkSeo(route, r.text);
 }
 
 const wbRoot = await check('/workbench/', 'GET');
@@ -481,6 +519,7 @@ if (wbRoot.status !== 200) errors.push(`GET /workbench/: expected 200, got ${wbR
 if (wbRoot.ct !== 'text/html; charset=utf-8') errors.push(`GET /workbench/: unexpected content-type ${wbRoot.ct}`);
 if (!wbRoot.text.includes('href="/how-it-works/"')) errors.push('GET /workbench/: missing rewritten /how-it-works/ link');
 if (!wbRoot.text.includes('href="/try/"')) errors.push('GET /workbench/: missing rewritten /try/ link');
+checkSeo('/workbench/', wbRoot.text);
 
 const wbSlash = await check('/workbench', 'GET');
 if (wbSlash.status !== 308 || wbSlash.location !== '/workbench/') {
@@ -508,6 +547,12 @@ if (nfGet.ct !== 'text/html; charset=utf-8') errors.push(`GET 404: expected text
 if (!nfGet.text.includes('<!doctype html>')) errors.push('GET 404: response does not use site/layout.html');
 if (!nfGet.text.includes('href="/"')) errors.push('GET 404: missing link back to /');
 if (!nfGet.text.includes('href="/docs/"')) errors.push('GET 404: missing link to /docs/');
+if (!/<meta\\s+name="robots"\\s+content="[^"]*noindex[^"]*"/i.test(nfGet.text)) {
+  errors.push('GET 404: missing noindex robots meta tag');
+}
+if (/<link\\b[^>]*\\brel\\s*=\\s*["']canonical["']/i.test(nfGet.text)) {
+  errors.push('GET 404: 404 response must not emit rel=canonical');
+}
 
 const nfHead = await check('/definitely-not-a-route', 'HEAD');
 if (nfHead.status !== 404) errors.push(`HEAD 404: expected 404, got ${nfHead.status}`);
@@ -516,10 +561,21 @@ if (nfHead.text.length !== 0) errors.push(`HEAD 404: expected empty body, got ${
 
 const direct404 = await check('/404.html', 'GET');
 if (direct404.status !== 404) errors.push(`GET /404.html: expected 404, got ${direct404.status}`);
+if (!/<meta\\s+name="robots"\\s+content="[^"]*noindex[^"]*"/i.test(direct404.text)) {
+  errors.push('GET /404.html: missing noindex robots meta tag');
+}
+if (/<link\\b[^>]*\\brel\\s*=\\s*["']canonical["']/i.test(direct404.text)) {
+  errors.push('GET /404.html: 404 response must not emit rel=canonical');
+}
 
 const sitemap = await check('/sitemap.xml', 'GET');
 if (sitemap.status !== 200) errors.push(`GET /sitemap.xml: expected 200, got ${sitemap.status}`);
 if (sitemap.text.includes('404')) errors.push('GET /sitemap.xml: must not include 404 route');
+for (const route of expectedSitemapRoutes) {
+  if (!sitemap.text.includes(`<loc>https://ordinality.dev${route}</loc>`)) {
+    errors.push(`GET /sitemap.xml: missing expected route https://ordinality.dev${route}`);
+  }
+}
 
 const method405 = await check('/', 'POST');
 if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);

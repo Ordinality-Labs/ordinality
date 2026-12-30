@@ -130,5 +130,62 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any('aria-labelledby="missing-tab"' in e for e in errors), errors)
 
 
+    def _copy_site_with_prototypes(self, tmp: str) -> Path:
+        site_copy, _ = self._copy_site(tmp)
+        proto_dst = Path(tmp) / "docs" / "prototypes"
+        proto_dst.mkdir(parents=True, exist_ok=True)
+        for name in ("index.html", "tokens.css", "app.js"):
+            shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / name, proto_dst / name)
+        return site_copy
+
+    def test_rejects_workbench_missing_seo_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            build_mjs = site_copy / "build.mjs"
+            build_mjs.write_text(
+                build_mjs.read_text(encoding="utf-8").replace(
+                    ".replace('</title>', `</title>\\n${workbenchHeadSeo}`)",
+                    ".replace('</title>', '</title>')",
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            joined = "\n".join(errors)
+            self.assertIn("/workbench/: missing canonical", joined)
+            self.assertIn("/workbench/: missing JSON-LD", joined)
+
+    def test_rejects_404_missing_noindex_or_having_canonical(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            build_mjs = site_copy / "build.mjs"
+            build_mjs.write_text(
+                build_mjs.read_text(encoding="utf-8").replace(
+                    "'<meta name=\"robots\" content=\"noindex, nofollow\">'",
+                    "`<link rel=\"canonical\" href=\"${origin}${path}\">`",
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            joined = "\n".join(errors)
+            self.assertIn("GET 404: missing noindex", joined)
+            self.assertIn("GET 404: 404 response must not emit rel=canonical", joined)
+
+    def test_rejects_invalid_json_ld_and_incomplete_sitemap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            build_mjs = site_copy / "build.mjs"
+            text = build_mjs.read_text(encoding="utf-8")
+            text = text.replace(
+                "JSON.stringify(payload).replaceAll('</', '<\\\\/')",
+                "'{invalid-json'",
+            )
+            text = text.replace(", '/workbench/'", "")
+            build_mjs.write_text(text, encoding="utf-8")
+            errors = site_audit.audit_build_and_worker(site_copy)
+            joined = "\n".join(errors)
+            self.assertIn("invalid JSON-LD", joined)
+            self.assertIn("missing expected route https://ordinality.dev/workbench/", joined)
+
+
 if __name__ == "__main__":
     unittest.main()
