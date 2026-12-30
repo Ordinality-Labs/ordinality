@@ -79,6 +79,93 @@ def _assert_viewport_budget(page, label: str) -> None:
     assert metrics["scrollHeight"] <= metrics["clientHeight"] + 1, f"{label}: vertical overflow {metrics}"
 
 
+def _assert_view_context_bar_layout(page, view_name: str) -> None:
+    metrics = page.evaluate(
+        """(viewName) => {
+            const panel = document.getElementById('view-' + viewName);
+            const panelRect = panel.getBoundingClientRect();
+            const bar = panel.querySelector(':scope > .view-context-bar[data-purpose="view-context-bar"]');
+            const chip = panel.querySelector('.view-ws-context');
+            if (viewName === 'working-copy') {
+                return { isWorkingCopy: true, hasBar: Boolean(bar), hasChip: Boolean(chip) };
+            }
+            const barRect = bar ? bar.getBoundingClientRect() : null;
+            const chipRect = chip ? chip.getBoundingClientRect() : null;
+            const cardHeaderOverflows = [];
+            for (const header of panel.querySelectorAll('.card-header')) {
+                const container = header.closest('aside, .card') || header;
+                const containerRect = container.getBoundingClientRect();
+                if (containerRect.width <= 0 || containerRect.height <= 0) continue;
+                for (const child of header.children) {
+                    const style = window.getComputedStyle(child);
+                    if (style.display === 'none' || style.visibility === 'hidden') continue;
+                    const cr = child.getBoundingClientRect();
+                    if (cr.width <= 0 || cr.height <= 0) continue;
+                    if (cr.right > containerRect.right + 1 || cr.left < containerRect.left - 1) {
+                        cardHeaderOverflows.push({
+                            text: (child.textContent || '').trim(),
+                            childRight: Math.ceil(cr.right),
+                            containerRight: Math.ceil(containerRect.right),
+                        });
+                    }
+                }
+            }
+            let proofCreate = null;
+            if (viewName === 'offline-proofs') {
+                const btn = document.getElementById('proof-create-toggle-btn');
+                const aside = btn ? btn.closest('aside.card') : null;
+                if (btn && aside) {
+                    const br = btn.getBoundingClientRect();
+                    const ar = aside.getBoundingClientRect();
+                    proofCreate = {
+                        visible: br.width > 0 && br.height > 0,
+                        withinAside: br.left >= ar.left - 1 && br.right <= ar.right + 1 && br.bottom <= ar.bottom + 1,
+                        btnRight: Math.ceil(br.right),
+                        asideRight: Math.ceil(ar.right),
+                    };
+                }
+            }
+            return {
+                isWorkingCopy: false,
+                hasBar: Boolean(bar),
+                barVisible: Boolean(barRect && barRect.width > 0 && barRect.height > 0),
+                barWithinPanel: Boolean(
+                    barRect && barRect.left >= panelRect.left - 1 && barRect.right <= panelRect.right + 1
+                ),
+                hasChip: Boolean(chip),
+                chipInBar: Boolean(chip && bar && chip.closest('.view-context-bar') === bar),
+                chipInSrOnly: Boolean(chip && chip.closest('.sr-only')),
+                chipInCardHeader: Boolean(chip && chip.closest('.card-header')),
+                chipVisible: Boolean(chipRect && chipRect.width > 0 && chipRect.height > 0),
+                chipWithinBar: Boolean(
+                    chipRect && barRect && chipRect.left >= barRect.left - 1 && chipRect.right <= barRect.right + 1
+                ),
+                cardHeaderOverflows,
+                proofCreate,
+            };
+        }""",
+        view_name,
+    )
+    if metrics["isWorkingCopy"]:
+        assert not metrics["hasBar"], f"working-copy should not mount .view-context-bar: {metrics}"
+        assert not metrics["hasChip"], f"working-copy should not mount .view-ws-context: {metrics}"
+        return
+    assert metrics["hasBar"] and metrics["barVisible"], f"{view_name}: missing or hidden .view-context-bar: {metrics}"
+    assert metrics["barWithinPanel"], f"{view_name}: .view-context-bar overflows panel: {metrics}"
+    assert metrics["hasChip"] and metrics["chipVisible"], f"{view_name}: missing or hidden .view-ws-context: {metrics}"
+    assert metrics["chipInBar"], f"{view_name}: .view-ws-context not inside .view-context-bar: {metrics}"
+    assert not metrics["chipInSrOnly"], f"{view_name}: .view-ws-context injected into .sr-only: {metrics}"
+    assert not metrics["chipInCardHeader"], f"{view_name}: .view-ws-context still inside .card-header: {metrics}"
+    assert metrics["chipWithinBar"], f"{view_name}: .view-ws-context overflows .view-context-bar: {metrics}"
+    assert not metrics["cardHeaderOverflows"], f"{view_name}: .card-header child overflow: {metrics}"
+    if view_name == "offline-proofs":
+        assert metrics["proofCreate"] is not None, "offline-proofs: #proof-create-toggle-btn missing"
+        assert metrics["proofCreate"]["visible"], f"offline-proofs: #proof-create-toggle-btn hidden: {metrics}"
+        assert metrics["proofCreate"]["withinAside"], (
+            f"offline-proofs: #proof-create-toggle-btn clipped by aside: {metrics}"
+        )
+
+
 def _read_all_banners(page) -> dict[str, str]:
     return page.evaluate(
         """(ids) => {
@@ -134,6 +221,7 @@ def run_repo_workspace_cache_e2e(screenshots_dir: Path | None = None) -> None:
             for view_name in ALL_11_VIEWS:
                 _navigate_to_view(page, view_name)
                 _assert_viewport_budget(page, f"review-wt-{view_name}")
+                _assert_view_context_bar_layout(page, view_name)
                 panel = page.locator(f"#view-{view_name}")
                 assert panel.get_attribute("data-active-workspace") == "review-wt", (
                     f"{view_name}: expected data-active-workspace=review-wt"

@@ -99,9 +99,10 @@ def _build_site_route_map() -> dict[str, tuple[str, bytes]]:
             "repo": repo,
             "docs": docs,
             "walkthrough": walkthrough,
+            "seoHead": "",
             "main": main_html,
         }
-        rendered = re.sub(r"\{\{(\w+)\}\}", lambda m: parts[m.group(1)], layout)
+        rendered = re.sub(r"\{\{(\w+)\}\}", lambda m: parts.get(m.group(1), ""), layout)
         routes[path] = ("text/html; charset=utf-8", rendered.encode("utf-8"))
 
     routes["/assets/tokens.css"] = (

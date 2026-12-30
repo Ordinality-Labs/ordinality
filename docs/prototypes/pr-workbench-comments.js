@@ -27,16 +27,21 @@
           line: (pr.diffLines && pr.diffLines[0] && pr.diffLines[0].num) || 14,
           body: 'Verify clock leeway stays bounded under 30s and matches the attached .ocp receipt.',
           resolved: false,
-          timestamp: '8m ago'
+          timestamp: '8m ago',
+          replies: []
         }
       ];
     }
+    pr.reviewComments.forEach(function (c) {
+      if (c && !Array.isArray(c.replies)) c.replies = [];
+    });
     return pr.reviewComments;
   }
 
   function create(ctx) {
     var open = false;
     var unresolvedOnly = false;
+    var openReplyThreadId = null;
 
     function mount() {
       var bar = document.getElementById('pr-lifecycle-bar');
@@ -108,7 +113,8 @@
               line: (pr.diffLines && pr.diffLines[0] && pr.diffLines[0].num) || 14,
               body: body,
               resolved: false,
-              timestamp: 'just now'
+              timestamp: 'just now',
+              replies: []
             };
             comments.push(item);
             if (input) input.value = '';
@@ -144,6 +150,72 @@
       ctx.announce('Loaded ' + visible.length + ' review comment' + (visible.length === 1 ? '' : 's') + ' for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
     }
 
+    function emitResolveThread(pr, comment) {
+      var forge = ctx.getForge();
+      var cmd = ('ord pr resolve-thread 1 --thread c-1' + (comment.resolved ? '' : ' --undo') + ' --dry-run' + ctx.forgeSuffix())
+        .replace('resolve-thread 1', 'resolve-thread ' + pr.number)
+        .replace('--thread c-1', '--thread ' + comment.id);
+      ctx.setOutput(cmd, {
+        forge: forge.id,
+        repo: forge.repo,
+        number: pr.number,
+        thread_id: comment.id,
+        resolved: comment.resolved,
+        dry_run: true,
+        status: 'ok'
+      });
+      ctx.announce(
+        (comment.resolved ? 'Resolved' : 'Reopened') +
+          ' thread ' +
+          comment.id +
+          ' on ' +
+          forge.itemTerm +
+          ' ' +
+          forge.itemPrefix +
+          pr.number +
+          '.'
+      );
+    }
+
+    function submitThreadReply(pr, comment, rawBody) {
+      var body = String(rawBody || '').trim();
+      if (!body) return;
+      var forge = ctx.getForge();
+      if (!Array.isArray(comment.replies)) comment.replies = [];
+      var replyItem = {
+        author: 'local-reviewer',
+        body: body,
+        timestamp: 'just now'
+      };
+      comment.replies.push(replyItem);
+      openReplyThreadId = null;
+      var cmd = ('ord pr reply 1 --thread c-1 --body "ok" --dry-run' + ctx.forgeSuffix())
+        .replace('reply 1', 'reply ' + pr.number)
+        .replace('--thread c-1', '--thread ' + comment.id)
+        .replace('--body "ok"', '--body ' + quoteArg(body));
+      ctx.setOutput(cmd, {
+        forge: forge.id,
+        repo: forge.repo,
+        number: pr.number,
+        thread_id: comment.id,
+        body: body,
+        dry_run: true,
+        status: 'ok',
+        replies_count: comment.replies.length
+      });
+      render();
+      ctx.announce(
+        'Replied to thread ' +
+          comment.id +
+          ' on ' +
+          forge.itemTerm +
+          ' ' +
+          forge.itemPrefix +
+          pr.number +
+          '.'
+      );
+    }
+
     function render() {
       mount();
       var pr = ctx.getSelectedPr();
@@ -173,18 +245,68 @@
             listEl.innerHTML = '<div class="text-muted" style="font-size: var(--text-xs);">No matching review comments.</div>';
           } else {
             listEl.innerHTML = visible.map(function (c) {
+              var replies = Array.isArray(c.replies) ? c.replies : [];
+              var isReplyOpen = openReplyThreadId === c.id;
+              var replySectionHtml = '';
+              if (replies.length > 0 || isReplyOpen) {
+                replySectionHtml =
+                  '<div class="pr-comment-replies" data-thread-replies="' + escapeHtml(c.id) + '">' +
+                    replies.map(function (r) {
+                      return (
+                        '<div class="pr-comment-reply-item">' +
+                          '<span class="mono text-muted">' + escapeHtml(r.author + ' · ' + r.timestamp + ':') + '</span> ' +
+                          '<span>' + escapeHtml(r.body) + '</span>' +
+                        '</div>'
+                      );
+                    }).join('') +
+                    (isReplyOpen
+                      ? '<form class="pr-thread-reply-form" data-reply-form="' + escapeHtml(c.id) + '" autocomplete="off">' +
+                          '<label class="sr-only" for="pr-reply-input-' + escapeHtml(c.id) + '">Reply to thread ' + escapeHtml(c.id) + '</label>' +
+                          '<input type="text" class="pr-comments-input pr-thread-reply-input" id="pr-reply-input-' + escapeHtml(c.id) + '" placeholder="Reply to thread ' + escapeHtml(c.id) + '...">' +
+                          '<button type="submit" class="btn btn-xs btn-primary" data-send-reply="' + escapeHtml(c.id) + '">Send Reply</button>' +
+                        '</form>'
+                      : '') +
+                  '</div>';
+              }
               return (
-                '<div class="pr-comment-card">' +
+                '<div class="pr-comment-card" data-comment-id="' + escapeHtml(c.id) + '">' +
                   '<div class="pr-comment-card-head">' +
                     '<span class="mono">' + escapeHtml(c.author + ' · ' + c.path + ':' + c.line + ' · ' + c.timestamp) + '</span>' +
-                    '<button type="button" class="btn btn-xs" data-toggle-comment-resolve="' + escapeHtml(c.id) + '">' +
-                      (c.resolved ? 'Reopen' : 'Resolve') +
-                    '</button>' +
+                    '<div class="pr-comment-card-actions">' +
+                      '<button type="button" class="btn btn-xs" data-toggle-comment-reply="' + escapeHtml(c.id) + '" aria-expanded="' + (isReplyOpen ? 'true' : 'false') + '">Reply</button>' +
+                      '<button type="button" class="btn btn-xs" data-toggle-comment-resolve="' + escapeHtml(c.id) + '">' +
+                        (c.resolved ? 'Reopen' : 'Resolve') +
+                      '</button>' +
+                    '</div>' +
                   '</div>' +
-                  '<div>' + escapeHtml(c.body) + '</div>' +
+                  '<div class="pr-comment-card-body">' + escapeHtml(c.body) + '</div>' +
+                  replySectionHtml +
                 '</div>'
               );
             }).join('');
+
+            listEl.querySelectorAll('[data-toggle-comment-reply]').forEach(function (rBtn) {
+              rBtn.addEventListener('click', function () {
+                var cid = rBtn.getAttribute('data-toggle-comment-reply');
+                openReplyThreadId = openReplyThreadId === cid ? null : cid;
+                render();
+                if (openReplyThreadId) {
+                  var inp = document.getElementById('pr-reply-input-' + openReplyThreadId);
+                  if (inp) inp.focus();
+                }
+              });
+            });
+
+            listEl.querySelectorAll('[data-reply-form]').forEach(function (rForm) {
+              rForm.addEventListener('submit', function (e) {
+                e.preventDefault();
+                var cid = rForm.getAttribute('data-reply-form');
+                var hit = all.find(function (c) { return c.id === cid; });
+                if (!hit) return;
+                var inp = rForm.querySelector('.pr-thread-reply-input');
+                submitThreadReply(pr, hit, inp ? inp.value : '');
+              });
+            });
 
             listEl.querySelectorAll('[data-toggle-comment-resolve]').forEach(function (tBtn) {
               tBtn.addEventListener('click', function () {
@@ -192,14 +314,34 @@
                 var hit = all.find(function (c) { return c.id === cid; });
                 if (!hit) return;
                 hit.resolved = !hit.resolved;
-                emitCommentsQuery();
+                emitResolveThread(pr, hit);
                 render();
               });
             });
           }
         }, {
-          getKey: function (el) { return el && el.getAttribute ? el.getAttribute('data-toggle-comment-resolve') : null; },
-          resolveFallback: function (container) {
+          getKey: function (el) {
+            if (!el || !el.getAttribute) return null;
+            var resId = el.getAttribute('data-toggle-comment-resolve');
+            if (resId) return 'resolve:' + resId;
+            var repId = el.getAttribute('data-toggle-comment-reply');
+            if (repId) return 'reply:' + repId;
+            var sendId = el.getAttribute('data-send-reply');
+            if (sendId) return 'send:' + sendId;
+            var replyForm = typeof el.closest === 'function' ? el.closest('[data-reply-form]') : null;
+            if (replyForm) return 'reply-input:' + replyForm.getAttribute('data-reply-form');
+            return null;
+          },
+          resolveFallback: function (container, snapshot) {
+            var key = snapshot && typeof snapshot.key === 'string' ? snapshot.key : '';
+            if (key.indexOf('reply-input:') === 0 || key.indexOf('send:') === 0) {
+              var tid = key.split(':')[1];
+              return [
+                container.querySelector('[data-toggle-comment-reply="' + tid + '"]'),
+                document.getElementById('pr-comments-input'),
+                document.getElementById('pr-comments-btn')
+              ];
+            }
             var remaining = container.querySelectorAll('[data-toggle-comment-resolve]');
             var nextBtn = null;
             if (remaining.length > 0) {
@@ -220,6 +362,7 @@
     function resetState() {
       open = false;
       unresolvedOnly = false;
+      openReplyThreadId = null;
     }
 
     return {
