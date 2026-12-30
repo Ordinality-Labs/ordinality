@@ -18,7 +18,7 @@ Sources, highest first: the CLI bundle codec and verifier
 `crates/pqvcs-cli-mutate/src/commands/bundle/verify.rs`), Git ref-name
 validation (`crates/pqvcs-cli-git/src/git/refs.rs`), and the golden vectors in
 `crates/pqvcs-kernel/vectors/bundle/` (verified by
-`crates/pqvcs-cli-mutate/src/commands/bundle/format_tests.rs`).
+`crates/pqvcs-cli-mutate/src/commands/bundle/vector_tests.rs`).
 
 ## 1. Conventions
 
@@ -339,7 +339,7 @@ ffffffff                                      ; payload_len = u32::MAX (exceeds 
 
 ## 8. Verification in CI
 
-`crates/pqvcs-cli-mutate/src/commands/bundle/format_tests.rs` runs two sets of
+`crates/pqvcs-cli-mutate/src/commands/bundle/vector_tests.rs` runs two sets of
 checks on every build:
 
 1. **Golden vector round-trip and negative tests** load

@@ -257,7 +257,7 @@
       var cmdBadge = document.getElementById('pr-cli-output-cmd');
       if (outputToolbar) outputToolbar.onNewOutput(); else if (pre) pre.textContent = state.lastOutput;
       if (cmdBadge) cmdBadge.textContent = cmd;
-      if (!o.skipCliDrawer) logToCli('$ ' + cmd, outText);
+      if (global.OrdCommandRouter && global.OrdCommandRouter.capturePrOutput(payload, outText)) return; if (!o.skipCliDrawer) logToCli('$ ' + cmd, outText);
     }
 
     function renderInitialOutput() {
@@ -925,7 +925,7 @@
       global.OrdShellBus.store.subscribe('pr-workbench', 'store:reset', onTrustOrReset);
     }
     renderAllPr(); renderInitialOutput();
-    var cliRunner = global.OrdPrWorkbenchCli ? global.OrdPrWorkbenchCli.create({ getRepoData: getRepoData, getForge: getForge, getSelectedPr: getSelectedPr, getDefaultProof: getDefaultProof, relDiffPath: relDiffPath, setOutput: setOutput, renderAllPr: renderAllPr, announce: announce }) : null;
+    var cliRunner = global.OrdPrWorkbenchCli ? global.OrdPrWorkbenchCli.create({ getRepoData: getRepoData, getForge: getForge, getSelectedPr: getSelectedPr, getDefaultProof: getDefaultProof, relDiffPath: relDiffPath, setOutput: setOutput, renderAllPr: renderAllPr, announce: function (msg) { if (global.OrdCommandRouter && global.OrdCommandRouter.capturePrAnnounce(msg)) return; announce(msg); } }) : null; if (global.OrdCommandRouter) global.OrdCommandRouter.registerPrAdapter(cliRunner);
     global.OrdPrWorkbench = {
       setRepo: setRepository, setRepository: setRepository, getRepository: function () { return state.repoId; }, render: renderAllPr,
       executeCommand: function (rawCmd) { if (cliRunner) cliRunner.executeCommand(rawCmd); }, resetRepo: resetRepo,
@@ -956,7 +956,7 @@
           feedback.innerHTML =
             'Previewed colocated bootstrap for <code class="mono">' +
             escapeHtml(info.fullName) +
-            '</code> via <code class="mono">ord clone</code>';
+            '</code> via <code class="mono">' + escapeHtml(cmd) + '</code>';
         }
         logToCli('$ ' + cmd, out);
         announce('Previewed ord clone colocated bootstrap for ' + info.fullName + '.');
