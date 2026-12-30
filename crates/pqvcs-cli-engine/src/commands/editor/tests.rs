@@ -1,5 +1,7 @@
+#[cfg(unix)]
+use super::find_fallback_editor;
 use super::{
-    find_fallback_editor, fs, parse_edited_message, remove_draft_message, resolve_editor_command,
+    fs, parse_edited_message, remove_draft_message, resolve_editor_command,
     resolve_editor_from_layers, write_draft_message, write_private_file, CliError, OsString,
     PathBuf, TempEditorDir, LAST_EDITMSG_FILE, SCISSOR_LINE,
 };

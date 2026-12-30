@@ -201,7 +201,7 @@ pub fn substitute_placeholders(token: &str, replacements: &[(&str, &OsStr)]) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{detect_installed_preset, fs, write_private_file, TempToolDir};
+    use super::{detect_installed_preset, write_private_file, TempToolDir};
 
     #[test]
     fn detect_installed_preset_finds_executable_preset_on_path() {
@@ -219,7 +219,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&fake_code, fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&fake_code, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         #[cfg(windows)]
         env.set("PATHEXT", ".CMD;.EXE;.BAT");

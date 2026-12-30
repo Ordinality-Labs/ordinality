@@ -1,7 +1,11 @@
+#[cfg(unix)]
+use super::fs;
 use super::{
-    build_launch_spec, fs, is_valid_tool_selector, resolve_tool_name, safe_extension, safe_stem,
+    build_launch_spec, is_valid_tool_selector, resolve_tool_name, safe_extension, safe_stem,
     temp_file_name, write_private_file, MergePaths, OsString, PathBuf, TempMergeDir, PRESET_NAMES,
 };
+#[cfg(windows)]
+use super::{run_merge_tool, CliError};
 
 fn sample_paths() -> MergePaths {
     MergePaths {
