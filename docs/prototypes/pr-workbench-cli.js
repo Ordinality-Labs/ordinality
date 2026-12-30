@@ -109,6 +109,10 @@
       ctx.announce(msg);
     }
 
+    function emitPr(fullCmd, sub, payload) {
+      ctx.setOutput(fullCmd, global.OrdCliEnvelope.buildPr(sub, payload, { pretty: true }));
+    }
+
     function executeCommand(rawCmd) {
       var trimmed = String(rawCmd || '').trim().replace(/^\$\s*/, '');
       if (!trimmed) return;
@@ -130,7 +134,7 @@
           return;
         }
         var rPr = resolved.pr;
-        ctx.setOutput(fullCmd, {
+        ctx.setOutput(fullCmd, global.OrdCliEnvelope.buildRehearsePr({
           forge: resolved.forge.id,
           repo: resolved.forge.repo,
           number: rPr.number,
@@ -139,16 +143,8 @@
           conflicts: rPr.rehearsal.conflicts,
           objects_written: rPr.rehearsal.objectsWritten,
           summary: rPr.rehearsal.summary
-        });
-        ctx.announce(
-          'Rehearsed ' +
-            resolved.forge.itemTerm +
-            ' ' +
-            resolved.forge.itemPrefix +
-            rPr.number +
-            ': ' +
-            rPr.rehearsal.summary
-        );
+        }, { pretty: true }));
+        ctx.announce('Rehearsed ' + resolved.forge.itemTerm + ' ' + resolved.forge.itemPrefix + rPr.number + ': ' + rPr.rehearsal.summary);
         return;
       }
 
@@ -167,19 +163,13 @@
       var pr = target.pr;
 
       if (sub === 'list') {
-        ctx.setOutput(fullCmd, {
+        emitPr(fullCmd, 'list', {
           forge: forge.id,
           cli: forge.cli,
           repo: forge.repo,
           count: forge.items.length,
           requests: forge.items.map(function (it) {
-            return {
-              number: it.number,
-              branch: it.branch,
-              base: it.base,
-              stack: it.stackLabel,
-              proof_verified: it.proofVerified
-            };
+            return { number: it.number, branch: it.branch, base: it.base, stack: it.stackLabel, proof_verified: it.proofVerified };
           })
         });
         ctx.announce('Listed ' + forge.items.length + ' requests for ' + forge.repo + ' (' + forge.label + ').');
@@ -191,11 +181,8 @@
         var useStack = hasFlag(args, '--stack');
         var useDraft = hasFlag(args, '--draft');
         var useProof = hasFlag(args, '--attach-proof') || Boolean(readFlagValue(args, '--proof'));
-        var proofPath =
-          readFlagValue(args, '--proof') ||
-          (activePr && activePr.proofPath) ||
-          ctx.getDefaultProof(forge).path;
-        ctx.setOutput(fullCmd, {
+        var proofPath = readFlagValue(args, '--proof') || (activePr && activePr.proofPath) || ctx.getDefaultProof(forge).path;
+        emitPr(fullCmd, 'create', {
           forge: forge.id,
           cli: forge.cli,
           repo: forge.repo,
@@ -210,7 +197,7 @@
       }
 
       if (sub === 'check') {
-        ctx.setOutput(fullCmd, {
+        emitPr(fullCmd, 'check', {
           repo: forge.repo,
           stack_size: forge.items.length,
           read_only: true,
@@ -229,7 +216,7 @@
       }
 
       if (sub === 'sync') {
-        ctx.setOutput(fullCmd, {
+        emitPr(fullCmd, 'sync', {
           forge: forge.id,
           repo: forge.repo,
           base: repo.branch,
@@ -243,19 +230,12 @@
 
       if (sub === 'status') {
         var statusPr = pr || forge.items[0];
-        ctx.setOutput(fullCmd, {
+        emitPr(fullCmd, 'status', {
           forge: forge.id,
           repo: forge.repo,
           current_branch: repo.branch,
-          active_request: {
-            number: statusPr.number,
-            branch: statusPr.branch,
-            state: statusPr.state,
-            review_state: statusPr.reviewState
-          },
-          open_count: forge.items.filter(function (it) {
-            return it.state !== 'closed' && it.state !== 'merged';
-          }).length
+          active_request: { number: statusPr.number, branch: statusPr.branch, state: statusPr.state, review_state: statusPr.reviewState },
+          open_count: forge.items.filter(function (it) { return it.state !== 'closed' && it.state !== 'merged'; }).length
         });
         ctx.announce('Loaded PR status for ' + forge.repo + '.');
         return;
@@ -267,7 +247,7 @@
       }
 
       if (sub === 'view') {
-        ctx.setOutput(fullCmd, {
+        emitPr(fullCmd, 'view', {
           forge: forge.id,
           repo: forge.repo,
           number: pr.number,
@@ -283,12 +263,7 @@
       }
 
       if (sub === 'checks') {
-        ctx.setOutput(fullCmd, {
-          forge: forge.id,
-          repo: forge.repo,
-          number: pr.number,
-          checks: pr.checks || []
-        });
+        emitPr(fullCmd, 'checks', { forge: forge.id, repo: forge.repo, number: pr.number, checks: pr.checks || [] });
         ctx.announce('Loaded CI checks for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
         return;
       }
@@ -301,7 +276,7 @@
         var visibleComments = unresolvedFlag
           ? allComments.filter(function (c) { return !c.resolved; })
           : allComments;
-        ctx.setOutput(fullCmd, {
+        emitPr(fullCmd, 'comments', {
           forge: forge.id,
           repo: forge.repo,
           number: pr.number,
@@ -309,18 +284,7 @@
           count: visibleComments.length,
           comments: visibleComments
         });
-        ctx.announce(
-          'Loaded ' +
-            visibleComments.length +
-            ' review comment' +
-            (visibleComments.length === 1 ? '' : 's') +
-            ' for ' +
-            forge.itemTerm +
-            ' ' +
-            forge.itemPrefix +
-            pr.number +
-            '.'
-        );
+        ctx.announce('Loaded ' + visibleComments.length + ' review comment' + (visibleComments.length === 1 ? '' : 's') + ' for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
         return;
       }
 
@@ -330,38 +294,22 @@
         var lineArg = readFlagValue(args, '--line');
         if (hasFlag(args, '--approve')) {
           pr.reviewState = 'approved';
-          ctx.setOutput(fullCmd, {
-            forge: forge.id,
-            action: 'approve',
-            number: pr.number,
-            review_state: 'approved',
-            proof_verified: pr.proofVerified
-          });
+          emitPr(fullCmd, 'review', { forge: forge.id, action: 'approve', number: pr.number, review_state: 'approved', proof_verified: pr.proofVerified });
           ctx.renderAllPr();
           ctx.announce('Approved ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
           return;
         }
         if (hasFlag(args, '--request-changes')) {
           pr.reviewState = 'changes_requested';
-          ctx.setOutput(fullCmd, {
-            forge: forge.id,
-            action: 'request_changes',
-            number: pr.number,
-            review_state: 'changes_requested'
-          });
+          emitPr(fullCmd, 'review', { forge: forge.id, action: 'request_changes', number: pr.number, review_state: 'changes_requested' });
           ctx.renderAllPr();
           ctx.announce('Requested changes on ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
           return;
         }
-        var reviewPayload = {
-          forge: forge.id,
-          action: pathArg && lineArg ? 'inline_comment' : 'comment',
-          number: pr.number,
-          body: body
-        };
+        var reviewPayload = { forge: forge.id, action: pathArg && lineArg ? 'inline_comment' : 'comment', number: pr.number, body: body };
         if (pathArg) reviewPayload.path = pathArg;
         if (lineArg) reviewPayload.line = parseInt(lineArg, 10) || lineArg;
-        ctx.setOutput(fullCmd, reviewPayload);
+        emitPr(fullCmd, 'review', reviewPayload);
         ctx.announce('Posted review comment on ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
         return;
       }
@@ -395,7 +343,7 @@
         if (!Array.isArray(replyTarget.replies)) replyTarget.replies = [];
         var trimmedBody = String(replyBody).trim();
         replyTarget.replies.push({ author: 'local-reviewer', body: trimmedBody, timestamp: 'just now' });
-        ctx.setOutput(fullCmd, {
+        emitPr(fullCmd, 'reply', {
           forge: forge.id,
           repo: forge.repo,
           number: pr.number,
@@ -431,7 +379,7 @@
           return;
         }
         resTarget.resolved = !undoResolve;
-        ctx.setOutput(fullCmd, {
+        emitPr(fullCmd, 'resolve-thread', {
           forge: forge.id,
           repo: forge.repo,
           number: pr.number,
@@ -448,7 +396,7 @@
       if (sub === 'merge') {
         var mergeTrust = evaluatePrProofTrust(pr);
         if (mergeTrust.refused) {
-          ctx.setOutput(fullCmd, {
+          emitPr(fullCmd, 'merge', {
             forge: forge.id,
             action: 'merge_refused',
             number: pr.number,
@@ -460,7 +408,7 @@
           ctx.announce('Merge blocked for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + ': proof signer ' + mergeTrust.stateWord + '.');
           return;
         }
-        ctx.setOutput(fullCmd, {
+        emitPr(fullCmd, 'merge', {
           forge: forge.id,
           action: 'merge_dry_run',
           number: pr.number,
@@ -473,14 +421,7 @@
       }
 
       if (sub === 'checkout') {
-        ctx.setOutput(fullCmd, {
-          forge: forge.id,
-          repo: forge.repo,
-          number: pr.number,
-          branch: pr.branch,
-          dry_run: true,
-          colocated_sync: 'planned'
-        });
+        emitPr(fullCmd, 'checkout', { forge: forge.id, repo: forge.repo, number: pr.number, branch: pr.branch, dry_run: true, colocated_sync: 'planned' });
         ctx.announce('Previewed checkout for ' + pr.branch + '.');
         return;
       }
@@ -488,12 +429,7 @@
       if (sub === 'edit') {
         var nextTitle = readFlagValue(args, '--title');
         if (nextTitle) pr.title = nextTitle;
-        ctx.setOutput(fullCmd, {
-          forge: forge.id,
-          number: pr.number,
-          title: pr.title,
-          dry_run: true
-        });
+        emitPr(fullCmd, 'edit', { forge: forge.id, number: pr.number, title: pr.title, dry_run: true });
         ctx.renderAllPr();
         ctx.announce('Updated title for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
         return;
@@ -501,13 +437,7 @@
 
       if (sub === 'close' || sub === 'reopen') {
         pr.state = sub === 'reopen' ? (pr.draft ? 'draft' : 'open') : 'closed';
-        ctx.setOutput(fullCmd, {
-          forge: forge.id,
-          action: sub,
-          number: pr.number,
-          state: pr.state,
-          dry_run: true
-        });
+        emitPr(fullCmd, sub, { forge: forge.id, action: sub, number: pr.number, state: pr.state, dry_run: true });
         ctx.renderAllPr();
         ctx.announce((sub === 'reopen' ? 'Reopened ' : 'Closed ') + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
         return;
@@ -519,22 +449,9 @@
         pr.state = toDraft ? 'draft' : 'open';
         pr.stackKind = toDraft ? 'draft' : 'secondary';
         pr.stackLabel = toDraft ? 'Draft' : 'Ready';
-        ctx.setOutput(fullCmd, {
-          forge: forge.id,
-          action: toDraft ? 'convert_to_draft' : 'mark_ready',
-          number: pr.number,
-          draft: pr.draft,
-          dry_run: true
-        });
+        emitPr(fullCmd, 'ready', { forge: forge.id, action: toDraft ? 'convert_to_draft' : 'mark_ready', number: pr.number, draft: pr.draft, dry_run: true });
         ctx.renderAllPr();
-        ctx.announce(
-          (toDraft ? 'Converted to draft: ' : 'Marked ready: ') +
-            forge.itemTerm +
-            ' ' +
-            forge.itemPrefix +
-            pr.number +
-            '.'
-        );
+        ctx.announce((toDraft ? 'Converted to draft: ' : 'Marked ready: ') + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
         return;
       }
 
