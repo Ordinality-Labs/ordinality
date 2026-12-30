@@ -15,12 +15,12 @@ use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 #[test]
 fn proof_warrant_resolves_prefixes_latest_and_rejects_ambiguous_or_missing_runs() {
     let ord = OrdHarness::shared("ctx-warrant-prefixes");
-    let init = ord.run(["init", "--no-git"]);
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
     fs::write(ord.work().join("note.txt"), b"warrant payload\n").unwrap();
 
     // 1. Missing active run: both omitted --run and --latest fail with an `ord agent list` hint.
-    let no_run = ord.run(["proof", "warrant", "--output", "none.acw"]);
+    let no_run = ord.run_in_process(["proof", "warrant", "--output", "none.acw"]);
     assert_eq!(no_run.status.code(), Some(1), "{}", stderr(&no_run));
     assert!(
         stderr(&no_run).contains("ord agent list"),
@@ -28,7 +28,7 @@ fn proof_warrant_resolves_prefixes_latest_and_rejects_ambiguous_or_missing_runs(
         stderr(&no_run)
     );
 
-    let no_latest = ord.run([
+    let no_latest = ord.run_in_process([
         "proof",
         "warrant",
         "--latest",
@@ -43,7 +43,7 @@ fn proof_warrant_resolves_prefixes_latest_and_rejects_ambiguous_or_missing_runs(
     );
 
     // 2. --run and --latest conflict at CLI parse time (exit 2).
-    let conflict = ord.run([
+    let conflict = ord.run_in_process([
         "proof",
         "warrant",
         "--run",
@@ -86,7 +86,7 @@ fn proof_warrant_resolves_prefixes_latest_and_rejects_ambiguous_or_missing_runs(
 
     // 3. Omitted --run selects the single open run.
     let single_path = ord.work().join("single.acw");
-    let single_out = ord.run(["proof", "warrant", "--output", "single.acw", "--json"]);
+    let single_out = ord.run_in_process(["proof", "warrant", "--output", "single.acw", "--json"]);
     assert_eq!(
         single_out.status.code(),
         Some(0),
@@ -104,7 +104,7 @@ fn proof_warrant_resolves_prefixes_latest_and_rejects_ambiguous_or_missing_runs(
 
     // 4. 8-character hex prefix resolves run_a cleanly.
     let prefix_a_path = ord.work().join("prefix-a.acw");
-    let prefix_a = ord.run([
+    let prefix_a = ord.run_in_process([
         "proof",
         "warrant",
         "--run",
@@ -150,12 +150,12 @@ fn proof_warrant_resolves_prefixes_latest_and_rejects_ambiguous_or_missing_runs(
     }
 
     // 5. Ambiguous prefix (`aabb`) is rejected with a clear error.
-    let ambig = ord.run(["proof", "warrant", "--run", "aabb", "--output", "ambig.acw"]);
+    let ambig = ord.run_in_process(["proof", "warrant", "--run", "aabb", "--output", "ambig.acw"]);
     assert_eq!(ambig.status.code(), Some(1), "{}", stderr(&ambig));
     assert!(stderr(&ambig).contains("ambiguous"), "{}", stderr(&ambig));
 
     // 6. Omitted --run with multiple open runs fails and hints `ord agent list`.
-    let multi = ord.run(["proof", "warrant", "--output", "multi.acw"]);
+    let multi = ord.run_in_process(["proof", "warrant", "--output", "multi.acw"]);
     assert_eq!(multi.status.code(), Some(1), "{}", stderr(&multi));
     assert!(
         stderr(&multi).contains("ord agent list"),
@@ -165,7 +165,7 @@ fn proof_warrant_resolves_prefixes_latest_and_rejects_ambiguous_or_missing_runs(
 
     // 7. --latest selects the newest open run (`run_b`).
     let latest_path = ord.work().join("latest.acw");
-    let latest_out = ord.run([
+    let latest_out = ord.run_in_process([
         "proof",
         "warrant",
         "--latest",
@@ -190,7 +190,7 @@ fn proof_warrant_resolves_prefixes_latest_and_rejects_ambiguous_or_missing_runs(
 
     // 8. Unambiguous 8-character prefix for run_b succeeds.
     let prefix_b_path = ord.work().join("prefix-b.acw");
-    let prefix_b = ord.run([
+    let prefix_b = ord.run_in_process([
         "proof",
         "warrant",
         "--run",

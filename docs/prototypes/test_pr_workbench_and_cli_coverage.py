@@ -44,6 +44,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         self.assertIn("stash", cov["covered"])
         self.assertIn("shelve", cov["covered"])
         self.assertNotIn("sparse", cov["covered"])
+        self.assertIn("sparse", cov["subcommand_covered"]["git"])
         self.assertIn("bisect", cov["covered"])
         self.assertIn("workspace", cov["covered"])
         self.assertIn("branch", cov["covered"])
@@ -777,8 +778,8 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 self.assertIn(".ord/proofs/pcc_2203c9e1.ocp", help_out)
                 for token in [
                     "ord stash",
-                    "ord shelve",
-                    "ord git sparse",
+                    "ord shelve show wip-hunks",
+                    "ord git sparse list",
                     "ord bisect",
                     "ord workspace",
                     "ord pr",
