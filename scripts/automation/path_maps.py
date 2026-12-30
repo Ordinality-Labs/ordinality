@@ -463,6 +463,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/ci_scope_workflow_actions_test.py": ("test_ci_scope_workflow_contracts",),
     "scripts/automation/githooks_binary_replay_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/githooks_parallel_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
+    "scripts/automation/githooks_posix_shim_test.py": ("test_githooks_launcher_env",),
     "scripts/automation/githooks_signal_test_support.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/githooks_rustfmt_test.py": ("test_githooks_pre_commit",),
     "scripts/automation/githooks_visual_tools_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
