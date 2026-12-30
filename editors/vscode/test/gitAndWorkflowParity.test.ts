@@ -43,7 +43,7 @@ test("package.json contributes Git sync, history/clean, and agent commands", () 
   const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as {
     contributes: {
       commands: Array<{ command: string }>;
-      menus: { "scm/title": Array<{ command: string }> };
+      menus: { "scm/title": Array<{ command: string; group?: string }> };
     };
   };
   const cmdIds = new Set(pkg.contributes.commands.map((c) => c.command));
@@ -69,15 +69,35 @@ test("package.json contributes Git sync, history/clean, and agent commands", () 
   assert.ok(scmTitleCmds.has("ordinality.gitSync"));
   assert.ok(scmTitleCmds.has("ordinality.gitPull"));
   assert.ok(scmTitleCmds.has("ordinality.gitPush"));
+
+  const undoMenu = pkg.contributes.menus["scm/title"].find(
+    (m) => m.command === "ordinality.undo"
+  );
+  const redoMenu = pkg.contributes.menus["scm/title"].find(
+    (m) => m.command === "ordinality.redo"
+  );
+  assert.ok(
+    undoMenu?.group?.startsWith("navigation"),
+    `expected ordinality.undo in scm/title navigation group, got ${undoMenu?.group}`
+  );
+  assert.ok(
+    redoMenu?.group?.startsWith("navigation"),
+    `expected ordinality.redo in scm/title navigation group, got ${redoMenu?.group}`
+  );
 });
 
-test("OrdinalityScmProvider statusBarCommands includes Git Sync action", async () => {
+test("OrdinalityScmProvider statusBarCommands includes Git Sync and toggles conflict indicator", async () => {
   const createdScm = {
     quickDiffProvider: undefined as unknown,
     inputBox: { placeholder: "", value: "" },
     acceptInputCommand: undefined as unknown,
     count: 0,
-    statusBarCommands: [] as Array<{ command: string; title: string }>,
+    statusBarCommands: [] as Array<{
+      command: string;
+      title: string;
+      tooltip?: string;
+      arguments?: unknown[];
+    }>,
     createResourceGroup: () => ({
       hideWhenEmpty: false,
       resourceStates: [],
@@ -101,12 +121,14 @@ test("OrdinalityScmProvider statusBarCommands includes Git Sync action", async (
     },
     ThemeIcon: class {},
   } as unknown as typeof vscode;
+  let currentConflicts: Array<{ path: string; kind: string }> = [];
+  let clientAvailable = true;
   const fakeClient = {
     status: async () => ({
       working_copy: "abcdef1234567890",
       working_copy_prefix: "abcdef12",
       changes: [],
-      conflicts: [],
+      conflicts: currentConflicts,
       git: { status: "colocated", head: { state: "branch", branch: "main" } },
       warnings: [],
     }),
@@ -136,13 +158,49 @@ test("OrdinalityScmProvider statusBarCommands includes Git Sync action", async (
       fakeVscode,
       "/tmp/repo",
       "repo",
-      () => fakeClient
+      () => (clientAvailable ? fakeClient : undefined)
     );
     await provider.refresh();
     assert.deepEqual(
       createdScm.statusBarCommands.map((c) => c.command),
       ["ordinality.switch", "ordinality.gitSync"]
     );
+
+    // Conflicts present -> appends repo-scoped conflict resolution status bar item
+    currentConflicts = [{ path: "conflict.txt", kind: "content" }];
+    await provider.refresh();
+    assert.deepEqual(
+      createdScm.statusBarCommands.map((c) => c.command),
+      ["ordinality.switch", "ordinality.gitSync", "ordinality.resolveConflict"]
+    );
+    assert.match(createdScm.statusBarCommands[2].title, /1 Conflict\b/);
+    assert.deepEqual(createdScm.statusBarCommands[2].arguments, [
+      undefined,
+      undefined,
+      "/tmp/repo",
+    ]);
+
+    // Multiple conflicts -> plural label
+    currentConflicts = [
+      { path: "a.txt", kind: "content" },
+      { path: "b.txt", kind: "content" },
+    ];
+    await provider.refresh();
+    assert.match(createdScm.statusBarCommands[2].title, /2 Conflicts\b/);
+
+    // Conflicts cleared -> removes third status bar item
+    currentConflicts = [];
+    await provider.refresh();
+    assert.deepEqual(
+      createdScm.statusBarCommands.map((c) => c.command),
+      ["ordinality.switch", "ordinality.gitSync"]
+    );
+
+    // Unavailable client -> resets statusBarCommands
+    clientAvailable = false;
+    await provider.refresh();
+    assert.deepEqual(createdScm.statusBarCommands, []);
+
     provider.dispose();
   } finally {
     modAny._load = origLoad;
