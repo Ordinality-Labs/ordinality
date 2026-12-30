@@ -1,6 +1,12 @@
 // build.mjs passes the gzip-compressed data map into createHandler(data).
 const redirects = {
-  '/Home.html': '/workbench/#working-copy', '/HowItWorks.html': '/how-it-works/', '/TryIt.html': '/try/'
+  '/Home.html': '/workbench/#working-copy',
+  '/HowItWorks.html': '/how-it-works/',
+  '/TryIt.html': '/try/',
+  '/workbench/index.html': '/workbench/',
+  '/workbench/Home.html': '/workbench/#working-copy',
+  '/workbench/HowItWorks.html': '/how-it-works/',
+  '/workbench/TryIt.html': '/try/'
 };
 
 function withSearch(target, search) {
@@ -26,9 +32,8 @@ export function createHandler(data) {
         return new Response(null, { status: 308, headers });
       }
       const head = request.method === 'HEAD';
-      const assetKey = pathname === '/workbench/index.html' ? '/workbench/' : pathname;
-      const found = assetKey !== '/404.html' && Object.hasOwn(data, assetKey);
-      const [type, payload] = found ? data[assetKey] : data['/404.html'];
+      const found = pathname !== '/404.html' && Object.hasOwn(data, pathname);
+      const [type, payload] = found ? data[pathname] : data['/404.html'];
       headers.set('Content-Type', type);
       headers.set('Cache-Control', 'no-cache');
       const body = head ? null : new Response(Uint8Array.from(atob(payload), ch => ch.charCodeAt(0)))
