@@ -439,117 +439,119 @@ if (byId('commands')) {
     init: {
       status: 'clean · Git-colocated',
       diff: 'Initialized Git-colocated repository in .ord/ beside .git/\nWorking copy: clean (0 modified, 0 conflicted)\nHEAD: rev_4091 (composite ML-DSA-87 + ECDSA P-384)',
-      json: { schema_version: 'ordinality.cli.v1', command: 'init', ok: true, result: { repo_root: '.ord', colocated_git: true, signature_profile: 'composite-mldsa87-p384' } }
+      json: { schema: 'ordinality.cli.v1', command: 'init', ok: true, data: { repo_root: '.ord', colocated_git: true, signature_profile: 'composite-mldsa87-p384' } }
     },
     'init-no-git': {
       status: 'clean · standalone',
       diff: 'Initialized standalone repository in .ord/\nWorking copy: clean (0 modified, 0 conflicted)\nHEAD: rev_4091 (composite ML-DSA-87 + ECDSA P-384)',
-      json: { schema_version: 'ordinality.cli.v1', command: 'init', ok: true, result: { repo_root: '.ord', colocated_git: false, signature_profile: 'composite-mldsa87-p384' } }
+      json: { schema: 'ordinality.cli.v1', command: 'init', ok: true, data: { repo_root: '.ord', colocated_git: false, signature_profile: 'composite-mldsa87-p384' } }
     },
     status: {
       status: '2 modified · rev_4092',
       diff: 'On branch main (HEAD rev_4092)\n M charts/Sales.tsx   (+1 -1, run 8f2a)\n A toolbar/Export.tsx (+24 -0, human)\n\n@@ -14,3 +14,3 @@ export function SalesChart()\n-  return <BarChart data={monthlySales} />;\n+  return <LineChart data={monthlySales} />;',
-      json: { schema_version: 'ordinality.cli.v1', command: 'status', ok: true, result: { head: 'rev_4092', modified: ['charts/Sales.tsx'], added: ['toolbar/Export.tsx'], conflicted: [] } }
+      json: { schema: 'ordinality.cli.v1', command: 'status', ok: true, data: { head: 'rev_4092', modified: ['charts/Sales.tsx'], added: ['toolbar/Export.tsx'], conflicted: [] } }
     },
     save: {
       status: 'saved · rev_4093',
       diff: 'Recorded signed revision rev_4093 ("Add CSV export")\n  A toolbar/Export.tsx (+24 -0)\nSigner: device-key-01 (ML-DSA-87 + ECDSA P-384)',
-      json: { schema_version: 'ordinality.cli.v1', command: 'save', ok: true, result: { revision: 'rev_4093', message: 'Add CSV export', paths: ['toolbar/Export.tsx'], signed: true } }
+      json: { schema: 'ordinality.cli.v1', command: 'save', ok: true, data: { revision: 'rev_4093', message: 'Add CSV export', paths: ['toolbar/Export.tsx'], signed: true } }
     },
     restore: {
       status: 'read-only · help',
-      diff: 'Usage: ord restore [--from <rev>] [--dry-run] <path>...\nPreview or restore working-copy files from a signed revision without losing history.',
-      json: { schema_version: 'ordinality.cli.v1', command: 'restore', ok: true, result: { dry_run_supported: true, default_source: 'HEAD' } }
+      diff: 'Usage: ord restore [--from <rev>] [--force] [--dry-run] [--patch] [path]...\nPreview or restore working-copy files from a signed revision (default --from @-) without losing history.',
+      json: { schema: 'ordinality.cli.v1', command: 'restore', ok: true, data: { dry_run_supported: true, default_source: '@-' } }
     },
     log: {
       status: '3 revisions · signed',
       diff: 'rev_4093  You          Add CSV export         (toolbar/Export.tsx)\nrev_4092  Agent [8f2a] Try line chart         (charts/Sales.tsx)\nrev_4091  You          Save dashboard         (charts/Sales.tsx)',
-      json: { schema_version: 'ordinality.cli.v1', command: 'log', ok: true, result: { revisions: ['rev_4093', 'rev_4092', 'rev_4091'], total: 3 } }
+      json: { schema: 'ordinality.cli.v1', command: 'log', ok: true, data: { revisions: ['rev_4093', 'rev_4092', 'rev_4091'], total: 3 } }
     },
     who: {
       status: '2 signers · Sales.tsx',
       diff: 'charts/Sales.tsx\n  rev_4092  agent-runner-04  run 8f2a  ✓ composite sig\n  rev_4091  device-key-01    human     ✓ composite sig',
-      json: { schema_version: 'ordinality.cli.v1', command: 'who', ok: true, result: { path: 'charts/Sales.tsx', signers: [{ rev: 'rev_4092', run: '8f2a', verified: true }, { rev: 'rev_4091', actor: 'human', verified: true }] } }
+      json: { schema: 'ordinality.cli.v1', command: 'who', ok: true, data: { path: 'charts/Sales.tsx', signers: [{ rev: 'rev_4092', run: '8f2a', verified: true }, { rev: 'rev_4091', actor: 'human', verified: true }] } }
     },
     verify: {
       status: '3/3 intact · offline',
       diff: 'Checked 3 signed revisions and 3 SHA-384 tree digests offline.\nAll signatures valid under local trust store.',
-      json: { schema_version: 'ordinality.cli.v1', command: 'verify', ok: true, result: { checked_revisions: 3, invalid: 0, mode: 'offline' } }
+      json: { schema: 'ordinality.cli.v1', command: 'verify', ok: true, data: { checked_revisions: 3, invalid: 0, mode: 'offline' } }
     },
     agent: {
       status: 'run 8f2a · scoped',
       diff: 'Started delegated run 8f2a (agent-runner-04, scope: src/**)\nCaptured working-copy edit:\n  M charts/Sales.tsx (+1 -1)',
-      json: { schema_version: 'ordinality.cli.v1', command: 'agent', ok: true, result: { run_id: '8f2a', actor: 'agent-runner-04', scope: ['src/**'], touched_paths: ['charts/Sales.tsx'] } }
+      json: null,
+      jsonNotice: 'Plain-text output only: `ord agent` does not support `--json`.\nUse `ord agent list --json` or `ord agent show <run-id> --json` for machine-readable output.'
     },
     'agent-list': {
       status: '1 recorded run',
       diff: 'RUN ID  STATUS  ACTOR            PATHS\n8f2a    ended   agent-runner-04  charts/Sales.tsx',
-      json: { schema_version: 'ordinality.cli.v1', command: 'agent list', ok: true, result: { runs: [{ id: '8f2a', status: 'ended', paths: ['charts/Sales.tsx'] }] } }
+      json: { schema: 'ordinality.cli.v1', command: 'agent list', ok: true, data: { runs: [{ id: '8f2a', status: 'ended', paths: ['charts/Sales.tsx'] }] } }
     },
     'agent-show': {
       status: 'run 8f2a · 1 file',
       diff: 'Run 8f2a (agent-runner-04)\n  M charts/Sales.tsx (+1 -1)\nWarrant: allowed.acw (scope: charts/Sales.tsx)',
-      json: { schema_version: 'ordinality.cli.v1', command: 'agent show', ok: true, result: { run_id: '8f2a', scope: ['charts/Sales.tsx'], files_changed: 1 } }
+      json: { schema: 'ordinality.cli.v1', command: 'agent show', ok: true, data: { run_id: '8f2a', scope: ['charts/Sales.tsx'], files_changed: 1 } }
     },
     undo: {
       status: 'dry-run · 1 revert',
       diff: 'Selective undo plan for run 8f2a (dry-run):\n  Reverts:   charts/Sales.tsx (LineChart -> BarChart)\n  Preserves: toolbar/Export.tsx (human rev_4093)',
-      json: { schema_version: 'ordinality.cli.v1', command: 'undo', ok: true, result: { dry_run: true, run_id: '8f2a', reverts: ['charts/Sales.tsx'], preserves: ['toolbar/Export.tsx'] } }
+      json: { schema: 'ordinality.cli.v1', command: 'undo', ok: true, data: { dry_run: true, run_id: '8f2a', reverts: ['charts/Sales.tsx'], preserves: ['toolbar/Export.tsx'] } }
     },
     resolve: {
       status: '1 conflict · token.rs',
       diff: 'Conflicted paths:\n  src/auth/token.rs  (2 hunks: Ours #4092 vs Theirs run 8f2a)\nRun `ord resolve --show src/auth/token.rs` or open Conflict Resolver.',
-      json: { schema_version: 'ordinality.cli.v1', command: 'resolve', ok: true, result: { conflicted_paths: [{ path: 'src/auth/token.rs', hunks: 2 }] } }
+      json: { schema: 'ordinality.cli.v1', command: 'resolve', ok: true, data: { conflicted_paths: [{ path: 'src/auth/token.rs', hunks: 2 }] } }
     },
     'proof-verify': {
       status: 'accepted · OK',
       diff: 'Offline verification of change.ocp:\n  Allowed: charts/Sales.tsx\n  Changed: charts/Sales.tsx\n  Result:  ✓ Verified (ML-DSA-87 + ECDSA P-384, SHA-384 PASS)',
-      json: { schema_version: 'ordinality.cli.v1', command: 'proof verify', ok: true, result: { accepted: true, code: 'OK', bundle: 'change.ocp', scope_match: true } }
+      json: { schema: 'ordinality.cli.v1', command: 'proof verify', ok: true, data: { accepted: true, code: 'OK', bundle: 'change.ocp', scope_match: true } }
     },
     'proof-warrant': {
       status: 'warrant · allowed.acw',
-      diff: 'Usage: ord proof warrant --run <full-run-id> --allow <glob> --out allowed.acw\nIssues a device-signed capability warrant scoping an agent run.',
-      json: { schema_version: 'ordinality.cli.v1', command: 'proof warrant', ok: true, result: { output: 'allowed.acw', scope_globs: ['charts/Sales.tsx'] } }
+      diff: 'Usage: ord proof warrant (--run <RUN_ID> | --latest) --output <PATH>\nIssues a device-signed .acw capability warrant authorizing an agent run.',
+      json: { schema: 'ordinality.cli.v1', command: 'proof warrant', ok: true, data: { output: 'allowed.acw', run_id: '8f2a', scope_globs: ['charts/Sales.tsx'] } }
     },
     'proof-create': {
       status: 'created · change.ocp',
       diff: 'Composed portable proof bundle change.ocp from run 8f2a + allowed.acw\n  SHA-384 tree digest attached · offline-verifiable',
-      json: { schema_version: 'ordinality.cli.v1', command: 'proof create', ok: true, result: { bundle: 'change.ocp', run_id: '8f2a', warrant: 'allowed.acw' } }
+      json: { schema: 'ordinality.cli.v1', command: 'proof create', ok: true, data: { bundle: 'change.ocp', run_id: '8f2a', warrant: 'allowed.acw' } }
     },
     'proof-show': {
       status: 'bundle · pcc_8f2a9c41',
       diff: 'Bundle: pcc_8f2a9c41 (change.ocp)\n  Signer: agent-runner-04\n  Scope:  charts/Sales.tsx\n  Parent: 4a91e0c..8f2a',
-      json: { schema_version: 'ordinality.cli.v1', command: 'proof show', ok: true, result: { bundle_id: 'pcc_8f2a9c41', signer: 'agent-runner-04', allowed: ['charts/Sales.tsx'] } }
+      json: { schema: 'ordinality.cli.v1', command: 'proof show', ok: true, data: { bundle_id: 'pcc_8f2a9c41', signer: 'agent-runner-04', allowed: ['charts/Sales.tsx'] } }
     },
     'proof-protect': {
       status: 'read-only · help',
-      diff: 'Usage: ord proof protect --bundle change.ocp --out protected.ocp\nWraps local proof evidence for policy-checked sharing.',
-      json: { schema_version: 'ordinality.cli.v1', command: 'proof protect', ok: true, result: { local_only: true, requires_bundle: true } }
+      diff: 'Usage: ord proof protect <PROOF> --descriptor <PATH> --reconciliation <PATH> --evaluation-time <MS> --trust-anchors <PATH> --output <PATH>\nComposes an offline protected v2 proof from local witness evidence.',
+      json: null,
+      jsonNotice: 'Plain-text output only: `ord proof protect` does not support `--json`.\nVerify the resulting bundle with `ord proof verify <bundle> --trust-anchors <path> --json`.'
     },
     config: {
       status: 'local · .ord/config',
-      diff: 'signature.profile = composite-mldsa87-p384\ngit.colocated     = true\nnetwork.enabled   = false',
-      json: { schema_version: 'ordinality.cli.v1', command: 'config list', ok: true, result: { 'signature.profile': 'composite-mldsa87-p384', 'git.colocated': true, 'network.enabled': false } }
+      diff: 'format                  = 1\nhash                    = sha384\nprofile                 = default\ngit_provenance_trailers = false',
+      json: { schema: 'ordinality.cli.v1', command: 'config list', ok: true, data: { format: 1, hash: 'sha384', profile: 'default', git_provenance_trailers: false } }
     },
     version: {
-      status: '0.1.0 preview',
-      diff: 'Ordinality 0.1.0 (early developer preview)\nLocal-first CLI · draft unfrozen formats · no daemon',
-      json: { schema_version: 'ordinality.cli.v1', command: 'version', ok: true, result: { product: 'Ordinality', version: '0.1.0-preview', formats_frozen: false } }
+      status: 'ord 0.1.0',
+      diff: 'ord 0.1.0 (dev, Ordinality)\nLocal-first CLI · early developer preview · draft unfrozen formats · no daemon',
+      json: { schema: 'ordinality.cli.v1', command: 'version', ok: true, data: { product: 'Ordinality', binary: 'ord', version: '0.1.0', package: 'pqvcs-cli', commit: 'dev' } }
     },
     'git-colocate': {
       status: '.ord <-> .git linked',
-      diff: 'Colocated .ord/ with existing .git/ repository.\nTracked refs/ord/heads/main <-> refs/heads/main',
-      json: { schema_version: 'ordinality.cli.v1', command: 'git colocate', ok: true, result: { colocated: true, ord_ref: 'refs/ord/heads/main', git_ref: 'refs/heads/main' } }
+      diff: 'Colocated .ord/ with existing .git/ repository.\nTracked refs/heads/main (divergent imports park under refs/ord/parked/<branch>/<n>)',
+      json: { schema: 'ordinality.cli.v1', command: 'git colocate', ok: true, data: { colocated: true, tracked_refs: ['refs/heads/main'] } }
     },
     'git-sync': {
       status: 'synced · 0 drift',
-      diff: 'Synced .ord/ <-> .git/ on local machine.\n  refs/ord/heads/main -> refs/heads/main (fast-forward)\n  Uncommitted drift: 0 files',
-      json: { schema_version: 'ordinality.cli.v1', command: 'git sync', ok: true, result: { synced_refs: 1, uncommitted_drift: 0 } }
+      diff: 'Synced .ord/ <-> .git/ on local machine.\n  refs/heads/main (fast-forward)\n  Parked refs: 0 · Uncommitted drift: 0 files',
+      json: { schema: 'ordinality.cli.v1', command: 'git sync', ok: true, data: { synced_refs: 1, parked_refs: [], uncommitted_drift: 0 } }
     },
     'git-mapping': {
       status: '2 mapped refs',
-      diff: 'ORD REF               GIT REF          STATE\nrefs/ord/heads/main   refs/heads/main  synced\nrefs/ord/runs/8f2a    HEAD~1           ephemeral',
-      json: { schema_version: 'ordinality.cli.v1', command: 'git mapping', ok: true, result: { mappings: [{ ord_ref: 'refs/ord/heads/main', git_ref: 'refs/heads/main', state: 'synced' }] } }
+      diff: 'GIT REF                 ORD REVISION  STATE\nrefs/heads/main         rev_4093      synced\nrefs/ord/parked/main/1  rev_4092      parked',
+      json: { schema: 'ordinality.cli.v1', command: 'git mapping', ok: true, data: { mappings: [{ git_ref: 'refs/heads/main', revision: 'rev_4093', state: 'synced' }, { git_ref: 'refs/ord/parked/main/1', revision: 'rev_4092', state: 'parked' }] } }
     }
   };
 
@@ -571,8 +573,19 @@ if (byId('commands')) {
     const fx = cliFixtures[button.dataset.cmd] || cliFixtures.status;
     if (statusPill) statusPill.textContent = fx.status;
     if (diffOutput) diffOutput.textContent = fx.diff;
-    if (jsonOutput) jsonOutput.textContent = JSON.stringify(fx.json, null, 2);
-    if (jsonPill) jsonPill.textContent = runCounter > 0 ? `ok: true · run #${runCounter}` : 'ok: true';
+    if (fx.json != null) {
+      if (jsonOutput) jsonOutput.textContent = JSON.stringify(fx.json, null, 2);
+      if (jsonPill) {
+        jsonPill.textContent = runCounter > 0 ? `ok: true · run #${runCounter}` : 'ok: true';
+        jsonPill.classList.add('is-ok');
+      }
+    } else {
+      if (jsonOutput) jsonOutput.textContent = fx.jsonNotice || 'Plain-text output only: `--json` is not supported for this command.';
+      if (jsonPill) {
+        jsonPill.textContent = runCounter > 0 ? `no --json · run #${runCounter}` : 'no --json';
+        jsonPill.classList.remove('is-ok');
+      }
+    }
   }
 
   const choose = selector('.commands', (_, button) => {
