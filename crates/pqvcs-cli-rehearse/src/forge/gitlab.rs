@@ -1,6 +1,6 @@
 //! GitLab forge adapter backed by the `glab` CLI (`ORD_GLAB`).
 
-use std::process::{Command, Stdio};
+use std::path::Path;
 
 use crate::error::CliError;
 use crate::forge::github::extract_trailing_number;
@@ -29,30 +29,17 @@ pub(crate) struct GitLabAdapter;
 
 impl GitLabAdapter {
     fn run(&self, args: &[String]) -> Result<String, CliError> {
-        let exe = crate::env::var_os(GLAB_ENV).unwrap_or_else(|| "glab".into());
-        let mut command = Command::new(exe);
-        command
-            .args(args)
-            .env("GLAB_NO_PROMPT", "1")
-            .env("NO_PROMPT", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        crate::env::apply_to_command(&mut command);
-        let output = command.output().map_err(|error| {
-            CliError::Forge(format!(
-                "glab could not be started: {}",
-                crate::display::escape(error.to_string().as_bytes())
-            ))
-        })?;
-        if !output.status.success() {
-            return Err(crate::forge::format_forge_command_failure(
-                "glab",
-                output.status,
-                &output.stderr,
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        self.run_in_dir(args, None)
+    }
+
+    fn run_in_dir(&self, args: &[String], working_dir: Option<&Path>) -> Result<String, CliError> {
+        crate::forge::exec::run_forge_cli(
+            GLAB_ENV,
+            "glab",
+            args,
+            &[("GLAB_NO_PROMPT", "1"), ("NO_PROMPT", "1")],
+            working_dir,
+        )
     }
 }
 
@@ -140,11 +127,16 @@ impl ForgeAdapter for GitLabAdapter {
         self.run(&args)
     }
 
-    fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError> {
+    fn checkout(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        working_dir: Option<&Path>,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(number)?;
         let args = build_checkout_args(target, number);
-        let _ = self.run(&args)?;
+        let _ = self.run_in_dir(&args, working_dir)?;
         Ok(())
     }
 
