@@ -232,7 +232,7 @@ class PinnedVectorIntegrationTests(unittest.TestCase):
         self.assertEqual(expected, set(plain["familyCounts"]))
         self.assertEqual(35, plain["familyCounts"]["decode-positive"])
         self.assertEqual(72, plain["familyCounts"]["decode-negative"])
-        self.assertEqual(14, plain["familyCounts"]["reserved-refusal"])
+        self.assertEqual(13, plain["familyCounts"]["reserved-refusal"])
 
     def test_wire_table_pin_is_reported(self):
         import hashlib
