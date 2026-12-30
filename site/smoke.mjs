@@ -205,16 +205,39 @@ for (const [path, expectedType] of expectedRoutes) {
     assertNoLegacyInternalLinks(html, path);
     if (path === '/') homeHtml = html;
     if (path === '/workbench/') workbenchHtml = html;
-    if (path !== '/workbench/') {
-      assert.ok(
-        html.includes(`<link rel="canonical" href="${origin}${path}">`),
-        `GET ${path}: missing canonical link`
-      );
-    }
+    assert.ok(
+      html.includes(`<link rel="canonical" href="${origin}${path}">`),
+      `GET ${path}: missing canonical link`
+    );
+    assert.ok(
+      html.includes(`<meta property="og:url" content="${origin}${path}">`),
+      `GET ${path}: missing og:url`
+    );
     assert.ok(
       !html.includes('<meta name="robots" content="noindex">'),
       `GET ${path}: unexpected noindex robots meta tag`
     );
+    if (path === '/workbench/') {
+      for (const expectedTag of [
+        '<meta name="description" content="',
+        '<meta property="og:type" content="website">',
+        '<meta property="og:site_name" content="Ordinality">',
+        '<meta property="og:title" content="',
+        '<meta property="og:description" content="',
+        'href="/workbench/"',
+        'href="/workbench/#action-log"',
+        'href="/workbench/#working-copy"',
+      ]) {
+        assert.ok(html.includes(expectedTag), `GET /workbench/: missing ${expectedTag}`);
+      }
+      assert.match(
+        html,
+        new RegExp(`<meta property="og:image" content="${origin}/assets/social\\.[0-9a-f]{16}\\.jpg">`),
+        'GET /workbench/: missing fingerprinted og:image'
+      );
+      assert.ok(!html.includes('href="index.html"'), 'GET /workbench/: unrewritten href="index.html" found');
+      assert.ok(!html.includes('href="index.html#'), 'GET /workbench/: unrewritten href="index.html# found');
+    }
   }
 
   const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }));
@@ -373,35 +396,23 @@ const expectedRedirects = [
 ];
 
 for (const [fromPath, expectedLocation] of expectedRedirects) {
-  const res = await worker.fetch(new Request(`${origin}${fromPath}`, { method: 'GET' }));
-  assert.equal(res.status, 308, `GET ${fromPath}: expected 308 redirect`);
-  assertSecurityHeaders(res, `GET ${fromPath}`);
-  assert.equal(
-    res.headers.get('Location'),
-    expectedLocation,
-    `GET ${fromPath}: unexpected Location`
-  );
-  assert.equal(
-    res.headers.get('Cache-Control'),
-    'public, max-age=3600',
-    `GET ${fromPath}: expected Cache-Control: public, max-age=3600`
-  );
-
-  const headRes = await worker.fetch(new Request(`${origin}${fromPath}`, { method: 'HEAD' }));
-  assert.equal(headRes.status, 308, `HEAD ${fromPath}: expected 308 redirect`);
-  assertSecurityHeaders(headRes, `HEAD ${fromPath}`);
-  assert.equal(
-    headRes.headers.get('Location'),
-    expectedLocation,
-    `HEAD ${fromPath}: unexpected Location`
-  );
-  assert.equal(
-    headRes.headers.get('Cache-Control'),
-    'public, max-age=3600',
-    `HEAD ${fromPath}: expected Cache-Control: public, max-age=3600`
-  );
-  const headBytes = new Uint8Array(await headRes.arrayBuffer());
-  assert.equal(headBytes.byteLength, 0, `HEAD ${fromPath}: expected empty body`);
+  for (const method of ['GET', 'HEAD']) {
+    const res = await worker.fetch(new Request(`${origin}${fromPath}`, { method }));
+    assert.equal(res.status, 308, `${method} ${fromPath}: expected 308 redirect`);
+    assertSecurityHeaders(res, `${method} ${fromPath}`);
+    assert.equal(
+      res.headers.get('Location'),
+      expectedLocation,
+      `${method} ${fromPath}: unexpected Location`
+    );
+    assert.equal(
+      res.headers.get('Cache-Control'),
+      'public, max-age=3600',
+      `${method} ${fromPath}: expected Cache-Control: public, max-age=3600`
+    );
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    assert.equal(bytes.byteLength, 0, `${method} ${fromPath}: expected empty redirect body`);
+  }
 }
 
 for (const notFoundPath of ['/no-such-route', '/404.html', '/missing/index.html']) {

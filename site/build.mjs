@@ -172,10 +172,25 @@ function rewriteWorkbenchRefs(html) {
 for (const name of protoHtmlFiles) {
   let content = readFileSync(new URL(name, protoDir), 'utf8');
   if (name === 'index.html') {
+    const workbenchTitle = 'Ordinality — Unified Desktop Workbench (1280px)';
+    const workbenchDescription =
+      'Interactive browser walkthrough of the Ordinality workbench using simulated local fixtures.';
+    const workbenchHeadMeta = [
+      '</title>',
+      `  <meta name="description" content="${workbenchDescription}">`,
+      `  <link rel="canonical" href="${origin}/workbench/">`,
+      '  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">',
+      '  <meta property="og:type" content="website">',
+      '  <meta property="og:site_name" content="Ordinality">',
+      `  <meta property="og:url" content="${origin}/workbench/">`,
+      `  <meta property="og:title" content="${workbenchTitle}">`,
+      `  <meta property="og:description" content="${workbenchDescription}">`,
+      `  <meta property="og:image" content="${origin}/assets/social.jpg">`
+    ].join('\n');
     content = content
-      .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
+      .replace('</title>', workbenchHeadMeta)
       .replaceAll('href="index.html"', 'href="/workbench/"')
-      .replaceAll('href="index.html#', 'href="#')
+      .replaceAll('href="index.html#', 'href="/workbench/#')
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
       .replaceAll('href="TryIt.html"', 'href="/try/"');
     add('/workbench/', mimeByExt['.html'], rewriteWorkbenchRefs(content));
