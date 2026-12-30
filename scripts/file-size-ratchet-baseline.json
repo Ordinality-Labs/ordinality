@@ -122,7 +122,7 @@
     "crates/pqvcs-hosted-service/src/appliance/jwks_cache.rs": 965,
     "crates/pqvcs-hosted-service/src/appliance/oidc.rs": 837,
     "crates/pqvcs-hosted-service/src/appliance/oidc_server.rs": 983,
-    "crates/pqvcs-hosted-service/src/appliance/saml.rs": 889,
+    "crates/pqvcs-hosted-service/src/appliance/saml.rs": 822,
     "crates/pqvcs-hosted-service/src/appliance/saml_xml.rs": 981,
     "crates/pqvcs-hosted-service/src/appliance/scim_api.rs": 955,
     "crates/pqvcs-hosted-service/src/appliance/siem_forwarder.rs": 943,
