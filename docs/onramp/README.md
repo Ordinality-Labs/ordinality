@@ -55,7 +55,7 @@ macOS prebuilt binaries (`aarch64-apple-darwin` and `x86_64-apple-darwin`) are a
        steps:
          - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
          - run: make dist
-         - uses: Ordinality-Labs/ordinality/actions/sign@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1
+         - uses: Ordinality-Labs/ordinality/actions/sign@9b762cca91083515fb0d4bd026b8cb899133de74 # main
            with:
              files: dist/*
              key: ${{ secrets.PQVCS_SIGNING_KEY }}
