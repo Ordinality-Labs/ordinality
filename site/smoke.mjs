@@ -142,6 +142,24 @@ for (const [path, expectedType, isHtml] of expectedRoutes) {
       !html.includes('<meta name="robots" content="noindex">'),
       `GET ${path}: unexpected noindex robots meta tag`
     );
+    if (path === '/workbench/') {
+      assert.ok(
+        !/<title>[^<]*\(1280px\)[^<]*<\/title>/i.test(html),
+        'GET /workbench/: title must not include (1280px)'
+      );
+      assert.match(html, /<meta name="description" content="[^"]+">/, 'GET /workbench/: missing meta description');
+      assert.match(html, /<meta property="og:title" content="[^"]+">/, 'GET /workbench/: missing og:title');
+      assert.match(
+        html,
+        new RegExp(`<meta property="og:image" content="${origin}/assets/social\\.jpg">`),
+        'GET /workbench/: missing og:image'
+      );
+      assert.match(
+        html,
+        /<meta name="twitter:card" content="summary_large_image">/,
+        'GET /workbench/: missing twitter:card'
+      );
+    }
   }
 
   const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }));
