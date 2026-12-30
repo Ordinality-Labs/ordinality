@@ -321,6 +321,7 @@ test("multi-root workspace discovers .ord repos, registers native SCM + QuickDif
       // Guarded squash: cancelling modal warning does NOT execute squash
       const squashCmd = harness.registeredCommands.get("ordinality.squash");
       assert.ok(squashCmd);
+      harness.queueQuickPicks((items) => items.find((i) => i.custom === true));
       harness.queueInputs("@", "squashed alpha");
       harness.setNextWarningResponse(undefined); // cancel modal
       await squashCmd(repoA);

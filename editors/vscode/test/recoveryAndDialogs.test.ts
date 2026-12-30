@@ -341,16 +341,21 @@ test("switch, squash, and rebase dialogs display conflict counts and affected pa
       harness.queueWarnings("Switch (Carry Edits)");
       await switchCmd(repoDir);
 
-      // Squash with conflicts
+      // Squash with conflicts (select custom revset entry -> "@")
       const squashCmd = harness.registeredCommands.get("ordinality.squash");
       assert.ok(squashCmd);
+      harness.queueQuickPicks((items) => items.find((i) => i.custom === true));
       harness.queueInputs("@", "");
       harness.queueWarnings("Execute Squash");
       await squashCmd(repoDir);
 
-      // Rebase with conflicts
+      // Rebase with conflicts (select custom revset entries -> "@" and "main")
       const rebaseCmd = harness.registeredCommands.get("ordinality.rebase");
       assert.ok(rebaseCmd);
+      harness.queueQuickPicks(
+        (items) => items.find((i) => i.custom === true),
+        (items) => items.find((i) => i.custom === true)
+      );
       harness.queueInputs("@", "main");
       harness.queueWarnings("Execute Rebase");
       await rebaseCmd(repoDir);

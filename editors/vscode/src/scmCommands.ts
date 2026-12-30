@@ -3,6 +3,7 @@ import * as vscode from "vscode";
 import { showMutationToast } from "./dialogFormatting";
 import { InlineBlameController } from "./inlineBlame";
 import { OrdClient, OrdClientError } from "./ordClient";
+import { pickRevision } from "./pickers";
 import {
   CONFLICT_SCHEME,
   ConflictTreeItem,
@@ -296,9 +297,7 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
     vscode.commands.registerCommand(
       "ordinality.abandon",
       async (target?: string | vscode.SourceControl | LogTreeItem) => {
-        const defaultRev =
-          target instanceof LogTreeItem ? target.revision.revision : "@";
-        const repoHint = target instanceof LogTreeItem ? undefined : target;
+        const repoHint = target instanceof LogTreeItem ? target.repoRoot : target;
         const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
         if (!repoRoot) {
           return;
@@ -307,10 +306,14 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
         if (!client) {
           return;
         }
-        const revision = await vscode.window.showInputBox({
-          prompt: "Revision or change ID to abandon",
-          value: defaultRev,
-        });
+        const revision =
+          target instanceof LogTreeItem
+            ? target.revision.revision
+            : await pickRevision(client, {
+                placeHolder: "Select revision or change ID to abandon",
+                inputPrompt: "Revision or change ID to abandon",
+                defaultValue: "@",
+              });
         if (!revision?.trim()) {
           return;
         }
