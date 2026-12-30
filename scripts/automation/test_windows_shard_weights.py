@@ -223,8 +223,11 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             test_weights["pqvcs-server-sim::sim_kernel::m6_journey::m6_journey_offline_bundle"],
             24.5,
         )
-        # Below min-test-weight (0.5s) and skipped testcases must be omitted.
-        self.assertNotIn("pqvcs-cli::cli_git_integration::prop_git_export::fast_case", test_weights)
+        # Fast helpers under weighted modules receive explicit overrides; skipped testcases stay omitted.
+        self.assertEqual(
+            test_weights["pqvcs-cli::cli_git_integration::prop_git_export::fast_case"],
+            0.15,
+        )
         self.assertNotIn("pqvcs-cli::cli_git_integration::prop_git_export::ignored_case", test_weights)
 
         module_weights = manifest["module_weights_secs"]
@@ -478,14 +481,8 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             self.assertIn(needle, text)
         self.assertNotIn("cron: '37 6 * * 1'", text)
         self.assertNotIn("MAX_RUNS: ${{ inputs.max_runs || '8' }}", text)
-        self.assertEqual(
-            extract_job_permissions(text, "refresh"),
-            {"actions: read", "contents: read"},
-        )
-        self.assertEqual(
-            extract_job_permissions(text, "refresh_linux"),
-            {"actions: read", "contents: read"},
-        )
+        for job_name in ("refresh", "refresh_linux"):
+            self.assertEqual(extract_job_permissions(text, job_name), {"actions: read", "contents: read"})
 
     def test_macos_platform_mode_generates_manifest_and_preserves_shard_overhead(self) -> None:
         junit_dir = self.tmp_root / "macos_junits"
@@ -543,7 +540,10 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             manifest["test_weights_secs"]["pqvcs-cli-git::unit::git_import::roundtrip"],
             1.8,
         )
-        self.assertNotIn("pqvcs-cli::cli_git_integration::prop_git_export::tiny_case", manifest["test_weights_secs"])
+        self.assertEqual(
+            manifest["test_weights_secs"]["pqvcs-cli::cli_git_integration::prop_git_export::tiny_case"],
+            0.05,
+        )
         self.assertIn("pqvcs-cli-git::unit::git_import", manifest["module_weights_secs"])
 
         # Re-running preserves custom shard_overhead_secs from existing macOS manifest.
@@ -623,7 +623,10 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             manifest["test_weights_secs"]["pqvcs-server-sim::sim_kernel::m6_journey::m6_journey_offline_bundle"],
             1.25,
         )
-        self.assertNotIn("pqvcs-cli::cli_git_integration::prop_git_export::tiny_case", manifest["test_weights_secs"])
+        self.assertEqual(
+            manifest["test_weights_secs"]["pqvcs-cli::cli_git_integration::prop_git_export::tiny_case"],
+            0.08,
+        )
         self.assertIn("pqvcs-server-sim::sim_kernel::m6_journey", manifest["module_weights_secs"])
 
         # Re-running preserves custom shard_overhead_secs from existing Linux manifest.
@@ -663,6 +666,129 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         self.assertEqual(text.count("actions/create-github-app-token@"), 2)
         self.assertEqual(text.count("scripts/automation/publish_shard_weights_pr.py"), 2)
         self.assertEqual(text.count("actions/upload-artifact@"), 2)
+
+    def test_nested_module_prefixes_are_aggregated_without_top_level_dilution(self) -> None:
+        mod = _load_update_module()
+        records = [
+            # Many fast tests in top-level `unit` dilute `unit` below 0.5s,
+            # while nested `unit::appliance_siem_forwarder_perf` stays heavy.
+            ("pqvcs-hosted-service::integration", "unit::fast_a", 0.05),
+            ("pqvcs-hosted-service::integration", "unit::fast_b", 0.06),
+            ("pqvcs-hosted-service::integration", "unit::fast_c", 0.07),
+            ("pqvcs-hosted-service::integration", "unit::fast_d", 0.08),
+            ("pqvcs-hosted-service::integration", "unit::fast_e", 0.09),
+            ("pqvcs-hosted-service::integration", "unit::appliance_siem_forwarder_perf::burst_1", 4.2),
+            ("pqvcs-hosted-service::integration", "unit::appliance_siem_forwarder_perf::burst_2", 6.4),
+            # Deeper 4-level nesting under commands::log::git_tests::v3_cache_tests.
+            ("pqvcs-cli::unit", "commands::fast_help", 0.02),
+            ("pqvcs-cli::unit", "commands::fast_status", 0.03),
+            ("pqvcs-cli::unit", "commands::log::fast_fmt", 0.04),
+            ("pqvcs-cli::unit", "commands::log::git_tests::fast_lookup", 0.05),
+            ("pqvcs-cli::unit", "commands::log::git_tests::v3_cache_tests::cold_cache", 3.5),
+            ("pqvcs-cli::unit", "commands::log::git_tests::v3_cache_tests::warm_cache", 5.5),
+            # Additional nested submodules.
+            ("pqvcs-kernel-store::unit", "store_pack::fast_header", 0.02),
+            ("pqvcs-kernel-store::unit", "store_pack::fast_index", 0.03),
+            ("pqvcs-kernel-store::unit", "store_pack::fast_footer", 0.04),
+            ("pqvcs-kernel-store::unit", "store_pack::locality::pack_locality_scan", 2.8),
+            ("pqvcs-cli::unit", "rehearse::fast_plan", 0.03),
+            ("pqvcs-cli::unit", "rehearse::fast_parse", 0.04),
+            ("pqvcs-cli::unit", "rehearse::fast_render", 0.05),
+            ("pqvcs-cli::unit", "rehearse::saved_tests::replay_saved", 3.1),
+        ]
+
+        manifest = mod.build_weights_manifest(records)
+        module_weights = manifest["module_weights_secs"]
+        test_weights = manifest["test_weights_secs"]
+
+        self.assertNotIn("pqvcs-hosted-service::integration::unit", module_weights)
+        self.assertEqual(
+            module_weights["pqvcs-hosted-service::integration::unit::appliance_siem_forwarder_perf"],
+            5.3,
+        )
+        self.assertNotIn("pqvcs-cli::unit::commands", module_weights)
+        self.assertEqual(
+            module_weights["pqvcs-cli::unit::commands::log::git_tests::v3_cache_tests"],
+            4.5,
+        )
+        self.assertNotIn("pqvcs-kernel-store::unit::store_pack", module_weights)
+        self.assertEqual(
+            module_weights["pqvcs-kernel-store::unit::store_pack::locality"],
+            2.8,
+        )
+        self.assertNotIn("pqvcs-cli::unit::rehearse", module_weights)
+        self.assertEqual(
+            module_weights["pqvcs-cli::unit::rehearse::saved_tests"],
+            3.1,
+        )
+        # Fast tests in unweighted modules stay omitted.
+        self.assertNotIn("pqvcs-hosted-service::integration::unit::fast_a", test_weights)
+        self.assertNotIn("pqvcs-cli::unit::commands::fast_help", test_weights)
+
+    def test_selective_fast_test_overrides_for_weighted_ancestors_and_fast_module_omission(self) -> None:
+        mod = _load_update_module()
+        records = [
+            # Heavy module with a fast direct helper and a fast test under a fast child submodule.
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::heavy_a", 30.0),
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::heavy_b", 40.0),
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::heavy_c", 50.0),
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::fast_helper", 0.042),
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::helpers::tiny_check", 0.015),
+            # Fast module with no heavy ancestors.
+            ("pqvcs-cli::cli_core_integration", "fast_mod::sub::quick_one", 0.05),
+            ("pqvcs-cli::cli_core_integration", "fast_mod::sub::quick_two", 0.12),
+            # Top-level fast test without any module prefix.
+            ("pqvcs-cli::cli_core_integration", "bare_fast_test", 0.08),
+        ]
+
+        manifest = mod.build_weights_manifest(records)
+        module_weights = manifest["module_weights_secs"]
+        test_weights = manifest["test_weights_secs"]
+
+        self.assertEqual(module_weights["pqvcs-cli::cli_git_integration::prop_git_export"], 30.0)
+        self.assertNotIn("pqvcs-cli::cli_git_integration::prop_git_export::helpers", module_weights)
+        self.assertNotIn("pqvcs-cli::cli_core_integration::fast_mod", module_weights)
+        self.assertNotIn("pqvcs-cli::cli_core_integration::fast_mod::sub", module_weights)
+
+        # Direct fast helper AND fast test with weighted grandparent both receive explicit overrides.
+        self.assertEqual(test_weights["pqvcs-cli::cli_git_integration::prop_git_export::fast_helper"], 0.042)
+        self.assertEqual(test_weights["pqvcs-cli::cli_git_integration::prop_git_export::helpers::tiny_check"], 0.015)
+
+        # Fast tests with no weighted ancestor remain omitted for manifest compactness.
+        self.assertNotIn("pqvcs-cli::cli_core_integration::fast_mod::sub::quick_one", test_weights)
+        self.assertNotIn("pqvcs-cli::cli_core_integration::fast_mod::sub::quick_two", test_weights)
+        self.assertNotIn("pqvcs-cli::cli_core_integration::bare_fast_test", test_weights)
+
+    def test_emitted_weights_clamped_to_positive_millisecond_floor(self) -> None:
+        mod = _load_update_module()
+        records = [
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::heavy_a", 20.0),
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::heavy_b", 25.0),
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::heavy_c", 30.0),
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::zero_sec_helper", 0.0),
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::sub_ms_helper", 0.0004),
+            ("pqvcs-cli::cli_core_integration", "zero_mod::zero_case", 0.0),
+        ]
+
+        manifest = mod.build_weights_manifest(records)
+        test_weights = manifest["test_weights_secs"]
+        self.assertEqual(test_weights["pqvcs-cli::cli_git_integration::prop_git_export::zero_sec_helper"], 0.001)
+        self.assertEqual(test_weights["pqvcs-cli::cli_git_integration::prop_git_export::sub_ms_helper"], 0.001)
+        self.assertNotIn("pqvcs-cli::cli_core_integration::zero_mod::zero_case", test_weights)
+
+        # Even with min_module_weight_secs=0.0, emitted module weights stay strictly positive.
+        manifest_zero_thresh = mod.build_weights_manifest(
+            records,
+            min_test_weight_secs=0.0,
+            min_module_weight_secs=0.0,
+        )
+        self.assertEqual(
+            manifest_zero_thresh["module_weights_secs"]["pqvcs-cli::cli_core_integration::zero_mod"],
+            0.001,
+        )
+        for section in ("module_weights_secs", "test_weights_secs"):
+            for key, secs in manifest_zero_thresh[section].items():
+                self.assertTrue(math.isfinite(secs) and secs >= 0.001, f"{section}[{key}]={secs!r}")
 
 
 if __name__ == "__main__":

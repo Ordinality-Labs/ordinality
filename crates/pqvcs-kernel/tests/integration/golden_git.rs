@@ -29,7 +29,10 @@ use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::object::ObjectKind;
 use pqvcs_kernel::record::{op_id, op_type, LocalOperationRecord, Payload, SignedRecord};
 
-use crate::golden::{check_reference, header, ids, one_spec_id, spec_header, spec_ids, Out};
+use crate::golden::{
+    check_encoding, check_object_kind, check_reference, header, ids, one_spec_id, spec_header,
+    spec_ids, Out,
+};
 use crate::reference::encoding::{object_id, Field};
 use crate::reference::git as spec;
 use crate::reference::hash::digest_by_name;
@@ -45,11 +48,11 @@ const OBJECT_IDS: &str = include_str!("../../vectors/git/object-ids.txt");
 
 // ---- Reading cases ------------------------------------------------------------
 
-fn spec_format(code: u64) -> spec::ObjectFormat {
+pub(crate) fn spec_format(code: u64) -> spec::ObjectFormat {
     spec::ObjectFormat::from_code(code).unwrap()
 }
 
-fn production_format(code: u64) -> ObjectFormat {
+pub(crate) fn production_format(code: u64) -> ObjectFormat {
     ObjectFormat::from_code(code).unwrap()
 }
 
@@ -61,38 +64,6 @@ fn one_id(case: &Case, prefix: &str) -> ObjectId {
     let mut all = present_ids(case, prefix);
     assert_eq!(all.len(), 1, "{}: {prefix}", case.id);
     all.remove(0)
-}
-
-/// Checks an object's encoding and both Object_IDs against the case.
-fn check_encoding<T: Canonical + PartialEq + std::fmt::Debug>(case: &Case, value: &T) {
-    let encoding = case.one("encoding");
-    assert_eq!(
-        hex::encode(value.encode().unwrap()),
-        hex::encode(encoding),
-        "{}: encoding",
-        case.id
-    );
-    assert_eq!(&T::decode(encoding).unwrap(), value, "{}: decode", case.id);
-    for (alg, key) in [
-        (HashAlgorithm::Sha384, "sha384"),
-        (HashAlgorithm::Sha512, "sha512"),
-    ] {
-        assert_eq!(
-            ObjectId::of(alg, value).unwrap().digest(),
-            case.one(key),
-            "{}: {key}",
-            case.id
-        );
-    }
-}
-
-fn check_object_kind(case: &Case, kind: ObjectKind) {
-    assert_eq!(
-        pqvcs_kernel::object::check_object(case.one("encoding")),
-        Ok(kind),
-        "{}: object kind",
-        case.id
-    );
 }
 
 fn foreign_parts(case: &Case) -> Vec<(Vec<u8>, u64, Vec<u8>)> {
@@ -323,7 +294,7 @@ fn submodule_tree_vector() {
 
 // ---- Operation vectors ----------------------------------------------------------
 
-fn opt(b: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn opt(b: &[u8]) -> Option<Vec<u8>> {
     (!b.is_empty()).then(|| b.to_vec())
 }
 
@@ -472,11 +443,11 @@ fn id_of(alg: &'static str, encoding: &[u8]) -> RefId {
     (alg, digest_by_name(alg, encoding))
 }
 
-fn hex_bytes(text: &str) -> Vec<u8> {
+pub(crate) fn hex_bytes(text: &str) -> Vec<u8> {
     hex::decode(text).unwrap()
 }
 
-const FORMAT_NOTE: &str = "Format: `key = lowercasehex`; each case starts with tcId. Text fields are their ASCII bytes.
+pub(crate) const FORMAT_NOTE: &str = "Format: `key = lowercasehex`; each case starts with tcId. Text fields are their ASCII bytes.
 Integers are 8-byte big-endian. Repeated keys are list items in order. An Object_ID is two keys,
 <name>_alg (the algorithm name) and <name>_digest (the raw digest); both are empty when it is absent.
 `encoding` is the canonical bytes; `sha384` and `sha512` are its Object_ID digests.
@@ -977,6 +948,7 @@ fn write_git_vectors() {
     write_commit_records();
     write_sync_records();
     write_links();
+    crate::golden_git_promisor::write_promisors();
     write_submodule_tree();
     write_operations();
     write_object_ids();
