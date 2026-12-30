@@ -240,6 +240,8 @@ Verifies a post-quantum DSSE / in-toto Statement v1 `.pqbundle` attestation agai
 - `--offline`: Disable online HTTPS OIDC discovery; require `--oidc-jwks` or cached JWKS.
 - `--ca-bundle <PATH>`: Optional PEM CA bundle for HTTPS OIDC discovery (requires `--features https-transport`).
 - `--tsa-cert <PATH>`: Trusted RFC 3161 TSA certificate (PEM or DER) to verify bound timestamp tokens.
+- `--tlog-key <KEY_ID>`: Require and pin this transparency log operator Key_ID (96 hex characters).
+- `--tlog-root <HEX>`: Require and pin this transparency log checkpoint Merkle root hash (hex).
 - `--revocation-file <PATH>`: Signed revocation manifest checked offline (in addition to any manifest embedded in the bundle).
 - `--revocation-authority <KEY_ID>`: Pinned revocation authority Key_ID allowed to sign revocations for other keys (96 hex characters). Repeatable.
 

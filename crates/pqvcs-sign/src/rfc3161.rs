@@ -612,13 +612,13 @@ pub(crate) fn verify_parsed_rfc3161_timestamp(
     verify_parsed_rfc3161_signature(parsed, trusted_keys)
 }
 
-fn check_rfc3161_imprint(
+pub(crate) fn check_rfc3161_imprint(
     parsed: &ParsedRfc3161Token,
     expected_timestamped_data: &[u8],
 ) -> Result<(), String> {
     let actual_imprint = parsed.imprint_alg.digest(expected_timestamped_data);
     if actual_imprint != parsed.message_imprint {
-        return Err("RFC 3161 messageImprint does not match the attested OIDC token".to_owned());
+        return Err("RFC 3161 messageImprint does not match the timestamped data".to_owned());
     }
     Ok(())
 }
