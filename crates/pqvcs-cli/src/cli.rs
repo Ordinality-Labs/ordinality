@@ -349,7 +349,7 @@ enum Command {
     File(FileCommand),
     /// Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`).
     Blame(FileAnnotateArgs),
-    /// Create, list, or delete lightweight tags.
+    /// Create, list, inspect, verify, or delete lightweight, annotated, and signed tags.
     #[command(subcommand)]
     Tag(TagCommand),
     /// Export, list, label, and manage local trust for signer keys.

@@ -468,7 +468,7 @@
   bottom: calc(100% + 6px);
   z-index: 30;
   width: 260px;
-  max-width: calc(100vw - 24px);
+  max-width: calc(100cqi - 24px);
   padding: 8px;
   border: 1px solid var(--control-border);
   border-radius: 4px;
@@ -596,4 +596,96 @@
   .view-context-title {
     white-space: normal;
   }
+}
+
+/* Pre-hydration Working Copy pane height reservations to prevent CLS */
+.file-tree-list:empty {
+  min-height: 129px;
+  background: var(--panel);
+}
+
+.patch-shelf-section:empty {
+  min-height: 136px;
+  border-top-color: transparent;
+  background: var(--panel);
+}
+
+.unified-diff-view {
+  min-height: 220px;
+}
+
+.unified-diff-view:empty {
+  background: var(--panel);
+}
+
+.command-output-pre {
+  min-height: 2.9em;
+}
+
+.command-output-pre:empty {
+  background: var(--panel);
+}
+
+@media (max-width: 960px) {
+  /* Reserve bounded mobile heights for Working Copy panes before JS hydration to prevent CLS */
+  .file-tree-panel {
+    height: 374px;
+    min-height: 374px;
+    max-height: 374px;
+    overflow-y: auto;
+  }
+
+  .file-tree-panel .patch-shelf-section {
+    margin-top: 0;
+  }
+
+  .unified-diff-view {
+    min-height: 265px;
+  }
+
+  .command-output-pre {
+    min-height: 104px;
+  }
+}
+
+.cli-entry.is-error {
+  background: var(--del-bg);
+  border-left: 3px solid var(--del-num);
+  padding: 6px 8px;
+}
+
+.cli-entry-cmd-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.cli-entry.is-error .cli-entry-cmd {
+  color: var(--del-fg);
+}
+
+.cli-entry-status {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--ok-border);
+  background: var(--ok-tint);
+  color: var(--ok);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 15px;
+  flex-shrink: 0;
+}
+
+.cli-entry-status.is-error {
+  border-color: var(--del-num);
+  background: var(--panel);
+  color: var(--del-fg);
+}
+
+.cli-entry.is-error .cli-entry-out {
+  color: var(--del-fg);
 }

@@ -90,7 +90,9 @@ impl TopCommand {
             Self::Blame => {
                 "Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)"
             }
-            Self::Tag => "Create, list, or delete lightweight tags",
+            Self::Tag => {
+                "Create, list, inspect, verify, or delete lightweight, annotated, and signed tags"
+            }
             Self::Key => "Export, list, label, and manage local trust for signer keys",
             Self::Rehearse => "Rehearse integrating several candidates without changing anything",
             Self::Bisect => {

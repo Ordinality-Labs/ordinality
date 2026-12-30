@@ -463,7 +463,7 @@ macro_rules! long_categories_body {
   branch       List, create, move, or delete named branches [aliases: bookmark]
   switch       Switch the working copy onto a branch or revision [aliases: checkout]
   stash        Stash, list, pop, or drop uncommitted working-copy edits
-  tag          Create, list, or delete lightweight tags
+  tag          Create, list, inspect, verify, or delete lightweight, annotated, and signed tags
   restore      Take files back from another revision
   shelve       Park and reapply uncommitted working-copy edits as named local shelves
   apply        Apply unified diff patches to the working copy
@@ -658,7 +658,7 @@ macro_rules! long_categories_body_ansi {
   \x1b[1mbranch\x1b[0m       List, create, move, or delete named branches [aliases: bookmark]
   \x1b[1mswitch\x1b[0m       Switch the working copy onto a branch or revision [aliases: checkout]
   \x1b[1mstash\x1b[0m        Stash, list, pop, or drop uncommitted working-copy edits
-  \x1b[1mtag\x1b[0m          Create, list, or delete lightweight tags
+  \x1b[1mtag\x1b[0m          Create, list, inspect, verify, or delete lightweight, annotated, and signed tags
   \x1b[1mrestore\x1b[0m      Take files back from another revision
   \x1b[1mshelve\x1b[0m       Park and reapply uncommitted working-copy edits as named local shelves
   \x1b[1mapply\x1b[0m        Apply unified diff patches to the working copy

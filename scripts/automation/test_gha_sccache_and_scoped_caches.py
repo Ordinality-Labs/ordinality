@@ -338,7 +338,7 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(text.count(expected_rw_expr), export_count)
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
         self.assertEqual(text.count("run: sccache --show-stats"), export_count)
-        self.assertEqual(export_count, 17)
+        self.assertEqual(export_count, 21)
         target_cached_jobs = {
             "linux_build": ("Restore target cache", "target_cache"),
             "linux_secondary": ("Restore target cache", "target_cache"),
@@ -354,9 +354,18 @@ cat "{caches_file.as_posix()}"
             "windows_secondary_no_default_build": ("Restore target cache", "target_cache"),
             "windows_sentry_sidecar": ("Restore sidecar target cache", "sidecar_target_cache"),
             "windows_pr_core_build": ("Restore target cache", "target_cache"),
+            "windows_ord_tui": ("Restore ord-tui target cache", "ord_tui_target_cache"),
+            "windows_vscode_extension": ("Restore target cache", "target_cache"),
             "macos_build": ("Restore target cache", "target_cache"),
             "macos_pr_core_build": ("Restore target cache", "target_cache"),
             "macos_secondary": ("Restore target cache", "target_cache"),
+            "macos_ord_tui": ("Restore ord-tui target cache", "ord_tui_target_cache"),
+            "macos_vscode_extension": ("Restore target cache", "target_cache"),
+        }
+        ui_standalone_guards = {
+            "linux": "needs.scope.outputs.linux_rust != 'true'",
+            "windows": "needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success'",
+            "macos": "needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success'",
         }
         for job_name, (restore_name, cache_id) in target_cached_jobs.items():
             job_match = re.search(
@@ -399,32 +408,14 @@ cat "{caches_file.as_posix()}"
                     job_body.index("- name: Restore source mtimes from verify-proof target cache"),
                     "linux_verify_proof_action must configure sccache before restoring source mtimes",
                 )
-            elif job_name in ("linux_ord_tui", "linux_ord_mcp"):
-                cold_ord_expr = (
-                    "(needs.scope.outputs.linux_rust != 'true' && "
-                    "steps.ord_cache.outputs.cache-hit != 'true' && "
-                    "steps.target_cache.outputs.cache-matched-key == '')"
-                )
-                expected_export_if = (
-                    f"if: runner.environment == 'github-hosted' && "
-                    f"(steps.{cache_id}.outputs.cache-matched-key == '' || {cold_ord_expr})"
-                )
-                expected_sccache_if = (
-                    f"if: runner.environment != 'github-hosted' || "
-                    f"steps.{cache_id}.outputs.cache-matched-key == '' || {cold_ord_expr}"
-                )
-                self.assertLess(
-                    job_body.index("- name: Restore source mtimes from target cache"),
-                    job_body.index(f"- name: {restore_name}"),
-                    f"{job_name} must restore sidecar target cache after restoring target cache mtimes",
-                )
-                self.assertLess(
-                    job_body.index("- name: Configure sccache"),
-                    job_body.index("- name: Build ord CLI binary"),
-                    f"{job_name} must configure sccache before building ord CLI binary",
-                )
-            elif job_name == "linux_vscode_extension":
-                prefix = "needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'"
+            elif job_name in ("linux_ord_tui", "linux_ord_mcp", "windows_ord_tui", "macos_ord_tui"):
+                cold_ord_expr = f"({ui_standalone_guards[job_name.split('_', 1)[0]]} && steps.ord_cache.outputs.cache-hit != 'true' && steps.target_cache.outputs.cache-matched-key == '')"
+                expected_export_if = f"if: runner.environment == 'github-hosted' && (steps.{cache_id}.outputs.cache-matched-key == '' || {cold_ord_expr})"
+                expected_sccache_if = f"if: runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '' || {cold_ord_expr}"
+                self.assertLess(job_body.index("- name: Restore source mtimes from target cache"), job_body.index(f"- name: {restore_name}"), f"{job_name} must restore sidecar target cache after restoring target cache mtimes")
+                self.assertLess(job_body.index("- name: Configure sccache"), job_body.index("- name: Build ord CLI binary"), f"{job_name} must configure sccache before building ord CLI binary")
+            elif job_name in ("linux_vscode_extension", "windows_vscode_extension", "macos_vscode_extension"):
+                prefix = f"{ui_standalone_guards[job_name.split('_', 1)[0]]} && steps.ord_cache.outputs.cache-hit != 'true'"
                 expected_export_if = f"if: {prefix} && runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
                 expected_sccache_if = f"if: {prefix} && (runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
             else:
@@ -928,8 +919,12 @@ cat "{caches_file.as_posix()}"
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         cache_sha = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
         main_guard = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli"), 6)
-        for job_name in ("linux_build", "linux_e5", "linux_cli_smoke", "linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension"):
+        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli"), 12)
+        for job_name in (
+            "linux_build", "linux_e5", "linux_cli_smoke", "linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension",
+            "windows_build", "windows_ord_tui", "windows_vscode_extension",
+            "macos_build", "macos_ord_tui", "macos_vscode_extension",
+        ):
             with self.subTest(job=job_name):
                 match = re.search(
                     rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
@@ -953,7 +948,8 @@ cat "{caches_file.as_posix()}"
                 save_body = save_match.group(1)
                 self.assertIn(main_guard, save_body)
                 self.assertIn("continue-on-error: true", save_body)
-                self.assertIn("path: target/debug/ord", save_body)
+                expected_bin_path = "path: target/debug/ord.exe" if job_name.startswith("windows_") else "path: target/debug/ord"
+                self.assertIn(expected_bin_path, save_body)
 
     def test_macos_target_cache_restores_use_macosbuild_prefix(self) -> None:
         """All restore-only macOS target caches must use macos_build's rust-target-macosbuild- prefix."""
