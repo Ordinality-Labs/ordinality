@@ -467,6 +467,44 @@ impl ObjectStore for ScanOverlayStore<'_> {
         Ok(bytes)
     }
 
+    fn get_if_prefix(
+        &self,
+        id: &ObjectId,
+        prefix: &[u8],
+        max_uncompressed_len_hint: Option<u64>,
+    ) -> Result<Option<Vec<u8>>, KernelError> {
+        {
+            let state = self.state.borrow();
+            if let Some(staged) = state.written.get(id) {
+                return match staged {
+                    StagedObject::InMemory(prepared) => Ok(prepared
+                        .as_bytes()
+                        .starts_with(prefix)
+                        .then(|| prepared.as_bytes().to_vec())),
+                    StagedObject::Spilled { .. } => {
+                        let bytes = state.read_staged(id, staged)?;
+                        Ok(bytes.starts_with(prefix).then_some(bytes))
+                    }
+                };
+            }
+        }
+        if let Some(bytes) = self.read_cache.borrow().get(id) {
+            return Ok(bytes.starts_with(prefix).then(|| bytes.to_vec()));
+        }
+        let Some(bytes) = self
+            .backing
+            .get_if_prefix(id, prefix, max_uncompressed_len_hint)?
+        else {
+            return Ok(None);
+        };
+        if bytes.len() <= READ_CACHE_MAX_OBJECT_BYTES {
+            self.read_cache
+                .borrow_mut()
+                .insert(id.clone(), bytes.clone());
+        }
+        Ok(Some(bytes))
+    }
+
     fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
         match ids {
             [] => return Ok(Vec::new()),
