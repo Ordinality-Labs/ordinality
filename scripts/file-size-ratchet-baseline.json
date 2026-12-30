@@ -59,7 +59,7 @@
     "crates/pqvcs-cli-inspect/src/commands/config.rs": 964,
     "crates/pqvcs-cli-inspect/src/commands/doctor.rs": 815,
     "crates/pqvcs-cli-inspect/src/commands/doctor/repair.rs": 894,
-    "crates/pqvcs-cli-inspect/src/commands/file.rs": 955,
+    "crates/pqvcs-cli-inspect/src/commands/file.rs": 948,
     "crates/pqvcs-cli-inspect/src/commands/gc.rs": 897,
     "crates/pqvcs-cli-inspect/src/commands/key.rs": 817,
     "crates/pqvcs-cli-inspect/src/commands/log.rs": 1178,
@@ -355,8 +355,8 @@
     "sidecars/ord-tui/src/app_modal_worker.rs": 888,
     "sidecars/ord-tui/src/app_remote.rs": 873,
     "sidecars/ord-tui/src/client.rs": 895,
-    "sidecars/ord-tui/src/model.rs": 944,
-    "sidecars/ord-tui/src/ui_views.rs": 852
+    "sidecars/ord-tui/src/model.rs": 922,
+    "sidecars/ord-tui/src/ui_views.rs": 842
   },
   "test_allowlist": {
     "crates/pqvcs-build-firewall/src/firewall/tests/mod.rs": 892,

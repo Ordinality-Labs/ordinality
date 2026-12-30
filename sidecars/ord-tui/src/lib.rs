@@ -16,6 +16,7 @@ mod client_tests;
 pub mod graph;
 pub mod modal;
 pub mod model;
+mod model_blame;
 pub mod model_ext;
 mod model_oplog;
 pub mod model_remote;
@@ -24,6 +25,7 @@ pub mod sanitize;
 #[cfg(test)]
 mod sanitize_tests;
 pub mod ui;
+mod ui_blame;
 mod ui_conflicts;
 pub mod ui_modals;
 mod ui_oplog;
