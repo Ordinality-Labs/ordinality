@@ -341,7 +341,7 @@ enum Command {
     /// Manage Git sparse-checkout patterns in a colocated repository.
     #[command(subcommand, hide = true)]
     Sparse(SparseCommand),
-    /// Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab.
+    /// Check readiness and manage pull/merge requests across GitHub, GitLab, Gitea, Forgejo, and Azure DevOps (gh, glab, tea, az).
     #[command(subcommand)]
     Pr(PrCommand),
     /// Inspect files at any revision without modifying the working copy.
