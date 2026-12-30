@@ -252,12 +252,13 @@ p + .textlink { margin-top: var(--space-3) }
 
 /* Intro & Home Hero */
 .intro {
-  padding-block: calc(var(--space-8) * 2) var(--space-11);
+  padding-block: var(--space-9) var(--space-7);
   text-align: left;
 }
-.intro .micro { margin-bottom: var(--space-4) }
-.intro h1 { margin-bottom: var(--space-4) }
-.intro p { font-size: var(--text-xl); line-height: 1.6; max-width: 58ch }
+.intro .micro { margin-bottom: var(--space-2-5) }
+.intro h1 { margin-bottom: var(--space-3) }
+.intro p { font-size: var(--text-lg); line-height: 1.55; max-width: 58ch }
+.intro .actions { margin-top: var(--space-5) }
 
 .hero-split {
   display: grid;
@@ -459,6 +460,7 @@ p + .textlink { margin-top: var(--space-3) }
 .proof-file dt { color: var(--ink-muted); font-size: var(--text-base) }
 .proof-file dd { font-family: var(--font-mono); font-size: var(--text-base); color: var(--ink); overflow-wrap: anywhere }
 .proof-file b, .proof-file dl div:last-child dd { color: var(--ok) }
+.proof-file.is-pending b, .proof-file.is-pending dl div:last-child dd { color: var(--ink-muted) }
 .proof-file.is-error b, .proof-file.is-error dl div:last-child dd { color: var(--del-fg) }
 .proof-file.is-error { border-color: var(--del-fg) }
 .proof-file b { display: block; margin-bottom: var(--space-1) }
@@ -500,14 +502,15 @@ p + .textlink { margin-top: var(--space-3) }
 .build {
   width: min(calc(100% - 2 * var(--gutter)), calc(1280px - 2 * var(--gutter)));
   margin-bottom: var(--space);
-  padding: var(--space-8);
+  padding: var(--space-6) var(--space-8);
 }
 .build h2 { font-size: var(--text-heading) }
 .build h3 { font-size: var(--text-xl); margin-top: var(--space-5) }
 .build p { max-width: 72ch; font-size: var(--text-lg) }
 .build .snippet { margin-block: var(--space-4) }
 
-.setup-tabs { margin-top: var(--space-5); flex-wrap: wrap }
+.setup-tabs { margin-top: var(--space-4); flex-wrap: wrap }
+.setup-tabs button { min-height: 2.75rem }
 .setup-panel { margin-top: var(--space-3) }
 .setup-panel + .setup-panel { margin-top: var(--space-7); padding-top: var(--space-6); border-top: 1px solid var(--hairline) }
 .setup-panel[hidden] + .setup-panel { margin-top: var(--space-3); padding-top: 0; border-top: 0 }
@@ -622,7 +625,7 @@ p + .textlink { margin-top: var(--space-3) }
 .example p { margin-top: var(--space-2-5); font-size: var(--text-base); max-width: 68ch; min-height: 3em }
 
 /* Docs Directory */
-.docs .intro { padding-bottom: var(--space-10) }
+.docs .intro { padding-bottom: var(--space-7) }
 .directory .split { padding-block: var(--space-12) }
 .directory h2 { font-size: var(--text-heading) }
 .directory ul { list-style: none }
@@ -703,6 +706,10 @@ p + .textlink { margin-top: var(--space-3) }
 .limitations dd { color: var(--ink-muted); font-size: var(--text-base); line-height: 1.6; max-width: 70ch; overflow-wrap: anywhere }
 .limitations dd a { color: var(--cobalt); text-decoration: underline; text-underline-offset: .2em }
 .limitations dd a:hover { color: var(--cobalt-hover) }
+
+.status-next { margin-top: var(--space-6); padding: var(--space-7) var(--space-8) }
+.status-next h2 { font-size: var(--text-heading-md) }
+.status-next .actions { margin-top: var(--space-5) }
 
 /* Interactive workflow sandbox (/how-it-works/) and CLI sandbox (/try/) */
 .workflow-intro {
@@ -806,6 +813,7 @@ p + .textlink { margin-top: var(--space-3) }
   white-space: nowrap;
 }
 .history-badge.is-selected { background: var(--cobalt); color: var(--panel) }
+.history-badge.is-applied { background: var(--ok-tint); border: 1px solid var(--ok-border); color: var(--ok) }
 .history-meta { font: .74rem/1.35 var(--font-mono); color: var(--ink-muted) }
 .sandbox-actions {
   display: flex;
@@ -830,6 +838,7 @@ p + .textlink { margin-top: var(--space-3) }
 .sandbox-btn.primary:hover { background: var(--cobalt-hover); border-color: var(--cobalt-hover) }
 .sandbox-btn.outline { border: 1px solid var(--control-border); color: var(--ink); background: var(--panel) }
 .sandbox-btn.outline:hover { border-color: var(--control-border-hover); background: var(--surface-low) }
+.sandbox-btn:disabled { cursor: default; background: var(--ok-tint); border-color: var(--ok-border); color: var(--ok) }
 .sandbox-preview {
   display: flex;
   flex-direction: column;
@@ -890,6 +899,7 @@ p + .textlink { margin-top: var(--space-3) }
 .sandbox-lens-panel .diff-del { color: var(--del-fg) }
 .sandbox-lens-panel .diff-add { color: var(--add-fg) }
 .sandbox-lens-panel .lens-ok { color: var(--ok); font-weight: 600 }
+.sandbox-lens-panel .lens-pending { color: var(--ink-muted); font-weight: 600 }
 .sandbox-cli {
   border-radius: var(--radius-md);
   border: 1px solid var(--hairline);
@@ -901,6 +911,7 @@ p + .textlink { margin-top: var(--space-3) }
 .sandbox-cli .cli-cmd { color: var(--cobalt); font-weight: 600 }
 .sandbox-cli .cli-val { color: var(--ink) }
 .sandbox-cli .cli-ok { color: var(--ok); font-weight: 600 }
+.sandbox-cli .cli-pending { color: var(--ink-muted); font-weight: 600 }
 .sandbox-noscript { padding: var(--space-4) var(--space-6); border-top: 1px solid var(--hairline); background: var(--surface) }
 .sandbox-noscript p { max-width: none; font-size: var(--text-base) }
 
@@ -950,6 +961,7 @@ p + .textlink { margin-top: var(--space-3) }
 }
 .try-status-pill.is-ok { background: var(--ok-tint); border: 1px solid var(--ok-border); color: var(--ok) }
 .try-output-pane pre { font-size: var(--text-md); line-height: 1.58; color: var(--ink) }
+.try-sandbox-output.is-ready .try-output-pane pre { color: var(--ink-muted) }
 .try-output-pane code { font-size: inherit; color: inherit; background: none; padding: 0 }
 .try-output-pane code::before { content: none }
 .try-sandbox-foot {
@@ -1001,7 +1013,7 @@ p + .textlink { margin-top: var(--space-3) }
 
 @media (max-width: 38rem) {
   .hero-preview-foot { flex-direction: column }
-  .build, .explorer, .limitations { padding: var(--space-5) }
+  .build, .explorer, .limitations, .status-next { padding: var(--space-5) }
   .setup-tabs { display: flex; width: 100%; gap: var(--space-1) }
   .setup-tabs button { flex: 1 1 auto; padding: var(--space-2) var(--space-3); font-size: var(--text-md) }
   .snippet { --pad: .95rem }
@@ -1032,10 +1044,10 @@ p + .textlink { margin-top: var(--space-3) }
 
 @media (max-width: 36rem) {
   nav ul { justify-content: space-between; gap: 0 var(--space-1) }
-  .intro, .hero .intro { padding-block: var(--space-10) var(--space-8) }
+  .intro, .hero .intro { padding-block: var(--space-7) var(--space-6) }
   .intro h1, .hero h1 { font-size: var(--text-display-mobile) }
   .btn { padding: var(--space-2-5) var(--space-4); font-size: var(--text-base) }
-  .actions { gap: var(--space-2-5); margin-top: var(--space-5) }
+  .actions { gap: var(--space-2-5); margin-top: var(--space-4) }
 }
 
 @media (max-width: 22rem) {
