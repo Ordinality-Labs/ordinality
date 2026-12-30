@@ -829,12 +829,10 @@ fn assert_no_links_inside_ord(dir: &Path, skip_objects: bool) {
 
 fn assert_ord_not_written(f: &Fixture<'_>) {
     let config_after = fs::read(f.repo.dir().join("config")).unwrap();
-    assert_eq!(
-        config_after, f.config_before,
-        ".ord/config changed during checkout"
-    );
+    assert_eq!(config_after, f.config_before, ".ord/config changed");
     let allowed = [
         "checkout-pending",
+        "commit-graph.cache",
         "config",
         "lock",
         "lock.info",

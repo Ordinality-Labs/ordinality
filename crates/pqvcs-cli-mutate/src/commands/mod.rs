@@ -12,6 +12,8 @@ pub mod clean;
 pub mod describe;
 pub mod duplicate;
 pub mod edit;
+#[cfg(test)]
+mod edit_tests;
 pub mod fix;
 pub mod git;
 pub(crate) mod git_notices;
