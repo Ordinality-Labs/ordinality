@@ -109,7 +109,7 @@
     "crates/pqvcs-cli/src/commands/pr_check.rs": 941,
     "crates/pqvcs-e5-test-adapter/src/lib.rs": 869,
     "crates/pqvcs-evidence-gate-adapter/src/independent_acceptance.rs": 818,
-    "crates/pqvcs-evidence-gate-adapter/src/portable.rs": 1745,
+    "crates/pqvcs-evidence-gate-adapter/src/portable.rs": 1731,
     "crates/pqvcs-feature-qualification-adapter/src/lib.rs": 1953,
     "crates/pqvcs-hosted-client/src/hosted_transport.rs": 848,
     "crates/pqvcs-hosted-net/src/lib.rs": 2174,
