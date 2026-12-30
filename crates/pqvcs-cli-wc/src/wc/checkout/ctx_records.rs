@@ -1,6 +1,7 @@
 #[cfg(test)]
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+#[cfg(unix)]
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -13,14 +14,18 @@ use pqvcs_kernel::history::EntryKind;
 #[cfg(unix)]
 use rustix::fs::{statat, symlinkat, unlinkat, AtFlags, FileType};
 
-#[cfg(any(unix, windows))]
+#[cfg(unix)]
 use crate::wc::state::WcFingerprint;
 use crate::wc::state::{self, Entry, PathState, WcRecord};
+#[cfg(not(any(target_os = "linux", windows)))]
+use crate::wc::state::{fingerprint_of_metadata, mtime_ns};
 use crate::wc::tree::EmptyDirs;
 
 use super::dir_cache;
 #[cfg(unix)]
 use super::dir_cache::DirLookup;
+#[cfg(not(target_os = "linux"))]
+use super::path_helpers::abs_path;
 #[cfg(windows)]
 use super::path_helpers::no_link_privilege;
 use super::path_helpers::{

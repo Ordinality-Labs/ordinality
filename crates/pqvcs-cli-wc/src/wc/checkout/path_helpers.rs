@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::KernelError;
 
+#[cfg(not(unix))]
+use crate::wc::portable::windows_name_problem;
 use crate::wc::portable::{is_hfs_repository_alias, NameFolding, Problem};
 
 #[cfg(test)]

@@ -724,7 +724,7 @@
     "crates/pqvcs-cli-wc/src/wc/mod.rs": 121,
     "crates/pqvcs-cli-wc/src/wc/scan/paths.rs": 178,
     "crates/pqvcs-evidence-gate-adapter/src/independent_acceptance.rs": 266,
-    "crates/pqvcs-evidence-gate-adapter/src/lib.rs": 195,
+    "crates/pqvcs-evidence-gate-adapter/src/lib.rs": 193,
     "crates/pqvcs-evidence-gate-adapter/src/public_release.rs": 39,
     "crates/pqvcs-evidence-gate-adapter/src/strict_json.rs": 57,
     "crates/pqvcs-feature-qualification-adapter/src/no_default.rs": 138,

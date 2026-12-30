@@ -448,28 +448,22 @@ mod tests {
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut linux_raw = serde_json::to_string(&host_json("linux")).unwrap();
+        let linux_raw = serde_json::to_string(&host_json("linux")).unwrap();
         let inserted = linux_raw.replacen(
             r#""platform":"linux""#,
             r#""platform":"windows","platform":"linux""#,
             1,
         );
         assert_ne!(linux_raw, inserted);
-        linux_raw = inserted;
-        std::fs::write(dir.join("linux.json"), linux_raw).unwrap();
-        std::fs::write(
-            dir.join("windows.json"),
-            serde_json::to_vec_pretty(&host_json("windows")).unwrap(),
-        )
-        .unwrap();
-
+        std::fs::write(dir.join("linux.json"), inserted).unwrap();
+        let win = serde_json::to_vec_pretty(&host_json("windows")).unwrap();
+        std::fs::write(dir.join("windows.json"), win).unwrap();
         let err = verify_artifact_dir(&dir, SHA40A, SHA40B).unwrap_err();
         assert!(matches!(err, AdapterError::Input(_)));
         assert!(
             err.to_string().contains("duplicate object key"),
             "unexpected error: {err}"
         );
-
         let _ = std::fs::remove_file(dir.join("linux.json"));
         let _ = std::fs::remove_file(dir.join("windows.json"));
         let _ = std::fs::remove_dir(&dir);
@@ -477,11 +471,15 @@ mod tests {
 
     #[test]
     fn linux_check_invokes_the_nonexecutable_evidence_runner_through_bash() {
-        const CHECK_SH: &str = include_str!("../../../scripts/check.sh");
-        assert!(CHECK_SH.contains(
+        let scripts = [
+            include_str!("../../../scripts/check.sh"),
+            include_str!("../../../scripts/check_sh/ci_modes.sh"),
+            include_str!("../../../scripts/check_sh/local_run.sh"),
+        ];
+        assert!(scripts.iter().any(|s| s.contains(
             "step \"evidence-only gate artifact validation\" bash scripts/evidence-gate.sh"
-        ));
-        assert!(!CHECK_SH
-            .contains("step \"evidence-only gate artifact validation\" scripts/evidence-gate.sh"));
+        )));
+        assert!(scripts.iter().all(|s| !s
+            .contains("step \"evidence-only gate artifact validation\" scripts/evidence-gate.sh")));
     }
 }

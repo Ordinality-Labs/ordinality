@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::Metadata;
 #[cfg(test)]
 use std::fs::{self, File};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use std::io;
 #[cfg(test)]
 use std::path::Path;
@@ -85,25 +85,39 @@ mod path_helpers;
 mod test_probes;
 
 use self::ctx_commit::run_with_coalesced;
+#[cfg(any(target_os = "linux", test))]
+use self::marker::format_marker;
+#[cfg(test)]
+use self::marker::parse_marker;
+#[cfg(all(test, target_os = "linux"))]
+use self::marker::read_marker;
 pub use self::marker::{
     begin, checkout, checkout_with_state, marker_path, resume, resume_report, retry_pending,
     retry_pending_report, retry_pending_with_state, validate_marker,
 };
-use self::marker::{format_marker, remove_marker, write_marker, Marker, MarkerDirty};
-#[cfg(test)]
-use self::marker::{parse_marker, read_marker};
-#[cfg(all(test, not(unix)))]
-use self::path_helpers::has_short_name_pattern;
-pub(crate) use self::path_helpers::{abs_path, ancestors, clash_losers, os_name, split_last};
+use self::marker::{remove_marker, write_marker, Marker, MarkerDirty};
+#[cfg(not(target_os = "linux"))]
+use self::path_helpers::is_dir_link;
+#[cfg(unix)]
+pub(crate) use self::path_helpers::os_name;
+#[cfg(all(test, unix))]
+use self::path_helpers::os_name_for_unix;
+#[cfg(target_os = "linux")]
+use self::path_helpers::temp_path_with;
+pub(crate) use self::path_helpers::{abs_path, ancestors, clash_losers, split_last};
 use self::path_helpers::{
     depth, descendant_bounds, dirs_of, is_busy, is_real_dir, random_hex, reason_of, remove_entry,
-    set_exec, temp_path_with,
+    set_exec,
 };
 #[cfg(test)]
 use self::path_helpers::{
-    is_below, listing_has_folded_name, note_key_probe, note_key_scan, os_name_for_unix, same_entry,
+    is_below, listing_has_folded_name, note_key_probe, note_key_scan, same_entry,
 };
-use self::staging::{BatchGuard, PreparedWrite, Staged};
+#[cfg(any(target_os = "linux", test))]
+use self::staging::Staged;
+#[cfg(windows)]
+use self::staging::WindowsRecordMetadata;
+use self::staging::{BatchGuard, PreparedWrite};
 #[cfg(test)]
 use self::test_probes::{
     conflict_render_probe, drop_probe, drop_records, drop_records_keeping, legacy_drop, load_flat,

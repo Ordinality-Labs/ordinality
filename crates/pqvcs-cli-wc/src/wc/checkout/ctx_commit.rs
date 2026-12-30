@@ -15,8 +15,6 @@ use pqvcs_kernel::history::EntryKind;
 use rustix::fs::renameat;
 
 use crate::wc::portable::{is_hfs_repository_alias, Problem};
-#[cfg(all(not(target_os = "linux"), not(windows)))]
-use crate::wc::state::fingerprint_of_metadata;
 use crate::wc::state::{self, Entry, PathState, WcState};
 use crate::wc::tree::{CachedTrees, EmptyDirs};
 
@@ -25,9 +23,9 @@ use super::dir_cache;
 use super::dir_cache::DirLookup;
 use super::fault::{self, Point};
 use super::marker::{remove_marker, write_marker, Marker, MarkerDirty};
-use super::path_helpers::{
-    abs_path, ancestors, depth, dirs_of, is_busy, os_name, reason_of, split_last,
-};
+#[cfg(unix)]
+use super::path_helpers::os_name;
+use super::path_helpers::{abs_path, ancestors, depth, dirs_of, is_busy, reason_of, split_last};
 use super::plan::{self, rescue_parent};
 #[cfg(windows)]
 use super::staging::WindowsRecordMetadata;
