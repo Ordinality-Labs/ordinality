@@ -60,7 +60,7 @@
           pccHash: 'sha384:5103e8a4...9c2b',
           sigStatus: 'Valid (Local Keyring)',
           verifiedAt: '2026-12-23T16:12:04Z',
-          cliCmd: 'ord proof verify .ord/proofs/5103.ocp --json',
+          cliCmd: 'ord proof verify .ord/proofs/5103.ocp --trust-anchors .ord/signers --json',
           rootHash: '0x5103f0a1b8e24d91c770',
           parent: '#5102 (PKCE Verifier)'
         },
@@ -114,7 +114,7 @@
           pccHash: 'sha384:5102d8b4...1a7e',
           sigStatus: 'Valid (Local Keyring)',
           verifiedAt: '2026-12-23T16:04:19Z',
-          cliCmd: 'ord proof verify .ord/proofs/5102.ocp --json',
+          cliCmd: 'ord proof verify .ord/proofs/5102.ocp --trust-anchors .ord/signers --json',
           rootHash: '0x5102d8b4c1f90e33a412',
           parent: '#5101 (Branch Fork)'
         },
@@ -154,7 +154,7 @@
           pccHash: 'sha384:5101a2c9...4f01',
           sigStatus: 'Valid (Local Keyring)',
           verifiedAt: '2026-12-23T15:48:00Z',
-          cliCmd: 'ord proof verify .ord/proofs/5101.ocp --json',
+          cliCmd: 'ord proof verify .ord/proofs/5101.ocp --trust-anchors .ord/signers --json',
           rootHash: '0x5101a2c99d04e771b508',
           parent: 'Git HEAD (refs/heads/feat/auth-v2)'
         },

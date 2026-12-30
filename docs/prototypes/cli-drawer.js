@@ -148,10 +148,6 @@
 
       if (cmdHead === 'log') {
         var authorIdx = args.indexOf('--author');
-        if (authorIdx === -1) {
-          authorIdx = args.indexOf('--actor');
-        }
-        var nodeIdx = args.indexOf('--node');
         var hasExplicitFilter = false;
         if (authorIdx !== -1 && args[authorIdx + 1]) {
           var reqAuthor = args[authorIdx + 1].toLowerCase();
@@ -160,10 +156,6 @@
             state.actionLogNode = 'all';
             hasExplicitFilter = true;
           }
-        } else if (nodeIdx !== -1 && args[nodeIdx + 1]) {
-          state.actionLogNode = args[nodeIdx + 1];
-          state.actionLogFilter = 'all';
-          hasExplicitFilter = true;
         } else if (args.length === 0) {
           state.actionLogFilter = 'all';
           state.actionLogNode = 'all';
@@ -391,7 +383,7 @@
       var helpOut =
         'Local prototype commands: ord status | ord log [--author all|human|agent|bridge] | ord undo [--dry-run] [--op <op_id>|--run <run_id>] | ord proof verify ' +
         activeProofPath +
-        ' | ord stash list | ord shelve show | ord sparse list | ord bisect status | ord workspace list | ord pr list | ord rehearse pr 1786 | ord clone https://github.com/' +
+        ' --trust-anchors .ord/signers | ord stash list | ord shelve show wip | ord git sparse list | ord bisect status | ord workspace list | ord pr list | ord rehearse pairs --base main | ord clone https://github.com/' +
         activeRepoName +
         '.git | ord pull --dry-run';
       appendCliLog(displayCmd, helpOut);

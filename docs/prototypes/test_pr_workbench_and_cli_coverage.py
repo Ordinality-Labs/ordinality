@@ -34,16 +34,17 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         self.assertEqual(cov["uncategorized_count"], 0)
         self.assertEqual(cov["uncategorized"], [])
         self.assertEqual(cov["stale_exclusions"], [])
-        self.assertGreaterEqual(cov["total_commands"], 55)
-        self.assertGreaterEqual(cov["total_families"], 18)
-        self.assertEqual(cov["family_covered_count"], 15)
+        self.assertGreaterEqual(cov["total_commands"], 54)
+        self.assertGreaterEqual(cov["total_families"], 17)
+        self.assertEqual(cov["family_covered_count"], 14)
         self.assertGreaterEqual(cov["single_verb_total"], 37)
         self.assertIn("pr", cov["covered"])
         self.assertIn("rehearse", cov["covered"])
         self.assertIn("git", cov["covered"])
         self.assertIn("stash", cov["covered"])
         self.assertIn("shelve", cov["covered"])
-        self.assertIn("sparse", cov["covered"])
+        self.assertNotIn("sparse", cov["covered"])
+        self.assertIn("sparse", cov["subcommand_covered"]["git"])
         self.assertIn("bisect", cov["covered"])
         self.assertIn("workspace", cov["covered"])
         self.assertIn("branch", cov["covered"])
@@ -263,7 +264,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 # Default GitHub PR #1786
                 self.assertIn("PR #1786", page.locator("#pr-detail-title").text_content() or "")
                 self.assertIn(
-                    "ord rehearse pr 1786",
+                    "ord rehearse pairs --base main",
                     page.locator("#pr-rehearsal-text").text_content() or "",
                 )
                 self.assertIn(
@@ -333,7 +334,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
 
                 # Re-run rehearsal
                 page.locator("#pr-rehearse-btn").click()
-                self.assertIn("ord rehearse pr 1786", page.locator("#pr-cli-output-cmd").text_content() or "")
+                self.assertIn("ord rehearse pairs --base main", page.locator("#pr-cli-output-cmd").text_content() or "")
 
                 # Keyboard focus visibility on forge toggle buttons (WCAG 2.2 SC 2.4.7)
                 page.locator("#pr-forge-github-btn").focus()
@@ -743,7 +744,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
 
                 for cmd_str, expected_out in [
                     ("ord pr merge 204 --dry-run", '"action": "merge_dry_run"'),
-                    ("ord rehearse pr 204", '"read_only": true'),
+                    ("ord rehearse pairs --base main", '"read_only": true'),
                     (
                         "ord clone https://github.com/my-team/core-sdk.git",
                         "Planned colocated clone: https://github.com/my-team/core-sdk.git -> ./core-sdk",
@@ -777,7 +778,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 for token in [
                     "ord stash",
                     "ord shelve",
-                    "ord sparse",
+                    "ord git sparse",
                     "ord bisect",
                     "ord workspace",
                     "ord pr",

@@ -262,7 +262,7 @@
         <div class="ord-stack-sm">
           <div class="ord-mono ord-text-secondary" style="font-size:11px;font-weight:600;">UNDER THE HOOD</div>
           <h2 class="ord-h2">Post-quantum signatures, verified offline.</h2>
-          <p class="ord-body">Composite ML-DSA-87 + ECDSA P-384 signing with SHA-384 object IDs (optional <code class="ord-code">--sha512</code>) and draft proof bundles checked via <code class="ord-code">ord proof verify</code>.</p>
+          <p class="ord-body">Composite ML-DSA-87 + ECDSA P-384 signing with SHA-384 object IDs (optional <code class="ord-code">--sha512</code>) and draft proof bundles checked via <code class="ord-code">ord proof verify &lt;bundle.ocp&gt; --trust-anchors .ord/signers</code>.</p>
         </div>
         <div class="ord-stack-md">
           <div class="ord-grid-2" role="group" aria-label="Signature profile selectors">
@@ -295,7 +295,7 @@
             </div>
             <div class="hiw-sig-grid">
               <div class="hiw-sig-kv"><span class="ord-text-muted">Init command</span><code class="ord-code" id="sig-profile-cmd">ord init</code></div>
-              <div class="hiw-sig-kv"><span class="ord-text-muted">Verify command</span><code class="ord-code" id="sig-profile-verify-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json</code></div>
+              <div class="hiw-sig-kv"><span class="ord-text-muted">Verify command</span><code class="ord-code" id="sig-profile-verify-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --json</code></div>
               <div class="hiw-sig-kv"><span class="ord-text-muted">Key &amp; signature sizes</span><code class="ord-code" id="sig-profile-sizes">ML-DSA-87 (2,592 B pub / 4,627 B sig) + ECDSA P-384 (97 B pub / 96 B sig)</code></div>
             </div>
             <pre class="hiw-sig-output" id="sig-profile-output" aria-live="polite">{ "profile": "id-MLDSA87-ECDSA-P384-SHA512", "verdict": "accepted", "exitCode": 0, "networkCalls": 0 }</pre>
@@ -344,7 +344,7 @@
     var stageCopy = {
       '1': ['Stage 01:', 'Before any edit or agent run starts, <code class="ord-code">ord</code> captures a local snapshot so you can always step back.', 'Automatic · Local'],
       '2': ['Stage 02:', 'AI tools run under a scoped delegation (<code class="ord-code">#8f2a</code>), keeping agent edits isolated from your commits.', 'Isolated · One-command undo'],
-      '3': ['Stage 03:', 'Every action is signed with composite post-quantum keys and verified offline with <code class="ord-code">ord verify</code> or <code class="ord-code">ord proof verify</code>.', 'Local-only · Offline ready']
+      '3': ['Stage 03:', 'Every action is signed with composite post-quantum keys and verified offline with <code class="ord-code">ord verify</code> or <code class="ord-code">ord proof verify &lt;bundle.ocp&gt; --trust-anchors .ord/signers</code>.', 'Local-only · Offline ready']
     };
     var readout = document.getElementById('stage-readout');
     var stageCards = document.querySelectorAll('.stage-card');
@@ -530,14 +530,14 @@
       hybrid: {
         title: 'Composite Hybrid (ML-DSA-87 + ECDSA P-384)',
         cmd: 'ord init',
-        verifyCmd: 'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json',
+        verifyCmd: 'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --json',
         sizes: 'ML-DSA-87 (2,592 B pub / 4,627 B sig) + ECDSA P-384 (97 B pub / 96 B sig)',
         alg: 'id-MLDSA87-ECDSA-P384-SHA512'
       },
       strict: {
         title: 'ML-DSA-87 Strict (Post-Quantum Only)',
         cmd: 'ord init --strict',
-        verifyCmd: 'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json',
+        verifyCmd: 'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --json',
         sizes: 'ML-DSA-87 only (2,592 B pub / 4,627 B sig · classical ECDSA disabled)',
         alg: 'ML-DSA-87'
       }

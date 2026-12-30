@@ -1080,8 +1080,8 @@
       return;
     }
 
-    if (cleaned === 'ord proof verify' || cleaned.indexOf('ord proof verify') === 0) {
-      setActiveVerbButton('ord proof verify');
+    if (/^ord\s+proof\s+verify\b/.test(cleaned)) {
+      setActiveVerbButton('ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers');
       const proofMsg =
         'Proof OK (offline): ML-DSA-87 + ECDSA P-384 composite signature + SHA-384 tree digest ' +
         rev.proofDigest +
@@ -1090,7 +1090,7 @@
         ' (' +
         rev.changeId +
         ', early-preview draft format).';
-      setCommandOutput(proofMsg, 0, 'ord proof verify exited 0. ' + proofMsg);
+      setCommandOutput(proofMsg, 0, 'Proof verification exited 0. ' + proofMsg);
       return;
     }
 
@@ -1101,7 +1101,7 @@
     setCommandOutput(
       'Unknown command: "' +
         cleaned +
-        '". Try: ord status --json, ord diff, ord save, ord undo --run 8f2a, ord log, ord proof verify',
+        '". Try: ord status --json, ord diff, ord save, ord undo --run 8f2a, ord log, ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers',
       1
     );
   }

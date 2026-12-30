@@ -174,9 +174,11 @@
             schema: 'ordinality.cli.v1',
             command: 'verify',
             ok: true,
-            verified_ops: 14,
-            verified_objects: 38,
-            trust_anchors: 'local-keyring'
+            data: {
+              verified_ops: 14,
+              verified_objects: 38,
+              trust_anchors: 'local-keyring'
+            }
           },
           null,
           2

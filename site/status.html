@@ -15,8 +15,8 @@
     <tbody>
       <tr><th scope="row">Git colocation</th><td>Run <code>ord init</code> beside <code>.git</code> with <code>ord git sync</code> and <code>ord git mapping --json</code>, or pass <code>--no-git</code> for standalone use</td></tr>
       <tr><th scope="row">Signed history</th><td>Save files on macOS, Linux, or Windows and verify signed operation history offline</td></tr>
-      <tr><th scope="row">Agent runs &amp; selective undo</th><td>Scope coding agents with <code>ord agent --scope</code> / <code>--deny-path</code> and roll back a run with <code>ord undo --run</code></td></tr>
-      <tr><th scope="row">Offline change proofs</th><td>Create and verify portable <code>.ocp</code> proof bundles offline with <code>ord proof verify</code></td></tr>
+      <tr><th scope="row">Agent runs &amp; selective undo</th><td>Scope coding agents with <code>ord agent --scope &lt;glob&gt; -- &lt;cmd&gt;</code> / <code>--deny-path</code> and roll back a run with <code>ord undo --run &lt;run-id&gt; --dry-run</code></td></tr>
+      <tr><th scope="row">Offline change proofs</th><td>Create and verify portable <code>.ocp</code> proof bundles offline with <code>ord proof verify &lt;proof.ocp&gt; --trust-anchors &lt;dir&gt;</code></td></tr>
       <tr><th scope="row">Release artifact signing</th><td>Sign and verify build artifacts with <code>pqvcs-sign</code> and the <code>actions/sign</code> workflow action</td></tr>
       <tr><th scope="row">Interactive TUI (<code>ord-tui</code>)</th><td>Run the standalone Ratatui terminal UI backed by <code>ord --json</code> (<a href="{{repo}}/blob/main/sidecars/ord-tui/README.md"><code>sidecars/ord-tui</code> &#8599;</a>)</td></tr>
       <tr><th scope="row">VS Code extension (<code>editors/vscode</code>)</th><td>Use the native multi-root VS Code Source Control provider and inline diffs (<a href="{{repo}}/blob/main/editors/vscode/README.md"><code>editors/vscode</code> &#8599;</a>)</td></tr>

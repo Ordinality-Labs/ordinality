@@ -379,7 +379,7 @@
         cliCmd:
           'ord proof verify ' +
           (linkedBundle ? linkedBundle.filePath : '.ord/proofs/' + proofId + '.ocp') +
-          ' --json',
+          ' --trust-anchors .ord/signers --json',
         rootHash: '0x' + id + 'a9c4e7f01b22d810',
         parent: '#4092 (Human Checkpoint)'
       },
@@ -1748,7 +1748,7 @@
         ? candidateInput
         : bundle.defaultOutOfScopePath || 'src/billing/charge.rs';
 
-    var envelopeOk = bundle.envelopeBytes <= 1048576;
+    var envelopeOk = bundle.envelopeBytes <= 268435456;
     var checks = [];
 
     checks.push({
@@ -1756,7 +1756,7 @@
       name: 'Canonical .ocp envelope bounds',
       status: envelopeOk ? 'PASS' : 'REFUSED',
       detail:
-        bundle.envelopeBytes.toLocaleString('en-US') + ' bytes <= 1,048,576 limit',
+        bundle.envelopeBytes.toLocaleString('en-US') + ' bytes <= 268,435,456 limit',
       refusal: envelopeOk
         ? null
         : {
@@ -1921,7 +1921,7 @@
   function buildDiagnosticProjectionEntries(bundle, verification, isDirty) {
     var scopePatterns = bundle.warrantScopePaths || [bundle.warrantScope];
     var entries = [
-      { key: 'schema', checkKey: 'envelope', value: 'ord/proof-show/v1-draft' },
+      { key: 'schema', checkKey: 'envelope', value: 'pqvcs/change-proof/v1' },
       { key: 'diagnosticOnly', checkKey: 'envelope', value: true },
       { key: 'bundleId', checkKey: 'envelope', value: bundle.bundleId },
       { key: 'changeId', checkKey: 'envelope', value: bundle.changeId },
@@ -2143,7 +2143,7 @@
       if (isDirty) {
         banner.innerHTML =
           '<span class="mono">diagnosticOnly: true</span>' +
-          '<span>Pending re-verification — run <code class="mono">ord proof verify</code></span>';
+          '<span>Pending re-verification — run <code class="mono">ord proof verify ' + selected.filePath + ' --trust-anchors .ord/signers</code></span>';
       } else {
         banner.innerHTML =
           '<span class="mono">diagnosticOnly: true</span>' +
@@ -2277,7 +2277,7 @@
     }
 
     if (!options || options.log !== false) {
-      appendCliLog('$ ord proof verify ' + bundle.filePath + ' --json', cliOut);
+      appendCliLog('$ ord proof verify ' + bundle.filePath + ' --trust-anchors .ord/signers --json', cliOut);
       if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') {
         window.OrdLiveAnnouncer.announceStatus(cliOut);
       }
@@ -2363,7 +2363,7 @@
 
     document.getElementById('proof-detail-title').textContent = selected.bundleId;
     document.getElementById('proof-detail-cmd').textContent =
-      'ord proof verify ' + selected.filePath + ' --json';
+      'ord proof verify ' + selected.filePath + ' --trust-anchors .ord/signers --json';
     var verdictEl = document.getElementById('proof-detail-verdict');
     if (isDirty) {
       verdictEl.textContent = 'RE-VERIFY REQUIRED';
@@ -2465,7 +2465,7 @@
             state.trustedSigners[selected.signer] = nextTrusted;
             state.data.proofBundles.forEach(function (b) { if (b.signer === selected.signer) { state.proofDirty[b.bundleId] = true; delete state.resolverProofStatus[b.bundleId]; } });
           }
-          var cmd = (nextTrusted ? '$ ord key trust ' : '$ ord key untrust ') + selected.signer;
+          var cmd = nextTrusted ? '$ ord key trust ' + selected.signer : '$ ord key untrust ' + selected.signer;
           var out = nextTrusted ? 'Marked signer ' + selected.signer + ' as locally trusted in .ord/trust.' : 'Cleared local trust for signer ' + selected.signer + ' (subsequent verification will refuse).';
           appendCliLog(cmd, out);
           if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') window.OrdLiveAnnouncer.announceStatus(out);
@@ -2865,7 +2865,7 @@
       sigStatusText = liveVer.badgeText + ' · MISSING_PARENT_OBJECT';
     }
     var proofCliCmd = liveBundle
-      ? 'ord proof verify ' + liveBundle.filePath + ' --json'
+      ? 'ord proof verify ' + liveBundle.filePath + ' --trust-anchors .ord/signers --json'
       : action.proof.cliCmd;
 
     var setText = function (id, val) {
@@ -3608,8 +3608,8 @@
         syncHunkLineSelectionsFromChoice(hunk, choice);
         var resolveCmd =
           choice === 'both'
-            ? '$ ord resolve --mark-resolved ' + file.path + ' # combined hunk ' + hunk.index
-            : '$ ord resolve --take ' + choice + ' ' + file.path + ' # hunk ' + hunk.index;
+            ? '$ ord resolve --mark-resolved ' + file.path
+            : '$ ord resolve --take ' + choice + ' --hunk ' + hunk.index + ' ' + file.path;
         appendCliLog(
           resolveCmd,
           'Applied ' + choice + ' to ' + file.path + ' (Hunk ' + hunk.index + ')'
@@ -3699,7 +3699,7 @@
             ' (ML-DSA-87 + ECDSA P-384 + SHA-384 + ACW ' +
             file.proof.warrantScope +
             ').';
-          appendCliLog('$ ord proof verify .ord/proofs/' + bundleId + '.ocp', fallbackOut);
+          appendCliLog('$ ord proof verify .ord/proofs/' + bundleId + '.ocp --trust-anchors .ord/signers', fallbackOut);
           announceStatus(fallbackOut);
           state.resolverProofStatus[bundleId] = {
             verdict: 'accepted',
@@ -4159,7 +4159,7 @@
           var proofCtx = getProofContextForAction(action);
           var bundle = proofCtx ? proofCtx.bundle : null;
           var cliCmd = bundle
-            ? 'ord proof verify ' + bundle.filePath + ' --json'
+            ? 'ord proof verify ' + bundle.filePath + ' --trust-anchors .ord/signers --json'
             : action.proof.cliCmd;
           var verification = bundle ? evaluateProofBundle(bundle) : null;
           if (bundle && verification) {

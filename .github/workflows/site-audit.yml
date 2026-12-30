@@ -1,6 +1,15 @@
 name: Site Audit
 
 on:
+  pull_request:
+    paths:
+      - "site/**"
+      - "docs/prototypes/**"
+      - "scripts/cli_contract_*.py"
+      - "crates/pqvcs-cli/**"
+      - "crates/pqvcs-cli-runtime/**"
+      - "crates/pqvcs-wire-proofs/**"
+      - ".github/workflows/site-audit.yml"
   workflow_dispatch:
 
 permissions:
@@ -26,6 +35,8 @@ jobs:
       - name: Run site build, parity, CSS, and 404 audit
         run: |
           set -euo pipefail
+          python3 scripts/cli_contract_audit.py
+          python3 scripts/cli_contract_audit.py --json > /dev/null
           python3 site/site_audit.py
           python3 site/site_audit.py --json > /dev/null
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s site -p 'test_*.py'

@@ -410,6 +410,8 @@ jobs:
           set -euo pipefail
           python3 -m unittest discover -s scripts -p 'test_doc_honesty.py'
           python3 scripts/check-cli-docs-coverage.py
+          python3 scripts/cli_contract_audit.py
+          python3 scripts/cli_contract_audit.py --json > /dev/null
           python3 docs/prototypes/prototype_audit.py
           python3 docs/prototypes/prototype_audit.py --json > /dev/null
           python3 -m unittest docs/prototypes/test_prototype_audit.py
@@ -477,6 +479,8 @@ jobs:
       - name: Run site parity, CSS, link, and ARIA audits
         run: |
           set -euo pipefail
+          python3 scripts/cli_contract_audit.py
+          python3 scripts/cli_contract_audit.py --json > /dev/null
           python3 site/site_audit.py
           python3 site/site_audit.py --json > /dev/null
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s site -p 'test_*.py'

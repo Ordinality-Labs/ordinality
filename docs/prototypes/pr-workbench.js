@@ -84,7 +84,7 @@
               '<span class="code-chip" id="pr-view-cmd-chip">ord pr view 1786</span>' +
             '</div>' +
             '<div class="pr-rehearsal-strip" id="pr-rehearsal-strip">' +
-              '<span id="pr-rehearsal-text">ord rehearse pr 1786: Clean merge into main (0 conflicts, 0 objects written)</span>' +
+              '<span id="pr-rehearsal-text">ord rehearse pairs --base main: Clean merge into main (0 conflicts, 0 objects written)</span>' +
               '<button type="button" class="btn btn-xs" id="pr-rehearse-btn">Rehearse</button>' +
             '</div>' +
             '<div class="pr-checks-strip" id="pr-checks-strip">' +
@@ -513,7 +513,7 @@
       var rehearsalStrip = document.getElementById('pr-rehearsal-strip');
       var proofRowEl = document.getElementById('pr-proof-summary');
       var viewCmd = 'ord pr view ' + pr.number + forgeSuffix();
-      var rehearseCmd = 'ord rehearse pr ' + pr.number + forgeSuffix();
+      var rehearseCmd = 'ord rehearse pairs --base ' + (state.branch || 'main');
       setText('pr-detail-title', forge.itemTerm + ' ' + forge.itemPrefix + pr.number + ' · ' + pr.title);
       setText('pr-view-cmd-chip', viewCmd);
       if (rehearsalStrip) rehearsalStrip.classList.toggle('is-warn', !pr.rehearsal.clean);
@@ -719,7 +719,7 @@
     bindClick('pr-rehearse-btn', function () {
       var forge = getForge();
       var pr = getSelectedPr();
-      var cmd = 'ord rehearse pr ' + pr.number + forgeSuffix();
+      var cmd = 'ord rehearse pairs --base ' + (state.branch || 'main');
       setOutput(cmd, {
         forge: forge.id,
         number: pr.number,
@@ -957,7 +957,7 @@
           feedback.innerHTML =
             'Previewed colocated bootstrap for <code class="mono">' +
             escapeHtml(info.fullName) +
-            '</code> via <code class="mono">ord clone</code>';
+            '</code> via <code class="mono">ord clone ' + escapeHtml(cloneUrl) + '</code>';
         }
         logToCli('$ ' + cmd, out);
         announce('Previewed ord clone colocated bootstrap for ' + info.fullName + '.');

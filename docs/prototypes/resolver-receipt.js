@@ -96,7 +96,7 @@
 
       var proofCmdEl = document.getElementById('resolver-proof-cmd');
       if (proofCmdEl) {
-        proofCmdEl.textContent = 'ord proof verify ' + file.proof.filePath;
+        proofCmdEl.textContent = 'ord proof verify ' + file.proof.filePath + ' --trust-anchors .ord/signers';
       }
       document.getElementById('resolver-proof-id').textContent = file.proof.bundleId;
       var sigEl = document.getElementById('resolver-proof-sig');

@@ -60,7 +60,7 @@
           pccHash: 'sha384:2203c9e1...8a4f',
           sigStatus: 'Valid (Local Keyring)',
           verifiedAt: '2026-12-23T16:18:10Z',
-          cliCmd: 'ord proof verify .ord/proofs/2203.ocp --json',
+          cliCmd: 'ord proof verify .ord/proofs/2203.ocp --trust-anchors .ord/signers --json',
           rootHash: '0x2203c9e14a7b8012d9e0',
           parent: '#2202 (SHA-384 Streamer)'
         },
@@ -114,7 +114,7 @@
           pccHash: 'sha384:2202a7f4...3c11',
           sigStatus: 'Valid (Local Keyring)',
           verifiedAt: '2026-12-23T16:00:42Z',
-          cliCmd: 'ord proof verify .ord/proofs/2202.ocp --json',
+          cliCmd: 'ord proof verify .ord/proofs/2202.ocp --trust-anchors .ord/signers --json',
           rootHash: '0x2202a7f491e0bc44d218',
           parent: '#2201 (SDK Init)'
         },
@@ -155,7 +155,7 @@
           pccHash: 'sha384:2201e3b8...6d20',
           sigStatus: 'Valid (Local Keyring)',
           verifiedAt: '2026-12-23T15:37:15Z',
-          cliCmd: 'ord proof verify .ord/proofs/2201.ocp --json',
+          cliCmd: 'ord proof verify .ord/proofs/2201.ocp --trust-anchors .ord/signers --json',
           rootHash: '0x2201e3b877a4d2c91b00',
           parent: 'Git HEAD (refs/heads/main)'
         },

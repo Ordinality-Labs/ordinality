@@ -129,6 +129,31 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any('aria-controls="missing-panel"' in e for e in errors), errors)
             self.assertTrue(any('aria-labelledby="missing-tab"' in e for e in errors), errors)
 
+    def test_cli_contract_passes_on_repo(self) -> None:
+        errors = site_audit.audit_cli_contract(site_audit.SITE_DIR)
+        self.assertEqual(errors, [])
+
+    def test_rejects_drifted_cli_flags_and_json_envelopes_in_site(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            site_js = site_copy / "site.js"
+            site_js.write_text(
+                site_js.read_text(encoding="utf-8")
+                + "\nconst driftedCliFixtures = {\n"
+                + "  badFlag: { cmd: 'ord proof warrant --allow --json', out: '{\"schema_version\":\"ordinality.cli.v1\",\"command\":\"proof.warrant\",\"result\":{}}' },\n"
+                + "  badBundle: { cmd: 'ord proof protect --bundle out.ocp --json', out: '{\"schema\":\"ordinality.cli.v1\",\"command\":\"proof.protect\",\"ok\":true,\"data\":{}}' },\n"
+                + "  bareVerify: { cmd: 'ord proof verify', out: '' },\n"
+                + "};\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_cli_contract(site_copy)
+            joined = "\n".join(errors)
+            self.assertIn("--allow", joined)
+            self.assertIn("--bundle", joined)
+            self.assertIn("schema_version", joined)
+            self.assertIn("proof.protect", joined)
+            self.assertIn("ord proof verify", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

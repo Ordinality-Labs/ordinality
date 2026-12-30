@@ -32,14 +32,14 @@
       recordedAt: cfg.recordedAt || '2026-12-23T15:52:10Z',
       acwId: cfg.acwId,
       checks: [
-        { key: 'envelope', name: 'Canonical .ocp envelope bounds', status: 'PASS', detail: (cfg.envelopeBytes || 2420) + ' bytes <= 1,048,576 limit' },
+        { key: 'envelope', name: 'Canonical .ocp envelope bounds', status: 'PASS', detail: (cfg.envelopeBytes || 2420) + ' bytes <= 268,435,456 limit' },
         { key: 'signature', name: 'ML-DSA-87 + ECDSA P-384 signature check', status: 'PASS', detail: 'device key ' + cfg.signer },
         { key: 'treeHash', name: 'SHA-384 tree hash match', status: 'PASS', detail: 'matches working-copy snapshot' },
         { key: 'warrantScope', name: 'Local ACW warrant scope', status: 'PASS', detail: 'all touched paths within ' + cfg.warrantScope },
         { key: 'parentChain', name: 'Parent chain continuity', status: 'PASS', detail: 'parent ' + cfg.parent.split('..')[0] + ' present in .ord/objects' }
       ],
       showJson: {
-        schema: 'ord/proof-show/v1-draft',
+        schema: 'pqvcs/change-proof/v1',
         diagnosticOnly: true,
         bundleId: cfg.bundleId,
         changeId: cfg.changeId,
@@ -126,7 +126,7 @@
         pccHash: 'sha384:4d19a7c2...e14f',
         sigStatus: 'Valid (Local Keyring)',
         verifiedAt: '2025-05-12T14:25:18Z',
-        cliCmd: 'ord proof verify .ord/proofs/4092.ocp --json',
+        cliCmd: 'ord proof verify .ord/proofs/4092.ocp --trust-anchors .ord/signers --json',
         rootHash: '0x4092bc81e7f09a33d5c1',
         parent: '#4091 (Agent Run #8f2a)'
       },
@@ -176,7 +176,7 @@
         pccHash: 'sha384:9f82c1e4...7b0a',
         sigStatus: 'Valid (Local Keyring)',
         verifiedAt: '2025-05-12T14:22:09Z',
-        cliCmd: 'ord proof verify .ord/proofs/4091.ocp --json',
+        cliCmd: 'ord proof verify .ord/proofs/4091.ocp --trust-anchors .ord/signers --json',
         rootHash: '0x8f2a99c01b4e7d22a10f',
         parent: '#4090 (.git Bridge)'
       },
@@ -237,7 +237,7 @@
         pccHash: 'sha384:2a71e09b...c318',
         sigStatus: 'Valid (Local Keyring)',
         verifiedAt: '2025-05-12T14:13:02Z',
-        cliCmd: 'ord proof verify .ord/proofs/4090.ocp --json',
+        cliCmd: 'ord proof verify .ord/proofs/4090.ocp --trust-anchors .ord/signers --json',
         rootHash: '0x409077a4d2c91b00e821',
         parent: 'Git HEAD (refs/heads/main)'
       },

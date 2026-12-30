@@ -72,7 +72,7 @@ try:
         CLI_FAMILY_PROTOTYPE_EXCLUSIONS, audit_cli_family_prototype_coverage, run_cli_only_audit,
     )
     from docs.prototypes.prototype_dag_viewer_audit import audit_html_dag_viewer
-    from docs.prototypes.prototype_site_audit import audit_site_assets
+    from docs.prototypes.prototype_site_audit import audit_prototype_cli_contract, audit_site_assets
     from docs.prototypes.prototype_content_audit import (
         CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
         audit_cli_commands, audit_distribution_honesty, audit_forbidden_crypto,
@@ -91,7 +91,7 @@ except ModuleNotFoundError:
         CLI_FAMILY_PROTOTYPE_EXCLUSIONS, audit_cli_family_prototype_coverage, run_cli_only_audit,
     )
     from prototype_dag_viewer_audit import audit_html_dag_viewer  # type: ignore[import-not-found,no-redef]
-    from prototype_site_audit import audit_site_assets  # type: ignore[import-not-found,no-redef]
+    from prototype_site_audit import audit_prototype_cli_contract, audit_site_assets  # type: ignore[import-not-found,no-redef]
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
         audit_cli_commands, audit_distribution_honesty, audit_forbidden_crypto,
@@ -847,9 +847,8 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     home_report = audit_home_workbench(PROTOTYPE_DIR)
     contrast_report = audit_token_contrast(PROTOTYPE_DIR / "tokens.css")
     crypto_report = audit_forbidden_crypto(PROTOTYPE_DIR, FIREWALL_RS)
-    cli_report = audit_cli_commands(
-        PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS, exec_ord_bin=exec_ord_bin
-    )
+    cli_report = audit_cli_commands(PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS, exec_ord_bin=exec_ord_bin)
+    cli_contract_report = audit_prototype_cli_contract(PROTOTYPE_DIR)
     cli_family_report = audit_cli_family_prototype_coverage(PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS)
     readme_anchor_report = audit_readme_anchors(PROTOTYPE_DIR, README_MD)
     walkthrough_report = audit_walkthrough_pages(PROTOTYPE_DIR)
@@ -862,9 +861,9 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         and len(missing_views) == 0 and len(a11y_errors) == 0
         and bool(home_report["passed"]) and bool(contrast_report["passed"])
         and bool(crypto_report["passed"]) and bool(cli_report["passed"])
-        and bool(cli_family_report["passed"]) and bool(readme_anchor_report["passed"])
-        and bool(walkthrough_report["passed"]) and bool(dag_viewer_report["passed"])
-        and bool(site_report["passed"])
+        and bool(cli_contract_report["passed"]) and bool(cli_family_report["passed"])
+        and bool(readme_anchor_report["passed"]) and bool(walkthrough_report["passed"])
+        and bool(dag_viewer_report["passed"]) and bool(site_report["passed"])
     )
 
     return {
@@ -875,7 +874,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
             "views": covered_views, "missing": missing_views,
         },
         "home_workbench": home_report, "token_contrast": contrast_report,
-        "forbidden_crypto": crypto_report, "cli_commands": cli_report,
+        "forbidden_crypto": crypto_report, "cli_commands": cli_report, "cli_contract": cli_contract_report,
         "cli_family_prototype_coverage": cli_family_report, "readme_anchors": readme_anchor_report,
         "walkthrough": walkthrough_report, "html_dag_viewer": dag_viewer_report, "site_audit": site_report,
         "legacy_naming_count": len(legacy_hits), "legacy_naming_hits": legacy_hits,
@@ -885,6 +884,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         "contrast_error_count": contrast_report["error_count"], "contrast_errors": contrast_report["errors"],
         "crypto_violation_count": crypto_report["violation_count"], "crypto_violations": crypto_report["violations"],
         "cli_error_count": cli_report["error_count"], "cli_errors": cli_report["errors"],
+        "cli_contract_error_count": cli_contract_report["error_count"], "cli_contract_errors": cli_contract_report["errors"],
         "cli_family_uncategorized_count": cli_family_report["uncategorized_count"],
         "readme_anchor_error_count": readme_anchor_report["error_count"], "readme_anchor_errors": readme_anchor_report["errors"],
         "staging_violation_count": home_report["staging_violation_count"], "staging_violations": home_report["staging_violations"],

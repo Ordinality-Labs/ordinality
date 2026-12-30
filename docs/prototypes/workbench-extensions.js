@@ -326,7 +326,7 @@
     document.getElementById('settings-who-btn').addEventListener('click', function () {
       showOut(
         '$ ord who --json',
-        { schema: 'ordinality.cli.v1', command: 'who', signer: 'dan@local-workstation', device_key: '7f05f2e8812c', profile: 'default (ML-DSA-87 + ECDSA P-384)' },
+        { schema: 'ordinality.cli.v1', command: 'who', ok: true, data: { signer: 'dan@local-workstation', device_key: '7f05f2e8812c', profile: 'default (ML-DSA-87 + ECDSA P-384)' } },
         'Loaded local signer identity via ord who.'
       );
     });
@@ -334,7 +334,7 @@
     document.getElementById('settings-version-btn').addEventListener('click', function () {
       showOut(
         '$ ord version --json',
-        { schema: 'ordinality.cli.v1', command: 'version', version: '0.1.0-preview', local_first: true, hosted_client: false },
+        { schema: 'ordinality.cli.v1', command: 'version', ok: true, data: { version: '0.1.0-preview', local_first: true, hosted_client: false } },
         'Displayed local CLI version via ord version.'
       );
     });
@@ -342,7 +342,7 @@
     document.getElementById('settings-init-btn').addEventListener('click', function () {
       showOut(
         '$ ord init --strict --json',
-        { schema: 'ordinality.cli.v1', command: 'init', strict: true, git_colocation: 'active', signing_profile: 'strict' },
+        { schema: 'ordinality.cli.v1', command: 'init', ok: true, data: { strict: true, git_colocation: 'active', signing_profile: 'strict' } },
         'Previewed strict repository initialization via ord init --strict.'
       );
     });

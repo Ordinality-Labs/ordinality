@@ -458,8 +458,8 @@
         '<button type="button" class="btn-graph-cmd" id="wc-history-actions-toggle" aria-expanded="false" aria-controls="wc-history-actions-panel">History &#9662;</button>' +
         '<div class="wc-history-popover" id="wc-history-actions-panel" role="region" aria-label="Revision history actions" hidden>' +
           '<div class="wc-history-btn-grid">' +
-            '<button type="button" class="wb-ctrl-btn" data-wc-hist="cherry-pick">ord cherry-pick</button>' +
-            '<button type="button" class="wb-ctrl-btn" data-wc-hist="revert">ord revert</button>' +
+            '<button type="button" class="wb-ctrl-btn" data-wc-hist="cherry-pick">ord cherry-pick &lt;rev&gt;</button>' +
+            '<button type="button" class="wb-ctrl-btn" data-wc-hist="revert">ord revert &lt;rev&gt;</button>' +
             '<button type="button" class="wb-ctrl-btn" data-wc-hist="abandon">ord abandon</button>' +
             '<button type="button" class="wb-ctrl-btn" data-wc-hist="describe">ord describe</button>' +
             '<button type="button" class="wb-ctrl-btn" data-wc-hist="restore">ord restore</button>' +
@@ -548,7 +548,7 @@
         else if (verb === 'abandon') cmd = '$ ord abandon ' + rev + ' --dry-run --json';
         else if (verb === 'describe') cmd = '$ ord describe -r ' + rev + ' -m "updated change summary" --json';
         else if (verb === 'restore') cmd = '$ ord restore --from ' + rev + ' src/auth/token.rs --dry-run --json';
-        var out = JSON.stringify({ schema: 'ordinality.cli.v1', command: verb, revision: rev, dry_run: true, ok: true });
+        var out = JSON.stringify({ schema: 'ordinality.cli.v1', command: verb, ok: true, data: { revision: rev, dry_run: true } });
         logCli(cmd, out);
         var fb = document.getElementById('opdiff-feedback');
         var msg = 'Executed ' + cmd.replace(/^\$\s*/, '') + '.';
