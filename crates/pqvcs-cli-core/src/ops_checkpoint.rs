@@ -43,11 +43,24 @@ pub enum CheckpointPolicy {
     /// Write `.ord/opindex.cache` immediately after applying the batch.
     Write,
     /// Defer writing `.ord/opindex.cache` because a subsequent operation batch
+    /// or post-append durability step (such as targeted loose-object syncing)
     /// in the same command will write the final checkpoint.
     Defer,
 }
 
 impl OpIndex {
+    /// Persists `.ord/opindex.cache` for the current eager index state and
+    /// clears `needs_settle` on the chain digest state.
+    pub fn write_checkpoint(&mut self, repo: &Repo) {
+        let OpIndexState::Eager(full) = &self.state else {
+            return;
+        };
+        write_checkpoint(repo, &full.log, &full.index, self.chain_state.as_ref());
+        if let Some(state) = self.chain_state.as_mut() {
+            state.needs_settle = false;
+        }
+    }
+
     /// Updates `self.log_file_len` and `self.chain_state` after `stored_records`
     /// are appended, and persists `.ord/opindex.cache` when `checkpoint == Write`.
     pub(crate) fn finish_append(
@@ -69,10 +82,7 @@ impl OpIndex {
             stored_records,
         );
         if checkpoint == CheckpointPolicy::Write {
-            write_checkpoint(repo, &full.log, &full.index, self.chain_state.as_ref());
-            if let Some(state) = self.chain_state.as_mut() {
-                state.needs_settle = false;
-            }
+            self.write_checkpoint(repo);
         }
     }
 
