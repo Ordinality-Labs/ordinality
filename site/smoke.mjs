@@ -27,7 +27,9 @@ const expectedRoutes = [
   ['/assets/social.jpg', 'image/jpeg', false],
 ];
 
-function assertSecurityHeaders(res, label) {
+const expectedHsts = 'max-age=31536000; includeSubDomains';
+
+function assertSecurityHeaders(res, label, { expectHsts = true } = {}) {
   assert.equal(
     res.headers.get('X-Content-Type-Options'),
     'nosniff',
@@ -37,6 +39,13 @@ function assertSecurityHeaders(res, label) {
     res.headers.get('Referrer-Policy'),
     'no-referrer',
     `${label}: expected Referrer-Policy: no-referrer`
+  );
+  assert.equal(
+    res.headers.get('Strict-Transport-Security'),
+    expectHsts ? expectedHsts : null,
+    expectHsts
+      ? `${label}: expected Strict-Transport-Security: ${expectedHsts}`
+      : `${label}: expected no Strict-Transport-Security header over HTTP`
   );
 }
 
@@ -100,6 +109,49 @@ assert.equal(methodNotAllowedRes.status, 405, 'POST /: expected 405');
 assertSecurityHeaders(methodNotAllowedRes, 'POST /');
 assert.equal(methodNotAllowedRes.headers.get('Allow'), 'GET, HEAD', 'POST /: expected Allow: GET, HEAD');
 
+const expectedHttpRedirects = [
+  ['http://ordinality.dev/', 'https://ordinality.dev/'],
+  ['http://ordinality.dev/robots.txt', 'https://ordinality.dev/robots.txt'],
+  ['http://ordinality.dev/docs?ref=smoke', 'https://ordinality.dev/docs?ref=smoke'],
+  ['http://www.ordinality.dev/', 'https://ordinality.dev/'],
+];
+
+for (const [fromUrl, expectedLocation] of expectedHttpRedirects) {
+  const res = await worker.fetch(new Request(fromUrl, { method: 'GET' }));
+  assert.equal(res.status, 308, `GET ${fromUrl}: expected 308 HTTPS redirect`);
+  assertSecurityHeaders(res, `GET ${fromUrl}`, { expectHsts: false });
+  assert.equal(
+    res.headers.get('Location'),
+    expectedLocation,
+    `GET ${fromUrl}: unexpected Location`
+  );
+}
+
+const expectedWwwHttpsRedirects = [
+  ['https://www.ordinality.dev/', 'https://ordinality.dev/'],
+  ['https://www.ordinality.dev/docs?ref=smoke', 'https://ordinality.dev/docs?ref=smoke'],
+];
+
+for (const [fromUrl, expectedLocation] of expectedWwwHttpsRedirects) {
+  const res = await worker.fetch(new Request(fromUrl, { method: 'GET' }));
+  assert.equal(res.status, 308, `GET ${fromUrl}: expected 308 canonical host redirect`);
+  assertSecurityHeaders(res, `GET ${fromUrl}`, { expectHsts: true });
+  assert.equal(
+    res.headers.get('Location'),
+    expectedLocation,
+    `GET ${fromUrl}: unexpected Location`
+  );
+}
+
+const localDevUrls = ['http://localhost/', 'http://127.0.0.1/'];
+
+for (const localUrl of localDevUrls) {
+  const res = await worker.fetch(new Request(localUrl, { method: 'GET' }));
+  assert.equal(res.status, 200, `GET ${localUrl}: expected 200 for local dev`);
+  assertSecurityHeaders(res, `GET ${localUrl}`, { expectHsts: false });
+  assert.equal(res.headers.get('Location'), null, `GET ${localUrl}: expected no redirect`);
+}
+
 console.log(
-  `Verified ${expectedRoutes.length} routes, ${expectedRedirects.length} redirects, 404/405 responses, and security headers.`
+  `Verified ${expectedRoutes.length} routes, ${expectedRedirects.length} path redirects, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, and security headers.`
 );
