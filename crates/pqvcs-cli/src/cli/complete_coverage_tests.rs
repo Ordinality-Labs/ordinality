@@ -144,6 +144,28 @@ fn all_expanded_completers_are_attached_in_full_and_scoped_trees() {
         (&["file", "search"], "revision"),
         (&["restore"], "from"),
         (&["resolve"], "revision"),
+        (&["resolve"], "paths"),
+        (&["fix"], "source"),
+        (&["fix"], "revset"),
+        (&["fix"], "tool"),
+        (&["tag", "show"], "name"),
+        (&["tag", "verify"], "name"),
+        (&["branch", "track"], "branch"),
+        (&["branch", "untrack"], "branch"),
+        (&["pr", "check"], "head"),
+        (&["pr", "check"], "base"),
+        (&["pr", "check"], "against"),
+        (&["pr", "check"], "compare"),
+        (&["pr", "list"], "head"),
+        (&["pr", "list"], "base"),
+        (&["pr", "create"], "head"),
+        (&["pr", "create"], "base"),
+        (&["pr", "merge"], "base"),
+        (&["pr", "merge"], "upto"),
+        (&["pr", "checks"], "base"),
+        (&["pr", "edit"], "base"),
+        (&["pr", "status"], "base"),
+        (&["pr", "sync"], "base"),
         (&["range-diff"], "revision"),
         (&["range-diff"], "specs"),
         (&["bisect", "start"], "bad"),
@@ -439,14 +461,15 @@ fn ops_and_checkpoints_completers_respect_lock_contention_and_outside_repo() {
 }
 
 /// Explicit allowlist of CLI arguments with domain value names (`REV`, `REVSET`,
-/// `OP`, `OP1`, `OP2`, or `--run` `PREFIX`) that intentionally do not have an
-/// `ArgValueCompleter` attached yet.
+/// `OLD_REVSET`, `BRANCH`, `OP`, `OP1`, `OP2`, or `--run` `PREFIX`) that
+/// intentionally do not have an `ArgValueCompleter` attached yet.
 const UNWIRED_DOMAIN_ARG_ALLOWLIST: &[(&str, &str)] = &[
     ("bundle create", "revset"),
     ("bundle import", "revision"),
-    ("fix", "revset"),
-    ("fix", "source"),
-    ("pr check", "against"),
+    ("clone", "branch"),
+    ("git clone", "branch"),
+    ("git pull", "branch"),
+    ("pull", "branch"),
     ("rehearse inventory", "candidates"),
     ("rehearse package", "base"),
     ("rehearse pairs", "base"),
@@ -459,10 +482,15 @@ fn is_audited_domain_arg(arg: &clap::Arg) -> Option<&'static str> {
     let value_names = arg.get_value_names()?;
     for name in value_names {
         let label = name.as_str();
-        if matches!(label, "REV" | "REVSET" | "OP" | "OP1" | "OP2") {
+        if matches!(
+            label,
+            "REV" | "REVSET" | "OLD_REVSET" | "BRANCH" | "OP" | "OP1" | "OP2"
+        ) {
             return match label {
                 "REV" => Some("REV"),
                 "REVSET" => Some("REVSET"),
+                "OLD_REVSET" => Some("OLD_REVSET"),
+                "BRANCH" => Some("BRANCH"),
                 "OP" => Some("OP"),
                 "OP1" => Some("OP1"),
                 "OP2" => Some("OP2"),
