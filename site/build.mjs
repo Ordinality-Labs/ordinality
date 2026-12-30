@@ -84,6 +84,9 @@ for (const name of protoFiles) {
       .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
       .replaceAll('href="TryIt.html"', 'href="/try/"');
+    if (/href=["']index\.html(?:#[^"']*)?["']/.test(content)) {
+      throw new Error('docs/prototypes/index.html contains non-canonical index.html workbench link(s); use hash routes instead.');
+    }
     add('/workbench/', mime, content);
   } else {
     add(`/workbench/${name}`, mime, content);

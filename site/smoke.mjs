@@ -78,6 +78,8 @@ const expectedRedirects = [
   ['/TryIt.html', '/try/'],
   ['/docs', '/docs/'],
   ['/how-it-works?ref=smoke', '/how-it-works/?ref=smoke'],
+  ['/workbench/index.html', '/workbench/'],
+  ['/workbench/index.html?ref=smoke', '/workbench/?ref=smoke'],
 ];
 
 for (const [fromPath, expectedLocation] of expectedRedirects) {
@@ -94,6 +96,13 @@ for (const [fromPath, expectedLocation] of expectedRedirects) {
 const notFoundRes = await worker.fetch(new Request(`${origin}/no-such-route`, { method: 'GET' }));
 assert.equal(notFoundRes.status, 404, 'GET /no-such-route: expected 404');
 assertSecurityHeaders(notFoundRes, 'GET /no-such-route');
+const notFoundHtml = await notFoundRes.text();
+for (const recoveryHref of ['/', '/docs/', '/try/', '/workbench/']) {
+  assert.ok(
+    notFoundHtml.includes(`href="${recoveryHref}"`),
+    `GET /no-such-route: expected 404 HTML to contain link to ${recoveryHref}`
+  );
+}
 
 const methodNotAllowedRes = await worker.fetch(new Request(`${origin}/`, { method: 'POST' }));
 assert.equal(methodNotAllowedRes.status, 405, 'POST /: expected 405');

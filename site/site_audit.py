@@ -481,10 +481,16 @@ if (wbRoot.status !== 200) errors.push(`GET /workbench/: expected 200, got ${wbR
 if (wbRoot.ct !== 'text/html; charset=utf-8') errors.push(`GET /workbench/: unexpected content-type ${wbRoot.ct}`);
 if (!wbRoot.text.includes('href="/how-it-works/"')) errors.push('GET /workbench/: missing rewritten /how-it-works/ link');
 if (!wbRoot.text.includes('href="/try/"')) errors.push('GET /workbench/: missing rewritten /try/ link');
+if (/href=["']index\\.html(?:#[^"']*)?["']/.test(wbRoot.text)) errors.push('GET /workbench/: contains non-canonical index.html link');
 
 const wbSlash = await check('/workbench', 'GET');
 if (wbSlash.status !== 308 || wbSlash.location !== '/workbench/') {
   errors.push(`GET /workbench: expected 308 -> /workbench/, got ${wbSlash.status} -> ${wbSlash.location}`);
+}
+
+const wbIndex = await check('/workbench/index.html?ref=audit', 'GET');
+if (wbIndex.status !== 308 || wbIndex.location !== '/workbench/?ref=audit') {
+  errors.push(`GET /workbench/index.html?ref=audit: expected 308 -> /workbench/?ref=audit, got ${wbIndex.status} -> ${wbIndex.location}`);
 }
 
 const homeRedirect = await check('/Home.html', 'GET');
@@ -508,6 +514,8 @@ if (nfGet.ct !== 'text/html; charset=utf-8') errors.push(`GET 404: expected text
 if (!nfGet.text.includes('<!doctype html>')) errors.push('GET 404: response does not use site/layout.html');
 if (!nfGet.text.includes('href="/"')) errors.push('GET 404: missing link back to /');
 if (!nfGet.text.includes('href="/docs/"')) errors.push('GET 404: missing link to /docs/');
+if (!nfGet.text.includes('href="/try/"')) errors.push('GET 404: missing link to /try/');
+if (!nfGet.text.includes('href="/workbench/"')) errors.push('GET 404: missing link to /workbench/');
 
 const nfHead = await check('/definitely-not-a-route', 'HEAD');
 if (nfHead.status !== 404) errors.push(`HEAD 404: expected 404, got ${nfHead.status}`);

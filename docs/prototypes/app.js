@@ -275,19 +275,16 @@
 
   function parseHashRoute(rawHash) {
     var cleaned = String(rawHash || '').replace(/^#/, '');
-    if (!cleaned) {
-      return { view: null, repo: null, rev: null };
-    }
+    if (!cleaned) return { view: null, repo: null, rev: null, unknownView: null, search: '' };
     var parts = cleaned.split('?');
-    var view = parts[0] || null;
-    var repo = null;
-    var rev = null;
+    var rawView = parts[0] || null;
+    var unknownView = rawView && ALL_VIEWS.indexOf(rawView) === -1 ? rawView : null;
+    var repo = null, rev = null;
     if (parts[1]) {
       var params = new URLSearchParams(parts[1]);
-      repo = params.get('repo');
-      rev = params.get('rev');
+      repo = params.get('repo'); rev = params.get('rev');
     }
-    return { view: view, repo: repo, rev: rev };
+    return { view: unknownView ? 'working-copy' : rawView, repo: repo, rev: rev, unknownView: unknownView, search: parts[1] || '' };
   }
 
   function serializeHashRoute(viewName) {
@@ -520,28 +517,30 @@
     else if (viewName === 'offline-proofs') renderOfflineProofs();
     else if (viewName === 'git-bridge') renderGitBridge();
     if (VIEW_TITLES[viewName]) document.title = VIEW_TITLES[viewName];
-    if (updateHash !== false) window.history.replaceState(null, '', serializeHashRoute(viewName));
+    if (updateHash !== false) {
+      var nextHash = serializeHashRoute(viewName);
+      if (prevView !== viewName && window.location.hash !== nextHash) window.history.pushState({ view: viewName }, '', nextHash);
+      else if (window.location.hash !== nextHash) window.history.replaceState({ view: viewName }, '', nextHash);
+    }
     if (shouldRelocateFocus && incomingPanel && window.OrdFocusManager && window.OrdFocusManager.focusContainer) window.OrdFocusManager.focusContainer(incomingPanel, { focusTarget: opts.focusTarget });
     if (prevView !== viewName && !opts.silent && MORE_VIEWS.indexOf(viewName) !== -1) announceStatus('Switched view to ' + (VIEW_LABELS[viewName] || viewName) + '.');
   }
 
   function applyHashRoute(rawHash) {
     var parsed = parseHashRoute(rawHash);
-    if (parsed.repo) {
+    if (parsed.repo && parsed.repo !== state.repoId) {
       applyRepositoryState(parsed.repo, { silent: true, revId: parsed.rev });
-      if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.setRepo === 'function') {
-        window.OrdWorkingCopy.setRepo(parsed.repo, { silent: true });
-      }
-    } else if (parsed.rev) {
+      if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.setRepo === 'function') window.OrdWorkingCopy.setRepo(parsed.repo, { silent: true });
+    } else if (parsed.rev && parsed.rev !== state.activeRevId) {
       syncSharedRevisionContext(parsed.rev, {});
-      renderConflictResolver();
-      renderGitBridge();
-      renderOfflineProofs();
-      renderActionLog();
+      renderConflictResolver(); renderGitBridge(); renderOfflineProofs(); renderActionLog();
     }
-    if (parsed.view) {
-      switchView(parsed.view, false, { silent: true });
-    }
+    if (parsed.unknownView) {
+      window.history.replaceState({ view: 'working-copy' }, '', '#working-copy' + (parsed.search ? '?' + parsed.search : ''));
+      switchView('working-copy', false, { silent: true });
+      announceStatus('Unknown view "' + parsed.unknownView + '"; showing Working Copy.');
+    } else if (parsed.view) switchView(parsed.view, false, { silent: true });
+    else if (state.activeView !== 'working-copy') switchView('working-copy', false, { silent: true });
   }
 
   /* ── Conflict Resolver Rendering ──────────────────────────────────────── */
@@ -4822,7 +4821,8 @@
       announceStatus('Prototype fixtures reset to initial state.');
     });
 
-    window.addEventListener('hashchange', function () { if (window.location.hash) applyHashRoute(window.location.hash); });
+    var onRouteEvent = function () { applyHashRoute(window.location.hash); };
+    window.addEventListener('hashchange', onRouteEvent); window.addEventListener('popstate', onRouteEvent);
   }
 
   function renderViewByName(viewName) {

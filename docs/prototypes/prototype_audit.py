@@ -638,7 +638,7 @@ def audit_walkthrough_pages(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, ob
     nav_errors: list[str] = []
     disclosure_errors: list[str] = []
     html_errors: list[str] = []
-
+    shell_targets = ("#working-copy", "HowItWorks.html", "#action-log", "TryIt.html")
     top_level_targets = (
         "index.html#working-copy",
         "HowItWorks.html",
@@ -670,7 +670,7 @@ def audit_walkthrough_pages(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, ob
 
         # 2. Relative cross-page navigation to all five prototype views + GitHub repository link
         hrefs = set(_HREF_ATTR_RE.findall(text))
-        expected_targets = nested_targets if "/" in rel_name else top_level_targets
+        expected_targets = nested_targets if "/" in rel_name else (shell_targets if rel_name == "index.html" else top_level_targets)
         for target in expected_targets:
             if target not in hrefs:
                 nav_errors.append(f"{rel_name}: missing relative navigation link to '{target}'")
