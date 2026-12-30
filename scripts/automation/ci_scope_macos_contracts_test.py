@@ -263,6 +263,7 @@ class CiScopeMacosContractsMixin:
             "name: macos-pr-core-archive",
             "scripts/automation/macos_weighted_shard.py",
             "--shard-count 2",
+            "--runner-concurrency 3",
             "cargo-nextest nextest run",
             "--profile ci-weighted-shard",
         ):
@@ -296,13 +297,15 @@ class CiScopeMacosContractsMixin:
             "ORD_ACTIVE_UNITS_FILE",
             "cargo nextest archive", "cargo nextest list", "macos-nextest-list.json",
             "compression-level: 0", "rust-target-macosbuild-",
-            "target/debug/pqvcs-sign", "target/debug/ord",
-            "${{ runner.temp }}/pqvcs-sign", "${{ runner.temp }}/ord",
             "Extract AWS-LC static prefix", "Save AWS-LC static prefix cache", "Save target cache",
         ):
             self.assertIn(token, macos_build_body)
         for forbidden in (
             "actions/download-artifact",
+            "target/debug/pqvcs-sign",
+            "target/debug/ord",
+            "${{ runner.temp }}/pqvcs-sign",
+            "${{ runner.temp }}/ord",
             "Restore Homebrew Bash 4+ cache",
             "Save Homebrew Bash 4+ cache",
             "Smoke-test pqvcs-sign locally on macOS",
@@ -310,10 +313,27 @@ class CiScopeMacosContractsMixin:
             "Test pqvcs-sign (--features https-transport)",
             "macos-pqvcs-sign-https-archive.tar.zst",
             "${{ runner.temp }}/macos-pqvcs-sign-https-archive.tar.zst",
+            "macos-shard-4-extras",
             "--features https-transport",
             'cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-sign --features https-transport --lib --test integration >> "$CARGO_ACTIVE_UNITS_FILE"',
         ):
             self.assertNotIn(forbidden, macos_build_body)
+        upload_shared_step = macos_build_body[
+            macos_build_body.index("- name: Upload macOS nextest archive"):
+            macos_build_body.index("- name: Prune stale target artifacts")
+        ]
+        for shared_path in (
+            "${{ runner.temp }}/macos-nextest-archive.tar.zst",
+            "${{ runner.temp }}/macos-nextest-list.json",
+            "${{ runner.temp }}/cargo-nextest",
+        ):
+            self.assertIn(shared_path, upload_shared_step)
+        for excluded_from_shared in (
+            "macos-pqvcs-sign-https-archive.tar.zst",
+            "pqvcs-sign",
+            "/ord",
+        ):
+            self.assertNotIn(excluded_from_shared, upload_shared_step)
         self.assertIn(
             "- name: Package macOS default-feature nextest archive",
             macos_build_body,
@@ -342,7 +362,7 @@ class CiScopeMacosContractsMixin:
         self.assertEqual(
             between_upload_and_prune.count("- name: "),
             1,
-            "macos_build must proceed directly to target cache pruning after uploading archives",
+            "macos_build must proceed directly to target cache pruning after uploading shared archive",
         )
         self.assertLess(
             macos_build_body.index("- name: Prune stale target artifacts"),
@@ -383,6 +403,8 @@ class CiScopeMacosContractsMixin:
             "needs: [scope, macos_build]",
             "shard: [1, 2, 3, 4]",
             "fail-fast: false",
+            "- name: Extract pqvcs-sign and ord binaries from macOS nextest archive",
+            "target/debug/pqvcs-sign target/debug/ord",
             "Restore Homebrew Bash 4+ cache",
             "Save Homebrew Bash 4+ cache",
             "if: matrix.shard == 4 && runner.environment == 'github-hosted'",
@@ -400,6 +422,7 @@ class CiScopeMacosContractsMixin:
             "pqvcs/proof-refusal/v1",
             "scripts/automation/macos_weighted_shard.py",
             "--weights-file .config/macos-shard-weights.json",
+            "--runner-concurrency 3",
             "cargo-nextest nextest run",
             "--archive-file",
             "--config-file",
@@ -415,6 +438,10 @@ class CiScopeMacosContractsMixin:
             macos_shard_body.index("- name: Restore Homebrew Bash 4+ cache"),
         )
         self.assertLess(
+            macos_shard_body.index("- name: Extract pqvcs-sign and ord binaries from macOS nextest archive"),
+            macos_shard_body.index("- name: Smoke-test pqvcs-sign locally on macOS"),
+        )
+        self.assertLess(
             macos_shard_body.index("- name: Smoke-test pqvcs-sign locally on macOS"),
             macos_shard_body.index("- name: Smoke-test actions/verify-proof locally on macOS"),
         )
@@ -426,6 +453,7 @@ class CiScopeMacosContractsMixin:
             "--weights-file .config/linux-shard-weights.json",
             "Test pqvcs-sign (--features https-transport)",
             "macos-pqvcs-sign-https-archive.tar.zst",
+            "macos-shard-4-extras",
         ):
             self.assertNotIn(forbidden, macos_shard_body)
 
