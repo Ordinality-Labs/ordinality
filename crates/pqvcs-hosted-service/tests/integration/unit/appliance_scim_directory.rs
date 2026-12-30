@@ -589,3 +589,151 @@ fn legacy_iam_state_without_scim_or_saml_fields_loads_cleanly() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn scim_indexed_users_exact_id_fast_path_ambiguity_and_audit_chain() {
+    let dir = std::env::temp_dir().join(format!(
+        "pqvcs-scim-indexed-scale-{}",
+        hex::encode(random_bytes::<8>())
+    ));
+    let out = bootstrap_appliance(&BootstrapOptions {
+        output_dir: dir.clone(),
+        skip_db: true,
+        local_evaluation_pilot: true,
+        ..BootstrapOptions::default()
+    })
+    .expect("bootstrap");
+
+    let now = now_ms();
+    let state_path = dir.join("iam-state.json");
+    let mut state_val: Value =
+        serde_json::from_slice(&fs::read(&state_path).expect("read iam-state")).expect("json");
+
+    let user_json = |id: &str, ext: &str, uname: &str, email: &str| {
+        json!({
+            "id": id, "external_id": ext, "user_name": uname, "display_name": id,
+            "email": email, "active": true, "created_at_ms": now, "updated_at_ms": now
+        })
+    };
+    let cred_json = |subject: &str, email: Option<&str>, peer: &str, byte: &str| {
+        json!({
+            "subject": subject, "email": email, "peer_identity": peer,
+            "leaf_digest_hex": byte.repeat(48), "secret_file": format!("secrets/{peer}.key"),
+            "grants": ["enrolled-reader"], "repository_ids": [], "issued_at_ms": now,
+            "expires_at_ms": now + 60_000, "revoked": false, "revoked_at_ms": null
+        })
+    };
+    let mut scim_users = vec![
+        user_json(
+            "usr-CaseId-01",
+            "Ext-Exact-01",
+            "Alice.Case@Example.COM",
+            "Shared.Email@Example.COM",
+        ),
+        user_json(
+            "usr-CaseId-02",
+            "Ext-Exact-02",
+            "Bob.Case@Example.COM",
+            "shared.email@example.com",
+        ),
+    ];
+    let mut issued_creds = vec![
+        // Should deduplicate against usr-CaseId-01 via case-insensitive userName / exact externalId.
+        cred_json("alice.case@example.com", None, "peer-alice-1", "aa"),
+        cred_json("Ext-Exact-01", None, "peer-alice-2", "bb"),
+        // Case-mismatched externalId must NOT match SCIM user -> exposed as legacy user.
+        cred_json(
+            "ext-exact-01",
+            Some("legacy.case@example.com"),
+            "peer-legacy-case",
+            "cc",
+        ),
+    ];
+
+    let bulk_count = 400usize;
+    for i in 0..bulk_count {
+        scim_users.push(user_json(
+            &format!("usr-bulk-{i:04}"),
+            &format!("ext-bulk-{i:04}"),
+            &format!("Bulk.{i:04}@Example.COM"),
+            &format!("bulk.mail.{i:04}@example.com"),
+        ));
+        issued_creds.push(cred_json(
+            &format!("oidc-bulk-{i:04}"),
+            Some(&format!("BULK.MAIL.{i:04}@EXAMPLE.COM")),
+            &format!("peer-bulk-{i:04}"),
+            "dd",
+        ));
+    }
+
+    let obj = state_val.as_object_mut().expect("object");
+    obj.insert("scim_users".to_owned(), Value::Array(scim_users));
+    obj.insert("issued_credentials".to_owned(), Value::Array(issued_creds));
+    obj.insert(
+        "scim_groups".to_owned(),
+        json!([{
+            "id": "grp-eng-01", "external_id": "ext-grp-01", "display_name": "eng",
+            "members": ["usr-CaseId-01"], "created_at_ms": now, "updated_at_ms": now
+        }]),
+    );
+    fs::write(
+        &state_path,
+        serde_json::to_vec(&state_val).expect("serialize state"),
+    )
+    .expect("write state");
+
+    let auth = AdminAuthConfig::default()
+        .with_admin_token("ops-admin", "admin-scale-tok")
+        .expect("admin token");
+    let server = OidcExchangeServer::bind(dir.clone(), SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind")
+        .with_admin_auth(auth)
+        .spawn()
+        .expect("spawn");
+    let ca_der = fs::read(&out.ca_cert_der).expect("ca.der");
+    let get = |path: &str| scim_req(server.addr(), &ca_der, "GET", path, "admin-scale-tok", None);
+
+    // 1. GET /scim/v2/Users returns 2 + bulk_count SCIM users + 1 legacy user (ext-exact-01).
+    let (st_list, list_val) = get("/scim/v2/Users?startIndex=1&count=5");
+    assert_eq!(st_list, 200);
+    assert_eq!(list_val["totalResults"], json!(bulk_count + 3));
+
+    // 2. Exact SCIM user ID fast path succeeds even when email is shared.
+    let exact_id = "usr-CaseId-01";
+    let (st_get_exact, exact_val) = get(&format!("/scim/v2/Users/{exact_id}"));
+    assert_eq!(st_get_exact, 200);
+    assert_eq!(exact_val["id"], exact_id);
+
+    // 3. Fallback path still finds legacy credential user.
+    let legacy_id = "ext-exact-01";
+    let (st_get_legacy, legacy_val) = get(&format!("/scim/v2/Users/{legacy_id}"));
+    assert_eq!(st_get_legacy, 200);
+    assert_eq!(legacy_val["id"], legacy_id);
+
+    // 4. Shared email lookup still triggers 409 Conflict ambiguity check.
+    let ambig_email = "shared.email%40example.com";
+    assert_eq!(get(&format!("/scim/v2/Users/{ambig_email}")).0, 409);
+
+    // 5. Group GET/LIST and Admin repo LIST reuse loaded state for governance audit logging.
+    assert_eq!(get("/scim/v2/Groups").0, 200);
+    assert_eq!(get("/scim/v2/Groups/grp-eng-01").0, 200);
+    assert_eq!(get("/v1/admin/repos").0, 200);
+
+    // Verify chained SIEM audit log preserved all governance events cleanly.
+    let events = verify_audit_chain(&dir.join("data/audit/events.jsonl"));
+    for expected_action in [
+        "scim-user-list",
+        "scim-user-get",
+        "scim-group-list",
+        "scim-group-get",
+        "repo-list",
+    ] {
+        assert!(
+            events.iter().any(|e| e["action"] == expected_action),
+            "missing audit action {expected_action}"
+        );
+    }
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
