@@ -7,25 +7,34 @@ assert.ok(
   'Missing site/dist/worker.mjs; run `node site/build.mjs` first.'
 );
 
-const { default: worker } = await import(workerUrl.href);
+const { default: worker, routes, redirects } = await import(workerUrl.href);
 assert.equal(typeof worker?.fetch, 'function', 'Worker bundle must export default { fetch }.');
+assert.ok(routes && typeof routes === 'object', 'Worker bundle must export routes manifest.');
+assert.ok(redirects && typeof redirects === 'object', 'Worker bundle must export redirects map.');
 
 const origin = 'https://ordinality.dev';
 
-const expectedRoutes = [
-  ['/', 'text/html; charset=utf-8', true],
-  ['/how-it-works/', 'text/html; charset=utf-8', true],
-  ['/try/', 'text/html; charset=utf-8', true],
-  ['/docs/', 'text/html; charset=utf-8', true],
-  ['/status/', 'text/html; charset=utf-8', true],
-  ['/robots.txt', 'text/plain; charset=utf-8', false],
-  ['/sitemap.xml', 'application/xml; charset=utf-8', false],
-  ['/assets/tokens.css', 'text/css; charset=utf-8', false],
-  ['/assets/site.css', 'text/css; charset=utf-8', false],
-  ['/assets/site.js', 'text/javascript; charset=utf-8', false],
-  ['/assets/ordinality-icon.svg', 'image/svg+xml; charset=utf-8', false],
-  ['/assets/social.jpg', 'image/jpeg', false],
-];
+assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
+assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
+assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
+
+for (const legacyWorkbenchPath of [
+  '/workbench/Home.html',
+  '/workbench/HowItWorks.html',
+  '/workbench/TryIt.html',
+]) {
+  assert.ok(
+    !Object.hasOwn(routes, legacyWorkbenchPath),
+    `Legacy workbench HTML must not be packaged as an asset: ${legacyWorkbenchPath}`
+  );
+  assert.ok(
+    Object.hasOwn(redirects, legacyWorkbenchPath),
+    `Legacy workbench HTML must be present in redirects: ${legacyWorkbenchPath}`
+  );
+}
+
+const expectedRoutes = Object.entries(routes).filter(([path]) => path !== '/404.html');
+assert.ok(expectedRoutes.length > 0, 'Worker routes manifest must include servable routes.');
 
 function assertSecurityHeaders(res, label) {
   assert.equal(
@@ -40,7 +49,36 @@ function assertSecurityHeaders(res, label) {
   );
 }
 
-for (const [path, expectedType, isHtml] of expectedRoutes) {
+function assertNoLegacyInternalLinks(html, pagePath) {
+  const hrefPattern = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+  for (const match of html.matchAll(hrefPattern)) {
+    const rawHref = (match[1] ?? match[2] ?? '').trim();
+    if (!rawHref) continue;
+    const isExternal =
+      /^(?:https?:|\/\/|mailto:|tel:|javascript:)/i.test(rawHref) &&
+      !rawHref.startsWith(origin);
+    if (isExternal) continue;
+    const normalized = rawHref.startsWith(origin) ? rawHref.slice(origin.length) : rawHref;
+    const targetPath = normalized.split('#', 1)[0].split('?', 1)[0];
+    assert.ok(
+      !/(?:^|\/)index\.html$/i.test(targetPath),
+      `GET ${pagePath}: found unrewritten internal index.html link: ${rawHref}`
+    );
+    assert.ok(
+      !/\.html$/i.test(targetPath),
+      `GET ${pagePath}: found legacy internal .html link: ${rawHref}`
+    );
+  }
+}
+
+function withExpectedSearch(target, search) {
+  if (!search) return target;
+  const hash = target.indexOf('#');
+  return hash === -1 ? target + search : target.slice(0, hash) + search + target.slice(hash);
+}
+
+for (const [path, expectedType] of expectedRoutes) {
+  const isHtml = expectedType.startsWith('text/html');
   const getRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'GET' }));
   assert.equal(getRes.status, 200, `GET ${path}: expected 200`);
   assertSecurityHeaders(getRes, `GET ${path}`);
@@ -62,22 +100,42 @@ for (const [path, expectedType, isHtml] of expectedRoutes) {
     const html = new TextDecoder().decode(bytes);
     assert.match(html, /<!doctype html>/i, `GET ${path}: missing <!doctype html>`);
     assert.ok(!/\{\{\w+\}\}/.test(html), `GET ${path}: unresolved template placeholder found`);
+    assertNoLegacyInternalLinks(html, path);
   }
 
   const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }));
   assert.equal(headRes.status, 200, `HEAD ${path}: expected 200`);
   assertSecurityHeaders(headRes, `HEAD ${path}`);
   assert.equal(headRes.headers.get('Content-Type'), expectedType, `HEAD ${path}: unexpected Content-Type`);
+  assert.equal(
+    headRes.headers.get('Cache-Control'),
+    'no-cache',
+    `HEAD ${path}: expected Cache-Control: no-cache`
+  );
   const headBytes = new Uint8Array(await headRes.arrayBuffer());
   assert.equal(headBytes.byteLength, 0, `HEAD ${path}: expected empty body`);
 }
 
+const directoryRoutes = expectedRoutes
+  .map(([path]) => path)
+  .filter(path => path.endsWith('/'));
+
 const expectedRedirects = [
-  ['/Home.html', '/workbench/#working-copy'],
-  ['/HowItWorks.html', '/how-it-works/'],
-  ['/TryIt.html', '/try/'],
-  ['/docs', '/docs/'],
-  ['/how-it-works?ref=smoke', '/how-it-works/?ref=smoke'],
+  ...Object.entries(redirects),
+  ...Object.entries(redirects).map(([fromPath, toPath]) => [
+    `${fromPath}?ref=smoke`,
+    withExpectedSearch(toPath, '?ref=smoke'),
+  ]),
+  ...directoryRoutes
+    .filter(path => path !== '/')
+    .flatMap(path => [
+      [path.slice(0, -1), path],
+      [`${path.slice(0, -1)}?ref=smoke`, `${path}?ref=smoke`],
+    ]),
+  ...directoryRoutes.flatMap(path => [
+    [`${path}index.html`, path],
+    [`${path}index.html?ref=smoke`, `${path}?ref=smoke`],
+  ]),
 ];
 
 for (const [fromPath, expectedLocation] of expectedRedirects) {
@@ -91,9 +149,22 @@ for (const [fromPath, expectedLocation] of expectedRedirects) {
   );
 }
 
-const notFoundRes = await worker.fetch(new Request(`${origin}/no-such-route`, { method: 'GET' }));
-assert.equal(notFoundRes.status, 404, 'GET /no-such-route: expected 404');
-assertSecurityHeaders(notFoundRes, 'GET /no-such-route');
+for (const missingPath of ['/no-such-route', '/404.html', '/missing/index.html']) {
+  const notFoundRes = await worker.fetch(new Request(`${origin}${missingPath}`, { method: 'GET' }));
+  assert.equal(notFoundRes.status, 404, `GET ${missingPath}: expected 404`);
+  assertSecurityHeaders(notFoundRes, `GET ${missingPath}`);
+  assert.equal(
+    notFoundRes.headers.get('Content-Type'),
+    'text/html; charset=utf-8',
+    `GET ${missingPath}: unexpected Content-Type`
+  );
+
+  const notFoundHead = await worker.fetch(new Request(`${origin}${missingPath}`, { method: 'HEAD' }));
+  assert.equal(notFoundHead.status, 404, `HEAD ${missingPath}: expected 404`);
+  assertSecurityHeaders(notFoundHead, `HEAD ${missingPath}`);
+  const headBytes = new Uint8Array(await notFoundHead.arrayBuffer());
+  assert.equal(headBytes.byteLength, 0, `HEAD ${missingPath}: expected empty body`);
+}
 
 const methodNotAllowedRes = await worker.fetch(new Request(`${origin}/`, { method: 'POST' }));
 assert.equal(methodNotAllowedRes.status, 405, 'POST /: expected 405');
@@ -101,5 +172,5 @@ assertSecurityHeaders(methodNotAllowedRes, 'POST /');
 assert.equal(methodNotAllowedRes.headers.get('Allow'), 'GET, HEAD', 'POST /: expected Allow: GET, HEAD');
 
 console.log(
-  `Verified ${expectedRoutes.length} routes, ${expectedRedirects.length} redirects, 404/405 responses, and security headers.`
+  `Verified ${expectedRoutes.length} routes, ${expectedRedirects.length} redirects, 404/405 responses, link hygiene, and security headers.`
 );

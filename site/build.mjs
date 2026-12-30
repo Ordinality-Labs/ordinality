@@ -72,7 +72,7 @@ const mimeByExt = {
 };
 const protoFiles = existsSync(protoDir)
   ? readdirSync(protoDir)
-      .filter(name => /\.(html|css|js)$/.test(name))
+      .filter(name => name === 'index.html' || /\.(css|js)$/.test(name))
       .sort()
   : [];
 for (const name of protoFiles) {
@@ -82,6 +82,8 @@ for (const name of protoFiles) {
   if (name === 'index.html') {
     content = content
       .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
+      .replaceAll('href="index.html"', 'href="/workbench/"')
+      .replaceAll('href="index.html#', 'href="#')
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
       .replaceAll('href="TryIt.html"', 'href="/try/"');
     add('/workbench/', mime, content);
@@ -94,6 +96,6 @@ for (const name of protoFiles) {
 mkdirSync(file('dist/'), { recursive: true });
 writeFileSync(
   file('dist/worker.mjs'),
-  `${read('handler.mjs')}\nconst data=${JSON.stringify(assets)};\nexport default createHandler(data);\n`
+  `${read('handler.mjs')}\nconst data=${JSON.stringify(assets)};\nexport const routes=Object.fromEntries(Object.entries(data).map(([path,[type]])=>[path,type]));\nexport default createHandler(data);\n`
 );
 console.log('Packaged', Object.keys(assets).join(' '));
