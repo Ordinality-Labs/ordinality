@@ -266,7 +266,6 @@
     "crates/pqvcs-server-sim-helper/src/realfs.rs": 879,
     "crates/pqvcs-server-sim/src/simfs.rs": 939,
     "crates/pqvcs-sign/src/cloud_kms.rs": 905,
-    "crates/pqvcs-sign/src/dsse.rs": 920,
     "crates/pqvcs-sign/src/git_signer.rs": 965,
     "crates/pqvcs-sign/src/https.rs": 898,
     "crates/pqvcs-sign/src/keys.rs": 932,
