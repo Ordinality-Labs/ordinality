@@ -283,9 +283,19 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
                 "</script>\n"
             )
             (proto_dir / "TryIt.html").write_text(good_tryit, encoding="utf-8")
+            (proto_dir / "multiline.js").write_text(
+                "var cmd = 'ord proof verify ' +\n"
+                "  proofPath +\n"
+                "  ' --trust-anchors .ord/signers --json';\n",
+                encoding="utf-8",
+            )
             pass_report = audit_live_prototype_execution(stub_ord, prototype_dir=proto_dir, repo_root=repo_root)
             self.assertTrue(pass_report["passed"], pass_report)
             self.assertGreaterEqual(pass_report["executed_step_count"], 7)
+
+            combined_pass = audit_cli_commands(proto_dir, exec_ord_bin=stub_ord, repo_root=repo_root)
+            self.assertTrue(combined_pass["passed"], combined_pass)
+            self.assertTrue(combined_pass["live_execution"]["passed"], combined_pass)  # type: ignore[index]
 
             bad_tryit = good_tryit.replace(
                 "proof: 'ord init\\nprintf \"hi\\\\n\" > NOTES.md && ord proof create",

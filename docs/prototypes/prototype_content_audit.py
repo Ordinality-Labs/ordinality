@@ -945,24 +945,24 @@ def audit_cli_commands(
     commands_dir: Path | Sequence[Path] = CLI_COMMAND_DIRS, exec_ord_bin: Path | None = None, repo_root: Path = REPO_ROOT,
 ) -> dict[str, object]:
     """Extract and validate all `ord` CLI invocations recursively across prototype files."""
-    if cli_rs == CLI_RS and commands_dir == CLI_COMMAND_DIRS and exec_ord_bin is None:
+    if cli_rs == CLI_RS and commands_dir == CLI_COMMAND_DIRS:
         try:
             from docs.prototypes.prototype_site_audit import audit_prototype_cli_contract
         except ModuleNotFoundError:
             from prototype_site_audit import audit_prototype_cli_contract  # type: ignore[import-not-found,no-redef]
-        shared = audit_prototype_cli_contract(prototype_dir, repo_root=repo_root)
-        cli_errs = [{**e, "file": str(e["file"]).removeprefix("docs/prototypes/")} for e in shared.get("errors", []) if "command" in e and "flag" not in e]  # type: ignore[union-attr]
-        return {"passed": len(cli_errs) == 0, "checked_command_count": shared.get("checked_command_count", 0), "error_count": len(cli_errs), "errors": cli_errs}
-    global_flags, commands = load_ord_cli_schema(cli_rs, commands_dir)
-    errors: list[dict[str, object]] = []
-    checked_count = 0
-    for path in collect_prototype_files(prototype_dir, CLI_SCAN_EXTENSIONS):
-        rel = path.relative_to(prototype_dir).as_posix()
-        for line_no, cmd in extract_ord_commands_from_text(path, path.read_text(encoding="utf-8")):
-            checked_count += 1
-            err = validate_ord_command(cmd, global_flags, commands)
-            if err is not None:
-                errors.append({"file": rel, "line": line_no, "command": cmd, "error": err})
+        shared = audit_prototype_cli_contract(prototype_dir, repo_root=REPO_ROOT)
+        errors: list[dict[str, object]] = [{**e, "file": str(e["file"]).removeprefix("docs/prototypes/")} for e in shared.get("errors", []) if "command" in e and "flag" not in e]  # type: ignore[union-attr]
+        checked_count = int(shared.get("checked_command_count", 0))  # type: ignore[arg-type]
+    else:
+        global_flags, commands = load_ord_cli_schema(cli_rs, commands_dir)
+        errors, checked_count = [], 0
+        for path in collect_prototype_files(prototype_dir, CLI_SCAN_EXTENSIONS):
+            rel = path.relative_to(prototype_dir).as_posix()
+            for line_no, cmd in extract_ord_commands_from_text(path, path.read_text(encoding="utf-8")):
+                checked_count += 1
+                err = validate_ord_command(cmd, global_flags, commands)
+                if err is not None:
+                    errors.append({"file": rel, "line": line_no, "command": cmd, "error": err})
     live_report = audit_live_prototype_execution(exec_ord_bin, prototype_dir=prototype_dir, repo_root=repo_root) if exec_ord_bin is not None else None
     if live_report is not None:
         errors.extend(live_report["errors"])  # type: ignore[arg-type]
