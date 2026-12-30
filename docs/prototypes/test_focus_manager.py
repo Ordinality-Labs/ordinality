@@ -657,9 +657,7 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
     assert menu_item_count > 0, "Expected .nav-tab items inside .more-views-popover"
     for _ in range(menu_item_count + 1):
         page.keyboard.press("Tab")
-    assert not menu.evaluate("el => el.open"), (
-        "Expected #more-views-menu to close when Tab moves focus outside the menu"
-    )
+    assert not menu.evaluate("el => el.open"), "Expected #more-views-menu to close when Tab moves focus outside the menu"
     info = get_active_info(page)
     assert not info["isBody"], f"Tab exit from #more-views-menu dropped focus to BODY: {info}"
     assert info["tag"] != "SUMMARY", f"Tab exit should not pull focus back to summary: {info}"
