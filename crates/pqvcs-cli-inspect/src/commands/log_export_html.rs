@@ -710,7 +710,7 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
         };
         let _ = write!(
             out,
-            "<button id=\"conflict-filter\" type=\"button\" class=\"conflict-chip\" aria-pressed=\"false\" aria-label=\"Filter conflicted revisions ({conflict_count} {conflict_word})\">{conflict_count} {conflict_word}</button>"
+            "<button id=\"conflict-filter\" type=\"button\" class=\"conflict-chip\" aria-pressed=\"false\" aria-label=\"{conflict_count} {conflict_word}, filter conflicted revisions\">{conflict_count} {conflict_word}</button>"
         );
     }
     out.push_str("</div>\n");
@@ -806,10 +806,10 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
     out.push_str("    </div>\n");
     out.push_str("  </section>\n");
     out.push_str("  <aside id=\"detail-panel\" class=\"sidebar\">\n");
-    out.push_str("    <h2>Revision Details</h2>\n");
+    out.push_str("    <h2 id=\"detail-heading\" tabindex=\"-1\">Revision Details</h2>\n");
     out.push_str("    <div id=\"detail-body\" class=\"detail-empty\">Click any revision node in the graph to inspect its metadata, changed files, refs, parents, and children.</div>\n");
-    out.push_str("  </aside>\n");
-    out.push_str("</main>\n");
+    out.push_str("  </aside>\n</main>\n");
+    out.push_str("<div id=\"dag-status\" class=\"sr-only\" role=\"status\" aria-live=\"polite\" aria-atomic=\"true\"></div>\n");
 
     out.push_str("<script type=\"application/json\" id=\"ord-dag-data\">");
     out.push_str(&json);

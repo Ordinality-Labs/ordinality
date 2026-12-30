@@ -4,7 +4,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pqvcs_hosted_service::appliance::{
-    bootstrap_appliance, BootstrapOptions, OidcExchangeServer, SiemPushConfig,
+    bootstrap_appliance, configure_saml, BootstrapOptions, OidcExchangeServer, OidcGroupBinding,
+    SamlConfig, SiemPushConfig,
 };
 use pqvcs_hosted_service::JsonlAuditExporter;
 use serde_json::{json, Value};
@@ -169,5 +170,112 @@ fn readyz_sanitizes_unreachable_siem_and_dependency_errors() {
     );
 
     server2.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn saml_endpoints_sanitize_acs_metadata_and_login_errors() {
+    let dir = std::env::temp_dir().join(format!(
+        "pqvcs-saml-sanitize-{}",
+        hex::encode(random_bytes::<8>())
+    ));
+    let out = bootstrap_appliance(&BootstrapOptions {
+        output_dir: dir.clone(),
+        skip_db: true,
+        local_evaluation_pilot: true,
+        ..BootstrapOptions::default()
+    })
+    .expect("bootstrap");
+
+    let ca_der = fs::read(&out.ca_cert_der).expect("ca.der");
+    configure_saml(
+        &dir,
+        SamlConfig {
+            sp_entity_id: "https://appliance.ordinality.local/v1/saml/metadata".to_owned(),
+            acs_url: "https://appliance.ordinality.local:8448/v1/saml/acs".to_owned(),
+            idp_entity_id: "https://idp.example.com/saml/metadata".to_owned(),
+            idp_sso_url: "https://idp.example.com/saml/sso".to_owned(),
+            idp_signing_certs_der: vec![ca_der.clone()],
+            groups_attribute: "groups".to_owned(),
+            email_attribute: "email".to_owned(),
+            cert_ttl_secs: 3600,
+            clock_skew_secs: 60,
+            allow_idp_initiated: true,
+            group_bindings: vec![OidcGroupBinding {
+                group: "eng".to_owned(),
+                grants: vec!["enrolled-reader".to_owned()],
+                repository_ids: Vec::new(),
+            }],
+        },
+        1_750_000_030_000,
+    )
+    .expect("configure saml");
+
+    let server = OidcExchangeServer::bind(dir.clone(), SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind")
+        .spawn()
+        .expect("spawn");
+
+    // 1. Malformed base64 on POST /v1/saml/acs returns HTTP 403 with sanitized error.
+    let bad_body = json!({"saml_response": "not-base64!"}).to_string();
+    let acs_req = format!(
+        "POST /v1/saml/acs HTTP/1.1\r\nHost: appliance.ordinality.local\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{bad_body}",
+        bad_body.len()
+    );
+    let (st_acs, body_acs) = tls13_http_request(
+        server.addr(),
+        &ca_der,
+        "appliance.ordinality.local",
+        &acs_req,
+    );
+    assert_eq!(
+        st_acs, 403,
+        "expected 403 on malformed SAMLResponse: {body_acs}"
+    );
+    let acs_json: Value = serde_json::from_str(&body_acs).expect("acs json");
+    assert_eq!(
+        acs_json["error"].as_str(),
+        Some("host-deny-scope: SAML authentication denied")
+    );
+    for forbidden in ["base64", "decode", "invalid base64 byte", "0x2d"] {
+        assert!(
+            !body_acs.contains(forbidden),
+            "POST /v1/saml/acs leaked parser detail '{forbidden}': {body_acs}"
+        );
+    }
+
+    // 2. Corrupt iam-state.json -> GET /v1/saml/metadata and GET /v1/saml/login return generic 500.
+    fs::write(dir.join("iam-state.json"), b"{corrupt-json").expect("corrupt iam-state.json");
+    let dir_str = dir.to_string_lossy();
+
+    let (st_meta, body_meta) = tls13_http_request(
+        server.addr(),
+        &ca_der,
+        "appliance.ordinality.local",
+        "GET /v1/saml/metadata HTTP/1.1\r\nHost: appliance.ordinality.local\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(st_meta, 500, "expected 500 on corrupt state: {body_meta}");
+    let meta_json: Value = serde_json::from_str(&body_meta).expect("meta json");
+    assert_eq!(meta_json["error"].as_str(), Some("internal server error"));
+    assert!(
+        !body_meta.contains(dir_str.as_ref()) && !body_meta.contains("iam-state.json"),
+        "GET /v1/saml/metadata leaked internal path: {body_meta}"
+    );
+
+    let (st_login, body_login) = tls13_http_request(
+        server.addr(),
+        &ca_der,
+        "appliance.ordinality.local",
+        "GET /v1/saml/login HTTP/1.1\r\nHost: appliance.ordinality.local\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(st_login, 500, "expected 500 on corrupt state: {body_login}");
+    let login_json: Value = serde_json::from_str(&body_login).expect("login json");
+    assert_eq!(login_json["error"].as_str(), Some("internal server error"));
+    assert!(
+        !body_login.contains(dir_str.as_ref()) && !body_login.contains("iam-state.json"),
+        "GET /v1/saml/login leaked internal path: {body_login}"
+    );
+
+    server.shutdown();
     let _ = fs::remove_dir_all(&dir);
 }

@@ -434,21 +434,11 @@ pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
             .lines
             .iter()
             .map(|l| {
-                Line::from(vec![
-                    Span::styled(
-                        format!("{} ", sanitize_display(short_id(&l.change_id, 8))),
-                        Style::default().fg(Color::Cyan),
-                    ),
-                    Span::styled(
-                        format!("{:<16} ", sanitize_display(short_id(&l.signer, 16))),
-                        Style::default().fg(Color::Yellow),
-                    ),
-                    Span::styled(
-                        format!("{:>4}: ", l.line_number),
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                    Span::raw(sanitize_code_line(&l.content)),
-                ])
+                crate::ui_blame::render_blame_line(
+                    l,
+                    short_id(&l.change_id, 8),
+                    short_id(&l.signer, 16),
+                )
             })
             .collect()
     };
