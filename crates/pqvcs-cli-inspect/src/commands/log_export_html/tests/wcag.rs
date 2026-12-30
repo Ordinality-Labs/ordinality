@@ -109,7 +109,7 @@ fn html_satisfies_wcag_aria_heading_shortcut_and_reflow_invariants() {
     assert!(html.contains("btnReset.setAttribute('aria-label', 'Reset zoom, ' + pct);"));
 
     // SC 2.1.4: #shortcuts-toggle button gates single-character shortcuts while keeping arrows/Escape active.
-    assert!(html.contains("id=\"shortcuts-toggle\" type=\"button\" title=\"Toggle single-key shortcuts\" aria-pressed=\"true\">Keys: On</button>"));
+    assert!(html.contains("id=\"shortcuts-toggle\" type=\"button\" title=\"Toggle single-key shortcuts\" aria-pressed=\"true\" aria-label=\"Single-key shortcuts: On\">Keys</button>"));
     assert!(html.contains("if (!shortcutsEnabled) return;"));
     assert!(html.contains("e.key === 'ArrowDown'"));
     assert!(html.contains("e.key === 'ArrowUp'"));
