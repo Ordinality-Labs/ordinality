@@ -916,8 +916,8 @@ def scan_paths(repo_root: Path, paths: Sequence[str | Path]) -> list[str]:
             continue
         if rel in (_appliance.APPLIANCE_DOCKERFILE_REL_PATH, _appliance.RUST_TOOLCHAIN_REL_PATH):
             check_dockerfile_pin = True
-        if rel == _appliance.APPLIANCE_README_REL_PATH:
-            violations.extend(_appliance.check_appliance_preview_disclaimer(repo_root))
+        if rel in _appliance.APPLIANCE_PREVIEW_README_REL_PATHS:
+            violations.extend(_appliance.check_appliance_readme_path(repo_root, rel))
         if rel == _appliance.PROTOTYPE_INDEX_REL_PATH or rel in _appliance.CLI_HELP_SOURCE_FILES:
             check_cli_help = True
         if rel == _appliance.DEMO_CONTRACT_REL_PATH:

@@ -531,6 +531,18 @@ jobs:
             --set oidc.jwksRefreshSecs=300 \
             -s templates/bootstrap-job.yaml)"
           printf "%s\n" "$rendered_pilot" | grep -Fq -- "--local-evaluation-pilot"
+          rendered_siem="$(helm template ordinality-ci deploy/helm/ordinality-appliance \
+            --set postgres.password=ci-lint-placeholder \
+            --set license.existingSecret=ci-vendor-license \
+            --set admin.existingTokenSecret=ordinality-admin-tokens \
+            --set audit.siemPush.webhookUrl=https://siem.example.com/services/collector/event \
+            --set audit.siemPush.format=splunk_hec \
+            --set audit.siemPush.existingAuthSecret=ordinality-siem-auth \
+            -s templates/hosted-service.yaml)"
+          printf "%s\n" "$rendered_siem" | grep -Fq "name: ordinality-admin-tokens"
+          printf "%s\n" "$rendered_siem" | grep -Fq 'value: "https://siem.example.com/services/collector/event"'
+          printf "%s\n" "$rendered_siem" | grep -Fq 'value: "splunk_hec"'
+          printf "%s\n" "$rendered_siem" | grep -Fq "name: ordinality-siem-auth"
           if helm template ordinality-ci deploy/helm/ordinality-appliance \
             --set postgres.password=ci-lint-placeholder \
             --set license.existingSecret=ci-vendor-license \
