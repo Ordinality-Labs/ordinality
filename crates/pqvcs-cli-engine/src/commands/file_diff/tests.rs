@@ -45,17 +45,18 @@ fn complete_replacement_matches_nothing() {
 
 #[test]
 fn diff_text_lines_renders_added_deleted_and_modified_hunks() {
-    let added = diff_text_lines(b"", b"one\ntwo\n", DEFAULT_CONTEXT_LINES);
+    let exact = WhitespaceOptions::default();
+    let added = diff_text_lines(b"", b"one\ntwo\n", DEFAULT_CONTEXT_LINES, exact);
     assert_eq!(added.insertions, 2);
     assert_eq!(added.deletions, 0);
     assert_eq!(added.hunks, "@@ -0,0 +1,2 @@\n+one\n+two\n");
 
-    let deleted = diff_text_lines(b"one\ntwo\n", b"", DEFAULT_CONTEXT_LINES);
+    let deleted = diff_text_lines(b"one\ntwo\n", b"", DEFAULT_CONTEXT_LINES, exact);
     assert_eq!(deleted.insertions, 0);
     assert_eq!(deleted.deletions, 2);
     assert_eq!(deleted.hunks, "@@ -1,2 +0,0 @@\n-one\n-two\n");
 
-    let modified = diff_text_lines(b"a\nb\nc\nd\n", b"a\nB\nc\nd\ne\n", 1);
+    let modified = diff_text_lines(b"a\nb\nc\nd\n", b"a\nB\nc\nd\ne\n", 1, exact);
     assert_eq!(modified.insertions, 2);
     assert_eq!(modified.deletions, 1);
     assert!(modified.hunks.contains("@@ -1,4 +1,5 @@\n"));
@@ -65,7 +66,12 @@ fn diff_text_lines_renders_added_deleted_and_modified_hunks() {
 
 #[test]
 fn diff_text_lines_marks_missing_trailing_newline() {
-    let diff = diff_text_lines(b"hello", b"world", DEFAULT_CONTEXT_LINES);
+    let diff = diff_text_lines(
+        b"hello",
+        b"world",
+        DEFAULT_CONTEXT_LINES,
+        WhitespaceOptions::default(),
+    );
     assert_eq!(diff.insertions, 1);
     assert_eq!(diff.deletions, 1);
     assert_eq!(
@@ -143,7 +149,12 @@ pub(crate) async fn compute(x: i32) -> i32 {
     e
 }
 ";
-    let rust_diff = diff_text_lines(rust_before.as_bytes(), rust_after.as_bytes(), 1);
+    let rust_diff = diff_text_lines(
+        rust_before.as_bytes(),
+        rust_after.as_bytes(),
+        1,
+        WhitespaceOptions::default(),
+    );
     assert!(
         rust_diff
             .hunks
@@ -154,7 +165,12 @@ pub(crate) async fn compute(x: i32) -> i32 {
 
     let md_before = "# Top\n\n## Details\n\nline 1\nline 2\nline 3\nline 4\nold\n";
     let md_after = "# Top\n\n## Details\n\nline 1\nline 2\nline 3\nline 4\nnew\n";
-    let md_diff = diff_text_lines(md_before.as_bytes(), md_after.as_bytes(), 1);
+    let md_diff = diff_text_lines(
+        md_before.as_bytes(),
+        md_after.as_bytes(),
+        1,
+        WhitespaceOptions::default(),
+    );
     assert!(
         md_diff.hunks.starts_with("@@ -8,2 +8,2 @@ ## Details\n"),
         "{}",
@@ -171,7 +187,12 @@ fn diff_text_lines_escapes_and_truncates_hunk_context_headers() {
     let after = format!(
             "fn \x1b[31m{long_name}() {{\n    let l1 = 1;\n    let l2 = 2;\n    let l3 = 3;\n    let l4 = 9;\n    l4\n}}\n"
         );
-    let diff = diff_text_lines(before.as_bytes(), after.as_bytes(), 1);
+    let diff = diff_text_lines(
+        before.as_bytes(),
+        after.as_bytes(),
+        1,
+        WhitespaceOptions::default(),
+    );
     let header_line = diff.hunks.lines().next().unwrap();
     assert!(
         !header_line.as_bytes().contains(&0x1b),
@@ -188,7 +209,12 @@ fn diff_text_lines_preserves_raw_crlf_backslashes_and_control_bytes() {
     let before = "\told\x1b[31m\nkeep café 日本語\n".as_bytes();
     let after = "new\t\u{202e}spoof\\path\r\nkeep café 日本語\nraw\\tail".as_bytes();
 
-    let diff = diff_text_lines(before, after, DEFAULT_CONTEXT_LINES);
+    let diff = diff_text_lines(
+        before,
+        after,
+        DEFAULT_CONTEXT_LINES,
+        WhitespaceOptions::default(),
+    );
     assert_eq!(diff.deletions, 1);
     assert_eq!(diff.insertions, 2);
     assert_eq!(
@@ -214,7 +240,12 @@ fn render_patches_styled_sanitizes_terminal_output_without_double_escaping() {
 
     let before = b"\tctx\\dir\r\n\x1b[31mold\r\n";
     let after = "\tctx\\dir\r\n\t\u{202e}new\\val\r\n".as_bytes();
-    let text_diff = diff_text_lines(before, after, DEFAULT_CONTEXT_LINES);
+    let text_diff = diff_text_lines(
+        before,
+        after,
+        DEFAULT_CONTEXT_LINES,
+        WhitespaceOptions::default(),
+    );
     let patch = format!(
         "diff --ord a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n{}",
         text_diff.hunks
@@ -282,6 +313,7 @@ fn diff_text_words_highlights_inline_token_changes() {
         b"the quick brown fox\njumps over the lazy dog\n",
         b"the fast brown fox\njumps over the sleepy dog\n",
         DEFAULT_CONTEXT_LINES,
+        WhitespaceOptions::default(),
     );
     assert_eq!(diff.insertions, 2);
     assert_eq!(diff.deletions, 2);
@@ -304,14 +336,15 @@ fn compute_similarity_scores_identical_similar_and_disjoint_files() {
 
 #[test]
 fn diff_text_lines_and_words_handle_context_zero_trailing_newline_and_hunk_merging() {
+    let exact = WhitespaceOptions::default();
     // Pure insertion in the middle with context = 0.
-    let ins_zero = diff_text_lines(b"a\nb\nc\n", b"a\nb\nX\nc\n", 0);
+    let ins_zero = diff_text_lines(b"a\nb\nc\n", b"a\nb\nX\nc\n", 0, exact);
     assert_eq!(ins_zero.insertions, 1);
     assert_eq!(ins_zero.deletions, 0);
     assert_eq!(ins_zero.hunks, "@@ -0,0 +3,1 @@\n+X\n");
 
     // Trailing newline removed on last line after a common prefix.
-    let no_nl = diff_text_lines(b"a\nb\n", b"a\nb", 1);
+    let no_nl = diff_text_lines(b"a\nb\n", b"a\nb", 1, exact);
     assert_eq!(no_nl.insertions, 1);
     assert_eq!(no_nl.deletions, 1);
     assert_eq!(
@@ -320,25 +353,128 @@ fn diff_text_lines_and_words_handle_context_zero_trailing_newline_and_hunk_mergi
     );
 
     // Common suffix without trailing newline is preserved as context.
-    let suf_no_nl = diff_text_lines(b"a\nb", b"x\nb", 1);
+    let suf_no_nl = diff_text_lines(b"a\nb", b"x\nb", 1, exact);
     assert_eq!(
         suf_no_nl.hunks,
         "@@ -1,2 +1,2 @@\n-a\n+x\n b\n\\ No newline at end of file\n"
     );
 
     // Two changes separated by 2*context lines merge into one hunk; 2*context + 1 split.
-    let merged = diff_text_lines(b"1\n2\n3\n4\n5\n", b"1x\n2\n3\n4x\n5\n", 1);
+    let merged = diff_text_lines(b"1\n2\n3\n4\n5\n", b"1x\n2\n3\n4x\n5\n", 1, exact);
     assert_eq!(merged.hunks.matches("@@ ").count(), 1, "{}", merged.hunks);
 
-    let split = diff_text_lines(b"1\n2\n3\n4\n5\n6\n", b"1x\n2\n3\n4\n5x\n6\n", 1);
+    let split = diff_text_lines(b"1\n2\n3\n4\n5\n6\n", b"1x\n2\n3\n4\n5x\n6\n", 1, exact);
     assert_eq!(split.hunks.matches("@@ ").count(), 2, "{}", split.hunks);
 
     let word_split = diff_text_words(
         b"alpha one\n2\n3\n4\nbeta two\n6\n",
         b"alpha ONE\n2\n3\n4\nbeta TWO\n6\n",
         1,
+        exact,
     );
     assert_eq!(word_split.hunks.matches("@@ ").count(), 2);
     assert!(word_split.hunks.contains("alpha [-one-]{+ONE+}\n"));
     assert!(word_split.hunks.contains("beta [-two-]{+TWO+}\n"));
+}
+
+#[test]
+fn ignore_all_space_suppresses_reindentation_and_renders_original_lines_and_headers() {
+    let ws = WhitespaceOptions {
+        mode: WhitespaceMode::IgnoreAllSpace,
+        ignore_blank_lines: false,
+    };
+    let before = b"fn demo() {\n    let a = 1;\n    let b = 2;\n    let c = 3;\n    let d = 4;\n    let e = 5;\n}\n";
+    let reindented_only =
+        b"fn demo() {\n        let a = 1;\n\t\tlet b = 2;\n  let c=3;\n    let d = 4;  \n    let e = 5;\n}\n";
+    let empty = diff_text_lines(before, reindented_only, 1, ws);
+    assert_eq!(empty.insertions, 0);
+    assert_eq!(empty.deletions, 0);
+    assert!(empty.hunks.is_empty(), "{}", empty.hunks);
+
+    let with_logic_edit =
+        b"fn demo() {\n        let a = 1;\n        let b = 2;\n        let c = 3;\n        let d = 4;\n        let e = 99;\n}\n";
+    let diff = diff_text_lines(before, with_logic_edit, 1, ws);
+    assert_eq!(diff.insertions, 1);
+    assert_eq!(diff.deletions, 1);
+    assert!(
+        diff.hunks.starts_with("@@ -5,3 +5,3 @@ fn demo() {\n"),
+        "{}",
+        diff.hunks
+    );
+    assert!(diff.hunks.contains("     let d = 4;\n"), "{}", diff.hunks);
+    assert!(diff.hunks.contains("-    let e = 5;\n"), "{}", diff.hunks);
+    assert!(
+        diff.hunks.contains("+        let e = 99;\n"),
+        "{}",
+        diff.hunks
+    );
+
+    // Word diff with -w also ignores whitespace-only edits and renders original text.
+    let word_empty = diff_text_words(before, reindented_only, 1, ws);
+    assert_eq!(word_empty.insertions, 0);
+    assert_eq!(word_empty.deletions, 0);
+    assert!(word_empty.hunks.is_empty());
+
+    let word_edit = diff_text_words(before, with_logic_edit, 1, ws);
+    assert_eq!(word_edit.insertions, 1);
+    assert_eq!(word_edit.deletions, 1);
+    assert!(
+        word_edit.hunks.contains("[-5-]{+99+}"),
+        "{}",
+        word_edit.hunks
+    );
+}
+
+#[test]
+fn ignore_space_change_ignores_space_runs_and_trailing_space_but_flags_new_spaces() {
+    let ws = WhitespaceOptions {
+        mode: WhitespaceMode::IgnoreSpaceChange,
+        ignore_blank_lines: false,
+    };
+    let before = b"  alpha beta\nfoo bar  \nfoobar\n";
+    let after_runs_only = b"\t\talpha   \t beta  \nfoo\tbar\nfoobar   \n";
+    let noop = diff_text_lines(before, after_runs_only, 1, ws);
+    assert_eq!(noop.insertions, 0);
+    assert_eq!(noop.deletions, 0);
+    assert!(noop.hunks.is_empty(), "{}", noop.hunks);
+
+    // Inserting a space between previously adjacent tokens is still reported.
+    let after_split = b"  alpha   beta\nfoo bar\nfoo bar\n";
+    let split_diff = diff_text_lines(before, after_split, 1, ws);
+    assert_eq!(split_diff.insertions, 1);
+    assert_eq!(split_diff.deletions, 1);
+    assert!(split_diff.hunks.contains("-foobar\n+foo bar\n"));
+
+    // Adding leading indentation where none existed before is still reported under -b.
+    let indent_diff = diff_text_lines(b"foo\n", b"  foo\n", 1, ws);
+    assert_eq!(indent_diff.insertions, 1);
+    assert_eq!(indent_diff.deletions, 1);
+}
+
+#[test]
+fn ignore_blank_lines_filters_blank_only_spans_and_keeps_consistent_hunk_counts() {
+    let blank_only = WhitespaceOptions {
+        mode: WhitespaceMode::Exact,
+        ignore_blank_lines: true,
+    };
+    let only_blanks = diff_text_lines(b"a\nb\n", b"a\n\n\nb\n", 2, blank_only);
+    assert_eq!(only_blanks.insertions, 0);
+    assert_eq!(only_blanks.deletions, 0);
+    assert!(only_blanks.hunks.is_empty(), "{}", only_blanks.hunks);
+
+    // Blank-line insertion next to a real edit does not corrupt hunk line counts.
+    let mixed = diff_text_lines(b"a\nb\nc\nd\n", b"a\n\nb\nC\nd\n", 3, blank_only);
+    assert_eq!(mixed.insertions, 1);
+    assert_eq!(mixed.deletions, 1);
+    assert_eq!(mixed.hunks, "@@ -2,3 +3,3 @@\n b\n-c\n+C\n d\n");
+
+    // Combined -w + --ignore-blank-lines suppresses whitespace-only blank lines too.
+    let combined = WhitespaceOptions {
+        mode: WhitespaceMode::IgnoreAllSpace,
+        ignore_blank_lines: true,
+    };
+    let combined_diff = diff_text_lines(b"  a\n  b\n", b"    a\n   \n    b\n", 1, combined);
+    assert_eq!(combined_diff.insertions, 0);
+    assert_eq!(combined_diff.deletions, 0);
+    assert!(combined_diff.hunks.is_empty(), "{}", combined_diff.hunks);
 }

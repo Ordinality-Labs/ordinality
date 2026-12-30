@@ -352,3 +352,273 @@ fn weighted_cli_parsing_and_fallback_execution_work_end_to_end() {
     .unwrap();
     assert!(saw_config_override);
 }
+
+#[test]
+fn shard_weights_parses_default_weight_and_optional_shard_overhead() {
+    let weights = ShardWeights::parse_json(
+        r#"{
+            "schema_version": 1,
+            "default_weight_secs": 0.125,
+            "shard_overhead_secs": {
+                "1": 0.0,
+                "4": 12.5,
+                "0": 9.0,
+                "bad": 3.0
+            },
+            "test_weights_secs": {
+                "pqvcs-cli::bin$slow::one": 5.0
+            }
+        }"#,
+    )
+    .expect("valid schema v1 manifest");
+
+    assert_eq!(weights.default_weight_ms(), 125);
+    assert_eq!(weights.shard_overhead_ms(1), 0);
+    assert_eq!(weights.shard_overhead_ms(2), 0);
+    assert_eq!(weights.shard_overhead_ms(4), 12_500);
+    assert_eq!(weights.shard_overhead_ms(0), 0);
+
+    // Omitting default_weight_secs and shard_overhead_secs uses safe defaults.
+    let minimal = ShardWeights::parse_json(
+        r#"{"schema_version": 1, "test_weights_secs": {"pqvcs-cli::bin$a::b": 1.0}}"#,
+    )
+    .expect("valid minimal manifest");
+    assert_eq!(minimal.default_weight_ms(), DEFAULT_WEIGHT_MS);
+    assert_eq!(minimal.shard_overhead_ms(1), 0);
+}
+
+#[test]
+fn unlisted_executable_tests_use_default_weight_in_lpt_and_cover_every_test_once() {
+    let weights = ShardWeights::parse_json(
+        r#"{
+            "schema_version": 1,
+            "default_weight_secs": 0.5,
+            "test_weights_secs": {
+                "pqvcs-cli::bin$heavy::anchor": 2.0
+            }
+        }"#,
+    )
+    .expect("valid weights");
+
+    // 1 heavy test (2.0s) + 12 unlisted executable tests (0.5s each = 6.0s) + 2 ignored tests.
+    // Total executable load = 8.0s across 4 shards -> 2.0s per shard!
+    let mut tests = vec![listed("pqvcs-cli::bin$heavy::anchor")];
+    for i in 0..12 {
+        tests.push(listed(&format!(
+            "pqvcs-kernel::pqvcs_kernel$unlisted::case_{i:02}"
+        )));
+    }
+    tests.push(listed_ignored(
+        "pqvcs-kernel::pqvcs_kernel$unlisted::ignored_a",
+    ));
+    tests.push(listed_ignored(
+        "pqvcs-kernel::pqvcs_kernel$unlisted::ignored_b",
+    ));
+
+    let shards = partition_all_shards(&tests, 4, Some(&weights));
+    assert_eq!(shards.len(), 4);
+
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut exec_loads_ms = Vec::new();
+    for shard in &shards {
+        let mut load = 0u64;
+        for test in shard {
+            assert!(
+                seen.insert(test.test_id.as_str()),
+                "duplicate test {}",
+                test.test_id
+            );
+            if !test.ignored {
+                load += weights
+                    .lookup_weight_ms(&test.test_id)
+                    .unwrap_or_else(|| weights.default_weight_ms());
+            }
+        }
+        exec_loads_ms.push(load);
+    }
+
+    let expected: BTreeSet<&str> = tests.iter().map(|t| t.test_id.as_str()).collect();
+    assert_eq!(
+        seen, expected,
+        "every listed test must appear in exactly one shard"
+    );
+    // The shard with the 2.0s anchor should receive 0 unlisted tests while the
+    // other three shards each receive 4 unlisted tests (4 * 500ms = 2000ms).
+    assert_eq!(
+        exec_loads_ms,
+        vec![2_000, 2_000, 2_000, 2_000],
+        "unlisted executable tests must balance against listed weights via default_weight_secs"
+    );
+}
+
+#[test]
+fn concurrency_aware_lpt_balances_threads_required_and_test_groups_across_shards() {
+    let toml_cfg = r#"
+[test-groups]
+serial-io = { max-threads = 1 }
+bounded-git = { max-threads = 2 }
+
+[profile.default]
+
+[[profile.default.overrides]]
+filter = 'package(=pqvcs-server-sim) & test(/^(atc12_at09_real_os_fault_runner|atc12_at09_windows_history_matrix)::/)'
+threads-required = 2
+
+[profile.ci]
+inherits = "default"
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^prop_git_export::/)'
+test-group = "serial-io"
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli-git) & test(/^git_sync::/)'
+test-group = "bounded-git"
+"#;
+
+    let concurrency = concurrency::NextestConcurrencyConfig::parse_toml(toml_cfg, "ci");
+    assert_eq!(
+        concurrency
+            .resolve(
+                "pqvcs-server-sim",
+                "sim_recovery",
+                "atc12_at09_real_os_fault_runner::case_0"
+            )
+            .threads_required,
+        2
+    );
+    let serial_conc =
+        concurrency.resolve("pqvcs-cli", "cli_git_integration", "prop_git_export::s0");
+    assert_eq!(serial_conc.test_group.as_deref(), Some("serial-io"));
+    assert_eq!(serial_conc.group_max_threads, Some(1));
+
+    let weights = ShardWeights::parse_json(
+        r#"{
+            "schema_version": 1,
+            "default_weight_secs": 0.05,
+            "module_weights_secs": {
+                "pqvcs-server-sim::atc12_at09_real_os_fault_runner": 4.0,
+                "pqvcs-cli::prop_git_export": 3.0,
+                "pqvcs-cli-git::git_sync": 2.0
+            }
+        }"#,
+    )
+    .expect("valid weights");
+
+    let mut tests = Vec::new();
+    // 4 multi-thread (threads-required=2) tests -> must land 1 per shard.
+    for i in 0..4 {
+        tests.push(listed(&format!(
+            "pqvcs-server-sim::sim_recovery$atc12_at09_real_os_fault_runner::case_{i}"
+        )));
+    }
+    // 8 serial-io (max-threads=1) tests -> must land 2 per shard.
+    for i in 0..8 {
+        tests.push(listed(&format!(
+            "pqvcs-cli::cli_git_integration$prop_git_export::shard_{i}"
+        )));
+    }
+    // 4 bounded-git (max-threads=2) tests -> must land 1 per shard.
+    for i in 0..4 {
+        tests.push(listed(&format!("pqvcs-cli-git::unit$git_sync::case_{i}")));
+    }
+
+    let shards = partition_all_shards_with_concurrency(
+        &tests,
+        4,
+        Some(&weights),
+        Some(&concurrency),
+        DEFAULT_RUNNER_THREADS,
+    );
+    assert_eq!(shards.len(), 4);
+
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for (idx, shard) in shards.iter().enumerate() {
+        let mut mt_count = 0usize;
+        let mut serial_count = 0usize;
+        let mut git_count = 0usize;
+        for test in shard {
+            assert!(seen.insert(test.test_id.as_str()));
+            if test.test_id.contains("atc12_at09_real_os_fault_runner") {
+                mt_count += 1;
+            } else if test.test_id.contains("prop_git_export") {
+                serial_count += 1;
+            } else if test.test_id.contains("git_sync") {
+                git_count += 1;
+            }
+        }
+        assert_eq!(
+            mt_count, 1,
+            "shard {idx} should receive exactly 1 threads-required=2 test"
+        );
+        assert_eq!(
+            serial_count, 2,
+            "shard {idx} should receive exactly 2 serial-io tests"
+        );
+        assert_eq!(
+            git_count, 1,
+            "shard {idx} should receive exactly 1 bounded-git test"
+        );
+    }
+    assert_eq!(seen.len(), tests.len());
+}
+
+#[test]
+fn workspace_nextest_toml_concurrency_rules_parse_cleanly() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let nextest_toml = manifest_dir
+        .join("..")
+        .join("..")
+        .join(".config")
+        .join("nextest.toml");
+    let ci_cfg = concurrency::NextestConcurrencyConfig::load_optional(&nextest_toml, "ci");
+
+    let real_os_kill = ci_cfg.resolve(
+        "pqvcs-server-sim",
+        "sim_recovery",
+        "atc12_at09_real_os_fault_runner::positive_real_os_process_kill_matrix_matches_crash_oracle",
+    );
+    assert_eq!(real_os_kill.threads_required, 2);
+
+    let win_cfg =
+        concurrency::NextestConcurrencyConfig::load_optional(&nextest_toml, "ci-windows-shard");
+    let git_prop = win_cfg.resolve(
+        "pqvcs-cli",
+        "cli_git_integration",
+        "prop_git_export::exported_history_is_what_git_expects_shard_0",
+    );
+    assert_eq!(
+        git_prop.test_group.as_deref(),
+        Some("windows-subprocess-heavy")
+    );
+    assert_eq!(git_prop.group_max_threads, Some(3));
+}
+
+#[test]
+fn shard_overhead_secs_shifts_work_away_from_higher_overhead_shards() {
+    let weights = ShardWeights::parse_json(
+        r#"{
+            "schema_version": 1,
+            "default_weight_secs": 0.05,
+            "shard_overhead_secs": {
+                "1": 10.0
+            },
+            "test_weights_secs": {
+                "pqvcs-cli::bin$suite::t1": 4.0,
+                "pqvcs-cli::bin$suite::t2": 4.0
+            }
+        }"#,
+    )
+    .expect("valid weights");
+
+    let tests = vec![
+        listed("pqvcs-cli::bin$suite::t1"),
+        listed("pqvcs-cli::bin$suite::t2"),
+    ];
+    let shards = partition_all_shards(&tests, 2, Some(&weights));
+    assert!(
+        shards[0].is_empty(),
+        "shard 1 with 10s overhead should stay empty while shard 2 absorbs two 4s tests"
+    );
+    assert_eq!(shards[1].len(), 2);
+}

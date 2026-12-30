@@ -93,6 +93,7 @@ fn base_log_args() -> LogArgs {
         patch: false,
         no_patch: false,
         line_ranges: vec![],
+        whitespace: crate::commands::diff::DiffWhitespaceArgs::default(),
         reverse: false,
         follow: false,
         find_renames: None,
