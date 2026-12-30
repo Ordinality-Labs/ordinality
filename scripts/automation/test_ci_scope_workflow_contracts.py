@@ -542,8 +542,8 @@ class CiScopeWorkflowContractsTest(
             "scripts/naming-guard.py",
             "scripts/naming-guard-baseline.json",
             "scripts/check-no-path-attrs.py",
-            "scripts/check-wildcard-reexports.py",
-            "scripts/test_check_wildcard_reexports.py",
+            "scripts/check-test-harness-ratchet.py", "scripts/check_test_harness_ratchet.py",
+            "scripts/check-wildcard-reexports.py", "scripts/test_check_wildcard_reexports.py",
             "scripts/wildcard-ratchet-baseline.json",
             "scripts/rust_lexer.py",
             "scripts/check-python-imports.py",
@@ -602,7 +602,7 @@ class CiScopeWorkflowContractsTest(
                 self.assertEqual((out_codeql["static_scripts"], out_codeql["rust"]), ("true", "false"))
                 self.assertEqual(self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]), {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"})
 
-        # All non-Rust paths and the 16 pure Python/JSON static guardrail paths must remain allowlisted
+        # All non-Rust paths and the pure Python/JSON static guardrail paths must remain allowlisted
         # in ci-scope-graph.py when paired with a crate-local change that needs no secondary lanes.
         for path in (*non_rust_paths, *static_script_paths):
             with self.subTest(graph_allowlist_path=path):

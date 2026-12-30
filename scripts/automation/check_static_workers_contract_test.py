@@ -213,7 +213,7 @@ class CheckStaticWorkersContractMixin:
         launched = re.findall(r'bg_pool_launch\s+"[^"]+"\s+"\$local_static_tmp/([a-z0-9_]+)"', block)
         flushed = re.findall(r'flush_bg_step\s+"[^"]+"\s+"\$local_static_tmp/([a-z0-9_]+)"', block)
         self.assertEqual(set(launched), set(flushed))
-        self.assertTrue({"fmt", "legacy_names", "no_path_attrs", "file_size_ratchet", "wildcard_reexports"}.issubset(launched))
+        self.assertTrue({"fmt", "legacy_names", "no_path_attrs", "test_harness_ratchet", "file_size_ratchet", "wildcard_reexports"}.issubset(launched))
         self.assertEqual(launched[0], "visibility_ratchet", f"local default pool must launch visibility_ratchet first: {launched}")
         self.assertIn("PYTHONDONTWRITEBYTECODE=1", block)
         self.assertIn('--verify-parity --parity-receipt "$local_static_fmt_receipt"', block)

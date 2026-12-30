@@ -2,9 +2,7 @@
 
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
     use std::process::{Child, Command, Output, Stdio};
-    use std::thread;
     use std::time::{Duration, Instant};
 
     use pqvcs_cli::ops::OpIndex;
@@ -21,12 +19,10 @@ mod tests {
     use crate::cli_git_colocate::{git_ok, git_sync_ids, ord_command, GitProbe};
     use pqvcs_cli_test_support::git::{
         colocated_repo, colocated_with_save_repo, git, git_ignorecase, git_text, ok_ord_in_process,
-        run_ord_in_process, run_ord_in_process_with_env,
+        run_ord_in_process, run_ord_in_process_with_env, GitProbePause,
     };
     use pqvcs_cli_test_support::OrdHarness;
 
-    const CHILD_TIMEOUT: Duration = Duration::from_secs(15);
-    const POLL: Duration = Duration::from_millis(2);
     const MARKER: &str = ".ord/git/export-pending";
 
     fn save(ord: &OrdHarness, text: &str) {
@@ -52,11 +48,6 @@ mod tests {
         }
 
         fn finish(mut self) -> Output {
-            let start = Instant::now();
-            while self.running() {
-                assert!(start.elapsed() < CHILD_TIMEOUT, "ord did not exit");
-                thread::sleep(POLL);
-            }
             self.0.take().unwrap().wait_with_output().unwrap()
         }
     }
@@ -72,9 +63,7 @@ mod tests {
 
     struct PausedExport {
         child: Option<Running>,
-        release: PathBuf,
-        wait_for_probe_done: bool,
-        _probe: GitProbe,
+        pause: GitProbePause,
     }
 
     impl PausedExport {
@@ -83,57 +72,36 @@ mod tests {
             // subprocess fallback that the pause shim intercepts (the Files
             // backend updates refs in-process without spawning `git`).
             git_ok(ord, &["refs", "migrate", "--ref-format=reftable"]);
+            Self::start_command(ord, &["save", "-m", "paused export"])
+        }
+
+        fn start_command(ord: &OrdHarness, args: &[&str]) -> Self {
             let probe = GitProbe::new(ord);
-            let ready = ord.dir().join("ref-transaction-ready");
-            let release = ord.dir().join("release-ref-transaction");
-            let mut command = probe.command(ord, &["save", "-m", "paused export"]);
-            command
-                .env("TEST_GIT_MODE", "pause")
-                .env("TEST_GIT_READY", &ready)
-                .env("TEST_GIT_RELEASE", &release);
+            let mut command = probe.command(ord, args);
+            let pause = probe.pause_update_ref(&mut command).unwrap();
             let mut paused = Self {
                 child: Some(Running::start(command)),
-                release,
-                wait_for_probe_done: false,
-                _probe: probe,
+                pause,
             };
-            let start = Instant::now();
-            while !ready.exists() {
+            if let Err(error) = paused.pause.wait_ready() {
                 if !paused.child.as_mut().unwrap().running() {
                     let out = paused.child.take().unwrap().finish();
                     panic!("ord exited before the ref transaction: {out:?}");
                 }
-                assert!(start.elapsed() < CHILD_TIMEOUT, "never reached update-ref");
-                thread::sleep(POLL);
+                panic!("never reached update-ref: {error}");
             }
-            paused.wait_for_probe_done = true;
             paused
         }
 
-        fn finish(mut self) {
-            fs::write(&self.release, "release\n").unwrap();
+        fn finish(mut self) -> Output {
+            self.pause.release_and_drain().unwrap();
             let out = self.child.take().unwrap().finish();
-            self.wait_for_probe_done = false;
             assert_eq!(out.status.code(), Some(0), "{out:?}");
+            out
         }
-    }
 
-    impl Drop for PausedExport {
-        fn drop(&mut self) {
-            let _ = fs::write(&self.release, "release\n");
-            if !self.wait_for_probe_done {
-                return;
-            }
+        fn kill_ord(&mut self) {
             drop(self.child.take());
-            if let Some(file_name) = self.release.file_name() {
-                let done = self
-                    .release
-                    .with_file_name(format!("{}.done", file_name.to_string_lossy()));
-                let start = Instant::now();
-                while !done.exists() && start.elapsed() < CHILD_TIMEOUT {
-                    thread::sleep(POLL);
-                }
-            }
         }
     }
 
@@ -187,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn next_export_rebuilds_a_pruned_commit_after_undo() {
+    fn mapping_lists_and_next_export_rebuilds_a_pruned_commit_after_undo() {
         let ord = colocated_with_save_repo("export-pruned");
         let first = git_text(&ord, &["rev-parse", "HEAD"]);
         save(&ord, "second\n");
@@ -215,6 +183,7 @@ mod tests {
         );
         let missing = git(&ord, ["cat-file", "-e", &second]);
         assert!(!missing.status.success(), "git gc did not prune {second}");
+        assert_pruned_commit_mapping(&ord, &first, &second);
 
         pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["undo", "--op", &undo_id]);
         assert_eq!(git_text(&ord, &["rev-parse", "HEAD"]), second);
@@ -233,20 +202,8 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn mapping_lists_a_commit_git_gc_pruned_after_undo() {
-        let ord = colocated_with_save_repo("mapping-pruned");
-        let first = git_text(&ord, &["rev-parse", "HEAD"]);
-        save(&ord, "second\n");
-        let second = git_text(&ord, &["rev-parse", "HEAD"]);
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["undo"]);
-        git_ok(
-            &ord,
-            &["-c", "gc.reflogExpireUnreachable=now", "gc", "--prune=now"],
-        );
-        assert!(!git(&ord, ["cat-file", "-e", &second]).status.success());
-
-        let lines = mapping_lines(&ord);
+    fn assert_pruned_commit_mapping(ord: &OrdHarness, first: &str, second: &str) {
+        let lines = mapping_lines(ord);
         let mut sorted = lines.clone();
         sorted.sort();
         assert_eq!(lines, sorted, "sorted output");
@@ -268,15 +225,13 @@ mod tests {
         recorded.sort();
         recorded.dedup();
         assert_eq!(lines, recorded);
-        for id in [&first, &second] {
+        for id in [first, second] {
             assert!(
-                lines
-                    .iter()
-                    .any(|line| line.split(' ').next() == Some(id.as_str())),
+                lines.iter().any(|line| line.split(' ').next() == Some(id)),
                 "{id} is not listed in {lines:?}"
             );
         }
-        assert_eq!(git_text(&ord, &["rev-parse", "HEAD"]), first);
+        assert_eq!(git_text(ord, &["rev-parse", "HEAD"]), first);
     }
 
     #[test]
@@ -298,31 +253,40 @@ mod tests {
         let lock = fs::OpenOptions::new().write(true).open(&lock_path).unwrap();
         fs::write(ord.work().join("note.txt"), "second\n").unwrap();
 
-        let retry_count = pqvcs_cli::git::index::INDEX_LOCK_BACKOFF_MS.len() as u64;
-        let test_retry_ms: u64 = 2;
         #[cfg(debug_assertions)]
-        let retry_delay = test_retry_ms.to_string();
-        #[cfg(debug_assertions)]
-        let extra_env = [(
-            pqvcs_cli::git::sync::INDEX_RETRY_DELAY_ENV,
-            Some(std::ffi::OsStr::new(&retry_delay)),
-        )];
-        #[cfg(not(debug_assertions))]
-        let extra_env: [(&str, Option<&std::ffi::OsStr>); 0] = [];
-        let expected_min_wait = if cfg!(debug_assertions) {
-            Duration::from_millis(test_retry_ms * retry_count)
-        } else {
-            Duration::from_millis(1550)
-        };
+        let out = {
+            use pqvcs_cli_git::git::sync::retry::INDEX_RETRY_WAIT_HOOK;
+            use std::{cell::RefCell, rc::Rc};
 
-        let start = Instant::now();
-        let out =
-            run_ord_in_process_with_env(&ord, &ord.work(), ["save", "-m", "second"], &extra_env);
+            struct ResetHook;
+            impl Drop for ResetHook {
+                fn drop(&mut self) {
+                    INDEX_RETRY_WAIT_HOOK.with(|slot| slot.borrow_mut().take());
+                }
+            }
+
+            let waits = Rc::new(RefCell::new(Vec::new()));
+            let recorded = Rc::clone(&waits);
+            INDEX_RETRY_WAIT_HOOK.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(move |delay| recorded.borrow_mut().push(delay)));
+            });
+            let _reset = ResetHook;
+            let out = run_ord_in_process(&ord, &["save", "-m", "second"]);
+            assert_eq!(*waits.borrow(), [50, 100, 200, 400, 800]);
+            out
+        };
+        #[cfg(not(debug_assertions))]
+        let out = {
+            // test-harness-allow: wall-clock — Release builds have no hook; verify real index-lock backoff.
+            let start = Instant::now();
+            let out = run_ord_in_process(&ord, &["save", "-m", "second"]);
+            assert!(
+                start.elapsed() >= Duration::from_millis(1550),
+                "index retries were skipped"
+            );
+            out
+        };
         assert!(out.status.success(), "{out:?}");
-        assert!(
-            start.elapsed() >= expected_min_wait,
-            "index retries were skipped"
-        );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains("Git index update is pending"), "{stderr}");
         assert!(stderr.contains(".git/index.lock"), "{stderr}");
@@ -361,6 +325,7 @@ mod tests {
         for wait_ms in [0, 10] {
             let mut probe = ord_command(&ord, &["git", "sync"]);
             probe.env(LOCK_WAIT_ENV, wait_ms.to_string());
+            // test-harness-allow: wall-clock — Verify the real subprocess honors its repository lock deadline.
             let start = Instant::now();
             let out = Running::start(probe).finish();
             assert_eq!(out.status.code(), Some(1), "wait={wait_ms} ms: {out:?}");
@@ -462,34 +427,10 @@ mod tests {
     #[test]
     fn recovery_warns_and_keeps_a_ref_whose_target_commit_is_missing() {
         let ord = colocated_with_save_repo("export-missing-target-warning");
-        struct ReleaseOnDrop(PathBuf);
-
-        impl Drop for ReleaseOnDrop {
-            fn drop(&mut self) {
-                let _ = fs::write(&self.0, "release\n");
-            }
-        }
-
         let before = git_text(&ord, &["rev-parse", "refs/heads/main"]);
-        git_ok(&ord, &["refs", "migrate", "--ref-format=reftable"]);
         fs::write(ord.work().join("note.txt"), "second\n").unwrap();
-        let probe = GitProbe::new(&ord);
-        let export_ready = ord.dir().join("missing-target-save-ready");
-        let export_release = ord.dir().join("missing-target-save-release");
-        let _release_on_drop = ReleaseOnDrop(export_release.clone());
-        let mut command = probe.command(&ord, &["save", "-m", "paused export"]);
-        command
-            .env("TEST_GIT_MODE", "pause")
-            .env("TEST_GIT_READY", &export_ready)
-            .env("TEST_GIT_RELEASE", &export_release);
-        let mut export_running = Running::start(command);
-        let start = Instant::now();
-        while !export_ready.exists() {
-            assert!(export_running.running(), "ord exited before the export");
-            assert!(start.elapsed() < CHILD_TIMEOUT, "never reached update-ref");
-            thread::sleep(POLL);
-        }
-        drop(export_running);
+        let mut export = PausedExport::start(&ord);
+        export.kill_ord();
 
         let marker = ord.work().join(MARKER);
         let text = fs::read_to_string(&marker).unwrap();
@@ -520,25 +461,10 @@ mod tests {
             .collect();
         fs::write(&marker, rewritten).unwrap();
 
-        let ready = ord.dir().join("missing-target-ref-transaction-ready");
-        let release = ord.dir().join("missing-target-release-ref-transaction");
-        let mut command = probe.command(&ord, &["git", "sync"]);
-        command
-            .env("TEST_GIT_MODE", "pause")
-            .env("TEST_GIT_READY", &ready)
-            .env("TEST_GIT_RELEASE", &release);
-        let mut running = Running::start(command);
-        let start = Instant::now();
-        while !ready.exists() {
-            assert!(running.running(), "ord exited before the fresh export");
-            assert!(start.elapsed() < CHILD_TIMEOUT, "never reached update-ref");
-            thread::sleep(POLL);
-        }
+        let running = PausedExport::start_command(&ord, &["git", "sync"]);
         assert_eq!(git_text(&ord, &["rev-parse", "refs/heads/main"]), before);
 
-        fs::write(&release, "release\n").unwrap();
         let out = running.finish();
-        assert_eq!(out.status.code(), Some(0), "{out:?}");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
             stderr.contains(&format!(
@@ -548,19 +474,7 @@ mod tests {
         );
         assert!(!marker.exists());
 
-        let export_done = export_release.with_file_name(format!(
-            "{}.done",
-            export_release.file_name().unwrap().to_string_lossy()
-        ));
-        fs::write(&export_release, "release\n").unwrap();
-        let start = Instant::now();
-        while !export_done.exists() {
-            assert!(
-                start.elapsed() < CHILD_TIMEOUT,
-                "the paused export child did not finish"
-            );
-            thread::sleep(POLL);
-        }
+        export.pause.release_and_drain().unwrap();
     }
 
     #[test]
@@ -568,7 +482,7 @@ mod tests {
         let ord = colocated_repo("export-head-drift-warning");
         fs::write(ord.work().join("note.txt"), "first\n").unwrap();
         let mut paused = PausedExport::start(&ord);
-        drop(paused.child.take());
+        paused.kill_ord();
         git_ok(&ord, &["symbolic-ref", "HEAD", "refs/heads/topic"]);
 
         let out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
@@ -587,7 +501,7 @@ mod tests {
         let ord = colocated_with_save_repo("export-legacy-drift-warning");
         fs::write(ord.work().join("note.txt"), "second\n").unwrap();
         let mut paused = PausedExport::start(&ord);
-        drop(paused.child.take());
+        paused.kill_ord();
 
         let marker = ord.work().join(MARKER);
         let text = fs::read_to_string(&marker).unwrap();

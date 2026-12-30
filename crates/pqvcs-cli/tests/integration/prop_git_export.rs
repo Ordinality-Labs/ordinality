@@ -552,8 +552,7 @@ fn status_porcelain(ord: &OrdHarness) -> Vec<u8> {
     )
 }
 
-/// Git can report a changed raw size without rehashing, even on `--refresh`.
-/// Invalidate just the stat data of the verified, ordinary stage-zero entry.
+/// Invalidate the verified stage-zero stat data: Git's `--refresh` can report a changed size without rehashing.
 fn refresh_story_stat(ord: &OrdHarness, mode: u32, blob: &GitId) {
     let id = git_hex(blob);
     let entry = git_ok(ord, &["ls-files", "-v", "--stage", "--", STORY]);
@@ -568,9 +567,10 @@ fn refresh_story_stat(ord: &OrdHarness, mode: u32, blob: &GitId) {
             "update-index",
             "--cacheinfo",
             &format!("{mode:06o},{id},{STORY}"),
+            "-q",
+            "--refresh",
         ],
     );
-    git_ok(ord, &["update-index", "-q", "--refresh"]);
 }
 
 fn check_status(ord: &OrdHarness, parent: Option<&Verified>) {

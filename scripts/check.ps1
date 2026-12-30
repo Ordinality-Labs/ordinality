@@ -579,7 +579,7 @@ try {
     $ciStepOwner = @{
         Format = "static"
         LegacyNames = "static"
-        NoPathAttrs = "static"
+        NoPathAttrs = "static"; TestHarnessRatchet = "static"
         WildcardReexports = "static"
         PythonImports = "static"
         CliMldsaCfg = "static"
@@ -615,7 +615,7 @@ try {
     $isCiMode = $CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
         if ($Worker) {
-            return ($name -in @("Format", "NoPathAttrs", "CliMldsaCfg", "ArchiveBinAllowlist", "FileSizeRatchet", "VisibilityRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
+            return ($name -in @("Format", "NoPathAttrs", "TestHarnessRatchet", "CliMldsaCfg", "ArchiveBinAllowlist", "FileSizeRatchet", "VisibilityRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
         }
         if (-not $isCiMode) {
             if ($Quick -and ($name -eq "WireTables" -or $name -eq "ConformanceStatic" -or $name -eq "ConformanceBinary" -or $name -eq "M8Lab" -or $name -eq "SnapshotTests" -or $name -eq "SnapshotDrift" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests" -or $name -eq "StaticGuardTests")) {
@@ -1900,9 +1900,8 @@ try {
                     $workerExecSpecs.Add(@{ Weight = 4; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/naming-guard.py") + $existingArgs) })
                 }
 
-                $prefix = Join-Path $staticTmpDir "no_path_attrs"
-                $workerOrderedSteps.Add(@{ Name = "no #[path] attributes"; Prefix = $prefix; Skipped = $false })
-                $workerExecSpecs.Add(@{ Weight = 2; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-no-path-attrs.py") + $existingArgs) })
+                $prefix = Join-Path $staticTmpDir "no_path_attrs"; $workerOrderedSteps.Add(@{ Name = "no #[path] attributes"; Prefix = $prefix; Skipped = $false }); $workerExecSpecs.Add(@{ Weight = 2; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-no-path-attrs.py") + $existingArgs) })
+                $prefix = Join-Path $staticTmpDir "test_harness_ratchet"; $workerOrderedSteps.Add(@{ Name = "test harness ratchet"; Prefix = $prefix; Skipped = $false }); $workerExecSpecs.Add(@{ Weight = 1; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-test-harness-ratchet.py") + $existingArgs) })
 
                 $prefix = Join-Path $staticTmpDir "cli_mldsa_cfg"
                 $workerOrderedSteps.Add(@{ Name = "CLI mldsa-context cfg guard"; Prefix = $prefix; Skipped = $false })
@@ -2062,7 +2061,7 @@ try {
 
     $runFormat = Test-StepEnabled "Format"
     $runLegacyNames = Test-StepEnabled "LegacyNames"
-    $runNoPathAttrs = Test-StepEnabled "NoPathAttrs"
+    $runNoPathAttrs = Test-StepEnabled "NoPathAttrs"; $runTestHarnessRatchet = Test-StepEnabled "TestHarnessRatchet"
     $runWildcardReexports = Test-StepEnabled "WildcardReexports"
     $runPythonImports = Test-StepEnabled "PythonImports"
     $runCliMldsaCfg = Test-StepEnabled "CliMldsaCfg"
@@ -2072,7 +2071,7 @@ try {
     $runBuildFirewall = Test-StepEnabled "BuildFirewall"; $runFeatureParity = Test-StepEnabled "FeatureParity"
     $runCargoDeny = Test-StepEnabled "CargoDeny"
     $needsLocalSharedMetadata = $runFormat -or $runBuildFirewall -or $runFeatureParity -or $runCargoDeny
-    $hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runFeatureParity -or $runCargoDeny
+    $hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runTestHarnessRatchet -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runFeatureParity -or $runCargoDeny
 
     $localWorkspaceRoot = (Get-Location).Path
     $localPreClippyOrderedSteps = [System.Collections.Generic.List[object]]::new()
@@ -2152,7 +2151,7 @@ try {
         }
 
         $localPreClippyPython = $null
-        if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runFeatureParity) {
+        if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runTestHarnessRatchet -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runFeatureParity) {
             $localPreClippyPython = Resolve-PythonCommand "the static Python guard and formatting checks"
         }
 
@@ -2168,10 +2167,11 @@ try {
             $localPreClippyOrderedSteps.Add(@{ Name = "legacy naming guard"; Prefix = $prefix })
             $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 4; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/naming-guard.py") })
         }
-        if ($runNoPathAttrs) {
-            $prefix = Join-Path $localPreClippyTmpDir "no_path_attrs"
-            $localPreClippyOrderedSteps.Add(@{ Name = "no #[path] attributes"; Prefix = $prefix })
-            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-no-path-attrs.py") })
+        if ($runNoPathAttrs) { $prefix = Join-Path $localPreClippyTmpDir "no_path_attrs"; $localPreClippyOrderedSteps.Add(@{ Name = "no #[path] attributes"; Prefix = $prefix }); $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-no-path-attrs.py") }) }
+        if ($runTestHarnessRatchet) {
+            $prefix = Join-Path $localPreClippyTmpDir "test_harness_ratchet"
+            $localPreClippyOrderedSteps.Add(@{ Name = "test harness ratchet"; Prefix = $prefix })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 1; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-test-harness-ratchet.py") })
         }
         if ($runWildcardReexports) {
             $prefix = Join-Path $localPreClippyTmpDir "wildcard_reexports"; $localStaticWildcardReceiptPath = Join-Path $localPreClippyTmpDir "wildcard-reexports.json"

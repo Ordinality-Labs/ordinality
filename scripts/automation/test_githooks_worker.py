@@ -223,6 +223,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         ("scripts/check_fmt.py",),
         ("scripts/naming-guard.py",),
         ("scripts/check-no-path-attrs.py",),
+        ("scripts/check-test-harness-ratchet.py",),
         ("scripts/check-file-size-ratchet.py", "--check-slack"),
         ("scripts/check-wildcard-reexports.py", "--check-slack"),
         ("scripts/check-cli-mldsa-cfg.py",),
@@ -253,7 +254,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             f"if [ -n \"${{WORKER_TEST_STATIC_LOG_DIR:-}}\" ]; then\n"
             f"  if [ \"${{WORKER_TEST_STUB_STATIC:-0}}\" = \"1\" ]; then\n"
             f"    case \"${{1:-}}\" in\n"
-            f"      scripts/check_fmt.py|scripts/naming-guard.py|scripts/check-no-path-attrs.py|scripts/check-file-size-ratchet.py|scripts/check-wildcard-reexports.py|scripts/check-cli-mldsa-cfg.py|scripts/check-visibility-ratchet.py)\n"
+            f"      scripts/check_fmt.py|scripts/naming-guard.py|scripts/check-no-path-attrs.py|scripts/check-test-harness-ratchet.py|scripts/check-file-size-ratchet.py|scripts/check-wildcard-reexports.py|scripts/check-cli-mldsa-cfg.py|scripts/check-visibility-ratchet.py)\n"
             f"        out_file=\"$(mktemp \"$WORKER_TEST_STATIC_LOG_DIR/call-XXXXXX\")\"\n"
             f"        printf '%s\\0' \"$@\" > \"$out_file\"\n"
             f"        exit 0\n"
@@ -345,7 +346,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         self.assertEqual(
             set(static_calls),
             self.WORKER_EXPECTED_UNSCOPED_STATIC_CALLS,
-            f"fail-closed run must invoke all seven static checks unscoped: {static_calls}",
+            f"fail-closed run must invoke all static checks unscoped: {static_calls}",
         )
         self.assertTrue(any("pqvcs-build-firewall" in c for c in cargo_calls), cargo_calls)
         self.assertTrue(any("clippy --locked --workspace --lib --bins --tests --examples" in c for c in cargo_calls), cargo_calls)
