@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="./workbench-views.css">
   <link rel="stylesheet" href="./workbench-layout.css">
   <link rel="stylesheet" href="./walkthrough-chrome.css">
-  <link rel="stylesheet" href="./pr-workbench.css"><link rel="stylesheet" href="./workbench-controls.css"><link rel="stylesheet" href="./workbench-extensions.css"><link rel="stylesheet" href="./interactive-readouts.css">
+  <link rel="stylesheet" href="./pr-workbench.css"><link rel="stylesheet" href="./workbench-controls.css"><link rel="stylesheet" href="./workbench-extensions.css"><link rel="stylesheet" href="./workbench-agent-rehearsal.css"><link rel="stylesheet" href="./interactive-readouts.css">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -164,7 +164,7 @@
                   <button class="ord-verb-btn" data-ord-cmd="ord save" aria-pressed="false" type="button">ord save</button>
                   <button class="ord-verb-btn" data-ord-cmd="ord undo" aria-pressed="false" type="button">ord undo</button>
                   <button class="ord-verb-btn" data-ord-cmd="ord log" aria-pressed="false" type="button">ord log</button>
-                  <button class="ord-verb-btn" data-ord-cmd="ord proof verify --trust-anchors .ord/signers bundle.ocp" title="ord proof verify --trust-anchors .ord/signers bundle.ocp" aria-pressed="false" type="button">verify proof</button>
+                  <button class="ord-verb-btn" data-ord-cmd="ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers" aria-pressed="false" type="button">ord proof verify</button>
                 </div>
                 <span class="active-file-label" id="active-file-label">src/auth/token.rs</span>
               </div>
@@ -576,7 +576,7 @@
               <div class="card-section">
                 <div class="diagnostic-banner" id="proof-diagnostic-banner">
                   <span class="mono">diagnostic_only: true</span>
-                  <span>Unverified until <code class="mono">ord proof verify --trust-anchors .ord/signers bundle.ocp</code> runs</span>
+                  <span>Unverified until <code class="mono">ord proof verify &lt;bundle&gt; --trust-anchors .ord/signers</code> runs</span>
                 </div>
                 <div class="json-viewer" id="proof-json-viewer" role="region" aria-label="Diagnostic JSON projection" tabindex="0"></div>
               </div>
@@ -823,7 +823,7 @@
                   <div>
                     <h3 class="proof-title" id="proof-title">Cryptographic Receipt (#4091)</h3>
                     <p class="proof-desc">
-                      Verified locally with zero network calls using <code>ord proof verify --trust-anchors .ord/signers bundle.ocp</code>.
+                      Verified locally with zero network calls using <code>ord proof verify &lt;bundle&gt; --trust-anchors .ord/signers</code>.
                     </p>
                   </div>
                   <button class="btn-outline" id="reverify-proof-btn" type="button">

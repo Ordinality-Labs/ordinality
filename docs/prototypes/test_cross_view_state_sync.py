@@ -181,8 +181,8 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
             assert "(Reverted)" in (page.locator("#card-4091-badge").text_content() or "")
             assert page.locator("#confirm-undo-btn").is_disabled()
 
-            # 4. ord log --actor bridge + Git Bridge sync logging
-            bridge_log_initial = _run_cli(page, "ord log --actor bridge")
+            # 4. ord log --author bridge + Git Bridge sync logging
+            bridge_log_initial = _run_cli(page, "ord log --author bridge")
             assert page.locator('#view-action-log .filter-pill[data-filter="bridge"]').evaluate(
                 "el => el.classList.contains('is-active')"
             ), "Expected Bridge filter pill to be active"
@@ -205,7 +205,7 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
             # Return to Action Log and filter bridge operations via CLI
             page.locator('button.nav-tab[data-view="action-log"]').click()
             page.wait_for_selector("#view-action-log.is-active")
-            bridge_log_after = _run_cli(page, "ord log --actor bridge")
+            bridge_log_after = _run_cli(page, "ord log --author bridge")
             assert page.locator('#view-action-log .filter-pill[data-filter="bridge"]').evaluate(
                 "el => el.classList.contains('is-active')"
             )

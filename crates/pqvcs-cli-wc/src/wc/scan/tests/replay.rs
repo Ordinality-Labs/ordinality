@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use pqvcs_cli_core::ops::record;
 use pqvcs_cli_core::ops::test_support::Fixture;
 use pqvcs_cli_core::wc::state::Entry;
-use pqvcs_cli_core::wc::tree::{build_tree, flatten, EmptyDirs};
+use pqvcs_cli_core::wc::tree::{build_tree, flatten, EmptyDirs, TreeCache, TreeStatsIndex};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -210,4 +210,167 @@ fn leaf_working_copy_snapshot_takes_single_revision_fast_path() {
     let op_rec = last_op_record(&f);
     // outputs[0] is the new View ID, followed by the single new leaf working-copy revision.
     assert_eq!(op_rec.outputs.len(), 2);
+}
+
+#[test]
+fn replay_uses_warmed_tree_cache_hits_conflict_summaries_and_persists_records() {
+    let mut f = setup();
+
+    let (base_id, _) = store_change(
+        &f,
+        ChangeId::random().unwrap(),
+        vec![],
+        &[
+            ("a.txt", "base-a\n"),
+            ("unchanged/deep/file.txt", "keep-me\n"),
+        ],
+        "base",
+    );
+    let mid_change_id = ChangeId::random().unwrap();
+    let (mid_id, mid_tree) = store_change(
+        &f,
+        mid_change_id,
+        vec![base_id],
+        &[
+            ("a.txt", "mid-a\n"),
+            ("unchanged/deep/file.txt", "keep-me\n"),
+        ],
+        "mid",
+    );
+    let (child_id, child_tree) = store_change(
+        &f,
+        ChangeId::random().unwrap(),
+        vec![mid_id.clone()],
+        &[
+            ("a.txt", "mid-a\n"),
+            ("child.txt", "child-only\n"),
+            ("unchanged/deep/file.txt", "keep-me\n"),
+        ],
+        "child",
+    );
+
+    // Find the `unchanged` subtree ObjectId and pre-warm `.ord/tree-stats.cache`
+    // with its verified Clean conflict summary.
+    let child_root = Tree::decode(&f.repo.store().get(&child_tree).unwrap()).unwrap();
+    let unchanged_dir_id = child_root
+        .entries()
+        .iter()
+        .find(|e| e.name == b"unchanged")
+        .unwrap()
+        .target
+        .clone();
+    {
+        let mut warm = TreeCache::new(f.repo.store());
+        assert!(!warm.has_conflict(&unchanged_dir_id).unwrap());
+        assert!(warm.cached_clean_subtree_stats(&unchanged_dir_id).is_some());
+        warm.persist_local_stats(&f.repo);
+    }
+
+    // 1. Direct test of `store_changed_view_with_replay`:
+    // Seed a TreeCache from `.ord/tree-stats.cache` (clean, zero dirty keys),
+    // run replay, and confirm it hits the pre-seeded Clean summary for
+    // `unchanged/` so the replayed child root is recorded as Clean and dirty.
+    let view = View::new(mid_id.clone(), vec![(b"main".to_vec(), child_id)]).unwrap();
+    let mid_change = Change::decode(&f.repo.store().get(&mid_id).unwrap()).unwrap();
+    let (_, new_mid_tree) = store_change(
+        &f,
+        mid_change_id,
+        mid_change.parents.clone(),
+        &[
+            ("a.txt", "mid-a-direct\n"),
+            ("unchanged/deep/file.txt", "keep-me\n"),
+        ],
+        "mid-direct",
+    );
+    let mut caller_cache = TreeCache::new(f.repo.store());
+    caller_cache.load_local_stats(&f.repo);
+    assert!(
+        caller_cache.take_dirty_records().is_empty(),
+        "load_local_stats must leave dirty key set empty"
+    );
+    assert!(
+        caller_cache
+            .cached_clean_subtree_stats(&unchanged_dir_id)
+            .is_some(),
+        "caller_cache must have pre-seeded Clean summary for unchanged/"
+    );
+
+    let stored = crate::wc::scan::replay::store_changed_view_with_replay(
+        &f.repo,
+        &mut caller_cache,
+        &view,
+        &mid_id,
+        &mid_change,
+        new_mid_tree,
+        Some(mid_change.time),
+    )
+    .unwrap();
+    let replayed_child_id = stored
+        .view
+        .branches()
+        .iter()
+        .find(|(name, _)| name == b"main")
+        .map(|(_, tip)| tip.clone())
+        .unwrap();
+    let replayed_child = Change::decode(&f.repo.store().get(&replayed_child_id).unwrap()).unwrap();
+    assert!(
+        caller_cache
+            .cached_clean_subtree_stats(&replayed_child.tree)
+            .is_some(),
+        "replay using caller's warmed TreeCache must hit pre-seeded Clean summary and mark replayed child root Clean"
+    );
+    let dirty_records = caller_cache.take_dirty_records();
+    assert!(
+        dirty_records
+            .iter()
+            .any(|(id, _)| id == &replayed_child.tree),
+        "replayed child root must be recorded in dirty records for persistence"
+    );
+
+    // 2. End-to-end mid-stack `snap` persists replay stats and Clean conflict state
+    // to `.ord/tree-stats.cache`.
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SWITCH,
+        &view,
+        &[],
+        None,
+    )
+    .unwrap();
+    let empty_tree = f
+        .repo
+        .store()
+        .put(&Tree::empty().encode().unwrap())
+        .unwrap();
+    crate::wc::checkout::checkout(&f.repo, &mut f.idx, &f.device, &empty_tree, &mid_tree).unwrap();
+
+    write(&f, "a.txt", b"mid-a-snap\n");
+    let report = snap(&mut f);
+    assert!(report.op.is_some());
+
+    let snap_view =
+        View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
+    let snap_child_id = snap_view
+        .branches()
+        .iter()
+        .find(|(name, _)| name == b"main")
+        .map(|(_, tip)| tip.clone())
+        .unwrap();
+    let snap_child = Change::decode(&f.repo.store().get(&snap_child_id).unwrap()).unwrap();
+
+    let mut persisted_index = TreeStatsIndex::load(&f.repo);
+    assert!(
+        persisted_index.get(&snap_child.tree).is_some(),
+        "replayed child tree stats must be persisted to .ord/tree-stats.cache"
+    );
+    let mut fresh_cache = TreeCache::new(f.repo.store());
+    fresh_cache.load_local_stats(&f.repo);
+    assert!(
+        fresh_cache
+            .cached_clean_subtree_stats(&snap_child.tree)
+            .is_some(),
+        "replayed child Clean conflict state must persist to .ord/tree-stats.cache across commands"
+    );
 }

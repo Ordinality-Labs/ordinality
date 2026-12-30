@@ -177,7 +177,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
                     full_page=False,
                 )
 
-            page.locator("#command-palette-input").fill("ord log --actor agent")
+            page.locator("#command-palette-input").fill("ord log --author agent")
             page.locator("#command-run-btn").click()
             assert page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
             assert page.locator('#view-action-log .filter-pill[data-filter="agent"]').evaluate(
@@ -189,7 +189,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             if page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')"):
                 page.locator("#close-cli-btn").click()
             entries_before = page.locator("#cli-log-entries .cli-entry").count()
-            page.locator("#command-palette-input").fill("ord proof verify --trust-anchors .ord/signers bundle.ocp")
+            page.locator("#command-palette-input").fill("ord proof verify .ord/proofs/pcc_5103f0a1.ocp --trust-anchors .ord/signers")
             page.locator("#command-run-btn").click()
             assert not page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
             assert "Proof OK" in (page.locator("#command-output-pre").text_content() or "")
