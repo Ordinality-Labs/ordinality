@@ -2,11 +2,13 @@
 
 pub mod app;
 mod app_modal_worker;
+mod app_mouse;
 pub mod app_mutations;
 mod app_nav;
 pub mod app_ops;
 mod app_remote;
 mod app_worker;
+pub mod cli;
 pub mod client;
 mod client_args;
 pub mod client_ext;
