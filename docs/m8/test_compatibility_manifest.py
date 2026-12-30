@@ -29,7 +29,7 @@ class CompatibilityManifestPositiveTests(unittest.TestCase):
     def test_inventory_counts_and_boundary_are_explicit(self) -> None:
         self.assertEqual(96, len(self.manifest["inputPins"]))
         self.assertEqual(37, len(self.manifest["oraclePins"]))
-        self.assertEqual(102, len(self.manifest["tagInventory"]["entries"]))
+        self.assertEqual(103, len(self.manifest["tagInventory"]["entries"]))
         self.assertEqual(76, self.manifest["corpora"]["wireVectors"]["objectCount"])
         self.assertEqual(47, self.manifest["corpora"]["wireVectors"]["caseCount"])
         self.assertEqual(28, self.manifest["corpora"]["rosterTransitionVectors"]["caseCount"])

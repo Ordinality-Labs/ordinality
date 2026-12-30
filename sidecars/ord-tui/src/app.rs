@@ -216,6 +216,7 @@ pub struct App {
 
     pub conflicts: ResolveListData,
     pub conflict_selected: usize,
+    pub conflict_hunk_selected: usize,
     pub conflict_preview: Option<ResolveShowEntry>,
     pub conflict_scroll: u16,
 
@@ -350,6 +351,7 @@ impl App {
             evolog_selected: 0,
             conflicts: ResolveListData::default(),
             conflict_selected: 0,
+            conflict_hunk_selected: 0,
             conflict_preview: None,
             conflict_scroll: 0,
             agents: AgentListData::default(),
@@ -756,12 +758,7 @@ impl App {
             KeyCode::Char('A') if self.active_tab == Tab::Log => {
                 self.preview_abandon_selected();
             }
-            KeyCode::Char('t') if self.active_tab == Tab::Conflicts => {
-                self.open_resolve_take_picker();
-            }
-            KeyCode::Char('m') if self.active_tab == Tab::Conflicts => {
-                self.preview_resolve_mark_resolved();
-            }
+            code if self.active_tab == Tab::Conflicts && self.handle_conflicts_tab_key(code) => {}
             KeyCode::Char('w') if self.active_tab == Tab::Workspaces => {
                 if self.watch_active {
                     self.stop_watch();

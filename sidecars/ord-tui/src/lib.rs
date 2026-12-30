@@ -1,6 +1,7 @@
 //! Library entry point for `ord-tui` (opt-in Ratatui TUI over `ord --json`).
 
 pub mod app;
+mod app_conflicts;
 mod app_modal_worker;
 mod app_mouse;
 pub mod app_mutations;
@@ -19,6 +20,7 @@ pub mod graph;
 pub mod modal;
 pub mod model;
 mod model_blame;
+mod model_conflicts;
 pub mod model_ext;
 mod model_oplog;
 pub mod model_remote;
