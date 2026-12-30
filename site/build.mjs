@@ -34,13 +34,17 @@ function add(path, type, content) {
 function renderPage(path, id, title, description) {
   const nav = navItems.map(([href, label]) =>
     `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
-  const bodyClass = id === '404' ? 'not-found' : id;
+  const isNotFound = id === '404';
+  const bodyClass = isNotFound ? 'not-found' : id;
+  const robots = isNotFound ? '\n  <meta name="robots" content="noindex">' : '';
+  const canonical = isNotFound ? '' : `\n  <link rel="canonical" href="${origin}${path}">`;
+  const ogUrl = isNotFound ? '' : `\n  <meta property="og:url" content="${origin}${path}">`;
   const mainHtml = read(`${id}.html`)
     .replaceAll('{{repo}}', repo)
     .replaceAll('{{docs}}', docs)
     .replaceAll('{{walkthrough}}', walkthrough);
   const parts = { id: bodyClass, nav, title, description, path, origin, repo, docs, walkthrough,
-    main: mainHtml };
+    robots, canonical, ogUrl, main: mainHtml };
   return layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]);
 }
 for (const [path, id, title, description] of pages) {
@@ -80,8 +84,25 @@ for (const name of protoFiles) {
   const mime = mimeByExt[ext];
   let content = readFileSync(new URL(name, protoDir), 'utf8');
   if (name === 'index.html') {
+    const workbenchTitle = 'Ordinality — Unified Desktop Workbench (1280px)';
+    const workbenchDescription =
+      'Interactive browser walkthrough of the Ordinality workbench using simulated local fixtures.';
+    const workbenchHeadMeta = [
+      '</title>',
+      `  <meta name="description" content="${workbenchDescription}">`,
+      `  <link rel="canonical" href="${origin}/workbench/">`,
+      '  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">',
+      '  <meta property="og:type" content="website">',
+      '  <meta property="og:site_name" content="Ordinality">',
+      `  <meta property="og:url" content="${origin}/workbench/">`,
+      `  <meta property="og:title" content="${workbenchTitle}">`,
+      `  <meta property="og:description" content="${workbenchDescription}">`,
+      `  <meta property="og:image" content="${origin}/assets/social.jpg">`
+    ].join('\n');
     content = content
-      .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
+      .replace('</title>', workbenchHeadMeta)
+      .replaceAll('href="index.html"', 'href="/workbench/"')
+      .replaceAll('href="index.html#', 'href="/workbench/#')
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
       .replaceAll('href="TryIt.html"', 'href="/try/"');
     add('/workbench/', mime, content);

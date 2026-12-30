@@ -18,6 +18,7 @@ const expectedRoutes = [
   ['/try/', 'text/html; charset=utf-8', true],
   ['/docs/', 'text/html; charset=utf-8', true],
   ['/status/', 'text/html; charset=utf-8', true],
+  ['/workbench/', 'text/html; charset=utf-8', true],
   ['/robots.txt', 'text/plain; charset=utf-8', false],
   ['/sitemap.xml', 'application/xml; charset=utf-8', false],
   ['/assets/tokens.css', 'text/css; charset=utf-8', false],
@@ -62,6 +63,35 @@ for (const [path, expectedType, isHtml] of expectedRoutes) {
     const html = new TextDecoder().decode(bytes);
     assert.match(html, /<!doctype html>/i, `GET ${path}: missing <!doctype html>`);
     assert.ok(!/\{\{\w+\}\}/.test(html), `GET ${path}: unresolved template placeholder found`);
+    assert.ok(
+      html.includes(`<link rel="canonical" href="${origin}${path}">`),
+      `GET ${path}: missing canonical link`
+    );
+    assert.ok(
+      html.includes(`<meta property="og:url" content="${origin}${path}">`),
+      `GET ${path}: missing og:url`
+    );
+    assert.ok(
+      !html.includes('name="robots" content="noindex"'),
+      `GET ${path}: indexable route must not emit noindex`
+    );
+    if (path === '/workbench/') {
+      for (const expectedTag of [
+        '<meta name="description" content="',
+        '<meta property="og:type" content="website">',
+        '<meta property="og:site_name" content="Ordinality">',
+        '<meta property="og:title" content="',
+        '<meta property="og:description" content="',
+        `<meta property="og:image" content="${origin}/assets/social.jpg">`,
+        'href="/workbench/"',
+        'href="/workbench/#action-log"',
+        'href="/workbench/#working-copy"',
+      ]) {
+        assert.ok(html.includes(expectedTag), `GET /workbench/: missing ${expectedTag}`);
+      }
+      assert.ok(!html.includes('href="index.html"'), 'GET /workbench/: unrewritten href="index.html" found');
+      assert.ok(!html.includes('href="index.html#'), 'GET /workbench/: unrewritten href="index.html# found');
+    }
   }
 
   const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }));
@@ -78,22 +108,44 @@ const expectedRedirects = [
   ['/TryIt.html', '/try/'],
   ['/docs', '/docs/'],
   ['/how-it-works?ref=smoke', '/how-it-works/?ref=smoke'],
+  ['/workbench/index.html', '/workbench/'],
+  ['/workbench/index.html?foo=bar', '/workbench/?foo=bar'],
 ];
 
 for (const [fromPath, expectedLocation] of expectedRedirects) {
-  const res = await worker.fetch(new Request(`${origin}${fromPath}`, { method: 'GET' }));
-  assert.equal(res.status, 308, `GET ${fromPath}: expected 308 redirect`);
-  assertSecurityHeaders(res, `GET ${fromPath}`);
-  assert.equal(
-    res.headers.get('Location'),
-    expectedLocation,
-    `GET ${fromPath}: unexpected Location`
-  );
+  for (const method of ['GET', 'HEAD']) {
+    const res = await worker.fetch(new Request(`${origin}${fromPath}`, { method }));
+    assert.equal(res.status, 308, `${method} ${fromPath}: expected 308 redirect`);
+    assertSecurityHeaders(res, `${method} ${fromPath}`);
+    assert.equal(
+      res.headers.get('Location'),
+      expectedLocation,
+      `${method} ${fromPath}: unexpected Location`
+    );
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    assert.equal(bytes.byteLength, 0, `${method} ${fromPath}: expected empty redirect body`);
+  }
 }
 
-const notFoundRes = await worker.fetch(new Request(`${origin}/no-such-route`, { method: 'GET' }));
-assert.equal(notFoundRes.status, 404, 'GET /no-such-route: expected 404');
-assertSecurityHeaders(notFoundRes, 'GET /no-such-route');
+for (const notFoundPath of ['/no-such-route', '/404.html']) {
+  const notFoundRes = await worker.fetch(new Request(`${origin}${notFoundPath}`, { method: 'GET' }));
+  assert.equal(notFoundRes.status, 404, `GET ${notFoundPath}: expected 404`);
+  assertSecurityHeaders(notFoundRes, `GET ${notFoundPath}`);
+  const notFoundHtml = await notFoundRes.text();
+  assert.ok(!/\{\{\w+\}\}/.test(notFoundHtml), `GET ${notFoundPath}: unresolved template placeholder found`);
+  assert.ok(
+    notFoundHtml.includes('<meta name="robots" content="noindex">'),
+    `GET ${notFoundPath}: missing noindex meta tag`
+  );
+  assert.ok(
+    !notFoundHtml.includes('rel="canonical"'),
+    `GET ${notFoundPath}: 404 response must not emit canonical link`
+  );
+  assert.ok(
+    !notFoundHtml.includes('property="og:url"'),
+    `GET ${notFoundPath}: 404 response must not emit og:url`
+  );
+}
 
 const methodNotAllowedRes = await worker.fetch(new Request(`${origin}/`, { method: 'POST' }));
 assert.equal(methodNotAllowedRes.status, 405, 'POST /: expected 405');
