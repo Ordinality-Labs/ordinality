@@ -1,6 +1,8 @@
 //! Persistent data types for appliance IAM state, repository registration,
 //! issued per-user credentials, and OIDC token-exchange/revocation results.
 
+use std::collections::HashSet;
+
 use serde_json::{json, Value};
 
 use super::oidc::OidcConfig;
@@ -234,7 +236,53 @@ impl ScimUserRecord {
         }
         false
     }
+}
 
+/// Pre-indexed identity lookup sets built in O(U) from `state.scim_users`
+/// to match [`ScimUserRecord::matches_identity`] in O(1) per credential.
+pub(super) struct ScimUserIdentityIndex<'a> {
+    exact_ids: HashSet<&'a str>,
+    ascii_lower_identities: HashSet<String>,
+}
+
+impl<'a> ScimUserIdentityIndex<'a> {
+    pub(super) fn from_records(records: &'a [ScimUserRecord]) -> Self {
+        let cap = records.len().saturating_mul(2);
+        let mut exact_ids = HashSet::with_capacity(cap);
+        let mut ascii_lower_identities = HashSet::with_capacity(cap);
+        for rec in records {
+            exact_ids.insert(rec.id.as_str());
+            if let Some(ext) = rec.external_id.as_deref() {
+                exact_ids.insert(ext);
+            }
+            ascii_lower_identities.insert(rec.user_name.to_ascii_lowercase());
+            if let Some(em) = rec.email.as_deref() {
+                ascii_lower_identities.insert(em.to_ascii_lowercase());
+            }
+        }
+        Self {
+            exact_ids,
+            ascii_lower_identities,
+        }
+    }
+
+    #[must_use]
+    pub(super) fn matches_identity(&self, subject: &str, email: Option<&str>) -> bool {
+        if self.exact_ids.contains(subject)
+            || self
+                .ascii_lower_identities
+                .contains(&subject.to_ascii_lowercase())
+        {
+            return true;
+        }
+        email.is_some_and(|em| {
+            self.ascii_lower_identities
+                .contains(&em.to_ascii_lowercase())
+        })
+    }
+}
+
+impl ScimUserRecord {
     /// Serializes this SCIM user record to JSON.
     #[must_use]
     pub fn to_json(&self) -> Value {

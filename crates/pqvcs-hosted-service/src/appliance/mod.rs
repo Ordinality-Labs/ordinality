@@ -27,6 +27,8 @@ mod saml_request_id;
 mod saml_tests;
 mod saml_xml;
 mod scim_api;
+#[cfg(test)]
+mod scim_api_tests;
 mod scim_discovery;
 mod scim_groups;
 mod siem_forwarder;

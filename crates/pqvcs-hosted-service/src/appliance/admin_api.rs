@@ -17,8 +17,11 @@ use serde_json::{json, Map, Value};
 
 use super::iam::{
     configure_oidc_with_actor, configure_saml_with_actor, load_iam_state, load_service_config_json,
-    primary_scope_digest, register_repository_with_actor, resolve_audit_log_path,
-    revoke_user_credential_with_actor, shared_audit_exporter, RegisterRepoOptions,
+    register_repository_with_actor, resolve_audit_log_path, revoke_user_credential_with_actor,
+    RegisterRepoOptions,
+};
+pub(super) use super::iam_helpers::{
+    append_appliance_governance_event, append_appliance_governance_event_with_state,
 };
 use super::oidc::OidcConfig;
 use super::saml::SamlConfig;
@@ -304,20 +307,6 @@ pub(super) fn now_unix_ms() -> u64 {
         .as_millis() as u64
 }
 
-pub(super) fn append_appliance_governance_event(
-    appliance_dir: &Path,
-    now_ms: u64,
-    principal_identity: &str,
-    action: &str,
-    outcome: &str,
-) -> Result<(), String> {
-    let state = load_iam_state(appliance_dir)?;
-    let scope_digest = primary_scope_digest(&state)?;
-    let exporter = shared_audit_exporter(appliance_dir, &state.audit_jsonl_file)?;
-    exporter.append_governance_event(now_ms, principal_identity, &scope_digest, action, outcome)?;
-    Ok(())
-}
-
 /// Parsed incoming HTTPS request context passed to admin and SCIM handlers.
 pub(super) struct HttpRequestContext<'a> {
     pub(super) appliance_dir: &'a Path,
@@ -369,8 +358,9 @@ fn handle_list_repos(appliance_dir: &Path, caller: &AuthenticatedCaller) -> Http
         }
     };
     let repos: Vec<Value> = state.repositories.iter().map(|r| r.to_json()).collect();
-    let _ = append_appliance_governance_event(
+    let _ = append_appliance_governance_event_with_state(
         appliance_dir,
+        &state,
         now_unix_ms(),
         &caller.identity,
         "repo-list",
