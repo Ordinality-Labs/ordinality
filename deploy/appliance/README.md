@@ -185,6 +185,7 @@ with the vendor root key), switch `deploymentMode` / `deployment_mode` from
    # Enroll with explicit approval of the preview digest:
    ord hosted enroll \
      --from-bundle ./enrollment-bundle.txt \
+     --client-credentials ./client-credentials.conf \
      --approve-digest <48-BYTE-PREVIEW-DIGEST-HEX>
    ```
 
