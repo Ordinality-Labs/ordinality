@@ -24,20 +24,27 @@ Checks:
   7. Tablist ARIA: verifies every role="tablist" has role="tab" elements whose
      aria-controls IDs target role="tabpanel" elements with valid
      aria-labelledby references.
-  8. CLI sandbox parity: verifies site/try.html and site/site.js fixtures match
+  8. Try CLI sandbox contract: validates site/cli-fixtures.json envelopes
+     (`ordinality.cli.v1` with `schema`, `command`, `ok`, `data`/`error`),
+     forbids `schema_version` and top-level `result`, verifies site/try.html
+     initial output parity, checks `agent` scope consistency, and validates all
+     `ord` commands against Rust Clap definitions via `load_ord_cli_schema`.
+  9. CLI sandbox parity: verifies site/try.html and site/cli-fixtures.json match
      the Rust CLI ordinality.cli.v1 envelope, supports_json rules, clap flags,
      config keys, version fields, restore defaults, and refs/ord/parked rules.
-  9. CLI fixtures & scopes: verifies interactive CLI fixtures and workflow
-     steps in site/site.js, site/try.html, and site/workflow.html match real
-     ord CLI flags, defaults, agent scopes, proof provenance, and undo
-     confirmation requirements.
-  10. External links (opt-in via `--check-external-links`): verifies every
+ 10. CLI fixtures & scopes: verifies interactive CLI fixtures and workflow
+     steps in site/cli-fixtures.json, site/site.js, site/try.html, and
+     site/workflow.html match real ord CLI flags, defaults, agent scopes,
+     proof provenance, and undo confirmation requirements.
+ 11. External links (opt-in via `--check-external-links`): verifies every
      external HTTP(S) anchor rendered in `site/dist/worker.mjs` returns HTTP 200.
 
 Usage:
     python3 site/site_audit.py
     python3 site/site_audit.py --json
     python3 site/site_audit.py --check-external-links
+    python3 site/site_audit.py --check-links
+    python3 site/site_audit.py --check-live
 """
 
 from __future__ import annotations
@@ -54,14 +61,15 @@ from typing import Any
 from site_audit_links import (
     DEFAULT_EXTERNAL_LINK_TIMEOUT,
     _AnchorHrefParser,
+    _extract_status_limitations_pairs,
     _probe_external_url,
     audit_build_and_worker,
     audit_external_links,
     extract_worker_external_links,
 )
 from site_audit_sandbox import (
+    _CliSandboxParityParser,
     _TryCommandsParser,
-    _TrySandboxParser,
     _extract_cli_fixtures,
     _extract_js_object,
     _extract_js_string_list,
@@ -71,6 +79,15 @@ from site_audit_sandbox import (
     _parse_clap_struct_flags,
     audit_cli_fixtures_and_scopes,
     audit_cli_sandbox_parity,
+)
+from site_audit_try import (
+    _HTML_VOID_ELEMENTS,
+    _TrySandboxParser,
+    _extract_fixture_diff_commands,
+    _load_prototype_cli_audit,
+    _path_matches_scope_glob,
+    _validate_cli_v1_envelope,
+    audit_try_cli_sandbox,
 )
 
 SITE_DIR = Path(__file__).resolve().parent
@@ -407,27 +424,42 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
                 "site/site.css: @media (max-width: 38rem) must stack .availability table rows with display: block"
             )
 
+    wb_css_paths = [
+        site_dir.parent / "docs" / "prototypes" / "workbench-layout.css",
+        site_dir.parent / "docs" / "prototypes" / "workbench-extensions.css",
+    ]
+    missing_wb = [p for p in wb_css_paths if not p.is_file()]
+    if missing_wb:
+        for p in missing_wb:
+            errors.append(f"missing docs/prototypes/{p.name}")
+    else:
+        mobile_wb_found = False
+        file_tree_height_reserved = False
+        for wb_css_path in wb_css_paths:
+            wb_blocks = _extract_media_blocks(wb_css_path.read_text(encoding="utf-8"))
+            for query, body in wb_blocks:
+                if "(max-width: 960px)" not in query:
+                    continue
+                mobile_wb_found = True
+                for rule_match in re.finditer(r"([^{}]+)\{([^{}]*)\}", body):
+                    selectors = [s.strip() for s in rule_match.group(1).split(",")]
+                    if ".file-tree-panel" not in selectors:
+                        continue
+                    decls = re.sub(r"\s+", " ", rule_match.group(2)).strip()
+                    if re.search(r"\b(?:min-)?height\s*:\s*(?:auto|0(?:[a-z%]+)?)\b", decls):
+                        file_tree_height_reserved = False
+                    elif re.search(r"\b(?:min-)?height\s*:\s*[1-9]\d*(?:\.\d+)?(?:px|rem|em|vh|dvh|svh)\b", decls):
+                        file_tree_height_reserved = True
+        if not mobile_wb_found:
+            errors.append(
+                "docs/prototypes/workbench-*.css: missing @media (max-width: 960px) mobile breakpoint"
+            )
+        elif not file_tree_height_reserved:
+            errors.append(
+                "docs/prototypes/workbench-*.css: @media (max-width: 960px) missing explicit height reservation for .file-tree-panel"
+            )
+
     return errors
-
-
-_HTML_VOID_ELEMENTS = frozenset(
-    {
-        "area",
-        "base",
-        "br",
-        "col",
-        "embed",
-        "hr",
-        "img",
-        "input",
-        "link",
-        "meta",
-        "param",
-        "source",
-        "track",
-        "wbr",
-    }
-)
 
 
 class _TablistAriaParser(HTMLParser):
@@ -548,6 +580,7 @@ def audit_tablist_aria(site_dir: Path) -> list[str]:
     return errors
 
 
+
 def run_audit(
     site_dir: Path = SITE_DIR,
     summary_md: Path | None = None,
@@ -556,6 +589,9 @@ def run_audit(
     check_external_links: bool = False,
     external_link_timeout: float = DEFAULT_EXTERNAL_LINK_TIMEOUT,
     external_link_fetcher: Callable[[str, float], tuple[int | None, str | None]] | None = None,
+    check_links: bool = False,
+    check_live: bool = False,
+    live_origin: str = "https://ordinality.dev",
 ) -> dict[str, Any]:
     if summary_md is None:
         summary_md = site_dir.parent / "docs" / "SUMMARY.md"
@@ -567,6 +603,7 @@ def run_audit(
         "docs_links": audit_docs_links(site_dir, summary_md),
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
+        "try_cli_sandbox": audit_try_cli_sandbox(site_dir, repo_root),
         "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
         "cli_fixtures_and_scopes": audit_cli_fixtures_and_scopes(site_dir),
         "build_and_worker": audit_build_and_worker(site_dir),
@@ -577,6 +614,13 @@ def run_audit(
             timeout=external_link_timeout,
             fetcher=external_link_fetcher,
         )
+    if check_links or check_live:
+        import live_audit
+
+        if check_links and "external_links" not in checks:
+            checks["external_links"] = live_audit.audit_rendered_external_links(site_dir)
+        if check_live:
+            checks["live_site"] = live_audit.audit_live_site(origin=live_origin)
     all_errors = [err for errs in checks.values() for err in errs]
     return {
         "passed": not all_errors,
@@ -600,11 +644,29 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_EXTERNAL_LINK_TIMEOUT,
         help=f"Per-request timeout in seconds for --check-external-links (default: {DEFAULT_EXTERNAL_LINK_TIMEOUT}).",
     )
+    parser.add_argument(
+        "--check-links",
+        action="store_true",
+        help="Probe rendered external links on /docs/, /status/, and /try/ for HTTP 2xx.",
+    )
+    parser.add_argument(
+        "--check-live",
+        action="store_true",
+        help="Audit live ordinality.dev routes and external links for production drift.",
+    )
+    parser.add_argument(
+        "--live-origin",
+        default="https://ordinality.dev",
+        help="Origin to audit when --check-live is enabled (default: https://ordinality.dev).",
+    )
     args = parser.parse_args(argv)
 
     report = run_audit(
         check_external_links=args.check_external_links,
         external_link_timeout=args.external_link_timeout,
+        check_links=args.check_links,
+        check_live=args.check_live,
+        live_origin=args.live_origin,
     )
     if args.json:
         print(json.dumps(report, indent=2))

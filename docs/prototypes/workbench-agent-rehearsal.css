@@ -1,0 +1,255 @@
+/* Agent Guardrails: Multi-Run Selection, Compare Mode, and Inline Promote Bar */
+.agent-run-row {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.agent-run-row:last-child {
+  border-bottom: none;
+}
+
+.agent-run-row.is-compare-selected {
+  background: var(--cobalt-tint);
+}
+
+.agent-run-row .queue-item-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  border-bottom: none;
+  background: transparent;
+}
+
+.agent-run-check-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  min-height: var(--target-size-min, 24px);
+  padding: 0 2px 0 8px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.agent-run-checkbox {
+  margin: 0;
+  accent-color: var(--cobalt);
+  cursor: pointer;
+}
+
+.agent-compare-overlap {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 4px);
+  overflow: hidden;
+  background: var(--panel);
+  margin-bottom: 10px;
+}
+
+.agent-compare-overlap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.agent-compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.agent-compare-table td {
+  padding: 5px 10px;
+  border-top: 1px solid var(--border);
+  color: var(--ink);
+}
+
+.agent-compare-table tr:first-child td {
+  border-top: none;
+}
+
+.agent-compare-stat-cell {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.agent-compare-add {
+  color: var(--add-fg);
+  font-weight: 600;
+}
+
+.agent-compare-del {
+  color: var(--del-fg);
+  font-weight: 600;
+  margin-left: 4px;
+}
+
+.agent-compare-run-tag {
+  color: var(--ink-muted);
+  margin-left: 6px;
+}
+
+.agent-compare-pair-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.agent-compare-diff-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.agent-compare-diff-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 4px);
+  overflow: hidden;
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.agent-compare-diff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.agent-compare-diff-panel .unified-diff-box {
+  border: none;
+  border-radius: 0;
+  max-height: 210px;
+}
+
+.agent-promote-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.agent-promote-footer[hidden],
+.agent-watch-footer[hidden] {
+  display: none;
+}
+
+.agent-promote-controls,
+.agent-promote-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.agent-promote-msg-input {
+  min-height: var(--target-size-min, 24px);
+  height: 28px;
+  width: 150px;
+  padding: 2px 8px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-md, 4px);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.agent-promote-msg-input:hover {
+  border-color: var(--control-border-hover);
+}
+
+.agent-promote-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: var(--target-size-min, 24px);
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.agent-promote-check-label input[type='checkbox'] {
+  margin: 0;
+  accent-color: var(--cobalt);
+}
+
+.agent-promote-discard {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+@media (max-width: 720px) {
+  .agent-compare-diff-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Rehearsal Matrix: Synthesized Wave Plan & Wave Landing Controls */
+.rehearsal-plan-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.rehearsal-strict-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: var(--target-size-min, 24px);
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.rehearsal-strict-label input[type='checkbox'] {
+  margin: 0;
+  accent-color: var(--cobalt);
+}
+
+.rehearsal-wave-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 4px);
+  background: var(--panel);
+}
+
+.rehearsal-wave-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.rehearsal-wave-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}

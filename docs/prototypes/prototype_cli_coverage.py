@@ -69,7 +69,6 @@ CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
     "fetch": "Remote Git fetch transport; non-UI transport sync command.",
     "fix": "Configured code formatter runner across mutable revision stacks; terminal-first formatting utility.",
     "gc": "Loose object packing and repository garbage collection; low-level maintenance CLI utility.",
-    "merge": "Multi-parent merge revision creation; deferred until multi-parent graph merge UX is modeled.",
     "next": "Linear forward stack navigation to descendant revisions; terminal-first counterpart to the timeline scrubber.",
     "pick": "Visible compatibility alias for `ord cherry-pick`; covered via ord cherry-pick.",
     "prev": "Linear backward stack navigation to ancestor revisions; terminal-first counterpart to the timeline scrubber.",
@@ -82,8 +81,6 @@ CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
 # covered CLI families. Covered families with full UI parity (`key`, `hosted`,
 # `tag`) intentionally have zero subcommand exclusions.
 CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
-    "agent compare": "Side-by-side multi-run agent diff comparison; deferred from Agent Guardrails preview.",
-    "agent promote": "Winning agent run tree promotion and discard marking; deferred from Agent Guardrails preview.",
     "branch rename": "Local branch rename utility; terminal-first pointer maintenance command.",
     "branch track": "Upstream tracking configuration in colocated `.git/config`; terminal-first Git config utility.",
     "branch untrack": "Clear upstream tracking in colocated `.git/config`; terminal-first Git config utility.",
@@ -106,6 +103,38 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "shelve pop": "Named shelf pop alias; superseded by ord stash pop in Working Copy workbench preview.",
     "stash drop": "Individual stash entry deletion; handled dynamically via prefix in Working Copy workbench preview.",
 }
+
+
+_ORD_TOKEN_SCAN_RE = re.compile(r"\bord(?=\s+(\w+(?:-\w+)*)(?:\s+(\w+(?:-\w+)*))?)")
+
+
+def _iter_hyphen_prefixes(token: str) -> tuple[str, ...]:
+    """Return all hyphen-delimited prefixes of a command token to preserve `\\b` matching."""
+    if "-" not in token:
+        return (token,)
+    parts = token.split("-")
+    prefixes: list[str] = []
+    acc = parts[0]
+    prefixes.append(acc)
+    for part in parts[1:]:
+        acc = f"{acc}-{part}"
+        prefixes.append(acc)
+    return tuple(prefixes)
+
+
+def _index_ord_commands(text: str) -> tuple[set[str], set[tuple[str, str]]]:
+    """Index all `ord <cmd>` and `ord <family> <sub>` tokens in a single regex pass."""
+    commands_seen: set[str] = set()
+    subcommands_seen: set[tuple[str, str]] = set()
+    for match in _ORD_TOKEN_SCAN_RE.finditer(text):
+        cmd_token = match.group(1)
+        for prefix in _iter_hyphen_prefixes(cmd_token):
+            commands_seen.add(prefix)
+        sub_token = match.group(2)
+        if sub_token is not None:
+            for sub_prefix in _iter_hyphen_prefixes(sub_token):
+                subcommands_seen.add((cmd_token, sub_prefix))
+    return commands_seen, subcommands_seen
 
 
 def audit_cli_family_prototype_coverage(
@@ -138,15 +167,27 @@ def audit_cli_family_prototype_coverage(
     family_set = set(live_families)
     single_set = set(live_single_verbs)
 
-    interactive_texts: list[tuple[str, str]] = []
-    static_texts: list[tuple[str, str]] = []
+    interactive_file_count = 0
+    static_file_count = 0
+    interactive_cmd_hits: dict[str, list[str]] = {}
+    static_cmd_hits: dict[str, list[str]] = {}
+    interactive_sub_covered: set[tuple[str, str]] = set()
+    static_sub_hits_index: dict[tuple[str, str], list[str]] = {}
     for path in collect_prototype_files(prototype_dir, CLI_SCAN_EXTENSIONS):
         rel = path.relative_to(prototype_dir).as_posix()
         text = path.read_text(encoding="utf-8", errors="ignore")
+        cmds_seen, subs_seen = _index_ord_commands(text)
         if is_static_or_fixture_file(rel):
-            static_texts.append((rel, text))
+            static_file_count += 1
+            for cmd_token in cmds_seen:
+                static_cmd_hits.setdefault(cmd_token, []).append(rel)
+            for sub_pair in subs_seen:
+                static_sub_hits_index.setdefault(sub_pair, []).append(rel)
         else:
-            interactive_texts.append((rel, text))
+            interactive_file_count += 1
+            for cmd_token in cmds_seen:
+                interactive_cmd_hits.setdefault(cmd_token, []).append(rel)
+            interactive_sub_covered.update(subs_seen)
 
     covered: list[str] = []
     covered_sources: dict[str, list[str]] = {}
@@ -164,9 +205,8 @@ def audit_cli_family_prototype_coverage(
     for cmd in live_commands:
         is_family = cmd in family_set
         exclusion_map = family_exclusion_map if is_family else single_exclusion_map
-        pattern = re.compile(rf"\bord\s+{re.escape(cmd)}\b")
-        hits = [rel for rel, text in interactive_texts if pattern.search(text)]
-        static_hits = [rel for rel, text in static_texts if pattern.search(text)]
+        hits = list(interactive_cmd_hits.get(cmd, ()))
+        static_hits = list(static_cmd_hits.get(cmd, ()))
         if hits:
             covered.append(cmd)
             covered_sources[cmd] = hits
@@ -217,11 +257,10 @@ def audit_cli_family_prototype_coverage(
         for sub in subcommands:
             key = f"{family} {sub}"
             live_covered_subcommands.add(key)
-            sub_pattern = re.compile(rf"\bord\s+{re.escape(family)}\s+{re.escape(sub)}\b")
-            if any(sub_pattern.search(text) for _, text in interactive_texts):
+            if (family, sub) in interactive_sub_covered:
                 covered_subs.append(sub)
             else:
-                static_sub_hits = [rel for rel, text in static_texts if sub_pattern.search(text)]
+                static_sub_hits = list(static_sub_hits_index.get((family, sub), ()))
                 if static_sub_hits:
                     doc_only_subcommands.append(key)
                     doc_only_subcommand_sources[key] = static_sub_hits
@@ -294,8 +333,8 @@ def audit_cli_family_prototype_coverage(
         "covered_sources": covered_sources,
         "static_only_commands": static_only_commands,
         "static_only_subcommands": static_only_subcommands,
-        "interactive_file_count": len(interactive_texts),
-        "static_file_count": len(static_texts),
+        "interactive_file_count": interactive_file_count,
+        "static_file_count": static_file_count,
         "excluded": excluded,
         "uncategorized": uncategorized,
         "stale_exclusions": stale_exclusions,

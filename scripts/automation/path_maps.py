@@ -57,7 +57,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".entire/agent-guide.md": ("test_agent_navigation_hygiene",),
     ".github/workflows/gitleaks.yml": ("test_required_checks", "test_workflow_concurrency"),
     ".github/workflows/privacy-guard.yml": ("test_required_checks", "test_workflow_concurrency"),
-    ".github/workflows/ruleset-drift.yml": ("test_required_checks",),
+    ".github/workflows/ruleset-drift.yml": (
+        "test_check_action_pins",
+        "test_required_checks",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
+    ),
     ".github/workflows/ruleset-sync.yml": (
         "test_check_action_pins",
         "test_required_checks",
@@ -163,6 +168,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_cache_keys",
     ),
     "scripts/automation/required_checks_support.py": ("test_required_checks",),
+    "scripts/automation/ruleset_drift_alert_test.py": ("test_required_checks",),
+    "scripts/automation/ruleset_drift_issue.py": ("test_required_checks",),
     "scripts/automation/ruleset_sync.py": ("test_required_checks",),
     ".github/workflows/codeql.yml": (
         "test_ci_scope_workflows",
@@ -284,7 +291,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check-cli-docs-coverage.py": ("test_cli_docs_coverage",),
     "scripts/check_cli_docs_coverage.py": ("test_cli_docs_coverage",),
     "scripts/cli_docs_parity.py": ("test_cli_docs_coverage",),
-    "scripts/cli_docs_drift.py": ("test_cli_docs_coverage", "test_cli_docs_drift"),
+    "scripts/cli_docs_drift.py": ("test_cli_docs_coverage", "test_cli_docs_drift", "test_cli_docs_guide_checks"),
+    "scripts/cli_docs_guide_checks.py": ("test_cli_docs_coverage", "test_cli_docs_drift", "test_cli_docs_guide_checks"),
     "crates/pqvcs-cli/src/cli.rs": ("test_cli_docs_coverage", "test_cli_docs_drift"),
     "scripts/check-cli-mldsa-cfg.py": ("test_check_cli_mldsa_cfg",),
     "scripts/check_cli_mldsa_cfg.py": ("test_check_cli_mldsa_cfg",),
@@ -358,6 +366,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_ci_scope_action_cold",
         "test_preview_release",
         "test_release_distribution",
+        "test_verify_proof_action_contracts",
         "test_workflow_cache_keys",
     ),
     "actions/verify-proof/README.md": ("test_preview_release",),
@@ -481,6 +490,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "scripts/automation/workflow_cache_keys_support.py": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
     "scripts/automation/workflow_linker_hash_support.py": ("test_workflow_cache_keys",),
+    "scripts/automation/workflow_ui_parity_support.py": ("test_ci_scope_workflows",),
     "scripts/automation/harness_helpers.py": (
         "test_bencher_paths",
         "test_check_action_pins",

@@ -165,11 +165,11 @@ class DocHonestyRepositoryTests(unittest.TestCase):
         self.assertTrue((REPO / "deploy/appliance/README.md").is_file())
         for rel in ("README.md", "docs/README.md", "docs/guides/proofs-and-hosted.md"):
             content = (REPO / rel).read_text(encoding="utf-8")
-            self.assertIn(
-                "deploy/appliance/README.md",
-                content,
-                f"{rel} must link to deploy/appliance/README.md",
-            )
+            self.assertIn("deploy/appliance/README.md", content, f"{rel} must link to deploy/appliance/README.md")
+            if rel == "docs/README.md":
+                self.assertNotIn("ordinality-labs.github.io/ordinality", content)
+                for target in ("https://ordinality.dev/", "SUMMARY.md", "prototypes/README.md"):
+                    self.assertIn(target, content)
 
 
 class DocHonestySyntheticTests(unittest.TestCase):
