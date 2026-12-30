@@ -79,6 +79,8 @@ crates/pqvcs-nextest-adapter-common/
 crates/pqvcs-m8-production-adapter/
 crates/pqvcs-m8-production-service/
 crates/pqvcs-test-git-shim/
+crates/pqvcs-build-firewall/
+crates/pqvcs-primitive-boundary/
 
 # Test directories, test-support crates, and standalone test files (mirrored from .ignore).
 crates/*/tests/**
