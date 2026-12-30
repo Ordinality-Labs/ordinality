@@ -14,18 +14,10 @@
 #
 # Modes:
 #   scripts/ci-scope.sh [--mode check|codeql]
-#     GitHub Actions mode (writes scope booleans including rust, linux_rust,
-#     windows_rust, macos_rust, static_scripts, conformance_static, docs_static,
-#     prototype_browser, binary_replay, actions, automation, m8_lab,
-#     cache_pruning, sign_action, verify_proof_action, sentry_sidecar, pulumi,
-#     appliance_container, tier, and affected_crates to GITHUB_OUTPUT; in check
-#     mode deps=true promotes rust/platform flags, binary_replay=true is emitted
-#     for E5 replay gating without promoting full Rust matrices, and secondary
-#     lane flags are also emitted).
+#     GitHub Actions mode (writes scope booleans including rust, platform/secondary lanes,
+#     actions, automation, sidecars, tier, and affected_crates to GITHUB_OUTPUT).
 #   scripts/ci-scope.sh [--mode check|codeql] --classify-stdin
-#     Reads newline-delimited paths from stdin and prints scope key=value lines
-#     (including binary_replay, deps, action_pins, appliance_container, tier,
-#     and affected_crates) to stdout.
+#     Reads newline-delimited paths from stdin and prints scope key=value lines to stdout.
 set -euo pipefail
 
 is_zero_oid() { case "${1:-}" in ""|*[!0]*) return 1 ;; *) return 0 ;; esac; }
@@ -51,7 +43,7 @@ reset_scope_flags() {
     static_scripts=false; conformance_static=false; docs_static=false; prototype_browser=false; binary_replay=false
     deps=false; actions=false; action_pins=false; automation=false; m8_lab=false; cache_pruning=false
     sign_action=false; verify_proof_action=false; action_cold=false
-    sentry_sidecar=false; ord_tui=false; vscode_extension=false; pulumi=false; site=false; appliance_container=false
+    sentry_sidecar=false; ord_tui=false; ord_mcp=false; vscode_extension=false; pulumi=false; site=false; appliance_container=false
     tier=docs; affected_crates=""
 }
 
@@ -61,7 +53,7 @@ set_fail_closed_scope_defaults() {
     static_scripts=true; conformance_static=true; docs_static=true; prototype_browser=true; binary_replay=true
     deps=true; actions=true; action_pins=true; automation=true; m8_lab=true; cache_pruning=true
     sign_action=true; verify_proof_action=true; action_cold=true
-    sentry_sidecar=true; ord_tui=true; vscode_extension=true; pulumi=true; site=true; appliance_container=true
+    sentry_sidecar=true; ord_tui=true; ord_mcp=true; vscode_extension=true; pulumi=true; site=true; appliance_container=true
     tier=high-risk-core
     affected_crates=""
 }
@@ -119,7 +111,7 @@ classify_paths() {
         case "$path" in .github/workflows/*|.github/actions/*|actions/*/action.yml|actions/*/action.yaml|scripts/check-action-pins.py|scripts/check_action_pins.py) action_pins=true ;; esac
         case "$path" in
             scripts/automation/*.md) ;;
-            scripts/automation/*|site/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|Dockerfile|deploy/appliance/*|deploy/helm/*|scripts/build-appliance-binaries.sh|rust-toolchain.toml|.githooks/*|scripts/check.sh|scripts/check.ps1|.config/linux-shard-weights.json|.config/macos-shard-weights.json|.config/windows-shard-weights.json|.config/nextest.toml|.config/nextest-archive-bins.txt|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/ci_scope_graph_cache.py|scripts/ci_scope_fixture_patterns.py|scripts/ci_scope_helper.py|scripts/ci_scope_workflow_diff.py|scripts/ci_scope_workflow_subjob.py|scripts/sccache-probe.sh|scripts/sccache-probe.ps1|scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune_gha_api.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/check-pe-imports.py|scripts/check_pe_imports.py|scripts/cargo-env.sh|scripts/cargo-tee-active-units.sh|scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/rust_lexer.py|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/fetch-release-binary.sh|scripts/repro-record.ps1|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|packaging/homebrew/*|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/stitch_loop_sync.py|.mergify.yml|.github/workflows/*|.github/ISSUE_TEMPLATE.md|.github/codeql/codeql-config.yml|.github/hooks/entire.json|.agents/hooks.json|.claude/settings.json|.factory/settings.json|.cursor/hooks.json|.ignore|docs/.ignore|scripts/.ignore|.github/badges/.ignore|crates/pqvcs-kernel/vectors/.ignore|.spannercgignore|spannercg.json|.gitignore|infra/pulumi/esc/ordinality-dev.yaml|actions/fetch-preview-binary.sh|actions/push-and-attest-ghcr/action.yml|actions/sign/action.yml|actions/sign/README.md|actions/verify-proof/action.yml|actions/verify-proof/README.md|docs/onramp/README.md|examples/ci/sign-release.yml|examples/ci/verify-proofs.yml|actions/setup-rust-toolchain/action.yml|actions/setup-ci-tools/action.yml|actions/cargo-registry-cache/action.yml|actions/restore-aws-lc-prefix/action.yml|actions/configure-windows-lld-link/action.yml|actions/export-gha-cache-env/*|.cargo/*|Cargo.toml|book.toml|AGENTS.md|CLAUDE.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|.entire/stream-guide.md|.entire/agent-guide.md|docs/agent-context/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/*|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|scripts/site_try_smoke.py|scripts/update-third-party-notice.py|scripts/update_third_party_notice.py)
+            scripts/automation/*|site/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|Dockerfile|deploy/appliance/*|deploy/helm/*|scripts/build-appliance-binaries.sh|rust-toolchain.toml|.githooks/*|scripts/check.sh|scripts/check.ps1|.config/linux-shard-weights.json|.config/macos-shard-weights.json|.config/windows-shard-weights.json|.config/nextest.toml|.config/nextest-archive-bins.txt|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/ci_scope_graph_cache.py|scripts/ci_scope_fixture_patterns.py|scripts/ci_scope_helper.py|scripts/ci_scope_workflow_diff.py|scripts/ci_scope_workflow_subjob.py|scripts/sccache-probe.sh|scripts/sccache-probe.ps1|scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune_gha_api.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/check-pe-imports.py|scripts/check_pe_imports.py|scripts/cargo-env.sh|scripts/cargo-tee-active-units.sh|scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/rust_lexer.py|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/fetch-release-binary.sh|scripts/repro-record.ps1|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|packaging/homebrew/*|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/stitch_loop_sync.py|.mergify.yml|.github/workflows/*|.github/ISSUE_TEMPLATE.md|.github/codeql/codeql-config.yml|.github/hooks/entire.json|.agents/hooks.json|.claude/settings.json|.factory/settings.json|.cursor/hooks.json|.ignore|docs/.ignore|scripts/.ignore|.github/badges/.ignore|crates/pqvcs-kernel/vectors/.ignore|.spannercgignore|spannercg.json|.gitignore|infra/pulumi/esc/ordinality-dev.yaml|actions/fetch-preview-binary.sh|actions/push-and-attest-ghcr/action.yml|actions/sign/action.yml|actions/sign/README.md|actions/verify-proof/action.yml|actions/verify-proof/README.md|actions/verify-provenance/*|docs/onramp/README.md|examples/ci/sign-release.yml|examples/ci/verify-proofs.yml|examples/ci/verify-provenance.yml|actions/setup-rust-toolchain/action.yml|actions/setup-ci-tools/action.yml|actions/cargo-registry-cache/action.yml|actions/restore-aws-lc-prefix/action.yml|actions/configure-windows-lld-link/action.yml|actions/export-gha-cache-env/*|.cargo/*|Cargo.toml|book.toml|AGENTS.md|CLAUDE.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|.entire/stream-guide.md|.entire/agent-guide.md|docs/agent-context/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/*|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|scripts/site_try_smoke.py|scripts/update-third-party-notice.py|scripts/update_third_party_notice.py)
                 automation=true
                 path_automation=true
                 ;;
@@ -210,18 +202,19 @@ classify_paths() {
         esac
         case "$path" in actions/sign/*.md) ;; actions/sign/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|scripts/onramp-action-test.sh|crates/pqvcs-sign/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) sign_action=true ;; esac
         case "$path" in
-            actions/verify-proof/*.md|crates/pqvcs-cli-test-support/*) ;;
-            actions/verify-proof/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) verify_proof_action=true ;;
+            actions/verify-proof/*.md|actions/verify-provenance/*.md|crates/pqvcs-cli-test-support/*) ;;
+            actions/verify-proof/*|actions/verify-provenance/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) verify_proof_action=true ;;
             crates/pqvcs-cli/*|crates/pqvcs-cli-*/*) if [[ ! "$path" =~ ^crates/pqvcs-cli(-[^/]+)?/(tests|benches|examples)/ ]]; then verify_proof_action=true; fi ;;
         esac
-        case "$path" in actions/sign/*.md|actions/verify-proof/*.md) ;; actions/sign/*|actions/verify-proof/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml) action_cold=true ;; esac
+        case "$path" in actions/sign/*.md|actions/verify-proof/*.md|actions/verify-provenance/*.md) ;; actions/sign/*|actions/verify-proof/*|actions/verify-provenance/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml) action_cold=true ;; esac
         case "$path" in sidecars/sentry-telemetry/*|rust-toolchain.toml|.github/workflows/check.yml) sentry_sidecar=true ;; esac
         case "$path" in
             crates/pqvcs-cli-test-support/*) ;;
             sidecars/ord-tui/*) ord_tui=true ;;
+            sidecars/ord-mcp/*) ord_mcp=true ;;
             editors/vscode/*) vscode_extension=true ;;
-            Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/check.yml) ord_tui=true; vscode_extension=true ;;
-            crates/pqvcs-cli/*|crates/pqvcs-cli-*/*) if [[ ! "$path" =~ ^crates/pqvcs-cli(-[^/]+)?/(tests|benches|examples)/ ]]; then ord_tui=true; vscode_extension=true; fi ;;
+            Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/check.yml) ord_tui=true; ord_mcp=true; vscode_extension=true ;;
+            crates/pqvcs-cli/*|crates/pqvcs-cli-*/*) if [[ ! "$path" =~ ^crates/pqvcs-cli(-[^/]+)?/(tests|benches|examples)/ ]]; then ord_tui=true; ord_mcp=true; vscode_extension=true; fi ;;
         esac
         case "$path" in infra/pulumi/*|.github/workflows/check.yml) pulumi=true ;; esac
         case "$path" in site/*|docs/prototypes/tokens.css|README.md|docs/format-spec/README.md|docs/index.md|docs/SUMMARY.md|docs/prototypes/prototype_audit.py|docs/prototypes/test_prototype_site_audit.py|.github/workflows/check.yml) site=true ;; esac
@@ -383,7 +376,7 @@ if [[ "$classify_stdin" == true ]]; then
         if [[ "$check_workflow_scoped" == true ]]; then
             for _flag in ${wf_flags[@]+"${wf_flags[@]}"}; do
                 case "$_flag" in
-                    rust|linux_rust|linux_rust_static|cli_smoke|windows_rust|macos_rust|macos_specific|deps|static_scripts|conformance_static|docs_static|prototype_browser|actions|action_pins|automation|m8_lab|cache_pruning|sign_action|verify_proof_action|action_cold|sentry_sidecar|ord_tui|vscode_extension|pulumi|site|appliance_container)
+                    rust|linux_rust|linux_rust_static|cli_smoke|windows_rust|macos_rust|macos_specific|deps|static_scripts|conformance_static|docs_static|prototype_browser|actions|action_pins|automation|m8_lab|cache_pruning|sign_action|verify_proof_action|action_cold|sentry_sidecar|ord_tui|ord_mcp|vscode_extension|pulumi|site|appliance_container)
                         printf -v "$_flag" '%s' true
                         case "$_flag" in
                             linux_rust) wf_linux_rust=true ;;
@@ -399,8 +392,8 @@ if [[ "$classify_stdin" == true ]]; then
     else
         set_fail_closed_scope_defaults
     fi
-    printf 'rust=%s\nrust_compile=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nlocal_rust=%s\nlocal_rust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nvscode_extension=%s\npulumi=%s\nsite=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\ncheck_workflow_scoped=%s\n' \
-        "$rust" "$rust_compile" "$linux_rust" "$linux_rust_static" "$cli_smoke" "$windows_rust" "$macos_rust" "$macos_specific" "$rust_workspace" "$local_rust" "$local_rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$vscode_extension" "$pulumi" "$site" "$appliance_container" "$tier" "$affected_crates" "$check_workflow_scoped"
+    printf 'rust=%s\nrust_compile=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nlocal_rust=%s\nlocal_rust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nord_mcp=%s\nvscode_extension=%s\npulumi=%s\nsite=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\ncheck_workflow_scoped=%s\n' \
+        "$rust" "$rust_compile" "$linux_rust" "$linux_rust_static" "$cli_smoke" "$windows_rust" "$macos_rust" "$macos_specific" "$rust_workspace" "$local_rust" "$local_rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$ord_mcp" "$vscode_extension" "$pulumi" "$site" "$appliance_container" "$tier" "$affected_crates" "$check_workflow_scoped"
     exit 0
 fi
 
@@ -416,7 +409,7 @@ reset_forced_scope_flags() {
     force_static_scripts=false; force_conformance_static=false; force_docs_static=false; force_deps=false
     force_prototype_browser=false; force_actions=false; force_action_pins=false; force_automation=false; force_m8_lab=false
     force_cache_pruning=false; force_sign_action=false; force_verify_proof_action=false; force_action_cold=false
-    force_sentry_sidecar=false; force_ord_tui=false; force_vscode_extension=false; force_pulumi=false; force_site=false; force_appliance_container=false
+    force_sentry_sidecar=false; force_ord_tui=false; force_ord_mcp=false; force_vscode_extension=false; force_pulumi=false; force_site=false; force_appliance_container=false
     force_linux_fault=false; force_linux_no_default=false
     force_windows_fault=false; force_windows_no_default=false
     force_macos_fault=false; force_macos_no_default=false
@@ -482,6 +475,7 @@ map_failed_job_to_flags() {
         "check (linux verify-proof action cold runner)"|linux_verify_proof_action_cold) force_verify_proof_action=true; force_action_cold=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux sentry sidecar)"|linux_sentry_sidecar) force_sentry_sidecar=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux ord-tui)"|linux_ord_tui) force_ord_tui=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux ord-mcp)"|linux_ord_mcp) force_ord_mcp=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux vscode extension)"|linux_vscode_extension) force_vscode_extension=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux)"|linux) saw_linux_gate_failure=true ;;
         "check (windows static)"|windows_static) force_rust=true; force_windows_rust=true; force_doctest=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
@@ -848,7 +842,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         fi
         for _flag in rust linux_rust linux_rust_static cli_smoke windows_rust macos_rust macos_specific deps static_scripts conformance_static \
             docs_static prototype_browser actions action_pins automation m8_lab cache_pruning \
-            sign_action verify_proof_action action_cold sentry_sidecar ord_tui vscode_extension \
+            sign_action verify_proof_action action_cold sentry_sidecar ord_tui ord_mcp vscode_extension \
             pulumi site appliance_container; do
             _force_var="force_${_flag}"; _wf_var="wf_scope_${_flag}"
             [[ "${!_force_var}" == true || ( "$check_workflow_scoped" == true && "${!_wf_var:-}" == true ) ]] && printf -v "$_flag" '%s' true
@@ -907,12 +901,12 @@ if [[ "$mode" == "check" ]]; then
             _json_esc "${CI_SCOPE_GRAPH_CACHE_FILE:-}"; _j_cache="$_esc_out"
             _j_scoped=false; [[ "$check_workflow_scoped" == true ]] && _j_scoped=true
             if _helper_call "{\"op\":\"graph_scope\",\"repo_root\":\"${_j_root}\",\"paths_text\":\"${_j_paths}\",\"check_workflow_scoped\":${_j_scoped},\"graph_cache_file\":\"${_j_cache}\"}"; then
-                _g_keys="fault no_default e5 doctest sign_action verify_proof_action ord_tui vscode_extension appliance_container"
+                _g_keys="fault no_default e5 doctest sign_action verify_proof_action ord_tui ord_mcp vscode_extension appliance_container"
                 for _gk in $_g_keys; do printf -v "parsed_${_gk}" ''; done
                 parsed_static_clippy_packages=""; parsed_no_default_clippy=""; parsed_sign_https_clippy=""; parsed_firewall_provenance_clippy=""
                 while IFS='=' read -r k v; do
                     case "$k" in
-                        fault|no_default|e5|doctest|sign_action|verify_proof_action|ord_tui|vscode_extension|appliance_container|static_clippy_packages|no_default_clippy|sign_https_clippy|firewall_provenance_clippy)
+                        fault|no_default|e5|doctest|sign_action|verify_proof_action|ord_tui|ord_mcp|vscode_extension|appliance_container|static_clippy_packages|no_default_clippy|sign_https_clippy|firewall_provenance_clippy)
                             printf -v "parsed_${k}" '%s' "$v" ;;
                     esac
                 done <<< "$_helper_kv"
@@ -923,7 +917,7 @@ if [[ "$mode" == "check" ]]; then
                 done
                 if [[ "$_g_ok" == true ]]; then
                     fault="$parsed_fault"; no_default="$parsed_no_default"; e5="$parsed_e5"; doctest="$parsed_doctest"
-                    for _gk in sign_action verify_proof_action ord_tui vscode_extension appliance_container; do
+                    for _gk in sign_action verify_proof_action ord_tui ord_mcp vscode_extension appliance_container; do
                         _gv="parsed_${_gk}"; [[ "${!_gv}" == "true" ]] && printf -v "$_gk" '%s' true
                     done
                     if [[ ( "$parsed_static_clippy_packages" == "workspace" || ( "$parsed_static_clippy_packages" =~ ^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$ && ${#parsed_static_clippy_packages} -le 4096 ) ) && "$parsed_no_default_clippy" =~ ^(true|false)$ && "$parsed_sign_https_clippy" =~ ^(true|false)$ && "$parsed_firewall_provenance_clippy" =~ ^(true|false)$ ]]; then
@@ -934,7 +928,7 @@ if [[ "$mode" == "check" ]]; then
             fi
         fi
         if [[ "$graph_scoped" != true ]]; then
-            sign_action=true; verify_proof_action=true; action_cold=true; ord_tui=true; vscode_extension=true; appliance_container=true
+            sign_action=true; verify_proof_action=true; action_cold=true; ord_tui=true; ord_mcp=true; vscode_extension=true; appliance_container=true
         fi
     fi
     [[ "$force_e5" == true || ( "$check_workflow_scoped" == true && "${wf_scope_e5:-}" == true ) ]] && e5=true
@@ -974,12 +968,12 @@ if [[ "${EVENT_NAME:-}" == "push" && "${REF_NAME:-}" == "main" && -n "$resolved_
 fi
 
 if [[ "$mode" == "check" ]]; then
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation automation_modules=$automation_modules m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi site=$site appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default linux_fault=$linux_fault linux_no_default=$linux_no_default windows_fault=$windows_fault windows_no_default=$windows_no_default macos_fault=$macos_fault macos_no_default=$macos_no_default e5=$e5 doctest=$doctest static_clippy_packages=$static_clippy_packages no_default_clippy=$no_default_clippy sign_https_clippy=$sign_https_clippy firewall_provenance_clippy=$firewall_provenance_clippy linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation automation_modules=$automation_modules m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui ord_mcp=$ord_mcp vscode_extension=$vscode_extension pulumi=$pulumi site=$site appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default linux_fault=$linux_fault linux_no_default=$linux_no_default windows_fault=$windows_fault windows_no_default=$windows_no_default macos_fault=$macos_fault macos_no_default=$macos_no_default e5=$e5 doctest=$doctest static_clippy_packages=$static_clippy_packages no_default_clippy=$no_default_clippy sign_https_clippy=$sign_https_clippy firewall_provenance_clippy=$firewall_provenance_clippy linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
 else
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi site=$site appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui ord_mcp=$ord_mcp vscode_extension=$vscode_extension pulumi=$pulumi site=$site appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
 fi
-printf 'rust=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\nactions=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nvscode_extension=%s\npulumi=%s\nsite=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\n' \
-    "$gha_rust" "$gha_linux_rust" "$linux_rust_static" "$cli_smoke" "$gha_windows_rust" "$gha_macos_rust" "$macos_specific" "$rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$actions" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$vscode_extension" "$pulumi" "$site" "$appliance_container" "$tier" "$affected_crates" >> "$GITHUB_OUTPUT"
+printf 'rust=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\nactions=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nord_mcp=%s\nvscode_extension=%s\npulumi=%s\nsite=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\n' \
+    "$gha_rust" "$gha_linux_rust" "$linux_rust_static" "$cli_smoke" "$gha_windows_rust" "$gha_macos_rust" "$macos_specific" "$rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$actions" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$ord_mcp" "$vscode_extension" "$pulumi" "$site" "$appliance_container" "$tier" "$affected_crates" >> "$GITHUB_OUTPUT"
 if [[ "$mode" == "check" ]]; then
     printf 'automation_modules=%s\nfault=%s\nno_default=%s\nlinux_fault=%s\nlinux_no_default=%s\nwindows_fault=%s\nwindows_no_default=%s\nmacos_fault=%s\nmacos_no_default=%s\ne5=%s\ndoctest=%s\nstatic_clippy_packages=%s\nno_default_clippy=%s\nsign_https_clippy=%s\nfirewall_provenance_clippy=%s\nlinux_secondary_lanes=%s\nmacos_secondary_lanes=%s\nwindows_secondary_lanes=%s\n' \
         "$automation_modules" "$fault" "$no_default" "$linux_fault" "$linux_no_default" "$windows_fault" "$windows_no_default" "$macos_fault" "$macos_no_default" "$e5" "$doctest" "$static_clippy_packages" "$no_default_clippy" "$sign_https_clippy" "$firewall_provenance_clippy" "$linux_secondary_lanes" "$macos_secondary_lanes" "$windows_secondary_lanes" >> "$GITHUB_OUTPUT"

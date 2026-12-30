@@ -693,3 +693,17 @@
 .settings-cli-output[hidden] {
   display: none;
 }
+
+/* Working Copy: Inline Undo Patch Control */
+.btn-patch-undo {
+  margin-left: auto;
+  flex-shrink: 0;
+  min-height: var(--target-size-min, 24px);
+  color: var(--ink);
+  background: var(--panel);
+  border-color: var(--control-border);
+}
+
+.btn-patch-undo[hidden] {
+  display: none;
+}
