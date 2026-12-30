@@ -956,7 +956,7 @@
           feedback.innerHTML =
             'Previewed colocated bootstrap for <code class="mono">' +
             escapeHtml(info.fullName) +
-            '</code> via <code class="mono">ord clone</code>';
+            '</code> via <code class="mono">' + escapeHtml(cmd) + '</code>';
         }
         logToCli('$ ' + cmd, out);
         announce('Previewed ord clone colocated bootstrap for ' + info.fullName + '.');
