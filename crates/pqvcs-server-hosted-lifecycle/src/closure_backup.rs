@@ -54,13 +54,13 @@ mod restore;
 /// Internal immutable backup-bundle magic. This is storage framing, not an admitted wire record.
 pub const BACKUP_TAG: &[u8] = b"CBK1";
 /// Internal mutable backup-head magic.
-pub const BACKUP_HEAD_TAG: &[u8] = b"CBH1";
+pub(crate) const BACKUP_HEAD_TAG: &[u8] = b"CBH1";
 /// Internal mutable restore-head magic.
-pub const RESTORE_HEAD_TAG: &[u8] = b"CRH1";
+pub(crate) const RESTORE_HEAD_TAG: &[u8] = b"CRH1";
 /// Largest accepted backup bundle in this storage primitive.
-pub const MAX_BACKUP_BUNDLE_BYTES: usize = 16_777_216;
+pub(crate) const MAX_BACKUP_BUNDLE_BYTES: usize = 16_777_216;
 /// Largest accepted mutable head object.
-pub const MAX_BACKUP_HEAD_BYTES: usize = 4096;
+pub(crate) const MAX_BACKUP_HEAD_BYTES: usize = 4096;
 
 fn native_hash(alg: HashAlg) -> NativeHash {
     match alg {
