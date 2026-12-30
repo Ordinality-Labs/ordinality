@@ -297,31 +297,21 @@ cat "{caches_file.as_posix()}"
 
         env = os.environ.copy()
         env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
-        # With --sccache-max-mib 10: 8004 expires by age, 8001 is LRU-evicted to fit 10 MiB (keeping 8002, 8003),
+        # With --sccache-max-mib 10: 8004 expires by age, 8001 is evicted to fit 10 MiB (keeping 8002, 8003),
         # 8008 and 8009 are PR sccache/ entries deleted unconditionally, and tool caches 8005-8007 are protected.
-        live = subprocess.run(
-            [
-                sys.executable,
-                str(PRUNE_SCRIPT),
-                "--repo",
-                "Ordinality-Labs/ordinality",
-                "--ref",
-                "refs/heads/main",
-                "--keep",
-                "1",
-                "--sccache-max-mib",
-                "10",
-                "--now",
-                "2026-12-21T12:00:00Z",
-            ],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
+        cmd_base = [sys.executable, str(PRUNE_SCRIPT), "--repo", "Ordinality-Labs/ordinality", "--ref", "refs/heads/main", "--keep", "1", "--now", "2026-12-21T12:00:00Z"]
+        live = subprocess.run([*cmd_base, "--sccache-max-mib", "10"], env=env, capture_output=True, text=True, check=True)
         self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
         deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
         self.assertEqual(set(deleted_ids), {"8001", "8004", "8008", "8009"})
+        # With --sccache-max-entries 1 and --sccache-max-mib 256: reused 8001 (if accessed later) is retained
+        # ahead of never-reused 8002/8003, and tool caches 8005-8007 remain protected.
+        caches[0]["last_accessed_at"] = "2026-12-20T05:00:00Z"
+        caches_file.write_text("\n".join(json.dumps(c) for c in caches) + "\n", encoding="utf-8")
+        deleted_log.write_text("", encoding="utf-8")
+        cap = subprocess.run([*cmd_base, "--sccache-max-entries", "1"], env=env, capture_output=True, text=True, check=True)
+        self.assertEqual(cap.returncode, 0, cap.stdout + cap.stderr)
+        self.assertEqual({line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()}, {"8002", "8003", "8004", "8008", "8009"})
 
     def test_check_workflow_enables_gha_sccache_and_single_pass_nextest_archive(self) -> None:
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")

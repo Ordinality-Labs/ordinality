@@ -143,13 +143,7 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
         GitCommand::Sync(args) => sync(args, ctx),
         GitCommand::Clone(args) => clone_pull::clone_repo(args, ctx, "git clone"),
         GitCommand::Fetch(args) => fetch(args, ctx, "git fetch"),
-        GitCommand::Pull(args) => {
-            clone_pull::pull(args, ctx, "git pull")?;
-            if !args.dry_run {
-                monorepo_sync::maybe_auto_sync_for_ctx(ctx)?;
-            }
-            Ok(())
-        }
+        GitCommand::Pull(args) => monorepo_sync::run_pull(args, ctx, "git pull"),
         GitCommand::Push(args) => push(args, ctx, "git push"),
         GitCommand::Remote(args) => remote::remote(args, ctx),
         GitCommand::Lfs(args) => git_lfs(args, ctx),
@@ -175,11 +169,7 @@ pub fn fetch_top(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
 /// Top-level `ord pull` entrypoint.
 pub fn pull_top(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
-    clone_pull::pull(args, ctx, "pull")?;
-    if !args.dry_run {
-        monorepo_sync::maybe_auto_sync_for_ctx(ctx)?;
-    }
-    Ok(())
+    monorepo_sync::run_pull(args, ctx, "pull")
 }
 
 /// Top-level `ord push` entrypoint.
