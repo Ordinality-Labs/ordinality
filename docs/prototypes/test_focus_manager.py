@@ -621,8 +621,7 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
 
     menu = page.locator("#more-views-menu")
     summary = page.locator("#more-views-menu > summary")
-    # With .view-context-bar at the top of #view-offline-proofs, button#proof-meta-file-btn
-    # sits directly underneath the open #more-views-menu popover (SC 2.4.11 Note 2).
+    # button#proof-meta-file-btn sits directly under #more-views-menu (SC 2.4.11 Note 2).
     proof_target = page.locator("button#proof-meta-file-btn")
     assert proof_target.count() == 1, "Expected button#proof-meta-file-btn on #offline-proofs"
 
@@ -667,7 +666,6 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
     info = get_active_info(page)
     assert not info["isBody"], f"Tab exit from #more-views-menu dropped focus to BODY: {info}"
     assert info["tag"] != "SUMMARY", f"Tab exit should not pull focus back to summary: {info}"
-
     proof_target.focus()
     vis = is_element_unobscured("button#proof-meta-file-btn")
     assert vis["visible"] and vis["unobscured"] and vis["popoverHidden"], (
