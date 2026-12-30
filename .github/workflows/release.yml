@@ -152,6 +152,10 @@ jobs:
             --manifest-path sidecars/ord-tui/Cargo.toml \
             --target "$TARGET" \
             --bin ord-tui
+          cargo build --locked --release \
+            --manifest-path sidecars/ord-mcp/Cargo.toml \
+            --target "$TARGET" \
+            --bin ord-mcp
 
       - name: Smoke-test release binaries
         shell: bash
@@ -185,6 +189,17 @@ jobs:
           esac
           tui_bin="sidecars/ord-tui/target/${TARGET}/release/ord-tui${EXE_EXT}"
           "$tui_bin" --help >/dev/null
+          mcp_bin="sidecars/ord-mcp/target/${TARGET}/release/ord-mcp${EXE_EXT}"
+          mcp_version_json="$("$mcp_bin" --version --json)"
+          printf '%s\n' "$mcp_version_json"
+          case "$mcp_version_json" in
+            *'"schema":"ordinality.mcp.v1"'*'"command":"version"'*'"ok":true'*'"product":"ord-mcp"'*)
+              ;;
+            *)
+              echo "::error::Unexpected ord-mcp --version --json output" >&2
+              exit 1
+              ;;
+          esac
           hosted_help="$("$ord_bin" hosted --help)"
           for sub in login policy-pull proof-push sync-status; do
             if ! grep -Fq "$sub" <<< "$hosted_help"; then
@@ -340,7 +355,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          mkdir -p dist stage/ord/completions stage/ord/share/man/man1 stage/pqvcs-sign/completions stage/pqvcs-sign/share/man/man1 stage/ord-tui
+          mkdir -p dist stage/ord/completions stage/ord/share/man/man1 stage/pqvcs-sign/completions stage/pqvcs-sign/share/man/man1 stage/ord-tui stage/ord-mcp
           cp "target/${TARGET}/release-dist/ord" LICENSE NOTICE stage/ord/
           chmod 755 stage/ord/ord
           for cmd_name in ord ordinality; do
@@ -363,6 +378,10 @@ jobs:
           chmod 755 stage/ord-tui/ord-tui
           tar -C stage/ord-tui -czf "dist/ord-tui-${TAG}-${TARGET}.tar.gz" ord-tui LICENSE NOTICE
 
+          cp "sidecars/ord-mcp/target/${TARGET}/release/ord-mcp" LICENSE NOTICE stage/ord-mcp/
+          chmod 755 stage/ord-mcp/ord-mcp
+          tar -C stage/ord-mcp -czf "dist/ord-mcp-${TAG}-${TARGET}.tar.gz" ord-mcp LICENSE NOTICE
+
       - name: Package Windows release archives
         if: matrix.archive_ext == 'zip'
         shell: pwsh
@@ -372,7 +391,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $utf8NoBom = [Text.UTF8Encoding]::new($false)
-          New-Item -ItemType Directory -Force -Path dist, stage/ord/completions, stage/ord/share/man/man1, stage/pqvcs-sign/completions, stage/pqvcs-sign/share/man/man1, stage/ord-tui | Out-Null
+          New-Item -ItemType Directory -Force -Path dist, stage/ord/completions, stage/ord/share/man/man1, stage/pqvcs-sign/completions, stage/pqvcs-sign/share/man/man1, stage/ord-tui, stage/ord-mcp | Out-Null
           $ordBin = "target/$($env:TARGET)/release-dist/ord.exe"
           Copy-Item $ordBin, LICENSE, NOTICE -Destination stage/ord/
           foreach ($cmdName in @('ord', 'ordinality')) {
@@ -398,6 +417,9 @@ jobs:
 
           Copy-Item "sidecars/ord-tui/target/$($env:TARGET)/release/ord-tui.exe", LICENSE, NOTICE -Destination stage/ord-tui/
           Compress-Archive -Path stage/ord-tui/ord-tui.exe, stage/ord-tui/LICENSE, stage/ord-tui/NOTICE -DestinationPath "dist/ord-tui-$($env:TAG)-$($env:TARGET).zip" -Force
+
+          Copy-Item "sidecars/ord-mcp/target/$($env:TARGET)/release/ord-mcp.exe", LICENSE, NOTICE -Destination stage/ord-mcp/
+          Compress-Archive -Path stage/ord-mcp/ord-mcp.exe, stage/ord-mcp/LICENSE, stage/ord-mcp/NOTICE -DestinationPath "dist/ord-mcp-$($env:TAG)-$($env:TARGET).zip" -Force
 
       - name: Upload release archives
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
