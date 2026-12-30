@@ -40,7 +40,9 @@ fn plans_tea_commands_and_enforces_capabilities() {
         ..CreateChangeRequest::default()
     };
     assert_eq!(
-        adapter.plan_command(&target, PlannedForgeOp::Create(&create)),
+        adapter
+            .plan_command(&target, PlannedForgeOp::Create(&create))
+            .unwrap(),
         vec![
             "tea",
             "pulls",
@@ -74,7 +76,9 @@ fn plans_tea_commands_and_enforces_capabilities() {
         queue: false,
     };
     assert_eq!(
-        adapter.plan_command(&target, PlannedForgeOp::Merge(&merge)),
+        adapter
+            .plan_command(&target, PlannedForgeOp::Merge(&merge))
+            .unwrap(),
         vec![
             "tea",
             "pulls",
@@ -104,45 +108,79 @@ fn plans_tea_commands_and_enforces_capabilities() {
         ]
     );
 
-    // Unsupported mutation ops must not fall back to `tea pulls <n>` view args.
+    // Unsupported mutation ops must fail fast with capability errors (no placeholder commands).
     let edit_req = EditChangeRequest {
         number: 7,
         title: Some("New".to_owned()),
         ..EditChangeRequest::default()
     };
-    let edit_plan = adapter.plan_command(&target, PlannedForgeOp::Edit(&edit_req));
+    let edit_err = adapter
+        .plan_command(&target, PlannedForgeOp::Edit(&edit_req))
+        .unwrap_err();
     assert!(
-        edit_plan[0].contains("unsupported") && !edit_plan.contains(&"pulls".to_owned()),
-        "{edit_plan:?}"
+        edit_err
+            .to_string()
+            .contains("pr edit is not supported by the forgejo adapter"),
+        "{edit_err}"
     );
     let ready_req = ReadyChangeRequest {
         number: 7,
         undo: false,
     };
-    let ready_plan = adapter.plan_command(&target, PlannedForgeOp::Ready(&ready_req));
+    let ready_err = adapter
+        .plan_command(&target, PlannedForgeOp::Ready(&ready_req))
+        .unwrap_err();
     assert!(
-        ready_plan[0].contains("unsupported") && !ready_plan.contains(&"pulls".to_owned()),
-        "{ready_plan:?}"
+        ready_err
+            .to_string()
+            .contains("pr ready is not supported by the forgejo adapter"),
+        "{ready_err}"
     );
     let reply_req = ThreadReplyRequest {
         number: 7,
         thread_id: "1".to_owned(),
         body: "hi".to_owned(),
     };
-    let reply_plan = adapter.plan_command(&target, PlannedForgeOp::ReplyThread(&reply_req));
+    let reply_err = adapter
+        .plan_command(&target, PlannedForgeOp::ReplyThread(&reply_req))
+        .unwrap_err();
     assert!(
-        reply_plan[0].contains("unsupported") && !reply_plan.contains(&"pulls".to_owned()),
-        "{reply_plan:?}"
+        reply_err
+            .to_string()
+            .contains("pr reply is not supported by the forgejo adapter"),
+        "{reply_err}"
     );
     let resolve_req = ResolveThreadRequest {
         number: 7,
         thread_id: "1".to_owned(),
         resolved: true,
     };
-    let resolve_plan = adapter.plan_command(&target, PlannedForgeOp::ResolveThread(&resolve_req));
+    let resolve_err = adapter
+        .plan_command(&target, PlannedForgeOp::ResolveThread(&resolve_req))
+        .unwrap_err();
     assert!(
-        resolve_plan[0].contains("unsupported") && !resolve_plan.contains(&"pulls".to_owned()),
-        "{resolve_plan:?}"
+        resolve_err
+            .to_string()
+            .contains("pr resolve-thread is not supported by the forgejo adapter"),
+        "{resolve_err}"
+    );
+
+    let inline_review = ReviewRequest {
+        number: 7,
+        action: ReviewAction::Comment,
+        body: Some("Nit".to_owned()),
+        path: Some("src/lib.rs".to_owned()),
+        line: Some(10),
+        reply_to: None,
+        resolve: None,
+        unresolve: None,
+    };
+    let inline_err = adapter
+        .plan_command(&target, PlannedForgeOp::Review(&inline_review))
+        .unwrap_err();
+    assert!(
+        inline_err.to_string().contains("inline review comments"),
+        "{inline_err}"
     );
 
     let err = adapter.checks(&target, 7, false).unwrap_err();
@@ -153,11 +191,25 @@ fn plans_tea_commands_and_enforces_capabilities() {
         queue: true,
         ..merge
     };
+    let queue_plan_err = adapter
+        .plan_command(&target, PlannedForgeOp::Merge(&queue_merge))
+        .unwrap_err();
+    assert!(
+        queue_plan_err.to_string().contains("merge queue"),
+        "{queue_plan_err}"
+    );
     let approval =
         pqvcs_cli_runtime::RunContext::without_directory(crate::term::Presentation::plain())
             .without_agent_credentials()
             .authorize_remote_action(None, "ord pr merge", "test")
             .unwrap();
+    let edit_exec_err = adapter.edit(&target, &edit_req, &approval).unwrap_err();
+    assert!(
+        edit_exec_err
+            .to_string()
+            .contains("pr edit is not supported by the forgejo adapter"),
+        "{edit_exec_err}"
+    );
     let err = adapter.merge(&target, &queue_merge, &approval).unwrap_err();
     assert!(err.to_string().contains("merge queue"), "{err}");
 }
@@ -212,7 +264,9 @@ fn review_args_terminate_options_before_positional_arguments() {
 
     let approve = make_request(ReviewAction::Approve, Some("--repo=injected/target"));
     assert_eq!(
-        adapter.plan_command(&target, PlannedForgeOp::Review(&approve)),
+        adapter
+            .plan_command(&target, PlannedForgeOp::Review(&approve))
+            .unwrap(),
         vec![
             "tea",
             "pulls",
@@ -229,7 +283,9 @@ fn review_args_terminate_options_before_positional_arguments() {
 
     let reject = make_request(ReviewAction::RequestChanges, Some("--repo=injected/target"));
     assert_eq!(
-        adapter.plan_command(&target, PlannedForgeOp::Review(&reject)),
+        adapter
+            .plan_command(&target, PlannedForgeOp::Review(&reject))
+            .unwrap(),
         vec![
             "tea",
             "pulls",
@@ -246,7 +302,9 @@ fn review_args_terminate_options_before_positional_arguments() {
 
     let comment = make_request(ReviewAction::Comment, Some("--repo=injected/target"));
     assert_eq!(
-        adapter.plan_command(&target, PlannedForgeOp::Review(&comment)),
+        adapter
+            .plan_command(&target, PlannedForgeOp::Review(&comment))
+            .unwrap(),
         vec![
             "tea",
             "comment",
@@ -268,7 +326,9 @@ fn review_args_terminate_options_before_positional_arguments() {
     };
     let no_body = make_request(ReviewAction::Approve, None);
     assert_eq!(
-        adapter.plan_command(&target_no_host, PlannedForgeOp::Review(&no_body)),
+        adapter
+            .plan_command(&target_no_host, PlannedForgeOp::Review(&no_body))
+            .unwrap(),
         vec![
             "tea",
             "pulls",
@@ -281,7 +341,9 @@ fn review_args_terminate_options_before_positional_arguments() {
     );
     let empty_body = make_request(ReviewAction::Approve, Some(""));
     assert_eq!(
-        adapter.plan_command(&target_no_host, PlannedForgeOp::Review(&empty_body)),
+        adapter
+            .plan_command(&target_no_host, PlannedForgeOp::Review(&empty_body))
+            .unwrap(),
         vec![
             "tea",
             "pulls",

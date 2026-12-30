@@ -226,6 +226,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/ci_scope_workflow_diff.py": CI_SCOPE_MODULES,
     "scripts/ci_scope_workflow_subjob.py": CI_SCOPE_MODULES,
     "scripts/automation/ci_scope_workflow_diff_gate_test.py": ("test_ci_scope_workflow_diff",),
+    "scripts/automation/ci_scope_workflow_fixtures.py": CI_SCOPE_MODULES,
     "scripts/ci_runner_staleness.py": ("test_ci_runner",),
     "scripts/sccache-probe.sh": ("test_ci_runner", "test_gha_sccache_and_scoped_caches"),
     "scripts/sccache-probe.ps1": ("test_ci_runner", "test_gha_sccache_and_scoped_caches"),

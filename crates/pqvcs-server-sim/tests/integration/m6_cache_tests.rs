@@ -313,11 +313,15 @@ fn pilot_production_disk_cache_round_trips_recovers_from_corruption_and_invalida
     assert_eq!(produce_calls, 2);
     assert_eq!(recovered.refusal_bytes, first.refusal_bytes);
 
-    // Tampered object digest inside cached JSON triggers regeneration.
-    let mut cached_json: serde_json::Value =
-        serde_json::from_slice(&fs::read(&path_v1).unwrap()).unwrap();
-    cached_json["produced"]["objects"][0]["bytes"] = serde_json::json!(hex_bytes(b"tampered"));
-    fs::write(&path_v1, serde_json::to_vec(&cached_json).unwrap()).unwrap();
+    // Tampered object bytes inside cached binary payload fail SHA-384 check and trigger regeneration.
+    let mut raw = fs::read(&path_v1).unwrap();
+    let needle = &first.produced.objects[0].bytes;
+    let pos = raw
+        .windows(needle.len())
+        .position(|window| window == needle.as_slice())
+        .expect("object payload present in pilot binary cache");
+    raw[pos] ^= 0xff;
+    fs::write(&path_v1, &raw).unwrap();
     let recovered_after_tamper =
         load_or_produce_pilot_production_in(dir.path(), &ord_v1, &helper_v1, || {
             produce_calls += 1;
@@ -424,11 +428,15 @@ fn local_baseline_disk_cache_round_trips_materializes_summary_recovers_from_corr
     assert_eq!(runs, 2);
     assert_eq!(recovered, sample_summary);
 
-    // Tampered summary bytes failing SHA-384 verification triggers regeneration.
-    let mut cached_json: serde_json::Value =
-        serde_json::from_slice(&fs::read(&base_path).unwrap()).unwrap();
-    cached_json["summary_bytes"] = serde_json::json!(hex_bytes(b"{\"passed\":false}"));
-    fs::write(&base_path, serde_json::to_vec(&cached_json).unwrap()).unwrap();
+    // Tampered summary bytes failing SHA-384 verification trigger regeneration.
+    let mut raw = fs::read(&base_path).unwrap();
+    let needle = b"linux-unshare-user-net";
+    let pos = raw
+        .windows(needle.len())
+        .position(|window| window == needle.as_slice())
+        .expect("summary payload present in local baseline binary cache");
+    raw[pos] = b'X';
+    fs::write(&base_path, &raw).unwrap();
     let archive_4 = dir.path().join("archive-4");
     let _ = load_or_run_local_baseline_in(dir.path(), &archive_4, &base_inputs, || {
         runs += 1;
