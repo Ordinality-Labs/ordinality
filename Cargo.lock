@@ -1287,6 +1287,7 @@ dependencies = [
  "proptest",
  "rustix",
  "thiserror",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
