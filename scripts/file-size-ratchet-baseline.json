@@ -86,7 +86,7 @@
     "crates/pqvcs-cli-rehearse/src/commands/pr/sync.rs": 839,
     "crates/pqvcs-cli-rehearse/src/forge/github/mod.rs": 973,
     "crates/pqvcs-cli-rehearse/src/forge/gitlab.rs": 838,
-    "crates/pqvcs-cli-rehearse/src/forge/mod.rs": 899,
+    "crates/pqvcs-cli-rehearse/src/forge/mod.rs": 897,
     "crates/pqvcs-cli-runtime/src/run_context.rs": 923,
     "crates/pqvcs-cli-runtime/src/trust.rs": 836,
     "crates/pqvcs-cli-test-support/src/fixture.rs": 817,

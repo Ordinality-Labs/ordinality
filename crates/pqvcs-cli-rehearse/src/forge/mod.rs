@@ -40,8 +40,6 @@ pub(crate) use self::reviews::{
     derive_decision_from_reviews, InlineComment, InlineThread, ReviewEntry, ReviewFeedback,
     TopLevelComment,
 };
-#[cfg(test)]
-pub(crate) use self::runner::format_forge_command_failure;
 #[cfg(any(test, debug_assertions))]
 pub use self::runner::test_hook;
 
