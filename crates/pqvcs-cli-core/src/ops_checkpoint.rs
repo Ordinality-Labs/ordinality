@@ -47,7 +47,57 @@ pub enum CheckpointPolicy {
     Defer,
 }
 
+/// Signed operation ready to be applied to [`OpIndex`] after oplog append.
+type PreparedOp = (
+    ObjectId,
+    pqvcs_kernel::record::LocalOperationRecord,
+    Option<(ObjectId, GitSyncRecord)>,
+);
+
 impl OpIndex {
+    /// Appends `stored_records` to the oplog, applies `prepared` records to
+    /// `self`, updates `log_file_len` and `chain_state`, and persists
+    /// `.ord/opindex.cache` and `.ord/commit-graph.cache` when
+    /// `checkpoint == Write`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_prepared_batch(
+        &mut self,
+        repo: &Repo,
+        store: &dyn ObjectStore,
+        prepared: Vec<PreparedOp>,
+        stored_records: &[StoredRecord],
+        previous_view: Option<&ObjectId>,
+        any_view_change: bool,
+        pre_sync: Option<crate::ops::PreSyncHook<'_>>,
+        force_syncfs: bool,
+        checkpoint: CheckpointPolicy,
+        final_view: Option<&pqvcs_kernel::history::View>,
+    ) -> Result<(Vec<ObjectId>, bool), CliError> {
+        let pre_append_offset = self.eager_mut()?.log.end_offset();
+        let op_ids: Vec<ObjectId> = prepared.iter().map(|(id, _, _)| id.clone()).collect();
+        let syncfs_used = crate::ops_rebase::append_and_sync_oplog_batch(
+            repo,
+            &mut self.eager_mut()?.log,
+            store,
+            stored_records,
+            &op_ids,
+            previous_view,
+            any_view_change,
+            pre_sync,
+            force_syncfs,
+        )?;
+        for (id, op, git_sync) in prepared {
+            self.apply(id, op, git_sync);
+        }
+        self.finish_append(repo, pre_append_offset, stored_records, checkpoint);
+        if checkpoint == CheckpointPolicy::Write
+            && any_view_change
+            && let Some(view) = final_view
+        {
+            crate::commit_graph::CommitGraphCache::persist_view(repo, store, view);
+        }
+        Ok((op_ids, syncfs_used))
+    }
     /// Updates `self.log_file_len` and `self.chain_state` after `stored_records`
     /// are appended, and persists `.ord/opindex.cache` when `checkpoint == Write`.
     pub(crate) fn finish_append(

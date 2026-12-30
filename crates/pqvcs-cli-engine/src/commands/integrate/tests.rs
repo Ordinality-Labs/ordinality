@@ -436,6 +436,113 @@ fn benchmark_reachable_children_5000_commits_linear_and_branched() {
 }
 
 #[test]
+fn benchmark_commit_graph_cache_5000_commits_multi_ref() {
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use pqvcs_cli_core::commit_graph::CommitGraphCache;
+    use pqvcs_kernel::crypto::keys::Profile;
+
+    static DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+    const H: usize = 5_000;
+
+    let seq_id = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let root = pqvcs_cli_core::test_tmp::temp_root()
+        .join(format!("ord-cgraph-bench-{}-{seq_id}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+
+    let batch = repo.store().batch();
+    let tree = empty_tree_id(&batch).unwrap();
+    let mut prev = put_change(&batch, &tree, vec![], 1);
+    let mut chain = Vec::with_capacity(H);
+    chain.push(prev.clone());
+    for seq in 2..=(H as u64) {
+        prev = put_change(&batch, &tree, vec![prev], seq);
+        chain.push(prev.clone());
+    }
+    batch.finish().unwrap();
+
+    let leaf_tip = chain[H - 1].clone();
+    let mid_target = chain[H - 20].clone();
+    let multi_ref_view = View::new_with_workspaces(
+        leaf_tip.clone(),
+        vec![
+            (b"main".to_vec(), chain[H - 2].clone()),
+            (b"release-1".to_vec(), chain[1_000].clone()),
+            (b"release-2".to_vec(), chain[2_500].clone()),
+            (b"release-3".to_vec(), chain[4_000].clone()),
+        ],
+        vec![
+            (b"v1.0".to_vec(), chain[500].clone()),
+            (b"v2.0".to_vec(), chain[3_000].clone()),
+        ],
+        vec![(b"ws-other".to_vec(), chain[1_500].clone())],
+    )
+    .unwrap();
+
+    CommitGraphCache::persist_view(&repo, repo.store(), &multi_ref_view);
+
+    let counting = CountingStore::new(repo.store());
+
+    // Baseline uncached full-graph traversal on multi-ref view.
+    counting.reset();
+    let t_base = std::time::Instant::now();
+    let mut base_changes = HashMap::new();
+    let base_children =
+        reachable_children_cached(&counting, &multi_ref_view, &mut base_changes).unwrap();
+    let base_leaf_desc = descendants_of([leaf_tip.clone()], &base_children);
+    let base_mid_desc = descendants_of([mid_target.clone()], &base_children);
+    let base_time = t_base.elapsed();
+    let base_gets = counting.get_count();
+    assert!(base_leaf_desc.is_empty());
+    assert_eq!(base_mid_desc.len(), 19);
+    assert_eq!(base_gets, H);
+
+    // Warm commit-graph cache leaf query: 0 store.get calls!
+    counting.reset();
+    let t_leaf = std::time::Instant::now();
+    let mut leaf_changes = HashMap::new();
+    let cached_leaf_desc = descendants_of_target_in_repo_cached(
+        &repo,
+        &counting,
+        &multi_ref_view,
+        &leaf_tip,
+        &mut leaf_changes,
+    )
+    .unwrap();
+    let leaf_time = t_leaf.elapsed();
+    let leaf_gets = counting.get_count();
+    assert_eq!(cached_leaf_desc, base_leaf_desc);
+    assert_eq!(leaf_gets, 0);
+
+    // Warm commit-graph cache mid-stack query: 0 store.get calls!
+    counting.reset();
+    let t_mid = std::time::Instant::now();
+    let mut mid_changes = HashMap::new();
+    let cached_mid_desc = descendants_of_target_in_repo_cached(
+        &repo,
+        &counting,
+        &multi_ref_view,
+        &mid_target,
+        &mut mid_changes,
+    )
+    .unwrap();
+    let mid_time = t_mid.elapsed();
+    let mid_gets = counting.get_count();
+    assert_eq!(cached_mid_desc, base_mid_desc);
+    assert_eq!(mid_gets, 0);
+
+    eprintln!(
+        "commit-graph benchmark H={H} multi-ref: baseline=({base_gets} gets, {base_time:?}), \
+         cached-leaf=({leaf_gets} gets, {leaf_time:?}), cached-mid=({mid_gets} gets, {mid_time:?})"
+    );
+
+    drop(repo);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn format_conflict_summary_preserves_plain_and_colored_parity() {
     let wc = oid(1);
     let other = oid(2);

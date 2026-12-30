@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 
+use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_engine::commands::integrate::{
-    dedup_preserving_order, descendants_of_target_cached, load_change_cached,
+    dedup_preserving_order, descendants_of_target_in_repo_cached, load_change_cached,
     replay_revision_with_cache, topo_sort_cached,
 };
 use pqvcs_cli_engine::commands::save_helpers::{
@@ -11,7 +12,7 @@ use pqvcs_cli_engine::commands::save_helpers::{
 };
 use pqvcs_cli_wc::wc::resolution_cache::ResolutionCache;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::store::ObjectStore;
 
@@ -47,9 +48,8 @@ pub(super) fn diff_moved_branches(old_view: &View, new_view: &View) -> Vec<Vec<u
 /// and places `workspace_name` on the new working copy `next`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn stage_amend_with_replay(
+    repo: &Repo,
     store: &dyn ObjectStore,
-    hash_alg: HashAlgorithm,
-    workspace_name: &[u8],
     view: &View,
     working_copy_rev: &ObjectId,
     prev_rev: &ObjectId,
@@ -62,6 +62,8 @@ pub(super) fn stage_amend_with_replay(
     now: u64,
     resolution_cache: Option<&ResolutionCache>,
 ) -> Result<StagedAmend, CliError> {
+    let hash_alg = repo.config().hash;
+    let workspace_name = repo.workspace_name().as_bytes();
     let amended_change = Change {
         id: prev_change.id,
         parents: prev_change.parents.clone(),
@@ -95,7 +97,8 @@ pub(super) fn stage_amend_with_replay(
     }
 
     let mut changes: HashMap<ObjectId, Change> = HashMap::new();
-    let mut descendants = descendants_of_target_cached(store, view, prev_rev, &mut changes)?;
+    let mut descendants =
+        descendants_of_target_in_repo_cached(repo, store, view, prev_rev, &mut changes)?;
     descendants.remove(working_copy_rev);
 
     if descendants.is_empty() {
