@@ -676,7 +676,7 @@ fn status_read_only_with_repo_reuses_bridge_context_on_stale_config_cache() {
 
     // 2. Make .ord/git/config-cache stale by mutating .git/config.
     //    Read-only status must probe Git config only once (shared via BridgeContext)
-    //    and leave config-cache untouched.
+    //    and best-effort refresh config-cache when writable.
     run_git(&root, &["config", "user.name", "Stale Cache Test User"]);
     git_config::reset_read_uncached_count();
     let (stale_text, stale_json) = run_status(&f.repo);
@@ -685,11 +685,23 @@ fn status_read_only_with_repo_reuses_bridge_context_on_stale_config_cache() {
         1,
         "stale config-cache should probe Git config at most once across scan and observe_git"
     );
-    assert_eq!(
-        std::fs::read(&config_cache_path).unwrap(),
-        cache_before,
-        "read-only status must not rewrite .ord/git/config-cache"
+    let cache_after = std::fs::read(&config_cache_path).unwrap();
+    assert_ne!(
+        cache_after, cache_before,
+        "read-only status should best-effort refresh stale .ord/git/config-cache when writable"
     );
     assert_eq!(stale_text, warm_text);
     assert_eq!(stale_json, warm_json);
+
+    // 3. Subsequent read-only status hits the refreshed config-cache with 0 probes.
+    git_config::reset_read_uncached_count();
+    let (refreshed_text, refreshed_json) = run_status(&f.repo);
+    assert_eq!(
+        git_config::read_uncached_count(),
+        0,
+        "refreshed config-cache should perform 0 uncached Git config reads"
+    );
+    assert_eq!(std::fs::read(&config_cache_path).unwrap(), cache_after);
+    assert_eq!(refreshed_text, warm_text);
+    assert_eq!(refreshed_json, warm_json);
 }
