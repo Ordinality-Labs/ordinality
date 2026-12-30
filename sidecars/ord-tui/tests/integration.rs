@@ -546,6 +546,8 @@ fn tui_sanitizes_defense_in_depth_fields_across_all_panels() {
             revision: String::new(),
             timestamp: String::new(),
             signer: format!("bs_{payload}"),
+            provenance: None,
+            origin_path: None,
             content: format!("\t{payload}"),
         }],
     };
