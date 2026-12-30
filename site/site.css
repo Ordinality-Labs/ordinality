@@ -974,6 +974,7 @@ p + .textlink { margin-top: .75rem }
 }
 
 @media (max-width: 54rem) {
+  :root { --sticky-header-scroll-padding: 120px }
   .masthead-inner {
     display: grid;
     grid-template-columns: auto 1fr;
