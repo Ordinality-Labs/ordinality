@@ -331,16 +331,16 @@ export class OrdClient {
     }
   }
 
-  public status(): Promise<StatusData> {
-    return this.callJson<StatusData>(["status", "--no-snapshot"]);
+  public status(options?: CallJsonOptions): Promise<StatusData> {
+    return this.callJson<StatusData>(["status", "--no-snapshot"], options);
   }
 
   public log(limit = 50): Promise<LogData> {
     return this.callJson<LogData>(["log", "--all", "-n", String(limit)]);
   }
 
-  public blame(relPath: string): Promise<BlameData> {
-    return this.callJson<BlameData>(["blame", "--", relPath]);
+  public blame(relPath: string, options?: CallJsonOptions): Promise<BlameData> {
+    return this.callJson<BlameData>(["blame", "--", relPath], options);
   }
 
   public evolog(revision = "@"): Promise<EvologData> {
