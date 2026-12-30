@@ -210,23 +210,35 @@ pub trait ObjectStore {
         self.get_batch(ids)
     }
 
-    /// Lightweight probe returning `Ok(false)` only when the backend can prove
-    /// without a full verified read that object `id` does not start with
-    /// `prefix` (or, when `max_uncompressed_len` is `Some(limit)`, exceeds
-    /// `limit` uncompressed canonical bytes).
+    /// Fetches and verifies the object for `id` if its canonical encoding
+    /// starts with `prefix`, returning `Ok(None)` when the object is known not
+    /// to match.
     ///
-    /// Returning `Ok(true)` means the object may match or cannot be ruled out
-    /// cheaply; callers must still call [`Self::get`] to verify and decode it.
-    /// The default implementation returns `Ok(true)` so wrapper stores and
-    /// test mocks fall back to [`Self::get`] unchanged.
+    /// `max_uncompressed_len_hint` is an optional conservative upper bound on
+    /// canonical uncompressed byte length that backends may use to reject
+    /// compressed or packed objects early without decompressing or hashing
+    /// when the leading bytes cannot be inspected directly.
+    ///
+    /// Any `Ok(Some(bytes))` returned must still pass full integrity
+    /// verification against `id` and start with `prefix`. Returns
+    /// [`KernelError::NotFound`] if `id` is not stored.
+    ///
+    /// The default implementation calls [`Self::get`] and checks
+    /// `raw.starts_with(prefix)` so existing wrapper stores, overlays, and
+    /// test mocks remain backward compatible.
     #[doc(hidden)]
-    fn may_have_prefix(
+    fn get_if_prefix(
         &self,
-        _id: &ObjectId,
-        _prefix: &[u8],
-        _max_uncompressed_len: Option<u64>,
-    ) -> Result<bool, KernelError> {
-        Ok(true)
+        id: &ObjectId,
+        prefix: &[u8],
+        _max_uncompressed_len_hint: Option<u64>,
+    ) -> Result<Option<Vec<u8>>, KernelError> {
+        let raw = self.get(id)?;
+        if raw.starts_with(prefix) {
+            Ok(Some(raw))
+        } else {
+            Ok(None)
+        }
     }
 }
 
@@ -277,13 +289,13 @@ impl<S: ObjectStore + ?Sized> ObjectStore for &S {
         (**self).get_batch_with_bytes(ids, total_bytes)
     }
 
-    fn may_have_prefix(
+    fn get_if_prefix(
         &self,
         id: &ObjectId,
         prefix: &[u8],
-        max_uncompressed_len: Option<u64>,
-    ) -> Result<bool, KernelError> {
-        (**self).may_have_prefix(id, prefix, max_uncompressed_len)
+        max_uncompressed_len_hint: Option<u64>,
+    ) -> Result<Option<Vec<u8>>, KernelError> {
+        (**self).get_if_prefix(id, prefix, max_uncompressed_len_hint)
     }
 }
 

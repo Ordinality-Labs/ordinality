@@ -296,14 +296,15 @@ impl LooseWriter {
     }
 
     /// Streams a stored blob or chunked `FileManifest` directly from `store`
-    /// into a staged temporary file in `objects_dir` in a single pass.
+    /// into a staged temporary file in `objects_dir`, hashing and writing
+    /// stored-zlib blocks in a single pass without buffering the full file.
     pub fn write_blob_from_store(
         &self,
         store: &dyn ObjectStore,
         id: &ObjectId,
     ) -> Result<GitId, CliError> {
         let encoded = store.get(id)?;
-        crate::git::promisor::write_blob_from_encoded(self, store, id, &encoded)
+        super::write_blob_from_encoded(self, store, id, &encoded)
     }
 
     /// Streams an object of known byte length `body_len` by teeing bytes from

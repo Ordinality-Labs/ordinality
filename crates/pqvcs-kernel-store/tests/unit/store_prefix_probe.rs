@@ -24,7 +24,7 @@ fn incompressible_bytes(len: usize) -> Vec<u8> {
 }
 
 #[test]
-fn fs_store_may_have_prefix_filters_loose_uncompressed_compressed_and_packed_objects() {
+fn fs_store_get_if_prefix_filters_loose_uncompressed_compressed_and_packed_objects() {
     let dir = TestDir::new("prefix-probe");
     let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
 
@@ -74,25 +74,41 @@ fn fs_store_may_have_prefix_filters_loose_uncompressed_compressed_and_packed_obj
     #[cfg(debug_assertions)]
     let probes_before = store.loose_probe_count();
 
-    assert!(!store
-        .may_have_prefix(&raw_blob_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN)
-        .unwrap());
-    assert!(!store
-        .may_have_prefix(&comp_blob_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN)
-        .unwrap());
-    assert!(store
-        .may_have_prefix(&small_promisor_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN)
-        .unwrap());
-    assert!(store
-        .may_have_prefix(&long_promisor_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN)
-        .unwrap());
-    assert!(store
-        .may_have_prefix(&comp_promisor_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN)
-        .unwrap());
+    assert_eq!(
+        store
+            .get_if_prefix(&raw_blob_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .get_if_prefix(&comp_blob_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN)
+            .unwrap(),
+        None
+    );
 
-    // Probing must not invoke full loose-object reads.
+    // Rejecting non-promisor loose objects must not invoke full loose-object reads.
     #[cfg(debug_assertions)]
     assert_eq!(store.loose_probe_count(), probes_before);
+
+    assert_eq!(
+        store
+            .get_if_prefix(&small_promisor_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN)
+            .unwrap(),
+        Some(small_promisor)
+    );
+    assert_eq!(
+        store
+            .get_if_prefix(&long_promisor_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN)
+            .unwrap(),
+        Some(long_promisor)
+    );
+    assert_eq!(
+        store
+            .get_if_prefix(&comp_promisor_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN)
+            .unwrap(),
+        Some(comp_promisor)
+    );
 
     // 6. Pack a large regular blob and a GitPromisorRef, remove their loose files,
     // and verify the pack index length probe rejects the large blob and accepts the promisor.
@@ -116,30 +132,33 @@ fn fs_store_may_have_prefix_filters_loose_uncompressed_compressed_and_packed_obj
     let _ = fs::remove_file(store.object_path(&packed_blob_id));
     let _ = fs::remove_file(store.object_path(&packed_promisor_id));
 
-    assert!(!store
-        .may_have_prefix(&packed_blob_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN)
-        .unwrap());
-    assert!(store
-        .may_have_prefix(&packed_promisor_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN)
-        .unwrap());
+    assert_eq!(
+        store
+            .get_if_prefix(&packed_blob_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .get_if_prefix(&packed_promisor_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN)
+            .unwrap(),
+        Some(packed_promisor)
+    );
 }
 
 #[test]
-fn fs_store_may_have_prefix_preserves_missing_and_corrupt_errors() {
+fn fs_store_get_if_prefix_preserves_missing_and_corrupt_errors() {
     let dir = TestDir::new("prefix-probe-errors");
     let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
 
-    // Missing object: returns Ok(true) so caller's `get()` surfaces NotFound.
+    // Missing object: surfaces NotFound directly.
     let missing_id = ObjectId::of_encoded(HashAlgorithm::Sha384, b"does-not-exist");
-    assert!(store
-        .may_have_prefix(&missing_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN)
-        .unwrap());
     assert!(matches!(
-        store.get(&missing_id),
+        store.get_if_prefix(&missing_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN),
         Err(KernelError::NotFound(_))
     ));
 
-    // Corrupt 0-byte loose object: returns Ok(true) so caller's `get()` surfaces Integrity.
+    // Corrupt 0-byte loose object: surfaces Integrity directly.
     let blob = Blob {
         content: b"corrupt-me".to_vec(),
     }
@@ -147,21 +166,15 @@ fn fs_store_may_have_prefix_preserves_missing_and_corrupt_errors() {
     .unwrap();
     let corrupt_id = store.put(&blob).unwrap();
     fs::write(store.object_path(&corrupt_id), b"").unwrap();
-    assert!(store
-        .may_have_prefix(&corrupt_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN)
-        .unwrap());
     assert!(matches!(
-        store.get(&corrupt_id),
+        store.get_if_prefix(&corrupt_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN),
         Err(KernelError::Integrity(_))
     ));
 
-    // Corrupt compressed header (NUL + bad magic): returns Ok(true) so `get()` surfaces Integrity.
+    // Corrupt compressed header (NUL + bad magic): surfaces Integrity directly.
     fs::write(store.object_path(&corrupt_id), b"\0BADMAGIC1234").unwrap();
-    assert!(store
-        .may_have_prefix(&corrupt_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN)
-        .unwrap());
     assert!(matches!(
-        store.get(&corrupt_id),
+        store.get_if_prefix(&corrupt_id, PROMISOR_PREFIX, MAX_PROMISOR_LEN),
         Err(KernelError::Integrity(_))
     ));
 }

@@ -33,42 +33,29 @@ pub struct PromisorEntry {
     pub promisor: GitPromisorRef,
 }
 
-/// Canonical domain-tag prefix (`pqvcs/gitpromisor/v1\0`) for [`GitPromisorRef`].
-const PROMISOR_TAG_PREFIX: &[u8] = b"pqvcs/gitpromisor/v1\0";
+/// Leading canonical domain tag bytes (`pqvcs/gitpromisor/v1\0`) shared by
+/// every [`GitPromisorRef`] object.
+const PROMISOR_PREFIX: &[u8] = b"pqvcs/gitpromisor/v1\0";
 
-/// Conservative uncompressed byte cap used by the lightweight probe when
-/// filtering compressed loose or packed objects. A typical [`GitPromisorRef`]
-/// is ~70 bytes; 16 KiB safely accommodates very long filter specifications
-/// while skipping full decompression and hashing for larger blobs.
-const MAX_PROMISOR_PROBE_LEN: u64 = 16 * 1024;
+/// Conservative upper bound on encoded [`GitPromisorRef`] byte length used as a
+/// fast-filter hint for compressed loose and packed objects whose leading tag
+/// bytes cannot be read without decompressing.
+///
+/// Typical `GitPromisorRef` objects are 50–100 bytes; 8 KiB comfortably
+/// accommodates unusually long partial-clone filter specifications while
+/// rejecting regular blobs above 8 KiB without decompression or hashing.
+const MAX_PROMISOR_PROBE_LEN: u64 = 8 * 1024;
 
-/// Returns `Ok(Some(GitPromisorRef))` if `id` in `store` is a canonical
-/// `pqvcs/gitpromisor/v1` object, or `Ok(None)` for any other object kind.
-pub fn try_load_promisor_ref(
-    store: &dyn ObjectStore,
-    id: &ObjectId,
-) -> Result<Option<GitPromisorRef>, CliError> {
-    if !store.may_have_prefix(id, PROMISOR_TAG_PREFIX, Some(MAX_PROMISOR_PROBE_LEN))? {
-        return Ok(None);
-    }
-    let raw = store.get(id)?;
-    if raw.starts_with(PROMISOR_TAG_PREFIX) {
-        let decoded = GitPromisorRef::decode(&raw).map_err(KernelError::from)?;
-        return Ok(Some(decoded));
-    }
-    Ok(None)
-}
-
-/// Decodes a [`GitPromisorRef`] from already-verified canonical object `raw`
-/// bytes and returns its recorded [`GitId`] if it matches `expected_format`.
+/// Decodes a [`GitPromisorRef`] and checks its `ObjectFormat` from already
+/// fetched canonical object bytes without touching the object store again.
 pub(crate) fn try_decode_promisor_id(
-    raw: &[u8],
+    encoded: &[u8],
     expected_format: pqvcs_kernel::git::ObjectFormat,
 ) -> Result<Option<GitId>, CliError> {
-    if !raw.starts_with(PROMISOR_TAG_PREFIX) {
+    if !encoded.starts_with(PROMISOR_PREFIX) {
         return Ok(None);
     }
-    let promisor = GitPromisorRef::decode(raw).map_err(KernelError::from)?;
+    let promisor = GitPromisorRef::decode(encoded).map_err(KernelError::from)?;
     if promisor.id.format() != expected_format {
         return Err(CliError::GitData(
             "promisor object format does not match Git",
@@ -77,66 +64,35 @@ pub(crate) fn try_decode_promisor_id(
     Ok(Some(promisor.id))
 }
 
-/// Reads the complete stored file from its already-fetched root object bytes.
-pub(crate) fn read_blob_from_encoded(
+/// Returns `Ok(Some(GitPromisorRef))` if `id` in `store` is a canonical
+/// `pqvcs/gitpromisor/v1` object, or `Ok(None)` for any other object kind.
+pub fn try_load_promisor_ref(
     store: &dyn ObjectStore,
     id: &ObjectId,
-    encoded: &[u8],
-) -> Result<Vec<u8>, CliError> {
-    Ok(pqvcs_kernel::chunk::read_file_from_encoded(
-        store, id, encoded,
-    )?)
-}
-
-/// Streams a stored blob or chunked `FileManifest` into `writer` from its
-/// already-fetched root object bytes without re-reading `id` from `store`.
-pub(crate) fn write_blob_from_encoded(
-    writer: &super::objects::LooseWriter,
-    store: &dyn ObjectStore,
-    id: &ObjectId,
-    encoded: &[u8],
-) -> Result<GitId, CliError> {
-    let body_len = pqvcs_kernel::chunk::file_length_from_encoded(id, encoded)?;
-    writer.write_stream(GitObjectType::Blob, body_len, |mut out| {
-        Ok(pqvcs_kernel::chunk::read_file_from_encoded_to_writer(
-            store, id, encoded, &mut out,
-        )?)
-    })
-}
-
-/// Reads `id` once from `store`, returning its recorded promisor [`GitId`] if
-/// it is a [`GitPromisorRef`] matching `fmt`, or streaming it into `writer` as
-/// a Git blob otherwise.
-pub(crate) fn write_blob_or_promisor(
-    writer: &super::objects::LooseWriter,
-    store: &dyn ObjectStore,
-    id: &ObjectId,
-    fmt: pqvcs_kernel::git::ObjectFormat,
-) -> Result<GitId, CliError> {
-    let raw = store.get(id)?;
-    if let Some(promisor_id) = try_decode_promisor_id(&raw, fmt)? {
-        return Ok(promisor_id);
-    }
-    write_blob_from_encoded(writer, store, id, &raw)
+) -> Result<Option<GitPromisorRef>, CliError> {
+    let Some(raw) = store.get_if_prefix(id, PROMISOR_PREFIX, Some(MAX_PROMISOR_PROBE_LEN))? else {
+        return Ok(None);
+    };
+    let decoded = GitPromisorRef::decode(&raw).map_err(KernelError::from)?;
+    Ok(Some(decoded))
 }
 
 /// Walks `tree_id` iteratively and collects all deferred [`GitPromisorRef`]
-/// leaf entries whose `/`-separated path satisfies `include_path`, descending
-/// only into subdirectories whose path satisfies `visit_dir`.
-///
-/// Each unique leaf [`ObjectId`] is probed at most once per walk.
+/// leaf entries whose `/`-separated path satisfies `include_path`, pruning any
+/// subdirectory for which `include_dir` returns `false` without loading its
+/// [`Tree`] object and deduplicating leaf `ObjectId` probes per walk.
 pub fn collect_promisor_entries_in_tree<F, D>(
     store: &dyn ObjectStore,
     tree_id: &ObjectId,
     include_path: F,
-    visit_dir: D,
+    include_dir: D,
 ) -> Result<Vec<PromisorEntry>, CliError>
 where
     F: Fn(&[u8]) -> bool,
     D: Fn(&[u8]) -> bool,
 {
     let mut out = Vec::new();
-    let mut seen_leaves: HashMap<ObjectId, Option<GitPromisorRef>> = HashMap::new();
+    let mut seen: HashMap<ObjectId, Option<GitPromisorRef>> = HashMap::new();
     let mut stack: Vec<(Vec<u8>, ObjectId)> = vec![(Vec::new(), tree_id.clone())];
     while let Some((dir, id)) = stack.pop() {
         let raw = store.get(&id)?;
@@ -155,7 +111,7 @@ where
             };
             match entry.kind {
                 EntryKind::Directory => {
-                    if visit_dir(&path) {
+                    if include_dir(&path) {
                         stack.push((path, entry.target.clone()));
                     }
                 }
@@ -163,11 +119,11 @@ where
                     if !include_path(&path) {
                         continue;
                     }
-                    let promisor = if let Some(cached) = seen_leaves.get(&entry.target) {
+                    let promisor = if let Some(cached) = seen.get(&entry.target) {
                         cached.clone()
                     } else {
                         let loaded = try_load_promisor_ref(store, &entry.target)?;
-                        seen_leaves.insert(entry.target.clone(), loaded.clone());
+                        seen.insert(entry.target.clone(), loaded.clone());
                         loaded
                     };
                     if let Some(promisor) = promisor {

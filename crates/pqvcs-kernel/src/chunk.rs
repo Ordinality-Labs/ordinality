@@ -545,10 +545,10 @@ fn read_manifest_to_writer<W: io::Write>(
     }
 }
 
-/// Returns the total byte length of a stored file (`Blob` or validated
-/// `FileManifest`) from its already-fetched canonical `encoded` bytes without
-/// fetching any chunk payloads.
-pub fn file_length_from_encoded(id: &ObjectId, encoded: &[u8]) -> Result<u64, KernelError> {
+/// Returns the total byte length of an already-fetched canonical file object
+/// (`Blob` or validated `FileManifest`) without fetching any chunk payloads.
+#[doc(hidden)]
+pub fn read_file_length_from_encoded(id: &ObjectId, encoded: &[u8]) -> Result<u64, KernelError> {
     let blob_len = |encoded: &[u8]| -> Result<u64, KernelError> {
         let content = decode_content_slice(encoded, Blob::TAG)?;
         u64::try_from(content.len())
@@ -577,13 +577,14 @@ pub fn file_length_from_encoded(id: &ObjectId, encoded: &[u8]) -> Result<u64, Ke
 /// `FileManifest`) without fetching any chunk payloads.
 pub fn read_file_length(store: &dyn ObjectStore, id: &ObjectId) -> Result<u64, KernelError> {
     let encoded = store.get(id)?;
-    file_length_from_encoded(id, &encoded)
+    read_file_length_from_encoded(id, &encoded)
 }
 
-/// Streams a stored file's verified bytes directly into `writer` from its
-/// already-fetched canonical `encoded` root object bytes, fetching only chunks
-/// when `encoded` is a `FileManifest`, and returns the total bytes written.
-pub fn read_file_from_encoded_to_writer<W: io::Write>(
+/// Streams an already-fetched canonical file object (`Blob` or `FileManifest`)
+/// into `writer` in bounded parallel chunk windows, returning the total number
+/// of bytes written.
+#[doc(hidden)]
+pub fn read_file_to_writer_from_encoded<W: io::Write>(
     store: &dyn ObjectStore,
     id: &ObjectId,
     encoded: &[u8],
@@ -621,11 +622,13 @@ pub fn read_file_to_writer<W: io::Write>(
     writer: &mut W,
 ) -> Result<u64, KernelError> {
     let encoded = store.get(id)?;
-    read_file_from_encoded_to_writer(store, id, &encoded, writer)
+    read_file_to_writer_from_encoded(store, id, &encoded, writer)
 }
 
-/// Reads a stored file from its already-fetched canonical `encoded` root
-/// object bytes, fetching only chunks when `encoded` is a `FileManifest`.
+/// Decodes an already-fetched canonical file object (`Blob` or `FileManifest`)
+/// into its complete byte vector, reading manifest chunks from `store` when
+/// needed.
+#[doc(hidden)]
 pub fn read_file_from_encoded(
     store: &dyn ObjectStore,
     id: &ObjectId,

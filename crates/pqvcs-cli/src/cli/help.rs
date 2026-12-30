@@ -1,23 +1,21 @@
 //! Built-in CLI help topics, categorized top-level help, and `ord help <topic>` lookup.
+use super::dispatch::TopCommand;
+use crate::term::{ColorChoice, Style, Verbosity};
+use clap::builder::{StyledStr, Styles as ClapStyles};
+use clap::Command as ClapCommand;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
-use clap::builder::{StyledStr, Styles as ClapStyles};
-use clap::Command as ClapCommand;
-
-use super::dispatch::TopCommand;
-use crate::term::{ColorChoice, Style, Verbosity};
-
 #[cfg(not(feature = "hosted-client"))]
 pub(super) const CLI_SHORT_AFTER_HELP: &str = "\
 Run `ord --help` for all 59 commands, or `ord help --all` for hidden commands and additional help topics.
-Interactive terminal UI: run the opt-in `ord-tui` companion binary.";
+Companion binaries: run `ord-tui` (interactive terminal UI) or `ord-mcp` (MCP stdio server).";
 #[cfg(feature = "hosted-client")]
 pub(super) const CLI_SHORT_AFTER_HELP: &str = "\
 Run `ord --help` for all 60 commands, or `ord help --all` for hidden commands and additional help topics.
-Interactive terminal UI: run the opt-in `ord-tui` companion binary.";
+Companion binaries: run `ord-tui` (interactive terminal UI) or `ord-mcp` (MCP stdio server).";
 
 pub(super) struct HelpCategory {
     pub(super) heading: &'static str,
@@ -159,8 +157,9 @@ fn styled_cli_after_help() -> StyledStr {
          {literal}ord help revsets{literal:#}        Complete revset syntax, operators, and all 24 functions\n  \
          {literal}ord help templates{literal:#}      Complete log template placeholders, combinators, and styling rules\n  \
          {literal}ord help git-migration{literal:#}  Git-to-ord command equivalence table and mental-model guide\n\n\
-         {header}Interactive terminal UI:{header:#}\n  \
-         {literal}ord-tui{literal:#}              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)"
+         {header}Companion binaries:{header:#}\n  \
+         {literal}ord-tui{literal:#}              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)\n  \
+         {literal}ord-mcp{literal:#}              Opt-in MCP stdio server over `ord --json` for coding agents (standalone companion binary)"
     );
     out
 }
@@ -517,8 +516,9 @@ Additional help topics:
   ord help templates      Complete log template placeholders, combinators, and styling rules
   ord help git-migration  Git-to-ord command equivalence table and mental-model guide
 
-Interactive terminal UI:
-  ord-tui              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)";
+Companion binaries:
+  ord-tui              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)
+  ord-mcp              Opt-in MCP stdio server over `ord --json` for coding agents (standalone companion binary)";
 
 pub(super) const REVSETS_HELP: &str = "\
 Ordinality Revset Syntax Guide

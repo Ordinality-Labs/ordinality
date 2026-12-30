@@ -336,6 +336,6 @@ mod case_fold_tests;
 mod part_1;
 mod part_2;
 mod part_3;
-mod promisor_and_read_count_tests;
+mod promisor_read_order_tests;
 mod reuse_tests;
 mod unchanged_ref_probe_tests;

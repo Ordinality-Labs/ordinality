@@ -45,13 +45,13 @@ pub use batch_hooks::{batch_get_hook, stage_write_hook};
 #[doc(hidden)]
 pub use batch_hooks::{sync_data_hook, syncfs_hook};
 pub use batch_pack::BatchPackConfig;
-use loose::read_object;
 pub use loose::{
     decode_loose_bytes as decode_loose_object_bytes, decode_loose_sha384_bytes,
     decode_loose_sha384_hex, materialize_decoded_sha384_dir,
 };
 #[doc(hidden)]
 pub use loose::{encode_loose_bytes_with_enabled, read_object_from};
+use loose::{existing_loose_object_is_valid, read_object};
 pub use loose_counter::LooseObjectStats;
 #[cfg(debug_assertions)]
 use sync_pool::MAX_SYNC_WORKERS;
@@ -197,7 +197,10 @@ impl FsStore {
         self.object_path(id).try_exists()
     }
 
-    fn read_loose_or_pack_fallback(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+    pub(super) fn read_loose_or_pack_fallback(
+        &self,
+        id: &ObjectId,
+    ) -> Result<Vec<u8>, KernelError> {
         match self.read_loose_object(id) {
             Ok(bytes) => {
                 let canonical = loose::decode_loose_bytes(id, bytes)?;
@@ -878,8 +881,6 @@ pub mod synced {
     }
 }
 
-pub(super) use loose::existing_loose_object_is_valid;
-
 impl ObjectStore for FsStore {
     fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
         let encoded_len = u64::try_from(encoded.len()).map_err(|_| object_too_large())?;
@@ -908,6 +909,15 @@ impl ObjectStore for FsStore {
             return Ok(bytes);
         }
         self.read_loose_or_pack_fallback(id)
+    }
+
+    fn get_if_prefix(
+        &self,
+        id: &ObjectId,
+        prefix: &[u8],
+        max_uncompressed_len_hint: Option<u64>,
+    ) -> Result<Option<Vec<u8>>, KernelError> {
+        loose::fs_get_if_prefix(self, id, prefix, max_uncompressed_len_hint)
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
@@ -979,14 +989,5 @@ impl ObjectStore for FsStore {
         } else {
             try_map_parallel(ids, fetch)
         }
-    }
-
-    fn may_have_prefix(
-        &self,
-        id: &ObjectId,
-        prefix: &[u8],
-        max_uncompressed_len: Option<u64>,
-    ) -> Result<bool, KernelError> {
-        loose::probe_may_have_prefix(self, id, prefix, max_uncompressed_len)
     }
 }

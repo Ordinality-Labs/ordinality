@@ -141,9 +141,23 @@ pub struct ParentDir {
 }
 
 impl ParentDir {
+    /// Creates a parent directory reference for tree-builder reuse.
     #[doc(hidden)]
     pub fn new(ord: Option<ObjectId>, git: GitId) -> Self {
         Self { ord, git }
+    }
+}
+
+pub(super) fn export_passthrough_or_promisor(
+    writer: &super::LooseWriter,
+    store: &dyn pqvcs_kernel::store::ObjectStore,
+    target: &ObjectId,
+    fmt: pqvcs_kernel::git::ObjectFormat,
+) -> Result<GitId, CliError> {
+    let encoded = store.get(target)?;
+    match super::super::promisor::try_decode_promisor_id(&encoded, fmt)? {
+        Some(id) => Ok(id),
+        None => super::write_blob_from_encoded(writer, store, target, &encoded),
     }
 }
 

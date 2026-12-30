@@ -311,8 +311,8 @@ fn prefetch_promisor_for_sparse(
     repo: &Repo,
     git: &Git,
     cfg: &GitConfig,
-    filter: impl Fn(&[u8]) -> bool,
-    visit_dir: impl Fn(&[u8]) -> bool,
+    include_path: impl Fn(&[u8]) -> bool,
+    include_dir: impl Fn(&[u8]) -> bool,
 ) -> Result<Option<pqvcs_kernel::hash::ObjectId>, CliError> {
     if !cfg.is_partial_clone() {
         return Ok(None);
@@ -320,7 +320,8 @@ fn prefetch_promisor_for_sparse(
     let Some(tree_id) = current_wc_tree(repo)? else {
         return Ok(None);
     };
-    let entries = collect_promisor_entries_in_tree(repo.store(), &tree_id, filter, visit_dir)?;
+    let entries =
+        collect_promisor_entries_in_tree(repo.store(), &tree_id, include_path, include_dir)?;
     if !entries.is_empty() {
         let oids: Vec<_> = entries.iter().map(|e| e.promisor.id.clone()).collect();
         fetch_promisor_oids(git, cfg, &oids)?;
@@ -334,7 +335,7 @@ fn hydrate_in_cone_promisor_entries(
     cfg: &GitConfig,
     tree_id: Option<&pqvcs_kernel::hash::ObjectId>,
     skipped: &[Vec<u8>],
-    visit_dir: impl Fn(&[u8]) -> bool,
+    include_dir: impl Fn(&[u8]) -> bool,
 ) -> Result<(), CliError> {
     if !cfg.is_partial_clone() {
         return Ok(());
@@ -347,7 +348,7 @@ fn hydrate_in_cone_promisor_entries(
         repo.store(),
         tree_id,
         |path| !skipped_set.contains(path),
-        visit_dir,
+        include_dir,
     )?;
     if entries.is_empty() {
         return Ok(());
@@ -488,26 +489,15 @@ fn sparse_with_prefix(
             run_git_sparse(&git, &cfg, &git_args)?;
             let updated_cfg = read_uncached(&git)?;
             let skipped_bytes = sparse_paths(&git, &updated_cfg)?;
-            let (enabled, patterns, skipped) = read_sparse_state(&git)?;
-            let cone_patterns_only = updated_cfg.sparse_checkout
-                && !patterns.is_empty()
-                && patterns
-                    .iter()
-                    .all(|p| !p.contains('*') && !p.contains('?') && !p.starts_with('!'));
             hydrate_in_cone_promisor_entries(
                 &repo,
                 &git,
                 &updated_cfg,
                 tree_id.as_ref(),
                 &skipped_bytes,
-                |dir| {
-                    if cone_patterns_only {
-                        dir_may_match_cone_dirs(dir, &patterns)
-                    } else {
-                        true
-                    }
-                },
+                |_| true,
             )?;
+            let (enabled, patterns, skipped) = read_sparse_state(&git)?;
             let command = format!("{command_prefix} add");
             emit_sparse_output(ctx, &command, "add", enabled, &patterns, &skipped)
         }
@@ -543,3 +533,6 @@ fn sparse_with_prefix(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

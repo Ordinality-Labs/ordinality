@@ -21,10 +21,9 @@ use super::drift::{ref_for_branch, ref_for_tag};
 use super::import::tree_budget::TreeBudgetCache;
 use super::mapping::Mapping;
 use super::objects::{
-    check_object_type_or_loose, commit_body, parse_tree, tree_body, CatFile, CatFileCheck,
-    GitTreeEntry, LooseWriter, NewCommit,
+    check_object_type_or_loose, commit_body, parse_tree, read_blob_source_from_encoded, tree_body,
+    write_blob_from_encoded, CatFile, CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
 };
-use super::promisor::{read_blob_from_encoded, write_blob_from_encoded, write_blob_or_promisor};
 use super::refs::RefUpdate;
 use crate::bridge_context::DesiredHead;
 use pqvcs_cli_core::display::escape;
@@ -41,8 +40,8 @@ mod types;
 #[doc(hidden)]
 pub use types::BuildError;
 use types::{
-    below, expect_type, join, mode, parent_dir, record_tree_budget_stats, BuildResult,
-    DeferredEntry, LeafOutcome, PendingClean,
+    below, expect_type, export_passthrough_or_promisor, join, mode, parent_dir,
+    record_tree_budget_stats, BuildResult, DeferredEntry, LeafOutcome, PendingClean,
 };
 pub use types::{ExportReport, ExportedCommit};
 #[doc(hidden)]
@@ -946,30 +945,29 @@ impl TreeBuilder<'_, '_> {
         match entry.kind {
             EntryKind::File | EntryKind::Executable => {
                 let attrs = self.attrs.for_path(path)?;
-                let filter_reusable = self.filter_policy.is_path_reusable(&attrs);
-                if filter_reusable
+                if self.filter_policy.is_path_reusable(&attrs)
                     && let (Some(prev), Some(had), Some(parent_attrs)) =
                         (parent_ord, parent, self.parent_attrs)
+                    && (prev.kind, &prev.target) == (entry.kind, &entry.target)
+                    && had.mode == mode(entry.kind)
+                    && (self.same_tree_attrs || parent_attrs.for_path(path)? == attrs)
+                    && self.objects.exists(&had.id, GitObjectType::Blob)?
                 {
-                    let attrs_match = self.same_tree_attrs || parent_attrs.for_path(path)? == attrs;
-                    if (prev.kind, &prev.target) == (entry.kind, &entry.target)
-                        && had.mode == mode(entry.kind)
-                        && attrs_match
-                        && self.objects.exists(&had.id, GitObjectType::Blob)?
-                    {
-                        return Ok(LeafOutcome::Ready(had.id.clone()));
-                    }
+                    return Ok(LeafOutcome::Ready(had.id.clone()));
                 }
-                let raw = store.get(&entry.target).map_err(CliError::from)?;
-                if let Some(id) = super::promisor::try_decode_promisor_id(&raw, fmt)? {
+                let encoded = store.get(&entry.target).map_err(CliError::from)?;
+                if let Some(id) = super::promisor::try_decode_promisor_id(&encoded, fmt)? {
                     return Ok(LeafOutcome::Ready(id));
                 }
                 if convert::is_passthrough_binary(&attrs, self.objects.cfg) {
-                    let id =
-                        write_blob_from_encoded(&self.objects.writer, store, &entry.target, &raw)?;
-                    return Ok(LeafOutcome::Ready(id));
+                    return Ok(LeafOutcome::Ready(write_blob_from_encoded(
+                        &self.objects.writer,
+                        store,
+                        &entry.target,
+                        &encoded,
+                    )?));
                 }
-                let bytes = read_blob_from_encoded(store, &entry.target, &raw)?;
+                let bytes = read_blob_source_from_encoded(store, &entry.target, &encoded)?;
                 let parent_blob = match parent {
                     Some(had)
                         if convert::needs_parent(&attrs, self.objects.cfg, &bytes)
@@ -1000,8 +998,12 @@ impl TreeBuilder<'_, '_> {
                 if let Some(id) = self.reuse_parent_blob(entry, parent_ord, parent)? {
                     return Ok(LeafOutcome::Ready(id));
                 }
-                let id = write_blob_or_promisor(&self.objects.writer, store, &entry.target, fmt)?;
-                Ok(LeafOutcome::Ready(id))
+                Ok(LeafOutcome::Ready(export_passthrough_or_promisor(
+                    &self.objects.writer,
+                    store,
+                    &entry.target,
+                    fmt,
+                )?))
             }
             EntryKind::Conflict => {
                 if let Some(id) = self.reuse_parent_blob(entry, parent_ord, parent)? {
