@@ -12,6 +12,10 @@
       .replace(/"/g, '&quot;');
   }
 
+  function quoteArg(str) {
+    return '"' + String(str).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+  }
+
   function ensureComments(pr) {
     if (!pr) return [];
     if (!Array.isArray(pr.reviewComments)) {
@@ -108,15 +112,16 @@
             };
             comments.push(item);
             if (input) input.value = '';
-            var cmd = 'ord pr comments ' + pr.number + (unresolvedOnly ? ' --unresolved' : '') + ctx.forgeSuffix();
+            var forge = ctx.getForge();
+            var cmd = 'ord pr review ' + pr.number + ' --comment --body ' + quoteArg(body) + ctx.forgeSuffix();
             ctx.setOutput(cmd, {
-              forge: ctx.getForge().id,
+              forge: forge.id,
               number: pr.number,
               posted: item,
               total_comments: comments.length
             });
             render();
-            ctx.announce('Posted review comment on #' + pr.number + '.');
+            ctx.announce('Posted review comment on ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
           });
         }
       }
@@ -125,17 +130,18 @@
     function emitCommentsQuery() {
       var pr = ctx.getSelectedPr();
       if (!pr) return;
+      var forge = ctx.getForge();
       var all = ensureComments(pr);
       var visible = unresolvedOnly ? all.filter(function (c) { return !c.resolved; }) : all;
       var cmd = 'ord pr comments ' + pr.number + (unresolvedOnly ? ' --unresolved' : '') + ctx.forgeSuffix();
       ctx.setOutput(cmd, {
-        forge: ctx.getForge().id,
+        forge: forge.id,
         number: pr.number,
         unresolved_only: unresolvedOnly,
         count: visible.length,
         comments: visible
       });
-      ctx.announce('Loaded ' + visible.length + ' review comment' + (visible.length === 1 ? '' : 's') + ' for #' + pr.number + '.');
+      ctx.announce('Loaded ' + visible.length + ' review comment' + (visible.length === 1 ? '' : 's') + ' for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
     }
 
     function render() {
@@ -160,6 +166,8 @@
       if (cb) cb.checked = unresolvedOnly;
 
       if (listEl) {
+        var existingResolveBtns = Array.prototype.slice.call(listEl.querySelectorAll('[data-toggle-comment-resolve]'));
+        var activeResolveIdx = existingResolveBtns.indexOf(document.activeElement);
         ctx.preserveFocus(listEl, function () {
           if (visible.length === 0) {
             listEl.innerHTML = '<div class="text-muted" style="font-size: 11.5px;">No matching review comments.</div>';
@@ -190,7 +198,21 @@
             });
           }
         }, {
-          getKey: function (el) { return el && el.getAttribute ? el.getAttribute('data-toggle-comment-resolve') : null; }
+          getKey: function (el) { return el && el.getAttribute ? el.getAttribute('data-toggle-comment-resolve') : null; },
+          resolveFallback: function (container) {
+            var remaining = container.querySelectorAll('[data-toggle-comment-resolve]');
+            var nextBtn = null;
+            if (remaining.length > 0) {
+              var targetIdx = activeResolveIdx >= 0 ? Math.min(activeResolveIdx, remaining.length - 1) : 0;
+              nextBtn = remaining[targetIdx];
+            }
+            return [
+              nextBtn,
+              document.getElementById('pr-comments-input'),
+              document.getElementById('pr-comments-unresolved-cb'),
+              document.getElementById('pr-comments-btn')
+            ];
+          }
         });
       }
     }

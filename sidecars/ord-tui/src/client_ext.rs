@@ -5,27 +5,9 @@ use std::sync::Arc;
 
 use crate::client::{ClientError, OrdClient, ProcessHandle};
 use crate::model_ext::{
-    CleanData, GitColocateData, GitFetchData, GitPullData, GitPushData, GitSyncData, MergeData,
-    RevertData, SplitData, StashApplyData, StashDropData, StashListData, StashPushData,
+    CleanData, GitColocateData, MergeData, RevertData, SplitData, StashApplyData, StashDropData,
+    StashListData, StashPushData,
 };
-
-/// Options for `ord git pull --json`.
-#[derive(Debug, Clone, Default)]
-pub struct GitPullOptions {
-    pub remote: Option<String>,
-    pub branch: Option<String>,
-    pub dry_run: bool,
-}
-
-/// Options for `ord git push --json`.
-#[derive(Debug, Clone, Default)]
-pub struct GitPushOptions {
-    pub remote: Option<String>,
-    pub refspecs: Vec<String>,
-    pub force_with_lease: bool,
-    pub set_upstream: bool,
-    pub dry_run: bool,
-}
 
 /// Options for `ord split --json`.
 #[derive(Debug, Clone, Default)]
@@ -43,53 +25,6 @@ impl OrdClient {
         handle: &Arc<ProcessHandle>,
     ) -> Result<GitColocateData, ClientError> {
         self.call_json_cancellable(&["git", "colocate"], handle)
-    }
-
-    /// Runs `ord git sync --json` with cancellation support.
-    pub(crate) fn git_sync_ext_cancellable(
-        &self,
-        handle: &Arc<ProcessHandle>,
-    ) -> Result<GitSyncData, ClientError> {
-        self.call_json_cancellable(&["git", "sync"], handle)
-    }
-
-    /// Runs `ord git fetch [remote] [--prune] --json` with cancellation support.
-    pub(crate) fn git_fetch_ext_cancellable(
-        &self,
-        remote: Option<&str>,
-        prune: bool,
-        handle: &Arc<ProcessHandle>,
-    ) -> Result<GitFetchData, ClientError> {
-        let mut args = vec!["git", "fetch"];
-        if prune {
-            args.push("--prune");
-        }
-        if let Some(r) = remote.filter(|s| !s.is_empty()) {
-            args.push(r);
-        }
-        self.call_json_cancellable(&args, handle)
-    }
-
-    /// Runs `ord git pull [--dry-run] [remote] [branch] --json` with cancellation support.
-    pub(crate) fn git_pull_cancellable(
-        &self,
-        options: &GitPullOptions,
-        handle: &Arc<ProcessHandle>,
-    ) -> Result<GitPullData, ClientError> {
-        let args = build_git_pull_args(options);
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.call_json_cancellable(&refs, handle)
-    }
-
-    /// Runs `ord git push [--dry-run] [--force-with-lease] [remote] [refspecs...] --json` with cancellation support.
-    pub(crate) fn git_push_opts_cancellable(
-        &self,
-        options: &GitPushOptions,
-        handle: &Arc<ProcessHandle>,
-    ) -> Result<GitPushData, ClientError> {
-        let args = build_git_push_args(options);
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.call_json_cancellable(&refs, handle)
     }
 
     /// Runs `ord merge <revsets...> [-m <msg>] [--dry-run] --json`.
@@ -234,38 +169,4 @@ impl OrdClient {
         }
         self.call_json(&args)
     }
-}
-
-fn build_git_pull_args(options: &GitPullOptions) -> Vec<String> {
-    let mut args = vec!["git".to_owned(), "pull".to_owned()];
-    if options.dry_run {
-        args.push("--dry-run".to_owned());
-    }
-    if let Some(remote) = options.remote.as_deref().filter(|s| !s.is_empty()) {
-        args.push(remote.to_owned());
-        if let Some(branch) = options.branch.as_deref().filter(|s| !s.is_empty()) {
-            args.push(branch.to_owned());
-        }
-    }
-    args
-}
-
-fn build_git_push_args(options: &GitPushOptions) -> Vec<String> {
-    let mut args = vec!["git".to_owned(), "push".to_owned()];
-    if options.dry_run {
-        args.push("--dry-run".to_owned());
-    }
-    if options.force_with_lease {
-        args.push("--force-with-lease".to_owned());
-    }
-    if options.set_upstream {
-        args.push("--set-upstream".to_owned());
-    }
-    if let Some(remote) = options.remote.as_deref().filter(|s| !s.is_empty()) {
-        args.push(remote.to_owned());
-    }
-    for refspec in &options.refspecs {
-        args.push(refspec.clone());
-    }
-    args
 }
