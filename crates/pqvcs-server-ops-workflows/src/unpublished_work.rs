@@ -39,32 +39,32 @@ pub const HARD_MAX_COLD_BUNDLE_BYTES: u64 = 268_435_456;
 /// Hard ordinary-group frame ceiling in the finite-domain profile.
 pub const HARD_MAX_ORDINARY_GROUP_FRAMES: u64 = 64;
 /// Hard ordinary-group newly staged plus referenced byte ceiling (8 MiB).
-pub const HARD_MAX_ORDINARY_GROUP_BYTES: u64 = 8_388_608;
+pub(crate) const HARD_MAX_ORDINARY_GROUP_BYTES: u64 = 8_388_608;
 /// Domain-wide ordinary unpublished frame ceiling.
-pub const HARD_MAX_UNPUBLISHED_ORDINARY_FRAMES: u64 = 1_024;
+pub(crate) const HARD_MAX_UNPUBLISHED_ORDINARY_FRAMES: u64 = 1_024;
 /// Domain-wide ordinary unpublished byte ceiling (64 MiB).
-pub const HARD_MAX_UNPUBLISHED_ORDINARY_BYTES: u64 = 67_108_864;
+pub(crate) const HARD_MAX_UNPUBLISHED_ORDINARY_BYTES: u64 = 67_108_864;
 /// Independent safety-reserve frame ceiling.
-pub const HARD_MAX_SAFETY_FRAMES: u64 = 64;
+pub(crate) const HARD_MAX_SAFETY_FRAMES: u64 = 64;
 /// Independent safety-reserve byte ceiling (4 MiB).
-pub const HARD_MAX_SAFETY_BYTES: u64 = 4_194_304;
+pub(crate) const HARD_MAX_SAFETY_BYTES: u64 = 4_194_304;
 /// Hard outstanding monitor-ticket count for one account.
-pub const HARD_MAX_MONITOR_TICKETS_ACCOUNT: u64 = 64;
+pub(crate) const HARD_MAX_MONITOR_TICKETS_ACCOUNT: u64 = 64;
 /// Hard outstanding monitor-ticket count for one domain.
-pub const HARD_MAX_MONITOR_TICKETS_DOMAIN: u64 = 1_024;
+pub(crate) const HARD_MAX_MONITOR_TICKETS_DOMAIN: u64 = 1_024;
 /// Hard bytes for one outstanding monitor ticket (1 MiB).
-pub const HARD_MAX_MONITOR_TICKET_BYTES: u64 = 1_048_576;
+pub(crate) const HARD_MAX_MONITOR_TICKET_BYTES: u64 = 1_048_576;
 /// Usage percentage at which operators must be warned.
-pub const HISTORY_WARNING_PERCENT: u64 = 75;
+pub(crate) const HISTORY_WARNING_PERCENT: u64 = 75;
 /// Usage percentage at which ordinary admission is inhibited.
-pub const ORDINARY_INHIBIT_PERCENT: u64 = 90;
+pub(crate) const ORDINARY_INHIBIT_PERCENT: u64 = 90;
 /// Percentage representing the terminal hard horizon.
-pub const HISTORY_HARD_PERCENT: u64 = 100;
+pub(crate) const HISTORY_HARD_PERCENT: u64 = 100;
 
 /// Maximum events in this immutable reserve ledger.
 pub const MAX_LEDGER_EVENTS: u64 = 65_536;
 /// Maximum encoded bytes of one reserve-ledger event.
-pub const MAX_LEDGER_EVENT_BYTES: usize = 65_536;
+pub(crate) const MAX_LEDGER_EVENT_BYTES: usize = 65_536;
 /// Read chunk used while replaying reserve-ledger events.
 pub const LEDGER_READ_CHUNK_BYTES: usize = 512;
 

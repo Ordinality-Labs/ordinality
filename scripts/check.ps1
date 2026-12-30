@@ -2199,7 +2199,7 @@ try {
         if ($runVisibilityRatchet) {
             $prefix = Join-Path $localPreClippyTmpDir "visibility_ratchet"
             $localPreClippyOrderedSteps.Add(@{ Name = "visibility ratchet"; Prefix = $prefix })
-            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 9; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-visibility-ratchet.py") })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 9; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-visibility-ratchet.py", "--check-slack") })
         }
         if ($runBuildFirewall) {
             $prefix = Join-Path $localPreClippyTmpDir "firewall"
