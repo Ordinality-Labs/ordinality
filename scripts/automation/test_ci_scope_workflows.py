@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from workflow_linker_hash_support import assert_windows_macos_ui_cache_and_sccache_parity
 from ci_scope_test_support import (
     BASE_LINUX_GATE_ENV,
     BASH,
@@ -269,14 +270,8 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertNotIn("needs.scope.outputs.rust", linux_gate)
 
         windows_gate = self._extract_check_workflow_job_body(workflow_text, "windows")
-        self.assertIn(
-            "SCOPE_WINDOWS_RUST: ${{ needs.scope.outputs.windows_rust }}",
-            windows_gate,
-        )
-        self.assertIn(
-            "SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}",
-            windows_gate,
-        )
+        self.assertIn("SCOPE_WINDOWS_RUST: ${{ needs.scope.outputs.windows_rust }}", windows_gate)
+        self.assertIn("SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}", windows_gate)
         self.assertNotIn("needs.scope.outputs.rust", windows_gate)
 
     def test_check_mode_gha_emits_automation_and_m8_lab_outputs(self) -> None:
@@ -874,6 +869,10 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             use_github_output=True,
             subtest_key="appliance_gate_case",
         )
+
+
+    def test_windows_and_macos_ui_cache_and_sccache_parity(self) -> None:
+        assert_windows_macos_ui_cache_and_sccache_parity(self)
 
 
 if __name__ == "__main__":
