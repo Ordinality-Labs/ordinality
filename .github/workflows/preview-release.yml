@@ -134,6 +134,10 @@ jobs:
           grep -Fq '"https_transport":true' <<< "$sign_json"
           cargo build --locked --release --manifest-path sidecars/ord-tui/Cargo.toml --target "$TARGET" --bin ord-tui
           "./sidecars/ord-tui/target/${TARGET}/release/ord-tui" --help >/dev/null
+          cargo build --locked --release --manifest-path sidecars/ord-mcp/Cargo.toml --target "$TARGET" --bin ord-mcp
+          mcp_json="$("./sidecars/ord-mcp/target/${TARGET}/release/ord-mcp" --version --json)"
+          printf '%s\n' "$mcp_json"
+          grep -Fq '"schema":"ordinality.mcp.v1"' <<< "$mcp_json"
       - name: Verify Linux ELF stripping, RELR packing, and size
         shell: bash
         env:
@@ -172,7 +176,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf dist-linux stage
-          mkdir -p dist-linux stage/ord/completions stage/ord/share/man/man1 stage/pqvcs-sign/completions stage/pqvcs-sign/share/man/man1 stage/ord-tui
+          mkdir -p dist-linux stage/ord/completions stage/ord/share/man/man1 stage/pqvcs-sign/completions stage/pqvcs-sign/share/man/man1 stage/ord-tui stage/ord-mcp
           install -m 0755 "target/${TARGET}/release-dist/ord" stage/ord/ord
           install -m 0644 LICENSE stage/ord/LICENSE
           install -m 0644 NOTICE stage/ord/NOTICE
@@ -198,7 +202,12 @@ jobs:
           install -m 0644 NOTICE stage/ord-tui/NOTICE
           tar -C stage/ord-tui -czf "dist-linux/ord-tui-${TAG}-${TARGET}.tar.gz" ord-tui LICENSE NOTICE
 
-          sha256sum "dist-linux/ord-${TAG}-${TARGET}.tar.gz" "dist-linux/pqvcs-sign-${TAG}-${TARGET}.tar.gz" "dist-linux/ord-tui-${TAG}-${TARGET}.tar.gz"
+          install -m 0755 "sidecars/ord-mcp/target/${TARGET}/release/ord-mcp" stage/ord-mcp/ord-mcp
+          install -m 0644 LICENSE stage/ord-mcp/LICENSE
+          install -m 0644 NOTICE stage/ord-mcp/NOTICE
+          tar -C stage/ord-mcp -czf "dist-linux/ord-mcp-${TAG}-${TARGET}.tar.gz" ord-mcp LICENSE NOTICE
+
+          sha256sum "dist-linux/ord-${TAG}-${TARGET}.tar.gz" "dist-linux/pqvcs-sign-${TAG}-${TARGET}.tar.gz" "dist-linux/ord-tui-${TAG}-${TARGET}.tar.gz" "dist-linux/ord-mcp-${TAG}-${TARGET}.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: preview-archive-${{ matrix.target }}
@@ -247,6 +256,13 @@ jobs:
           grep -Fq '"https_transport":true' <<< "$sign_json"
           cargo build --locked --release --manifest-path sidecars/ord-tui/Cargo.toml --target "$TARGET" --bin ord-tui
           "./sidecars/ord-tui/target/${TARGET}/release/ord-tui" --help >/dev/null
+          cargo build --locked --release --manifest-path sidecars/ord-mcp/Cargo.toml --target "$TARGET" --bin ord-mcp
+          mcp_json="$("./sidecars/ord-mcp/target/${TARGET}/release/ord-mcp" --version --json)"
+          printf '%s\n' "$mcp_json"
+          case "$mcp_json" in
+            *'"schema":"ordinality.mcp.v1"'*'"command":"version"'*'"ok":true'*'"product":"ord-mcp"'*) ;;
+            *) echo "::error::Unexpected ord-mcp --version --json output" >&2; exit 1 ;;
+          esac
       - name: Package macOS archives
         shell: bash
         env:
@@ -255,7 +271,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf dist-macos stage
-          mkdir -p dist-macos stage/ord/completions stage/ord/share/man/man1 stage/pqvcs-sign/completions stage/pqvcs-sign/share/man/man1 stage/ord-tui
+          mkdir -p dist-macos stage/ord/completions stage/ord/share/man/man1 stage/pqvcs-sign/completions stage/pqvcs-sign/share/man/man1 stage/ord-tui stage/ord-mcp
           install -m 0755 "target/${TARGET}/release-dist/ord" stage/ord/ord
           install -m 0644 LICENSE stage/ord/LICENSE
           install -m 0644 NOTICE stage/ord/NOTICE
@@ -281,7 +297,12 @@ jobs:
           install -m 0644 NOTICE stage/ord-tui/NOTICE
           tar -C stage/ord-tui -czf "dist-macos/ord-tui-${TAG}-${TARGET}.tar.gz" ord-tui LICENSE NOTICE
 
-          shasum -a 256 "dist-macos/ord-${TAG}-${TARGET}.tar.gz" "dist-macos/pqvcs-sign-${TAG}-${TARGET}.tar.gz" "dist-macos/ord-tui-${TAG}-${TARGET}.tar.gz"
+          install -m 0755 "sidecars/ord-mcp/target/${TARGET}/release/ord-mcp" stage/ord-mcp/ord-mcp
+          install -m 0644 LICENSE stage/ord-mcp/LICENSE
+          install -m 0644 NOTICE stage/ord-mcp/NOTICE
+          tar -C stage/ord-mcp -czf "dist-macos/ord-mcp-${TAG}-${TARGET}.tar.gz" ord-mcp LICENSE NOTICE
+
+          shasum -a 256 "dist-macos/ord-${TAG}-${TARGET}.tar.gz" "dist-macos/pqvcs-sign-${TAG}-${TARGET}.tar.gz" "dist-macos/ord-tui-${TAG}-${TARGET}.tar.gz" "dist-macos/ord-mcp-${TAG}-${TARGET}.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: preview-archive-${{ matrix.target }}
@@ -313,6 +334,7 @@ jobs:
           rustup target add aarch64-pc-windows-msvc
           cargo build --locked --profile release-dist --target aarch64-pc-windows-msvc -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport
           cargo build --locked --release --manifest-path sidecars/ord-tui/Cargo.toml --target aarch64-pc-windows-msvc --bin ord-tui
+          cargo build --locked --release --manifest-path sidecars/ord-mcp/Cargo.toml --target aarch64-pc-windows-msvc --bin ord-mcp
           ./target/aarch64-pc-windows-msvc/release-dist/ord.exe --version
           hosted_help="$(./target/aarch64-pc-windows-msvc/release-dist/ord.exe hosted --help)"
           for sub in login policy-pull proof-push sync-status; do
@@ -326,6 +348,12 @@ jobs:
           printf '%s\n' "$sign_json"
           grep -Fq '"https_transport":true' <<< "$sign_json"
           ./sidecars/ord-tui/target/aarch64-pc-windows-msvc/release/ord-tui.exe --help >/dev/null
+          mcp_json="$(./sidecars/ord-mcp/target/aarch64-pc-windows-msvc/release/ord-mcp.exe --version --json)"
+          printf '%s\n' "$mcp_json"
+          case "$mcp_json" in
+            *'"schema":"ordinality.mcp.v1"'*'"command":"version"'*'"ok":true'*'"product":"ord-mcp"'*) ;;
+            *) echo "::error::Unexpected ord-mcp.exe --version --json output" >&2; exit 1 ;;
+          esac
       - name: Verify Windows PE eager and delay-load imports
         shell: bash
         run: |
@@ -347,7 +375,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $utf8NoBom = [Text.UTF8Encoding]::new($false)
-          New-Item -ItemType Directory -Force -Path dist-windows-arm64, stage/ord/completions, stage/ord/share/man/man1, stage/pqvcs-sign/completions, stage/pqvcs-sign/share/man/man1, stage/ord-tui | Out-Null
+          New-Item -ItemType Directory -Force -Path dist-windows-arm64, stage/ord/completions, stage/ord/share/man/man1, stage/pqvcs-sign/completions, stage/pqvcs-sign/share/man/man1, stage/ord-tui, stage/ord-mcp | Out-Null
           $ordBin = 'target/aarch64-pc-windows-msvc/release-dist/ord.exe'
           Copy-Item $ordBin, LICENSE, NOTICE -Destination stage/ord/
           foreach ($cmdName in @('ord', 'ordinality')) {
@@ -373,6 +401,9 @@ jobs:
 
           Copy-Item sidecars/ord-tui/target/aarch64-pc-windows-msvc/release/ord-tui.exe, LICENSE, NOTICE -Destination stage/ord-tui/
           Compress-Archive -Path stage/ord-tui/ord-tui.exe, stage/ord-tui/LICENSE, stage/ord-tui/NOTICE -DestinationPath "dist-windows-arm64/ord-tui-$($env:TAG)-aarch64-pc-windows-msvc.zip" -Force
+
+          Copy-Item sidecars/ord-mcp/target/aarch64-pc-windows-msvc/release/ord-mcp.exe, LICENSE, NOTICE -Destination stage/ord-mcp/
+          Compress-Archive -Path stage/ord-mcp/ord-mcp.exe, stage/ord-mcp/LICENSE, stage/ord-mcp/NOTICE -DestinationPath "dist-windows-arm64/ord-mcp-$($env:TAG)-aarch64-pc-windows-msvc.zip" -Force
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: preview-archive-aarch64-pc-windows-msvc
@@ -551,6 +582,33 @@ jobs:
           path: dist-windows-tui/*.zip
           retention-days: 1
           if-no-files-found: error
+      - name: Build and package Windows x86_64 ord-mcp (env a)
+        if: matrix.env == 'a'
+        shell: pwsh
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup target add x86_64-pc-windows-msvc
+          cargo build --locked --release --manifest-path sidecars/ord-mcp/Cargo.toml --target x86_64-pc-windows-msvc --bin ord-mcp
+          if ($LASTEXITCODE -ne 0) { throw 'ord-mcp build failed' }
+          $mcpJson = (& .\sidecars\ord-mcp\target\x86_64-pc-windows-msvc\release\ord-mcp.exe --version --json) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw 'ord-mcp.exe --version --json failed' }
+          Write-Host $mcpJson
+          if ($mcpJson -notmatch '"schema":"ordinality\.mcp\.v1"' -or $mcpJson -notmatch '"command":"version"' -or $mcpJson -notmatch '"ok":true' -or $mcpJson -notmatch '"product":"ord-mcp"') {
+            throw "Unexpected ord-mcp.exe --version --json output: $mcpJson"
+          }
+          New-Item -ItemType Directory -Force -Path dist-windows-mcp, stage/ord-mcp | Out-Null
+          Copy-Item sidecars/ord-mcp/target/x86_64-pc-windows-msvc/release/ord-mcp.exe, LICENSE, NOTICE -Destination stage/ord-mcp/
+          Compress-Archive -Path stage/ord-mcp/ord-mcp.exe, stage/ord-mcp/LICENSE, stage/ord-mcp/NOTICE -DestinationPath "dist-windows-mcp/ord-mcp-$($env:TAG)-x86_64-pc-windows-msvc.zip" -Force
+      - name: Upload Windows x86_64 ord-mcp archive (env a)
+        if: matrix.env == 'a'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-archive-ord-mcp-x86_64-pc-windows-msvc
+          path: dist-windows-mcp/*.zip
+          retention-days: 1
+          if-no-files-found: error
 
   build_vscode:
     name: build preview VS Code extension (.vsix)
@@ -713,11 +771,11 @@ jobs:
 
           ## Preview binaries
 
-          Each target publishes separate \`ord-${TAG}-<target>\`, \`pqvcs-sign-${TAG}-<target>\`, and \`ord-tui-${TAG}-<target>\` archives plus the \`ordinality-vscode-${TAG}.vsix\` VS Code extension package, all verified by \`SHA256SUMS\`:
+          Each target publishes separate \`ord-${TAG}-<target>\`, \`pqvcs-sign-${TAG}-<target>\`, \`ord-tui-${TAG}-<target>\`, and \`ord-mcp-${TAG}-<target>\` archives plus the \`ordinality-vscode-${TAG}.vsix\` VS Code extension package, all verified by \`SHA256SUMS\`:
 
-          - **Linux (\`x86_64-unknown-linux-gnu\`, \`aarch64-unknown-linux-gnu\`):** \`ord-${TAG}-<target>.tar.gz\`, \`pqvcs-sign-${TAG}-<target>.tar.gz\`, \`ord-tui-${TAG}-<target>.tar.gz\`
-          - **macOS (Apple Silicon \`aarch64-apple-darwin\` and Intel \`x86_64-apple-darwin\`):** \`ord-${TAG}-<target>.tar.gz\`, \`pqvcs-sign-${TAG}-<target>.tar.gz\`, \`ord-tui-${TAG}-<target>.tar.gz\` (ad-hoc signed / unsigned—not Apple Developer signed or notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security)
-          - **Windows (\`x86_64-pc-windows-msvc\`, \`aarch64-pc-windows-msvc\`):** \`ord-${TAG}-<target>.zip\`, \`pqvcs-sign-${TAG}-<target>.zip\`, \`ord-tui-${TAG}-<target>.zip\` (\`x86_64-pc-windows-msvc\` \`ord.exe\` and \`pqvcs-sign.exe\` binaries are verified bit-identical across two isolated Windows build environments)
+          - **Linux (\`x86_64-unknown-linux-gnu\`, \`aarch64-unknown-linux-gnu\`):** \`ord-${TAG}-<target>.tar.gz\`, \`pqvcs-sign-${TAG}-<target>.tar.gz\`, \`ord-tui-${TAG}-<target>.tar.gz\`, \`ord-mcp-${TAG}-<target>.tar.gz\`
+          - **macOS (Apple Silicon \`aarch64-apple-darwin\` and Intel \`x86_64-apple-darwin\`):** \`ord-${TAG}-<target>.tar.gz\`, \`pqvcs-sign-${TAG}-<target>.tar.gz\`, \`ord-tui-${TAG}-<target>.tar.gz\`, \`ord-mcp-${TAG}-<target>.tar.gz\` (ad-hoc signed / unsigned—not Apple Developer signed or notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security)
+          - **Windows (\`x86_64-pc-windows-msvc\`, \`aarch64-pc-windows-msvc\`):** \`ord-${TAG}-<target>.zip\`, \`pqvcs-sign-${TAG}-<target>.zip\`, \`ord-tui-${TAG}-<target>.zip\`, \`ord-mcp-${TAG}-<target>.zip\` (\`x86_64-pc-windows-msvc\` \`ord.exe\` and \`pqvcs-sign.exe\` binaries are verified bit-identical across two isolated Windows build environments)
           - **VS Code extension (all platforms):** \`ordinality-vscode-${TAG}.vsix\` (install locally via \`code --install-extension ordinality-vscode-${TAG}.vsix\`)
           - **Native PKCS#11 HSM support:** Prebuilt \`pqvcs-sign\` binaries support the external \`PQVCS_PKCS11_HELPER\` bridge by default; operators requiring direct in-process PKCS#11 shared-library loading via \`cryptoki\` should build from source with \`cargo build --locked --profile release-dist -p pqvcs-sign --features pkcs11\`.
 
@@ -745,7 +803,7 @@ jobs:
 
           ## GitHub Actions pinning
 
-          Pin \`actions/sign\` and \`actions/verify-proof\` to commit \`${COMMIT_SHA}\` (\`# ${TAG}\`). Both actions download and SHA-256 verify the matching \`${TAG}\` binary against \`SHA256SUMS\` before execution, or fall back to building from source with \`build-from-source: "true"\`.
+          Pin \`actions/sign\`, \`actions/verify-proof\`, and \`actions/verify-provenance\` to commit \`${COMMIT_SHA}\` (\`# ${TAG}\`). All three actions download and SHA-256 verify the matching \`${TAG}\` binary against \`SHA256SUMS\` before execution, or fall back to building from source with \`build-from-source: "true"\`.
           EOF
           cat "$notes_file"
       - name: Upload verified preview release bundle
@@ -886,35 +944,24 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
       - name: Download evaluation container archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: preview-evaluation-container-image
           path: ${{ runner.temp }}/container-archive
-      - name: Push image to GHCR
-        id: push
+      - name: Push and attest evaluation container image to GHCR
         if: needs.resolve.outputs.publish == 'true'
-        shell: bash
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-          GHCR_ACTOR: ${{ github.actor }}
-          TAG: ${{ needs.resolve.outputs.tag }}
-        run: |
-          set -euo pipefail
-          image="ghcr.io/ordinality-labs/ordinality"
-          docker load -i "${RUNNER_TEMP}/container-archive/ordinality-image.tar.gz"
-          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
-          docker push "${image}:${TAG}"
-          docker push "${image}:preview"
-          digest="$(docker inspect --format='{{index .RepoDigests 0}}' "${image}:${TAG}" | awk -F'@' '{print $2}')"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-      - name: Attest container image provenance
-        if: needs.resolve.outputs.publish == 'true' && steps.push.outputs.digest != ''
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: ./actions/push-and-attest-ghcr
         with:
-          subject-name: ghcr.io/ordinality-labs/ordinality
-          subject-digest: ${{ steps.push.outputs.digest }}
-          push-to-registry: true
+          archive-path: ${{ runner.temp }}/container-archive/ordinality-image.tar.gz
+          image: ghcr.io/ordinality-labs/ordinality
+          tag: ${{ needs.resolve.outputs.tag }}
+          secondary-tag: preview
+          ghcr-token: ${{ github.token }}
+          ghcr-actor: ${{ github.actor }}
 
   build_appliance_container:
     name: build and smoke-test GHCR self-hosted appliance container
@@ -981,35 +1028,24 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
       - name: Download appliance container archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: preview-appliance-container-image
           path: ${{ runner.temp }}/container-archive
-      - name: Push appliance image to GHCR
-        id: push
+      - name: Push and attest appliance container image to GHCR
         if: needs.resolve.outputs.publish == 'true'
-        shell: bash
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-          GHCR_ACTOR: ${{ github.actor }}
-          TAG: ${{ needs.resolve.outputs.tag }}
-        run: |
-          set -euo pipefail
-          image="ghcr.io/ordinality-labs/ordinality-appliance"
-          docker load -i "${RUNNER_TEMP}/container-archive/ordinality-appliance-image.tar.gz"
-          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
-          docker push "${image}:${TAG}"
-          docker push "${image}:preview"
-          digest="$(docker inspect --format='{{index .RepoDigests 0}}' "${image}:${TAG}" | awk -F'@' '{print $2}')"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-      - name: Attest appliance container provenance
-        if: needs.resolve.outputs.publish == 'true' && steps.push.outputs.digest != ''
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: ./actions/push-and-attest-ghcr
         with:
-          subject-name: ghcr.io/ordinality-labs/ordinality-appliance
-          subject-digest: ${{ steps.push.outputs.digest }}
-          push-to-registry: true
+          archive-path: ${{ runner.temp }}/container-archive/ordinality-appliance-image.tar.gz
+          image: ghcr.io/ordinality-labs/ordinality-appliance
+          tag: ${{ needs.resolve.outputs.tag }}
+          secondary-tag: preview
+          ghcr-token: ${{ github.token }}
+          ghcr-actor: ${{ github.actor }}
 
   publish_vscode_preview:
     name: publish preview VS Code extension (Marketplace & Open VSX)

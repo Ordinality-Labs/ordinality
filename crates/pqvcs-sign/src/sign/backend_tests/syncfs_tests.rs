@@ -13,13 +13,13 @@ pub(in crate::sign) mod hook {
     use crate::sign::sync::SyncPhase;
 
     #[derive(Debug, Clone, Default)]
-    pub(super) struct Snapshot {
-        pub(super) phase1_calls: usize,
-        pub(super) phase2_calls: usize,
-        pub(super) phase1_devs: Vec<u64>,
-        pub(super) phase2_devs: Vec<u64>,
-        pub(super) fallback_file_syncs: usize,
-        pub(super) fallback_dir_syncs: usize,
+    pub(in crate::sign) struct Snapshot {
+        pub(in crate::sign) phase1_calls: usize,
+        pub(in crate::sign) phase2_calls: usize,
+        pub(in crate::sign) phase1_devs: Vec<u64>,
+        pub(in crate::sign) phase2_devs: Vec<u64>,
+        pub(in crate::sign) fallback_file_syncs: usize,
+        pub(in crate::sign) fallback_dir_syncs: usize,
     }
 
     #[derive(Default)]
@@ -34,21 +34,21 @@ pub(in crate::sign) mod hook {
         static STATE: RefCell<State> = RefCell::new(State::default());
     }
 
-    pub(super) fn reset() {
+    pub(in crate::sign) fn reset() {
         STATE.with(|s| *s.borrow_mut() = State::default());
     }
 
-    pub(super) fn snapshot() -> Snapshot {
+    pub(in crate::sign) fn snapshot() -> Snapshot {
         STATE.with(|s| s.borrow().snapshot.clone())
     }
 
-    pub(super) fn fail_phase(phase: SyncPhase, errno: i32) {
+    pub(in crate::sign) fn fail_phase(phase: SyncPhase, errno: i32) {
         STATE.with(|s| {
             s.borrow_mut().fail_phase_errno.insert(phase, errno);
         });
     }
 
-    pub(super) fn fail_phase_dev(phase: SyncPhase, dev: u64, errno: i32) {
+    pub(in crate::sign) fn fail_phase_dev(phase: SyncPhase, dev: u64, errno: i32) {
         STATE.with(|s| {
             s.borrow_mut()
                 .fail_phase_dev_errno
@@ -56,7 +56,7 @@ pub(in crate::sign) mod hook {
         });
     }
 
-    pub(super) fn set_dev_override(dir: impl Into<PathBuf>, dev: u64) {
+    pub(in crate::sign) fn set_dev_override(dir: impl Into<PathBuf>, dev: u64) {
         STATE.with(|s| {
             s.borrow_mut().dev_overrides.insert(dir.into(), dev);
         });

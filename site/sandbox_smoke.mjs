@@ -1,0 +1,493 @@
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+
+const VOID_TAGS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+  'link', 'meta', 'param', 'source', 'track', 'wbr', 'line', 'rect', 'polyline', 'circle'
+]);
+
+function decodeEntities(text) {
+  return text
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#34;', '"')
+    .replaceAll('&apos;', "'")
+    .replaceAll('&#39;', "'")
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&amp;', '&')
+    .replaceAll('&middot;', '·')
+    .replaceAll('&rsquo;', '’')
+    .replaceAll('&mdash;', '—')
+    .replaceAll('&rarr;', '→')
+    .replaceAll('&#8599;', '↗')
+    .replaceAll('&#8595;', '↓')
+    .replaceAll('&#8594;', '→')
+    .replaceAll('&#10003;', '✓');
+}
+
+class MiniEvent {
+  constructor(type, init = {}) {
+    this.type = type;
+    this.detail = init.detail;
+    this.defaultPrevented = false;
+  }
+  preventDefault() {
+    this.defaultPrevented = true;
+  }
+}
+
+class MiniElement {
+  constructor(tagName) {
+    this.tagName = tagName.toLowerCase();
+    this.attrs = new Map();
+    this.children = [];
+    this.parentNode = null;
+    this.listeners = new Map();
+    this._text = '';
+    this._innerHTML = '';
+    this.tabIndex = 0;
+    this.classList = {
+      add: (...cls) => {
+        const set = new Set(this._classes());
+        for (const c of cls) if (c) set.add(c);
+        this._setClasses(set);
+      },
+      remove: (...cls) => {
+        const set = new Set(this._classes());
+        for (const c of cls) set.delete(c);
+        this._setClasses(set);
+      },
+      toggle: (cls, force) => {
+        const set = new Set(this._classes());
+        const shouldHave = force === undefined ? !set.has(cls) : Boolean(force);
+        if (shouldHave) set.add(cls);
+        else set.delete(cls);
+        this._setClasses(set);
+        return shouldHave;
+      },
+      contains: cls => this._classes().includes(cls)
+    };
+    this.dataset = new Proxy({}, {
+      get: (_, prop) => {
+        const attr = 'data-' + String(prop).replace(/[A-Z]/g, m => '-' + m.toLowerCase());
+        return this.attrs.has(attr) ? this.attrs.get(attr) : undefined;
+      },
+      set: (_, prop, val) => {
+        const attr = 'data-' + String(prop).replace(/[A-Z]/g, m => '-' + m.toLowerCase());
+        this.attrs.set(attr, String(val));
+        return true;
+      }
+    });
+  }
+
+  _classes() {
+    const raw = this.attrs.get('class') || '';
+    return raw.trim() ? raw.trim().split(/\s+/) : [];
+  }
+
+  _setClasses(set) {
+    if (set.size === 0) this.attrs.delete('class');
+    else this.attrs.set('class', [...set].join(' '));
+  }
+
+  get id() { return this.attrs.get('id') || ''; }
+  set id(v) { this.attrs.set('id', String(v)); }
+
+  get className() { return this.attrs.get('class') || ''; }
+  set className(v) { this.attrs.set('class', String(v)); }
+
+  get value() { return this.attrs.get('value') || ''; }
+  set value(v) { this.attrs.set('value', String(v)); }
+
+  get href() { return this.attrs.get('href') || ''; }
+  set href(v) { this.attrs.set('href', String(v)); }
+
+  get hidden() { return this.attrs.has('hidden'); }
+  set hidden(v) {
+    if (v) this.attrs.set('hidden', '');
+    else this.attrs.delete('hidden');
+  }
+
+  get disabled() { return this.attrs.has('disabled'); }
+  set disabled(v) {
+    if (v) this.attrs.set('disabled', '');
+    else this.attrs.delete('disabled');
+  }
+
+  get textContent() {
+    if (this.children.length === 0) return this._text;
+    return this.children.map(c => (typeof c === 'string' ? c : c.textContent)).join('');
+  }
+
+  set textContent(v) {
+    this.children = [];
+    this._text = String(v);
+    this._innerHTML = String(v);
+  }
+
+  get innerHTML() {
+    return this._innerHTML || this.textContent;
+  }
+
+  set innerHTML(v) {
+    this.children = [];
+    this._innerHTML = String(v);
+    this._text = decodeEntities(String(v).replace(/<[^>]+>/g, ''));
+  }
+
+  getAttribute(name) {
+    const key = name.toLowerCase();
+    return this.attrs.has(key) ? this.attrs.get(key) : null;
+  }
+
+  setAttribute(name, val) {
+    this.attrs.set(name.toLowerCase(), String(val));
+  }
+
+  toggleAttribute(name, force) {
+    const key = name.toLowerCase();
+    const shouldHave = force === undefined ? !this.attrs.has(key) : Boolean(force);
+    if (shouldHave) this.attrs.set(key, '');
+    else this.attrs.delete(key);
+    return shouldHave;
+  }
+
+  append(...nodes) {
+    for (const node of nodes) {
+      if (typeof node === 'string') {
+        this.children.push(node);
+      } else if (node) {
+        node.parentNode = this;
+        this.children.push(node);
+      }
+    }
+  }
+
+  addEventListener(type, fn) {
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(fn);
+  }
+
+  dispatchEvent(event) {
+    for (const fn of this.listeners.get(event.type) || []) {
+      fn(event);
+    }
+    return !event.defaultPrevented;
+  }
+
+  click() {
+    if (this.disabled) return;
+    this.dispatchEvent(new MiniEvent('click'));
+  }
+
+  focus() {}
+
+  matchesSimple(sel) {
+    let rest = sel.trim();
+    const tagMatch = rest.match(/^[a-z][a-z0-9-]*/i);
+    if (tagMatch) {
+      if (this.tagName !== tagMatch[0].toLowerCase()) return false;
+      rest = rest.slice(tagMatch[0].length);
+    }
+    const tokenRe = /(#[\w-]+)|(\.[\w-]+)|(\[([^\]]+)\])/g;
+    let m;
+    while ((m = tokenRe.exec(rest)) !== null) {
+      if (m[1]) {
+        if (this.id !== m[1].slice(1)) return false;
+      } else if (m[2]) {
+        if (!this.classList.contains(m[2].slice(1))) return false;
+      } else if (m[4]) {
+        const eqIdx = m[4].indexOf('=');
+        if (eqIdx === -1) {
+          if (!this.attrs.has(m[4].toLowerCase())) return false;
+        } else {
+          const k = m[4].slice(0, eqIdx).trim().toLowerCase();
+          const v = m[4].slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
+          if (this.attrs.get(k) !== v) return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  matches(selector) {
+    const parts = selector.trim().split(/\s+/);
+    if (parts.length === 1) return this.matchesSimple(parts[0]);
+    if (parts.length === 3 && parts[1] === '>') {
+      return this.matchesSimple(parts[2]) && Boolean(this.parentNode?.matchesSimple(parts[0]));
+    }
+    let idx = parts.length - 1;
+    if (!this.matchesSimple(parts[idx])) return false;
+    idx -= 1;
+    let cur = this.parentNode;
+    while (cur && idx >= 0) {
+      if (cur.matchesSimple(parts[idx])) idx -= 1;
+      cur = cur.parentNode;
+    }
+    return idx < 0;
+  }
+
+  closest(selector) {
+    let cur = this;
+    while (cur) {
+      if (cur.matches && cur.matches(selector)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+
+  querySelectorAll(selector) {
+    const out = [];
+    const walk = node => {
+      for (const child of node.children) {
+        if (typeof child === 'string') continue;
+        if (child.matches(selector)) out.push(child);
+        walk(child);
+      }
+    };
+    walk(this);
+    return out;
+  }
+
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] || null;
+  }
+}
+
+function parseHtml(html) {
+  const root = new MiniElement('#document');
+  const stack = [root];
+  const tokenRe = /<!--[\s\S]*?-->|<\/([a-z][a-z0-9-]*)\s*>|<([a-z][a-z0-9-]*)((?:\s+[^<>]*?)?)\s*(\/?)>|([^<]+)/gi;
+  const attrRe = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+
+  let m;
+  while ((m = tokenRe.exec(html)) !== null) {
+    const top = stack[stack.length - 1];
+    if (m[1]) {
+      const closeTag = m[1].toLowerCase();
+      for (let i = stack.length - 1; i > 0; i -= 1) {
+        if (stack[i].tagName === closeTag) {
+          stack.length = i;
+          break;
+        }
+      }
+    } else if (m[2]) {
+      const tag = m[2].toLowerCase();
+      const el = new MiniElement(tag);
+      const rawAttrs = m[3] || '';
+      let am;
+      attrRe.lastIndex = 0;
+      while ((am = attrRe.exec(rawAttrs)) !== null) {
+        const name = am[1].toLowerCase();
+        const val = am[2] ?? am[3] ?? am[4] ?? '';
+        el.attrs.set(name, decodeEntities(val));
+      }
+      top.append(el);
+      const selfClosing = Boolean(m[4]) || VOID_TAGS.has(tag);
+      if (!selfClosing) stack.push(el);
+    } else if (m[5]) {
+      const text = decodeEntities(m[5]);
+      if (top.children.length === 0) top._text += text;
+      else top.children.push(text);
+    }
+  }
+  return root;
+}
+
+function loadPageIntoVm(html, siteJs) {
+  const root = parseHtml(html);
+  const document = {
+    getElementById: id => root.querySelector(`#${id}`),
+    querySelector: sel => root.querySelector(sel),
+    querySelectorAll: sel => root.querySelectorAll(sel),
+    createElement: tag => new MiniElement(tag)
+  };
+  const context = {
+    document,
+    window: { getSelection: () => null },
+    navigator: { userAgent: 'Linux', clipboard: { writeText: async () => {} } },
+    CustomEvent: MiniEvent,
+    setTimeout: () => 0,
+    clearTimeout: () => {}
+  };
+  vm.runInNewContext(siteJs, context, { filename: 'site/site.js' });
+  return document;
+}
+
+async function fetchText(worker, origin, path) {
+  const res = await worker.fetch(new Request(`${origin}${path}`, { method: 'GET' }));
+  assert.equal(res.status, 200, `GET ${path}: expected 200`);
+  return res.text();
+}
+
+export async function runSandboxSmoke(worker, origin) {
+  const [workflowHtml, tryHtml, siteJs] = await Promise.all([
+    fetchText(worker, origin, '/how-it-works/'),
+    fetchText(worker, origin, '/try/'),
+    fetchText(worker, origin, '/assets/site.js')
+  ]);
+
+  assert.match(workflowHtml, /<noscript>[\s\S]*Workflow summary:/i, '/how-it-works/ must preserve <noscript> fallback');
+  assert.match(tryHtml, /<noscript>[\s\S]*command guides/i, '/try/ must preserve <noscript> fallback');
+
+  // 1. /how-it-works/ workflow sandbox state machine
+  {
+    const doc = loadPageIntoVm(workflowHtml, siteJs);
+    const historyBtns = doc.querySelectorAll('#wf-history-list .history-item');
+    const step4Title = doc.getElementById('wf-step4-title');
+    const step4Badge = doc.getElementById('wf-step4-badge');
+    const applyUndoBtn = doc.getElementById('wf-apply-undo');
+    const verifyProofBtn = doc.getElementById('wf-verify-proof');
+    const proofTab = doc.getElementById('wf-tab-op');
+    const lensPanel = doc.getElementById('wf-lens-panel');
+    const cliOutput = doc.getElementById('wf-cli-output');
+    const proofCard = doc.getElementById('wf-proof-card');
+    const proofIntact = doc.getElementById('wf-proof-intact');
+    const proofVerdict = doc.getElementById('wf-proof-verdict');
+
+    assert.equal(historyBtns.length, 4, 'workflow sandbox should have 4 history steps');
+    assert.equal(step4Title.textContent, '4. Undo run 8f2a (dry-run)');
+    assert.equal(step4Badge.textContent, 'Selected');
+    assert.ok(step4Badge.classList.contains('is-selected'));
+    assert.ok(!step4Badge.classList.contains('is-applied'));
+
+    // Proof starts pending, not pre-verified
+    assert.equal(verifyProofBtn.disabled, false, 'Verify change.ocp must start enabled');
+    assert.match(proofIntact.textContent, /Pending offline check/);
+    assert.match(proofVerdict.textContent, /Pending offline verification/);
+    assert.ok(proofCard.classList.contains('is-pending'));
+    assert.match(cliOutput.textContent, /Proof change\.ocp: Pending offline check/);
+
+    // Apply selective undo -> updates Step 4 title & badge
+    applyUndoBtn.click();
+    assert.equal(step4Title.textContent, '4. Undo run 8f2a (applied)');
+    assert.equal(step4Badge.textContent, 'Applied');
+    assert.ok(step4Badge.classList.contains('is-selected'));
+    assert.ok(!step4Badge.classList.contains('is-applied'));
+    assert.equal(applyUndoBtn.textContent, 'Reset Undo Preview');
+
+    // Selecting Steps 1, 2, 3 while undo is applied keeps single is-selected highlight
+    for (const idx of [0, 1, 2]) {
+      historyBtns[idx].click();
+      const selectedItems = historyBtns.filter(btn => btn.classList.contains('is-selected'));
+      assert.equal(selectedItems.length, 1, `Step ${idx + 1}: expected exactly one is-selected history item`);
+      assert.equal(selectedItems[0], historyBtns[idx]);
+      assert.equal(historyBtns[idx].getAttribute('aria-pressed'), 'true');
+      assert.equal(step4Title.textContent, '4. Undo run 8f2a (applied)');
+      assert.equal(step4Badge.textContent, 'Applied');
+      assert.ok(!step4Badge.classList.contains('is-selected'), `Step ${idx + 1}: #wf-step4-badge must not keep is-selected`);
+      assert.ok(step4Badge.classList.contains('is-applied'), `Step ${idx + 1}: #wf-step4-badge should show muted is-applied`);
+    }
+
+    // Resetting undo returns Step 4 to dry-run
+    applyUndoBtn.click();
+    assert.equal(step4Title.textContent, '4. Undo run 8f2a (dry-run)');
+    assert.equal(step4Badge.textContent, 'Selected');
+    assert.ok(step4Badge.classList.contains('is-selected'));
+    assert.ok(!step4Badge.classList.contains('is-applied'));
+
+    // Verify change.ocp transitions pending -> verified with a single renderWorkflow() call
+    let renderCount = 0;
+    const origDesc = Object.getOwnPropertyDescriptor(MiniElement.prototype, 'innerHTML');
+    Object.defineProperty(cliOutput, 'innerHTML', {
+      get: () => origDesc.get.call(cliOutput),
+      set: v => {
+        if (v === '') renderCount += 1;
+        origDesc.set.call(cliOutput, v);
+      }
+    });
+
+    verifyProofBtn.click();
+    assert.equal(renderCount, 1, 'Verify change.ocp must trigger renderWorkflow() exactly once');
+    assert.equal(proofTab.getAttribute('aria-selected'), 'true', 'Offline Proofs tab should be active');
+    assert.equal(lensPanel.hidden, false, 'Offline Proofs lens panel should be visible');
+    assert.match(lensPanel.textContent, /accepted: true/);
+    assert.match(lensPanel.textContent, /code: "OK"/);
+    assert.equal(proofIntact.textContent, '✓ Intact (SHA-384 PASS)');
+    assert.match(proofVerdict.textContent, /Verified/);
+    assert.ok(!proofCard.classList.contains('is-pending'));
+    assert.equal(verifyProofBtn.disabled, true, 'Verify change.ocp must be disabled after verification');
+
+    // Repeated clicks must not re-render or increment any counter
+    verifyProofBtn.click();
+    assert.equal(renderCount, 1, 'Disabled Verify change.ocp must not re-render on repeated clicks');
+  }
+
+  // 2. /try/#commands CLI sandbox state machine & flag consistency
+  {
+    const doc = loadPageIntoVm(tryHtml, siteJs);
+    const familyBtns = doc.querySelectorAll('.families button');
+    const cmdBtns = doc.querySelectorAll('.commands button');
+    const byCmd = name => cmdBtns.find(b => b.dataset.cmd === name);
+    const outputContainer = doc.getElementById('try-sandbox-output');
+    const statusPill = doc.getElementById('cmd-status-pill');
+    const diffOutput = doc.getElementById('cmd-diff-output');
+    const jsonPill = doc.getElementById('cmd-json-pill');
+    const jsonOutput = doc.getElementById('cmd-json-output');
+    const runCmdBtn = doc.getElementById('run-cmd-btn');
+
+    // Initial load: init is selected in unrun ready state
+    assert.equal(statusPill.textContent, 'ready · not run');
+    assert.equal(jsonPill.textContent, 'ready');
+    assert.ok(!jsonPill.classList.contains('is-ok'));
+    assert.ok(outputContainer.classList.contains('is-ready'));
+    assert.match(diffOutput.textContent, /Ready to run: \$ ord init/);
+    assert.ok(!jsonOutput.textContent.includes('"schema"') && !jsonOutput.textContent.includes('schema_version'), 'Unrun command must not pre-render JSON fixture');
+
+    // Run init -> reveals init output
+    runCmdBtn.click();
+    assert.equal(statusPill.textContent, 'clean · Git-colocated');
+    assert.equal(jsonPill.textContent, 'ok: true');
+    assert.ok(jsonPill.classList.contains('is-ok'));
+    assert.ok(!outputContainer.classList.contains('is-ready'));
+    assert.match(diffOutput.textContent, /Initialized Git-colocated repository/);
+    assert.match(jsonOutput.textContent, /"command": "init"/);
+
+    // Switch to Agents family -> agent and undo must be unrun without run #1 leak
+    familyBtns[1].click();
+    assert.equal(statusPill.textContent, 'ready · not run');
+    assert.equal(jsonPill.textContent, 'ready');
+    assert.ok(!jsonPill.textContent.includes('run #1'), 'run #1 must not leak to agent');
+    assert.match(diffOutput.textContent, /Ready to run: \$ ord agent/);
+
+    byCmd('undo').click();
+    assert.equal(statusPill.textContent, 'ready · not run');
+    assert.equal(jsonPill.textContent, 'ready');
+    assert.ok(!jsonPill.textContent.includes('run #1'), 'run #1 must not leak to undo');
+    assert.match(diffOutput.textContent, /Ready to run: \$ ord undo/);
+
+    // Run undo -> reveals undo output while agent remains unrun
+    runCmdBtn.click();
+    assert.equal(statusPill.textContent, 'dry-run · 1 revert');
+    assert.match(diffOutput.textContent, /Selective undo plan for run 8f2a/);
+    assert.match(jsonOutput.textContent, /"command": "undo"/);
+
+    byCmd('agent').click();
+    assert.equal(statusPill.textContent, 'ready · not run', 'Unrun agent must remain in ready state after running undo');
+
+    // Switch back to History -> init preserves its executed output
+    familyBtns[0].click();
+    assert.equal(statusPill.textContent, 'clean · Git-colocated', 'Previously executed init must preserve output');
+    assert.match(jsonOutput.textContent, /"command": "init"/);
+
+    // Proofs family -> proof-warrant and proof-protect use --output, never --out
+    familyBtns[2].click();
+    for (const cmdName of ['proof-warrant', 'proof-protect']) {
+      const btn = byCmd(cmdName);
+      assert.ok(btn, `Missing command button for ${cmdName}`);
+      btn.click();
+      runCmdBtn.click();
+      assert.match(diffOutput.textContent, /--output\s+/, `${cmdName} fixture must print --output`);
+      assert.ok(!/--out\s+/.test(diffOutput.textContent), `${cmdName} fixture must not print --out`);
+      if (cmdName === 'proof-protect') {
+        assert.equal(jsonPill.textContent, 'no --json', 'proof-protect must display no --json pill');
+        assert.ok(!jsonPill.classList.contains('is-ok'), 'proof-protect pill must not have is-ok');
+        assert.match(jsonOutput.textContent, /Plain-text output only/, 'proof-protect must display plain-text notice');
+      } else {
+        assert.equal(jsonPill.textContent, 'ok: true', `${cmdName} must display ok: true pill`);
+        assert.ok(jsonPill.classList.contains('is-ok'), `${cmdName} pill must have is-ok`);
+      }
+    }
+    assert.match(byCmd('proof-warrant').dataset.note, /--output/, 'proof-warrant note must reference --output');
+  }
+}

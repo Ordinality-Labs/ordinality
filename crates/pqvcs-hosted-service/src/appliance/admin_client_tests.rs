@@ -1,11 +1,13 @@
+use std::io::Cursor;
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::admin_client::{
-    remote_export_audit, send_admin_json, validate_admin_request, RemoteAdminClientConfig,
+    read_framed_admin_response, remote_export_audit, send_admin_json, validate_admin_request,
+    AdminExchangeError, RemoteAdminClientConfig,
 };
 
 fn test_config(endpoint: &str, token: Option<&str>) -> RemoteAdminClientConfig {
@@ -181,4 +183,59 @@ fn send_admin_json_rejects_crlf_and_control_chars_before_connecting() {
         !saw_connection.load(Ordering::SeqCst),
         "rejected admin requests must not open a TCP connection"
     );
+}
+
+#[test]
+fn read_framed_admin_response_handles_content_length_chunked_and_connection_close() {
+    let ka_wire = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: keep-alive\r\n\r\n{\"status\":\"ok\"}";
+    let mut cursor = Cursor::new(&ka_wire[..]);
+    let (status, body, reusable) = read_framed_admin_response(
+        &mut cursor,
+        "GET",
+        Instant::now(),
+        Duration::from_secs(5),
+        1024,
+    )
+    .expect("keep-alive Content-Length response");
+    assert_eq!(status, 200);
+    assert_eq!(body, br#"{"status":"ok"}"#);
+    assert!(reusable);
+
+    let close_wire = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    let mut cursor = Cursor::new(&close_wire[..]);
+    let (status, body, reusable) = read_framed_admin_response(
+        &mut cursor,
+        "GET",
+        Instant::now(),
+        Duration::from_secs(5),
+        1024,
+    )
+    .expect("close response");
+    assert_eq!(status, 200);
+    assert_eq!(body, b"{}");
+    assert!(!reusable);
+
+    let chunked_wire = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n7\r\n{\"ok\": \r\n5\r\ntrue}\r\n0\r\nX-Trailer: done\r\n\r\n";
+    let mut cursor = Cursor::new(&chunked_wire[..]);
+    let (status, body, reusable) = read_framed_admin_response(
+        &mut cursor,
+        "GET",
+        Instant::now(),
+        Duration::from_secs(5),
+        1024,
+    )
+    .expect("chunked keep-alive response");
+    assert_eq!(status, 200);
+    assert_eq!(body, br#"{"ok": true}"#);
+    assert!(reusable);
+
+    let mut empty_cursor = Cursor::new(&b""[..]);
+    let err = read_framed_admin_response(
+        &mut empty_cursor,
+        "GET",
+        Instant::now(),
+        Duration::from_secs(5),
+        1024,
+    );
+    assert!(matches!(err, Err(AdminExchangeError::StalePooled(_))));
 }

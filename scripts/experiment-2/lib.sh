@@ -314,9 +314,9 @@ e2e_prepare_environment() {
     fi
     export ORD_GIT
     export GIT_EDITOR=true
+    export FILTER_BRANCH_SQUELCH_WARNING=1
     unset VISUAL EDITOR
-    unset PQVCS_KEY_DIR ORD_AGENT_RUN
-    unset ORD_AGENT_KEY
+    unset PQVCS_KEY_DIR ORD_AGENT_RUN ORD_AGENT_KEY
 }
 
 e2e_configure_repo_defaults() {
@@ -1193,14 +1193,15 @@ e2e_can_skip_fsck() {
 
 e2e_run_postchecks() {
     local row="$1" colocated="$2" plain="$3" category="$4" guide="$5" setup="${6:-}"
-    local code detail
+    local fc_code=0 fp_code=0 sync_code=0 status_code=0 verify_code=0 pid_fc pid_fp pid_os pid_ov
     if ! e2e_can_skip_fsck "$row" "$colocated" "$plain" "$category" "$setup"; then
-        code="$(e2e_run_capture "$colocated" "$row/fsck-colocated.out" "$row/fsck-colocated.err" git fsck --strict)"
-        [ "$code" = 0 ] || e2e_problem "git fsck --strict failed in the colocated repository: $(e2e_first_line "$row/fsck-colocated.err")"
-        code="$(e2e_run_capture "$plain" "$row/fsck-plain.out" "$row/fsck-plain.err" git fsck --strict)"
-        [ "$code" = 0 ] || e2e_problem "git fsck --strict failed in the plain repository: $(e2e_first_line "$row/fsck-plain.err")"
+        "$E2E_GIT_BIN" -C "$colocated" fsck --strict <"$E2E_NULL_INPUT" >"$row/fsck-colocated.out" 2>"$row/fsck-colocated.err" & pid_fc=$!
+        "$E2E_GIT_BIN" -C "$plain" fsck --strict <"$E2E_NULL_INPUT" >"$row/fsck-plain.out" 2>"$row/fsck-plain.err" & pid_fp=$!
+        wait "$pid_fc" || fc_code=$?
+        wait "$pid_fp" || fp_code=$?
+        [ "$fc_code" = 0 ] || e2e_problem "git fsck --strict failed in the colocated repository: $(e2e_first_line "$row/fsck-colocated.err")"
+        [ "$fp_code" = 0 ] || e2e_problem "git fsck --strict failed in the plain repository: $(e2e_first_line "$row/fsck-plain.err")"
     fi
-
     case "$category" in
         inspect|helper|service) return 0 ;;
     esac
@@ -1214,15 +1215,14 @@ e2e_run_postchecks() {
         return 0
     fi
 
-    code="$(e2e_run_capture "$colocated" "$row/ord-sync.out" "$row/ord-sync.err" "$E2E_ORD_BIN" git sync)"
-    if [ "$code" != 0 ]; then
-        detail="$(e2e_first_line "$row/ord-sync.err")"
-        e2e_problem "ord git sync failed after the scenario (import may be unavailable until task 6.1 lands): $detail"
-    fi
-    code="$(e2e_run_capture "$colocated" "$row/ord-status.out" "$row/ord-status.err" "$E2E_ORD_BIN" status)"
-    [ "$code" = 0 ] || e2e_problem "ord status failed after the scenario: $(e2e_first_line "$row/ord-status.err")"
-    code="$(e2e_run_capture "$colocated" "$row/ord-verify.out" "$row/ord-verify.err" "$E2E_ORD_BIN" verify)"
-    [ "$code" = 0 ] || e2e_problem "ord verify failed after the scenario: $(e2e_first_line "$row/ord-verify.err")"
+    (cd "$colocated" || exit 99; exec "$E2E_ORD_BIN" git sync) <"$E2E_NULL_INPUT" >"$row/ord-sync.out" 2>"$row/ord-sync.err" || sync_code=$?
+    [ "$sync_code" = 0 ] || e2e_problem "ord git sync failed after the scenario (import may be unavailable until task 6.1 lands): $(e2e_first_line "$row/ord-sync.err")"
+    (cd "$colocated" || exit 99; exec "$E2E_ORD_BIN" status) <"$E2E_NULL_INPUT" >"$row/ord-status.out" 2>"$row/ord-status.err" & pid_os=$!
+    (cd "$colocated" || exit 99; exec "$E2E_ORD_BIN" verify) <"$E2E_NULL_INPUT" >"$row/ord-verify.out" 2>"$row/ord-verify.err" & pid_ov=$!
+    wait "$pid_os" || status_code=$?
+    wait "$pid_ov" || verify_code=$?
+    [ "$status_code" = 0 ] || e2e_problem "ord status failed after the scenario: $(e2e_first_line "$row/ord-status.err")"
+    [ "$verify_code" = 0 ] || e2e_problem "ord verify failed after the scenario: $(e2e_first_line "$row/ord-verify.err")"
 }
 
 e2e_join_problems() {

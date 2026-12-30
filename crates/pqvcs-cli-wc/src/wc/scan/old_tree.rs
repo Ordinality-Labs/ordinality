@@ -9,7 +9,6 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::tree::tree_stats_from_sorted_leaf_paths;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, View};
-use pqvcs_kernel::store::ObjectStore;
 
 use crate::wc::state::{Entry, FlatEntries, WcRecords, WcState};
 use crate::wc::tree::TreeCache;
@@ -114,7 +113,7 @@ impl<'a> OldTree<'a> {
 /// mid-stack and remapping attached branch/tag tips.
 pub(super) fn store_changed_view(
     repo: &Repo,
-    scan_store: &dyn ObjectStore,
+    tree_cache: &mut TreeCache<'_>,
     view: &View,
     ws_rev: &ObjectId,
     old_rev: &Change,
@@ -123,7 +122,7 @@ pub(super) fn store_changed_view(
 ) -> Result<super::replay::StoredChangedView, CliError> {
     super::replay::store_changed_view_with_replay(
         repo,
-        scan_store,
+        tree_cache,
         view,
         ws_rev,
         old_rev,

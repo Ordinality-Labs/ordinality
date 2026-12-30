@@ -6,16 +6,18 @@
 > opt-in self-hosted single-tenant governance appliance is packaged separately
 > in [`deploy/appliance/README.md`](../deploy/appliance/README.md) for use with
 > `--features hosted-client` builds. File formats are drafts and are not frozen,
-> Git author and committer identities are unverified claims, and no FIPS
-> validation, CNSA 2.0 compliance, hardware-backed keys, or cryptographic
+> Git author and committer identities are unverified claims, neither the default
+> composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0
+> compliant, and no FIPS validation, hardware-backed keys, or cryptographic
 > certification is offered.
 
 This hub organizes Ordinality's public user guides, draft format specifications,
 interactive workflow prototypes, and archived engineering directories by topic.
 Visit the [project website](https://ordinality.dev/) for the product overview
 and platform quickstart, browse the
-[hosted searchable documentation](https://ordinality-labs.github.io/ordinality/)
-or [interactive browser walkthrough](https://ordinality-labs.github.io/ordinality/prototypes/),
+[in-repo documentation index](SUMMARY.md) or
+[interactive workflow prototypes](prototypes/README.md) (offline browser
+walkthrough via `python3 -m http.server 8765 --directory docs/prototypes`),
 or start with the [repository overview](../README.md) for installation,
 quickstart commands, and preview limitations.
 
@@ -64,6 +66,10 @@ quickstart commands, and preview limitations.
   source-available composite GitHub Action for verifying `.ocp` proof bundles
   offline with `ord proof verify` (starter workflow:
   [`examples/ci/verify-proofs.yml`](../examples/ci/verify-proofs.yml)).
+- [GitHub Action: `verify-provenance`](../actions/verify-provenance/README.md) —
+  source-available composite GitHub Action for verifying signed-history
+  provenance offline with `ord provenance` (starter workflow:
+  [`examples/ci/verify-provenance.yml`](../examples/ci/verify-provenance.yml)).
 - [Five-minute proof demo guide](guides/five-minute-demo.md) —
   automated demo walkthrough, offline verification steps, and archive options.
 - [Interactive TUI (`ord-tui`)](../sidecars/ord-tui/README.md) —
@@ -93,12 +99,12 @@ never use them for real signatures).
 
 ## Interactive workflow prototypes
 
-- [Hosted interactive walkthrough](https://ordinality-labs.github.io/ordinality/prototypes/) —
-  browser-based static walkthrough served alongside this documentation site
-  under `/prototypes/`.
 - [Web and core workflow prototypes](prototypes/README.md) — static local HTML
   prototypes illustrating the action log, conflict resolver, offline proof
-  inspector, and Git bridge views.
+  inspector, and Git bridge views. Launch offline from
+  [`docs/prototypes/index.html`](prototypes/index.html) with
+  `python3 -m http.server 8765 --directory docs/prototypes` (zero external
+  requests, no backend or daemon).
 
 ## Archived engineering milestone folders
 

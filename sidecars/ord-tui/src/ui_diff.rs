@@ -3,11 +3,14 @@
 //! All untrusted patch lines are sanitized with [`sanitize_code_line`] before
 //! tokenization, span slicing, or widget construction.
 
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
+use ratatui::Frame;
 
 use crate::sanitize::sanitize_code_line;
+use crate::ui::{clamp_scroll_offset, pane_block, render_vertical_scrollbar};
 
 /// Formats the active wrap or horizontal-scroll indicator for diff/blame pane titles.
 pub(crate) fn code_view_mode_indicator(wrap_code: bool, hscroll: u16) -> String {
@@ -34,6 +37,29 @@ pub(crate) fn build_code_paragraph<'a>(
     } else {
         paragraph.scroll((vscroll, hscroll))
     }
+}
+
+/// Renders a scrollable code pane with clamped vertical scroll and a vertical scrollbar.
+pub(crate) fn render_code_pane<'a>(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: impl Into<Line<'a>>,
+    lines: Vec<Line<'a>>,
+    scroll: (u16, u16),
+    wrap_code: bool,
+    focused: bool,
+) {
+    let content_len = lines.len();
+    let vscroll = clamp_scroll_offset(scroll.0, content_len, area);
+    let widget = build_code_paragraph(
+        lines,
+        pane_block(title, focused),
+        vscroll,
+        scroll.1,
+        wrap_code,
+    );
+    frame.render_widget(widget, area);
+    render_vertical_scrollbar(frame, area, content_len, vscroll, focused);
 }
 
 /// Maximum number of lines on either side of a paired `-`/`+` run eligible for
