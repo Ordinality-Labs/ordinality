@@ -341,5 +341,4 @@ fn replay_descendant(
 }
 
 #[cfg(test)]
-#[path = "replay_tests.rs"]
 mod tests;

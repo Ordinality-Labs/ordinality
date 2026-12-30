@@ -307,5 +307,4 @@ pub(crate) fn refuse_branch_checked_out_elsewhere(
 }
 
 #[cfg(test)]
-#[path = "edit_tests.rs"]
 mod tests;
