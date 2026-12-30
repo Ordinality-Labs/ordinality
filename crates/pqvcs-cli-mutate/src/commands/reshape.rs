@@ -615,7 +615,7 @@ fn emit_reshape_json(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{ReshapeSummary, Style};
     use crate::term::strip_ansi;
 
     fn assert_parity(summary: &ReshapeSummary, expected_plain: &str) {

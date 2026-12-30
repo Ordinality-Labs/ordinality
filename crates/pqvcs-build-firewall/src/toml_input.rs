@@ -241,7 +241,7 @@ pub(crate) fn inline_value<'a>(table: &'a str, wanted: &str) -> Option<&'a str> 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{parse_string, parse_string_array, strip_comment};
 
     #[test]
     fn strings_and_arrays_parse_the_policy_subset() {
