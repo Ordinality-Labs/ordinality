@@ -35,7 +35,7 @@
     "crates/pqvcs-cli-engine/src/commands/integrate.rs": 826,
     "crates/pqvcs-cli-engine/src/revset.rs": 1858,
     "crates/pqvcs-cli-engine/src/revset/stream.rs": 997,
-    "crates/pqvcs-cli-git/src/git/attributes.rs": 973,
+    "crates/pqvcs-cli-git/src/git/attributes.rs": 966,
     "crates/pqvcs-cli-git/src/git/binary.rs": 979,
     "crates/pqvcs-cli-git/src/git/config.rs": 892,
     "crates/pqvcs-cli-git/src/git/convert/workers.rs": 922,
