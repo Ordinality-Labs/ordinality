@@ -29,7 +29,7 @@ class CompatibilityManifestPositiveTests(unittest.TestCase):
     def test_inventory_counts_and_boundary_are_explicit(self) -> None:
         self.assertEqual(96, len(self.manifest["inputPins"]))
         self.assertEqual(37, len(self.manifest["oraclePins"]))
-        self.assertEqual(103, len(self.manifest["tagInventory"]["entries"]))
+        self.assertEqual(110, len(self.manifest["tagInventory"]["entries"]))
         self.assertEqual(76, self.manifest["corpora"]["wireVectors"]["objectCount"])
         self.assertEqual(47, self.manifest["corpora"]["wireVectors"]["caseCount"])
         self.assertEqual(28, self.manifest["corpora"]["rosterTransitionVectors"]["caseCount"])
@@ -130,6 +130,21 @@ class CompatibilityManifestNegativeTests(unittest.TestCase):
         manifest = self.mutated()
         manifest["tagInventory"]["entries"] = manifest["tagInventory"]["entries"][1:]
         self.assert_manifest_error(manifest, "tag inventory")
+
+    def test_refuses_untracked_active_kernel_tag(self) -> None:
+        manifest = self.mutated()
+        entry = next(row for row in manifest["tagInventory"]["entries"] if row["wireTag"] == "pqvcs/tag/v1")
+        entry["wireTag"] = "pqvcs/untracked-placeholder/v1"
+        self.assert_manifest_error(manifest, "active kernel DomainTag::ALL entry missing")
+
+    def test_refuses_disabled_active_kernel_tag(self) -> None:
+        manifest = self.mutated()
+        entry = next(row for row in manifest["tagInventory"]["entries"] if row["wireTag"] == "pqvcs/tag/v1")
+        entry["status"] = "disabled-reserved-refused"
+        entry["readReplay"] = "disabled"
+        manifest["tagInventory"]["statusCounts"]["enabled-local"] -= 1
+        manifest["tagInventory"]["statusCounts"]["disabled-reserved-refused"] += 1
+        self.assert_manifest_error(manifest, "active kernel DomainTag::ALL entry cannot be disabled/refused")
 
     def test_refuses_package_limit_rewrite(self) -> None:
         manifest = self.mutated()

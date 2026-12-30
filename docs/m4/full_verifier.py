@@ -40,7 +40,6 @@ EXIT_UNVERIFIED = 7
 
 REPLAY_FAMILIES = ("prefix", "identity", "merge", "redaction")
 RESERVED_TYPE_NAMES = (
-    "tag/v1",
     "coauthorattestation/v1",
     "deppointer/v1",
     "logfreeze/v1",

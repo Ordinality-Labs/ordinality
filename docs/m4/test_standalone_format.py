@@ -52,7 +52,7 @@ class StandaloneFormatPositiveTests(unittest.TestCase):
         self.assertIn("crates/pqvcs-server-hosted-lifecycle/src/artifact_warm.rs", prerequisite_paths)
         self.assertTrue(all(len(row["sha256"]) == 64 for row in manifest["prerequisites"]["sources"]))
         self.assertEqual(manifest["proofSectionCount"], 12)
-        self.assertEqual(manifest["independentFixtureCaseCount"], 144)
+        self.assertEqual(manifest["independentFixtureCaseCount"], 143)
         self.assertEqual(len(manifest["publicationDigest"]), 64)
 
     def test_build_is_deterministic_and_platform_neutral(self) -> None:
@@ -123,10 +123,10 @@ class StandaloneFormatPositiveTests(unittest.TestCase):
         wire_hash = sf.sha256((REPO / sf.WIRE_JSON).read_bytes())
         summary = sf.fixture_summary(fixture_bytes, wire_hash)
         sf.validate_fixture_summary(summary)
-        self.assertEqual(summary["caseCount"], 144)
+        self.assertEqual(summary["caseCount"], 143)
         self.assertEqual(summary["decodePositiveRecordTypeCount"], 35)
         self.assertEqual(summary["familyCounts"]["decode-negative"], 72)
-        self.assertEqual(summary["fixtureManifest"]["sha256"], "d55b1425359af6bea50dbd0ea0fc0055a745ea4582858b484cde20c4aab28e26")
+        self.assertEqual(summary["fixtureManifest"]["sha256"], "a361563a5fbed1f486fcbb288940c1cb4ff878b89be785dd2c1547f05bcd0234")
         problems = full_verifier.conformance_problems(load_manifest(), wire_hash)
         self.assertEqual(problems, ())
 

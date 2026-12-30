@@ -2433,28 +2433,6 @@
       "sha384": "1ae3a573b1e758d99a32c3dde10b5fd40ac6d78208551545407a483bd0b95d0593e6c67c0161969bc24e1015f32bccfd"
     },
     {
-      "byteLength": 13,
-      "bytesHex": "70717663732f7461672f763100",
-      "expect": {
-        "error": "UnknownRecord",
-        "field": "tag",
-        "offset": 0,
-        "status": "rejected"
-      },
-      "family": "reserved-refusal",
-      "id": "refusal/tag/v1",
-      "input": {
-        "name": "tag/v1",
-        "seed": "m4-df09-structural-v1"
-      },
-      "mutation": {
-        "description": "exact registered-but-inactive or unallocated wire name",
-        "kind": "reserved-or-unallocated-name"
-      },
-      "recordType": "tag/v1",
-      "sha384": "b4e12177ad64b7701f408331c0e33e056831d6af88876a934dd1cab90cf4db25c971cc29e12232e26373cb08f1941cba"
-    },
-    {
       "byteLength": 29,
       "bytesHex": "70717663732f636f617574686f726174746573746174696f6e2f763100",
       "expect": {
@@ -4113,10 +4091,6 @@
         "description": "exact registered-but-inactive or unallocated wire name",
         "kind": "reserved-or-unallocated-name"
       },
-      "refusal/tag/v1": {
-        "description": "exact registered-but-inactive or unallocated wire name",
-        "kind": "reserved-or-unallocated-name"
-      },
       "refusal/workattempt/v1": {
         "description": "exact registered-but-inactive or unallocated wire name",
         "kind": "reserved-or-unallocated-name"
@@ -4154,7 +4128,6 @@
       }
     },
     "reservedNames": [
-      "tag/v1",
       "coauthorattestation/v1",
       "deppointer/v1",
       "logfreeze/v1",
@@ -4558,7 +4531,6 @@
       "refusal/namespace-event": "8852401f0aa38e58070c18e1aa46dbe9e27df71b5d16a403577a1227f99b9cd0fcc4d6e86d6fcf9690a04ea8c813285c",
       "refusal/review-comments": "de84f2ba31291b24f02f4f25ff5edebb767c86eb08f4b6f255be79275fa741e45f237c82b323f0cec64e8f55ae692531",
       "refusal/segmentgenesis/v1": "ba3d47d9730004d76ccbd3037ca03f9c27feaa894402b86f785f70428c5df4fc5b12814f58c104f53b5432e9e52603e7",
-      "refusal/tag/v1": "ae4f4ba59ce62a78b5029cdcafc4c367c21352e03a31de434b70619883b60338166ef84ccc54aa6fc467b1b55f1755dd",
       "refusal/workattempt/v1": "c774f7359150358f4ebebe44655c6e5d66719fcfa569d901a1228da07a79c1c7b1093e24910791bbc9451b8d145dd03b",
       "refusal/workcheckpoint/v1": "4ec3428e37013141631549691241115b8e290a06a93c15ced06cd4398c0e4e3ac5acbe46dd6d72caca9789fa6123d63d",
       "refusal/workspace/v1": "7a16e91a8c4e67640f66a5dddd8411c20d84aeef052dda66429a7beb8e653a2083cc041940eb147a47ddee487a8cf2f0",
@@ -4566,7 +4538,7 @@
       "signed-positive/identity-v2-enrollment": "e908f864881a99948db7cc94ab1eaaf5cdb7987290f9adf00c7a037e1532f11105408bd8aea24ee2223729a4f2ca0e3b"
     },
     "wireTableSchema": "m4-approved-wire-table/v1",
-    "wireTableSha256": "10ec746cb187c5b07c4ced33cd28521c0423b569ba13e4929d06d00b0a5ef549"
+    "wireTableSha256": "b9422c61d3af3ee6fe63d53abe75300caeb4e02896b7c450d03090d8a306c388"
   },
   "generator": {
     "implementation": "independent Python; no production Rust parser, encoder or replay code",
