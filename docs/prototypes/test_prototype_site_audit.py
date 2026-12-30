@@ -173,6 +173,34 @@ class PrototypeSiteAuditTest(unittest.TestCase):
             self.assertEqual(pa.main(["--site-only"]), 1)
             self.assertEqual(pa.main(["--site-only", "--json"]), 1)
 
+    def test_core_suite_audit_requires_action_log_mobile_grid_collapse(self) -> None:
+        from docs.prototypes.prototype_audit import (
+            APP_SCRIPT_FILES,
+            audit_core_suite_structure,
+            read_prototype_sources,
+        )
+
+        html_text = (PROTOTYPE_DIR / "index.html").read_text(encoding="utf-8")
+        app_js_text = read_prototype_sources(APP_SCRIPT_FILES)
+        valid_css = """
+        .sr-only {}
+        .skip-link {}
+        .skip-link:focus {}
+        .skip-link:focus-visible {}
+        @media (max-width: 960px) {
+          .workbench-grid,
+          .al-workbench-grid {
+            grid-template-columns: minmax(0, 1fr);
+          }
+        }
+        """
+        self.assertEqual(audit_core_suite_structure(html_text, app_js_text, valid_css), [])
+
+        missing_al_css = valid_css.replace(".al-workbench-grid", ".log-grid")
+        errors = audit_core_suite_structure(html_text, app_js_text, missing_al_css)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(".al-workbench-grid", errors[0])
+
 
 if __name__ == "__main__":
     unittest.main()

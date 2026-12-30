@@ -62,7 +62,7 @@ impl App {
         }
     }
 
-    fn take_modal_read_if_latest(&mut self, id: RequestId) -> bool {
+    pub(crate) fn take_modal_read_if_latest(&mut self, id: RequestId) -> bool {
         if self.latest_modal_read_req != Some(id) {
             return false;
         }
@@ -71,7 +71,7 @@ impl App {
         true
     }
 
-    fn take_write_mutation_if_active(&mut self, id: RequestId) -> bool {
+    pub(crate) fn take_write_mutation_if_active(&mut self, id: RequestId) -> bool {
         if self.active_write_mutation != Some(id) {
             return false;
         }
