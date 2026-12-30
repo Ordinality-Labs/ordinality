@@ -646,5 +646,9 @@ pub(in crate::cli) fn assert_prerendered_top_level_help_parity() {
             text.contains("ord-tui"),
             "expected top-level help to mention `ord-tui`"
         );
+        assert!(
+            text.contains("ord-mcp"),
+            "expected top-level help to mention `ord-mcp`"
+        );
     }
 }

@@ -18,6 +18,11 @@ class Ordinality < Formula
         url "https://github.com/__REPO__/releases/download/__TAG__/ord-tui-__TAG__-x86_64-apple-darwin.tar.gz"
         sha256 "__TUI_MACOS_X64_SHA256__"
       end
+
+      resource "ord-mcp" do
+        url "https://github.com/__REPO__/releases/download/__TAG__/ord-mcp-__TAG__-x86_64-apple-darwin.tar.gz"
+        sha256 "__MCP_MACOS_X64_SHA256__"
+      end
     end
 
     on_arm do
@@ -32,6 +37,11 @@ class Ordinality < Formula
       resource "ord-tui" do
         url "https://github.com/__REPO__/releases/download/__TAG__/ord-tui-__TAG__-aarch64-apple-darwin.tar.gz"
         sha256 "__TUI_MACOS_ARM64_SHA256__"
+      end
+
+      resource "ord-mcp" do
+        url "https://github.com/__REPO__/releases/download/__TAG__/ord-mcp-__TAG__-aarch64-apple-darwin.tar.gz"
+        sha256 "__MCP_MACOS_ARM64_SHA256__"
       end
     end
   end
@@ -50,6 +60,11 @@ class Ordinality < Formula
         url "https://github.com/__REPO__/releases/download/__TAG__/ord-tui-__TAG__-x86_64-unknown-linux-gnu.tar.gz"
         sha256 "__TUI_LINUX_X64_SHA256__"
       end
+
+      resource "ord-mcp" do
+        url "https://github.com/__REPO__/releases/download/__TAG__/ord-mcp-__TAG__-x86_64-unknown-linux-gnu.tar.gz"
+        sha256 "__MCP_LINUX_X64_SHA256__"
+      end
     end
 
     on_arm do
@@ -64,6 +79,11 @@ class Ordinality < Formula
       resource "ord-tui" do
         url "https://github.com/__REPO__/releases/download/__TAG__/ord-tui-__TAG__-aarch64-unknown-linux-gnu.tar.gz"
         sha256 "__TUI_LINUX_ARM64_SHA256__"
+      end
+
+      resource "ord-mcp" do
+        url "https://github.com/__REPO__/releases/download/__TAG__/ord-mcp-__TAG__-aarch64-unknown-linux-gnu.tar.gz"
+        sha256 "__MCP_LINUX_ARM64_SHA256__"
       end
     end
   end
@@ -97,6 +117,10 @@ class Ordinality < Formula
     resource("ord-tui").stage do
       bin.install "ord-tui"
     end
+
+    resource("ord-mcp").stage do
+      bin.install "ord-mcp"
+    end
   end
 
   test do
@@ -107,5 +131,9 @@ class Ordinality < Formula
     tui_output = shell_output("#{bin}/ord-tui --version --json")
     assert_match '"product":"ord-tui"', tui_output
     assert_match '"ok":true', tui_output
+    mcp_output = shell_output("#{bin}/ord-mcp --version --json")
+    assert_match '"schema":"ordinality.mcp.v1"', mcp_output
+    assert_match '"product":"ord-mcp"', mcp_output
+    assert_match '"ok":true', mcp_output
   end
 end

@@ -8,11 +8,13 @@ use std::thread::{self, JoinHandle};
 use serde_json::{json, Value};
 
 use crate::client::{ClientError, OrdClient, ProcessHandle};
+use crate::prompts::{self, PromptError};
 use crate::protocol::{
-    negotiate_protocol_version, IncomingMessage, JsonRpcResponse, RequestId, ToolCallResult,
-    INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND,
-    PARSE_ERROR,
+    negotiate_protocol_version, IncomingMessage, JsonRpcResponse, ReadResourceResult, RequestId,
+    ResourceContent, ToolCallResult, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST,
+    JSONRPC_VERSION, METHOD_NOT_FOUND, PARSE_ERROR,
 };
+use crate::resources;
 use crate::tools::{build_ord_args, catalog, ToolArgsError};
 
 /// Stateful MCP JSON-RPC 2.0 server backed by an [`OrdClient`].
@@ -100,6 +102,13 @@ impl McpServer {
                             "capabilities": {
                                 "tools": {
                                     "listChanged": false
+                                },
+                                "resources": {
+                                    "subscribe": false,
+                                    "listChanged": false
+                                },
+                                "prompts": {
+                                    "listChanged": false
                                 }
                             },
                             "serverInfo": {
@@ -138,6 +147,34 @@ impl McpServer {
                     }
                     // Reap completed worker thread handles opportunistically.
                     workers.retain(|w| !w.is_finished());
+                }
+                "resources/list" => {
+                    if let Some(id) = msg.id {
+                        let result = json!({ "resources": resources::catalog() });
+                        write_response(&writer, &JsonRpcResponse::ok(id, result))?;
+                    }
+                }
+                "resources/read" => {
+                    let Some(id) = msg.id else {
+                        continue;
+                    };
+                    if let Some(worker) =
+                        self.dispatch_resource_read(id, msg.params.as_ref(), &active, &writer)?
+                    {
+                        workers.push(worker);
+                    }
+                    workers.retain(|w| !w.is_finished());
+                }
+                "prompts/list" => {
+                    if let Some(id) = msg.id {
+                        let result = json!({ "prompts": prompts::catalog() });
+                        write_response(&writer, &JsonRpcResponse::ok(id, result))?;
+                    }
+                }
+                "prompts/get" => {
+                    if let Some(id) = msg.id {
+                        self.handle_prompt_get(id, msg.params.as_ref(), &writer)?;
+                    }
                 }
                 other => {
                     if let Some(id) = msg.id {
@@ -256,6 +293,150 @@ impl McpServer {
         });
 
         Ok(Some(worker))
+    }
+
+    fn dispatch_resource_read<W>(
+        &self,
+        id: RequestId,
+        params: Option<&Value>,
+        active: &Arc<Mutex<HashMap<RequestId, Arc<ProcessHandle>>>>,
+        writer: &Arc<Mutex<W>>,
+    ) -> io::Result<Option<JoinHandle<()>>>
+    where
+        W: Write + Send + 'static,
+    {
+        let Some(params_obj) = params.and_then(Value::as_object) else {
+            let resp = JsonRpcResponse::err(
+                Some(id),
+                INVALID_PARAMS,
+                "resources/read requires a JSON object `params`",
+            );
+            write_response(writer, &resp)?;
+            return Ok(None);
+        };
+
+        let Some(uri) = params_obj.get("uri").and_then(Value::as_str) else {
+            let resp = JsonRpcResponse::err(
+                Some(id),
+                INVALID_PARAMS,
+                "resources/read requires string `params.uri`",
+            );
+            write_response(writer, &resp)?;
+            return Ok(None);
+        };
+
+        let Some(ord_args) = resources::resolve_uri_args(uri) else {
+            let resp = JsonRpcResponse::err(
+                Some(id),
+                INVALID_PARAMS,
+                format!("unknown resource URI `{uri}`"),
+            );
+            write_response(writer, &resp)?;
+            return Ok(None);
+        };
+
+        let handle = ProcessHandle::new();
+        {
+            let mut guard = active.lock().unwrap_or_else(|e| e.into_inner());
+            guard.insert(id.clone(), Arc::clone(&handle));
+        }
+
+        let client = self.client.clone();
+        let active_ref = Arc::clone(active);
+        let writer_ref = Arc::clone(writer);
+        let uri_owned = uri.to_owned();
+
+        let worker = thread::spawn(move || {
+            let outcome = client.call_json_cancellable(&ord_args, &handle);
+
+            {
+                let mut guard = active_ref.lock().unwrap_or_else(|e| e.into_inner());
+                guard.remove(&id);
+            }
+
+            if handle.is_cancelled() || matches!(outcome, Err(ClientError::Cancelled { .. })) {
+                return;
+            }
+
+            let resp = match outcome {
+                Ok(success) => {
+                    let text = serde_json::to_string(&success).unwrap_or_else(|_| "{}".to_owned());
+                    let payload = ReadResourceResult {
+                        contents: vec![ResourceContent {
+                            uri: uri_owned,
+                            mime_type: resources::JSON_MIME_TYPE.to_owned(),
+                            text,
+                        }],
+                    };
+                    match serde_json::to_value(&payload) {
+                        Ok(val) => JsonRpcResponse::ok(id, val),
+                        Err(err) => JsonRpcResponse::err(
+                            Some(id),
+                            INTERNAL_ERROR,
+                            format!("failed to serialize resource result: {err}"),
+                        ),
+                    }
+                }
+                Err(err) => JsonRpcResponse::err(
+                    Some(id),
+                    INTERNAL_ERROR,
+                    format!("{}: {}", err.kind(), err.message()),
+                ),
+            };
+            if let Err(err) = write_response(&writer_ref, &resp) {
+                eprintln!("ord-mcp: failed to write response: {err}");
+            }
+        });
+
+        Ok(Some(worker))
+    }
+
+    fn handle_prompt_get<W>(
+        &self,
+        id: RequestId,
+        params: Option<&Value>,
+        writer: &Arc<Mutex<W>>,
+    ) -> io::Result<()>
+    where
+        W: Write,
+    {
+        let Some(params_obj) = params.and_then(Value::as_object) else {
+            let resp = JsonRpcResponse::err(
+                Some(id),
+                INVALID_PARAMS,
+                "prompts/get requires a JSON object `params`",
+            );
+            return write_response(writer, &resp);
+        };
+
+        let Some(name) = params_obj.get("name").and_then(Value::as_str) else {
+            let resp = JsonRpcResponse::err(
+                Some(id),
+                INVALID_PARAMS,
+                "prompts/get requires string `params.name`",
+            );
+            return write_response(writer, &resp);
+        };
+
+        let resp = match prompts::get_prompt(name, params_obj.get("arguments")) {
+            Ok(result) => match serde_json::to_value(&result) {
+                Ok(val) => JsonRpcResponse::ok(id, val),
+                Err(err) => JsonRpcResponse::err(
+                    Some(id),
+                    INTERNAL_ERROR,
+                    format!("failed to serialize prompt result: {err}"),
+                ),
+            },
+            Err(PromptError::UnknownPrompt(unknown)) => JsonRpcResponse::err(
+                Some(id),
+                INVALID_PARAMS,
+                format!("unknown prompt `{unknown}`"),
+            ),
+            Err(PromptError::InvalidParams(detail)) => {
+                JsonRpcResponse::err(Some(id), INVALID_PARAMS, detail)
+            }
+        };
+        write_response(writer, &resp)
     }
 }
 
