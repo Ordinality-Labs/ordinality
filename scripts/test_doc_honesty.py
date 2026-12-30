@@ -60,10 +60,12 @@ class DocHonestyRepositoryTests(unittest.TestCase):
         for rel in (
             "README.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md", "CLAUDE.md", "SUPPORT.md",
             "LICENSE-COMMERCIAL",
+            "docs/index.md", "docs/README.md", "docs/SUMMARY.md",
             "docs/format-spec/03-keys-and-signatures.md",
             "docs/onramp/README.md", "docs/guides/agent-workflows.md", "docs/guides/five-minute-demo.md",
             "docs/guides/integration-and-conflicts.md", "docs/guides/proofs-and-hosted.md",
             "docs/prototypes/README.md", "actions/sign/README.md", "actions/verify-proof/README.md",
+            "actions/verify-provenance/README.md",
             "deploy/appliance/README.md", "infra/pulumi/README.md", "sidecars/sentry-telemetry/README.md",
             "site/README.md",
         ):
@@ -79,9 +81,8 @@ class DocHonestyRepositoryTests(unittest.TestCase):
         self.assertIn(BUG_REPORT_TEMPLATE_REL_PATH, iter_issue_template_files(REPO))
         rust_files = iter_rust_cli_files(REPO)
         for rel in (
-            "crates/pqvcs-sign/src/cli/mod.rs",
-            "crates/pqvcs-sign/src/keys.rs",
-            "crates/pqvcs-sign/src/oidc.rs",
+            "crates/pqvcs-sign/src/cli/mod.rs", "crates/pqvcs-sign/src/keys.rs", "crates/pqvcs-sign/src/oidc.rs",
+            "crates/pqvcs-cli/src/cli.rs", "crates/pqvcs-cli-hosted/src/hosted.rs",
         ):
             self.assertIn(Path(rel), rust_files)
         violations = scan_repository(REPO)
@@ -760,25 +761,15 @@ class DocHonestySyntheticTests(unittest.TestCase):
 
     def test_prefilter_matches_unfiltered_scan_across_repo_and_synthetic_inputs(self) -> None:
         sample_files = (
-            Path("README.md"),
-            Path("CONTRIBUTING.md"),
-            Path("SECURITY.md"),
-            Path("docs/README.md"),
-            Path("docs/onramp/README.md"),
-            Path("docs/guides/proofs-and-hosted.md"),
-            Path("actions/sign/README.md"),
-            Path("actions/verify-proof/README.md"),
-            BUG_REPORT_TEMPLATE_REL_PATH,
+            Path("README.md"), Path("CONTRIBUTING.md"), Path("SECURITY.md"), Path("docs/README.md"),
+            Path("docs/onramp/README.md"), Path("docs/guides/proofs-and-hosted.md"),
+            Path("actions/sign/README.md"), Path("actions/verify-proof/README.md"), BUG_REPORT_TEMPLATE_REL_PATH,
         )
         macos_ci_manual = repo_macos_ci_is_manual_only(REPO)
         for rel in sample_files:
             text = (REPO / rel).read_text(encoding="utf-8")
-            with_pf = scan_markdown_text(
-                rel.as_posix(), text, macos_ci_manual_only=macos_ci_manual, _use_prefilter=True
-            )
-            without_pf = scan_markdown_text(
-                rel.as_posix(), text, macos_ci_manual_only=macos_ci_manual, _use_prefilter=False
-            )
+            with_pf = scan_markdown_text(rel.as_posix(), text, macos_ci_manual_only=macos_ci_manual, _use_prefilter=True)
+            without_pf = scan_markdown_text(rel.as_posix(), text, macos_ci_manual_only=macos_ci_manual, _use_prefilter=False)
             self.assertEqual(with_pf, without_pf, f"Prefilter mismatch on {rel}")
 
         synthetic_cases = [
@@ -787,11 +778,7 @@ class DocHonestySyntheticTests(unittest.TestCase):
             ("README.md", "Install via Homebrew on Intel macOS.\n"),
             ("README.md", "Supports native HSMs via PKCS#11 drivers.\n"),
             ("README.md", "CI tests on Linux and macOS.\n"),
-            (
-                "README.md",
-                "## Non-goals\n\nHardware-backed keys via HSM are not supported.\n\n"
-                "## Features\n\nSupports native HSMs via PKCS#11 drivers.\n",
-            ),
+            ("README.md", "## Non-goals\n\nHardware-backed keys via HSM are not supported.\n\n## Features\n\nSupports native HSMs via PKCS#11 drivers.\n"),
             ("docs/README.md", "See LockMode::Exclusive and demand-test-kit.md.\n"),
             ("CONTRIBUTING.md", "Plain prose with no trigger keywords at all.\n"),
         ]
@@ -804,20 +791,13 @@ class DocHonestySyntheticTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for rel in (
-                "README.md",
-                "CONTRIBUTING.md",
-                "docs/README.md",
-                "docs/format-spec/01-test.md",
-                ".github/workflows/check.yml",
-                ".github/workflows/release.yml",
-                ".github/workflows/preview-release.yml",
+                "README.md", "CONTRIBUTING.md", "docs/README.md", "docs/format-spec/01-test.md",
+                ".github/workflows/check.yml", ".github/workflows/release.yml", ".github/workflows/preview-release.yml",
             ):
-                p = root / rel
-                p.parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / ".github/workflows/check.yml").write_text("jobs:\n  linux:\n    runs-on: ubuntu-latest\n", encoding="utf-8")
             (root / ".github/workflows/release.yml").write_text("target: x86_64-unknown-linux-gnu\n", encoding="utf-8")
             (root / ".github/workflows/preview-release.yml").write_text("target: x86_64-unknown-linux-gnu\n", encoding="utf-8")
-            # Untouched file has a deliberate violation; changed-file scan of clean file must ignore it.
             (root / "README.md").write_text("The strict profile is CNSA 2.0 compliant.\n", encoding="utf-8")
             (root / "CONTRIBUTING.md").write_text("# Contributing\n\nClean guide.\n", encoding="utf-8")
             (root / "docs/README.md").write_text("# Docs\n\nInternal `LockMode::Exclusive` leak.\n", encoding="utf-8")
@@ -826,24 +806,17 @@ class DocHonestySyntheticTests(unittest.TestCase):
             self.assertEqual(scan_paths(root, ["CONTRIBUTING.md", "deleted/file.md"]), [])
             self.assertTrue(any("CNSA 2.0" in v for v in scan_paths(root, ["README.md"])))
             self.assertTrue(any("LockMode::" in v for v in scan_paths(root, ["docs/README.md"])))
-            self.assertTrue(
-                any("crates/does-not-exist/src/lib.rs" in v for v in scan_paths(root, ["docs/format-spec/01-test.md"]))
-            )
+            self.assertTrue(any("crates/does-not-exist/src/lib.rs" in v for v in scan_paths(root, ["docs/format-spec/01-test.md"])))
 
             ok_proc = subprocess.run(
                 [sys.executable, str(REPO / "scripts" / "doc_honesty_scanner.py"), "--repo-root", str(root), "--paths-stdin"],
-                input="CONTRIBUTING.md\n",
-                text=True,
-                capture_output=True,
-                check=False,
+                input="CONTRIBUTING.md\n", text=True, capture_output=True, check=False,
             )
             self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
 
             bad_proc = subprocess.run(
                 [sys.executable, str(REPO / "scripts" / "doc_honesty_scanner.py"), "--repo-root", str(root), "README.md"],
-                text=True,
-                capture_output=True,
-                check=False,
+                text=True, capture_output=True, check=False,
             )
             self.assertNotEqual(bad_proc.returncode, 0)
             self.assertIn("CNSA 2.0", bad_proc.stderr)
@@ -941,50 +914,72 @@ class DocHonestySyntheticTests(unittest.TestCase):
 
     def test_site_and_prototype_html_scanning_cnsa_negation_and_direct_invocation(self) -> None:
         good_cnsa = (
-            "Neither the default composite profile (ML-DSA-87 + ECDSA P-384) "
-            "nor the strict ML-DSA-87 profile is CNSA 2.0 compliant, "
+            "Neither the default composite profile (ML-DSA-87 + ECDSA P-384) nor the strict ML-DSA-87 profile is CNSA 2.0 compliant, "
             "and no FIPS-validated build or cryptographic certification is offered.\n"
         )
         self.assertEqual(scan_markdown_text("site/docs.html", good_cnsa), [])
         self.assertEqual(len(scan_markdown_text("site/docs.html", "The strict profile is CNSA 2.0 compliant.\n")), 1)
-
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for rel_dir in ("site", "docs/prototypes", ".github/workflows", "packaging/homebrew"):
                 (root / rel_dir).mkdir(parents=True)
-            (root / ".github/workflows/release.yml").write_text(
-                "target: x86_64-apple-darwin\n", encoding="utf-8"
-            )
+            (root / ".github/workflows/release.yml").write_text("target: x86_64-apple-darwin\n", encoding="utf-8")
             (root / "packaging/homebrew/ordinality.rb.tmpl").write_text("# formula\n", encoding="utf-8")
-            (root / "site/status.html").write_text(
-                "<p>Ordinality is CNSA 2.0 compliant and has no prebuilt binaries.</p>\n", encoding="utf-8"
-            )
-            (root / "docs/prototypes/HowItWorks.html").write_text(
-                "<p>Intel macOS is not supported and no Homebrew formula is published.</p>\n", encoding="utf-8"
-            )
+            (root / "site/status.html").write_text("<p>Ordinality is CNSA 2.0 compliant and has no prebuilt binaries.</p>\n", encoding="utf-8")
+            (root / "docs/prototypes/HowItWorks.html").write_text("<p>Intel macOS is not supported and no Homebrew formula is published.</p>\n", encoding="utf-8")
             repo_violations = scan_repository(root)
             for prefix, needle in (
-                ("site/status.html:1:", "CNSA 2.0"),
-                ("site/status.html:1:", "stale source-only"),
-                ("docs/prototypes/HowItWorks.html:1:", "Intel macOS"),
-                ("docs/prototypes/HowItWorks.html:1:", "no-Homebrew"),
+                ("site/status.html:1:", "CNSA 2.0"), ("site/status.html:1:", "stale source-only"),
+                ("docs/prototypes/HowItWorks.html:1:", "Intel macOS"), ("docs/prototypes/HowItWorks.html:1:", "no-Homebrew"),
             ):
                 self.assertTrue(any(v.startswith(prefix) and needle in v for v in repo_violations), repo_violations)
-            self.assertEqual(
-                sorted(scan_paths(root, ["site/status.html", "docs/prototypes/HowItWorks.html"])),
-                sorted(repo_violations),
-            )
-
+            self.assertEqual(sorted(scan_paths(root, ["site/status.html", "docs/prototypes/HowItWorks.html"])), sorted(repo_violations))
         env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
         proc = subprocess.run(
             [sys.executable, str(REPO / "scripts" / "test_doc_honesty.py"), "DocHonestySyntheticTests.test_rejects_strict_cnsa_profile_label"],
-            cwd=str(REPO),
-            env=env,
-            text=True,
-            capture_output=True,
-            check=False,
+            cwd=str(REPO), env=env, text=True, capture_output=True, check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_expanded_top_level_docs_cli_comments_action_hygiene_and_helm_scan_paths(self) -> None:
+        good_rs = "/// Uses ML-DSA-87 (FIPS 204) and SHA-384 (FIPS 180-4).\npub fn ok() {}\n"
+        self.assertEqual(scan_rust_cli_doc_comments("crates/pqvcs-cli/src/cli.rs", good_rs), [])
+        bad_rs = (
+            "/// Uses a FIPS 140-3 validated module and is CNSA 2.0 compliant.\n"
+            "/// Supports hardware-backed keys, notarized packages, and ships a background daemon.\n"
+            "pub fn bad() {}\n"
+        )
+        rs_violations = scan_rust_cli_doc_comments("crates/pqvcs-cli-inspect/src/lib.rs", bad_rs)
+        for needle in ("CNSA 2.0", "FIPS", "platform", "hardware-backed", "daemon"):
+            self.assertTrue(any(needle in v for v in rs_violations), (needle, rs_violations))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel_dir in ("docs", "crates/pqvcs-cli/src", "crates/pqvcs-cli-proof/src", "actions/verify-provenance", "deploy/helm/ordinality-appliance"):
+                (root / rel_dir).mkdir(parents=True)
+            (root / "docs/index.md").write_text("The strict profile is CNSA 2.0 compliant.\n", encoding="utf-8")
+            (root / "docs/decisions-log.md").write_text("Internal note mentioning FIPS 140-3.\n", encoding="utf-8")
+            (root / "crates/pqvcs-cli/src/cli.rs").write_text("/// Ships a background daemon.\npub fn main() {}\n", encoding="utf-8")
+            (root / "crates/pqvcs-cli-proof/src/lib.rs").write_text("/// Certified CNSA 2.0 compliant.\npub fn p() {}\n", encoding="utf-8")
+            (root / "actions/verify-provenance/README.md").write_text("Runs under `LockMode::Read`.\n", encoding="utf-8")
+            (root / "deploy/helm/ordinality-appliance/README.md").write_text("# Helm Chart\nDeploys appliance.\n", encoding="utf-8")
+
+            repo_v = scan_repository(root)
+            for prefix, needle in (
+                ("docs/index.md:1:", "CNSA 2.0"), ("crates/pqvcs-cli/src/cli.rs:1:", "daemon"),
+                ("crates/pqvcs-cli-proof/src/lib.rs:1:", "CNSA 2.0"), ("actions/verify-provenance/README.md:1:", "LockMode::"),
+                ("deploy/helm/ordinality-appliance/README.md:1:", "early-preview"),
+            ):
+                self.assertTrue(any(v.startswith(prefix) and needle in v for v in repo_v), (prefix, needle, repo_v))
+            self.assertFalse(any(v.startswith("docs/decisions-log.md:") for v in repo_v), repo_v)
+            self.assertEqual(scan_paths(root, ["docs/decisions-log.md"]), [])
+            for target, needle in (
+                ("docs/index.md", "CNSA 2.0"), ("crates/pqvcs-cli/src/cli.rs", "daemon"),
+                ("crates/pqvcs-cli-proof/src/lib.rs", "CNSA 2.0"), ("actions/verify-provenance/README.md", "LockMode::"),
+                ("deploy/helm/ordinality-appliance/README.md", "early-preview"),
+            ):
+                path_v = scan_paths(root, [target])
+                self.assertTrue(any(needle in v for v in path_v), (target, needle, path_v))
 
 
 ApplianceAndHostedHonestyTests = _appliance.make_appliance_honesty_test_case(scan_repository)
