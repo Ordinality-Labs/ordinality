@@ -386,6 +386,7 @@
     var family = tokens[1];
     var args = tokens.slice(2);
     if (family === 'workspace') return handleWorkspace(host, ui, args);
+    if (family === 'git' && args[0] === 'sparse') return handleSparse(host, ui, args.slice(1));
     if (family === 'sparse') return handleSparse(host, ui, args);
     if (family === 'stash' || family === 'shelve') return handleStashOrShelve(host, ui, family, args);
     if (family === 'bisect') return handleBisect(host, ui, args);

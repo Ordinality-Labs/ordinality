@@ -461,18 +461,18 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert page.locator("#hunk-status-badge").text_content() == "MODIFIED"
             assert page.locator("#wc-change-counter").text_content() == "2 modified"
 
-            # 3b. Interactive hunk selection checkboxes and partial patch commands (-p)
+            # 3b. Interactive hunk selection checkboxes and live partial patch commands (-p) with undo
             assert "2/2 hunks selected for -p" in (page.locator("#hunk-selection-summary").text_content() or "")
+            assert page.locator("#btn-undo-patch").is_hidden()
             page.locator(".hunk-select-checkbox").first.uncheck()
             assert "1/2 hunks selected for -p" in (page.locator("#hunk-selection-summary").text_content() or "")
             page.locator(".btn-patch-cmd[data-patch-cmd='ord save -p']").click()
-            patch_out = page.locator("#command-output-pre").text_content() or ""
-            assert "Saved 1 selected hunk via ord save -p (1 unselected hunk remains modified)" in patch_out or "Saved 1 selected hunk via ord save -p (1 unselected hunk remain modified)" in patch_out
-            assert "src/auth/token.rs" in patch_out
-            page.locator(".btn-patch-cmd[data-patch-cmd='ord split -p']").click()
-            assert "ord split -p" in (page.locator("#command-output-pre").text_content() or "")
-            page.locator(".btn-patch-cmd[data-patch-cmd='ord squash -p']").click()
-            assert "ord squash -p" in (page.locator("#command-output-pre").text_content() or "")
+            assert "Saved 1 selected hunk into #4093 Partial Save (-p)" in (page.locator("#command-output-pre").text_content() or "")
+            assert page.locator(".dag-node").count() == 5 and page.locator("#wc-change-counter").text_content() == "1 modified"
+            assert "1/1 hunk selected for -p" in (page.locator("#hunk-selection-summary").text_content() or "")
+            assert page.locator("#btn-undo-patch").is_visible()
+            page.locator("#btn-undo-patch").click()
+            assert page.locator(".dag-node").count() == 4 and page.locator("#btn-undo-patch").is_hidden()
             page.locator(".hunk-select-checkbox").first.check()
             assert "2/2 hunks selected for -p" in (page.locator("#hunk-selection-summary").text_content() or "")
 
