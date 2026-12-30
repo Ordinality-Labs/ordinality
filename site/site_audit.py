@@ -9,10 +9,11 @@ Checks:
   3. Platform and install parity: requires Linux, macOS, and Windows plus
      prebuilt v0.1.0-preview.N archives, Homebrew, collision-aware installer
      scripts, GHCR container, and aws-lc-sys native build prerequisites.
-  4. Documentation links: verifies hosted mdBook links against docs/SUMMARY.md,
-     forbids raw GitHub blob links for hosted mdBook pages, and requires the
-     onboarding tutorial, five-minute proof demo, CLI command reference,
-     ord-tui, and ordinality-vscode entries.
+  4. Documentation links: verifies live repository docs links exist in docs/,
+     verifies bundled /workbench/ walkthrough links, forbids disabled
+     ordinality-labs.github.io links, and requires the onboarding tutorial,
+     five-minute proof demo, CLI command reference, ord-tui, and
+     ordinality-vscode entries.
   5. Mobile CSS cascade: verifies @media (max-width: 36rem) sets nav ul with
      justify-content: space-between and gap: 0 .25rem and is not overridden by
      a later @media (max-width: 54rem) nav ul rule.
@@ -26,6 +27,8 @@ Checks:
 Usage:
     python3 site/site_audit.py
     python3 site/site_audit.py --json
+    python3 site/site_audit.py --check-links
+    python3 site/site_audit.py --check-live
 """
 
 from __future__ import annotations
@@ -42,7 +45,9 @@ from typing import Any
 SITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SITE_DIR.parent
 REPO_URL = "https://github.com/Ordinality-Labs/ordinality"
-DOCS_URL = "https://ordinality-labs.github.io/ordinality"
+DOCS_URL = f"{REPO_URL}/blob/main/docs"
+WALKTHROUGH_URL = "/workbench/"
+DISABLED_PAGES_HOST = "ordinality-labs.github.io"
 
 HTML_SOURCE_FILES = (
     "home.html",
@@ -68,7 +73,11 @@ FORBIDDEN_TRY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 
 def _expand_templates(text: str) -> str:
-    return text.replace("{{repo}}", REPO_URL).replace("{{docs}}", DOCS_URL)
+    return (
+        text.replace("{{repo}}", REPO_URL)
+        .replace("{{docs}}", DOCS_URL)
+        .replace("{{walkthrough}}", WALKTHROUGH_URL)
+    )
 
 
 def parse_summary_hosted_pages(summary_md: Path) -> set[str]:
@@ -181,23 +190,25 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
     if not docs_path.is_file():
         return ["missing site/docs.html"]
 
-    hosted_pages = parse_summary_hosted_pages(summary_md)
+    docs_dir = summary_md.parent
     raw_html = docs_path.read_text(encoding="utf-8")
     expanded = _expand_templates(raw_html)
     hrefs = re.findall(r'href="([^"]+)"', expanded)
 
-    if not any(href.startswith(DOCS_URL) for href in hrefs):
-        errors.append(f"site/docs.html: no links point to hosted mdBook at {DOCS_URL}/")
+    if not any(href.startswith(DOCS_URL + "/") for href in hrefs):
+        errors.append(f"site/docs.html: no links point to live repository docs at {DOCS_URL}/")
 
     required_hrefs = (
-        (f"{DOCS_URL}/guides/tutorial.html", "onboarding tutorial"),
-        (f"{DOCS_URL}/guides/five-minute-demo.html", "five-minute proof demo"),
-        (f"{DOCS_URL}/reference/cli-commands.html", "CLI command reference"),
-        (f"{DOCS_URL}/m2/index.html", "Local CLI guide"),
-        (f"{DOCS_URL}/m3/index.html", "Git colocation guide"),
-        (f"{DOCS_URL}/format-spec/index.html", "Core format specification"),
+        (f"{DOCS_URL}/index.md", "documentation index"),
+        (f"{DOCS_URL}/guides/tutorial.md", "onboarding tutorial"),
+        (f"{DOCS_URL}/guides/five-minute-demo.md", "five-minute proof demo"),
+        (f"{DOCS_URL}/reference/cli-commands.md", "CLI command reference"),
+        (f"{DOCS_URL}/m2/README.md", "Local CLI guide"),
+        (f"{DOCS_URL}/m3/README.md", "Git colocation guide"),
+        (f"{DOCS_URL}/format-spec/README.md", "Core format specification"),
         (f"{REPO_URL}/blob/main/sidecars/ord-tui/README.md", "ord-tui sidecar"),
         (f"{REPO_URL}/blob/main/editors/vscode/README.md", "ordinality-vscode extension"),
+        (WALKTHROUGH_URL, "bundled browser walkthrough"),
     )
     href_set = set(hrefs)
     for expected, label in required_hrefs:
@@ -205,23 +216,22 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
             errors.append(f"site/docs.html: missing {label} link ({expected})")
 
     blob_docs_prefix = f"{REPO_URL}/blob/main/docs/"
-    for href in hrefs:
-        if href.startswith(blob_docs_prefix):
-            rel_md = href[len(blob_docs_prefix) :]
-            if rel_md.endswith("/README.md"):
-                candidate = rel_md[: -len("README.md")] + "index.html"
-            elif rel_md.endswith(".md"):
-                candidate = rel_md[:-3] + ".html"
-            else:
-                candidate = rel_md
-            if candidate in hosted_pages:
-                errors.append(
-                    f"site/docs.html: links raw GitHub blob {href} instead of hosted mdBook {DOCS_URL}/{candidate}"
-                )
-        elif href.startswith(DOCS_URL + "/"):
-            rel_html = href[len(DOCS_URL) + 1 :].split("#", 1)[0]
-            if rel_html and hosted_pages and rel_html not in hosted_pages:
-                errors.append(f"site/docs.html: hosted mdBook link {href} not found in docs/SUMMARY.md")
+    for name in ("docs.html", "status.html", "try.html"):
+        page_path = site_dir / name
+        if not page_path.is_file():
+            continue
+        page_expanded = _expand_templates(page_path.read_text(encoding="utf-8"))
+        for href in re.findall(r'href="([^"]+)"', page_expanded):
+            if DISABLED_PAGES_HOST in href.lower():
+                errors.append(f"site/{name}: links to disabled GitHub Pages URL {href}")
+            elif href.startswith(blob_docs_prefix):
+                rel_doc = href[len(blob_docs_prefix) :].split("#", 1)[0].split("?", 1)[0]
+                if not rel_doc:
+                    errors.append(f"site/{name}: empty docs path in {href}")
+                elif docs_dir.is_dir() and not (docs_dir / rel_doc).is_file():
+                    errors.append(
+                        f"site/{name}: linked doc {href} does not exist at docs/{rel_doc}"
+                    )
 
     return errors
 
@@ -473,6 +483,7 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   if (r.ct !== 'text/html; charset=utf-8') errors.push(`${route}: unexpected content-type ${r.ct}`);
   if (/\\{\\{\\w+\\}\\}/.test(r.text)) errors.push(`${route}: unexpanded template placeholder`);
   if (r.text.includes('/404.html')) errors.push(`${route}: nav or page references /404.html`);
+  if (r.text.includes('ordinality-labs.github.io')) errors.push(`${route}: contains disabled ordinality-labs.github.io URL`);
   if (!r.text.includes('href="/workbench/"')) errors.push(`${route}: missing Workbench nav link`);
 }
 
@@ -547,7 +558,14 @@ console.log(JSON.stringify({ errors }));
     return errors
 
 
-def run_audit(site_dir: Path = SITE_DIR, summary_md: Path | None = None) -> dict[str, Any]:
+def run_audit(
+    site_dir: Path = SITE_DIR,
+    summary_md: Path | None = None,
+    *,
+    check_links: bool = False,
+    check_live: bool = False,
+    live_origin: str = "https://ordinality.dev",
+) -> dict[str, Any]:
     if summary_md is None:
         summary_md = site_dir.parent / "docs" / "SUMMARY.md"
     checks = {
@@ -558,6 +576,15 @@ def run_audit(site_dir: Path = SITE_DIR, summary_md: Path | None = None) -> dict
         "tablist_aria": audit_tablist_aria(site_dir),
         "build_and_worker": audit_build_and_worker(site_dir),
     }
+    if check_links or check_live:
+        if str(SITE_DIR) not in sys.path:
+            sys.path.insert(0, str(SITE_DIR))
+        import live_audit
+
+        if check_links:
+            checks["external_links"] = live_audit.audit_rendered_external_links(site_dir)
+        if check_live:
+            checks["live_site"] = live_audit.audit_live_site(origin=live_origin)
     all_errors = [err for errs in checks.values() for err in errs]
     return {
         "passed": not all_errors,
@@ -570,9 +597,28 @@ def run_audit(site_dir: Path = SITE_DIR, summary_md: Path | None = None) -> dict
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit site/ parity, CSS cascade, 404, and Worker build.")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON report.")
+    parser.add_argument(
+        "--check-links",
+        action="store_true",
+        help="Probe rendered external links on /docs/, /status/, and /try/ for HTTP 2xx.",
+    )
+    parser.add_argument(
+        "--check-live",
+        action="store_true",
+        help="Audit live ordinality.dev routes and external links for production drift.",
+    )
+    parser.add_argument(
+        "--live-origin",
+        default="https://ordinality.dev",
+        help="Origin to audit when --check-live is enabled (default: https://ordinality.dev).",
+    )
     args = parser.parse_args(argv)
 
-    report = run_audit()
+    report = run_audit(
+        check_links=args.check_links,
+        check_live=args.check_live,
+        live_origin=args.live_origin,
+    )
     if args.json:
         print(json.dumps(report, indent=2))
     else:
