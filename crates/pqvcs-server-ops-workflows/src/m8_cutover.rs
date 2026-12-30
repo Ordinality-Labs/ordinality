@@ -62,7 +62,7 @@ pub const PROTECTED_WRITER_VERSION: u64 = 2;
 pub const M8_UNIT_TRANSITION_PACKAGE_BYTES: usize = 262_144;
 /// Maximum active role instances in one rollout inventory.
 #[doc(hidden)]
-pub const MAX_ROLLOUT_INVENTORY_INSTANCES: usize = 1024;
+pub(crate) const MAX_ROLLOUT_INVENTORY_INSTANCES: usize = 1024;
 
 const CHECKPOINT_EVIDENCE_MAX_BYTES: usize = MAX_TRANSITION_EVIDENCE_BYTES;
 
