@@ -1,11 +1,13 @@
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::{Canonical, DomainTag};
+use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::View;
 use pqvcs_kernel::object::{
     check_object, inspect_object, ChildExpect, InspectedObject, ObjectKind,
 };
-use pqvcs_kernel::tag::Tag;
+use pqvcs_kernel::record::SignedHeader;
+use pqvcs_kernel::tag::{Tag, TagSignature};
 
 fn obj_id(tag: u8) -> ObjectId {
     ObjectId::of_encoded(HashAlgorithm::Sha384, &[tag])
@@ -63,6 +65,29 @@ fn tag_sign_and_verify_offline_rejects_tampering_and_wrong_key() {
     let mut unsigned = decoded;
     unsigned.signature = None;
     assert!(unsigned.verify_signature(kp.public()).is_err());
+}
+
+#[test]
+fn tag_encode_refuses_empty_signature_bytes() {
+    let kp = KeyPair::generate(Profile::Default).unwrap();
+    let pk = kp.public();
+    let tag = Tag {
+        target: obj_id(3),
+        tagger: b"Alice <alice@example.com>".to_vec(),
+        time: 1_700_000_000_000,
+        message: b"Release v1.0.0\n".to_vec(),
+        signature: Some(TagSignature {
+            header: SignedHeader::for_key(pk),
+            signer: pk.key_id(),
+            signature: Vec::new(),
+        }),
+        git_tag_body: None,
+    };
+    let err = tag.encode().unwrap_err();
+    assert!(
+        matches!(err, KernelError::InvalidParams(_)),
+        "expected InvalidParams for empty signature bytes, got {err:?}"
+    );
 }
 
 #[test]

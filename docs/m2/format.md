@@ -4,7 +4,7 @@
 
 This document defines the M2 history objects, the Operation_Log and the files next to it, so that an independent verifier can be written from it and the M1 format specification alone. M2 changes no M1 tag or encoding (M2 Requirement 2.1).
 
-Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/history.rs`, `record/stored.rs`, `record/localop.rs`, `log/frames.rs`, `log/oplog.rs`, `object.rs`, plus packfile storage in `crates/pqvcs-kernel-store/src/pack.rs`, `pack/writer.rs`, `pack/delta.rs`), the golden vectors in `crates/pqvcs-kernel/vectors/history/` (checked by `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs`), and the draft packfile golden vectors in `crates/pqvcs-kernel/vectors/pack/` (checked by `crates/pqvcs-kernel-store/tests/integration/golden_pack/mod.rs` against both the kernel store and an independent reference decoder). Historical requirement numbers such as "Requirement N.M" and "M1 Req. N.M" are internal milestone labels not shipped in this repository.
+Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/history.rs`, `tag.rs`, `record/stored.rs`, `record/localop.rs`, `log/frames.rs`, `log/oplog.rs`, `object.rs`, plus packfile storage in `crates/pqvcs-kernel-store/src/pack.rs`, `pack/writer.rs`, `pack/delta.rs`), the golden vectors in `crates/pqvcs-kernel/vectors/history/` (checked by `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs`, `backend_golden_view_v4.rs`, and `backend_golden_tag.rs`), and the draft packfile golden vectors in `crates/pqvcs-kernel/vectors/pack/` (checked by `crates/pqvcs-kernel-store/tests/integration/golden_pack/mod.rs` against both the kernel store and an independent reference decoder). Historical requirement numbers such as "Requirement N.M" and "M1 Req. N.M" are internal milestone labels not shipped in this repository.
 
 ## 1. Conventions
 
@@ -21,7 +21,7 @@ Everything uses the M1 canonical encoding ([01-encoding.md](../format-spec/01-en
 
 ## 2. Domain tags
 
-M2 adds ten tags to M1's table ([01-encoding.md, 1.3](../format-spec/01-encoding.md#13-domain-tags)), after the on-ramp's three (Requirement 2.1):
+M2 adds thirteen tags to M1's table ([01-encoding.md, 1.3](../format-spec/01-encoding.md#13-domain-tags)), after the on-ramp's three (Requirement 2.1):
 
 | Tag | Kind | Hashed? | Where it lives |
 | --- | --- | --- | --- |
@@ -39,9 +39,9 @@ M2 adds ten tags to M1's table ([01-encoding.md, 1.3](../format-spec/01-encoding
 | `pqvcs/publickey/v1` | Container | No | `.ord/signers/<Key_ID hex>` |
 | `pqvcs/wcstate/v1` | Container for a local cache, never exchanged | No | `.ord/wc-state` |
 
-The object store accepts Trees (`pqvcs/tree/v1`), Changes (`pqvcs/change/v1`), Views (`pqvcs/view/v1`, `pqvcs/view/v2`, `pqvcs/view/v3`) and Conflicts (`pqvcs/conflict/v1`, `pqvcs/conflict/v2`) as M2 object kinds in addition to M1's blobs, chunks and file manifests, and chooses the decoder by tag (Requirement 2.11). Unrecognized tags—including the three M2 containers and unsupported future versions such as `pqvcs/tree/v2`—return `UnknownRecord` from the object store. That is how an M2 reader fails cleanly on an unknown object kind (section 4).
+The object store accepts Trees (`pqvcs/tree/v1`), Changes (`pqvcs/change/v1`), Views (`pqvcs/view/v1`, `pqvcs/view/v2`, `pqvcs/view/v3`, `pqvcs/view/v4`), Tags (`pqvcs/tag/v1`), and Conflicts (`pqvcs/conflict/v1`, `pqvcs/conflict/v2`) as M2 object kinds in addition to M1's blobs, chunks and file manifests, and chooses the decoder by tag (Requirement 2.11). Unrecognized tags—including the three M2 containers, the `pqvcs/tag-sig/v1` signing payload, and unsupported future versions such as `pqvcs/tree/v2`—return `UnknownRecord` from the object store. That is how an M2 reader fails cleanly on an unknown object kind (section 4).
 
-None of the four object kinds is signed. Signed Operations (section 8) name them by Object_ID.
+Trees, Changes, Views, and Conflicts are unsigned; signed Operations (section 8) name them by Object_ID. Native Tag objects (`pqvcs/tag/v1`) may carry an optional embedded post-quantum device-key signature over `pqvcs/tag-sig/v1` (section 6).
 
 ## 3. Tree (`pqvcs/tree/v1`)
 
@@ -226,9 +226,9 @@ Vector `change.txt`, case `with-parent`: Change_ID `f0 f1 ... ff`, parent `root`
 kzkykxkwkvkuktkskrkqkpkoknkmklkk
 ```
 
-## 6. View (`pqvcs/view/v1`, `pqvcs/view/v2`, `pqvcs/view/v3`)
+## 6. View (`pqvcs/view/v1`, `pqvcs/view/v2`, `pqvcs/view/v3`, `pqvcs/view/v4`)
 
-The repository's state after an Operation. A View holds the `default` workspace's working-copy Revision, a sorted list of named branches, optionally a sorted list of lightweight tags, and optionally a non-empty sorted list of named secondary workspaces.
+The repository's state after an Operation. A View holds the `default` workspace's working-copy Revision, a sorted list of named branches, optionally a sorted list of tags, optionally a sorted list of named secondary workspaces, and optionally a non-empty sorted list of annotated/signed Tag object references.
 
 ### `pqvcs/view/v1`
 
@@ -415,6 +415,44 @@ Its SHA-384 Object_ID digest:
 8460c361177e742c8bf14223a8591ac81b7675c2718d2b505215170163d1a9be72ba4a0b4c6ccb290226b8b4e70caa0c
 ```
 
+### Native Tag (`pqvcs/tag/v1`) and Tag signing payload (`pqvcs/tag-sig/v1`)
+
+An annotated or natively signed tag object referenced from `pqvcs/view/v4`'s `tag_objects` list (`crates/pqvcs-kernel/src/tag.rs`). A `Tag` points at a `Change` Revision, records tagger metadata, optionally embeds a native post-quantum device-key signature over `pqvcs/tag-sig/v1`, and optionally preserves raw Git tag object bytes for byte-exact colocated Git re-export.
+
+#### `pqvcs/tag/v1`
+
+| # | Field | Encoding | Decoder checks |
+| --- | --- | --- | --- |
+| — | domain tag | `"pqvcs/tag/v1"` then `0x00` | |
+| 1 | `target` | Object_ID | well-formed Object_ID of either algorithm; target Revision (`Change`) |
+| 2 | `tagger` | `bytes` | arbitrary bytes (for example `"Name <email>"` or a signer label; may be empty) |
+| 3 | `time` | `u64` | client tag creation time in milliseconds since the Unix epoch, UTC |
+| 4 | `message` | `bytes` | tag annotation message bytes (may be empty) |
+| 5 | `signature` | presence flag `u64` (`0` or `1`); when `1`, followed by `SignedHeader` (H2–H4), `signer` (`bytes`), and `signature` (`bytes`) | flag MUST be `0` or `1` (`InvalidValue` otherwise). When `1`: `SignedHeader` MUST pass H2–H4 checks ([04-signed-records.md, 4.1](../format-spec/04-signed-records.md#41-signed-header)); `signer` MUST be exactly 48 bytes (a `Key_ID`); `signature` bytes MUST be non-empty (both `Tag::encode` and `Tag::decode` reject empty signature bytes) |
+| 6 | `git_tag_body` | presence flag `u64` (`0` or `1`); when `1`, followed by `body` (`bytes`) | flag MUST be `0` or `1` (`InvalidValue` otherwise). When `1`: `body` MUST be non-empty (both `Tag::encode` and `Tag::decode` reject an empty `git_tag_body`). Holds the raw Git tag object body (the bytes after `tag <len>\0`) |
+
+#### `pqvcs/tag-sig/v1`
+
+Canonical signing payload bound by an embedded `TagSignature` (`Tag::signing_payload`). It places `SignedHeader` immediately after the domain tag and intentionally excludes `git_tag_body` so colocated Git re-export metadata does not alter the signed tag payload.
+
+| # | Field | Encoding | Decoder / verifier checks |
+| --- | --- | --- | --- |
+| H1 | domain tag | `"pqvcs/tag-sig/v1"` then `0x00` | |
+| H2–H4 | `SignedHeader` | profile ID (`bytes`), algorithm ID (`bytes`), component Key_IDs (`list<bytes>`) | MUST pass H2–H4 checks ([04-signed-records.md, 4.1](../format-spec/04-signed-records.md#41-signed-header)) and equal `SignedHeader::for_key(pk)` |
+| 1 | `target` | Object_ID | same `target` Revision Object_ID as in `pqvcs/tag/v1` |
+| 2 | `tagger` | `bytes` | same `tagger` bytes as in `pqvcs/tag/v1` |
+| 3 | `time` | `u64` | same `time` as in `pqvcs/tag/v1` |
+| 4 | `message` | `bytes` | same `message` bytes as in `pqvcs/tag/v1` |
+
+To verify a signed `Tag` offline against a candidate `PublicKey` `pk` (`Tag::verify_signature`):
+
+1. Require `signature` to be present (`InvalidParams` if absent).
+2. Require `pk.key_id() == sig.signer` and `SignedHeader::for_key(pk) == sig.header` (`KeyIdMismatch` otherwise).
+3. Encode the `pqvcs/tag-sig/v1` signing payload from `(sig.header, target, tagger, time, message)`.
+4. Verify `sig.signature` over that payload using `pk` and `sig.header.alg`.
+
+#### Worked examples: `pqvcs/tag/v1` and `pqvcs/tag-sig/v1`
+
 Vector `tag.txt`, case `unsigned-with-git-body`: an unsigned native Tag object (`pqvcs/tag/v1`) referencing `root` with a preserved raw Git tag body.
 
 ```hex tag.txt unsigned-with-git-body encoding
@@ -433,6 +471,46 @@ Its SHA-384 Object_ID digest:
 
 ```hex tag.txt unsigned-with-git-body sha384
 96a7ea5413011b9ac6f3453da67b084a604b6ca685d578de5eb92c51207602885ddc5987b89ab6da40d04e281f332dd6
+```
+
+Vector `tag.txt`, case `signed-strict`: a signed native Tag object (`pqvcs/tag/v1`) using `pqvcs-profile-strict-v1` / `ML-DSA-87` and no `git_tag_body`. Its canonical signing payload (`pqvcs/tag-sig/v1`):
+
+```hex tag.txt signed-strict signing_payload
+70717663732f7461672d7369672f763100 ; H1 domain tag "pqvcs/tag-sig/v1", then 0x00
+00000017 {sig_profile}             ; H2 profile ID: enc("pqvcs-profile-strict-v1")
+00000009 {sig_alg}                 ; H3 algorithm ID: enc("ML-DSA-87")
+00000001                           ; H4 component Key_IDs: list of 1
+00000030 {sig_component_key_id}    ;   component Key_ID (48 bytes)
+00000006 736861333834              ; 1 target: enc("sha384")
+00000030 {target_digest}           ; 1 target: enc(digest), root
+00000015 {tagger}                  ; 2 tagger: enc("Bob <bob@example.com>")
+{time}                             ; 3 time: 1700000001000 ms UTC
+00000016 {message}                 ; 4 message: enc("Signed release v2.0.0\n")
+```
+
+Its canonical `pqvcs/tag/v1` encoding:
+
+```hex tag.txt signed-strict encoding
+70717663732f7461672f763100         ; domain tag "pqvcs/tag/v1", then 0x00
+00000006 736861333834              ; 1 target: enc("sha384")
+00000030 {target_digest}           ; 1 target: enc(digest), root
+00000015 {tagger}                  ; 2 tagger: enc("Bob <bob@example.com>")
+{time}                             ; 3 time: 1700000001000 ms UTC
+00000016 {message}                 ; 4 message: enc("Signed release v2.0.0\n")
+0000000000000001                   ; 5 signature flag: 1 (present)
+00000017 {sig_profile}             ;   H2 profile ID: enc("pqvcs-profile-strict-v1")
+00000009 {sig_alg}                 ;   H3 algorithm ID: enc("ML-DSA-87")
+00000001                           ;   H4 component Key_IDs: list of 1
+00000030 {sig_component_key_id}    ;     component Key_ID (48 bytes)
+00000030 {sig_signer}              ;   signer Key_ID (48 bytes)
+00000020 {sig_bytes}               ;   signature bytes (32 bytes synthetic)
+0000000000000000                   ; 6 git_tag_body flag: 0 (absent)
+```
+
+Its SHA-384 Object_ID digest:
+
+```hex tag.txt signed-strict sha384
+254bd761ad9798e978a426aefdfd9937e76c289ddf8e1d50229c9350bc9acf53912e9b822db9b2a8c64be374495ee48f
 ```
 
 ## 7. Conflict (`pqvcs/conflict/v1`, `pqvcs/conflict/v2`)
@@ -1248,4 +1326,4 @@ Every `hex` and `text` worked example above is verified on every `cargo test` ru
 3. requires every `.txt` file in `crates/pqvcs-kernel/vectors/history/` and `crates/pqvcs-kernel/vectors/pack/` to appear in at least one verified worked example block;
 4. asserts that every M2 domain tag in `DomainTag::ALL` is documented in section 2's domain tag table, every `ConflictOrigin` code is documented in section 7, and every packfile magic version and `comp` mode defined in `crates/pqvcs-kernel-store/src/pack.rs` is documented in section 10.
 
-Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `view-v3.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), `crates/pqvcs-kernel-store/tests/integration/golden_pack/` verifies the kernel store and an independent reference decoder against all packfile, index, and LEB128 delta vectors (`pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt`), and `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints and optional `\0ORDWC\x01` on-disk Zstd framing) against `WcState::decode`, `WcState::encode`, `WcState::load_from_optional`, and `WcState::save_to`.
+Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `view-v3.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), `crates/pqvcs-kernel/tests/integration/backend_golden_view_v4.rs` verifies `view-v4.txt`, `crates/pqvcs-kernel/tests/integration/backend_golden_tag.rs` verifies `tag.txt` (including `pqvcs/tag/v1` and `pqvcs/tag-sig/v1`), `crates/pqvcs-kernel-store/tests/integration/golden_pack/` verifies the kernel store and an independent reference decoder against all packfile, index, and LEB128 delta vectors (`pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt`), and `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints and optional `\0ORDWC\x01` on-disk Zstd framing) against `WcState::decode`, `WcState::encode`, `WcState::load_from_optional`, and `WcState::save_to`.
