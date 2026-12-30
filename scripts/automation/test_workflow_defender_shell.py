@@ -33,6 +33,7 @@ EXPECTED_DEFENDER_JOBS: dict[str, tuple[str, ...]] = {
         "windows_pr_core_shard",
     ),
     "preview-release.yml": ("build_windows",),
+    "release.yml": ("build_windows",),
     "repro.yml": ("build",),
 }
 
