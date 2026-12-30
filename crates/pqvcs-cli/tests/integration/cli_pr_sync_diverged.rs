@@ -4,33 +4,16 @@
 
 #[cfg(unix)]
 mod unix_pr_sync_diverged_tests {
-    use std::ffi::OsStr;
+
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+
+    use std::path::Path;
 
     use pqvcs_cli_test_support::git::{
         colocated_with_bare_origin, git_ok, git_text, ok_ord_in_process,
-        run_ord_in_process_with_env,
+        run_ord_with_env_plain as run_ord_with_env,
     };
-    use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
-
-    fn run_ord_with_env(
-        ord: &OrdHarness,
-        args: &[&str],
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> std::process::Output {
-        let mut env = vec![("NO_COLOR", None), ("CLICOLOR_FORCE", None)];
-        env.extend_from_slice(extra_env);
-        run_ord_in_process_with_env(ord, &ord.work(), args, &env)
-    }
-
-    fn write_executable(dir: &TestDir, name: &str, script: &str) -> PathBuf {
-        let path = dir.path().join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    }
+    use pqvcs_cli_test_support::{stderr, stdout, write_executable, TestDir};
 
     fn bare_git_text(bare: &Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
