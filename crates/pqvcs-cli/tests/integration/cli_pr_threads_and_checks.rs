@@ -5,11 +5,11 @@
 #[cfg(unix)]
 mod unix_pr_threads_and_checks_tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
+
     use std::path::{Path, PathBuf};
 
     use pqvcs_cli_test_support::git::{git_ok, init_git, ok_ord_in_process, ord_command};
-    use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness, TestDir};
+    use pqvcs_cli_test_support::{shared_keys, stdout, write_executable, OrdHarness, TestDir};
 
     fn make_colocated_with_remote(name: &str, remote_url: &str) -> OrdHarness {
         let ord = OrdHarness::sharing_keys(name, shared_keys());
@@ -19,13 +19,6 @@ mod unix_pr_threads_and_checks_tests {
         ok_ord_in_process(&ord, &["save", "-m", "initial"]);
         git_ok(&ord, &["remote", "add", "origin", remote_url]);
         ord
-    }
-
-    fn write_executable(dir: &TestDir, name: &str, script: &str) -> PathBuf {
-        let path = dir.path().join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
     }
 
     fn read_log(path: &Path) -> String {
