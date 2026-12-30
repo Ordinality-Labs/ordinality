@@ -22,6 +22,11 @@ const OPEN_WORLD_TOOLS: &[&str] = &[
     "ord_pr_view",
     "ord_pr_comments",
     "ord_pr_checks",
+    "ord_pr_list",
+    "ord_pr_create",
+    "ord_fetch",
+    "ord_pull",
+    "ord_push",
 ];
 
 #[test]
@@ -73,7 +78,7 @@ fn stdio_lifecycle_tools_list_reads_and_writes_against_real_repo() {
     let tools = list_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 34);
+    assert_eq!(tools.len(), 53);
     for tool in tools {
         let name = tool["name"].as_str().expect("tool name");
         assert_eq!(tool["inputSchema"]["type"], "object");
