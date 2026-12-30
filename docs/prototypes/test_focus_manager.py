@@ -621,9 +621,7 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
 
     menu = page.locator("#more-views-menu")
     summary = page.locator("#more-views-menu > summary")
-    # With .view-context-bar at the top of #view-offline-proofs, button#proof-meta-file-btn
-    # sits directly underneath the open #more-views-menu popover (SC 2.4.11 Note 2).
-    proof_target = page.locator("button#proof-meta-file-btn")
+    proof_target = page.locator("button#proof-meta-file-btn")  # directly under open #more-views-menu (SC 2.4.11 Note 2)
     assert proof_target.count() == 1, "Expected button#proof-meta-file-btn on #offline-proofs"
 
     def is_element_unobscured(selector: str) -> dict[str, object]:
