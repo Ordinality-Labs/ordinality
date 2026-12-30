@@ -29,7 +29,7 @@ use pqvcs_server_hosted_runtime::hosted_scope::{
 use pqvcs_server_proofs_change::change_proof::sha384;
 use pqvcs_wire::hosted_enrollment::HostedScope;
 
-use crate::license::{LicenseError, LicenseGate};
+use crate::license::{LicenseError, LicenseGate, SharedLicenseGate};
 
 /// Domain separation tag for G1 approver signatures (`founder`, `operations`, `legal`).
 pub const G1_SIGNATURE_DOMAIN_TAG: &[u8] = b"pqvcs/hosted-terms/g1-signature/v1\0";
@@ -433,7 +433,7 @@ enum AdmissionMode {
 pub struct ScopedServiceAdmission {
     inputs: SignedRevisionInputs,
     mode: AdmissionMode,
-    license_gate: Option<LicenseGate>,
+    license_gate: Option<SharedLicenseGate>,
 }
 
 impl ScopedServiceAdmission {
@@ -465,13 +465,25 @@ impl ScopedServiceAdmission {
     /// permanently unlocked even if the license is absent, invalid, or expired,
     /// while enterprise write operations fail closed.
     pub fn with_license_gate(mut self, gate: LicenseGate) -> Self {
+        self.license_gate = Some(SharedLicenseGate::new(gate));
+        self
+    }
+
+    /// Attaches an atomically swappable offline commercial license gate handle
+    /// for zero-downtime license hot reload.
+    pub fn with_shared_license_gate(mut self, gate: SharedLicenseGate) -> Self {
         self.license_gate = Some(gate);
         self
     }
 
-    /// Returns the configured offline license gate, if any.
-    pub const fn license_gate(&self) -> Option<&LicenseGate> {
-        self.license_gate.as_ref()
+    /// Returns a snapshot of the configured offline license gate, if any.
+    pub fn license_gate(&self) -> Option<std::sync::Arc<LicenseGate>> {
+        self.license_gate.as_ref().map(SharedLicenseGate::snapshot)
+    }
+
+    /// Returns a clone of the shared license gate handle for hot-reloaders, if configured.
+    pub fn shared_license_gate(&self) -> Option<SharedLicenseGate> {
+        self.license_gate.clone()
     }
 
     /// Signed revision inputs loaded by this service boundary.
@@ -515,8 +527,10 @@ impl ScopedServiceAdmission {
         let trusted_time = request
             .trusted_time
             .ok_or(ServiceAdmissionError::UnknownTime)?;
-        if let Some(gate) = &self.license_gate {
-            gate.authorize_operation(request.operation, request.tenant_id, trusted_time)
+        if let Some(shared_gate) = &self.license_gate {
+            shared_gate
+                .snapshot()
+                .authorize_operation(request.operation, request.tenant_id, trusted_time)
                 .map_err(ServiceAdmissionError::LicenseDenied)?;
         }
         let context = ExternalAdmissionContext {
