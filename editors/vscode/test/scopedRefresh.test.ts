@@ -672,7 +672,7 @@ if (cmd === "verify") {
 process.exit(1);
 `;
   fs.writeFileSync(scriptPath, code, { mode: 0o755 });
-  fs.chmodSync(scriptPath, 0o755);
+  if (process.platform !== "win32") { fs.chmodSync(scriptPath, 0o755); }
 
   const readVerifyCalls = (): Array<{ repoDir: string; args: string[] }> => {
     if (!fs.existsSync(logFile)) {
