@@ -65,6 +65,7 @@
     "crates/pqvcs-m8-production-adapter/",
     "crates/pqvcs-m8-production-service/",
     "crates/pqvcs-test-git-shim/",
+    "crates/pqvcs-primitive-boundary/",
     "crates/*/tests/**",
     "tests/",
     "*_tests/",
