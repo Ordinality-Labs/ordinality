@@ -33,7 +33,7 @@ struct ScratchRepo {
 
 impl ScratchRepo {
     fn new(format: ObjectFormat) -> Self {
-        let ord = OrdHarness::new(match format {
+        let ord = OrdHarness::shared(match format {
             ObjectFormat::Sha1 => "git-objects-sha1",
             ObjectFormat::Sha256 => "git-objects-sha256",
         });

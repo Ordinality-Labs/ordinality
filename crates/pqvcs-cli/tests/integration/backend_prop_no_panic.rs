@@ -75,7 +75,7 @@ fn object_rel(repo: &Repo, id: &ObjectId) -> PathBuf {
 }
 
 fn build_template() -> Template {
-    let ord = OrdHarness::new("no-panic-template");
+    let ord = OrdHarness::shared("no-panic-template");
     let repo = Repo::init(&ord.work(), HASH, PROFILE).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
     let entry = device_entry_name(default_composite_algorithm());

@@ -766,7 +766,7 @@ fn doctor_help_describes_read_only_default_with_fix_flag() {
 
 #[test]
 fn linked_worktree_stale_packed_refs_and_index_locks_detected_and_handled() {
-    let ord = OrdHarness::new("linked-wt-git-locks");
+    let ord = OrdHarness::shared("linked-wt-git-locks");
     pqvcs_cli_test_support::git::init_git_on_branch(&ord, "main");
     pqvcs_cli_test_support::git::append_git_config(
         &ord,

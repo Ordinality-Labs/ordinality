@@ -12,10 +12,11 @@ mod unix_pr_lifecycle_tests {
     use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
     use pqvcs_cli_test_support::git::{
         append_git_config_at, colocated_with_bare_origin, colocated_with_remote,
-        disable_git_maintenance_at, git_in_dir, git_ok, git_text, ok_ord_in_process,
+        disable_git_maintenance_at, git_in_dir, git_ok, git_text, init_git, ok_ord_in_process,
         rewrite_origin_url, run_ord_in_process, run_ord_in_process_with_env, RepoTemplate,
+        SharedTemplateCache,
     };
-    use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness, TestDir};
+    use pqvcs_cli_test_support::{stdout, OrdHarness, TestDir};
 
     fn run_ord(ord: &OrdHarness, args: &[&str]) -> std::process::Output {
         run_ord_in_process(ord, args)
@@ -43,74 +44,67 @@ mod unix_pr_lifecycle_tests {
     static PR_SYNC_PREMERGED_TEMPLATE: OnceLock<RepoTemplate> = OnceLock::new();
 
     fn instantiate_pr_sync_premerged(name: &str) -> OrdHarness {
+        const KEY: &str = "cli-pr-lifecycle-sync-premerged";
         let template = PR_SYNC_PREMERGED_TEMPLATE.get_or_init(|| {
-            RepoTemplate::sharing_keys("shared-pr-sync-premerged", shared_keys(), |ord| {
-                let (seeded, seeded_bare) = colocated_with_bare_origin("pr-sync-seed");
-                copy_dir_linking_objects(&seeded.work(), &ord.work());
+            RepoTemplate::cached(KEY, |ord| {
+                let g = |d: &Path, a: &[&str]| git_in_dir(d, ord, a);
+                init_git(ord, "false");
+                ok_ord_in_process(ord, &["init"]);
+                fs::write(ord.work().join("README.md"), "hello\n").unwrap();
+                ok_ord_in_process(ord, &["save", "-m", "initial"]);
+
                 let bare = ord.dir().join("origin.git");
-                copy_dir_linking_objects(&seeded_bare, &bare);
-                rewrite_origin_url(&ord.work(), &bare);
+                let bare_s = bare.to_str().unwrap();
+                fs::create_dir_all(&bare).unwrap();
+                g(
+                    &bare,
+                    &["init", "--bare", "-q", "--template=", "-b", "main"],
+                );
+                disable_git_maintenance_at(&bare);
+                git_ok(ord, &["remote", "add", "origin", bare_s]);
+                git_ok(ord, &["push", "-q", "-u", "origin", "main"]);
+                ok_ord_in_process(ord, &["git", "sync"]);
 
                 // Build stack: main -> feat/base -> feat/top.
-                ok_ord_in_process(ord, &["switch", "-c", "feat/base"]);
-                fs::write(ord.work().join("base.txt"), "base change\n").unwrap();
-                ok_ord_in_process(ord, &["save", "-m", "Add base"]);
-
-                ok_ord_in_process(ord, &["switch", "-c", "feat/top"]);
-                fs::write(ord.work().join("top.txt"), "top change\n").unwrap();
-                ok_ord_in_process(ord, &["save", "-m", "Add top"]);
-
+                for (branch, file, body, msg) in [
+                    ("feat/base", "base.txt", "base change\n", "Add base"),
+                    ("feat/top", "top.txt", "top change\n", "Add top"),
+                ] {
+                    ok_ord_in_process(ord, &["switch", "-c", branch]);
+                    fs::write(ord.work().join(file), body).unwrap();
+                    ok_ord_in_process(ord, &["save", "-m", msg]);
+                }
                 git_ok(ord, &["push", "-q", "origin", "feat/base", "feat/top"]);
 
                 // Simulate PR #10 (`feat/base`) merged into `main` on the bare remote via a temp clone.
                 let merge_dir = TestDir::new("pr-sync-template-merge");
-                let clone_path = merge_dir.path().join("clone");
-                git_in_dir(
+                let c = merge_dir.path().join("clone");
+                let c_s = c.to_str().unwrap();
+                g(
                     merge_dir.path(),
-                    ord,
-                    &[
-                        "-c",
-                        "maintenance.auto=false",
-                        "-c",
-                        "gc.auto=0",
-                        "clone",
-                        "--quiet",
-                        "--template=",
-                        bare.to_str().unwrap(),
-                        clone_path.to_str().unwrap(),
-                    ],
+                    &["clone", "-q", "--template=", bare_s, c_s],
                 );
-                disable_git_maintenance_at(&clone_path);
+                disable_git_maintenance_at(&c);
                 append_git_config_at(
-                    &clone_path,
+                    &c,
                     "\n[user]\n\tname = Merger\n\temail = merger@example.com\n",
                 );
-                git_in_dir(&clone_path, ord, &["checkout", "-q", "main"]);
-                git_in_dir(
-                    &clone_path,
-                    ord,
-                    &[
-                        "merge",
-                        "--no-ff",
-                        "-q",
-                        "origin/feat/base",
-                        "-m",
-                        "Merge PR #10",
-                    ],
+                g(&c, &["checkout", "-q", "main"]);
+                g(
+                    &c,
+                    &["merge", "--no-ff", "-q", "origin/feat/base", "-m", "PR10"],
                 );
-                fs::write(clone_path.join("upstream.txt"), "from upstream\n").unwrap();
-                git_in_dir(&clone_path, ord, &["add", "upstream.txt"]);
-                git_in_dir(
-                    &clone_path,
-                    ord,
-                    &["commit", "-q", "-m", "Upstream main advance"],
-                );
-                git_in_dir(&clone_path, ord, &["push", "-q", "origin", "main"]);
+                fs::write(c.join("upstream.txt"), "from upstream\n").unwrap();
+                g(&c, &["add", "upstream.txt"]);
+                g(&c, &["commit", "-q", "-m", "Upstream main advance"]);
+                g(&c, &["push", "-q", "origin", "main"]);
+                let dir = SharedTemplateCache::global().scope_dir().join(KEY);
+                rewrite_origin_url(&ord.work(), &dir.join("origin.git"));
             })
         });
         let ord = template.instantiate(name);
         let bare = ord.dir().join("origin.git");
-        copy_dir_linking_objects(&template.ord().dir().join("origin.git"), &bare);
+        copy_dir_linking_objects(&template.dir().join("origin.git"), &bare);
         rewrite_origin_url(&ord.work(), &bare);
         ord
     }

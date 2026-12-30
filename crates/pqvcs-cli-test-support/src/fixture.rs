@@ -43,14 +43,14 @@ static HIST_TEMPLATES: [OnceLock<RepoTemplate>; 4] = [
 ];
 
 fn hist_template(hash: HashAlgorithm, profile: Profile) -> &'static RepoTemplate {
-    let slot = match (hash, profile) {
-        (HashAlgorithm::Sha384, Profile::Default) => 0,
-        (HashAlgorithm::Sha384, Profile::Strict) => 1,
-        (HashAlgorithm::Sha512, Profile::Default) => 2,
-        (HashAlgorithm::Sha512, Profile::Strict) => 3,
+    let (slot, key) = match (hash, profile) {
+        (HashAlgorithm::Sha384, Profile::Default) => (0, "fixture-hist-sha384-default"),
+        (HashAlgorithm::Sha384, Profile::Strict) => (1, "fixture-hist-sha384-strict"),
+        (HashAlgorithm::Sha512, Profile::Default) => (2, "fixture-hist-sha512-default"),
+        (HashAlgorithm::Sha512, Profile::Strict) => (3, "fixture-hist-sha512-strict"),
     };
     HIST_TEMPLATES[slot].get_or_init(|| {
-        RepoTemplate::new("hist-template", |ord| {
+        RepoTemplate::cached(key, |ord| {
             Repo::init(&ord.work(), hash, profile).unwrap();
         })
     })
@@ -176,7 +176,7 @@ impl Hist {
         device: HistSigner,
     ) -> Self {
         let template = hist_template(hash, profile);
-        copy_dir_linking_objects(&template.ord().work().join(".ord"), &root.join(".ord"));
+        copy_dir_linking_objects(&template.work().join(".ord"), &root.join(".ord"));
         let repo = Repo::open(root, LockMode::Write).unwrap();
         let (idx, _) = OpIndex::open(&repo).unwrap();
         Self {
