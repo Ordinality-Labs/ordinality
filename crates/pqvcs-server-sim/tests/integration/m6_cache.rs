@@ -13,7 +13,7 @@ use pqvcs_server_proofs::offline_bundle::{
 };
 use pqvcs_server_sim_test_support::m6_signed_proof::trust_anchors_from_signer_keys;
 use pqvcs_server_sim_test_support::m6_signed_proof_cache::{
-    atomic_write_file, unhex_bytes, unhex_digest,
+    atomic_write_file, unhex_digest, BinaryCacheReader, BinaryCacheWriter,
 };
 pub(crate) use pqvcs_server_sim_test_support::m6_signed_proof_cache::{
     m6_cache_dir, SignerKeyPairs,
@@ -68,10 +68,13 @@ pub(crate) struct PilotProduction {
     pub(crate) verify_exit_code: i32,
 }
 
-const PRODUCED_PROOF_CACHE_VERSION: u32 = 2;
+const PRODUCED_PROOF_CACHE_VERSION: u32 = 3;
 const LINUX_UNSHARE_CACHE_VERSION: u32 = 2;
-const PILOT_PRODUCTION_CACHE_VERSION: u32 = 1;
-const LOCAL_BASELINE_CACHE_VERSION: u32 = 1;
+const PILOT_PRODUCTION_CACHE_VERSION: u32 = 2;
+const LOCAL_BASELINE_CACHE_VERSION: u32 = 2;
+const PRODUCED_PROOF_CACHE_MAGIC: [u8; 4] = *b"OM6P";
+const PILOT_PRODUCTION_CACHE_MAGIC: [u8; 4] = *b"OM6L";
+const LOCAL_BASELINE_CACHE_MAGIC: [u8; 4] = *b"OM6B";
 pub(crate) const LOCAL_BASELINE_SUMMARY_FILE: &str = "m6-local-baseline-summary.json";
 
 pub(crate) fn warrant_eval_time(proof_bytes: &[u8]) -> Option<String> {
@@ -246,119 +249,45 @@ pub(crate) fn target_tmp_dir() -> PathBuf {
 
 pub(crate) fn produced_proof_cache_path(cache_dir: &Path, ord_sha384_hex: &str) -> PathBuf {
     cache_dir.join(format!(
-        "produced-proof-v{PRODUCED_PROOF_CACHE_VERSION}-{ord_sha384_hex}.json"
+        "produced-proof-v{PRODUCED_PROOF_CACHE_VERSION}-{ord_sha384_hex}.bin"
     ))
 }
 
 fn serialize_produced_proof_fields(
+    writer: &mut BinaryCacheWriter,
     produced: &ProducedProof,
     signer_keys: &[(Vec<u8>, Vec<u8>)],
-) -> serde_json::Map<String, serde_json::Value> {
-    let objects = produced
-        .objects
-        .iter()
-        .map(|object| {
-            serde_json::json!({
-                "name": object.name,
-                "kind": object.kind.code(),
-                "class": object.class.code(),
-                "object_id": hex_bytes(&object.object_id),
-                "bytes": hex_bytes(&object.bytes),
-                "in_declared_closure": object.in_declared_closure,
-            })
-        })
-        .collect::<Vec<_>>();
-    let keys = signer_keys
-        .iter()
-        .map(|(alg, encoded)| {
-            serde_json::json!({
-                "alg": hex_bytes(alg),
-                "public_key": hex_bytes(encoded),
-            })
-        })
-        .collect::<Vec<_>>();
-    let signer_files = produced
-        .signer_files
-        .iter()
-        .map(|(name, bytes)| {
-            serde_json::json!({
-                "name": name,
-                "bytes": hex_bytes(bytes),
-            })
-        })
-        .collect::<Vec<_>>();
-    let mut map = serde_json::Map::new();
-    map.insert(
-        "proof_bytes".to_owned(),
-        serde_json::Value::String(hex_bytes(&produced.proof_bytes)),
-    );
-    map.insert("objects".to_owned(), serde_json::Value::Array(objects));
-    map.insert("signer_keys".to_owned(), serde_json::Value::Array(keys));
-    map.insert(
-        "signer_files".to_owned(),
-        serde_json::Value::Array(signer_files),
-    );
-    map.insert(
-        "original_verify_stdout".to_owned(),
-        serde_json::Value::String(hex_bytes(&produced.original_verify_stdout)),
-    );
-    map.insert(
-        "create_stdout".to_owned(),
-        serde_json::Value::String(hex_bytes(&produced.create_stdout)),
-    );
-    map.insert(
-        "stderr_bytes".to_owned(),
-        serde_json::Value::String(hex_bytes(&produced.stderr_bytes)),
-    );
-    map.insert(
-        "ord_invocations".to_owned(),
-        serde_json::json!(produced.ord_invocations),
-    );
-    map
+) {
+    writer.write_bytes(&produced.proof_bytes);
+    writer.write_archive_objects(&produced.objects);
+    writer.write_signer_keys(signer_keys);
+    writer.write_len(produced.signer_files.len());
+    for (name, bytes) in &produced.signer_files {
+        writer.write_str(name);
+        writer.write_bytes(bytes);
+    }
+    writer.write_bytes(&produced.original_verify_stdout);
+    writer.write_bytes(&produced.create_stdout);
+    writer.write_bytes(&produced.stderr_bytes);
+    writer.write_u64(u64::try_from(produced.ord_invocations).expect("ord_invocations fits in u64"));
 }
 
-fn deserialize_produced_proof_fields(value: &serde_json::Value) -> Option<ProducedProof> {
-    let proof_bytes = unhex_bytes(value.get("proof_bytes")?.as_str()?)?;
-    let raw_objects = value.get("objects")?.as_array()?;
-    let mut objects = Vec::with_capacity(raw_objects.len());
-    for entry in raw_objects {
-        let name = entry.get("name")?.as_str()?.to_owned();
-        let kind = ArchiveObjectKind::from_code(entry.get("kind")?.as_u64()?)?;
-        let class = EvidenceClass::from_code(entry.get("class")?.as_u64()?, 0).ok()?;
-        let object_id = unhex_digest(entry.get("object_id")?.as_str()?)?;
-        let bytes = unhex_bytes(entry.get("bytes")?.as_str()?)?;
-        if sha384(&bytes) != object_id {
-            return None;
-        }
-        let in_declared_closure = entry.get("in_declared_closure")?.as_bool()?;
-        objects.push(ArchiveObjectInput {
-            name,
-            kind,
-            class,
-            object_id,
-            bytes,
-            in_declared_closure,
-        });
-    }
-    let raw_keys = value.get("signer_keys")?.as_array()?;
-    let mut signer_keys = Vec::with_capacity(raw_keys.len());
-    for entry in raw_keys {
-        let alg = unhex_bytes(entry.get("alg")?.as_str()?)?;
-        let public_key = unhex_bytes(entry.get("public_key")?.as_str()?)?;
-        signer_keys.push((alg, public_key));
-    }
+fn deserialize_produced_proof_fields(reader: &mut BinaryCacheReader<'_>) -> Option<ProducedProof> {
+    let proof_bytes = reader.read_bytes_vec()?;
+    let objects = reader.read_archive_objects()?;
+    let signer_keys = reader.read_signer_keys()?;
     let trust_anchors = trust_anchors_from_signer_keys(&signer_keys, true)?;
-    let raw_signer_files = value.get("signer_files")?.as_array()?;
-    let mut signer_files = Vec::with_capacity(raw_signer_files.len());
-    for entry in raw_signer_files {
-        let name = entry.get("name")?.as_str()?.to_owned();
-        let bytes = unhex_bytes(entry.get("bytes")?.as_str()?)?;
+    let signer_file_count = reader.read_len()?;
+    let mut signer_files = Vec::with_capacity(signer_file_count.min(reader.remaining()));
+    for _ in 0..signer_file_count {
+        let name = reader.read_str()?.to_owned();
+        let bytes = reader.read_bytes_vec()?;
         signer_files.push((name, bytes));
     }
-    let original_verify_stdout = unhex_bytes(value.get("original_verify_stdout")?.as_str()?)?;
-    let create_stdout = unhex_bytes(value.get("create_stdout")?.as_str()?)?;
-    let stderr_bytes = unhex_bytes(value.get("stderr_bytes")?.as_str()?)?;
-    let ord_invocations = usize::try_from(value.get("ord_invocations")?.as_u64()?).ok()?;
+    let original_verify_stdout = reader.read_bytes_vec()?;
+    let create_stdout = reader.read_bytes_vec()?;
+    let stderr_bytes = reader.read_bytes_vec()?;
+    let ord_invocations = usize::try_from(reader.read_u64()?).ok()?;
     Some(ProducedProof {
         proof_bytes,
         objects,
@@ -376,31 +305,28 @@ fn serialize_produced_proof_cache(
     produced: &ProducedProof,
     signer_keys: &[(Vec<u8>, Vec<u8>)],
 ) -> Vec<u8> {
-    let mut map = serialize_produced_proof_fields(produced, signer_keys);
-    map.insert(
-        "version".to_owned(),
-        serde_json::json!(PRODUCED_PROOF_CACHE_VERSION),
-    );
-    map.insert(
-        "ord_sha384".to_owned(),
-        serde_json::Value::String(ord_sha384_hex.to_owned()),
-    );
-    serde_json::to_vec(&serde_json::Value::Object(map)).unwrap()
+    let mut writer =
+        BinaryCacheWriter::with_header(PRODUCED_PROOF_CACHE_MAGIC, PRODUCED_PROOF_CACHE_VERSION);
+    writer.write_str(ord_sha384_hex);
+    serialize_produced_proof_fields(&mut writer, produced, signer_keys);
+    writer.finish()
 }
 
 fn deserialize_produced_proof_cache(
     bytes: &[u8],
     expected_ord_sha384_hex: &str,
 ) -> Option<ProducedProof> {
-    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    let version = value.get("version")?.as_u64()?;
-    if version != u64::from(PRODUCED_PROOF_CACHE_VERSION) {
+    let mut reader = BinaryCacheReader::with_header(
+        bytes,
+        PRODUCED_PROOF_CACHE_MAGIC,
+        PRODUCED_PROOF_CACHE_VERSION,
+    )?;
+    if reader.read_str()? != expected_ord_sha384_hex {
         return None;
     }
-    if value.get("ord_sha384")?.as_str()? != expected_ord_sha384_hex {
-        return None;
-    }
-    deserialize_produced_proof_fields(&value)
+    let produced = deserialize_produced_proof_fields(&mut reader)?;
+    reader.finish()?;
+    Some(produced)
 }
 
 pub(crate) fn load_or_produce_real_proof_in<F>(
@@ -438,7 +364,7 @@ pub(crate) fn pilot_production_cache_key(
 
 pub(crate) fn pilot_production_cache_path(cache_dir: &Path, cache_key: &str) -> PathBuf {
     cache_dir.join(format!(
-        "pilot-production-v{PILOT_PRODUCTION_CACHE_VERSION}-{cache_key}.json"
+        "pilot-production-v{PILOT_PRODUCTION_CACHE_VERSION}-{cache_key}.bin"
     ))
 }
 
@@ -449,24 +375,19 @@ fn serialize_pilot_production_cache(
     pilot: &PilotProduction,
     signer_keys: &[(Vec<u8>, Vec<u8>)],
 ) -> Vec<u8> {
-    let produced_json = serde_json::Value::Object(serialize_produced_proof_fields(
-        &pilot.produced,
-        signer_keys,
-    ));
-    serde_json::to_vec(&serde_json::json!({
-        "version": PILOT_PRODUCTION_CACHE_VERSION,
-        "cache_key": cache_key,
-        "ord_sha384": ord_sha384_hex,
-        "agent_helper_sha384": agent_helper_sha384_hex,
-        "produced": produced_json,
-        "positive_create": pilot.positive_create,
-        "refusal": pilot.refusal,
-        "refusal_bytes": hex_bytes(&pilot.refusal_bytes),
-        "agent_wrapper_exit_code": pilot.agent_wrapper_exit_code,
-        "negative_exit_code": pilot.negative_exit_code,
-        "verify_exit_code": pilot.verify_exit_code,
-    }))
-    .unwrap()
+    let mut writer = BinaryCacheWriter::with_header(
+        PILOT_PRODUCTION_CACHE_MAGIC,
+        PILOT_PRODUCTION_CACHE_VERSION,
+    );
+    writer.write_str(cache_key);
+    writer.write_str(ord_sha384_hex);
+    writer.write_str(agent_helper_sha384_hex);
+    serialize_produced_proof_fields(&mut writer, &pilot.produced, signer_keys);
+    writer.write_bytes(&pilot.refusal_bytes);
+    writer.write_i32(pilot.agent_wrapper_exit_code);
+    writer.write_i32(pilot.negative_exit_code);
+    writer.write_i32(pilot.verify_exit_code);
+    writer.finish()
 }
 
 fn deserialize_pilot_production_cache(
@@ -475,42 +396,35 @@ fn deserialize_pilot_production_cache(
     expected_ord_sha384_hex: &str,
     expected_agent_helper_sha384_hex: &str,
 ) -> Option<PilotProduction> {
-    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    let version = value.get("version")?.as_u64()?;
-    if version != u64::from(PILOT_PRODUCTION_CACHE_VERSION) {
+    let mut reader = BinaryCacheReader::with_header(
+        bytes,
+        PILOT_PRODUCTION_CACHE_MAGIC,
+        PILOT_PRODUCTION_CACHE_VERSION,
+    )?;
+    if reader.read_str()? != expected_cache_key {
         return None;
     }
-    if value.get("cache_key")?.as_str()? != expected_cache_key {
+    if reader.read_str()? != expected_ord_sha384_hex {
         return None;
     }
-    if value.get("ord_sha384")?.as_str()? != expected_ord_sha384_hex {
+    if reader.read_str()? != expected_agent_helper_sha384_hex {
         return None;
     }
-    if value.get("agent_helper_sha384")?.as_str()? != expected_agent_helper_sha384_hex {
+    let produced = deserialize_produced_proof_fields(&mut reader)?;
+    let refusal_bytes = reader.read_bytes_vec()?;
+    let agent_wrapper_exit_code = reader.read_i32()?;
+    let negative_exit_code = reader.read_i32()?;
+    let verify_exit_code = reader.read_i32()?;
+    reader.finish()?;
+    let positive_create: serde_json::Value =
+        serde_json::from_slice(&produced.create_stdout).ok()?;
+    if !positive_create.is_object() {
         return None;
     }
-    let produced = deserialize_produced_proof_fields(value.get("produced")?)?;
-    let positive_create = value.get("positive_create")?.clone();
-    let refusal = value.get("refusal")?.clone();
-    let refusal_bytes = unhex_bytes(value.get("refusal_bytes")?.as_str()?)?;
-    if serde_json::from_slice::<serde_json::Value>(&produced.create_stdout)
-        .ok()
-        .as_ref()
-        != Some(&positive_create)
-    {
+    let refusal: serde_json::Value = serde_json::from_slice(&refusal_bytes).ok()?;
+    if !refusal.is_object() {
         return None;
     }
-    if serde_json::from_slice::<serde_json::Value>(&refusal_bytes)
-        .ok()
-        .as_ref()
-        != Some(&refusal)
-    {
-        return None;
-    }
-    let agent_wrapper_exit_code =
-        i32::try_from(value.get("agent_wrapper_exit_code")?.as_i64()?).ok()?;
-    let negative_exit_code = i32::try_from(value.get("negative_exit_code")?.as_i64()?).ok()?;
-    let verify_exit_code = i32::try_from(value.get("verify_exit_code")?.as_i64()?).ok()?;
     Some(PilotProduction {
         produced,
         positive_create,
@@ -593,7 +507,7 @@ pub(crate) fn local_baseline_cache_key(inputs: &LocalBaselineCacheInputs<'_>) ->
 
 pub(crate) fn local_baseline_cache_path(cache_dir: &Path, cache_key: &str) -> PathBuf {
     cache_dir.join(format!(
-        "local-baseline-v{LOCAL_BASELINE_CACHE_VERSION}-{cache_key}.json"
+        "local-baseline-v{LOCAL_BASELINE_CACHE_VERSION}-{cache_key}.bin"
     ))
 }
 
@@ -602,18 +516,17 @@ fn serialize_local_baseline_cache(
     inputs: &LocalBaselineCacheInputs<'_>,
     summary_bytes: &[u8],
 ) -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({
-        "version": LOCAL_BASELINE_CACHE_VERSION,
-        "cache_key": cache_key,
-        "ord_sha384": inputs.ord_sha384,
-        "local_baseline_py_sha384": inputs.local_baseline_py_sha384,
-        "demo_contract_py_sha384": inputs.demo_contract_py_sha384,
-        "harness_common_py_sha384": inputs.harness_common_py_sha384,
-        "offline_runner": inputs.offline_runner,
-        "summary_sha384": hex_bytes(&sha384(summary_bytes)),
-        "summary_bytes": hex_bytes(summary_bytes),
-    }))
-    .unwrap()
+    let mut writer =
+        BinaryCacheWriter::with_header(LOCAL_BASELINE_CACHE_MAGIC, LOCAL_BASELINE_CACHE_VERSION);
+    writer.write_str(cache_key);
+    writer.write_str(inputs.ord_sha384);
+    writer.write_str(inputs.local_baseline_py_sha384);
+    writer.write_str(inputs.demo_contract_py_sha384);
+    writer.write_str(inputs.harness_common_py_sha384);
+    writer.write_opt_str(inputs.offline_runner);
+    writer.write_fixed(&sha384(summary_bytes));
+    writer.write_bytes(summary_bytes);
+    writer.finish()
 }
 
 fn deserialize_local_baseline_cache(
@@ -621,38 +534,32 @@ fn deserialize_local_baseline_cache(
     expected_cache_key: &str,
     expected_inputs: &LocalBaselineCacheInputs<'_>,
 ) -> Option<(serde_json::Value, Vec<u8>)> {
-    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    let version = value.get("version")?.as_u64()?;
-    if version != u64::from(LOCAL_BASELINE_CACHE_VERSION) {
+    let mut reader = BinaryCacheReader::with_header(
+        bytes,
+        LOCAL_BASELINE_CACHE_MAGIC,
+        LOCAL_BASELINE_CACHE_VERSION,
+    )?;
+    if reader.read_str()? != expected_cache_key {
         return None;
     }
-    if value.get("cache_key")?.as_str()? != expected_cache_key {
+    if reader.read_str()? != expected_inputs.ord_sha384 {
         return None;
     }
-    if value.get("ord_sha384")?.as_str()? != expected_inputs.ord_sha384 {
+    if reader.read_str()? != expected_inputs.local_baseline_py_sha384 {
         return None;
     }
-    if value.get("local_baseline_py_sha384")?.as_str()? != expected_inputs.local_baseline_py_sha384
-    {
+    if reader.read_str()? != expected_inputs.demo_contract_py_sha384 {
         return None;
     }
-    if value.get("demo_contract_py_sha384")?.as_str()? != expected_inputs.demo_contract_py_sha384 {
+    if reader.read_str()? != expected_inputs.harness_common_py_sha384 {
         return None;
     }
-    if value.get("harness_common_py_sha384")?.as_str()? != expected_inputs.harness_common_py_sha384
-    {
+    if reader.read_opt_str()? != expected_inputs.offline_runner {
         return None;
     }
-    let cached_runner = match value.get("offline_runner")? {
-        serde_json::Value::Null => None,
-        serde_json::Value::String(s) => Some(s.as_str()),
-        _ => return None,
-    };
-    if cached_runner != expected_inputs.offline_runner {
-        return None;
-    }
-    let expected_summary_digest = unhex_digest(value.get("summary_sha384")?.as_str()?)?;
-    let summary_bytes = unhex_bytes(value.get("summary_bytes")?.as_str()?)?;
+    let expected_summary_digest = reader.read_fixed::<48>()?;
+    let summary_bytes = reader.read_bytes_vec()?;
+    reader.finish()?;
     if sha384(&summary_bytes) != expected_summary_digest {
         return None;
     }
