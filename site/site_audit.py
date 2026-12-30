@@ -303,12 +303,17 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
     if not css_path.is_file():
         return ["missing site/site.css"]
 
-    blocks = _extract_media_blocks(css_path.read_text(encoding="utf-8"))
+    css_text = css_path.read_text(encoding="utf-8")
+    cleaned = re.sub(r"/\*.*?\*/", "", css_text, flags=re.DOTALL)
+    blocks = _extract_media_blocks(css_text)
     narrow_index: int | None = None
     narrow_nav_ok = False
+    mobile_38rem_body: str | None = None
 
     for i, (query, body) in enumerate(blocks):
-        if "(max-width: 36rem)" in query:
+        if "(max-width: 38rem)" in query:
+            mobile_38rem_body = body
+        elif "(max-width: 36rem)" in query:
             nav_match = re.search(r"\bnav\s+ul\s*\{([^}]*)\}", body)
             if nav_match:
                 narrow_index = i
@@ -329,6 +334,44 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
         errors.append("site/site.css: missing @media (max-width: 36rem) nav ul rule")
     elif not narrow_nav_ok and not any("36rem" in e for e in errors):
         errors.append("site/site.css: @media (max-width: 36rem) nav ul rule incomplete")
+
+    try_head_match = re.search(r"\.try-output-head\s*\{([^}]*)\}", cleaned)
+    if not try_head_match:
+        errors.append("site/site.css: missing .try-output-head rule")
+    else:
+        head_decls = re.sub(r"\s+", " ", try_head_match.group(1)).strip()
+        if not re.search(r"\bflex-wrap\s*:\s*wrap\b", head_decls):
+            errors.append("site/site.css: .try-output-head must set flex-wrap: wrap to prevent mobile overflow")
+
+    try_pill_match = re.search(r"\.try-status-pill\s*\{([^}]*)\}", cleaned)
+    if not try_pill_match:
+        errors.append("site/site.css: missing .try-status-pill rule")
+    else:
+        pill_decls = re.sub(r"\s+", " ", try_pill_match.group(1)).strip()
+        if re.search(r"\bwhite-space\s*:\s*nowrap\b", pill_decls):
+            errors.append("site/site.css: .try-status-pill must not set white-space: nowrap")
+        if re.search(r"\bflex-shrink\s*:\s*0\b", pill_decls):
+            errors.append("site/site.css: .try-status-pill must not set flex-shrink: 0")
+        if not re.search(r"\bmax-width\s*:\s*100%(?:\s*;|\s*$)", pill_decls):
+            errors.append("site/site.css: .try-status-pill must set max-width: 100%")
+
+    avail_cell_match = re.search(r"\.availability\s+:is\(th,\s*td\)\s*\{([^}]*)\}", cleaned)
+    if avail_cell_match:
+        avail_decls = re.sub(r"\s+", " ", avail_cell_match.group(1)).strip()
+        if re.search(r"\boverflow-wrap\s*:\s*anywhere\b", avail_decls):
+            errors.append("site/site.css: .availability :is(th, td) must use overflow-wrap: break-word instead of anywhere")
+
+    if mobile_38rem_body is None:
+        errors.append("site/site.css: missing @media (max-width: 38rem) block")
+    else:
+        if re.search(r"\.availability\s+th:first-child\s*\{[^}]*width\s*:\s*\d+%", mobile_38rem_body):
+            errors.append(
+                "site/site.css: @media (max-width: 38rem) must stack .availability rows instead of setting a narrow th:first-child percentage width"
+            )
+        if not re.search(r"\.availability\b[^{]*\{[^}]*\bdisplay\s*:\s*block\b", mobile_38rem_body):
+            errors.append(
+                "site/site.css: @media (max-width: 38rem) must stack .availability table rows with display: block"
+            )
 
     return errors
 

@@ -98,6 +98,51 @@ class SiteAuditTests(unittest.TestCase):
             errors = site_audit.audit_mobile_css(site_copy)
             self.assertTrue(any("overriding narrow mobile navigation" in e for e in errors))
 
+    def test_rejects_unwrapped_try_output_head(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                ".try-output-head {\n  display: flex;\n  flex-wrap: wrap;",
+                ".try-output-head {\n  display: flex;",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any(".try-output-head must set flex-wrap: wrap" in e for e in errors), errors)
+
+    def test_rejects_nowrap_try_status_pill(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace("white-space: normal;", "white-space: nowrap;", 1).replace(
+                "flex-shrink: 1;", "flex-shrink: 0;", 1
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any(".try-status-pill must not set white-space: nowrap" in e for e in errors), errors)
+            self.assertTrue(any(".try-status-pill must not set flex-shrink: 0" in e for e in errors), errors)
+
+    def test_rejects_narrow_availability_table_columns(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                '  .availability :is(tbody, tr, th[scope="row"], td) { display: block; width: 100% }',
+                "  .availability th:first-child { width: 46% }",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any("narrow th:first-child percentage width" in e for e in errors), errors)
+            self.assertTrue(any("stack .availability table rows with display: block" in e for e in errors), errors)
+
     def test_rejects_missing_install_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
