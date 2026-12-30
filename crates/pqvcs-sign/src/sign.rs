@@ -757,3 +757,5 @@ fn sync_dir_for_publish(dir: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod backend_tests;
+#[cfg(test)]
+mod bundle_batch_tests;
