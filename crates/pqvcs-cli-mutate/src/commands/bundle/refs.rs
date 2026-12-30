@@ -5,6 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
+use pqvcs_cli_core::wc::portable::NameFolding;
+use pqvcs_cli_git::git::refs::txn::fold_ref_key;
 use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::object::InspectedObject;
@@ -101,14 +103,42 @@ pub(super) fn ref_path_collides(a: &[u8], b: &[u8]) -> bool {
         || (b.starts_with(a) && b.get(a.len()) == Some(&b'/'))
 }
 
-/// Finds an existing tag in `tags` whose name has a path-prefix collision with `candidate`.
+/// Finds an existing ref in `refs` whose name collides with `candidate` under
+/// `folding`: either an exact-case `/` path-prefix collision, or (when
+/// `folding.any()` is true) a folded spelling collision (`Main` vs `main`) or
+/// folded directory-file prefix collision (`Foo` vs `foo/bar`).
+pub(super) fn find_ref_conflict<'a>(
+    refs: &'a [(Vec<u8>, ObjectId)],
+    candidate: &[u8],
+    folding: NameFolding,
+) -> Option<&'a [u8]> {
+    if !folding.any() {
+        return refs
+            .iter()
+            .find(|(existing, _)| ref_path_collides(existing.as_slice(), candidate))
+            .map(|(existing, _)| existing.as_slice());
+    }
+    let candidate_folded = fold_ref_key(folding, candidate);
+    refs.iter()
+        .find(|(existing, _)| {
+            let existing = existing.as_slice();
+            if existing == candidate {
+                return false;
+            }
+            let existing_folded = fold_ref_key(folding, existing);
+            existing_folded == candidate_folded
+                || ref_path_collides(&existing_folded, &candidate_folded)
+        })
+        .map(|(existing, _)| existing.as_slice())
+}
+
+/// Finds an existing tag in `tags` whose name collides with `candidate` under `folding`.
 pub(super) fn find_tag_conflict<'a>(
     tags: &'a [(Vec<u8>, ObjectId)],
     candidate: &[u8],
+    folding: NameFolding,
 ) -> Option<&'a [u8]> {
-    tags.iter()
-        .find(|(existing, _)| ref_path_collides(existing.as_slice(), candidate))
-        .map(|(existing, _)| existing.as_slice())
+    find_ref_conflict(tags, candidate, folding)
 }
 
 /// Validates that a ref table (`branches`, `tags`, or `tag_objects`) is strictly
@@ -140,7 +170,7 @@ pub(super) fn validate_ref_table(
         let conflict = if is_branch {
             find_branch_conflict(rest, name)
         } else {
-            find_tag_conflict(rest, name)
+            find_tag_conflict(rest, name, NameFolding::default())
         };
         if let Some(other) = conflict {
             return Err(CliError::Bundle(format!(
