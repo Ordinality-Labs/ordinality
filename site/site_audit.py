@@ -269,7 +269,9 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
             if nav_match:
                 narrow_index = i
                 decls = re.sub(r"\s+", " ", nav_match.group(1)).strip()
-                if "justify-content: space-between" in decls and "gap: 0 .25rem" in decls:
+                if "justify-content: space-between" in decls and (
+                    "gap: 0 .25rem" in decls or "gap: 0 var(--space-1)" in decls
+                ):
                     narrow_nav_ok = True
                 else:
                     errors.append(

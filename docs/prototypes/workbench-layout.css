@@ -14,7 +14,7 @@
   width: 1px;
   height: 1px;
   padding: 0;
-  margin: -1px;
+  margin: calc(var(--space-px) * -1);
   overflow: hidden;
   clip: rect(0, 0, 0, 0);
   clip-path: inset(50%);
@@ -27,7 +27,7 @@
   width: 1px;
   height: 1px;
   padding: 0;
-  margin: -1px;
+  margin: calc(var(--space-px) * -1);
   overflow: hidden;
   clip: rect(0, 0, 0, 0);
   clip-path: inset(50%);
@@ -44,21 +44,21 @@
   width: auto;
   height: auto;
   margin: 0;
-  padding: 8px 14px;
+  padding: var(--space-2) var(--space-3-5);
   overflow: visible;
   clip: auto;
   clip-path: none;
   white-space: nowrap;
-  background-color: var(--ink, #0F172A);
-  color: var(--panel, #FFFFFF);
-  border: 1px solid var(--panel, #FFFFFF);
+  background-color: var(--ink);
+  color: var(--panel);
+  border: 1px solid var(--panel);
   border-radius: var(--radius-md, 4px);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 600;
   line-height: 18px;
   text-decoration: none;
-  outline: 2px solid var(--cobalt, #2151DA);
+  outline: 2px solid var(--cobalt);
   outline-offset: 2px;
 }
 
@@ -95,11 +95,11 @@ main[tabindex="-1"]:focus-visible,
 /* ── Desktop Unified Header Grid & Root Scale for Mobile Drawer Support ── */
 
 html {
-  font-size: 16px;
+  font-size: var(--text-lg);
 }
 
 body {
-  font-size: 0.8125rem;
+  font-size: var(--text-md);
 }
 
 .topbar.unified-header,
@@ -129,7 +129,7 @@ body {
 }
 
 .unified-header .header-row-1-left {
-  padding: 6px 10px 6px 16px;
+  padding: var(--space-1-5) var(--space-2-5) var(--space-1-5) var(--space-4);
 }
 
 .mobile-nav-drawer-tools {
@@ -137,20 +137,20 @@ body {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
+  gap: var(--space-2) var(--space-3);
   min-width: 0;
-  padding: 6px 8px 6px 0;
+  padding: var(--space-1-5) var(--space-2) var(--space-1-5) 0;
 }
 
 .repo-selector-wrap {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2-5);
   min-width: 0;
 }
 
 .unified-header .header-row-1-right {
-  padding: 6px 16px 6px 0;
+  padding: var(--space-1-5) var(--space-4) var(--space-1-5) 0;
 }
 
 .mobile-nav-toggle {
@@ -257,8 +257,8 @@ body {
 .receipt-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
+  gap: var(--space-2);
+  padding: var(--space-2-5) var(--space-3);
   border-bottom: 1px solid var(--border);
 }
 
@@ -272,26 +272,26 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2-5);
 }
 
 .receipt-row-stack {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
   min-width: 0;
 }
 
 .receipt-row-label {
-  font-size: 11px;
+  font-size: var(--text-xs);
   line-height: 14px;
   color: var(--ink-muted);
 }
 
 .receipt-row-val {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 16px;
   font-weight: 500;
   color: var(--ink);
@@ -301,7 +301,7 @@ body {
 .receipt-row-btn {
   width: 100%;
   min-height: var(--target-size-min, 24px);
-  padding: 8px 10px;
+  padding: var(--space-2) var(--space-2-5);
   border: none;
   border-radius: var(--radius-sm);
   background: var(--panel);
@@ -309,7 +309,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
   text-align: left;
   cursor: pointer;
 }
@@ -325,7 +325,7 @@ body {
 }
 
 .receipt-row-title {
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   line-height: 15px;
   font-weight: 500;
   color: var(--ink);
@@ -334,34 +334,34 @@ body {
 .receipt-row-meta {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1-5);
   flex-shrink: 0;
 }
 
 .receipt-row-action {
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 500;
   color: var(--ink-muted);
 }
 
 .receipt-row-link {
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
   color: var(--cobalt);
   white-space: nowrap;
 }
 
 .receipt-row-chevron {
-  font-size: 10px;
+  font-size: var(--text-2xs);
   color: var(--ink-muted);
 }
 
 .receipt-row-detail {
-  padding: 7px 10px;
+  padding: var(--space-2) var(--space-2-5);
   border-top: 1px solid var(--border);
   background: var(--surface);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   line-height: 15px;
   color: var(--ink-secondary);
   overflow-wrap: anywhere;
@@ -401,8 +401,8 @@ body {
     min-height: 48px;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px 12px;
-    padding: 8px 12px;
+    gap: var(--space-2) var(--space-3);
+    padding: var(--space-2) var(--space-3);
   }
 
   .wb-topbar-group,
@@ -418,17 +418,17 @@ body {
   }
 
   .topbar-left {
-    gap: 8px 16px;
+    gap: var(--space-2) var(--space-4);
   }
 
   .primary-nav {
     align-items: center;
-    gap: 4px 12px;
+    gap: var(--space-1) var(--space-3);
   }
 
   .top-bar-left {
     flex-shrink: 1;
-    gap: 8px 12px;
+    gap: var(--space-2) var(--space-3);
   }
 
   .command-palette {
@@ -454,10 +454,10 @@ body {
     flex-wrap: nowrap;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--space-2);
     width: 100%;
     min-height: 48px;
-    padding: 6px 12px;
+    padding: var(--space-1-5) var(--space-3);
     border-bottom: none;
   }
 
@@ -474,7 +474,7 @@ body {
   }
 
   .unified-header .header-row-1-right {
-    gap: 6px;
+    gap: var(--space-1-5);
     flex-shrink: 0;
   }
 
@@ -492,8 +492,8 @@ body {
   .mobile-nav-drawer {
     display: none;
     width: 100%;
-    padding: 12px;
-    gap: 12px;
+    padding: var(--space-3);
+    gap: var(--space-3);
     border-top: 1px solid var(--border);
     background: var(--panel);
   }
@@ -507,7 +507,7 @@ body {
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: 10px;
+    gap: var(--space-2-5);
     width: 100%;
     min-height: 0;
     padding: 0;
@@ -518,7 +518,7 @@ body {
     flex-direction: column;
     align-items: stretch;
     width: 100%;
-    gap: 8px;
+    gap: var(--space-2);
   }
 
   .repo-selector-wrap .divider-v {
@@ -558,16 +558,16 @@ body {
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: 10px;
+    gap: var(--space-2-5);
     min-height: 0;
-    padding: 10px 0 0;
+    padding: var(--space-2-5) 0 0;
     border-top: 1px solid var(--border);
   }
 
   .unified-header .primary-nav {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 4px 8px;
+    gap: var(--space-1) var(--space-2);
     width: 100%;
   }
 
@@ -575,7 +575,7 @@ body {
     width: 100%;
     min-width: 0;
     justify-content: flex-start;
-    padding: 6px 8px;
+    padding: var(--space-1-5) var(--space-2);
     white-space: normal;
     text-align: left;
   }
@@ -592,27 +592,27 @@ body {
 
   .unified-header .more-views-summary {
     width: 100%;
-    padding: 6px 8px;
+    padding: var(--space-1-5) var(--space-2);
   }
 
   .unified-header .more-views-popover {
     position: static;
     min-width: 0;
     width: 100%;
-    margin-top: 4px;
+    margin-top: var(--space-1);
   }
 
   .mobile-nav-drawer .header-doc-links {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 16px;
-    padding-top: 10px;
+    gap: var(--space-4);
+    padding-top: var(--space-2-5);
     border-top: 1px solid var(--border);
   }
 
   .mobile-nav-drawer .header-doc-links a {
-    padding: 4px 0;
+    padding: var(--space-1) 0;
   }
 
   /* Technique C31: Collapse flex split-pane workbenches into vertical column */
@@ -745,17 +745,17 @@ body {
 
 @media (max-width: 640px) {
   body:has(.workspace-shell) {
-    padding: 8px;
+    padding: var(--space-2);
   }
 
   .workbench-container {
-    padding: 8px;
+    padding: var(--space-2);
   }
 
   .topbar,
   .top-bar {
-    padding: 8px 10px;
-    gap: 8px;
+    padding: var(--space-2) var(--space-2-5);
+    gap: var(--space-2);
   }
 
   .topbar.unified-header,
@@ -797,19 +797,19 @@ body {
   .left-rail,
   .center-stream,
   .right-inspector {
-    padding: 12px;
+    padding: var(--space-3);
   }
 
   .action-graph-timeline {
-    padding: 10px;
+    padding: var(--space-2-5);
   }
 
   .tree-indent-1 {
-    padding-left: 8px;
+    padding-left: var(--space-2);
   }
 
   .tree-indent-2 {
-    padding-left: 16px;
+    padding-left: var(--space-4);
   }
 
   /* Collapse 2-column stat/tree grids to single column at narrow widths */
@@ -908,7 +908,7 @@ body {
   .command-output-head {
     flex-wrap: wrap;
     align-items: flex-start;
-    gap: 4px 8px;
+    gap: var(--space-1) var(--space-2);
   }
 
   .checklist-row dd {
@@ -931,7 +931,7 @@ body {
 
   .cli-drawer-head,
   .cli-drawer-body {
-    padding-left: 10px;
-    padding-right: 10px;
+    padding-left: var(--space-2-5);
+    padding-right: var(--space-2-5);
   }
 }

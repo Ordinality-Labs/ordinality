@@ -73,6 +73,7 @@ try:
     )
     from docs.prototypes.prototype_dag_viewer_audit import audit_html_dag_viewer
     from docs.prototypes.prototype_site_audit import audit_site_assets
+    from docs.prototypes.prototype_token_audit import audit_design_tokens
     from docs.prototypes.prototype_content_audit import (
         CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
         audit_cli_commands, audit_distribution_honesty, audit_forbidden_crypto,
@@ -92,6 +93,7 @@ except ModuleNotFoundError:
     )
     from prototype_dag_viewer_audit import audit_html_dag_viewer  # type: ignore[import-not-found,no-redef]
     from prototype_site_audit import audit_site_assets  # type: ignore[import-not-found,no-redef]
+    from prototype_token_audit import audit_design_tokens  # type: ignore[import-not-found,no-redef]
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
         audit_cli_commands, audit_distribution_honesty, audit_forbidden_crypto,
@@ -205,6 +207,9 @@ CONTRAST_TOKEN_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--reverted-dot-mark", "--reverted-dot-bg", WCAG_NON_TEXT_MIN_CONTRAST),
     ("--reverted-dot-mark", "--canvas", WCAG_NON_TEXT_MIN_CONTRAST),
     ("--panel", "--cobalt", WCAG_NON_TEXT_MIN_CONTRAST),
+    ("--on-accent", "--cobalt", WCAG_AA_MIN_CONTRAST), ("--danger", "--danger-tint", WCAG_AA_MIN_CONTRAST),
+    ("--danger-strong", "--danger-tint", WCAG_AA_MIN_CONTRAST), ("--danger-strong", "--panel", WCAG_AA_MIN_CONTRAST),
+    ("--cobalt", "--accent-hover-tint", WCAG_AA_MIN_CONTRAST),
 )
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
@@ -847,14 +852,13 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     home_report = audit_home_workbench(PROTOTYPE_DIR)
     contrast_report = audit_token_contrast(PROTOTYPE_DIR / "tokens.css")
     crypto_report = audit_forbidden_crypto(PROTOTYPE_DIR, FIREWALL_RS)
-    cli_report = audit_cli_commands(
-        PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS, exec_ord_bin=exec_ord_bin
-    )
+    cli_report = audit_cli_commands(PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS, exec_ord_bin=exec_ord_bin)
     cli_family_report = audit_cli_family_prototype_coverage(PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS)
     readme_anchor_report = audit_readme_anchors(PROTOTYPE_DIR, README_MD)
     walkthrough_report = audit_walkthrough_pages(PROTOTYPE_DIR)
     dag_viewer_report = audit_html_dag_viewer(SUITE_CLUTTER_PATTERNS)
     site_report = audit_site_assets(external_cdn_patterns=EXTERNAL_CDN_PATTERNS)
+    token_report = audit_design_tokens(PROTOTYPE_DIR, PROTOTYPE_DIR.parent.parent / "site" / "site.css")
     honesty_hits.extend(audit_distribution_honesty(PROTOTYPE_DIR))
 
     passed = (
@@ -864,7 +868,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         and bool(crypto_report["passed"]) and bool(cli_report["passed"])
         and bool(cli_family_report["passed"]) and bool(readme_anchor_report["passed"])
         and bool(walkthrough_report["passed"]) and bool(dag_viewer_report["passed"])
-        and bool(site_report["passed"])
+        and bool(site_report["passed"]) and bool(token_report["passed"])
     )
 
     return {
@@ -877,7 +881,8 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         "home_workbench": home_report, "token_contrast": contrast_report,
         "forbidden_crypto": crypto_report, "cli_commands": cli_report,
         "cli_family_prototype_coverage": cli_family_report, "readme_anchors": readme_anchor_report,
-        "walkthrough": walkthrough_report, "html_dag_viewer": dag_viewer_report, "site_audit": site_report,
+        "walkthrough": walkthrough_report, "html_dag_viewer": dag_viewer_report,
+        "site_audit": site_report, "design_tokens": token_report,
         "legacy_naming_count": len(legacy_hits), "legacy_naming_hits": legacy_hits,
         "honesty_violation_count": len(honesty_hits), "honesty_violations": honesty_hits,
         "decorative_clutter_count": len(clutter_hits), "decorative_clutter_hits": clutter_hits,
@@ -890,6 +895,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         "staging_violation_count": home_report["staging_violation_count"], "staging_violations": home_report["staging_violations"],
         "walkthrough_error_count": walkthrough_report["error_count"], "walkthrough_errors": walkthrough_report["errors"],
         "site_error_count": site_report["error_count"], "site_errors": site_report["errors"],
+        "design_token_error_count": token_report["error_count"], "design_token_errors": token_report["errors"],
     }
 
 
@@ -945,9 +951,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"TOTAL: clutter={total_clutter}, legacy_naming={total_legacy_naming}")
     assert total_clutter == 0, f"Expected total_clutter == 0, found {total_clutter}"
-    assert total_legacy_naming == 0, (
-        f"Expected total_legacy_naming == 0, found {total_legacy_naming}"
-    )
+    assert total_legacy_naming == 0, f"Expected total_legacy_naming == 0, found {total_legacy_naming}"
     assert total_unshipped == 0, f"Expected total_unshipped == 0, found {total_unshipped}"
 
     if any(target.resolve() == PROTOTYPE_DIR for target in targets):
@@ -955,17 +959,12 @@ def main(argv: list[str] | None = None) -> int:
         cov = report["core_view_prototype_coverage"]
         print(
             f"CORE SUITE: coverage={cov['covered']}/{cov['total']} ({cov['percent']}%), "
-            f"legacy={report['legacy_naming_count']}, "
-            f"honesty={report['honesty_violation_count']}, "
-            f"clutter={report['decorative_clutter_count']}, "
-            f"a11y={report['a11y_error_count']}, "
-            f"contrast={report['contrast_error_count']}, "
-            f"crypto={report['crypto_violation_count']}, "
-            f"cli={report['cli_error_count']}, "
-            f"anchors={report['readme_anchor_error_count']}, "
-            f"staging={report['staging_violation_count']}, "
-            f"walkthrough={report['walkthrough_error_count']}, "
-            f"site={report['site_error_count']}"
+            f"legacy={report['legacy_naming_count']}, honesty={report['honesty_violation_count']}, "
+            f"clutter={report['decorative_clutter_count']}, a11y={report['a11y_error_count']}, "
+            f"contrast={report['contrast_error_count']}, crypto={report['crypto_violation_count']}, "
+            f"cli={report['cli_error_count']}, anchors={report['readme_anchor_error_count']}, "
+            f"staging={report['staging_violation_count']}, walkthrough={report['walkthrough_error_count']}, "
+            f"site={report['site_error_count']}, tokens={report['design_token_error_count']}"
         )
         assert report["passed"], f"Core workflow prototype suite audit failed: {json.dumps(report)}"
 

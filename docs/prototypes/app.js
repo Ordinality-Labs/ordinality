@@ -1909,13 +1909,13 @@
   function verdictBadgeClass(verdict) {
     if (verdict === 'refused') return 'badge badge-refused badge-mono';
     if (verdict === 'incomplete') return 'badge badge-incomplete badge-mono';
-    return 'badge badge-accent badge-mono';
+    return 'badge badge-ok badge-mono';
   }
 
   function checkBadgeClass(status) {
     if (status === 'REFUSED') return 'badge badge-refused badge-mono';
     if (status === 'INCOMPLETE') return 'badge badge-incomplete badge-mono';
-    return 'badge badge-accent badge-mono';
+    return 'badge badge-ok badge-mono';
   }
 
   function buildDiagnosticProjectionEntries(bundle, verification, isDirty) {
