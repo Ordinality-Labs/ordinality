@@ -130,7 +130,8 @@
   .unified-header .mobile-nav-drawer-tools { gap: 6px 8px; }
   .unified-header .repo-selector-wrap { flex-wrap: wrap; flex: 0 1 auto; }
   .unified-header .repo-selector { min-width: 0; max-width: 100%; }
-  .unified-header .workspace-selector-wrap, .unified-header .reset-repo-btn { flex-shrink: 0; }
+  .unified-header .workspace-selector-wrap,
+  .unified-header .reset-repo-btn { flex-shrink: 0; }
   .unified-header .command-palette { flex: 0 1 224px; min-width: 0; max-width: 100%; }
   .unified-header .command-palette-wrap { width: 100%; min-width: 0; }
   .unified-header .command-input { flex: 1 1 140px; width: 170px; min-width: 110px; }
