@@ -346,6 +346,25 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         options.find_renames,
         options.find_copies,
     )?;
+    if !planned.is_empty() {
+        let mut equiv = pqvcs_cli_git::git::promisor::PromisorEquivalence::new(
+            &repo,
+            &overlay,
+            from_tree.clone(),
+            Some(to_change.tree.clone()),
+        );
+        let mut filtered = Vec::with_capacity(planned.len());
+        for item in planned {
+            if item.old_path.is_none()
+                && let (Some(before), Some(after)) = (&item.before, &item.after)
+                && equiv.entries_equivalent(&item.path, before, after)?
+            {
+                continue;
+            }
+            filtered.push(item);
+        }
+        planned = filtered;
+    }
     if detail != DiffDetail::MetadataOnly {
         super::promisor_hydrate::hydrate_planned_diffs(&repo, &overlay, &mut planned)?;
     }
