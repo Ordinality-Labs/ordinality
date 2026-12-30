@@ -261,6 +261,84 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("cmd-json-output" in e for e in errors), errors)
             self.assertTrue(any("site/docs.html" in e and ".copy" in e for e in errors), errors)
 
+    def test_cli_fixtures_and_scopes_passes_on_repo(self) -> None:
+        errors = site_audit.audit_cli_fixtures_and_scopes(site_audit.SITE_DIR)
+        self.assertEqual(errors, [])
+
+    def test_rejects_invalid_proof_warrant_and_protect_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            js_path = site_copy / "site.js"
+            text = js_path.read_text(encoding="utf-8")
+            text = text.replace(
+                "Usage: ord proof warrant (--run <RUN_ID> | --latest) --output <PATH>",
+                "Usage: ord proof warrant --run <full-run-id> --allow <glob> --out allowed.acw",
+                1,
+            ).replace(
+                "Usage: ord proof protect <PROOF> --descriptor <PATH> --reconciliation <PATH> --evaluation-time <MS> --trust-anchors <PATH> --output <PATH>",
+                "Usage: ord proof protect --bundle change.ocp --out protected.ocp",
+                1,
+            )
+            js_path.write_text(text, encoding="utf-8")
+            errors = site_audit.audit_cli_fixtures_and_scopes(site_copy)
+            self.assertTrue(any("proof-warrant fixture uses nonexistent --allow" in e for e in errors), errors)
+            self.assertTrue(any("proof-warrant fixture uses nonexistent --out" in e for e in errors), errors)
+            self.assertTrue(any("proof-protect fixture uses nonexistent --bundle" in e for e in errors), errors)
+            self.assertTrue(any("proof-protect fixture uses nonexistent --out" in e for e in errors), errors)
+
+    def test_rejects_restore_head_default_source_and_required_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            js_path = site_copy / "site.js"
+            text = js_path.read_text(encoding="utf-8")
+            text = text.replace("default_source: '@-'", "default_source: 'HEAD'", 1).replace(
+                "[<PATH>...]", "<path>...", 1
+            )
+            js_path.write_text(text, encoding="utf-8")
+            errors = site_audit.audit_cli_fixtures_and_scopes(site_copy)
+            self.assertTrue(any("default_source to 'HEAD'" in e for e in errors), errors)
+            self.assertTrue(any("marks <path>... required" in e for e in errors), errors)
+
+    def test_rejects_out_of_scope_agent_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            try_path = site_copy / "try.html"
+            try_path.write_text(
+                try_path.read_text(encoding="utf-8").replace(
+                    "--scope &quot;charts/**&quot;", "--scope &quot;src/**&quot;", 1
+                ),
+                encoding="utf-8",
+            )
+            js_path = site_copy / "site.js"
+            js_path.write_text(
+                js_path.read_text(encoding="utf-8").replace(
+                    "agent-runner-04, scope: charts/**", "agent-runner-04, scope: src/**", 1
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_cli_fixtures_and_scopes(site_copy)
+            self.assertTrue(any("agent fixture diff scope" in e for e in errors), errors)
+            self.assertTrue(any("site/try.html: agent example --scope" in e for e in errors), errors)
+
+    def test_rejects_unscoped_workflow_step2_and_unconfirmed_undo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            js_path = site_copy / "site.js"
+            text = js_path.read_text(encoding="utf-8")
+            text = text.replace(
+                '$ ord agent --name agent --scope "charts/**" -- ./update-chart',
+                "$ ord agent --name agent -- ./update-chart",
+                1,
+            ).replace(
+                "$ ord undo --run 8f2a --yes  # applied as op_94c1a8",
+                "$ ord undo --run 8f2a  # applied as op_94c1a8",
+                1,
+            )
+            js_path.write_text(text, encoding="utf-8")
+            errors = site_audit.audit_cli_fixtures_and_scopes(site_copy)
+            self.assertTrue(any("workflow agent command missing --scope" in e for e in errors), errors)
+            self.assertTrue(any("unconfirmed 'ord undo --run'" in e for e in errors), errors)
+
     def test_status_and_honesty_covers_site_js(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)

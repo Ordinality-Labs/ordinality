@@ -71,7 +71,7 @@ if (byId('home-preview')) {
       proof: 'Verified (rev_4091)'
     },
     {
-      cmd: '$ ord agent --name agent -- ./update-chart  # run 8f2a',
+      cmd: '$ ord agent --name agent --scope "charts/**" -- ./update-chart  # run 8f2a',
       line1Label: 'Changed: ',
       line1Val: 'charts/Sales.tsx (BarChart -> LineChart)',
       line2Label: 'Preserves: ',
@@ -168,9 +168,9 @@ if (byId('workflow-sandbox')) {
     {
       chart: 'line',
       exportCsv: false,
-      cmd: '$ ord agent --name agent -- ./update-chart',
+      cmd: '$ ord agent --name agent --scope "charts/**" -- ./update-chart',
       reverts: 'none (agent run 8f2a recorded)',
-      preserves: 'signed under run 8f2a (charts/Sales.tsx)',
+      preserves: 'signed under run 8f2a (scope: charts/** · warrant allowed.acw -> change.ocp)',
       diff: [
         'diff --ord a/charts/Sales.tsx b/charts/Sales.tsx',
         '- export const SalesChart = () => <BarChart data={monthlySales} />;',
@@ -285,7 +285,7 @@ if (byId('workflow-sandbox')) {
     }
 
     const cmdText = currentStep === 3 && undoApplied
-      ? '$ ord undo --run 8f2a  # applied as op_94c1a8'
+      ? '$ ord undo --run 8f2a --yes  # applied as op_94c1a8'
       : step.cmd;
     const proofText = proofVerified
       ? (proofCount > 0 ? `Verified (OK, check #${proofCount})` : 'Verified')
@@ -343,7 +343,8 @@ if (byId('workflow-sandbox')) {
           ? 'Verdict:       accepted: false · code: "SCOPE_VIOLATION"'
           : `Verdict:       accepted: true · code: "OK" (${proofText})`;
       const rows = [
-        'Allowed scope: charts/Sales.tsx (warrant allowed.acw)',
+        'Allowed scope: charts/** (ord proof warrant --run 8f2a --output allowed.acw)',
+        'Proof bundle:  change.ocp (ord proof create --warrant allowed.acw)',
         changedLine,
         sigLine,
         verdictLine
@@ -459,7 +460,7 @@ if (byId('commands')) {
     },
     restore: {
       status: 'read-only · help',
-      diff: 'Usage: ord restore [--from <rev>] [--force] [--dry-run] [--patch] [path]...\nPreview or restore working-copy files from a signed revision (default --from @-) without losing history.',
+      diff: 'Usage: ord restore [--from <REV>] [--force] [--dry-run] [--patch] [<PATH>...]\nPreview or restore working-copy files from a signed revision (default --from @-) without losing history.',
       json: { schema: 'ordinality.cli.v1', command: 'restore', ok: true, data: { dry_run_supported: true, default_source: '@-' } }
     },
     log: {
@@ -479,7 +480,7 @@ if (byId('commands')) {
     },
     agent: {
       status: 'run 8f2a · scoped',
-      diff: 'Started delegated run 8f2a (agent-runner-04, scope: src/**)\nCaptured working-copy edit:\n  M charts/Sales.tsx (+1 -1)',
+      diff: 'Started delegated run 8f2a (agent-runner-04, scope: charts/**)\nCaptured working-copy edit:\n  M charts/Sales.tsx (+1 -1)',
       json: null,
       jsonNotice: 'Plain-text output only: `ord agent` does not support `--json`.\nUse `ord agent list --json` or `ord agent show <run-id> --json` for machine-readable output.'
     },
@@ -490,8 +491,8 @@ if (byId('commands')) {
     },
     'agent-show': {
       status: 'run 8f2a · 1 file',
-      diff: 'Run 8f2a (agent-runner-04)\n  M charts/Sales.tsx (+1 -1)\nWarrant: allowed.acw (scope: charts/Sales.tsx)',
-      json: { schema: 'ordinality.cli.v1', command: 'agent show', ok: true, data: { run_id: '8f2a', scope: ['charts/Sales.tsx'], files_changed: 1 } }
+      diff: 'Run 8f2a (agent-runner-04)\n  M charts/Sales.tsx (+1 -1)\nWarrant: allowed.acw (scope: charts/**)',
+      json: { schema: 'ordinality.cli.v1', command: 'agent show', ok: true, data: { run_id: '8f2a', scope: ['charts/**'], files_changed: 1 } }
     },
     undo: {
       status: 'dry-run · 1 revert',
@@ -511,7 +512,7 @@ if (byId('commands')) {
     'proof-warrant': {
       status: 'warrant · allowed.acw',
       diff: 'Usage: ord proof warrant (--run <RUN_ID> | --latest) --output <PATH>\nIssues a device-signed .acw capability warrant authorizing an agent run.',
-      json: { schema: 'ordinality.cli.v1', command: 'proof warrant', ok: true, data: { output: 'allowed.acw', run_id: '8f2a', scope_globs: ['charts/Sales.tsx'] } }
+      json: { schema: 'ordinality.cli.v1', command: 'proof warrant', ok: true, data: { output: 'allowed.acw', run_id: '8f2a', scope_globs: ['charts/**'] } }
     },
     'proof-create': {
       status: 'created · change.ocp',
@@ -520,8 +521,8 @@ if (byId('commands')) {
     },
     'proof-show': {
       status: 'bundle · pcc_8f2a9c41',
-      diff: 'Bundle: pcc_8f2a9c41 (change.ocp)\n  Signer: agent-runner-04\n  Scope:  charts/Sales.tsx\n  Parent: 4a91e0c..8f2a',
-      json: { schema: 'ordinality.cli.v1', command: 'proof show', ok: true, data: { bundle_id: 'pcc_8f2a9c41', signer: 'agent-runner-04', allowed: ['charts/Sales.tsx'] } }
+      diff: 'Bundle: pcc_8f2a9c41 (change.ocp)\n  Signer: agent-runner-04\n  Scope:  charts/**\n  Parent: 4a91e0c..8f2a',
+      json: { schema: 'ordinality.cli.v1', command: 'proof show', ok: true, data: { bundle_id: 'pcc_8f2a9c41', signer: 'agent-runner-04', allowed: ['charts/**'] } }
     },
     'proof-protect': {
       status: 'read-only · help',
