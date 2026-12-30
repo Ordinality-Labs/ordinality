@@ -7,7 +7,7 @@
 //! deterministic tie-breaking (highest similarity, then lexicographic path
 //! order).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
@@ -60,28 +60,34 @@ pub(crate) fn match_rename_pairs(
     let mut pairs = Vec::new();
 
     // Pass 1: exact content hash match (`ObjectId` equality -> 100% similarity).
+    let mut unmatched_del_by_target: HashMap<&ObjectId, VecDeque<usize>> = HashMap::new();
+    for (di, (_, del_entry)) in deleted.iter().enumerate() {
+        if matched_del.get(di).copied().unwrap_or(true) {
+            continue;
+        }
+        unmatched_del_by_target
+            .entry(&del_entry.target)
+            .or_default()
+            .push_back(di);
+    }
     for (ai, (_, add_entry)) in added.iter().enumerate() {
         if matched_add.get(ai).copied().unwrap_or(true) {
             continue;
         }
-        for (di, (_, del_entry)) in deleted.iter().enumerate() {
-            if matched_del.get(di).copied().unwrap_or(true) {
-                continue;
+        if let Some(queue) = unmatched_del_by_target.get_mut(&add_entry.target)
+            && let Some(di) = queue.pop_front()
+        {
+            if let Some(slot) = matched_del.get_mut(di) {
+                *slot = true;
             }
-            if del_entry.target == add_entry.target {
-                if let Some(slot) = matched_del.get_mut(di) {
-                    *slot = true;
-                }
-                if let Some(slot) = matched_add.get_mut(ai) {
-                    *slot = true;
-                }
-                pairs.push(MatchedRenamePair {
-                    deleted_idx: di,
-                    added_idx: ai,
-                    similarity: 100,
-                });
-                break;
+            if let Some(slot) = matched_add.get_mut(ai) {
+                *slot = true;
             }
+            pairs.push(MatchedRenamePair {
+                deleted_idx: di,
+                added_idx: ai,
+                similarity: 100,
+            });
         }
     }
 
@@ -150,6 +156,155 @@ pub(crate) fn match_rename_pairs(
     Ok(pairs)
 }
 
+/// Default maximum number of `(parent_tree, child_tree)` edges cached in
+/// [`RenameDiffCache`].
+const DEFAULT_RENAME_DIFF_CACHE_CAPACITY: usize = 256;
+
+#[derive(Debug)]
+struct CachedEdgeDeletions {
+    /// Deleted regular files in deterministic lexicographic path order.
+    deleted: Vec<(Vec<u8>, Entry)>,
+    /// Maps each deleted blob [`ObjectId`] to its first (lexicographically
+    /// smallest) index in `deleted`.
+    exact_index: HashMap<ObjectId, usize>,
+}
+
+/// Bounded cache of per-edge deleted regular files and exact [`ObjectId`]
+/// indexes for [`resolve_rename_source_cached`].
+///
+/// Keyed by `(parent_tree, child_tree)` and bounded with FIFO eviction so long
+/// history walks do not grow memory without limit.
+#[derive(Debug)]
+pub struct RenameDiffCache {
+    capacity: usize,
+    entries: HashMap<(ObjectId, ObjectId), CachedEdgeDeletions>,
+    order: VecDeque<(ObjectId, ObjectId)>,
+}
+
+impl Default for RenameDiffCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RenameDiffCache {
+    /// Creates an empty cache with the default edge capacity.
+    pub fn new() -> Self {
+        Self::with_capacity(DEFAULT_RENAME_DIFF_CACHE_CAPACITY)
+    }
+
+    /// Creates an empty cache retaining at most `capacity` tree-diff edges.
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self {
+            capacity,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn get_or_insert(
+        &mut self,
+        tree_cache: &mut TreeCache<'_>,
+        parent_tree: &ObjectId,
+        child_tree: &ObjectId,
+    ) -> Result<Option<&CachedEdgeDeletions>, CliError> {
+        let key = (parent_tree.clone(), child_tree.clone());
+        if !self.entries.contains_key(&key) {
+            let computed = compute_edge_deletions(tree_cache, parent_tree, child_tree)?;
+            while self.entries.len() >= self.capacity {
+                if let Some(evicted) = self.order.pop_front() {
+                    self.entries.remove(&evicted);
+                } else {
+                    break;
+                }
+            }
+            self.order.push_back(key.clone());
+            self.entries.insert(key.clone(), computed);
+        }
+        Ok(self.entries.get(&key))
+    }
+}
+
+fn compute_edge_deletions(
+    tree_cache: &mut TreeCache<'_>,
+    parent_tree: &ObjectId,
+    child_tree: &ObjectId,
+) -> Result<CachedEdgeDeletions, CliError> {
+    let tree_diff = tree_cache.diff_trees_with(parent_tree, child_tree, EmptyDirs::Omit)?;
+    let mut deleted: Vec<(Vec<u8>, Entry)> = Vec::new();
+    let mut exact_index: HashMap<ObjectId, usize> = HashMap::new();
+    for (path, diff_entry) in tree_diff {
+        if let (Some(old), None) = (diff_entry.old, diff_entry.new)
+            && is_regular_file(old.kind)
+        {
+            let idx = deleted.len();
+            exact_index.entry(old.target.clone()).or_insert(idx);
+            deleted.push((path, old));
+        }
+    }
+    Ok(CachedEdgeDeletions {
+        deleted,
+        exact_index,
+    })
+}
+
+fn resolve_from_edge_deletions(
+    store: &dyn ObjectStore,
+    edge: &CachedEdgeDeletions,
+    new_entry: &Entry,
+    threshold: u8,
+) -> Result<Option<RenameMatch>, CliError> {
+    if edge.deleted.is_empty() {
+        return Ok(None);
+    }
+
+    // Pass 1: exact `ObjectId` match (`exact_index` maps each blob to its first
+    // lexicographic path index in `deleted`).
+    if let Some(&di) = edge.exact_index.get(&new_entry.target)
+        && let Some((del_path, del_entry)) = edge.deleted.get(di)
+    {
+        return Ok(Some(RenameMatch {
+            old_path: del_path.clone(),
+            old_entry: del_entry.clone(),
+            similarity: 100,
+        }));
+    }
+
+    // Pass 2: bounded fuzzy similarity scoring.
+    let Some(new_bytes) =
+        read_file_if_within_limit(store, &new_entry.target, MAX_SIMILARITY_BLOB_BYTES)?
+    else {
+        return Ok(None);
+    };
+
+    let mut best: Option<(u8, usize)> = None;
+    for (di, (_, del_entry)) in edge.deleted.iter().enumerate().take(MAX_FUZZY_CANDIDATES) {
+        let Some(del_bytes) =
+            read_file_if_within_limit(store, &del_entry.target, MAX_SIMILARITY_BLOB_BYTES)?
+        else {
+            continue;
+        };
+        let sim = compute_similarity(&del_bytes, &new_bytes);
+        if sim >= threshold {
+            // Strictly greater similarity wins; equal similarity keeps earlier
+            // (lexicographically smaller) path index.
+            if best.is_none_or(|(best_sim, _)| sim > best_sim) {
+                best = Some((sim, di));
+            }
+        }
+    }
+
+    Ok(best.and_then(|(similarity, di)| {
+        edge.deleted
+            .get(di)
+            .map(|(old_path, old_entry)| RenameMatch {
+                old_path: old_path.clone(),
+                old_entry: old_entry.clone(),
+                similarity,
+            })
+    }))
+}
+
 /// Resolves the predecessor path of `new_entry` (present in `child_tree` and
 /// absent from `parent_tree`) among regular files deleted between `parent_tree`
 /// and `child_tree`.
@@ -170,61 +325,35 @@ pub fn resolve_rename_source(
         return Ok(None);
     }
 
-    let tree_diff = tree_cache.diff_trees_with(parent_tree, child_tree, EmptyDirs::Omit)?;
-    let mut deleted: Vec<(Vec<u8>, Entry)> = Vec::new();
-    for (path, diff_entry) in tree_diff {
-        if let (Some(old), None) = (diff_entry.old, diff_entry.new)
-            && is_regular_file(old.kind)
-        {
-            deleted.push((path, old));
-        }
-    }
-    if deleted.is_empty() {
+    let edge = compute_edge_deletions(tree_cache, parent_tree, child_tree)?;
+    resolve_from_edge_deletions(store, &edge, new_entry, threshold)
+}
+
+/// Like [`resolve_rename_source`], reusing cached per-edge deleted regular-file
+/// indexes from `rename_cache` so each `(parent_tree, child_tree)` edge diffs
+/// at most once while retained in the cache.
+pub fn resolve_rename_source_cached(
+    store: &dyn ObjectStore,
+    tree_cache: &mut TreeCache<'_>,
+    rename_cache: &mut RenameDiffCache,
+    parent_tree: &ObjectId,
+    child_tree: &ObjectId,
+    new_entry: &Entry,
+    threshold: u8,
+) -> Result<Option<RenameMatch>, CliError> {
+    if !is_regular_file(new_entry.kind) || parent_tree == child_tree {
         return Ok(None);
     }
 
-    // Pass 1: exact `ObjectId` match (deleted is already in lexicographic path order).
-    for (del_path, del_entry) in &deleted {
-        if del_entry.target == new_entry.target {
-            return Ok(Some(RenameMatch {
-                old_path: del_path.clone(),
-                old_entry: del_entry.clone(),
-                similarity: 100,
-            }));
-        }
+    if rename_cache.capacity == 0 {
+        let edge = compute_edge_deletions(tree_cache, parent_tree, child_tree)?;
+        return resolve_from_edge_deletions(store, &edge, new_entry, threshold);
     }
 
-    // Pass 2: bounded fuzzy similarity scoring.
-    let Some(new_bytes) =
-        read_file_if_within_limit(store, &new_entry.target, MAX_SIMILARITY_BLOB_BYTES)?
-    else {
+    let Some(edge) = rename_cache.get_or_insert(tree_cache, parent_tree, child_tree)? else {
         return Ok(None);
     };
-
-    let mut best: Option<(u8, usize)> = None;
-    for (di, (_, del_entry)) in deleted.iter().enumerate().take(MAX_FUZZY_CANDIDATES) {
-        let Some(del_bytes) =
-            read_file_if_within_limit(store, &del_entry.target, MAX_SIMILARITY_BLOB_BYTES)?
-        else {
-            continue;
-        };
-        let sim = compute_similarity(&del_bytes, &new_bytes);
-        if sim >= threshold {
-            // Strictly greater similarity wins; equal similarity keeps earlier
-            // (lexicographically smaller) path index.
-            if best.is_none_or(|(best_sim, _)| sim > best_sim) {
-                best = Some((sim, di));
-            }
-        }
-    }
-
-    Ok(best.and_then(|(similarity, di)| {
-        deleted.get(di).map(|(old_path, old_entry)| RenameMatch {
-            old_path: old_path.clone(),
-            old_entry: old_entry.clone(),
-            similarity,
-        })
-    }))
+    resolve_from_edge_deletions(store, edge, new_entry, threshold)
 }
 
 #[cfg(test)]
