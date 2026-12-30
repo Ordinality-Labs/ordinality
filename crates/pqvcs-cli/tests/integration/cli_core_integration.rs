@@ -72,5 +72,6 @@ mod cli_workspace_mutations;
 mod cli_workspace_safety;
 mod common_tests;
 mod golden_wc_state;
+mod m9_schema;
 #[cfg(unix)]
 mod unix_pty;
