@@ -321,24 +321,15 @@ fn resolve_entry_step<'a>(
         .enter_raw(depth, prefix.len(), std::iter::once(name.len()))?;
 
     // O(1) subtree short-circuits: reuse identical subtrees without recursing
-    // into 3-way merge, while still verifying conflicts and charging full
-    // `TreeBudget` (in O(1) on warm `TreeCache` hits) via `collect_entry_conflicts`.
+    // into 3-way merge. `merge_dir_entries` centralizes conflict verification
+    // and full `TreeBudget` charging via `collect_entry_conflicts`.
     if o == t {
-        if let Some(entry) = o {
-            collect_entry_conflicts(ctx, prefix, depth, entry)?;
-        }
         return Ok(EntryStep::Done(o.cloned()));
     }
     if o == b {
-        if let Some(entry) = t {
-            collect_entry_conflicts(ctx, prefix, depth, entry)?;
-        }
         return Ok(EntryStep::Done(t.cloned()));
     }
     if t == b {
-        if let Some(entry) = o {
-            collect_entry_conflicts(ctx, prefix, depth, entry)?;
-        }
         return Ok(EntryStep::Done(o.cloned()));
     }
 
@@ -363,23 +354,9 @@ fn resolve_entry_step<'a>(
             })
         }
         (Classified::Leaf(_), Classified::ExpandedDir(oe, _), Classified::Absent) => {
-            ctx.cache.collect_conflict_paths(
-                &oe.target,
-                &path,
-                child_depth,
-                &mut ctx.budget,
-                &mut ctx.conflicts,
-            )?;
             Ok(EntryStep::Done(Some(oe.clone())))
         }
         (Classified::Leaf(_), Classified::Absent, Classified::ExpandedDir(te, _)) => {
-            ctx.cache.collect_conflict_paths(
-                &te.target,
-                &path,
-                child_depth,
-                &mut ctx.budget,
-                &mut ctx.conflicts,
-            )?;
             Ok(EntryStep::Done(Some(te.clone())))
         }
         (Classified::ExpandedDir(be, bt), Classified::ExpandedDir(oe, ot), Classified::Absent) => {
@@ -415,9 +392,6 @@ fn resolve_entry_step<'a>(
             )? {
                 resolve_collision(ctx, name, &path, b, Some(oe), Some(te))
             } else {
-                if te.kind == EntryKind::Conflict {
-                    ctx.conflicts.push(path);
-                }
                 Ok(EntryStep::Done(Some(te.clone())))
             }
         }
@@ -436,9 +410,6 @@ fn resolve_entry_step<'a>(
             )? {
                 resolve_collision(ctx, name, &path, b, Some(oe), Some(te))
             } else {
-                if oe.kind == EntryKind::Conflict {
-                    ctx.conflicts.push(path);
-                }
                 Ok(EntryStep::Done(Some(oe.clone())))
             }
         }
@@ -447,18 +418,8 @@ fn resolve_entry_step<'a>(
             // All of `base`'s descendants are deleted on both sides, so at
             // `path` itself the effective flattened base entry is `None`.
             match (co, ct) {
-                (Classified::Absent, Classified::Leaf(te)) => {
-                    if te.kind == EntryKind::Conflict {
-                        ctx.conflicts.push(path);
-                    }
-                    Ok(EntryStep::Done(Some(te.clone())))
-                }
-                (Classified::Leaf(oe), Classified::Absent) => {
-                    if oe.kind == EntryKind::Conflict {
-                        ctx.conflicts.push(path);
-                    }
-                    Ok(EntryStep::Done(Some(oe.clone())))
-                }
+                (Classified::Absent, Classified::Leaf(te)) => Ok(EntryStep::Done(Some(te.clone()))),
+                (Classified::Leaf(oe), Classified::Absent) => Ok(EntryStep::Done(Some(oe.clone()))),
                 (Classified::Leaf(oe), Classified::Leaf(te)) => {
                     resolve_collision(ctx, name, &path, None, Some(oe), Some(te))
                 }
@@ -490,17 +451,9 @@ fn resolve_entry_step<'a>(
                 ctx.now,
             )?;
             if was_auto_resolved {
-                ctx.auto_resolved.push(path.clone());
+                ctx.auto_resolved.push(path);
             }
-            match merged_entry {
-                None => Ok(EntryStep::Done(None)),
-                Some(entry) => {
-                    if entry.kind == EntryKind::Conflict {
-                        ctx.conflicts.push(path);
-                    }
-                    Ok(EntryStep::Done(Some(entry)))
-                }
-            }
+            Ok(EntryStep::Done(merged_entry))
         }
     }
 }
@@ -576,6 +529,7 @@ fn merge_dir_entries(
     {
         match resolve_entry_step(ctx, prefix, depth, name, b, o, t)? {
             EntryStep::Done(Some(entry)) => {
+                collect_entry_conflicts(ctx, prefix, depth, &entry)?;
                 summary.record_entry(ctx.cache, &entry);
                 out.push(entry);
             }
@@ -718,22 +672,16 @@ fn resolve_collision<'a>(
         ctx.now,
     )? {
         MergedPath::Absent => Ok(EntryStep::Done(None)),
-        MergedPath::Clean(entry) => Ok(EntryStep::Done(Some(TreeEntry {
-            name: name.to_vec(),
-            kind: entry.kind,
-            target: entry.target,
-        }))),
-        MergedPath::AutoResolved(entry_opt) => {
-            ctx.auto_resolved.push(path.to_vec());
-            Ok(EntryStep::Done(entry_opt.map(|entry| TreeEntry {
+        MergedPath::Clean(entry) | MergedPath::Conflict(entry) => {
+            Ok(EntryStep::Done(Some(TreeEntry {
                 name: name.to_vec(),
                 kind: entry.kind,
                 target: entry.target,
             })))
         }
-        MergedPath::Conflict(entry) => {
-            ctx.conflicts.push(path.to_vec());
-            Ok(EntryStep::Done(Some(TreeEntry {
+        MergedPath::AutoResolved(entry_opt) => {
+            ctx.auto_resolved.push(path.to_vec());
+            Ok(EntryStep::Done(entry_opt.map(|entry| TreeEntry {
                 name: name.to_vec(),
                 kind: entry.kind,
                 target: entry.target,
@@ -957,5 +905,7 @@ fn try_merge_text_sides(
 mod conflict_memo_tests;
 #[cfg(test)]
 mod prefetch_tests;
+#[cfg(test)]
+mod resolved_dir_tests;
 #[cfg(test)]
 mod tests;

@@ -103,7 +103,7 @@
     "crates/pqvcs-cli-wc/src/wc/scan/parallel.rs": 859,
     "crates/pqvcs-cli-wc/src/wc/scan/parallel_worker.rs": 983,
     "crates/pqvcs-cli-wc/src/wc/scan/walk.rs": 882,
-    "crates/pqvcs-cli-wc/src/wc/tree_merge.rs": 961,
+    "crates/pqvcs-cli-wc/src/wc/tree_merge.rs": 911,
     "crates/pqvcs-cli/src/cli/help.rs": 830,
     "crates/pqvcs-cli/src/cli/help/top_level.rs": 851,
     "crates/pqvcs-cli/src/commands/pr_check.rs": 941,
