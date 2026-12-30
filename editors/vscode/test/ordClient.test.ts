@@ -5,7 +5,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 
-import { OrdClient, OrdClientError, parseEnvelope } from "../src/ordClient";
+import {
+  OrdClient,
+  OrdClientError,
+  parseEnvelope,
+  resolveExecInvocation,
+} from "../src/ordClient";
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..", "..");
 const ORD_BIN = path.join(
@@ -14,6 +19,45 @@ const ORD_BIN = path.join(
   "debug",
   process.platform === "win32" ? "ord.exe" : "ord"
 );
+
+test("resolveExecInvocation wraps JS scripts with node on win32 without shell", () => {
+  assert.deepEqual(
+    resolveExecInvocation(
+      "C:\\tmp\\mock-ord.mjs",
+      ["--json", "status"],
+      "win32",
+      "C:\\Program Files\\nodejs\\node.exe"
+    ),
+    {
+      command: "C:\\Program Files\\nodejs\\node.exe",
+      args: ["C:\\tmp\\mock-ord.mjs", "--json", "status"],
+    }
+  );
+  assert.deepEqual(
+    resolveExecInvocation(
+      "C:\\repo\\target\\debug\\ord.exe",
+      ["--json", "status"],
+      "win32",
+      "C:\\Program Files\\nodejs\\node.exe"
+    ),
+    {
+      command: "C:\\repo\\target\\debug\\ord.exe",
+      args: ["--json", "status"],
+    }
+  );
+  assert.deepEqual(
+    resolveExecInvocation(
+      "/tmp/mock-ord.mjs",
+      ["--json", "status"],
+      "linux",
+      "/usr/bin/node"
+    ),
+    {
+      command: "/tmp/mock-ord.mjs",
+      args: ["--json", "status"],
+    }
+  );
+});
 
 test("parseEnvelope parses ordinality.cli.v1 success and error hints", () => {
   const okJson = JSON.stringify({
