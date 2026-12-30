@@ -17,8 +17,8 @@ the target git ref (default: `refs/heads/main`) across managed cache families:
   - `aws-lc-prefix-[v<N>-]<os>-<arch>-<version>-*`
   - `aws-lc-primitive-boundary-<os>-<arch>-*`
   - `sccache-gha-<os>-<arch>-*` (age-only expiration + LRU cap)
-  - `index-<scope>-*` (`buildkit-index`: Docker Buildx GHA manifest index keys; deduplicated per scope by default, or purged when `--buildkit-max-mib 0`)
-  - `buildkit-*` / `sha256:<hex>` / `blob-*-sha256:<hex>` (`buildkit-gha`: Docker Buildx GHA layer/cache-mount blobs; age-only expiration + LRU cap [default: 1024 MiB], or purged when `--buildkit-max-mib 0`)
+  - `index-<scope>-*` (`buildkit-index`: Docker Buildx GHA manifest index keys; purged by default when `--buildkit-max-mib 0`, or deduplicated per scope when positive)
+  - `buildkit-*` / `sha256:<hex>` / `blob-*-sha256:<hex>` (`buildkit-gha`: Docker Buildx GHA layer/cache-mount blobs; purged by default when `--buildkit-max-mib 0`, or age-only expiration + LRU cap when positive)
 
 Keeps the newest `--keep` entry/entries per lane or prefix (default: 1),
 deletes all older superseded entries, and expires retained managed entries on
@@ -39,7 +39,7 @@ Pinned tool and toolchain caches (`ord-verify-proof-toolchain-*`,
 on `refs/heads/main` are never modified.
 
 Usage:
-    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 256] [--sccache-max-entries 150] [--buildkit-max-mib 1024] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 2] [--delete-delay-ms 250] [--max-deletes 500] [--dry-run]
+    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 256] [--sccache-max-entries 150] [--buildkit-max-mib 0] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 2] [--delete-delay-ms 250] [--max-deletes 500] [--dry-run]
 """
 
 from __future__ import annotations
@@ -110,7 +110,7 @@ AWS_LC_PRIMITIVE_BOUNDARY_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 SCCACHE_GHA_KEY_RE = re.compile(r"^(sccache-gha-[^-]+-[^-]+)-")
-DEFAULT_BUILDKIT_MAX_MIB = 1024
+DEFAULT_BUILDKIT_MAX_MIB = 0
 BUILDKIT_INDEX_KEY_RE = re.compile(r"^index-(.+?)-v?\d+(?:-[^-#]+(?:#\d+)?|#\d+)?$")
 BUILDKIT_INDEX_V2_KEY_RE = re.compile(r"^index-(.+?)(?:-[0-9a-f]{8,})?#\d+$|^index-(.+?)-[0-9a-f]{8,}$")
 BUILDKIT_INDEX_KNOWN_SCOPES = frozenset({"appliance-container", "buildkit"})

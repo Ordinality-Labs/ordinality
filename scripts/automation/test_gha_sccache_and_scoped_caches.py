@@ -775,7 +775,7 @@ cat "{caches_file.as_posix()}"
 
     def test_buildkit_gha_caches_are_age_bounded_not_keep_truncated(self) -> None:
         mod = _load_prune_gha_module()
-        self.assertEqual(mod.DEFAULT_BUILDKIT_MAX_MIB, 1024)
+        self.assertEqual(mod.DEFAULT_BUILDKIT_MAX_MIB, 0)
         self.assertIn("buildkit-gha", mod.FAMILY_ORDER)
         self.assertIn("buildkit-gha", mod.AGE_ONLY_FAMILIES)
         digest = "a" * 64
@@ -828,42 +828,42 @@ cat "{caches_file.as_posix()}"
                 "size_in_bytes": 30_000_000,
             },
         ]
-        plan = mod.plan_cache_pruning(
-            caches,
-            target_ref="refs/heads/main",
-            keep=1,
-            main_max_age_days=5,
-            pr_states={999: "closed"},
-            now=mod.parse_iso_timestamp("2026-12-26T12:00:00Z"),
-        )
-        self.assertEqual({entry["id"] for entry in plan.kept}, {7001, 7002})
-        self.assertEqual({action.entry["id"] for action in plan.to_delete}, {7003, 7004})
-        self.assertEqual(
-            {action.entry["id"] for action in plan.to_delete if action.family == "buildkit-gha"},
-            {7003},
-        )
-        self.assertEqual(
-            {action.entry["id"] for action in plan.to_delete if action.family == "stale-pr"},
-            {7004},
-        )
+        plan_kwargs = {
+            "target_ref": "refs/heads/main",
+            "keep": 1,
+            "main_max_age_days": 5,
+            "pr_states": {999: "closed"},
+            "now": mod.parse_iso_timestamp("2026-12-26T12:00:00Z"),
+        }
+        default_plan = mod.plan_cache_pruning(caches, **plan_kwargs)
+        self.assertEqual(default_plan.kept, [])
+        self.assertEqual({a.entry["id"] for a in default_plan.to_delete}, {7001, 7002, 7003, 7004})
+        self.assertEqual({a.entry["id"] for a in default_plan.to_delete if a.family == "buildkit-gha"}, {7001, 7002, 7003})
+        self.assertEqual({a.entry["id"] for a in default_plan.to_delete if a.family == "stale-pr"}, {7004})
 
-        # All pruner workflow callers enforce the same non-zero BuildKit budget on main.
+        plan = mod.plan_cache_pruning(caches, buildkit_max_mib=1024, **plan_kwargs)
+        self.assertEqual({e["id"] for e in plan.kept}, {7001, 7002})
+        self.assertEqual({a.entry["id"] for a in plan.to_delete}, {7003, 7004})
+        self.assertEqual({a.entry["id"] for a in plan.to_delete if a.family == "buildkit-gha"}, {7003})
+        self.assertEqual({a.entry["id"] for a in plan.to_delete if a.family == "stale-pr"}, {7004})
+
+        # All pruner workflow callers purge retired BuildKit caches on main with --buildkit-max-mib 0.
         for workflow_path, expected_cmd in (
             (
                 CHECK_WORKFLOW,
-                'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 1024',
+                'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 0',
             ),
             (
                 CHECK_WORKFLOW,
-                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --dry-run --buildkit-max-mib 1024",
+                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --dry-run --buildkit-max-mib 0",
             ),
             (
                 ROOT / ".github" / "workflows" / "codeql.yml",
-                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --buildkit-max-mib 1024",
+                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --buildkit-max-mib 0",
             ),
             (
                 ROOT / ".github" / "workflows" / "bencher.yml",
-                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --buildkit-max-mib 1024",
+                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --buildkit-max-mib 0",
             ),
         ):
             self.assertIn(expected_cmd, workflow_path.read_text(encoding="utf-8"))

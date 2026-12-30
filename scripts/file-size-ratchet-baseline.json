@@ -105,7 +105,6 @@
     "crates/pqvcs-cli-wc/src/wc/scan/parallel_worker.rs": 983,
     "crates/pqvcs-cli-wc/src/wc/scan/walk.rs": 882,
     "crates/pqvcs-cli-wc/src/wc/tree_merge.rs": 961,
-    "crates/pqvcs-cli/src/cli/complete.rs": 870,
     "crates/pqvcs-cli/src/cli/help.rs": 830,
     "crates/pqvcs-cli/src/cli/help/top_level.rs": 851,
     "crates/pqvcs-cli/src/commands/pr_check.rs": 941,
@@ -348,12 +347,11 @@
     "scripts/prune_target_cache.py": 983,
     "scripts/rust_lexer.py": 812,
     "scripts/validate_artifact_schemas.py": 840,
-    "sidecars/ord-tui/src/app.rs": 816,
     "sidecars/ord-tui/src/app_modal_worker.rs": 850,
     "sidecars/ord-tui/src/app_remote.rs": 873,
     "sidecars/ord-tui/src/client.rs": 895,
     "sidecars/ord-tui/src/model.rs": 896,
-    "sidecars/ord-tui/src/ui_views.rs": 842
+    "sidecars/ord-tui/src/ui_views.rs": 831
   },
   "test_allowlist": {
     "crates/pqvcs-build-firewall/src/firewall/tests/mod.rs": 892,
