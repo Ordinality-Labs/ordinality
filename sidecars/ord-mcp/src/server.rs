@@ -9,11 +9,24 @@ use serde_json::{json, Value};
 
 use crate::client::{ClientError, OrdClient, ProcessHandle};
 use crate::protocol::{
-    negotiate_protocol_version, IncomingMessage, JsonRpcResponse, RequestId, ToolCallResult,
-    INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND,
-    PARSE_ERROR,
+    negotiate_protocol_version, IncomingMessage, JsonRpcResponse, RequestId, ResourceContents,
+    ResourceDefinition, ResourceReadResult, ToolCallResult, INTERNAL_ERROR, INVALID_PARAMS,
+    INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND, PARSE_ERROR, RESOURCE_NOT_FOUND,
 };
 use crate::tools::{build_ord_args, catalog, ToolArgsError};
+
+/// Read-only MCP resource URI backed by `ord context --json`.
+pub const CONTEXT_RESOURCE_URI: &str = "ord://context";
+
+/// Returns the catalog of read-only MCP resources exposed by `ord-mcp`.
+pub fn resource_catalog() -> Vec<ResourceDefinition> {
+    vec![ResourceDefinition {
+        uri: CONTEXT_RESOURCE_URI.to_owned(),
+        name: "Repository Context".to_owned(),
+        description: "Read-only, budget-capped repository orientation packet (`ord context --json`) containing working-copy status, diffstat counts, branch stack, recent revisions, agent guardrails, and sibling workspaces.".to_owned(),
+        mime_type: "application/json".to_owned(),
+    }]
+}
 
 /// Stateful MCP JSON-RPC 2.0 server backed by an [`OrdClient`].
 pub struct McpServer {
@@ -100,6 +113,10 @@ impl McpServer {
                             "capabilities": {
                                 "tools": {
                                     "listChanged": false
+                                },
+                                "resources": {
+                                    "subscribe": false,
+                                    "listChanged": false
                                 }
                             },
                             "serverInfo": {
@@ -137,6 +154,23 @@ impl McpServer {
                         workers.push(worker);
                     }
                     // Reap completed worker thread handles opportunistically.
+                    workers.retain(|w| !w.is_finished());
+                }
+                "resources/list" => {
+                    if let Some(id) = msg.id {
+                        let result = json!({ "resources": resource_catalog() });
+                        write_response(&writer, &JsonRpcResponse::ok(id, result))?;
+                    }
+                }
+                "resources/read" => {
+                    let Some(id) = msg.id else {
+                        continue;
+                    };
+                    if let Some(worker) =
+                        self.dispatch_resource_read(id, msg.params.as_ref(), &active, &writer)?
+                    {
+                        workers.push(worker);
+                    }
                     workers.retain(|w| !w.is_finished());
                 }
                 other => {
@@ -249,6 +283,116 @@ impl McpServer {
                     INTERNAL_ERROR,
                     format!("failed to serialize tool result: {err}"),
                 ),
+            };
+            if let Err(err) = write_response(&writer_ref, &resp) {
+                eprintln!("ord-mcp: failed to write response: {err}");
+            }
+        });
+
+        Ok(Some(worker))
+    }
+
+    fn dispatch_resource_read<W>(
+        &self,
+        id: RequestId,
+        params: Option<&Value>,
+        active: &Arc<Mutex<HashMap<RequestId, Arc<ProcessHandle>>>>,
+        writer: &Arc<Mutex<W>>,
+    ) -> io::Result<Option<JoinHandle<()>>>
+    where
+        W: Write + Send + 'static,
+    {
+        let Some(params_obj) = params.and_then(Value::as_object) else {
+            let resp = JsonRpcResponse::err(
+                Some(id),
+                INVALID_PARAMS,
+                "resources/read requires a JSON object `params`",
+            );
+            write_response(writer, &resp)?;
+            return Ok(None);
+        };
+
+        let Some(uri) = params_obj.get("uri").and_then(Value::as_str) else {
+            let resp = JsonRpcResponse::err(
+                Some(id),
+                INVALID_PARAMS,
+                "resources/read requires string `params.uri`",
+            );
+            write_response(writer, &resp)?;
+            return Ok(None);
+        };
+
+        if uri != CONTEXT_RESOURCE_URI {
+            let resp = JsonRpcResponse::err_with_data(
+                Some(id),
+                RESOURCE_NOT_FOUND,
+                format!("unknown resource `{uri}`"),
+                Some(json!({ "uri": uri })),
+            );
+            write_response(writer, &resp)?;
+            return Ok(None);
+        }
+
+        let handle = ProcessHandle::new();
+        {
+            let mut guard = active.lock().unwrap_or_else(|e| e.into_inner());
+            guard.insert(id.clone(), Arc::clone(&handle));
+        }
+
+        let client = self.client.clone();
+        let active_ref = Arc::clone(active);
+        let writer_ref = Arc::clone(writer);
+        let uri_owned = uri.to_owned();
+
+        let worker = thread::spawn(move || {
+            let ord_args = vec!["context".to_owned()];
+            let outcome = client.call_json_cancellable(&ord_args, &handle);
+
+            {
+                let mut guard = active_ref.lock().unwrap_or_else(|e| e.into_inner());
+                guard.remove(&id);
+            }
+
+            if handle.is_cancelled() || matches!(outcome, Err(ClientError::Cancelled { .. })) {
+                return;
+            }
+
+            let resp = match outcome {
+                Ok(success) => {
+                    let text = serde_json::to_string(&success).unwrap_or_else(|_| "{}".to_owned());
+                    let read_result = ResourceReadResult {
+                        contents: vec![ResourceContents {
+                            uri: uri_owned,
+                            mime_type: "application/json".to_owned(),
+                            text,
+                        }],
+                    };
+                    match serde_json::to_value(&read_result) {
+                        Ok(val) => JsonRpcResponse::ok(id, val),
+                        Err(err) => JsonRpcResponse::err(
+                            Some(id),
+                            INTERNAL_ERROR,
+                            format!("failed to serialize resource result: {err}"),
+                        ),
+                    }
+                }
+                Err(err) => {
+                    let mut data = serde_json::Map::new();
+                    data.insert("kind".to_owned(), Value::String(err.kind().to_owned()));
+                    data.insert(
+                        "command".to_owned(),
+                        Value::String(err.command().to_owned()),
+                    );
+                    if let Some(hint) = err.hint() {
+                        data.insert("hint".to_owned(), Value::String(hint.to_owned()));
+                    }
+                    JsonRpcResponse::err_with_data(
+                        Some(id),
+                        INTERNAL_ERROR,
+                        err.message(),
+                        Some(Value::Object(data)),
+                    )
+                }
             };
             if let Err(err) = write_response(&writer_ref, &resp) {
                 eprintln!("ord-mcp: failed to write response: {err}");
