@@ -20,8 +20,7 @@ export function registerHistoryCommands(
     vscode.commands.registerCommand(
       "ordinality.merge",
       async (target?: string | vscode.SourceControl | LogTreeItem) => {
-        const repoHint = target instanceof LogTreeItem ? target.repoRoot : target;
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
         if (!repoRoot) {
           return;
         }
@@ -91,8 +90,7 @@ export function registerHistoryCommands(
     vscode.commands.registerCommand(
       "ordinality.split",
       async (target?: string | vscode.SourceControl | LogTreeItem) => {
-        const repoHint = target instanceof LogTreeItem ? target.repoRoot : target;
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
         if (!repoRoot) {
           return;
         }
@@ -158,8 +156,7 @@ export function registerHistoryCommands(
     vscode.commands.registerCommand(
       "ordinality.revert",
       async (target?: string | vscode.SourceControl | LogTreeItem) => {
-        const repoHint = target instanceof LogTreeItem ? target.repoRoot : target;
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
         if (!repoRoot) {
           return;
         }
