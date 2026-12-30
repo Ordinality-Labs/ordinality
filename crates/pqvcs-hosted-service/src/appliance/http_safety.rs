@@ -84,7 +84,10 @@ fn is_valid_header_value(value: &str) -> bool {
 }
 
 /// Validates all response header fields and formats the HTTP/1.1 response head.
-pub(super) fn format_validated_http_head(resp: &HttpResponse) -> Result<String, String> {
+pub(super) fn format_validated_http_head(
+    resp: &HttpResponse,
+    keep_alive: bool,
+) -> Result<String, String> {
     if !is_valid_header_value(resp.reason) {
         return Err("invalid HTTP response reason phrase".to_owned());
     }
@@ -111,7 +114,8 @@ pub(super) fn format_validated_http_head(resp: &HttpResponse) -> Result<String, 
     for (k, v) in &resp.extra_headers {
         head.push_str(&format!("{k}: {v}\r\n"));
     }
-    head.push_str("Connection: close\r\n\r\n");
+    let connection = if keep_alive { "keep-alive" } else { "close" };
+    head.push_str(&format!("Connection: {connection}\r\n\r\n"));
     Ok(head)
 }
 
