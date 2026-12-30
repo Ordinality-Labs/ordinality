@@ -255,6 +255,21 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any('aria-controls="missing-panel"' in e for e in errors), errors)
             self.assertTrue(any('aria-labelledby="missing-tab"' in e for e in errors), errors)
 
+    def test_rejects_missing_jsonld_slot_in_layout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            proto_src = site_audit.REPO_ROOT / "docs" / "prototypes"
+            proto_dst = site_copy.parent / "docs" / "prototypes"
+            for name in ("index.html", "app.js"):
+                shutil.copy2(proto_src / name, proto_dst / name)
+            layout = site_copy / "layout.html"
+            layout.write_text(
+                layout.read_text(encoding="utf-8").replace("{{jsonld}}", ""),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(any("expected 1 JSON-LD script block, got 0" in e for e in errors), errors)
+
     def test_try_cli_sandbox_passes_on_repo(self) -> None:
         errors = site_audit.audit_try_cli_sandbox(site_audit.SITE_DIR)
         self.assertEqual(errors, [])
