@@ -6,8 +6,11 @@ use std::path::{Path, PathBuf};
 use pqvcs_cli_runtime::term::UiPreferences;
 
 use crate::commands::RunContext;
-use crate::prefs::LayeredPreferences;
+use crate::prefs::{
+    global_preferences_path, read_preferences_if_exists, LayeredPreferences, Preferences,
+};
 use crate::repo::Repo;
+use crate::term::Presentation;
 use crate::CliError;
 
 /// Controls whether CLI startup performs repository discovery and preference
@@ -133,13 +136,7 @@ impl StartupState {
                 }
                 StartupPrefsMode::GlobalOnly => {
                     entry.ctx.invalidate_repo_cache();
-                    let ui_prefs = LayeredPreferences::load(None)
-                        .map(|layered| UiPreferences::from_layered(&layered))
-                        .unwrap_or_default();
-                    StartupUiContext {
-                        ui_prefs,
-                        resolved_ctx: Some(entry.ctx),
-                    }
+                    attach_global_only_preferences(entry.ctx, entry.layered_prefs)
                 }
                 StartupPrefsMode::None => StartupUiContext::default(),
             };
@@ -157,15 +154,7 @@ impl StartupState {
 
         match mode {
             StartupPrefsMode::None => StartupUiContext::default(),
-            StartupPrefsMode::GlobalOnly => {
-                let ui_prefs = LayeredPreferences::load(None)
-                    .map(|layered| UiPreferences::from_layered(&layered))
-                    .unwrap_or_default();
-                StartupUiContext {
-                    ui_prefs,
-                    resolved_ctx: Some(ctx),
-                }
-            }
+            StartupPrefsMode::GlobalOnly => attach_global_only_preferences(ctx, None),
             StartupPrefsMode::Repository => {
                 let (ctx, repo_dir) = discover_and_attach(ctx);
                 match LayeredPreferences::load(repo_dir.as_deref()) {
@@ -184,6 +173,60 @@ impl StartupState {
                 }
             }
         }
+    }
+
+    /// Loads global-only UI preferences onto a directory-free [`RunContext`]
+    /// without querying the process working directory (`std::env::current_dir`),
+    /// reusing any alias-cached global layer when `(-C, -R)` are absent.
+    pub(super) fn load_global_ui_preferences_without_directory(&mut self) -> StartupUiContext {
+        let matches_cached = self
+            .cached
+            .as_ref()
+            .is_some_and(|entry| entry.change_dir.is_empty() && entry.repository.is_none());
+        if matches_cached && let Some(entry) = self.cached.take() {
+            entry.ctx.invalidate_repo_cache();
+            return attach_global_only_preferences(entry.ctx, entry.layered_prefs);
+        }
+        if let Some(stale) = self.cached.take() {
+            stale.ctx.invalidate_repo_cache();
+        }
+        let ctx = RunContext::without_directory(Presentation::plain());
+        attach_global_only_preferences(ctx, None)
+    }
+}
+
+fn attach_global_only_preferences(
+    ctx: RunContext,
+    cached_layered: Option<LayeredPreferences>,
+) -> StartupUiContext {
+    if let Some(layered) = cached_layered {
+        let global_only =
+            LayeredPreferences::from_layers(layered.global().clone(), Preferences::new());
+        let ui_prefs = UiPreferences::from_layered(&global_only);
+        let ctx = if global_preferences_path().is_ok() {
+            ctx.with_layered_preferences(None, global_only)
+        } else {
+            ctx
+        };
+        return StartupUiContext {
+            ui_prefs,
+            resolved_ctx: Some(ctx),
+        };
+    }
+    match global_preferences_path().and_then(|path| read_preferences_if_exists(&path)) {
+        Ok(global) => {
+            let layered = LayeredPreferences::from_layers(global, Preferences::new());
+            let ui_prefs = UiPreferences::from_layered(&layered);
+            let ctx = ctx.with_layered_preferences(None, layered);
+            StartupUiContext {
+                ui_prefs,
+                resolved_ctx: Some(ctx),
+            }
+        }
+        Err(_) => StartupUiContext {
+            ui_prefs: UiPreferences::default(),
+            resolved_ctx: Some(ctx),
+        },
     }
 }
 
