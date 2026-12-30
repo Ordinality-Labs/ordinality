@@ -20,6 +20,7 @@ use crate::daemon_config::{
     create_private_dir_all, hex_array, hex_encode, load_text_config, read_bounded, write_immutable,
     write_private_atomic, DaemonError, TextConfig,
 };
+use crate::daemon_wire::{finish, malformed, pb, rb, rd as rd16, rejected, rk as rd48, ru};
 use crate::operators::{
     OperatorNoteComponent, OperatorNoteSignature, OperatorWitnessChallenge,
     MAX_SIGNATURES_PER_OPERATOR, MAX_STRICT_ITEMS_PER_OPERATOR,
@@ -37,38 +38,8 @@ pub const WITNESS_STATUS_TAG: &[u8] = b"pqvcs/m8/witness-operator-status/v1\0";
 const STATE_FILE: &str = "operator-state.bin";
 const MAX_STATE_BYTES: u64 = 16 * 1024;
 
-fn malformed(field: &'static str) -> TransportError {
-    TransportError::MalformedFrame(field)
-}
-
-fn rejected(code: &'static str) -> TransportError {
-    TransportError::Rejected(code.to_owned())
-}
-
-fn pb(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), TransportError> {
-    put_b(out, bytes).map_err(|_| malformed("bytes"))
-}
 fn pn(out: &mut Vec<u8>, count: usize) -> Result<(), TransportError> {
     put_n(out, count).map_err(|_| malformed("count"))
-}
-fn rb(reader: &mut Reader<'_>, field: &'static str) -> Result<Vec<u8>, TransportError> {
-    Ok(reader.b().map_err(|_| malformed(field))?.bytes.to_vec())
-}
-fn ru(reader: &mut Reader<'_>, field: &'static str) -> Result<u64, TransportError> {
-    reader.u64().map_err(|_| malformed(field))
-}
-fn rd16(reader: &mut Reader<'_>, field: &'static str) -> Result<[u8; 16], TransportError> {
-    reader.d().map_err(|_| malformed(field))
-}
-fn rd48(reader: &mut Reader<'_>, field: &'static str) -> Result<[u8; 48], TransportError> {
-    reader.k().map_err(|_| malformed(field))
-}
-fn finish(reader: &Reader<'_>, len: usize) -> Result<(), TransportError> {
-    if reader.pos() == len {
-        Ok(())
-    } else {
-        Err(malformed("trailing"))
-    }
 }
 
 /// One strict native-head statement input supplied by the hosted publisher.
