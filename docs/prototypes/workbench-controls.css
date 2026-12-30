@@ -5,10 +5,9 @@
 /* ── Top Header Workspace Selector & Popover ───────────────────────────── */
 
 .workspace-selector-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  min-width: 0;
+  position: relative; display: inline-flex; align-items: center;
+  flex-shrink: 0;
+  max-width: 100%;
 }
 
 .workspace-selector-btn {
@@ -113,29 +112,30 @@
 }
 
 .view-ws-context {
-  display: inline-flex;
-  align-items: center;
+  display: inline-flex; align-items: center;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
+  line-height: 16px;
   color: var(--ink-secondary);
-  background: var(--surface);
+  background: var(--panel);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
-  padding: 1px 6px;
+  padding: 1px 7px;
   white-space: nowrap;
-  margin-left: auto;
+  flex-shrink: 0;
 }
 
 @media (min-width: 961px) {
-  .unified-header .command-input {
-    width: 170px;
-  }
-
-  .unified-header .mobile-nav-drawer-tools {
-    flex-wrap: nowrap;
-    gap: 6px 8px;
-  }
+  .unified-header .mobile-nav-drawer-tools { gap: 6px 8px; }
+  .unified-header .repo-selector-wrap { flex-wrap: wrap; flex: 0 1 auto; }
+  .unified-header .repo-selector { min-width: 0; max-width: 100%; }
+  .unified-header .workspace-selector-wrap,
+  .unified-header .reset-repo-btn { flex-shrink: 0; }
+  .unified-header .command-palette { flex: 0 1 224px; min-width: 0; max-width: 100%; }
+  .unified-header .command-palette-wrap { width: 100%; min-width: 0; }
+  .unified-header .command-input { flex: 1 1 140px; width: 170px; min-width: 110px; }
+  .unified-header .command-run-btn { flex-shrink: 0; }
 }
 
 @media (max-width: 960px) {

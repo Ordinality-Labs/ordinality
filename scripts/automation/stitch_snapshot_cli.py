@@ -42,6 +42,7 @@ def fast_parse_args(
                 "allow_dirty": False,
                 "allow_missing_spannercg": False,
                 "compact": False,
+                "skip_doc_drift_check": False,
                 "recent_commits": None,
                 "output": None,
             },
@@ -56,6 +57,7 @@ def fast_parse_args(
                 "--allow-dirty": "allow_dirty",
                 "--allow-missing-spannercg": "allow_missing_spannercg",
                 "--compact": "compact",
+                "--skip-doc-drift-check": "skip_doc_drift_check",
             },
             None,
         ),
@@ -162,6 +164,11 @@ def parse_args_argparse(
         help="Emit compact single-line JSON with no extra whitespace, summarize crates by count/sha256, prune empty optional status/git fields, cap git.recent_commits to 5 entries, and omit directory index sample lists.",
     )
     build_cmd.add_argument(
+        "--skip-doc-drift-check",
+        action="store_true",
+        help="Skip context doc-drift checks during snapshot build (when preflight already ran).",
+    )
+    build_cmd.add_argument(
         "--recent-commits",
         type=int,
         default=None,
@@ -232,6 +239,7 @@ def run_cli(
                 require_spannercg=not args.allow_missing_spannercg,
                 compact=args.compact,
                 recent_commits=args.recent_commits,
+                check_doc_drift=not args.skip_doc_drift_check,
             )
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
