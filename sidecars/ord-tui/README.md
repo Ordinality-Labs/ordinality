@@ -29,6 +29,7 @@ Install `ord` and `ord-tui` together with SHA-256 and GitHub build provenance ve
   ```
 - **Homebrew (macOS & Linux)**:
   ```bash
+  brew tap Ordinality-Labs/tap
   brew install ordinality
   ```
 - **Evaluation container**:

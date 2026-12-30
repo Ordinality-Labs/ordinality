@@ -69,6 +69,10 @@ quickstart commands, and preview limitations.
 - [Interactive TUI (`ord-tui`)](../sidecars/ord-tui/README.md) —
   opt-in standalone Ratatui terminal UI backed by `ord --json`, with release
   download, `SHA256SUMS` verification, and quickstart instructions.
+- [MCP stdio server (`ord-mcp`)](../sidecars/ord-mcp/README.md) —
+  opt-in standalone Model Context Protocol (MCP) JSON-RPC 2.0 server over
+  `stdio` backed by `ord --json` for Claude Code and Codex (see
+  [agent workflows guide](guides/agent-workflows.md)).
 - [VS Code extension (`ordinality-vscode`)](../editors/vscode/README.md) —
   native multi-root VS Code Source Control provider, inline gutter diffs, and
   everyday `ord --json` write commands distributed as a release `.vsix`.

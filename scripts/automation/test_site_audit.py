@@ -102,8 +102,44 @@ class SiteAuditSyntheticTests(unittest.TestCase):
             )
             findings = site_audit.check_site_content(site_dir)
             joined = "\n".join(findings)
-            for expected in ("ord-tui", "editors/vscode", "docs/prototypes/", "hosted GitHub Pages docs link", "hosted /prototypes/ walkthrough link"):
+            for expected in ("ord-tui", "ord-mcp", "editors/vscode", "docs/prototypes/", "hosted GitHub Pages docs link", "hosted /prototypes/ walkthrough link"):
                 self.assertIn(expected, joined)
+
+    def test_rejects_missing_ord_mcp_in_docs_and_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_dir = _copy_site_tree(Path(tmp))
+            for name in ("docs.html", "status.html"):
+                path = site_dir / name
+                path.write_text(
+                    path.read_text(encoding="utf-8").replace("ord-mcp", "removed-sidecar"),
+                    encoding="utf-8",
+                )
+            findings = site_audit.check_site_content(site_dir)
+            self.assertTrue(
+                any("site/docs.html:" in item and "ord-mcp" in item for item in findings),
+                findings,
+            )
+            self.assertTrue(
+                any("site/status.html:" in item and "ord-mcp" in item for item in findings),
+                findings,
+            )
+
+    def test_rejects_bare_m5_demo_contract_labeled_for_macos_in_try_html(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_dir = _copy_site_tree(Path(tmp))
+            try_path = site_dir / "try.html"
+            try_path.write_text(
+                try_path.read_text(encoding="utf-8")
+                + '\n<div class="snippet"><div class="row"><span class="micro">5-minute demo &middot; Linux &amp; macOS / Bash</span></div>'
+                + "<pre><code>bash scripts/m5-demo-contract.sh</code></pre></div>\n"
+                + "<p>Run <code>bash scripts/m5-demo-contract.sh</code> (Linux / macOS).</p>\n",
+                encoding="utf-8",
+            )
+            findings = site_audit.check_site_content(site_dir)
+            macos_findings = [
+                item for item in findings if "bash scripts/m5-demo-contract.sh" in item and "macOS" in item
+            ]
+            self.assertEqual(len(macos_findings), 2, findings)
 
     def test_build_check_executes_build_mjs_in_isolated_copy(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
