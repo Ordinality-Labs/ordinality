@@ -16,6 +16,7 @@ mod cli_branch_rename_track;
 mod cli_branch_switch;
 mod cli_branch_tracking_undo;
 mod cli_cherry_pick;
+mod cli_commit_graph_cache;
 mod cli_dry_run_save_resolve_tag;
 mod cli_edit;
 mod cli_evolog_html_export;
