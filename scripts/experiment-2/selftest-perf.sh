@@ -645,4 +645,4 @@ if command -v timeout >/dev/null 2>&1; then
 fi
 
 # shellcheck source=scripts/experiment-2/selftest-perf-parallel.sh
-. "$(dirname -- "${BASH_SOURCE[0]}")/selftest-perf-parallel.sh"
+source scripts/experiment-2/selftest-perf-parallel.sh
