@@ -21,6 +21,7 @@ use crate::revset;
 use crate::term::Style;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge::{self, TreeMergeResult};
+use pqvcs_cli_core::commit_graph::{strict_descendants_for_repo, strict_descendants_uncached};
 use pqvcs_cli_wc::wc::resolution_cache::ResolutionCache;
 
 /// Maximum recursion depth for virtual merge-base construction during
@@ -288,12 +289,7 @@ pub fn format_dry_run_conflicts(
     out
 }
 
-/// Returns `true` when every reachability root in `view` (`working_copy`,
-/// `workspaces`, `branches`, and `tags`) equals `target`.
-///
-/// In a content-addressed DAG, if every root equals `target`, `target` can have
-/// no reachable strict descendants, allowing single-target rewrites to skip
-/// full-history traversal in O(1).
+#[cfg(test)]
 fn all_view_roots_equal(view: &View, target: &ObjectId) -> bool {
     view.all_working_copies().all(|(_, rev)| rev == target)
         && view.branches().iter().all(|(_, rev)| rev == target)
@@ -347,22 +343,25 @@ pub fn reachable_children_cached(
     Ok(children)
 }
 
-/// Returns all strict descendants of a single `target` revision reachable from
-/// `view`, populating `cache` with any decoded [`Change`] objects.
-///
-/// Uses an O(1) fast path without scanning history when every root in `view`
-/// equals `target`.
+/// Strict descendants of `target` reachable from `view` (in-memory graph).
 pub fn descendants_of_target_cached(
     store: &dyn ObjectStore,
     view: &View,
     target: &ObjectId,
     cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<HashSet<ObjectId>, CliError> {
-    if all_view_roots_equal(view, target) {
-        return Ok(HashSet::new());
-    }
-    let children = reachable_children_cached(store, view, cache)?;
-    Ok(descendants_of([target.clone()], &children))
+    strict_descendants_uncached(store, view, target, Some(cache))
+}
+
+/// Strict descendants of `target` reachable from `view` using `.ord/commit-graph.cache`.
+pub fn descendants_of_target_in_repo_cached(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    view: &View,
+    target: &ObjectId,
+    cache: &mut HashMap<ObjectId, Change>,
+) -> Result<HashSet<ObjectId>, CliError> {
+    strict_descendants_for_repo(repo, store, view, target, Some(cache))
 }
 
 /// Returns all strict descendants of `seeds` within `children`.
