@@ -241,9 +241,8 @@ body {
     overflow-y: auto;
   }
 
-  .action-graph-timeline {
-    flex-shrink: 0;
-  }
+  .action-graph-timeline { flex-shrink: 0; padding: 8px 14px; gap: 6px; }
+  .svg-dag-container { padding: 6px 12px; }
 }
 
 /* ── Interactive Conflict Resolver Proof Receipt Rows ─────────────────── */
@@ -664,7 +663,7 @@ body {
   }
 
   /* Technique C32: Collapse multi-column CSS grids to single column */
-  .wb-grid,
+  .wb-grid, .al-workbench-grid,
   .workbench-grid,
   .bridge-grid,
   .proofs-grid,
@@ -697,7 +696,7 @@ body {
 
   /* Ensure cards and grid children cannot expand past viewport width */
   .card,
-  .wb-grid > *,
+  .wb-grid > *, .al-workbench-grid > *,
   .workbench-grid > *,
   .bridge-grid > *,
   .proofs-grid > *,
@@ -712,7 +711,7 @@ body {
   }
 
   /* Technique C33: Wrapping headers, toolbars, and action groups */
-  .wb-wrap-group,
+  .wb-wrap-group, .cli-strip-head,
   .file-header,
   .file-header-left,
   .file-header-right,
@@ -758,11 +757,11 @@ body {
     gap: 8px;
   }
 
-  .topbar.unified-header,
-  .unified-header {
-    padding: 0;
-    gap: 0;
-  }
+  .topbar.unified-header, .unified-header { padding: 0; gap: 0; }
+  .unified-header .header-row-1 { padding: 6px 8px; gap: 6px; }
+  .unified-header .header-row-1-left { flex: 0 0 auto; }
+  .unified-header .doctor-toggle-btn { width: 32px; height: 32px; padding: 0; justify-content: center; gap: 0; }
+  .unified-header .doctor-toggle-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
   .mobile-nav-drawer .command-palette-wrap {
     flex-wrap: nowrap;

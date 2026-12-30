@@ -102,7 +102,7 @@
         repoId: activeRepoId,
         proofRailCollapsed: false,
         diffSyncScroll: true,
-        diffWrap: false,
+        diffWrap: true,
         actionLogTab: 'diffs',
         cliFilterOpen: false,
         cliFilterQuery: '',
@@ -3512,8 +3512,8 @@
     });
 
     document.querySelector('.brand').addEventListener('click', function (e) {
-      e.preventDefault();
-      switchView('working-copy');
+      var p = window.location.pathname;
+      if (p === '/' || p === '/index.html') { e.preventDefault(); switchView('working-copy'); }
       if (mobileNavCtrl) mobileNavCtrl.close();
     });
 

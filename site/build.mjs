@@ -82,6 +82,7 @@ for (const name of protoFiles) {
   if (name === 'index.html') {
     content = content
       .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
+      .replaceAll('src="./ordinality-icon.svg"', 'src="/assets/ordinality-icon.svg"')
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
       .replaceAll('href="TryIt.html"', 'href="/try/"');
     add('/workbench/', mime, content);

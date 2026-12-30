@@ -621,6 +621,7 @@ pre,
   font-size: 10.5px;
   line-height: var(--target-size-min);
   overflow-x: auto;
+  scrollbar-width: thin;
 }
 
 .diff-code:focus-visible {
@@ -2879,17 +2880,11 @@ textarea.hunk-card-editor:focus-visible {
   flex-shrink: 0;
 }
 
-.wordmark-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border: 1px solid var(--ink);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 1;
+.wordmark-icon {
+  display: block;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
 }
 
 .divider-v {
@@ -3289,7 +3284,8 @@ textarea.hunk-card-editor:focus-visible {
 
 .unified-diff-view {
   flex: 1;
-  overflow-x: auto;
+  min-height: 0;
+  overflow: auto;
   font-family: var(--font-mono);
   font-size: 12px;
 }
