@@ -621,8 +621,7 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
 
     menu = page.locator("#more-views-menu")
     summary = page.locator("#more-views-menu > summary")
-    # With .view-context-bar at the top of #view-offline-proofs, button#proof-meta-file-btn
-    # sits directly underneath the open #more-views-menu popover (SC 2.4.11 Note 2).
+    # button#proof-meta-file-btn sits underneath the open #more-views-menu popover (SC 2.4.11 Note 2).
     proof_target = page.locator("button#proof-meta-file-btn")
     assert proof_target.count() == 1, "Expected button#proof-meta-file-btn on #offline-proofs"
 
@@ -716,9 +715,8 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
         }"""
     )
     assert menu.evaluate("el => el.open"), "Expected #more-views-menu to be open before Escape-outside"
-    # Opening <details> programmatically only queues the `toggle` task that pushes the overlay onto the
-    # shared Escape stack, and Chromium may service a queued keydown input task ahead of it. Wait for the
-    # registration instead of assuming the ordering, so Escape is not delivered to an unregistered overlay.
+    # Opening <details> programmatically queues `toggle` asynchronously; wait for Escape-stack registration
+    # before pressing Escape so keydown is not serviced ahead of overlay registration.
     page.wait_for_function(
         """() => {
             const state = window.OrdAriaState;
