@@ -57,8 +57,7 @@ pub use template::{
 };
 pub use template_preset::{BuiltinLogTemplate, BUILTIN_LOG_TEMPLATES};
 
-/// Largest preference file read (64 KiB). Files larger than this are refused
-/// unread to keep parsing bounded.
+/// Largest preference file read (64 KiB); larger files are refused unread.
 pub(crate) const MAX_PREFS_LEN: u64 = 64 * 1024;
 
 /// Maximum command alias expansion depth before failing cleanly.
@@ -103,6 +102,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "pull",
     "push",
     "status",
+    "context",
     "diff",
     "show",
     "range-diff",

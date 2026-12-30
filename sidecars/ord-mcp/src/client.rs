@@ -89,6 +89,12 @@ impl ProcessHandle {
     /// without blocking to reap it (the owning worker thread reaps it on unwind).
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
+        self.kill_child();
+    }
+
+    /// Immediately kills any attached child process without marking the request
+    /// cancelled (used when terminating a subprocess that exceeded its output budget).
+    pub(crate) fn kill_child(&self) {
         let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(child) = guard.as_mut() {
             let _ = child.kill();
@@ -131,8 +137,25 @@ pub enum ClientError {
     },
     /// Output was not a valid `ordinality.cli.v1` JSON envelope.
     Protocol { command: String, detail: String },
+    /// Subprocess stdout exceeded the configured byte ceiling.
+    BudgetExceeded {
+        command: String,
+        limit_bytes: usize,
+        hint: String,
+    },
     /// Request was cancelled by the MCP client or shutdown.
     Cancelled { command: String },
+}
+
+fn budget_exceeded_hint(command: &str) -> String {
+    match command {
+        "diff" => "output exceeded the stdout budget; use `ord_context` with `max_bytes` for bounded orientation, or narrow `ord_diff` with `stat: true`, `name_only: true`, or `paths` filters".to_owned(),
+        "log" => "output exceeded the stdout budget; use `ord_context` with `max_bytes` for bounded orientation, or pass a smaller `limit` to `ord_log`".to_owned(),
+        "show" => "output exceeded the stdout budget; use `ord_context` with `max_bytes` for bounded orientation, or pass `stat: true` to `ord_show`".to_owned(),
+        _ => format!(
+            "output from `ord {command}` exceeded the stdout budget; use `ord_context` with `max_bytes` for bounded orientation, or narrow the request with `stat: true` or path filters"
+        ),
+    }
 }
 
 impl ClientError {
@@ -141,6 +164,7 @@ impl ClientError {
         match self {
             Self::Envelope { error, .. } => error.hint.as_deref(),
             Self::Spawn { .. } => Some("ensure `ord` is on PATH or pass `--ord-bin /path/to/ord`"),
+            Self::BudgetExceeded { hint, .. } => Some(hint.as_str()),
             Self::Protocol { .. } | Self::Cancelled { .. } => None,
         }
     }
@@ -151,6 +175,7 @@ impl ClientError {
             Self::Envelope { error, .. } => error.kind.as_str(),
             Self::Spawn { .. } => "spawn_failed",
             Self::Protocol { .. } => "protocol_error",
+            Self::BudgetExceeded { .. } => "budget_exceeded",
             Self::Cancelled { .. } => "cancelled",
         }
     }
@@ -163,6 +188,11 @@ impl ClientError {
             Self::Protocol { command, detail } => {
                 format!("invalid JSON from `ord {command}`: {detail}")
             }
+            Self::BudgetExceeded {
+                command,
+                limit_bytes,
+                ..
+            } => format!("`ord {command}` stdout exceeded {limit_bytes} byte limit"),
             Self::Cancelled { command } => format!("ord {command} cancelled"),
         }
     }
@@ -172,6 +202,7 @@ impl ClientError {
         match self {
             Self::Envelope { command, .. }
             | Self::Protocol { command, .. }
+            | Self::BudgetExceeded { command, .. }
             | Self::Cancelled { command } => command.as_str(),
             Self::Spawn { .. } => "ord",
         }
@@ -194,6 +225,16 @@ impl fmt::Display for ClientError {
             Self::Protocol { command, detail } => {
                 write!(f, "invalid JSON from `ord {command}`: {detail}")
             }
+            Self::BudgetExceeded {
+                command,
+                limit_bytes,
+                ..
+            } => {
+                write!(
+                    f,
+                    "`ord {command}` stdout exceeded {limit_bytes} byte limit"
+                )
+            }
             Self::Cancelled { command } => {
                 write!(f, "ord {command} cancelled")
             }
@@ -211,6 +252,7 @@ pub struct OrdClient {
     lock_timeout: String,
     agent_run: Option<String>,
     agent_key: Option<String>,
+    max_stdout_bytes: usize,
 }
 
 impl fmt::Debug for OrdClient {
@@ -221,6 +263,7 @@ impl fmt::Debug for OrdClient {
             .field("lock_timeout", &self.lock_timeout)
             .field("agent_run", &self.agent_run)
             .field("agent_key", &self.agent_key.as_ref().map(|_| "[REDACTED]"))
+            .field("max_stdout_bytes", &self.max_stdout_bytes)
             .finish()
     }
 }
@@ -234,6 +277,7 @@ impl OrdClient {
             lock_timeout,
             agent_run: None,
             agent_key: None,
+            max_stdout_bytes: MAX_STDOUT_BYTES,
         }
     }
 
@@ -248,7 +292,14 @@ impl OrdClient {
             lock_timeout,
             agent_run,
             agent_key,
+            max_stdout_bytes: MAX_STDOUT_BYTES,
         }
+    }
+
+    /// Configures a custom stdout ceiling (clamped to `[1, MAX_STDOUT_BYTES]`).
+    pub fn with_max_stdout_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_stdout_bytes = max_bytes.clamp(1, MAX_STDOUT_BYTES);
+        self
     }
 
     /// Configures delegated agent credentials on this client.
@@ -334,14 +385,14 @@ impl OrdClient {
 
         let (stdout_bytes, stdout_truncated) = match stdout_pipe {
             Some(pipe) => {
-                read_bounded(pipe, MAX_STDOUT_BYTES).unwrap_or_else(|_| (Vec::new(), false))
+                read_bounded(pipe, self.max_stdout_bytes).unwrap_or_else(|_| (Vec::new(), false))
             }
             None => (Vec::new(), false),
         };
 
         if stdout_truncated {
             if let Some(h) = handle {
-                h.cancel();
+                h.kill_child();
             } else if let Some(c) = local_child.as_mut() {
                 let _ = c.kill();
             }
@@ -369,9 +420,10 @@ impl OrdClient {
         }
 
         if stdout_truncated {
-            return Err(ClientError::Protocol {
+            return Err(ClientError::BudgetExceeded {
                 command: label.to_owned(),
-                detail: format!("stdout exceeded {MAX_STDOUT_BYTES} byte limit"),
+                limit_bytes: self.max_stdout_bytes,
+                hint: budget_exceeded_hint(label),
             });
         }
 
