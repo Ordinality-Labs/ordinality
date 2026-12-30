@@ -170,8 +170,11 @@ export function createVscodeHarness({
 
   class MarkdownString {
     value: string;
-    constructor(value: string) {
+    supportThemeIcons?: boolean;
+    isTrusted?: boolean | { readonly enabledCommands: readonly string[] };
+    constructor(value: string, supportThemeIcons?: boolean) {
       this.value = value;
+      this.supportThemeIcons = supportThemeIcons;
     }
   }
 
