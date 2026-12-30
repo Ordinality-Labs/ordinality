@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # Regression checks for parallel postchecks, parallel pair preparation, and
-# filter-branch squelch handling. Sourced by scripts/experiment-2/selftest-perf.sh.
+# filter-branch warning suppression. Sourced by
+# scripts/experiment-2/selftest-perf.sh.
 
 parallel_postchecks_order_and_notes() {
     local dir="$tmp/postchecks-parallel"
