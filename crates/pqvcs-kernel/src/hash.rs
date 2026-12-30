@@ -89,7 +89,10 @@ impl HashAlgorithm {
 /// the input, and the number of bytes read. Same reading rules as
 /// [`HashAlgorithm::digest_reader`].
 #[doc(hidden)]
-pub fn digests_reader(algs: &[HashAlgorithm], r: &mut dyn Read) -> io::Result<(Vec<Vec<u8>>, u64)> {
+pub(crate) fn digests_reader(
+    algs: &[HashAlgorithm],
+    r: &mut dyn Read,
+) -> io::Result<(Vec<Vec<u8>>, u64)> {
     let mut ctxs: Vec<digest::Context> = algs
         .iter()
         .map(|a| digest::Context::new(a.aws_lc()))
@@ -123,7 +126,7 @@ pub fn digests_reader(algs: &[HashAlgorithm], r: &mut dyn Read) -> io::Result<(V
 }
 
 /// The read size of [`HashAlgorithm::digest_reader`]: 64 KiB.
-pub const DIGEST_READ_CHUNK: usize = 64 * 1024;
+pub(crate) const DIGEST_READ_CHUNK: usize = 64 * 1024;
 
 /// An algorithm-tagged object identifier, rendered as `algorithm:hexdigest`.
 ///
