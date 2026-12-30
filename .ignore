@@ -52,10 +52,14 @@ docs/m6/**
 docs/m7/**
 docs/m8/**
 docs/m9/**
+scripts/m5-*
+scripts/m7-*
 scripts/m7_*
 scripts/m8_*
 scripts/m8_lab/
 scripts/experiment-2/
+scripts/qualify_common.py
+docs/harness_common.py
 
 # Exclude non-default simulation, qualification, benchmark, adapter, and m8 crates omitted from Cargo.toml default-members.
 crates/pqvcs-server-sim/
@@ -80,12 +84,18 @@ crates/*-test-support/**
 *-test-support/
 **/tests.rs
 **/tests_*.rs
+**/test_*.rs
 **/*_test*.rs
 **/test_support.rs
+**/*_harness.rs
+**/*_fixtures.rs
 **/*_bench.rs
 **/test_*.py
 **/*_test.py
 **/*_test_support.py
+scripts/automation/harness_helpers.py
+scripts/automation/workflow_cache_keys_support.py
+scripts/automation/workflow_linker_hash_support.py
 scripts/onramp-action-test.sh
 scripts/*_fixtures.py
 **/*.test.ts
