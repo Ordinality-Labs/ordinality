@@ -74,7 +74,7 @@
     "crates/pqvcs-cli-mutate/src/commands/rebase.rs": 811,
     "crates/pqvcs-cli-mutate/src/commands/rebase/interactive.rs": 831,
     "crates/pqvcs-cli-mutate/src/commands/rebase_interactive.rs": 937,
-    "crates/pqvcs-cli-mutate/src/commands/resolve.rs": 1662,
+    "crates/pqvcs-cli-mutate/src/commands/resolve.rs": 1625,
     "crates/pqvcs-cli-mutate/src/commands/stash/mod.rs": 931,
     "crates/pqvcs-cli-mutate/src/commands/stash_ops.rs": 855,
     "crates/pqvcs-cli-mutate/src/commands/switch.rs": 918,
