@@ -38,7 +38,7 @@ import {
   createInspectRevisionHandler,
 } from "./revisionCommands";
 import { registerScmCommands } from "./scmCommands";
-import { WorkspaceManager } from "./workspaceManager";
+import { RepoTargetHint, WorkspaceManager } from "./workspaceManager";
 
 export const DEFAULT_EXECUTABLE_PATH = "ord";
 
@@ -105,7 +105,7 @@ async function performGuardedSwitch(
   });
 
   const choice = await vscode.window.showWarningMessage(
-    formatSwitchDryRunMessage(target, preview, { create: options.create }),
+    formatSwitchDryRunMessage(target, preview, { create: options.create, detach: options.detach }),
     { modal: true },
     "Switch",
     "Switch (Carry Edits)"
@@ -139,6 +139,7 @@ export function activate(context: vscode.ExtensionContext): void {
   let refreshRepoState = (_repoRoot: string): void => {};
   let refreshActiveRepo = (_repoRoot?: string): void => {};
   let refreshWorkspaceFolders = (): void => {};
+  let removeRepoEvolog = (_repoRoot: string): void => {};
   const workspaceManager = new WorkspaceManager(vscode, createClientForDir, {
     onWorkingCopyChanged: (repoRoot) => refreshWorkingCopy(repoRoot),
     onRepoStateChanged: (repoRoot) => refreshRepoState(repoRoot),
@@ -146,7 +147,10 @@ export function activate(context: vscode.ExtensionContext): void {
     onWorkspaceFoldersChanged: () => refreshWorkspaceFolders(),
     onStatusUpdated: (repoRoot, status) =>
       fileDecorationProvider.updateRepoStatus(repoRoot, status),
-    onRepoRemoved: (repoRoot) => fileDecorationProvider.removeRepo(repoRoot),
+    onRepoRemoved: (repoRoot) => {
+      fileDecorationProvider.removeRepo(repoRoot);
+      removeRepoEvolog(repoRoot);
+    },
   });
 
   const getClient = (repoRoot?: string): OrdClient | undefined =>
@@ -154,10 +158,9 @@ export function activate(context: vscode.ExtensionContext): void {
   const getActiveRoot = (): string | undefined =>
     workspaceManager.getActiveRepoRoot();
   const resolveRepoClient = async (
-    target?: string | vscode.SourceControl | LogTreeItem
+    target?: RepoTargetHint
   ): Promise<{ repoRoot: string; client: OrdClient } | undefined> => {
-    const repoHint = target instanceof LogTreeItem ? target.repoRoot : target;
-    const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
+    const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
     if (!repoRoot) {
       return undefined;
     }
@@ -170,8 +173,11 @@ export function activate(context: vscode.ExtensionContext): void {
     () => getClient(),
     getActiveRoot
   );
-  const logProvider = new LogTreeProvider(() => getClient());
-  const evologProvider = new EvologTreeProvider(() => getClient());
+  const logProvider = new LogTreeProvider(getClient);
+  const evologProvider = new EvologTreeProvider(() => getClient(), getActiveRoot);
+  removeRepoEvolog = (repoRoot: string): void => {
+    evologProvider.removeRepo(repoRoot);
+  };
   const opLogProvider = new OpLogTreeProvider(
     () => getClient(),
     getActiveRoot
@@ -182,15 +188,9 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   const agentsProvider = new AgentsTreeProvider(() => getClient());
   const proofProvider = new ProofTreeProvider(() => getClient(), getActiveRoot);
-  const prProvider = new PrTreeProvider(() => getClient());
-  const inlineBlame = new InlineBlameController(
-    vscode,
-    (uri) => workspaceManager.getRepoRootForUri(uri),
-    getClient
-  );
-  const conflictCodeLensProvider = new ConflictCodeLensProvider(vscode, (uri) =>
-    workspaceManager.getRepoRootForUri(uri)
-  );
+  const prProvider = new PrTreeProvider(getClient);
+  const inlineBlame = new InlineBlameController(vscode, (uri) => workspaceManager.getRepoRootForUri(uri), getClient);
+  const conflictCodeLensProvider = new ConflictCodeLensProvider(vscode, (uri) => workspaceManager.getRepoRootForUri(uri));
 
   const refreshWorkingCopyViews = (): void => {
     statusProvider.refresh();
@@ -398,7 +398,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     vscode.commands.registerCommand(
       "ordinality.inspectRevision",
-      createInspectRevisionHandler(evologProvider)
+      createInspectRevisionHandler(evologProvider, getActiveRoot)
     ),
     vscode.commands.registerCommand(
       "ordinality.copyChangeId",
@@ -690,7 +690,7 @@ export function activate(context: vscode.ExtensionContext): void {
               return;
             }
             switchTarget = rev.trim();
-            detach = true;
+            detach = !listed.branches.some((b) => b.name === switchTarget);
           }
           const switched = await performGuardedSwitch(client, switchTarget, {
             create,
@@ -811,7 +811,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(
       "ordinality.undoAgentRun",
       async (item?: AgentRunTreeItem) => {
-        const resolved = await resolveRepoClient();
+        const resolved = await resolveRepoClient(item);
         if (!resolved) {
           return;
         }
