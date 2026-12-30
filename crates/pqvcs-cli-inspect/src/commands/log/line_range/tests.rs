@@ -1,23 +1,29 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
+use pqvcs_cli_engine::commands::file_blame::BlobCache;
 use pqvcs_cli_engine::commands::file_search::PatternMatcher;
 use pqvcs_cli_engine::wc::merge::split_lines;
 use pqvcs_cli_runtime::run_context::OutputBuffer;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel_test_support::CountingStore;
 
 use super::super::{log, GraphStyleArg, LogArgs, LogFormat};
 use super::project::LineInterval;
-use super::spec::resolve_func_bounds;
+use super::spec::{resolve_func_bounds, LineRangeSelector};
+use super::{LineRangeSpec, LineRangeState};
 use crate::commands::RunContext;
 use crate::error::CliError;
 use crate::ops::record;
 use crate::ops::test_support::{fixture, init, Fixture};
 use crate::term::Presentation;
+use crate::wc::portable::NameFolding;
+use crate::wc::tree::TreeCache;
 
 fn put_blob(store: &dyn ObjectStore, data: &[u8]) -> ObjectId {
     let blob = Blob {
@@ -566,4 +572,229 @@ fn fuzzy_rename_and_filters_work_in_lazy_and_eager_modes() {
         !since_rev_text.contains("c1 create old"),
         "{since_rev_text}"
     );
+}
+
+fn put_change(
+    store: &dyn ObjectStore,
+    changes: &mut HashMap<ObjectId, Change>,
+    parents: &[&ObjectId],
+    tree: &ObjectId,
+    seq: u64,
+) -> ObjectId {
+    let mut raw_id = [0u8; 16];
+    for (dst, src) in raw_id.iter_mut().zip(seq.to_le_bytes().iter()) {
+        *dst = *src;
+    }
+    let change = Change {
+        id: ChangeId(raw_id),
+        parents: parents.iter().map(|p| (*p).clone()).collect(),
+        predecessors: Vec::new(),
+        tree: tree.clone(),
+        description: format!("c{seq}").into_bytes(),
+        time: seq.saturating_mul(1_000),
+    };
+    let rev = store.put(&change.encode().unwrap()).unwrap();
+    changes.insert(rev.clone(), change);
+    rev
+}
+
+fn make_lines_spec(path: &str, start: usize, end: usize) -> LineRangeSpec {
+    LineRangeSpec {
+        raw: format!("{start},{end}:{path}"),
+        segments: path.split('/').map(|s| s.as_bytes().to_vec()).collect(),
+        path_display: path.to_owned(),
+        selector: LineRangeSelector::Lines { start, end },
+    }
+}
+
+fn put_files(store: &dyn ObjectStore, files: &[(&[u8], &ObjectId)]) -> ObjectId {
+    let entries: Vec<(&[u8], EntryKind, &ObjectId)> = files
+        .iter()
+        .map(|(name, id)| (*name, EntryKind::File, *id))
+        .collect();
+    put_tree(store, &entries)
+}
+
+fn new_state(spec: &LineRangeSpec, budget: Option<usize>) -> LineRangeState<'_> {
+    let mut s = LineRangeState::new(std::slice::from_ref(spec), 50, NameFolding::default());
+    if let Some(b) = budget {
+        s.blob_cache = BlobCache::new(b);
+    }
+    s
+}
+
+fn eval_rev(
+    state: &mut LineRangeState<'_>,
+    store: &dyn ObjectStore,
+    rev: &ObjectId,
+    changes: &mut HashMap<ObjectId, Change>,
+    tc: &mut TreeCache<'_>,
+) -> bool {
+    state.evaluate_revision(store, rev, changes, tc).unwrap()
+}
+
+#[test]
+fn untouched_commits_short_circuit_without_extra_blob_loads() {
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
+    let tracked_content: Vec<u8> = (1usize..=1_000)
+        .flat_map(|i| format!("line {i:04}: tracked payload content\n").into_bytes())
+        .collect();
+    let tracked_blob = put_blob(&store, &tracked_content);
+
+    let mut changes = HashMap::new();
+    let mut revs = Vec::with_capacity(51);
+    let mut prev: Option<ObjectId> = None;
+    for idx in 0u64..=50 {
+        let noise = put_blob(&store, format!("unrelated {idx}\n").as_bytes());
+        let tree = put_files(
+            &store,
+            &[(b"tracked.txt", &tracked_blob), (b"noise.txt", &noise)],
+        );
+        let parents: Vec<&ObjectId> = prev.iter().collect();
+        let rev = put_change(&store, &mut changes, &parents, &tree, idx);
+        revs.push(rev.clone());
+        prev = Some(rev);
+    }
+
+    let spec = make_lines_spec("tracked.txt", 500, 505);
+
+    // Budget 0: any read_blob hits CountingStore; untouched commits must not call read_blob.
+    let mut state = new_state(&spec, Some(0));
+    let mut tc = TreeCache::new(&store);
+    store.reset();
+    let mut matched = Vec::new();
+    for (step, rev) in revs.iter().rev().enumerate() {
+        let is_match = eval_rev(&mut state, &store, rev, &mut changes, &mut tc);
+        if is_match {
+            matched.push(rev.clone());
+        }
+        if step < 50 {
+            assert!(!is_match);
+            assert_eq!(store.get_count_for(&tracked_blob), 1);
+        }
+    }
+    assert_eq!(matched, vec![revs.first().unwrap().clone()]);
+    assert_eq!(store.get_count_for(&tracked_blob), 2);
+
+    // Default BlobCache budget: tracked_blob is loaded once for the entire walk.
+    let mut cached = new_state(&spec, None);
+    let mut tc = TreeCache::new(&store);
+    store.reset();
+    let count = revs
+        .iter()
+        .rev()
+        .filter(|rev| eval_rev(&mut cached, &store, rev, &mut changes, &mut tc))
+        .count();
+    assert_eq!(count, 1);
+    assert_eq!(store.get_count_for(&tracked_blob), 1);
+}
+
+#[test]
+fn exact_rename_short_circuits_without_extra_blob_loads() {
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
+    let b1 = put_blob(&store, b"l1\nl2\nl3\nl4\n");
+    let b2 = put_blob(&store, b"l1\nl2-edited\nl3\nl4\n");
+    let noise = put_blob(&store, b"noise\n");
+
+    let mut changes = HashMap::new();
+    let t1 = put_files(&store, &[(b"old.txt", &b1)]);
+    let r1 = put_change(&store, &mut changes, &[], &t1, 1);
+    let t2 = put_files(&store, &[(b"old.txt", &b2)]);
+    let r2 = put_change(&store, &mut changes, &[&r1], &t2, 2);
+    let t3 = put_files(&store, &[(b"new.txt", &b2)]);
+    let r3 = put_change(&store, &mut changes, &[&r2], &t3, 3);
+    let t4 = put_files(&store, &[(b"new.txt", &b2), (b"noise.txt", &noise)]);
+    let r4 = put_change(&store, &mut changes, &[&r3], &t4, 4);
+
+    let spec = make_lines_spec("new.txt", 2, 2);
+    let mut state = new_state(&spec, Some(0));
+    let mut tc = TreeCache::new(&store);
+    store.reset();
+
+    assert!(!eval_rev(&mut state, &store, &r4, &mut changes, &mut tc));
+    assert_eq!(store.get_count_for(&b2), 1);
+    // Exact 100% rename must not re-read b2 and must propagate intervals to old.txt.
+    assert!(!eval_rev(&mut state, &store, &r3, &mut changes, &mut tc));
+    assert_eq!(store.get_count_for(&b2), 1);
+    assert!(eval_rev(&mut state, &store, &r2, &mut changes, &mut tc));
+    assert_eq!(
+        state.info(&r2).unwrap().files.first().unwrap().path,
+        b"old.txt"
+    );
+    assert!(eval_rev(&mut state, &store, &r1, &mut changes, &mut tc));
+}
+
+#[test]
+fn merge_with_one_unchanged_parent_short_circuits_and_skips_merge() {
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
+    let b0 = put_blob(&store, b"a\nb\nc\nd\n");
+    let ba = put_blob(&store, b"a\nb-branchA\nc\nd\n");
+    let other_b = put_blob(&store, b"other branch change\n");
+
+    let mut changes = HashMap::new();
+    let t0 = put_files(&store, &[(b"m.txt", &b0)]);
+    let r0 = put_change(&store, &mut changes, &[], &t0, 1);
+    let ta = put_files(&store, &[(b"m.txt", &ba)]);
+    let ra = put_change(&store, &mut changes, &[&r0], &ta, 2);
+    let tb = put_files(&store, &[(b"m.txt", &b0), (b"other.txt", &other_b)]);
+    let rb = put_change(&store, &mut changes, &[&r0], &tb, 3);
+    let tm = put_files(&store, &[(b"m.txt", &ba), (b"other.txt", &other_b)]);
+    let rm = put_change(&store, &mut changes, &[&ra, &rb], &tm, 4);
+
+    let spec = make_lines_spec("m.txt", 2, 2);
+    let mut state = new_state(&spec, Some(0));
+    let mut tc = TreeCache::new(&store);
+    store.reset();
+
+    // Init loads `ba` once; parent 0 (`ra`) short-circuits with 0 reads; parent 1 (`rb`) diffs.
+    assert!(!eval_rev(&mut state, &store, &rm, &mut changes, &mut tc));
+    assert_eq!(store.get_count_for(&ba), 2);
+    assert_eq!(store.get_count_for(&b0), 1);
+    assert!(eval_rev(&mut state, &store, &ra, &mut changes, &mut tc));
+    assert!(!eval_rev(&mut state, &store, &rb, &mut changes, &mut tc));
+    assert!(eval_rev(&mut state, &store, &r0, &mut changes, &mut tc));
+}
+
+#[test]
+fn history_exceeding_blob_cache_budget_evicts_and_handles_oversized_blobs() {
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
+    let mut changes = HashMap::new();
+    let mut revs = Vec::with_capacity(6);
+    let mut prev: Option<ObjectId> = None;
+
+    for idx in 0u64..6 {
+        let buf: Vec<u8> = (1usize..=50)
+            .flat_map(|n| {
+                let s = if n == 25 {
+                    format!("line 25: revision {idx} payload padding 0123456789\n")
+                } else {
+                    format!("line {n:02}: stable content padding 0123456789abcdef\n")
+                };
+                s.into_bytes()
+            })
+            .collect();
+        let blob = put_blob(&store, &buf);
+        let tree = put_tree(&store, &[(b"large.txt", EntryKind::File, &blob)]);
+        let parents: Vec<&ObjectId> = prev.iter().collect();
+        let rev = put_change(&store, &mut changes, &parents, &tree, idx);
+        revs.push(rev.clone());
+        prev = Some(rev);
+    }
+
+    let spec = make_lines_spec("large.txt", 25, 25);
+    // 4 KiB triggers LRU eviction across ~12 KiB of blobs; 64 B exercises Weak oversized handles.
+    for budget in [4 * 1024usize, 64usize] {
+        let mut state = new_state(&spec, Some(budget));
+        let mut tc = TreeCache::new(&store);
+        let mut matched = 0usize;
+        for rev in revs.iter().rev() {
+            if eval_rev(&mut state, &store, rev, &mut changes, &mut tc) {
+                matched = matched.saturating_add(1);
+                let file = state.info(rev).unwrap().files.first().unwrap();
+                let coord = file.ranges.first().unwrap();
+                assert_eq!((coord.start_line, coord.end_line), (25, 25));
+            }
+        }
+        assert_eq!(matched, 6, "all 6 edits should match with budget={budget}");
+    }
 }
