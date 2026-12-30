@@ -314,9 +314,9 @@ e2e_prepare_environment() {
     fi
     export ORD_GIT
     export GIT_EDITOR=true
+    export FILTER_BRANCH_SQUELCH_WARNING=1
     unset VISUAL EDITOR
-    unset PQVCS_KEY_DIR ORD_AGENT_RUN
-    unset ORD_AGENT_KEY
+    unset PQVCS_KEY_DIR ORD_AGENT_RUN ORD_AGENT_KEY
 }
 
 e2e_configure_repo_defaults() {
