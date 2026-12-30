@@ -3,7 +3,6 @@
 
 use std::cell::RefCell;
 use std::io;
-use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::ObjectId;
@@ -15,111 +14,16 @@ const LOOSE_ZSTD_LEVEL: i32 = 1;
 /// Balanced Zstandard level for packfile v3 (`ORDPACK\x03`) base objects and deltas.
 const PACK_ZSTD_LEVEL: i32 = 3;
 
-/// Maximum number of concurrent level-3 Zstandard pack compression contexts
-/// shared across parallel pack workers and `PackEmitter`.
-const MAX_PACK_COMPRESSORS: usize = 4;
-
 thread_local! {
     static LOOSE_COMPRESSOR: RefCell<Option<zstd::bulk::Compressor<'static>>> =
         const { RefCell::new(None) };
     static LOOSE_PROBE_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static CHECKSUMMED_FAST_COMPRESSOR: RefCell<Option<zstd::bulk::Compressor<'static>>> =
         const { RefCell::new(None) };
+    static PACK_COMPRESSOR: RefCell<Option<zstd::bulk::Compressor<'static>>> =
+        const { RefCell::new(None) };
     static DECOMPRESSOR: RefCell<Option<zstd::bulk::Decompressor<'static>>> =
         const { RefCell::new(None) };
-}
-
-struct PackCompressorPoolState {
-    idle: Vec<zstd::bulk::Compressor<'static>>,
-    in_use: usize,
-}
-
-struct PackCompressorPool {
-    max_contexts: usize,
-    state: Mutex<PackCompressorPoolState>,
-    available: Condvar,
-}
-
-impl PackCompressorPool {
-    fn new(max_contexts: usize) -> Self {
-        Self {
-            max_contexts: max_contexts.max(1),
-            state: Mutex::new(PackCompressorPoolState {
-                idle: Vec::new(),
-                in_use: 0,
-            }),
-            available: Condvar::new(),
-        }
-    }
-
-    fn checkout(&self) -> io::Result<PackCompressorGuard<'_>> {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        while guard.idle.is_empty() && guard.in_use >= self.max_contexts {
-            guard = self
-                .available
-                .wait(guard)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-        if let Some(compressor) = guard.idle.pop() {
-            guard.in_use = guard.in_use.saturating_add(1);
-            return Ok(PackCompressorGuard {
-                pool: self,
-                compressor: Some(compressor),
-            });
-        }
-        // Reserve a slot before releasing the lock to initialize the context.
-        guard.in_use = guard.in_use.saturating_add(1);
-        drop(guard);
-
-        match zstd::bulk::Compressor::new(PACK_ZSTD_LEVEL) {
-            Ok(compressor) => Ok(PackCompressorGuard {
-                pool: self,
-                compressor: Some(compressor),
-            }),
-            Err(err) => {
-                let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                guard.in_use = guard.in_use.saturating_sub(1);
-                self.available.notify_one();
-                Err(err)
-            }
-        }
-    }
-
-    fn compress(&self, data: &[u8]) -> io::Result<Vec<u8>> {
-        let mut lease = self.checkout()?;
-        let compressor = lease
-            .compressor
-            .as_mut()
-            .ok_or_else(|| io::Error::other("missing pooled zstd compressor"))?;
-        compressor.compress(data)
-    }
-}
-
-struct PackCompressorGuard<'a> {
-    pool: &'a PackCompressorPool,
-    compressor: Option<zstd::bulk::Compressor<'static>>,
-}
-
-impl Drop for PackCompressorGuard<'_> {
-    fn drop(&mut self) {
-        let mut guard = self
-            .pool
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        guard.in_use = guard.in_use.saturating_sub(1);
-        if let Some(compressor) = self.compressor.take()
-            && guard.idle.len() < self.pool.max_contexts
-        {
-            guard.idle.push(compressor);
-        }
-        self.pool.available.notify_one();
-    }
-}
-
-fn pack_compressor_pool() -> &'static PackCompressorPool {
-    static POOL: OnceLock<PackCompressorPool> = OnceLock::new();
-    POOL.get_or_init(|| PackCompressorPool::new(MAX_PACK_COMPRESSORS))
 }
 
 fn compress_with_tls(
@@ -212,10 +116,10 @@ pub(super) fn compress_fast_checksummed(data: &[u8]) -> io::Result<Vec<u8>> {
     compress_with_tls(&CHECKSUMMED_FAST_COMPRESSOR, LOOSE_ZSTD_LEVEL, true, data)
 }
 
-/// Compresses packfile v3 base or delta bytes using the balanced pack Zstd level
-/// from a bounded pool shared across pack workers and `PackEmitter`.
+/// Compresses packfile v3 base or delta bytes using a thread-local level-3 Zstd
+/// compressor so parallel pack workers run without global mutex contention.
 pub(super) fn compress_pack(data: &[u8]) -> io::Result<Vec<u8>> {
-    pack_compressor_pool().compress(data)
+    compress_with_tls(&PACK_COMPRESSOR, PACK_ZSTD_LEVEL, false, data)
 }
 
 /// Decompresses a Zstandard frame into an exact-size output buffer bounded by

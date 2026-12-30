@@ -28,9 +28,11 @@ mod cli_pr_doctor_progress;
 mod cli_pr_lifecycle;
 mod cli_pr_lifecycle_warnings;
 mod cli_pr_presentation;
+mod cli_pr_provenance;
 mod cli_pr_reviews_and_stack;
 mod cli_pr_stack_batching;
 mod cli_pr_stack_merge;
+mod cli_pr_sync_diverged;
 mod cli_pr_threads_and_checks;
 mod cli_pr_trust;
 #[cfg(unix)]
