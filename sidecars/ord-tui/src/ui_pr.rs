@@ -4,18 +4,19 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, PaneFocus, Tab};
 use crate::sanitize::sanitize_display;
-use crate::ui::{format_list_title, pane_block};
+use crate::ui::{format_list_title, pane_block, record_split_panes, render_tab_list};
 
 pub(crate) fn render_pull_requests(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let panes = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(44), Constraint::Percentage(56)])
         .split(area);
+    record_split_panes(app, panes[0], Some(panes[1]));
 
     render_pr_list_pane(frame, app, panes[0]);
     render_pr_detail_pane(frame, app, panes[1]);
@@ -104,14 +105,9 @@ fn render_pr_list_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
         })
         .collect();
 
-    let mut state = ListState::default();
-    state.select(Some(app.pr_selected.min(items.len().saturating_sub(1))));
-    let list = List::new(items).block(block).highlight_style(
-        Style::default()
-            .bg(Color::DarkGray)
-            .add_modifier(Modifier::BOLD),
-    );
-    frame.render_stateful_widget(list, area, &mut state);
+    let selected =
+        (!items.is_empty()).then_some(app.pr_selected.min(items.len().saturating_sub(1)));
+    render_tab_list(frame, app, Tab::PullRequests, area, items, selected, block);
 }
 
 fn render_pr_detail_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
