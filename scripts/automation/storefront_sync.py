@@ -14,7 +14,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 import sys
 import time
 import urllib.error
@@ -26,6 +25,7 @@ from typing import Any
 
 try:
     from scripts.automation import storefront_audit
+    from scripts.automation.github_token import resolve_github_token
     from scripts.automation.storefront_sync_support import (
         BOT_PR_KEEP_OPEN_LABELS,
         DEFAULT_BOT_AUTHOR,
@@ -41,6 +41,7 @@ try:
     )
 except ModuleNotFoundError:
     import storefront_audit  # type: ignore[no-redef]
+    from github_token import resolve_github_token  # type: ignore[no-redef]
     from storefront_sync_support import (  # type: ignore[no-redef]
         BOT_PR_KEEP_OPEN_LABELS,
         DEFAULT_BOT_AUTHOR,
@@ -145,42 +146,20 @@ def resolve_token(
     allow_anonymous: bool = False,
 ) -> str | None:
     """Resolve a GitHub API token from environment variables or gh CLI."""
-    if token_env:
-        token = os.environ.get(token_env, "").strip()
-        if not token:
-            raise StorefrontSyncError(
-                f"Required environment variable {token_env} is not set or empty."
-            )
-        return token
-
     env_order = (
         ("STOREFRONT_SYNC_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
         if mode == "apply"
         else ("STOREFRONT_SYNC_TOKEN", "STOREFRONT_AUDIT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
     )
-    for env_name in env_order:
-        token = os.environ.get(env_name, "").strip()
-        if token:
-            return token
-
-    try:
-        output = subprocess.check_output(
-            ["gh", "auth", "token"],
-            stderr=subprocess.DEVNULL,
-            timeout=10,
-        )
-        token = output.decode("utf-8", errors="replace").strip()
-        if token:
-            return token
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-    if mode != "apply" and allow_anonymous:
-        return None
-
-    raise StorefrontSyncError(
-        "No GitHub API token found. Set STOREFRONT_SYNC_TOKEN, GH_TOKEN, or "
-        "GITHUB_TOKEN (or authenticate with `gh auth login`)."
+    return resolve_github_token(
+        token_env,
+        fallback_envs=env_order,
+        allow_anonymous=mode != "apply" and allow_anonymous,
+        error_cls=StorefrontSyncError,
+        missing_token_message=(
+            "No GitHub API token found. Set STOREFRONT_SYNC_TOKEN, GH_TOKEN, or "
+            "GITHUB_TOKEN (or authenticate with `gh auth login`)."
+        ),
     )
 
 
