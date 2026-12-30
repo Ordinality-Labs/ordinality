@@ -137,6 +137,7 @@ fn make_cfg() -> GitConfig {
         lfs_storage: None,
         hooks_path: None,
         partial_clone_remote: None,
+        partial_clone_filter: None,
         branch_remotes: std::collections::BTreeMap::new(),
         branch_merges: std::collections::BTreeMap::new(),
         remote_fetches: std::collections::BTreeMap::new(),

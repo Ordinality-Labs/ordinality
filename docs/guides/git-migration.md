@@ -80,13 +80,15 @@ In Ordinality, every state change is recorded as a signed operation in
 | Git command | Ordinality (`ord`) equivalent | Notes |
 | --- | --- | --- |
 | `git init` | `ord init` | Creates `.ord` colocated with `.git` (pass `--no-git` for standalone). |
-| `git clone <url>` | `ord clone <url>` | Clones via Git and initializes `.ord` colocation in one step (also `ord git clone`). |
+| `git clone <url>` | `ord clone <url>` | Clones via Git and initializes `.ord` colocation in one step (also `ord git clone`; supports `--filter=blob:none --sparse` with deferred promisor objects that avoid fetching out-of-cone blobs). |
 | `git fetch` | `ord fetch` | Fetches from Git remote and imports remote-tracking refs into `ord` (also `ord git fetch`). |
-| `git pull` | `ord pull` | Fast-forward-only by default; supports `--rebase`, `--merge`, `--stack`, and `--dry-run`. |
+| `git pull` | `ord pull` | Fast-forward-only by default; supports `--rebase`, `--merge`, `--stack`, and `--dry-run` (opt-in `git.auto_sync_lfs` / `git.auto_sync_submodules` preferences sync LFS/submodules automatically). |
 | `git push` | `ord push` | Exports local `ord` revisions to `.git` and pushes (also `ord git push`; supports `--stack`, `-u`, `-f`, `-n`). |
 | `git remote ...` | `ord git remote <list\|add\|remove\|rename\|set-url\|show>` | Lists or manages colocated Git remotes and syncs remote-tracking refs (bare `ord git remote` lists remotes). |
 | `git worktree add <dir>` | `ord workspace add <dir>` | Creates a linked working copy sharing one `.ord` object store and oplog. |
-| `git sparse-checkout ...` | `ord git sparse <init\|set\|add\|list\|disable>` | Manages colocated Git sparse-checkout patterns. |
+| `git sparse-checkout ...` | `ord git sparse <init\|set\|add\|list\|disable>` | Manages colocated Git sparse-checkout patterns and batch-hydrates newly included promisor blobs on demand. |
+| `git lfs ...` | `ord git lfs <pull\|fetch\|push\|checkout\|status\|track\|untrack\|ls-files\|migrate\|prune>` | Delegates Git LFS operations and syncs Ordinality (set `ord config set git.auto_sync_lfs true` to auto-run `git lfs pull` after `ord switch` and `ord pull`). |
+| `git submodule ...` | `ord git submodule <init\|update\|sync\|status\|add\|deinit\|foreach\|set-url>` | Delegates Git submodule operations and syncs Ordinality (set `ord config set git.auto_sync_submodules true` to auto-run `git submodule update --init --recursive` after `ord switch` and `ord pull`). |
 
 ### Everyday editing and inspection
 

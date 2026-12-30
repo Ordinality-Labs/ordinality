@@ -49,6 +49,7 @@ fn cached_bare_fixture_repo() -> &'static Path {
 
             run_git(&seed, &["init", "--quiet", "--template=", "-b", "main"]);
             disable_git_maintenance_at(&seed);
+            run_git(&seed, &["config", "core.autocrlf", "false"]);
             run_git(&seed, &["config", "user.name", "Test"]);
             run_git(&seed, &["config", "user.email", "test@example.com"]);
 
@@ -80,7 +81,7 @@ fn clone_partial_sparse_single_branch_and_sparse_commands() {
     let ord = OrdHarness::shared("clone-partial-sparse");
     fs::write(
         ord.dir().join(".gitconfig"),
-        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
+        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
     )
     .unwrap();
     let scratch = ord.work().parent().unwrap().to_path_buf();
@@ -269,4 +270,289 @@ fn clone_rejects_invalid_filter_spec() {
         err.contains("filter") || err.contains("bogus"),
         "expected filter error, got: {err}"
     );
+}
+
+fn git_stdout(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new(git_executable())
+        .current_dir(dir)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .args(args)
+        .output()
+        .expect("git command should run");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed in {}: stdout={} stderr={}",
+        dir.display(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn git_missing_oids(dir: &Path) -> std::collections::HashSet<String> {
+    let out = git_stdout(dir, &["rev-list", "--objects", "--missing=print", "HEAD"]);
+    out.lines()
+        .filter_map(|line| line.strip_prefix('?'))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn deferred_promisor_clone_zero_out_of_cone_fetch_and_export_preserves_oids() {
+    let ord = OrdHarness::shared("deferred-promisor-e2e");
+    fs::write(
+        ord.dir().join(".gitconfig"),
+        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
+    )
+    .unwrap();
+    let scratch = ord.work().parent().unwrap().to_path_buf();
+    let bare = cached_bare_fixture_repo();
+    let dest = scratch.join("promisor-cloned");
+    let remote_url = format!("file://{}", bare.display());
+
+    ok_ord_in_process(
+        &ord,
+        &[
+            "clone",
+            "--filter=blob:none",
+            "--sparse",
+            "--single-branch",
+            &remote_url,
+            dest.to_str().unwrap(),
+        ],
+    );
+    disable_git_maintenance_at(&dest);
+
+    let oid_a = git_stdout(&dest, &["rev-parse", "HEAD:dir-a/a.txt"]);
+    let oid_b = git_stdout(&dest, &["rev-parse", "HEAD:dir-b/b.txt"]);
+    let missing_after_clone = git_missing_oids(&dest);
+    assert!(
+        missing_after_clone.contains(&oid_a),
+        "out-of-cone dir-a/a.txt must NOT be fetched during clone/import; missing={missing_after_clone:?}"
+    );
+    assert!(
+        missing_after_clone.contains(&oid_b),
+        "out-of-cone dir-b/b.txt must NOT be fetched during clone/import; missing={missing_after_clone:?}"
+    );
+
+    // `ord verify` passes and reports deferred git promisor refs.
+    let verify_out = ok_ord_in_process(&ord, &["-C", dest.to_str().unwrap(), "verify"]);
+    let verify_text = stdout(&verify_out);
+    assert!(
+        verify_text.contains("git promisor ref"),
+        "expected verify output to mention git promisor ref(s), got: {verify_text}"
+    );
+
+    // `ord gc` and `ord bundle create/verify` pass without fetching omitted blobs.
+    ok_ord_in_process(&ord, &["-C", dest.to_str().unwrap(), "gc"]);
+    let bundle_path = scratch.join("promisor.ordb");
+    ok_ord_in_process(
+        &ord,
+        &[
+            "-C",
+            dest.to_str().unwrap(),
+            "bundle",
+            "create",
+            "--output",
+            bundle_path.to_str().unwrap(),
+            "@-",
+        ],
+    );
+    ok_ord_in_process(
+        &ord,
+        &[
+            "-C",
+            dest.to_str().unwrap(),
+            "bundle",
+            "verify",
+            bundle_path.to_str().unwrap(),
+        ],
+    );
+    let missing_after_maint = git_missing_oids(&dest);
+    assert!(missing_after_maint.contains(&oid_a));
+    assert!(missing_after_maint.contains(&oid_b));
+
+    // Edit an in-cone file and save: export must preserve exact Git blob OIDs
+    // for untouched out-of-cone GitPromisorRef entries without fetching them.
+    fs::write(dest.join("README.md"), b"updated root readme\n").unwrap();
+    ok_ord_in_process(
+        &ord,
+        &["-C", dest.to_str().unwrap(), "save", "-m", "update readme"],
+    );
+    assert_eq!(git_stdout(&dest, &["rev-parse", "HEAD:dir-a/a.txt"]), oid_a);
+    assert_eq!(git_stdout(&dest, &["rev-parse", "HEAD:dir-b/b.txt"]), oid_b);
+    let missing_after_save = git_missing_oids(&dest);
+    assert!(
+        missing_after_save.contains(&oid_a) && missing_after_save.contains(&oid_b),
+        "saving in-cone file must not fetch out-of-cone promisor blobs"
+    );
+
+    // `ord git sparse add dir-a` fetches ONLY dir-a and leaves dir-b deferred.
+    ok_ord_in_process(
+        &ord,
+        &[
+            "-C",
+            dest.to_str().unwrap(),
+            "git",
+            "sparse",
+            "add",
+            "dir-a",
+        ],
+    );
+    assert!(dest.join("dir-a/a.txt").is_file());
+    assert!(!dest.join("dir-b/b.txt").exists());
+    let missing_after_add = git_missing_oids(&dest);
+    assert!(
+        !missing_after_add.contains(&oid_a),
+        "dir-a/a.txt should be hydrated after sparse add"
+    );
+    assert!(
+        missing_after_add.contains(&oid_b),
+        "dir-b/b.txt should still be deferred after sparse add dir-a"
+    );
+
+    // `ord blame` and `ord file show` hydrate deferred out-of-cone file on demand when online.
+    let blame_out = ok_ord_in_process(
+        &ord,
+        &["-C", dest.to_str().unwrap(), "blame", "dir-b/b.txt"],
+    );
+    assert!(
+        stdout(&blame_out).contains("beta content"),
+        "expected blame to show hydrated content, got: {}",
+        stdout(&blame_out)
+    );
+    let show_out = ok_ord_in_process(
+        &ord,
+        &["-C", dest.to_str().unwrap(), "file", "show", "dir-b/b.txt"],
+    );
+    assert_eq!(stdout(&show_out), "beta content\n");
+}
+
+#[test]
+fn deferred_promisor_offline_import_and_fail_fast_on_content_inspection() {
+    let ord = OrdHarness::shared("deferred-promisor-offline");
+    fs::write(
+        ord.dir().join(".gitconfig"),
+        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
+    )
+    .unwrap();
+    let scratch = ord.work().parent().unwrap().to_path_buf();
+    let bare = cached_bare_fixture_repo();
+    let dest = scratch.join("offline-promisor");
+    let remote_url = format!("file://{}", bare.display());
+
+    // Plain git partial+sparse clone, then break remote URL to simulate offline.
+    run_git(
+        &scratch,
+        &[
+            "-c",
+            "core.autocrlf=false",
+            "clone",
+            "--quiet",
+            "--filter=blob:none",
+            "--sparse",
+            "--single-branch",
+            &remote_url,
+            dest.to_str().unwrap(),
+        ],
+    );
+    disable_git_maintenance_at(&dest);
+    run_git(&dest, &["config", "core.autocrlf", "false"]);
+    run_git(
+        &dest,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "file:///nonexistent-offline-promisor-remote.git",
+        ],
+    );
+
+    // Offline colocated import must succeed and record GitPromisorRef entries.
+    ok_ord_in_process(&ord, &["init", dest.to_str().unwrap()]);
+    ok_ord_in_process(&ord, &["-C", dest.to_str().unwrap(), "verify"]);
+    ok_ord_in_process(&ord, &["-C", dest.to_str().unwrap(), "gc"]);
+    ok_ord_in_process(
+        &ord,
+        &[
+            "-C",
+            dest.to_str().unwrap(),
+            "diff",
+            "--name-only",
+            "-r",
+            "@-",
+        ],
+    );
+
+    // Content inspection of an omitted blob while offline must fail fast with
+    // remote name and missing object count.
+    let blame_err = run_ord_in_process(
+        &ord,
+        &["-C", dest.to_str().unwrap(), "blame", "dir-a/a.txt"],
+    );
+    assert!(
+        !blame_err.status.success(),
+        "offline blame on omitted blob must fail"
+    );
+    let msg = stderr(&blame_err);
+    assert!(
+        msg.contains("origin") && msg.contains("missing 1 promisor object"),
+        "expected remote name and missing object count in error, got: {msg}"
+    );
+}
+
+#[test]
+fn monorepo_lfs_submodule_parity_and_opt_in_auto_sync() {
+    let ord = OrdHarness::shared("monorepo-sync-parity");
+    ok_ord_in_process(&ord, &["init"]);
+
+    // Opt-in config keys default to false and validate booleans.
+    let lfs_default = stdout(&ok_ord_in_process(
+        &ord,
+        &["config", "get", "git.auto_sync_lfs"],
+    ));
+    assert_eq!(lfs_default.trim(), "false");
+    let sub_default = stdout(&ok_ord_in_process(
+        &ord,
+        &["config", "get", "git.auto_sync_submodules"],
+    ));
+    assert_eq!(sub_default.trim(), "false");
+
+    let bad_val = run_ord_in_process(&ord, &["config", "set", "git.auto_sync_lfs", "maybe"]);
+    assert!(!bad_val.status.success(), "invalid bool must be rejected");
+
+    ok_ord_in_process(&ord, &["config", "set", "git.auto_sync_lfs", "true"]);
+    ok_ord_in_process(&ord, &["config", "set", "git.auto_sync_submodules", "true"]);
+    assert_eq!(
+        stdout(&ok_ord_in_process(
+            &ord,
+            &["config", "get", "git.auto_sync_lfs"]
+        ))
+        .trim(),
+        "true"
+    );
+    assert_eq!(
+        stdout(&ok_ord_in_process(
+            &ord,
+            &["config", "get", "git.auto_sync_submodules"]
+        ))
+        .trim(),
+        "true"
+    );
+
+    // Expanded `ord git lfs` and `ord git submodule` subcommands are registered.
+    let lfs_help = stdout(&ok_ord_in_process(&ord, &["git", "lfs", "--help"]));
+    for sub in ["track", "untrack", "ls-files", "migrate", "prune"] {
+        assert!(
+            lfs_help.contains(sub),
+            "expected `ord git lfs --help` to list `{sub}`, got:\n{lfs_help}"
+        );
+    }
+    let sub_help = stdout(&ok_ord_in_process(&ord, &["git", "submodule", "--help"]));
+    for sub in ["deinit", "foreach", "set-url"] {
+        assert!(
+            sub_help.contains(sub),
+            "expected `ord git submodule --help` to list `{sub}`, got:\n{sub_help}"
+        );
+    }
 }
