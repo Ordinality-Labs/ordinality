@@ -1,5 +1,5 @@
 use super::{
-    attest_closure, io, sha256_hex, str, BTreeSet, ClosurePackage, SourceArchive, SourceReader,
+    attest_closure, io, sha256_hex, BTreeSet, ClosurePackage, SourceArchive, SourceReader,
 };
 use std::collections::BTreeMap;
 
