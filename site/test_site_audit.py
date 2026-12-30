@@ -30,6 +30,8 @@ class SiteAuditTests(unittest.TestCase):
         tokens_copy = root / "docs" / "prototypes" / "tokens.css"
         tokens_copy.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / "tokens.css", tokens_copy)
+        wb_layout_copy = root / "docs" / "prototypes" / "workbench-layout.css"
+        shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / "workbench-layout.css", wb_layout_copy)
         return site_copy, summary_copy
 
     def test_rejects_false_1_0_claim_and_stale_commit_hash(self) -> None:
@@ -65,6 +67,21 @@ class SiteAuditTests(unittest.TestCase):
             )
             errors = site_audit.audit_mobile_css(site_copy)
             self.assertTrue(any("overriding narrow mobile navigation" in e for e in errors))
+
+    def test_rejects_workbench_mobile_css_missing_file_tree_height_reservation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            wb_css = site_copy.parent / "docs" / "prototypes" / "workbench-layout.css"
+            text = wb_css.read_text(encoding="utf-8")
+            wb_css.write_text(
+                text + "\n@media (max-width: 960px) { .file-tree-panel { height: auto; min-height: auto; } }\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any("missing explicit height reservation for .file-tree-panel" in e for e in errors),
+                errors,
+            )
 
     def test_rejects_missing_install_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

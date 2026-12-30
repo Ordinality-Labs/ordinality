@@ -437,6 +437,12 @@
   background: var(--panel);
 }
 
+.patch-shelf-section:empty {
+  min-height: 136px;
+  border-top-color: transparent;
+  background: var(--panel);
+}
+
 .patch-shelf-header {
   display: flex;
   align-items: center;

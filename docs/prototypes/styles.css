@@ -3151,6 +3151,11 @@ textarea.hunk-card-editor:focus-visible {
   font-size: 12px;
 }
 
+.file-tree-list:empty {
+  min-height: 129px;
+  background: var(--panel);
+}
+
 .file-row {
   display: flex;
   align-items: center;
@@ -3289,9 +3294,14 @@ textarea.hunk-card-editor:focus-visible {
 
 .unified-diff-view {
   flex: 1;
+  min-height: 220px;
   overflow-x: auto;
   font-family: var(--font-mono);
   font-size: 12px;
+}
+
+.unified-diff-view:empty {
+  background: var(--panel);
 }
 
 .unified-diff-view:focus-visible {
@@ -3487,11 +3497,16 @@ textarea.hunk-card-editor:focus-visible {
 
 .command-output-pre {
   margin: 0;
+  min-height: 2.9em;
   color: var(--ink);
   white-space: pre-wrap;
   line-height: 1.45;
   font-family: var(--font-mono);
   font-size: 12px;
+}
+
+.command-output-pre:empty {
+  background: var(--panel);
 }
 
 .action-graph-timeline {
