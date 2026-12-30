@@ -173,7 +173,7 @@ pub(super) fn scan_revision_read_only_scoped(
         if root != *base_tree_id {
             let stored = store_changed_view(
                 repo,
-                scan_store,
+                &mut tree_cache,
                 &view,
                 &ws_rev,
                 &old_rev,
@@ -208,6 +208,6 @@ pub(super) fn scan_revision_read_only_scoped(
         state_delta: None,
         report,
         snapshot_tree: None,
-        pending_tree_stats: tree_cache.take_dirty_stats(),
+        pending_tree_stats: tree_cache.take_dirty_records(),
     })
 }

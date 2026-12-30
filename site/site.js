@@ -514,8 +514,9 @@ if (byId('commands')) {
         : (fx.json_text || fx.jsonNotice || 'Plain-text output (no JSON envelope).');
     }
     if (jsonPill) {
-      jsonPill.textContent = fx.json_pill || (hasJson ? 'ok: true' : 'plain text');
-      jsonPill.classList.toggle('is-ok', hasJson);
+      const ok = hasJson && Boolean(fx.json?.ok);
+      jsonPill.textContent = fx.json_pill || (hasJson ? (ok ? 'ok: true' : 'ok: false') : 'plain text');
+      jsonPill.classList.toggle('is-ok', ok);
     }
     if (runCmdBtn) runCmdBtn.textContent = 'Run again';
   }

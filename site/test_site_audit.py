@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import live_audit
 import site_audit
 
 
@@ -25,13 +26,13 @@ class SiteAuditTests(unittest.TestCase):
             site_copy,
             ignore=shutil.ignore_patterns("dist", "__pycache__", "*.pyc"),
         )
-        summary_copy = root / "docs" / "SUMMARY.md"
-        summary_copy.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(site_audit.REPO_ROOT / "docs" / "SUMMARY.md", summary_copy)
-        tokens_copy = root / "docs" / "prototypes" / "tokens.css"
-        tokens_copy.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / "tokens.css", tokens_copy)
-        return site_copy, summary_copy
+        docs_copy = root / "docs"
+        shutil.copytree(
+            site_audit.REPO_ROOT / "docs",
+            docs_copy,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+        return site_copy, docs_copy / "SUMMARY.md"
 
     def test_rejects_false_1_0_claim_and_stale_commit_hash(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -61,6 +62,7 @@ class SiteAuditTests(unittest.TestCase):
             errors = site_audit.audit_docs_links(site_copy, summary_copy)
             self.assertTrue(any("ordinality-labs.github.io" in e for e in errors), errors)
             self.assertTrue(any("not found in docs/SUMMARY.md" in e for e in errors), errors)
+            self.assertTrue(any("targets missing file docs/does-not-exist.md" in e for e in errors), errors)
 
     def test_external_link_check_passes_on_200_and_fails_on_404(self) -> None:
         build_errors = site_audit.audit_build_and_worker(site_audit.SITE_DIR)
@@ -98,6 +100,21 @@ class SiteAuditTests(unittest.TestCase):
             )
             errors = site_audit.audit_mobile_css(site_copy)
             self.assertTrue(any("overriding narrow mobile navigation" in e for e in errors))
+
+    def test_rejects_workbench_mobile_css_missing_file_tree_height_reservation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            wb_css = site_copy.parent / "docs" / "prototypes" / "workbench-extensions.css"
+            text = wb_css.read_text(encoding="utf-8")
+            wb_css.write_text(
+                text + "\n@media (max-width: 960px) { .file-tree-panel { height: auto; min-height: auto; } }\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any("missing explicit height reservation for .file-tree-panel" in e for e in errors),
+                errors,
+            )
 
     def test_rejects_unwrapped_try_output_head(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -265,6 +282,138 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("result" in e for e in errors), errors)
             self.assertTrue(any("non-JSON command must have json: null" in e for e in errors), errors)
 
+    def test_rejects_missing_jsonld_slot_in_layout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            proto_src = site_audit.REPO_ROOT / "docs" / "prototypes"
+            proto_dst = site_copy.parent / "docs" / "prototypes"
+            for name in ("index.html", "app.js"):
+                shutil.copy2(proto_src / name, proto_dst / name)
+            layout = site_copy / "layout.html"
+            layout.write_text(
+                layout.read_text(encoding="utf-8").replace("{{jsonld}}", ""),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(any("expected 1 JSON-LD script block, got 0" in e for e in errors), errors)
+
+    def test_try_cli_sandbox_passes_on_repo(self) -> None:
+        errors = site_audit.audit_try_cli_sandbox(site_audit.SITE_DIR)
+        self.assertEqual(errors, [])
+
+    def test_rejects_legacy_schema_version_and_result_in_fixtures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fixtures_path = site_copy / "try-fixtures.generated.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            init_json = fixtures["init"]["json"]
+            init_json["schema_version"] = init_json.pop("schema")
+            init_json["result"] = init_json.pop("data")
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+
+            errors = site_audit.audit_try_cli_sandbox(site_copy)
+            self.assertTrue(any("schema_version" in e for e in errors), errors)
+            self.assertTrue(any("top-level key 'result'" in e for e in errors), errors)
+
+    def test_rejects_nonexistent_cli_flag_in_fixture_usage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fixtures_path = site_copy / "try-fixtures.generated.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures["proof-warrant"]["diff"] = (
+                "Usage: ord proof warrant --run <RUN_ID> --allow <glob> --out allowed.acw\n"
+                "Issues a warrant."
+            )
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+
+            errors = site_audit.audit_try_cli_sandbox(site_copy)
+            self.assertTrue(any("--allow" in e or "unknown flag" in e for e in errors), errors)
+
+    def test_rejects_out_of_scope_agent_success_fixture(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fixtures_path = site_copy / "try-fixtures.generated.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures["agent"]["json"] = {
+                "schema": "ordinality.cli.v1",
+                "command": "agent",
+                "ok": True,
+                "data": {
+                    "run_id": "8f2a",
+                    "actor": "agent-runner-04",
+                    "scope": ["charts/**"],
+                    "touched_paths": ["src/charts/Sales.tsx"],
+                },
+            }
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+
+            errors = site_audit.audit_try_cli_sandbox(site_copy)
+            self.assertTrue(any("out-of-scope path" in e for e in errors), errors)
+
+    def test_accepts_agent_refusal_error_envelope(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fixtures_path = site_copy / "try-fixtures.generated.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures["agent"]["json"] = {
+                "schema": "ordinality.cli.v1",
+                "command": "agent",
+                "ok": False,
+                "error": {
+                    "kind": "scope_violation",
+                    "message": "refused out-of-scope edit to src/charts/Sales.tsx outside charts/**",
+                },
+            }
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+
+            errors = site_audit.audit_try_cli_sandbox(site_copy)
+            self.assertEqual(errors, [])
+
+    def test_rejects_try_html_initial_output_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            try_html = site_copy / "try.html"
+            text = try_html.read_text(encoding="utf-8")
+            mismatched_json = json.dumps(
+                {
+                    "schema": "ordinality.cli.v1",
+                    "command": "init",
+                    "ok": True,
+                    "data": {"repo_root": ".different"},
+                },
+                indent=2,
+            )
+            try_html.write_text(
+                text.replace("{{try_init_json}}", mismatched_json),
+                encoding="utf-8",
+            )
+
+            errors = site_audit.audit_try_cli_sandbox(site_copy)
+            self.assertTrue(
+                any("does not match site/try-fixtures.generated.json[init]" in e for e in errors),
+                errors,
+            )
+
+    def test_rejects_wrong_restore_default_and_git_mapping_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fixtures_path = site_copy / "try-fixtures.generated.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures["restore"]["json"] = {
+                "schema": "ordinality.cli.v1",
+                "command": "restore",
+                "ok": True,
+                "data": {"default_source": "HEAD"},
+            }
+            fixtures["git-mapping"]["json"]["data"] = {
+                "mappings": [{"ord_ref": "refs/ord/heads/main", "git_ref": "refs/heads/main"}]
+            }
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+
+            errors = site_audit.audit_try_cli_sandbox(site_copy)
+            self.assertTrue(any("default_source must be '@-'" in e for e in errors), errors)
+            self.assertTrue(any("data.entries" in e for e in errors), errors)
+
     def test_cli_fixtures_and_scopes_passes_on_repo(self) -> None:
         errors = site_audit.audit_cli_fixtures_and_scopes(site_audit.SITE_DIR)
         self.assertEqual(errors, [])
@@ -360,12 +509,17 @@ class SiteAuditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
             try_html = site_copy / "try.html"
+            legacy_init = json.dumps(
+                {
+                    "schema_version": "ordinality.cli.v1",
+                    "command": "init",
+                    "ok": True,
+                    "result": {"repo_root": ".ord"},
+                },
+                indent=2,
+            )
             try_html.write_text(
-                try_html.read_text(encoding="utf-8").replace(
-                    "{{try_init_json}}",
-                    '{"schema_version": "ordinality.cli.v1", "command": "init", "ok": true, "result": {}}',
-                    1,
-                ),
+                try_html.read_text(encoding="utf-8").replace("{{try_init_json}}", legacy_init, 1),
                 encoding="utf-8",
             )
             fixtures_path = site_copy / "try-fixtures.generated.json"
@@ -482,6 +636,112 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any('GET 404: must not emit rel="canonical"' in e for e in errors), errors)
             self.assertTrue(any("GET 404: must not emit og: tags" in e for e in errors), errors)
             self.assertTrue(any("GET 404: must not emit twitter: tags" in e for e in errors), errors)
+
+
+class LiveSiteAuditTests(unittest.TestCase):
+    def test_live_audit_fails_on_stale_december_site(self) -> None:
+        stale_pages = {
+            "https://ordinality.dev/": (200, "text/html; charset=utf-8", "<!doctype html><p>Home</p>"),
+            "https://ordinality.dev/status/": (
+                200,
+                "text/html; charset=utf-8",
+                "<!doctype html><p>Snapshot 65a673b8: 1.0 format approved on 2026-12-20.</p>",
+            ),
+            "https://ordinality.dev/try/": (
+                200,
+                "text/html; charset=utf-8",
+                "<!doctype html><pre>ord proof verify change.ocp</pre>",
+            ),
+            "https://ordinality.dev/docs/": (
+                200,
+                "text/html; charset=utf-8",
+                '<!doctype html><a href="https://ordinality-labs.github.io/ordinality/">Docs</a>',
+            ),
+            "https://ordinality.dev/workbench/": (404, "text/plain", "Not found"),
+            "https://ordinality.dev/security/": (404, "text/plain", "Not found"),
+        }
+
+        def fake_fetch(url: str, method: str = "GET", timeout: float = 15.0):
+            return stale_pages.get(url, (404, "text/plain", "Not found"))
+
+        findings = live_audit.audit_live_site(
+            fetcher=fake_fetch,
+            link_checker=lambda url: (False, "HTTP 404") if "github.io" in url else (True, "HTTP 200"),
+        )
+        joined = "\n".join(findings)
+        self.assertIn("1.0 format approved", joined)
+        self.assertIn("65a673b8", joined)
+        self.assertIn("--trust-anchors", joined)
+        self.assertIn("/workbench/", joined)
+        self.assertIn("styled text/html 404", joined)
+        self.assertIn("ordinality-labs.github.io", joined)
+
+    def test_live_audit_passes_on_updated_worker_responses(self) -> None:
+        fresh_pages = {
+            "https://ordinality.dev/": (
+                200,
+                "text/html; charset=utf-8",
+                '<!doctype html><a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>',
+            ),
+            "https://ordinality.dev/status/": (
+                200,
+                "text/html; charset=utf-8",
+                '<!doctype html><p>Early developer preview</p>'
+                '<a href="https://github.com/Ordinality-Labs/ordinality/blob/main/docs/index.md">Docs</a>',
+            ),
+            "https://ordinality.dev/try/": (
+                200,
+                "text/html; charset=utf-8",
+                "<!doctype html><pre>ord proof verify change.ocp --trust-anchors signers --json</pre>",
+            ),
+            "https://ordinality.dev/docs/": (
+                200,
+                "text/html; charset=utf-8",
+                '<!doctype html><a href="/workbench/">Workbench</a>'
+                '<a href="https://github.com/Ordinality-Labs/ordinality/blob/main/docs/guides/tutorial.md">Tutorial</a>',
+            ),
+            "https://ordinality.dev/workbench/": (200, "text/html; charset=utf-8", "<!doctype html><p>WB</p>"),
+            "https://ordinality.dev/security/": (
+                404,
+                "text/html; charset=utf-8",
+                "<!doctype html><h1>Page not found.</h1>",
+            ),
+        }
+
+        def fake_fetch(url: str, method: str = "GET", timeout: float = 15.0):
+            return fresh_pages[url]
+
+        probed: list[str] = []
+
+        def fake_link_checker(url: str) -> tuple[bool, str]:
+            probed.append(url)
+            return True, "HTTP 200"
+
+        findings = live_audit.audit_live_site(fetcher=fake_fetch, link_checker=fake_link_checker)
+        self.assertEqual(findings, [])
+        self.assertEqual(
+            probed,
+            [
+                "https://github.com/Ordinality-Labs/ordinality",
+                "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/index.md",
+                "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/guides/tutorial.md",
+            ],
+        )
+
+    def test_rendered_external_links_reports_non_2xx_and_passes_on_200(self) -> None:
+        ok_findings = live_audit.audit_rendered_external_links(
+            site_audit.SITE_DIR,
+            link_checker=lambda url: (True, "HTTP 200"),
+        )
+        self.assertEqual(ok_findings, [])
+
+        bad_findings = live_audit.audit_rendered_external_links(
+            site_audit.SITE_DIR,
+            link_checker=lambda url: (False, "HTTP 404") if url.endswith("/docs/index.md") else (True, "HTTP 200"),
+        )
+        self.assertEqual(len(bad_findings), 1, bad_findings)
+        self.assertIn("docs/index.md", bad_findings[0])
+        self.assertIn("HTTP 404", bad_findings[0])
 
 
 if __name__ == "__main__":
