@@ -114,7 +114,7 @@ export function formatSwitchPathsSummary(
 export function formatSwitchDryRunMessage(
   target: string,
   preview: SwitchData,
-  options: { create?: boolean } = {}
+  options: { create?: boolean; detach?: boolean } = {}
 ): string {
   const headLabel = preview.head.branch
     ? `${preview.head.branch} (${preview.head.state})`
@@ -124,6 +124,9 @@ export function formatSwitchDryRunMessage(
   ];
   if (preview.created_branch) {
     details.push("Will create new branch.");
+  }
+  if (options.detach) {
+    details.push("Will detach HEAD (not attached to a branch).");
   }
   const filesSummary = formatSwitchPathsSummary(
     preview.paths,
@@ -141,7 +144,15 @@ export function formatSwitchDryRunMessage(
   if (countConflicts(preview.conflicts) > 0) {
     details.push(`Conflicts: ${formatConflictDetail(preview.conflicts)}.`);
   }
-  return `Dry-run preview for 'ord switch ${options.create ? "-c " : ""}${target}':\n${details.join("\n")}`;
+  const flags: string[] = [];
+  if (options.create) {
+    flags.push("-c");
+  }
+  if (options.detach) {
+    flags.push("--detach");
+  }
+  const flagPrefix = flags.length > 0 ? `${flags.join(" ")} ` : "";
+  return `Dry-run preview for 'ord switch ${flagPrefix}${target}':\n${details.join("\n")}`;
 }
 
 export function formatSwitchAppliedMessage(applied: SwitchData): string {
