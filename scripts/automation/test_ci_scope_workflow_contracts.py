@@ -194,7 +194,7 @@ class CiScopeWorkflowContractsTest(
         )
         self.assertNotIn("actions: write", dry_run_body)
         self.assertIn(
-            "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --dry-run --buildkit-max-mib 1024",
+            "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --dry-run --buildkit-max-mib 0",
             dry_run_body,
         )
 
@@ -211,7 +211,7 @@ class CiScopeWorkflowContractsTest(
         self.assertIn("cancel-in-progress: false", live_prune_body)
         self.assertIn("EXPECTED_HEAD: ${{ github.sha }}", live_prune_body)
         self.assertIn(
-            'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 1024',
+            'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 0',
             live_prune_body,
         )
 
