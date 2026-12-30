@@ -1,21 +1,5 @@
 //! `ord git clone` and `ord git pull` implementations.
 
-use std::collections::HashMap;
-use std::ffi::OsStr;
-use std::path::PathBuf;
-
-use clap::Args;
-use pqvcs_cli_git::git::remotes::{
-    collect_trunk_revs, is_excluded_trunk, observe_all_upstreams, resolve_remote_trunk,
-};
-use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, ChangeId, Tree};
-use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
-
 use super::super::dry_run::{render_dry_run_preview, run_dry_run};
 use super::super::init::InitArgs;
 use super::super::integrate::{discover_stack_branches, load_change};
@@ -41,7 +25,21 @@ use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
 use crate::CliError;
+use clap::Args;
+use pqvcs_cli_git::git::remotes::{
+    collect_trunk_revs, is_excluded_trunk, observe_all_upstreams, resolve_remote_trunk,
+};
 use pqvcs_cli_runtime::OutputBuffer;
+use pqvcs_kernel::clock::{Clock, SystemClock};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{Change, ChangeId, Tree};
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::path::PathBuf;
 
 /// Arguments of `ord clone` / `ord git clone`.
 #[derive(Debug, Args)]
@@ -479,6 +477,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
                     no_ff: false,
                     force: args.force,
                     dry_run: false,
+                    no_reuse_resolutions: args.no_reuse_resolutions,
                 },
                 &sub_ctx,
             )?;
@@ -687,6 +686,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
                     no_ff: false,
                     force: args.force,
                     dry_run: false,
+                    no_reuse_resolutions: args.no_reuse_resolutions,
                 },
                 &sub_ctx,
             )?;

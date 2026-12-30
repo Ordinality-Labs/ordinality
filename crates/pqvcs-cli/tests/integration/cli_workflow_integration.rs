@@ -27,6 +27,7 @@ mod cli_pr_daily_workflows;
 mod cli_pr_doctor_progress;
 mod cli_pr_lifecycle;
 mod cli_pr_lifecycle_warnings;
+mod cli_pr_multi_forge_stacks;
 mod cli_pr_presentation;
 mod cli_pr_provenance;
 mod cli_pr_reviews_and_stack;
@@ -44,6 +45,7 @@ mod cli_rehearse_plan;
 mod cli_rehearse_workspace_merge;
 mod cli_reshape;
 mod cli_resolution_cache;
+mod cli_resolution_cache_commands;
 mod cli_resolve;
 mod cli_resolve_parity;
 #[cfg(unix)]
