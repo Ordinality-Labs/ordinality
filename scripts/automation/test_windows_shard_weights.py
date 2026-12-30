@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from scripts import update_windows_shard_weights as _update_windows_shard_weights
+from scripts.automation.test_workflow_permissions import extract_job_permissions
 
 ROOT = Path(__file__).resolve().parents[2]
 UPDATE_SCRIPT = ROOT / "scripts" / "update-windows-shard-weights.py"
@@ -468,11 +469,20 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             "--skip-failed",
             "--drift-threshold-secs",
             "steps.refresh.outputs.drift_exceeded == 'true'",
-            "gh pr create",
+            "actions/create-github-app-token@",
+            "SHARD_WEIGHTS_APP_ID",
+            "SHARD_WEIGHTS_APP_PRIVATE_KEY",
+            "permission-contents: write",
+            "permission-pull-requests: write",
+            "scripts/automation/publish_shard_weights_pr.py",
+            "actions/upload-artifact@",
+            "steps.publish.outputs.fallback_artifacts == 'true'",
         ):
             self.assertIn(needle, text)
         self.assertNotIn("cron: '37 6 * * 1'", text)
         self.assertNotIn("MAX_RUNS: ${{ inputs.max_runs || '8' }}", text)
+        for job_name in ("refresh", "refresh_linux"):
+            self.assertEqual(extract_job_permissions(text, job_name), {"actions: read", "contents: read"})
 
     def test_macos_platform_mode_generates_manifest_and_preserves_shard_overhead(self) -> None:
         junit_dir = self.tmp_root / "macos_junits"
@@ -650,8 +660,12 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             "--platform linux",
             "--output .config/linux-shard-weights.json",
             "chore/refresh-linux-shard-weights",
+            "linux-shard-weights-refresh",
         ):
             self.assertIn(needle, text)
+        self.assertEqual(text.count("actions/create-github-app-token@"), 2)
+        self.assertEqual(text.count("scripts/automation/publish_shard_weights_pr.py"), 2)
+        self.assertEqual(text.count("actions/upload-artifact@"), 2)
 
     def test_nested_module_prefixes_are_aggregated_without_top_level_dilution(self) -> None:
         mod = _load_update_module()
