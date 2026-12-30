@@ -14,10 +14,9 @@ use pqvcs_kernel::store::ObjectStore;
 
 use super::integrate::{
     dedup_preserving_order, descendants_of_target_cached, load_change, load_change_cached,
-    resolve_single, rev_prefix, topo_sort_cached,
+    replay_revision_with_cache, resolve_single, rev_prefix, topo_sort_cached,
 };
 use super::log::{device_key, RepoRevsetContext};
-use super::rebase::replay_revision;
 use super::switch::{plan_target_switch, run_switch_with_planner, SwitchOptions, SwitchPlan};
 use super::RunContext;
 use crate::display::escape;
@@ -27,6 +26,7 @@ use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::revset;
 use crate::wc::tree::TreeCache;
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Arguments of `ord edit`.
 #[derive(Debug, Args)]
@@ -194,6 +194,7 @@ pub(crate) fn stage_in_place_edit(
         let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
         let hash_alg = repo.config().hash;
         let mut cache = TreeCache::new(store);
+        let res_cache = open_resolution_cache_if_enabled(repo.dir(), false);
         for desc_id in desc_order {
             let desc_change = load_change_cached(store, &desc_id, &mut changes)?.clone();
             let new_parents = dedup_preserving_order(
@@ -203,13 +204,14 @@ pub(crate) fn stage_in_place_edit(
                     .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
                     .collect(),
             );
-            let (new_id, _) = replay_revision(
+            let (new_id, _, _) = replay_revision_with_cache(
                 &mut cache,
                 hash_alg,
                 &desc_id,
                 &desc_change,
                 new_parents,
                 now,
+                res_cache.as_ref(),
             )?;
             rewritten.insert(desc_id, new_id.clone());
             created.push(new_id);

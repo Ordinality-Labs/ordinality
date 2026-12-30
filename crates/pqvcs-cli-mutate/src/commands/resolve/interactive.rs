@@ -445,7 +445,7 @@ fn run_wizard_mergetool(
         &prepared.other_bytes,
         &prepared.initial_output,
     )?;
-    let (new_rev, checkout_report) = commit_tool_resolution(
+    let (new_rev, checkout_report, _auto_resolved) = commit_tool_resolution(
         ctx,
         force,
         &verified_key_store,

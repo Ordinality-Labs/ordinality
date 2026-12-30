@@ -20,6 +20,7 @@ use pqvcs_kernel::history::{Change, ConflictOrigin, Tree, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use crate::wc::resolution_cache::{open_resolution_cache_if_enabled, ResolutionCache};
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
@@ -116,6 +117,7 @@ pub(super) fn store_changed_view_with_replay(
     let desc_order = topo_sort_cached(scan_store, &descendants, &mut changes)?;
     let hash_alg = repo.config().hash;
     let mut cache = TreeCache::new(scan_store);
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), false);
 
     let mut rewritten: HashMap<ObjectId, ObjectId> =
         HashMap::with_capacity(desc_order.len().saturating_add(1));
@@ -140,6 +142,7 @@ pub(super) fn store_changed_view_with_replay(
             &desc_change,
             new_parents,
             now,
+            res_cache.as_ref(),
         )?;
         rewritten.insert(desc_id, new_id.clone());
         created.push(new_id);
@@ -328,7 +331,7 @@ fn parents_tree(
             let empty = empty_tree_id(cache.store())?;
             for next in rest {
                 let next_tree = load_change(cache.store(), next)?.tree;
-                let merged = tree_merge::merge_trees_with_cache(
+                let merged = tree_merge::merge_trees_deterministic(
                     cache,
                     hash_alg,
                     &empty,
@@ -350,19 +353,21 @@ fn replay_descendant(
     old_change: &Change,
     new_parents: Vec<ObjectId>,
     now: u64,
+    res_cache: Option<&ResolutionCache>,
 ) -> Result<ObjectId, CliError> {
     let old_parent_tree = parents_tree(cache, hash_alg, &old_change.parents)?;
     let new_parent_tree = parents_tree(cache, hash_alg, &new_parents)?;
     let new_tree = if old_parent_tree == new_parent_tree {
         old_change.tree.clone()
     } else {
-        let merged = tree_merge::merge_trees_with_cache(
+        let merged = tree_merge::merge_trees_with_resolution_cache(
             cache,
             hash_alg,
             &old_parent_tree,
             &new_parent_tree,
             &old_change.tree,
             ConflictOrigin::Rebase,
+            res_cache,
         )?;
         merged.tree
     };

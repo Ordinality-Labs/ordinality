@@ -1,9 +1,4 @@
-//! `ord save [-m M] [--include P...] [--allow-empty]` (Requirements 11.1 to
-//! 11.3).
-
-use std::io::{self, BufRead};
-use std::path::{Path, PathBuf};
-
+//! `ord save [-m M] [--include P...] [--allow-empty]` (Requirements 11.1 to 11.3).
 use clap::Args;
 use pqvcs_cli_engine::commands::message::{self, MessageArgs};
 use pqvcs_cli_wc::wc::overlay::{DetachedOverlay, ScanOverlayStore};
@@ -16,6 +11,8 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
+use std::io::{self, BufRead};
+use std::path::{Path, PathBuf};
 
 mod agent_proof;
 
@@ -642,6 +639,8 @@ fn save_with_terminal_and_input(
             &empty_tree,
         )?;
         let attached = attached_sync_point_branch(&repo, &idx)?;
+        let res_cache =
+            pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled(repo.dir(), false);
         let staged = amend::stage_amend_with_replay(
             &batch,
             repo.config().hash,
@@ -656,6 +655,7 @@ fn save_with_terminal_and_input(
             &attached,
             args.no_rebase,
             now,
+            res_cache.as_ref(),
         )?;
         let saved_id = prev_change.id;
         (
