@@ -459,6 +459,27 @@ impl IgnoreRules {
         self.verdict_at(path, last_slash, is_dir)
     }
 
+    /// Evaluates `path` directly against the root pattern list, returning
+    /// `Some(true)` on a positive match, `Some(false)` on a negated match, or
+    /// `None` when no rule in the root list matched.
+    pub fn root_verdict(&self, path: &[u8], is_dir: bool) -> Option<bool> {
+        if path.is_empty() || self.root.is_empty() {
+            return None;
+        }
+        let last_slash = path.iter().rposition(|&b| b == b'/');
+        let basename = match last_slash {
+            Some(idx) => path.get(idx.saturating_add(1)..).unwrap_or_default(),
+            None => path,
+        };
+        self.root.verdict(
+            path,
+            basename,
+            last_slash.is_some(),
+            is_dir,
+            self.ignore_case,
+        )
+    }
+
     /// Evaluates `path` directly against the active walk-stack scopes (deepest
     /// first), then root `.gitignore`, `.git/info/exclude`, and
     /// `core.excludesFile`, avoiding ancestor `/` scanning and `nested` hash

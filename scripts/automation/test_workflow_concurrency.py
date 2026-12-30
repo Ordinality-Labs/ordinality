@@ -50,7 +50,7 @@ MAIN_PUSH_SERIALIZED_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset(
         "check.yml",
         "gitleaks.yml",
         "privacy-guard.yml",
-        "pages.yml",
+        "pages.yml", "site-deploy.yml",
         "ruleset-drift.yml",
         "storefront-drift.yml",
     }

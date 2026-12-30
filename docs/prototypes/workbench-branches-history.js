@@ -1,5 +1,5 @@
 /* Interactive Branches & Tags drawer (`ord branch`, `ord tag`, `ord switch`) and
- * History Revision Action controls (`ord cherry-pick`, `ord revert`, `ord abandon`,
+ * History Revision Action controls (`ord cherry-pick <rev>`, `ord revert <rev>`, `ord abandon <rev>`,
  * `ord describe`, `ord restore`, `ord verify`) for #view-working-copy and #view-op-diff-evolog.
  */
 (function (global) {
@@ -458,9 +458,9 @@
         '<button type="button" class="btn-graph-cmd" id="wc-history-actions-toggle" aria-expanded="false" aria-controls="wc-history-actions-panel">History &#9662;</button>' +
         '<div class="wc-history-popover" id="wc-history-actions-panel" role="region" aria-label="Revision history actions" hidden>' +
           '<div class="wc-history-btn-grid">' +
-            '<button type="button" class="wb-ctrl-btn" data-wc-hist="cherry-pick">ord cherry-pick</button>' +
-            '<button type="button" class="wb-ctrl-btn" data-wc-hist="revert">ord revert</button>' +
-            '<button type="button" class="wb-ctrl-btn" data-wc-hist="abandon">ord abandon</button>' +
+            '<button type="button" class="wb-ctrl-btn" data-wc-hist="cherry-pick">ord cherry-pick &lt;rev&gt;</button>' +
+            '<button type="button" class="wb-ctrl-btn" data-wc-hist="revert">ord revert &lt;rev&gt;</button>' +
+            '<button type="button" class="wb-ctrl-btn" data-wc-hist="abandon">ord abandon &lt;rev&gt;</button>' +
             '<button type="button" class="wb-ctrl-btn" data-wc-hist="describe">ord describe</button>' +
             '<button type="button" class="wb-ctrl-btn" data-wc-hist="restore">ord restore</button>' +
             '<button type="button" class="wb-ctrl-btn" data-wc-hist="verify">ord verify</button>' +
