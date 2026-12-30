@@ -399,21 +399,34 @@
       panel.setAttribute('data-active-workspace', wsName);
       if (revClean) panel.setAttribute('data-active-rev', revClean);
       if (viewId === 'working-copy') return;
-      var chip = panel.querySelector('.view-ws-context');
-      if (!chip) {
-        var host =
-          panel.querySelector('.panel-header, .card-header, .view-header, .resolver-header, .al-header, .bridge-header') ||
-          panel.firstElementChild;
-        if (host) {
-          chip = document.createElement('span');
-          chip.className = 'view-ws-context';
-          chip.setAttribute('data-purpose', 'view-workspace-context');
-          host.appendChild(chip);
+      var bar = panel.querySelector(':scope > .view-context-bar');
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.className = 'view-context-bar';
+        bar.setAttribute('data-purpose', 'view-context-bar');
+        var srHeading = panel.querySelector(':scope > h1.sr-only');
+        if (srHeading) {
+          var titleText = (srHeading.textContent || '').trim();
+          if (titleText) {
+            var titleEl = document.createElement('span');
+            titleEl.className = 'view-context-title';
+            titleEl.setAttribute('aria-hidden', 'true');
+            titleEl.textContent = titleText;
+            bar.appendChild(titleEl);
+          }
+          panel.insertBefore(bar, srHeading.nextSibling);
+        } else {
+          panel.insertBefore(bar, panel.firstChild);
         }
       }
-      if (chip) {
-        chip.textContent = label;
+      var chip = bar.querySelector('.view-ws-context');
+      if (!chip) {
+        chip = document.createElement('span');
+        chip.className = 'view-ws-context';
+        chip.setAttribute('data-purpose', 'view-workspace-context');
+        bar.appendChild(chip);
       }
+      chip.textContent = label;
     });
   }
 
