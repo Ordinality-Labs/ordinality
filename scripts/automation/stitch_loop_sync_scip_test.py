@@ -165,11 +165,13 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             "rust-analyzer scip sidecars/ord-mcp --output",
             "rust-analyzer scip sidecars/ord-tui --output",
             "rust-analyzer scip sidecars/sentry-telemetry --output",
-            "@sourcegraph/scip-python@",
+            ".github/npm-tools/package-lock.json",
+            "npm --prefix .github/npm-tools ci --ignore-scripts",
+            ".github/npm-tools/node_modules/.bin/scip-python index",
             "--target-only scripts",
-            "@sourcegraph/scip-typescript@",
+            ".github/npm-tools/node_modules/.bin/scip-typescript index",
             "--cwd editors/vscode",
-            "@google-cloud/spannercg@0.1.19",
+            ".github/npm-tools/node_modules/.bin/spannercg",
             '--scip "$scip_dir"',
             ".spannercgignore",
             "HAS_WIF_INDEX_SA: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT != '' }}",
@@ -179,6 +181,11 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             "SPANNER_DISABLE_BUILTIN_METRICS: 'true'",
         ):
             self.assertIn(expected, wf_text)
+        self.assertNotIn("npx --yes", wf_text)
+        self.assertLess(
+            wf_text.index("npm --prefix .github/npm-tools ci --ignore-scripts"),
+            wf_text.index("google-github-actions/auth@"),
+        )
         self.assertNotIn("GCP_WIF_SERVICE_ACCOUNT", wf_text)
         # Root Cargo.toml does not absorb standalone sidecars, and pinned rust-toolchain.toml / .gitignore remain intact.
         root_cargo_toml = (ROOT / "Cargo.toml").read_text(encoding="utf-8")

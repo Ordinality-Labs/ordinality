@@ -90,6 +90,23 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Set up Node.js for SCIP indexers and SpannerCG CLI
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: |
+            .github/npm-tools/package-lock.json
+            editors/vscode/package-lock.json
+
+      - name: Install pinned workflow npm CLIs
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix .github/npm-tools ci --ignore-scripts
+
       - name: Authenticate to Google Cloud via keyless WIF
         if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
         uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
@@ -113,14 +130,6 @@ jobs:
           rustup component add rust-analyzer
           rust-analyzer --version
 
-      - name: Set up Node.js for SCIP indexers and SpannerCG CLI
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: editors/vscode/package-lock.json
-
       - name: Generate Rust SCIP indexes (root workspace and standalone sidecars)
         if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
         shell: bash
@@ -142,7 +151,7 @@ jobs:
           scip_dir="${RUNNER_TEMP}/scip-indexes"
           mkdir -p "$scip_dir"
 
-          npx --yes @sourcegraph/scip-python@0.6.8 index \
+          .github/npm-tools/node_modules/.bin/scip-python index \
             --project-name ordinality-scripts \
             --target-only scripts \
             --output "${scip_dir}/python-scripts.scip"
@@ -156,7 +165,7 @@ jobs:
           mkdir -p "$scip_dir"
 
           npm --prefix editors/vscode ci --ignore-scripts
-          npx --yes @sourcegraph/scip-typescript@0.6.2 index \
+          .github/npm-tools/node_modules/.bin/scip-typescript index \
             --cwd editors/vscode \
             --no-progress-bar \
             --output "${scip_dir}/ts-vscode.scip"
@@ -189,7 +198,7 @@ jobs:
             subcommand="${DISPATCH_MODE:-index}"
           else
             # On push, upgrade to full `index` if the remote graph has no compiler-verified SCIP coverage yet.
-            if npx --yes @google-cloud/spannercg@0.1.19 status --json --repo "$SPANNERCG_REPO_ID" \
+            if .github/npm-tools/node_modules/.bin/spannercg status --json --repo "$SPANNERCG_REPO_ID" \
               > "${RUNNER_TEMP}/spannercg-pre-status.json" 2>/dev/null; then
               if python3 -c '
           import json, sys
@@ -206,11 +215,11 @@ jobs:
             fi
           fi
 
-          npx --yes @google-cloud/spannercg@0.1.19 "$subcommand" \
+          .github/npm-tools/node_modules/.bin/spannercg "$subcommand" \
             --scip "$scip_dir" \
             --no-local-state
 
-          npx --yes @google-cloud/spannercg@0.1.19 status --json --repo "$SPANNERCG_REPO_ID" \
+          .github/npm-tools/node_modules/.bin/spannercg status --json --repo "$SPANNERCG_REPO_ID" \
             > "${RUNNER_TEMP}/spannercg-post-status.json"
 
           python3 - "${RUNNER_TEMP}/spannercg-post-status.json" "$subcommand" "$GITHUB_STEP_SUMMARY" <<'PY'

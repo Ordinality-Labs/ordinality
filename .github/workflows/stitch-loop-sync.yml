@@ -139,15 +139,14 @@ jobs:
         if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true' && steps.gate.outputs.status_source == 'cli'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/spannercg-cli
-          key: spannercg-cli-${{ runner.os }}-${{ runner.arch }}-node22-0.1.19
+          path: .github/npm-tools/node_modules
+          key: spannercg-cli-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('.github/npm-tools/package-lock.json') }}
       - name: Install SpannerCG CLI
         if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true' && steps.gate.outputs.status_source == 'cli' && steps.spannercg_cli_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p ~/.cache/spannercg-cli
-          npm install --prefix ~/.cache/spannercg-cli --no-save --no-audit --no-fund @google-cloud/spannercg@0.1.19
+          npm --prefix .github/npm-tools ci --ignore-scripts
       - name: Authenticate to Google Cloud for SpannerCG indexing
         if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true' && steps.gate.outputs.status_source == 'cli' && vars.GCP_WIF_INDEX_SERVICE_ACCOUNT != '' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'update'))
         uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
@@ -184,7 +183,7 @@ jobs:
           PY
             created_spannercg_json=1
           fi
-          ~/.cache/spannercg-cli/node_modules/.bin/spannercg sync --no-local-state
+          .github/npm-tools/node_modules/.bin/spannercg sync --no-local-state
       - name: Authenticate to Google Cloud for SpannerCG CLI
         if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true' && steps.gate.outputs.status_source == 'cli'
         uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
@@ -204,7 +203,7 @@ jobs:
         run: |
           set -euo pipefail
           trap 'rm -f "${GOOGLE_GHA_CREDS_PATH:-}"' EXIT
-          ~/.cache/spannercg-cli/node_modules/.bin/spannercg status --json --repo "$SPANNERCG_REPO_ID" \
+          .github/npm-tools/node_modules/.bin/spannercg status --json --repo "$SPANNERCG_REPO_ID" \
             > "${RUNNER_TEMP}/spannercg-status.json"
       - name: Run Stitch Loop sync
         if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'

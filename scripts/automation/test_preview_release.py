@@ -18,16 +18,15 @@ import zipfile
 from pathlib import Path
 
 try:
-    from scripts.automation.harness_helpers import (
-        extract_workflow_job_body,
-        serve_directory,
-    )
+    from scripts.automation import workflow_npm_pins_support as npm_pins
+    from scripts.automation.harness_helpers import extract_workflow_job_body, serve_directory
     from scripts.automation.release_workflow_test_support import (
         assert_preview_workflow_publish_isolation,
         assert_release_contract_guards_catch_regressions,
         assert_release_preview_tag_disjointness,
     )
 except ModuleNotFoundError:
+    import workflow_npm_pins_support as npm_pins
     from harness_helpers import extract_workflow_job_body, serve_directory
     from release_workflow_test_support import (
         assert_preview_workflow_publish_isolation,
@@ -560,6 +559,8 @@ class PreviewReleaseContractTests(unittest.TestCase):
         assert_release_preview_tag_disjointness(self, release_text, text)
         assert_preview_workflow_publish_isolation(self, text)
         assert_release_contract_guards_catch_regressions(self, release_text, text)
+        npm_pins.assert_workflows_forbid_unpinned_npm_installs(self, ROOT / ".github" / "workflows")
+        npm_pins.assert_vscode_publish_uses_locked_ovsx(self, text, "publish_vscode_preview", prerelease=True)
         self.assertIn("v0.1.0-preview.*", text)
         self.assertIn("workflow_dispatch:", text)
         self.assertIn("--profile release-dist", text)
@@ -584,14 +585,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
             "aarch64-pc-windows-msvc",
         ):
             self.assertIn(target, text)
-        for runner in (
-            "ubuntu-latest",
-            "ubuntu-24.04-arm",
-            "macos-15-intel",
-            "macos-15",
-            "windows-latest",
-            "windows-11-arm",
-        ):
+        for runner in ("ubuntu-latest", "ubuntu-24.04-arm", "macos-15-intel", "macos-15", "windows-latest", "windows-11-arm"):
             self.assertIn(runner, text)
         self.assertIn("ord-${TAG}-${TARGET}.tar.gz", text)
         self.assertIn("pqvcs-sign-${TAG}-${TARGET}.tar.gz", text)

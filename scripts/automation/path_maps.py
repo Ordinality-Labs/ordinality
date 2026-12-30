@@ -385,6 +385,11 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/pr_brief.py": ("test_preflight",),
     "scripts/automation/pr_status.py": ("test_pr_status",),
     "scripts/automation/release_workflow_test_support.py": ("test_preview_release", "test_release_distribution"),
+    "scripts/automation/workflow_npm_pins_support.py": (
+        "test_preview_release",
+        "test_release_distribution",
+        "test_stitch_loop_sync_workflow",
+    ),
     "scripts/automation/review_check.py": ("test_preflight",),
     "scripts/automation/run_tests_batching.py": ("test_ci_scope_automation_runner", "test_run_tests"),
     "scripts/automation/repair_worker.py": ("test_repair_worker",),
@@ -495,6 +500,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (".cargo/", ("test_githooks_launcher_env", "test_preview_release")),
+    (".github/npm-tools/", ("test_stitch_loop_sync_hardening", "test_stitch_loop_sync_workflow")),
     (".github/workflows/", ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys", "test_workflow_defender_shell")),
     (".githooks/", (*GITHOOKS_MODULES, "test_githooks_zero_diff")),
     ("actions/export-gha-cache-env/", ("test_gha_sccache_and_scoped_caches", "test_workflow_cache_keys")),
