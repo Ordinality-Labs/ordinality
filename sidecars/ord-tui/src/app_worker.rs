@@ -681,13 +681,6 @@ impl App {
                     Err(err) => self.set_error(Tab::Agents, &err),
                 }
             }
-            payload @ (WorkerPayload::GitColocate(_)
-            | WorkerPayload::GitSyncExt(_)
-            | WorkerPayload::GitFetchExt(_)
-            | WorkerPayload::GitPull { .. }
-            | WorkerPayload::GitPushOpts { .. }) => {
-                self.handle_git_remote_payload(id, payload);
-            }
             WorkerPayload::Workspaces(result) => {
                 if self.latest_tab_req[Tab::Workspaces.index()] != Some(id) {
                     return;
@@ -701,6 +694,9 @@ impl App {
                     }
                     Err(err) => self.set_error(Tab::Workspaces, &err),
                 }
+            }
+            WorkerPayload::GitColocate(result) => {
+                self.apply_git_colocate_payload(id, result);
             }
             payload @ (WorkerPayload::GitFetch(_)
             | WorkerPayload::Pull { .. }
@@ -717,6 +713,22 @@ impl App {
             | WorkerPayload::PrSync { .. }
             | WorkerPayload::PrCheckout { .. }
             | WorkerPayload::PrReady { .. }) => self.apply_remote_worker_payload(id, payload),
+            payload @ (WorkerPayload::StashList { .. }
+            | WorkerPayload::MergeDryRun { .. }
+            | WorkerPayload::SplitDryRun { .. }
+            | WorkerPayload::RevertDryRun { .. }
+            | WorkerPayload::CleanDryRun { .. }
+            | WorkerPayload::StashPopDryRun { .. }
+            | WorkerPayload::StashApplyDryRun { .. }
+            | WorkerPayload::StashDropDryRun { .. }
+            | WorkerPayload::Merge { .. }
+            | WorkerPayload::Split(_)
+            | WorkerPayload::Revert { .. }
+            | WorkerPayload::Clean(_)
+            | WorkerPayload::StashPush(_)
+            | WorkerPayload::StashPop(_)
+            | WorkerPayload::StashApply(_)
+            | WorkerPayload::StashDrop(_)) => self.apply_local_ops_modal_payload(id, payload),
             other => self.apply_modal_worker_payload(id, other),
         }
     }

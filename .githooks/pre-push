@@ -16,6 +16,11 @@ set -eu
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
+# Cache host OS detection once per hook process (kept unexported so child
+# processes and test stubs never inherit a stale value).
+unset hook_host_uname_s
+hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+
 remote_name="${1:-}"
 
 step() {
@@ -72,7 +77,10 @@ _exec_without_hook_git_environment() {
 }
 
 without_hook_git_environment() {
-    case "${OS:-}:$(uname -s 2>/dev/null || true)" in
+    if [ "${hook_host_uname_s+set}" != "set" ]; then
+        hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+    fi
+    case "${OS:-}:${hook_host_uname_s}" in
         Windows_NT:*|*:MINGW*|*:MSYS*|*:CYGWIN*|*:Windows_NT)
             "$1" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[1:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' "$@"
             ;;
@@ -163,7 +171,10 @@ ${_candidate}
 without_hook_git_environment_command() {
     _launcher_python="$1"
     shift
-    case "${OS:-}:$(uname -s 2>/dev/null || true)" in
+    if [ "${hook_host_uname_s+set}" != "set" ]; then
+        hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+    fi
+    case "${OS:-}:${hook_host_uname_s}" in
         Windows_NT:*|*:MINGW*|*:MSYS*|*:CYGWIN*|*:Windows_NT)
             "$_launcher_python" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[2:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' hook-environment-launcher "$@"
             ;;
@@ -208,18 +219,43 @@ run_pulumi_all_checks() {
     run_pulumi_package_checks "infra/pulumi/policy"
 }
 
+run_site_audit_json() {
+    without_hook_git_environment "$python_bin" site/site_audit.py --json >/dev/null
+}
+
+run_site_parity_checks() {
+    if [ -f "site/site_audit.py" ]; then
+        step "Site parity audit (site/site_audit.py)" without_hook_git_environment "$python_bin" site/site_audit.py
+        step "Site parity audit JSON (site/site_audit.py --json)" run_site_audit_json
+    fi
+    if [ -d "site" ]; then
+        for _site_test in site/test_*.py; do
+            if [ -f "$_site_test" ]; then
+                step "Site unit tests (site/test_*.py)" without_hook_git_environment "$python_bin" -m unittest discover -s site -p 'test_*.py'
+                break
+            fi
+        done
+    fi
+    if [ -f "docs/prototypes/prototype_audit.py" ]; then
+        step "Prototype audit (docs/prototypes/prototype_audit.py)" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py
+    fi
+    if [ -f "docs/prototypes/test_prototype_site_audit.py" ]; then
+        step "Prototype site audit unit tests (docs/prototypes/test_prototype_site_audit.py)" without_hook_git_environment "$python_bin" -m unittest docs/prototypes/test_prototype_site_audit.py
+    fi
+}
+
 run_site_checks() {
-    if [ ! -f "site/build.mjs" ]; then
-        return 0
+    if [ -f "site/build.mjs" ]; then
+        if ! command -v node >/dev/null 2>&1; then
+            printf 'FAILED [pre-push]: node is required for site Worker checks in site/ but was not found on PATH.\n' >&2
+            printf 'Install Node.js (v22+) and verify locally with:\n' >&2
+            printf '  node site/build.mjs && node site/smoke.mjs\n' >&2
+            exit 1
+        fi
+        step "Site Worker build (site/build.mjs)" without_hook_git_environment_command "$python_bin" node site/build.mjs
+        step "Site Worker smoke check (site/smoke.mjs)" without_hook_git_environment_command "$python_bin" node site/smoke.mjs
     fi
-    if ! command -v node >/dev/null 2>&1; then
-        printf 'FAILED [pre-push]: node is required for site Worker checks in site/ but was not found on PATH.\n' >&2
-        printf 'Install Node.js (v22+) and verify locally with:\n' >&2
-        printf '  node site/build.mjs && node site/smoke.mjs\n' >&2
-        exit 1
-    fi
-    step "Site Worker build (site/build.mjs)" without_hook_git_environment_command "$python_bin" node site/build.mjs
-    step "Site Worker smoke check (site/smoke.mjs)" without_hook_git_environment_command "$python_bin" node site/smoke.mjs
+    run_site_parity_checks
 }
 
 run_sentry_sidecar_checks() {
@@ -361,7 +397,10 @@ fail_open_all() {
 }
 
 is_windows_host() {
-    case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
+    if [ "${hook_host_uname_s+set}" != "set" ]; then
+        hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+    fi
+    case "${hook_host_uname_s:-${OS:-}}" in
         MINGW*|MSYS*|CYGWIN*|Windows_NT) return 0 ;;
         *) return 1 ;;
     esac
@@ -1407,21 +1446,18 @@ fi
 
 if [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
     full_rc=0
-    case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
-        MINGW*|MSYS*|CYGWIN*|Windows_NT)
-            if ! command -v pwsh >/dev/null 2>&1; then
-                printf 'FAILED [pre-push]: PowerShell 7 (pwsh) is required to run scripts/check.ps1 on Windows.\n' >&2
-                full_rc=1
-            else
-                printf '==> [pre-push] pwsh scripts/check.ps1 (ORD_FULL_PREPUSH=1)\n'
-                without_hook_git_environment_command "$python_bin" pwsh scripts/check.ps1 || full_rc=$?
-            fi
-            ;;
-        *)
-            printf '==> [pre-push] scripts/check.sh (ORD_FULL_PREPUSH=1)\n'
-            without_hook_git_environment_command "$python_bin" bash scripts/check.sh || full_rc=$?
-            ;;
-    esac
+    if is_windows_host; then
+        if ! command -v pwsh >/dev/null 2>&1; then
+            printf 'FAILED [pre-push]: PowerShell 7 (pwsh) is required to run scripts/check.ps1 on Windows.\n' >&2
+            full_rc=1
+        else
+            printf '==> [pre-push] pwsh scripts/check.ps1 (ORD_FULL_PREPUSH=1)\n'
+            without_hook_git_environment_command "$python_bin" pwsh scripts/check.ps1 || full_rc=$?
+        fi
+    else
+        printf '==> [pre-push] scripts/check.sh (ORD_FULL_PREPUSH=1)\n'
+        without_hook_git_environment_command "$python_bin" bash scripts/check.sh || full_rc=$?
+    fi
     visual_bg_rc=0
     if [ -n "$visual_bg_pids" ]; then
         wait_and_flush_visual_bg_pids || visual_bg_rc=$?
@@ -1482,21 +1518,18 @@ fi
 
 export PROPTEST_CASES="${PROPTEST_CASES:-16}"
 worker_rc=0
-case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
-    MINGW*|MSYS*|CYGWIN*|Windows_NT)
-        if ! command -v pwsh >/dev/null 2>&1; then
-            printf 'FAILED [pre-push]: PowerShell 7 (pwsh) is required to run scripts/check.ps1 on Windows.\n' >&2
-            worker_rc=1
-        else
-            printf '==> [pre-push] pwsh scripts/check.ps1 -Worker %s (PROPTEST_CASES=%s)\n' "$*" "$PROPTEST_CASES"
-            without_hook_git_environment_command "$python_bin" pwsh scripts/check.ps1 -Worker "$@" || worker_rc=$?
-        fi
-        ;;
-    *)
-        printf '==> [pre-push] scripts/check.sh --worker %s (PROPTEST_CASES=%s)\n' "$*" "$PROPTEST_CASES"
-        without_hook_git_environment_command "$python_bin" bash scripts/check.sh --worker "$@" || worker_rc=$?
-        ;;
-esac
+if is_windows_host; then
+    if ! command -v pwsh >/dev/null 2>&1; then
+        printf 'FAILED [pre-push]: PowerShell 7 (pwsh) is required to run scripts/check.ps1 on Windows.\n' >&2
+        worker_rc=1
+    else
+        printf '==> [pre-push] pwsh scripts/check.ps1 -Worker %s (PROPTEST_CASES=%s)\n' "$*" "$PROPTEST_CASES"
+        without_hook_git_environment_command "$python_bin" pwsh scripts/check.ps1 -Worker "$@" || worker_rc=$?
+    fi
+else
+    printf '==> [pre-push] scripts/check.sh --worker %s (PROPTEST_CASES=%s)\n' "$*" "$PROPTEST_CASES"
+    without_hook_git_environment_command "$python_bin" bash scripts/check.sh --worker "$@" || worker_rc=$?
+fi
 
 py_bg_rc=0
 if [ -n "$py_bg_pids" ]; then
