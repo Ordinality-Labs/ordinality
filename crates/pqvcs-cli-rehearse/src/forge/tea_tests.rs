@@ -18,14 +18,14 @@ fn plans_tea_commands_and_enforces_capabilities() {
     assert_eq!(
         adapter.capabilities(),
         ForgeCapabilities {
-            checks: false,
+            checks: true,
             reviews: true,
-            inline_comments: false,
-            thread_actions: false,
+            inline_comments: true,
+            thread_actions: true,
             merge_queue: false,
-            draft_toggle: false,
-            diff: false,
-            edit: false,
+            draft_toggle: true,
+            diff: true,
+            edit: true,
         }
     );
 
@@ -108,62 +108,49 @@ fn plans_tea_commands_and_enforces_capabilities() {
         ]
     );
 
-    // Unsupported mutation ops must fail fast with capability errors (no placeholder commands).
+    // Native REST operations are now planned and supported; only merge queue remains unsupported.
     let edit_req = EditChangeRequest {
         number: 7,
         title: Some("New".to_owned()),
         ..EditChangeRequest::default()
     };
-    let edit_err = adapter
+    let edit_plan = adapter
         .plan_command(&target, PlannedForgeOp::Edit(&edit_req))
-        .unwrap_err();
-    assert!(
-        edit_err
-            .to_string()
-            .contains("pr edit is not supported by the forgejo adapter"),
-        "{edit_err}"
-    );
+        .unwrap();
+    assert_eq!(edit_plan[0], "HTTP");
+    assert_eq!(edit_plan[1], "PATCH");
+    assert!(edit_plan[2].contains("/pulls/7"), "{edit_plan:?}");
+
     let ready_req = ReadyChangeRequest {
         number: 7,
         undo: false,
     };
-    let ready_err = adapter
+    let ready_plan = adapter
         .plan_command(&target, PlannedForgeOp::Ready(&ready_req))
-        .unwrap_err();
-    assert!(
-        ready_err
-            .to_string()
-            .contains("pr ready is not supported by the forgejo adapter"),
-        "{ready_err}"
-    );
+        .unwrap();
+    assert_eq!(ready_plan[0], "HTTP");
+    assert_eq!(ready_plan[1], "PATCH");
+
     let reply_req = ThreadReplyRequest {
         number: 7,
         thread_id: "1".to_owned(),
         body: "hi".to_owned(),
     };
-    let reply_err = adapter
+    let reply_plan = adapter
         .plan_command(&target, PlannedForgeOp::ReplyThread(&reply_req))
-        .unwrap_err();
-    assert!(
-        reply_err
-            .to_string()
-            .contains("pr reply is not supported by the forgejo adapter"),
-        "{reply_err}"
-    );
+        .unwrap();
+    assert_eq!(reply_plan[0], "HTTP");
+    assert_eq!(reply_plan[1], "POST");
+
     let resolve_req = ResolveThreadRequest {
         number: 7,
         thread_id: "1".to_owned(),
         resolved: true,
     };
-    let resolve_err = adapter
+    let resolve_plan = adapter
         .plan_command(&target, PlannedForgeOp::ResolveThread(&resolve_req))
-        .unwrap_err();
-    assert!(
-        resolve_err
-            .to_string()
-            .contains("pr resolve-thread is not supported by the forgejo adapter"),
-        "{resolve_err}"
-    );
+        .unwrap();
+    assert_eq!(resolve_plan[0], "HTTP");
 
     let inline_review = ReviewRequest {
         number: 7,
@@ -175,18 +162,12 @@ fn plans_tea_commands_and_enforces_capabilities() {
         resolve: None,
         unresolve: None,
     };
-    let inline_err = adapter
+    let inline_plan = adapter
         .plan_command(&target, PlannedForgeOp::Review(&inline_review))
-        .unwrap_err();
-    assert!(
-        inline_err.to_string().contains("inline review comments"),
-        "{inline_err}"
-    );
+        .unwrap();
+    assert_eq!(inline_plan[0], "HTTP");
+    assert_eq!(inline_plan[1], "POST");
 
-    let err = adapter.checks(&target, 7, false).unwrap_err();
-    assert!(err.to_string().contains("not supported"), "{err}");
-    let err = adapter.diff(&target, 7).unwrap_err();
-    assert!(err.to_string().contains("not supported"), "{err}");
     let queue_merge = MergeRequestOptions {
         queue: true,
         ..merge
@@ -203,13 +184,6 @@ fn plans_tea_commands_and_enforces_capabilities() {
             .without_agent_credentials()
             .authorize_remote_action(None, "ord pr merge", "test")
             .unwrap();
-    let edit_exec_err = adapter.edit(&target, &edit_req, &approval).unwrap_err();
-    assert!(
-        edit_exec_err
-            .to_string()
-            .contains("pr edit is not supported by the forgejo adapter"),
-        "{edit_exec_err}"
-    );
     let err = adapter.merge(&target, &queue_merge, &approval).unwrap_err();
     assert!(err.to_string().contains("merge queue"), "{err}");
 }
