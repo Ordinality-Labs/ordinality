@@ -362,34 +362,31 @@ class CheckShCiStaticBehaviorTest(
             return subprocess.run(["bash", str(repo / "scripts" / "check.sh"), "--ci-static", *extra_args], cwd=repo, env=env, capture_output=True, text=True)
 
         cases = (
-            ("omitted_runs_both", [], True, True),
-            ("both_false_skips_both", ["--scope-fault", "false", "--scope-no-default", "false"], False, False),
-            ("fault_only", ["--scope-fault=true", "--scope-no-default=false"], True, False),
-            ("no_default_only", ["--scope-fault=false", "--scope-no-default=true"], False, True),
-            ("invalid_and_empty_fail_closed", ["--scope-fault", "bogus", "--scope-no-default", ""], True, True),
+            ("omitted_runs_both", [], True, True, True, True),
+            ("both_false_skips_both", ["--scope-fault", "false", "--scope-no-default", "false", "--scope-firewall-provenance", "false", "--scope-clippy-packages", "pqvcs-cli"], False, False, False, False),
+            ("fault_only", ["--scope-fault=true", "--scope-no-default=false", "--scope-clippy-packages=pqvcs-e5-test-adapter"], True, False, True, True),
+            ("no_default_only", ["--scope-fault=false", "--scope-no-default=true", "--scope-firewall-provenance=false", "--scope-clippy-packages=workspace"], False, True, True, False),
+            ("invalid_and_empty_fail_closed", ["--scope-fault", "bogus", "--scope-no-default", "", "--scope-firewall-provenance", "bogus", "--scope-clippy-packages", "bad,pkg,"], True, True, True, True),
         )
-        for label, extra_args, expect_fault, expect_no_default in cases:
+        for label, extra_args, expect_fault, expect_no_default, expect_adapters, expect_provenance in cases:
             with self.subTest(case=label):
                 proc = run_sh(extra_args)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 plain = re.sub(r"\x1b\[[0-9;]*m", "", proc.stdout)
                 self.assertIn("==> cargo clippy\n", plain)
-                if expect_fault:
-                    self.assertIn("==> cargo clippy (fault-injection)\n", plain)
-                    self.assertNotIn("outside fault closure", plain)
-                else:
-                    self.assertIn("==> cargo clippy (fault-injection) (skipped; outside fault closure)", plain)
-                if expect_no_default:
-                    self.assertIn("==> cargo clippy (no default features)\n", plain)
-                    self.assertNotIn("outside no_default closure", plain)
-                else:
-                    self.assertIn("==> cargo clippy (no default features) (skipped; outside no_default closure)", plain)
+                for flag, step_label, closure in (
+                    (expect_fault, "cargo clippy (fault-injection)", "fault"),
+                    (expect_no_default, "cargo clippy (no default features)", "no_default"),
+                    (expect_adapters, "cargo test (adapter crates)", "clippy"),
+                    (expect_provenance, "cargo test (pqvcs-build-firewall provenance)", "firewall_provenance"),
+                ):
+                    if flag:
+                        self.assertIn(f"==> {step_label}\n", plain); self.assertNotIn(f"outside {closure} closure", plain)
+                    else:
+                        self.assertIn(f"==> {step_label} (skipped; outside {closure} closure)", plain)
 
         bad_mode = subprocess.run(
-            ["bash", str(repo / "scripts" / "check.sh"), "--scope-fault", "false"],
-            cwd=repo,
-            capture_output=True,
-            text=True,
+            ["bash", str(repo / "scripts" / "check.sh"), "--scope-fault", "false"], cwd=repo, capture_output=True, text=True
         )
         self.assertEqual(bad_mode.returncode, 2, bad_mode.stdout + bad_mode.stderr)
 
@@ -419,10 +416,12 @@ class CheckShCiStaticBehaviorTest(
                 text=True,
             )
 
-        for label, extra_args, expect_fault, expect_no_default, expect_sign_https in (
-            ("omitted_runs_all", [], True, True, True),
-            ("all_false_skips_all", ["-ScopeFault", "false", "-ScopeNoDefault", "false", "-ScopeSignHttps", "false", "-ScopeClippyPackages", "pqvcs-cli,pqvcs-cli-test-support"], False, False, False),
-            ("invalid_and_empty_fail_closed", ["-ScopeFault", "bogus", "-ScopeNoDefault", "", "-ScopeSignHttps", "bogus", "-ScopeClippyPackages", "bad,pkg,"], True, True, True),
+        for label, extra_args, expect_fault, expect_no_default, expect_sign_https, expect_adapters in (
+            ("omitted_runs_all", [], True, True, True, True),
+            ("all_false_skips_all", ["-ScopeFault", "false", "-ScopeNoDefault", "false", "-ScopeSignHttps", "false", "-ScopeClippyPackages", "pqvcs-cli,pqvcs-cli-test-support"], False, False, False, False),
+            ("adapter_in_scope_runs_adapters", ["-ScopeFault", "false", "-ScopeNoDefault", "false", "-ScopeSignHttps", "false", "-ScopeClippyPackages", "pqvcs-e5-test-adapter"], False, False, False, True),
+            ("workspace_runs_all", ["-ScopeClippyPackages", "workspace"], True, True, True, True),
+            ("invalid_and_empty_fail_closed", ["-ScopeFault", "bogus", "-ScopeNoDefault", "", "-ScopeSignHttps", "bogus", "-ScopeClippyPackages", "bad,pkg,"], True, True, True, True),
         ):
             with self.subTest(case=label):
                 proc = run_ps1(extra_args)
@@ -433,6 +432,7 @@ class CheckShCiStaticBehaviorTest(
                     (expect_fault, "cargo clippy (fault-injection)", "fault"),
                     (expect_no_default, "cargo clippy (no default features)", "no_default"),
                     (expect_sign_https, "cargo clippy (pqvcs-sign https-transport)", "sign_https"),
+                    (expect_adapters, "cargo test (adapter crates)", "clippy"),
                 ):
                     expected = f"==> {step_label}\n" if flag else f"==> {step_label} (skipped; outside {closure} closure)"
                     self.assertIn(expected, proc.stdout)
