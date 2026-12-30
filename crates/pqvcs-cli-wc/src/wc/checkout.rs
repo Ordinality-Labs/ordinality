@@ -3006,7 +3006,6 @@ pub use self::transaction::{
 #[cfg(test)]
 mod dir_cache_tests;
 #[cfg(all(test, unix))]
-#[path = "checkout/tests/dir_ops_tests.rs"]
 mod dir_ops_tests;
 #[cfg(test)]
 mod journal_tests;
