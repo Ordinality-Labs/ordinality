@@ -2886,19 +2886,6 @@ textarea.hunk-card-editor:focus-visible {
   flex-shrink: 0;
 }
 
-.wordmark-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border: 1px solid var(--ink);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 1;
-}
-
 .divider-v {
   width: 1px;
   height: 18px;
