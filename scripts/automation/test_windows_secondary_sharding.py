@@ -572,6 +572,10 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
             "WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT": "skipped",
             "WINDOWS_SHARD_RESULT": "success",
             "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped",
+            "SCOPE_ORD_TUI": "false",
+            "WINDOWS_ORD_TUI_RESULT": "skipped",
+            "SCOPE_VSCODE_EXTENSION": "false",
+            "WINDOWS_VSCODE_EXTENSION_RESULT": "skipped",
         }
         cases = (
             (
