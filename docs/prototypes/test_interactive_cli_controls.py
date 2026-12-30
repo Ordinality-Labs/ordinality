@@ -66,6 +66,43 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             assert "watch" in (page.locator("#agent-action-feedback").text_content() or "").lower()
             assert_no_horizontal_overflow(page, "#agent-guardrails (watch)", max_overflow_px=0)
 
+            # Switch to Compare Runs mode, inspect overlap, dry-run, and promote winner
+            page.locator("#agent-mode-compare-btn").click()
+            assert page.locator(".agent-compare-overlap").is_visible()
+            assert page.locator(".agent-compare-diff-grid .agent-compare-diff-panel").count() == 2
+            assert page.locator("#agent-promote-footer").is_visible()
+            assert "ord agent compare" in (page.locator("#agent-pane-cmd").text_content() or "")
+            assert_no_horizontal_overflow(page, "#agent-guardrails (compare)", max_overflow_px=0)
+
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / "agent-guardrails-compare.png"))
+
+            # Verify active run cannot be promoted when added to comparison
+            page.locator('input[data-agent-compare-check="dc1b867b"]').check()
+            assert page.locator(".agent-compare-pair-tabs button").count() == 2
+            page.locator("#agent-promote-winner-select").select_option("dc1b867b")
+            assert page.locator("#agent-promote-submit-btn").is_disabled()
+            page.locator('input[data-agent-compare-check="dc1b867b"]').uncheck()
+
+            # Dry run promotion (strictly read-only)
+            page.locator("#agent-promote-winner-select").select_option("4e10a7b2")
+            assert not page.locator("#agent-promote-submit-btn").is_disabled()
+            page.locator("#agent-promote-message-input").fill("promote lint-fix winner")
+            page.locator("#agent-promote-keep-ws").check()
+            page.locator("#agent-promote-dry-run-btn").click()
+            assert "Dry-run preview" in (page.locator("#agent-action-feedback").text_content() or "")
+            assert "discarded" not in (
+                page.locator('#agent-run-list [data-agent-run="9c3f11d0"]').text_content() or ""
+            )
+
+            # Real promotion marks losing run as discarded
+            page.locator("#agent-promote-submit-btn").click()
+            assert "Promoted 4e10a7b2" in (page.locator("#agent-action-feedback").text_content() or "")
+            assert "discarded" in (
+                page.locator('#agent-run-list [data-agent-run="9c3f11d0"]').text_content() or ""
+            )
+            assert_no_horizontal_overflow(page, "#agent-guardrails (promoted)", max_overflow_px=0)
+
             # 2. PR Workbench: inline comments viewer & composer (ord pr comments)
             page.goto(f"http://127.0.0.1:{port}/index.html#pr-workbench", wait_until="load")
             assert page.locator("#view-pr-workbench.is-active").is_visible()
@@ -81,12 +118,32 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / "pr-workbench-comments.png"))
 
-            # 3. Rehearsal Matrix: Synthesize Plan (ord rehearse plan)
+            # 3. Rehearsal Matrix: Synthesize Plan (ord rehearse plan) & Wave Landing (ord merge --from-rehearsal)
             page.goto(f"http://127.0.0.1:{port}/index.html#rehearsal-matrix", wait_until="load")
             assert page.locator("#view-rehearsal-matrix.is-active").is_visible()
             page.locator("#rehearsal-synthesize-plan-btn").click()
             assert page.locator("#rehearsal-plan-preview").is_visible()
             assert page.locator(".rehearsal-plan-steps li").count() >= 2
+            assert page.locator('[data-rehearsal-wave-land="2"]').is_disabled()
+            assert page.locator('[data-rehearsal-wave-resolve="2"]').is_visible()
+
+            # Toggle Strict Drift and Dry Run Wave 1 (read-only)
+            page.locator("#rehearsal-strict-drift-toggle").check()
+            page.locator('[data-rehearsal-wave-dry-run="1"]').click()
+            dry_cmd = page.locator("#rehearsal-cli-cmd").text_content() or ""
+            assert "ord merge --from-rehearsal" in dry_cmd
+            assert "--wave 1" in dry_cmd
+            assert "--strict-all-candidates" in dry_cmd
+            assert "--dry-run" in dry_cmd
+            assert "(landed)" not in (page.locator("#rehearsal-candidate-list").text_content() or "")
+
+            # Land Wave 1 and verify candidate state updates to landed
+            page.locator('[data-rehearsal-wave-land="1"]').click()
+            land_cmd = page.locator("#rehearsal-cli-cmd").text_content() or ""
+            assert "ord merge --from-rehearsal" in land_cmd
+            assert "--wave 1" in land_cmd
+            assert "--dry-run" not in land_cmd
+            assert "(landed)" in (page.locator("#rehearsal-candidate-list").text_content() or "")
             assert_no_horizontal_overflow(page, "#rehearsal-matrix (plan)", max_overflow_px=0)
 
             if screenshots_dir is not None:
