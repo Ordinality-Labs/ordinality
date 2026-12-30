@@ -92,10 +92,13 @@ pub(crate) fn checkin_https_stream(key: HttpsPoolKey, entry: PooledEntry<PooledH
     }
 }
 
-fn is_stale_io_error(kind: ErrorKind) -> bool {
+pub(crate) fn is_stale_io_error(kind: ErrorKind) -> bool {
     matches!(
         kind,
-        ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::BrokenPipe
+        ErrorKind::UnexpectedEof
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::BrokenPipe
     )
 }
 
