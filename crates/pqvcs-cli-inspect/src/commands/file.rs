@@ -54,7 +54,6 @@ use pqvcs_cli_engine::commands::file_blame::{
 };
 
 use clap::{Args, Subcommand};
-use pqvcs_kernel::chunk::open_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -237,9 +236,11 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
     let path_scope = [join_names(&names)];
     let resolved =
         resolve_read_only_revision(&repo, &idx, ctx, args.revision.as_deref(), &path_scope)?;
+    let blame_store =
+        super::promisor_hydrate::blame_store(&repo, &resolved.overlay, &resolved.rev_id, &names)?;
     let mut listing = Listing::open_with_store_and_presentation(
         &repo,
-        &resolved.overlay,
+        &blame_store,
         &idx,
         |r| warn_unreadable_key(r, ctx),
         ctx.presentation(),
@@ -699,17 +700,13 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     else {
         return Err(CliError::PathNotFound(join_names(&names)));
     };
-    if kind == EntryKind::Conflict {
-        return Err(CliError::PathConflicted(join_names(&names)));
-    }
-    if !matches!(
+    let mut reader = super::promisor_hydrate::open_show_file(
+        &repo,
+        &resolved.overlay,
+        &names,
         kind,
-        EntryKind::File | EntryKind::Executable | EntryKind::Symlink
-    ) {
-        return Err(CliError::NotAFile(join_names(&names)));
-    }
-
-    let mut reader = open_file(&resolved.overlay, &target_id)?;
+        &target_id,
+    )?;
     let mut out = ctx.stdout_writer();
     while let Some(chunk) = reader.next_chunk()? {
         match out.write_all(chunk) {

@@ -84,7 +84,7 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
         list_state.select(Some(app.conflict_selected));
     }
     let title = format_list_title(
-        "Active Conflicts (t: Take Side, m: Mark Resolved)",
+        "Active Conflicts (h: Take Hunk, t: Take File, m: Mark Resolved, n/N: Hunk)",
         filter,
         filtered.len(),
         app.conflicts.conflicts.len(),
@@ -146,6 +146,38 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     sanitize_display(&s.role),
                     sanitize_display(&s.label),
                     sanitize_display(&s.display_summary())
+                )));
+            }
+        }
+        if !entry.hunks.is_empty() {
+            preview_lines.push(Line::from(""));
+            preview_lines.push(Line::from(Span::styled(
+                "Hunks (n/N to select, h to take selected hunk):",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            )));
+            let active_idx = app
+                .conflict_hunk_selected
+                .min(entry.hunks.len().saturating_sub(1));
+            for (idx, h) in entry.hunks.iter().enumerate() {
+                let marker = if idx == active_idx { ">" } else { " " };
+                let style = if idx == active_idx {
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                };
+                preview_lines.push(Line::from(Span::styled(
+                    format!(
+                        "  {marker} Hunk {} (lines {}-{}) [{}]",
+                        h.index,
+                        h.start_line,
+                        h.end_line,
+                        sanitize_display(&h.available_sides.join(", "))
+                    ),
+                    style,
                 )));
             }
         }

@@ -396,12 +396,17 @@ impl App {
             (Tab::Blame, _) => self.blame.lines.len().max(1),
             (Tab::Conflicts, _) => match &self.conflict_preview {
                 Some(entry) => {
+                    let hunk_lines = if entry.hunks.is_empty() {
+                        0
+                    } else {
+                        2 + entry.hunks.len()
+                    };
                     let preview_lines = if entry.preview.trim().is_empty() {
                         1
                     } else {
                         entry.preview.lines().count().max(1)
                     };
-                    10 + entry.sides.len().max(1) + preview_lines
+                    10 + entry.sides.len().max(1) + hunk_lines + preview_lines
                 }
                 None => 1,
             },
