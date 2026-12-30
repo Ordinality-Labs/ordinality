@@ -144,19 +144,6 @@ fn derive_clone_dir_name(url: &str) -> Result<String, CliError> {
     Ok(segment.to_owned())
 }
 
-fn validate_filter_spec(spec: &str) -> Result<(), CliError> {
-    if spec.is_empty()
-        || spec.starts_with('-')
-        || spec.bytes().any(|b| b.is_ascii_whitespace() || b == 0)
-    {
-        return Err(KernelError::InvalidParams(
-            "filter spec must be non-empty, not start with '-', and contain no whitespace",
-        )
-        .into());
-    }
-    Ok(())
-}
-
 pub(super) fn clone_repo(
     args: &CloneArgs,
     ctx: &RunContext,
@@ -173,7 +160,7 @@ pub(super) fn clone_repo(
         )?;
     }
     if let Some(filter) = &args.filter {
-        validate_filter_spec(filter)?;
+        super::monorepo_sync::validate_filter_spec(filter)?;
     }
     let target_dir = match &args.directory {
         Some(dir) => ctx.resolve_external(dir),
@@ -579,28 +566,33 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
     if can_ff {
         let upstream_change = load_change(repo.store(), &upstream_rev)?;
         let now = SystemClock.now();
-        let new_wc_change = Change {
-            id: ChangeId::random()?,
-            parents: vec![upstream_rev.clone()],
-            predecessors: vec![active_wc.clone()],
-            tree: upstream_change.tree.clone(),
-            description: Vec::new(),
-            time: now,
-        };
         let mut branches = view.branches().to_vec();
         branches.retain(|(name, _)| name.as_slice() != current_branch.as_bytes());
         branches.push((current_branch.as_bytes().to_vec(), upstream_rev.clone()));
         let before_head = head::read(&repo)?;
-        let (new_wc_rev, next_view) = repo.with_store_batch(|batch| {
+        let (target_tree, new_wc_rev, next_view) = repo.with_store_batch(|batch| {
+            let target_tree = super::monorepo_sync::hydrate_in_cone_promisor_tree(
+                &repo,
+                batch,
+                &upstream_change.tree,
+            )?;
+            let new_wc_change = Change {
+                id: ChangeId::random()?,
+                parents: vec![upstream_rev.clone()],
+                predecessors: vec![active_wc.clone()],
+                tree: target_tree.clone(),
+                description: Vec::new(),
+                time: now,
+            };
             let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
             let next_view =
                 repo.with_workspace_revision(&view.with_branches(branches)?, new_wc_rev.clone())?;
-            Ok((new_wc_rev, next_view))
+            Ok((target_tree, new_wc_rev, next_view))
         })?;
 
-        let needs_checkout = current_wc.tree != upstream_change.tree;
+        let needs_checkout = current_wc.tree != target_tree;
         if needs_checkout {
-            checkout::begin(&repo, &current_wc.tree, &upstream_change.tree)?;
+            checkout::begin(&repo, &current_wc.tree, &target_tree)?;
         }
         let op = record(
             &repo,
@@ -623,17 +615,12 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
 
         if needs_checkout {
             progress.phase("updating working copy...");
-            checkout::checkout(
-                &repo,
-                &mut idx,
-                &signer,
-                &current_wc.tree,
-                &upstream_change.tree,
-            )
-            .map_err(|source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            })?;
+            checkout::checkout(&repo, &mut idx, &signer, &current_wc.tree, &target_tree).map_err(
+                |source| CliError::RecordedThenFailed {
+                    op: id_prefix(&op),
+                    source: Box::new(source),
+                },
+            )?;
         }
         progress.finish();
         let out = if ctx.is_json() {

@@ -51,6 +51,10 @@ fn stdio_lifecycle_tools_list_reads_and_writes_against_real_repo() {
     assert_eq!(init_resp["id"], 1);
     assert_eq!(init_resp["result"]["protocolVersion"], "2024-11-05");
     assert_eq!(init_resp["result"]["serverInfo"]["name"], "ord-mcp");
+    assert!(
+        init_resp["result"]["capabilities"]["resources"].is_object(),
+        "expected capabilities.resources to be advertised: {init_resp}"
+    );
 
     // 2. notifications/initialized
     mcp.send(&json!({
@@ -69,7 +73,7 @@ fn stdio_lifecycle_tools_list_reads_and_writes_against_real_repo() {
     let tools = list_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 33);
+    assert_eq!(tools.len(), 34);
     for tool in tools {
         let name = tool["name"].as_str().expect("tool name");
         assert_eq!(tool["inputSchema"]["type"], "object");
@@ -94,9 +98,14 @@ fn stdio_lifecycle_tools_list_reads_and_writes_against_real_repo() {
         (16, "ord_doctor", json!({})),
         (17, "ord_verify", json!({})),
         (18, "ord_rehearse_plan", json!({ "base": "@-" })),
-        (19, "ord_agent_policy", json!({})),
-        (20, "ord_workspace_list", json!({})),
-        (21, "ord_resolve_list", json!({})),
+        (
+            19,
+            "ord_context",
+            json!({ "max_bytes": 16384, "log_limit": 5 }),
+        ),
+        (20, "ord_agent_policy", json!({})),
+        (21, "ord_workspace_list", json!({})),
+        (22, "ord_resolve_list", json!({})),
     ] {
         let resp = mcp.call_tool(id, name, args);
         let (payload, is_error) = parse_tool_payload(&resp);
@@ -106,7 +115,75 @@ fn stdio_lifecycle_tools_list_reads_and_writes_against_real_repo() {
         );
         assert_eq!(payload["schema"], "ordinality.cli.v1");
         assert_eq!(payload["ok"], true);
+        if name == "ord_context" {
+            assert_eq!(payload["command"], "context");
+            assert!(payload["data"]["budget"]["used_bytes"].as_u64().unwrap() <= 16384);
+            for section in [
+                "status",
+                "diffstat",
+                "branches",
+                "log",
+                "agent",
+                "workspaces",
+            ] {
+                assert!(
+                    payload["data"].get(section).is_some(),
+                    "missing section {section} in ord_context response: {payload}"
+                );
+            }
+        }
     }
+
+    // 4b. resources/list & resources/read for ord://context
+    mcp.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 190,
+        "method": "resources/list"
+    }));
+    let res_list = mcp.recv();
+    assert_eq!(res_list["id"], 190);
+    let resources = res_list["result"]["resources"]
+        .as_array()
+        .expect("resources array");
+    assert!(
+        resources
+            .iter()
+            .any(|r| r["uri"] == "ord://context" && r["mimeType"] == "application/json"),
+        "expected ord://context resource in resources/list: {res_list}"
+    );
+
+    mcp.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 191,
+        "method": "resources/read",
+        "params": { "uri": "ord://context" }
+    }));
+    let res_read = mcp.recv();
+    assert_eq!(res_read["id"], 191);
+    let contents = res_read["result"]["contents"]
+        .as_array()
+        .expect("contents array");
+    assert_eq!(contents.len(), 1);
+    assert_eq!(contents[0]["uri"], "ord://context");
+    assert_eq!(contents[0]["mimeType"], "application/json");
+    let ctx_text = contents[0]["text"].as_str().expect("resource text");
+    let ctx_payload: Value = serde_json::from_str(ctx_text).expect("valid JSON packet");
+    assert_eq!(ctx_payload["schema"], "ordinality.cli.v1");
+    assert_eq!(ctx_payload["command"], "context");
+    assert_eq!(ctx_payload["ok"], true);
+    assert!(ctx_payload["data"]["budget"]["max_bytes"]
+        .as_u64()
+        .is_some());
+
+    mcp.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 192,
+        "method": "resources/read",
+        "params": { "uri": "ord://nonexistent" }
+    }));
+    let res_missing = mcp.recv();
+    assert_eq!(res_missing["id"], 192);
+    assert_eq!(res_missing["error"]["code"], -32002);
 
     // 5. Verify ord_agent_list accepts all four CLI RunStatus values and rejects completed/failed
     for (idx, status) in ["active", "ended", "closed", "dead"].iter().enumerate() {

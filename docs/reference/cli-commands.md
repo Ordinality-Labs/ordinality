@@ -21,7 +21,7 @@ and [Proof bundles and local hosted-policy guide](../guides/proofs-and-hosted.md
 
 ## Command reference
 
-The `ord` CLI ships 58 local commands covering everyday version control,
+The `ord` CLI ships 59 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -29,7 +29,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | Command | Description |
 | --- | --- |
 | `ord init` | Create an Ordinality repository in the current or target directory (colocated with Git by default, or standalone with `--no-git`). |
-| `ord clone` | Clone a Git repository and initialize Ordinality colocation in one step (supports `--branch`, `--depth`, `--filter`, `--sparse`, `--single-branch`, `--recursive`, and `--json`). |
+| `ord clone` | Clone a Git repository and initialize Ordinality colocation in one step (supports `--branch`, `--depth`, `--filter`, `--sparse`, `--single-branch`, `--recursive`, and `--json`; partial clones defer out-of-cone promisor blobs until needed). |
 | `ord fetch` | Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality (supports `--prune`, `--all`, and `--json`; also `ord git fetch`). |
 | `ord pull` | Fetch from a Git remote and integrate upstream changes into the current branch (`--ff-only` by default, or `--rebase` / `--merge`, plus `--dry-run` and `--json`). |
 | `ord push` | Export local changes, push to a Git remote, and sync updated remote-tracking refs (supports `--stack`, `--tags`, `--delete`, `-f`, `-u`, `-n`, and `--json`; also `ord git push`). |
@@ -95,6 +95,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 
 | Command | Description |
 | --- | --- |
+| `ord context` | Emit a read-only, budget-capped repository orientation packet covering status, diffstat, branches, recent log, agent guardrails, and workspaces (`--max-bytes`, `--log-limit`, `--section`, `--profile`, `--json`). |
 | `ord show` | Inspect one revision's metadata, optional file stats, and unified patch (defaults to `@`). |
 | `ord range-diff` | Compare two revision ranges or a revision against its predecessor using `Change_ID`s. |
 | `ord log` | List revisions or signed operations. |
@@ -103,7 +104,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord file` | Inspect files at any revision, diagnose ignore rules, or explicitly track and untrack paths in `@` (`annotate`, `show`, `list`, `search`, `untrack`, `track`, `check-ignore`). |
 | `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
 | `ord bisect` | Binary-search revision history with local-only state and offline signer/run attribution (`start`, `good`, `bad`, `skip`, `run`, `status`, `reset`). |
-| `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `remote`, `lfs`, `submodule`, `sparse`, `mapping`, `setup-signing`, and drift handling). |
+| `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `remote`, `lfs`, `submodule`, `sparse`, `mapping`, `setup-signing`, and drift handling), including LFS/submodule parity subcommands, batched sparse promisor hydration, and opt-in auto-sync preferences. |
 | `ord pr` | Check readiness offline, or list, view, inspect/reply/resolve review comments and threads, create (single or stacked with optional verified `.ocp` proof receipts), sync stacks (retargeting bases and refreshing stack links and proof receipts), manage daily lifecycle, inspect stack status and CI checks (with watch/stack/failed-log modes), review (including inline comments), or merge single or stacked pull/merge requests across GitHub (`github` via `gh`, full capabilities), GitLab (`gitlab` via `glab`, full capabilities), Azure DevOps (`azure-devops` via `az` and `az devops invoke`, full capabilities except merge queue), and Gitea / Forgejo (`gitea` / `forgejo` via `tea`, capability-aware lifecycle, reviews, and stack workflows where checks, inline comments, thread actions, draft toggle, diff, edit, and merge queue remain unavailable) (`check`, `list`, `view`, `comments`, `reply`, `resolve-thread`, `create`, `sync`, `checkout`, `checks`, `edit`, `close`, `reopen`, `ready`, `diff`, `status`, `review`, `merge`). |
 | `ord rehearse` | Rehearse candidate branches and pull requests in memory without modifying the working copy or refs (`inventory`, `pairs`, `plan`, `package`). |
 

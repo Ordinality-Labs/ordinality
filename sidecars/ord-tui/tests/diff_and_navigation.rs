@@ -487,6 +487,7 @@ fn conflict_block_jumps_account_for_metadata_header_and_clamp() {
                 detail: Some("change B".to_owned()),
             },
         ],
+        hunks: Vec::new(),
         preview: concat!(
             "fn main() {\n",
             "<<<<<<< Conflict 1\n",
