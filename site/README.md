@@ -18,8 +18,8 @@ This writes the deployable Worker bundle to `dist/worker.mjs`. Generated output 
 - `layout.html` provides the shared document shell and metadata tags.
 - `site.css`, `site.js`, `ordinality-icon.svg`, and `social.jpg` provide styling, client behavior, and visual assets, sharing canonical design tokens bundled from `docs/prototypes/tokens.css`.
 - `handler.mjs` serves the built asset map, canonical `308` HTTPS/host and path redirects, and styled HTML 404 responses with `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Strict-Transport-Security` on HTTPS responses.
-- `build.mjs` packages all routes (including `404.html`, `robots.txt`, and `sitemap.xml`) into `dist/worker.mjs`.
-- `site_audit.py`, `test_site_audit.py`, `live_parity.mjs`, and `test_live_parity.py` validate the Worker build, preview/format parity, install coverage, repository docs links, mobile CSS cascade ordering, 404 responses offline (with optional live external link verification via `--check-external-links`), and live SHA-256 route parity against `https://ordinality.dev/`.
+- `build.mjs` packages all routes (including `404.html`, `robots.txt`, and `sitemap.xml`) into `dist/worker.mjs` and defaults `{{docs}}` to live repository docs (overridable via `DOCS_BASE_URL`) and `{{walkthrough}}` to `/workbench/`.
+- `site_audit.py`, `live_audit.py`, `test_site_audit.py`, `live_parity.mjs`, and `test_live_parity.py` validate the Worker build, preview/format parity, install coverage, repository docs links, mobile CSS cascade ordering, and 404 responses offline, with opt-in `--check-external-links`, `--check-links`, and `--check-live` network probes, plus live SHA-256 route parity against `https://ordinality.dev/`.
 
 ## Deployment and live parity
 

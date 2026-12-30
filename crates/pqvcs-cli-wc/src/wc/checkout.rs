@@ -943,18 +943,17 @@ fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
 }
 
 /// Whether `a` and `b` are one directory entry reached by two spellings.
-/// std has no stable file ID on Windows, so this compares what each reports.
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
-    let (a, b) = match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
-        (Ok(a), Ok(b)) => (a, b),
-        (Err(e), _) | (_, Err(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        (Err(e), _) | (_, Err(e)) => return Err(e),
-    };
-    Ok(a.file_type() == b.file_type()
-        && a.len() == b.len()
-        && a.modified().ok() == b.modified().ok()
-        && a.created().ok() == b.created().ok())
+    pqvcs_cli_core::windows_file_info::same_entry_no_follow(a, b)
+}
+
+/// Whether `a` and `b` are one directory entry reached by two spellings.
+/// Non-Unix, non-Windows targets lack a portable file-ID API, so return
+/// `false` conservatively to avoid deleting distinct sibling entries.
+#[cfg(not(any(unix, windows)))]
+fn same_entry(_a: &Path, _b: &Path) -> io::Result<bool> {
+    Ok(false)
 }
 
 /// A real directory: not a symlink, junction or other link std reports as one.

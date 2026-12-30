@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Validate site build and offline audits
+    name: Validate site build, parity, and external links
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -32,13 +32,14 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
-      - name: Run offline site build, smoke, parity, and prototype audits
+      - name: Run offline audits, unit tests, and external link reachability checks
         run: |
           set -euo pipefail
           node site/build.mjs
           node site/smoke.mjs
-          python3 site/site_audit.py
+          python3 site/site_audit.py --check-links
           python3 site/site_audit.py --json > /dev/null
+          python3 scripts/automation/site_audit.py
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s site -p 'test_*.py'
           python3 docs/prototypes/prototype_audit.py
           python3 -m unittest docs/prototypes/test_prototype_site_audit.py
@@ -91,6 +92,19 @@ jobs:
             --retries 6 \
             --retry-delay-ms 10000 \
             --step-summary "${GITHUB_STEP_SUMMARY}"
+      - name: Run post-deploy live-site drift audit
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if python3 site/site_audit.py --check-live; then
+              exit 0
+            fi
+            if [ "${attempt}" -lt 3 ]; then
+              echo "Live-site audit attempt ${attempt} failed; waiting 5s for edge propagation..." >&2
+              sleep 5
+            fi
+          done
+          exit 1
 
   scheduled-parity:
     name: Daily live route parity check

@@ -57,6 +57,13 @@ history or Git moves.
   this run only (explicit `--deny-path` flags on the command line still apply).
 - `--allow-expired-exit`: preserve the child process exit status even if the
   delegation expires before the run closes.
+- `--isolated`: provision and run inside an isolated ephemeral secondary
+  workspace under `.ord/agent-workspaces/<name>` (and a linked Git worktree
+  when colocated), leaving the caller's working copy untouched.
+- `--workspace <name>`: explicit name for the isolated workspace provisioned
+  by `--isolated` (requires `--isolated`; defaults to `agent-<run_prefix>`).
+- `--base <rev>`: base revision for the isolated workspace provisioned by
+  `--isolated` (requires `--isolated`; defaults to `@-`, or the initial root).
 
 ### Accepted vs. refused edits
 

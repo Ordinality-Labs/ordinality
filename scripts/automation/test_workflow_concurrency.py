@@ -30,7 +30,7 @@ PR_HEAVY_WORKFLOWS = (
 # job publishes idempotent latest-commit snapshots.
 MAIN_PUSH_COALESCING_ALLOWLIST: frozenset[str] = frozenset(
     {
-        "stitch-loop-sync.yml",
+        "spannercg-scip-index.yml", "stitch-loop-sync.yml",
     }
 )
 
