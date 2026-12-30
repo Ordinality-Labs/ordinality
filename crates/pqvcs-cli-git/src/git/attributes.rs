@@ -34,7 +34,7 @@ use self::ord_tree::{
     append_child_attrs, gitattributes_dir, scan_ord_tree, scan_ord_tree_cached, scan_ord_tree_with,
     OrdTreeAttrScan,
 };
-use self::scope::activates_delegated;
+use self::scope::dir_key;
 
 /// Parsed attribute rules for one tree.
 #[derive(Debug)]
@@ -547,10 +547,11 @@ impl Attributes {
         cfg: &GitConfig,
         dirs: impl IntoIterator<Item = &'a [u8]>,
         tracked_attr_dirs: &HashSet<Vec<u8>>,
-        resolver: &mut WorktreeResolver,
     ) -> Result<Self, CliError> {
         let mut attrs = Self::new(cfg.ignorecase);
         let work_tree = git.work_tree();
+        // Skip exact-case checks for attribute probes while keeping symlink containment isolated.
+        let mut resolver = WorktreeResolver::new(work_tree, false);
         if let Some(file) = &cfg.attributes_file {
             if needs_git_path_expansion(file) {
                 return Err(CliError::GitData(
@@ -564,24 +565,21 @@ impl Attributes {
         }
         let root_tracked = tracked_attr_dirs.contains(b"".as_slice());
         if let Some(contents) =
-            read_work_tree_attr_file(resolver, work_tree, b".gitattributes", root_tracked)?
+            read_work_tree_attr_file(&mut resolver, work_tree, b".gitattributes", root_tracked)?
         {
             attrs.add_file(b"", &contents);
         }
-        let mut seen = HashSet::new();
+        let mut seen: HashSet<Cow<'a, [u8]>> = HashSet::new();
         for dir in dirs {
-            if dir.is_empty() || !seen.insert(dir) {
+            let key = dir_key(dir, cfg.ignorecase);
+            if dir.is_empty() || seen.contains(key.as_ref()) {
                 continue;
             }
-            let tracked = if cfg.ignorecase {
-                tracked_attr_dirs.contains(&dir.to_ascii_lowercase())
-            } else {
-                tracked_attr_dirs.contains(dir)
-            };
-            let mut rel = Vec::with_capacity(dir.len().saturating_add(15));
-            rel.extend_from_slice(dir);
-            rel.extend_from_slice(b"/.gitattributes");
-            if let Some(contents) = read_work_tree_attr_file(resolver, work_tree, &rel, tracked)? {
+            let tracked = tracked_attr_dirs.contains(key.as_ref());
+            seen.insert(key);
+            let rel = [dir, b"/.gitattributes"].concat();
+            let read = read_work_tree_attr_file(&mut resolver, work_tree, &rel, tracked)?;
+            if let Some(contents) = read {
                 attrs.add_file(dir, &contents);
             }
         }
@@ -618,7 +616,7 @@ impl Attributes {
             if let (Some(dir), Some(relative)) = (
                 path.get(..offset),
                 normalized.get(offset.saturating_add(1)..),
-            ) && let Some(rules) = self.files.get(dir)
+            ) && let Some(rules) = self.files.get(dir_key(dir, self.ignore_case).as_ref())
             {
                 self.collect(rules, relative, &mut values);
             }
@@ -648,20 +646,15 @@ impl Attributes {
     #[doc(hidden)]
     pub fn add_file(&mut self, dir: &[u8], contents: &[u8]) {
         let rules = self.parse(contents, dir.is_empty());
-        if !rules.is_empty() {
-            if rules
-                .iter()
-                .flat_map(|rule| &rule.assignments)
-                .any(activates_delegated)
-                && !self
-                    .delegated_file_dirs
-                    .iter()
-                    .any(|existing| existing.as_slice() == dir)
-            {
-                self.delegated_file_dirs.push(dir.to_vec());
-            }
-            self.files.entry(dir.to_vec()).or_default().extend(rules);
+        if rules.is_empty() {
+            return;
         }
+        let key = dir_key(dir, self.ignore_case);
+        self.record_delegated_dir(key.as_ref(), &rules);
+        self.files
+            .entry(key.into_owned())
+            .or_default()
+            .extend(rules);
     }
 
     #[doc(hidden)]
