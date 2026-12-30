@@ -744,9 +744,7 @@ def _import_workspace_map() -> Any:
 
 def build_workspace_map(repo_root: str | os.PathLike[str]) -> dict[str, Any]:
     """Emit workspace member names, crate paths, and local path dependencies offline."""
-    from pathlib import Path
-
-    return _import_workspace_map().build_workspace_map(Path(repo_root), parse_crates_fn=parse_workspace_crates)
+    return _import_workspace_map().build_workspace_map(os.path.realpath(os.fspath(repo_root)))
 
 
 def _import_cli() -> Any:
