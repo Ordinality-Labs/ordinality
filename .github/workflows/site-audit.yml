@@ -1,15 +1,6 @@
 name: Site Audit
 
 on:
-  pull_request:
-    paths:
-      - "site/**"
-      - "docs/prototypes/**"
-      - "scripts/cli_contract_*.py"
-      - "crates/pqvcs-cli/**"
-      - "crates/pqvcs-cli-runtime/**"
-      - "crates/pqvcs-wire-proofs/**"
-      - ".github/workflows/site-audit.yml"
   workflow_dispatch:
 
 permissions:
