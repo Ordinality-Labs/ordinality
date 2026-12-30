@@ -44,6 +44,7 @@ pub(super) fn command_label(command: &Command) -> &'static str {
         Command::Pull(_) => "pull",
         Command::Push(_) => "push",
         Command::Status(_) => "status",
+        Command::Context(_) => "context",
         Command::Diff(_) => "diff",
         Command::Show(_) => "show",
         Command::RangeDiff(_) => "range-diff",

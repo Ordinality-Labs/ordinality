@@ -58,6 +58,7 @@ fn default_git_config() -> GitConfig {
         filter_required: std::collections::BTreeSet::new(),
         non_deterministic_filters: std::collections::BTreeSet::new(),
         partial_clone_remote: None,
+        partial_clone_filter: None,
         branch_remotes: BTreeMap::new(),
         branch_merges: BTreeMap::new(),
         remote_fetches: BTreeMap::new(),

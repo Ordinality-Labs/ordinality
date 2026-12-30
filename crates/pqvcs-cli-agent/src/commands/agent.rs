@@ -12,17 +12,18 @@
 #[cfg(test)]
 use std::collections::BTreeSet;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+#[cfg(test)]
+use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs;
+#[cfg(test)]
+use std::fs::{File, OpenOptions};
 use std::io;
-use std::path::Path;
-use std::process::Child;
 
 use clap::{Subcommand, ValueEnum};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyId, SecretKey};
+use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, View};
@@ -39,6 +40,7 @@ mod args;
 mod checkpoint;
 mod close;
 mod compare;
+mod isolated;
 mod list;
 mod metadata;
 mod policy;
@@ -60,6 +62,8 @@ use close::{
 #[cfg(test)]
 use close::{end_run, finalize_after_child_exit};
 use compare::agent_compare;
+#[cfg(test)]
+use isolated::spawn_child;
 use list::{format_duration, style_run_status};
 use metadata::{
     exit_code_for_metadata, format_run_status_label, read_run_metadata, write_metadata_json,
@@ -101,11 +105,11 @@ use crate::helpers::{corrupt, write_warning};
 use crate::json::{self, JsonObject, JsonSink};
 use crate::keys::{
     device_signer_verified, ensure_key_store_outside_repo, publish_delegation, Signer,
-    VerifiedKeyStore, AGENT_KEY_VAR, AGENT_ON_SCOPE_VIOLATION_VAR, AGENT_RUN_VAR,
+    VerifiedKeyStore,
 };
 use crate::ops::{record, IndexedOp, OpIndex};
-use crate::prefs::{LayeredPreferences, ScopeViolationAction};
-use crate::repo::{flush_dir, LockMode, Repo};
+use crate::prefs::LayeredPreferences;
+use crate::repo::{LockMode, Repo};
 use crate::wc;
 use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
@@ -214,34 +218,48 @@ fn run_agent(
             "ord agent cannot start inside an agent run",
         ));
     }
-    let repo = ctx.open_repo(LockMode::Write)?;
-    let layered = LayeredPreferences::load(Some(repo.dir()))?;
+    let caller_repo = ctx.open_repo(LockMode::Write)?;
+    let layered = LayeredPreferences::load(Some(caller_repo.dir()))?;
     let policy = resolve_agent_policy(&layered, &CliPolicyOverrides::from_args(args))?;
     let (program, operands) = args
         .command
         .split_first()
         .ok_or(CliError::BadAgentArgs("the command is empty"))?;
-    let resolved = crate::executable::resolve_executable_or_error(program, ctx.child_dir())
-        .map_err(|e| CliError::io(Path::new(program), e))?;
-    let mut idx = super::open_index_write(&repo)?;
+    let idx = super::open_index_write(&caller_repo)?;
     let key_store = ctx.key_store()?;
-    let verified_key_store = ensure_key_store_outside_repo(repo.root(), &key_store)?;
+    let verified_key_store = ensure_key_store_outside_repo(caller_repo.root(), &key_store)?;
     let mut stderr = ctx.stderr_writer();
-    let device = device_signer_verified(&repo, &verified_key_store, &mut stderr)?;
-    let Signer::Device(device_key) = &device else {
-        return Err(KernelError::InvalidParams("device_signer returned an agent").into());
-    };
+    let device = device_signer_verified(&caller_repo, &verified_key_store, &mut stderr)?;
+    let run = ChangeId::random()?.0;
 
     // Step 1 of the design: the automatic Device_Key Snapshot. Recovery work
     // is invoked whenever its state is present; when there is none, skipping
     // those two no-op calls keeps the required order and result.
-    prepare_start(&repo, &mut idx, &device, &verified_key_store)?;
+    let isolated::PreparedAgentWorkspace {
+        repo,
+        mut idx,
+        resolved,
+        isolated: isolated_workspace,
+    } = isolated::prepare_run_workspace(
+        args,
+        ctx,
+        caller_repo,
+        idx,
+        &device,
+        &key_store,
+        &verified_key_store,
+        program,
+        &run,
+        &mut stderr,
+    )?;
+    let Signer::Device(device_key) = &device else {
+        return Err(KernelError::InvalidParams("device_signer returned an agent").into());
+    };
 
     // Step 2: the Agent_Key exists in memory only. `secret` is exportable so
     // it can be passed to the child; both it and the text are zeroizing types.
     let profile = repo.config().profile;
     let (agent_key, secret) = pqvcs_kernel::crypto::KeyPair::generate_exportable(profile)?;
-    let run = ChangeId::random()?.0;
 
     // Step 3: the Delegation, its durable file, and the run's active lock.
     let budget = crate::signal::DelegationBudget::start(policy.ttl)?;
@@ -265,7 +283,7 @@ fn run_agent(
     };
     let signed = SignedRecord::sign(&delegation, device_key, profile)?;
     publish_delegation(&repo, &run, &signed, device_key.public())?;
-    let active = create_locked_active(&repo, &run)?;
+    let active = isolated::create_locked_active(&repo, &run)?;
     let mut run_metadata = RunMetadata {
         description: args.message.clone(),
         command: Some(
@@ -275,6 +293,7 @@ fn run_agent(
                 .collect(),
         ),
         workspace_name: Some(repo.workspace_name().to_owned()),
+        ephemeral_workspace: isolated_workspace.is_some(),
         ..RunMetadata::default()
     };
     write_run_metadata(&repo, &run, &run_metadata)?;
@@ -301,12 +320,17 @@ fn run_agent(
     // command that never started can end its run before any other writer
     // sees it open, and is dropped while the child runs; `active` and the
     // Agent_Key stay held here.
-    drop(device);
-
     // shortcut: the Agent_Key sits in the environment of every process the agent starts, readable by the same OS user; upgrade to a local signing socket if agents start sharing machines with other users.
-    let (act, dir) = (policy.on_scope_violation, ctx.child_dir());
-    let mut child = match spawn_child(&resolved, operands, &run, secret, act, dir) {
-        Ok(child) => child,
+    let act = policy.on_scope_violation;
+    let dir = isolated_workspace
+        .as_ref()
+        .map(|(_, root)| root.as_path())
+        .or_else(|| ctx.child_dir());
+    let mut child = match isolated::spawn_child(&resolved, operands, &run, secret, act, dir) {
+        Ok(child) => {
+            drop(device);
+            child
+        }
         Err(launch) => {
             if SystemClock.now() < expiry {
                 match end_unlaunched_run(&repo, &mut idx, &agent) {
@@ -319,6 +343,14 @@ fn run_agent(
             }
             drop(agent);
             drop(active);
+            drop(idx);
+            drop(repo);
+            isolated::cleanup_isolated_workspace_on_launch_error(
+                ctx,
+                &device,
+                isolated_workspace.as_ref(),
+            );
+            drop(device);
             return Err(launch);
         }
     };
@@ -347,7 +379,10 @@ fn run_agent(
 
     // Step 6: reopen the repository, record child exit metadata, then take the
     // end Snapshot and record the end Operation as the Agent_Key.
-    let repo = ctx.open_repo(LockMode::Write)?;
+    let repo = match &isolated_workspace {
+        Some((_, root)) => Repo::open(root, LockMode::Write)?,
+        None => ctx.open_repo(LockMode::Write)?,
+    };
     let child_exit_code = exit_code_for_metadata(wait_outcome.status);
     let exit_status = wait_outcome.status.code().unwrap_or(1);
     let end_result = finalize_after_child_exit_with_context(
@@ -410,85 +445,6 @@ fn recovery_needed(repo: &Repo) -> Result<bool, CliError> {
         .records
         .values()
         .any(|r| matches!(r.state, PathState::Pending { .. })))
-}
-
-/// Creates `.ord/runs/<Run_ID hex>/active` and holds its exclusive lock in
-/// the returned open file (Requirement 13.9).
-fn create_locked_active(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
-    let path = repo
-        .dir()
-        .join("runs")
-        .join(hex::encode(run))
-        .join("active");
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|e| CliError::io(path.as_path(), e));
-    let file = file?;
-    let ready = file.sync_all().and_then(|()| flush_dir_for_file(&path));
-    if let Err(source) = ready {
-        drop(file);
-        let _ = fs::remove_file(&path);
-        return Err(CliError::io(path.as_path(), source));
-    }
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => {
-            drop(file);
-            let _ = fs::remove_file(&path);
-            Err(CliError::io(
-                &path,
-                io::Error::new(io::ErrorKind::WouldBlock, "the run active lock is held"),
-            ))
-        }
-        Err(TryLockError::Error(source)) => {
-            drop(file);
-            let _ = fs::remove_file(&path);
-            Err(CliError::io(path.as_path(), source))
-        }
-    }
-}
-
-/// Flushes the parent directory of a file just created in it.
-fn flush_dir_for_file(path: &Path) -> io::Result<()> {
-    match path.parent() {
-        Some(dir) => flush_dir_io(dir),
-        None => Ok(()),
-    }
-}
-
-/// `flush_dir` as an `io::Result`, for use inside standard I/O operations.
-fn flush_dir_io(dir: &Path) -> io::Result<()> {
-    flush_dir(dir).map_err(|e| match e {
-        CliError::Io { source, .. } => source,
-        other => io::Error::other(other.to_string()),
-    })
-}
-
-/// Spawns the child with the run's environment variables (`secret` and its text drop on return; Requirement 13.5).
-fn spawn_child(
-    program: impl AsRef<OsStr>,
-    operands: &[OsString],
-    run: &[u8; 16],
-    secret: SecretKey,
-    on_scope_violation: ScopeViolationAction,
-    child_dir: Option<&Path>,
-) -> Result<Child, CliError> {
-    let program = program.as_ref();
-    let mut cmd = crate::executable::command_for_script(program, child_dir)
-        .map_err(|e| CliError::io(Path::new(program), e))?;
-    cmd.args(operands)
-        .env(AGENT_RUN_VAR, hex::encode(run))
-        .env(AGENT_KEY_VAR, secret.to_text()?.as_str())
-        .env(AGENT_ON_SCOPE_VIOLATION_VAR, on_scope_violation.as_str());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        cmd.process_group(0);
-    }
-    cmd.spawn().map_err(|e| CliError::io(Path::new(program), e))
 }
 
 /// The current View object named by the index.

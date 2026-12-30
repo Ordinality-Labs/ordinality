@@ -5,9 +5,11 @@ import type { ResolveConflictAction } from "./recoveryCommands";
 export type ConflictBlockKind = "undo-run" | "merge" | "rebase" | "multi";
 
 export interface ConflictBlock {
+  readonly hunkIndex: number;
   readonly kind: ConflictBlockKind;
   readonly startLine: number;
   readonly endLine: number;
+  readonly availableSides: readonly string[];
   readonly sidesCount?: number;
 }
 
@@ -44,6 +46,8 @@ const DIFF3_MARKER_SPECS: readonly Diff3MarkerSpec[] = [
 ];
 
 const STACKED_MULTI_OPEN_RE = /^<<<<<<< conflict \(([1-9]\d*) sides\)$/;
+const STACKED_MULTI_SIDE_RE = /^\+{7} side ([1-9]\d*)$/;
+const STACKED_MULTI_BASE_RE = /^-{7} base ([1-9]\d*)$/;
 const STACKED_MULTI_END = ">>>>>>> conflict ends";
 
 type OpenCandidate =
@@ -51,12 +55,14 @@ type OpenCandidate =
       readonly kind: "diff3";
       readonly spec: Diff3MarkerSpec;
       readonly startLine: number;
+      seenBase: boolean;
       seenOther: boolean;
     }
   | {
       readonly kind: "multi";
       readonly startLine: number;
       readonly sidesCount: number;
+      readonly availableSides: string[];
     };
 
 function matchOpeningLine(line: string, lineIndex: number): OpenCandidate | undefined {
@@ -66,6 +72,7 @@ function matchOpeningLine(line: string, lineIndex: number): OpenCandidate | unde
         kind: "diff3",
         spec,
         startLine: lineIndex,
+        seenBase: false,
         seenOther: false,
       };
     }
@@ -76,9 +83,22 @@ function matchOpeningLine(line: string, lineIndex: number): OpenCandidate | unde
       kind: "multi",
       startLine: lineIndex,
       sidesCount: Number.parseInt(multiMatch[1], 10),
+      availableSides: [],
     };
   }
   return undefined;
+}
+
+function isKnownClosingOrSeparatorOutsideBlock(line: string): boolean {
+  if (line === STACKED_MULTI_END || line === "=======") {
+    return true;
+  }
+  for (const spec of DIFF3_MARKER_SPECS) {
+    if (line === spec.base || line === spec.end) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function findConflictBlocksFromLines(lines: readonly string[]): ConflictBlock[] {
@@ -91,37 +111,103 @@ export function findConflictBlocksFromLines(lines: readonly string[]): ConflictB
 
     const maybeOpen = matchOpeningLine(line, i);
     if (maybeOpen) {
-      // Fail closed on any previous unclosed marker block and start tracking the new one.
+      if (current) {
+        // Fail closed on nested or unclosed conflict markers.
+        return [];
+      }
       current = maybeOpen;
       continue;
     }
 
     if (!current) {
+      if (isKnownClosingOrSeparatorOutsideBlock(line)) {
+        return [];
+      }
       continue;
     }
 
     if (current.kind === "diff3") {
-      if (line === current.spec.other) {
+      if (line === current.spec.base) {
+        if (current.seenBase || current.seenOther) {
+          return [];
+        }
+        current.seenBase = true;
+      } else if (line === current.spec.other) {
+        if (current.seenOther) {
+          return [];
+        }
         current.seenOther = true;
       } else if (line === current.spec.end) {
-        if (current.seenOther) {
-          blocks.push({
-            kind: current.spec.kind,
-            startLine: current.startLine,
-            endLine: i,
-          });
+        if (!current.seenOther) {
+          return [];
         }
+        const availableSides =
+          current.spec.kind === "undo-run"
+            ? current.seenBase
+              ? ["current", "after", "before"]
+              : ["current", "before"]
+            : current.seenBase
+              ? ["ours", "base", "theirs"]
+              : ["ours", "theirs"];
+        blocks.push({
+          hunkIndex: blocks.length + 1,
+          kind: current.spec.kind,
+          startLine: current.startLine,
+          endLine: i,
+          availableSides,
+        });
         current = undefined;
+      } else if (
+        line === STACKED_MULTI_END ||
+        (() => {
+          const activeSpec = current.spec;
+          return DIFF3_MARKER_SPECS.some(
+            (spec) => spec !== activeSpec && line === spec.end
+          );
+        })()
+      ) {
+        // Mismatched closing marker: fail closed.
+        return [];
       }
     } else if (line === STACKED_MULTI_END) {
+      if (current.availableSides.length === 0) {
+        return [];
+      }
       blocks.push({
+        hunkIndex: blocks.length + 1,
         kind: "multi",
         startLine: current.startLine,
         endLine: i,
+        availableSides: current.availableSides,
         sidesCount: current.sidesCount,
       });
       current = undefined;
+    } else {
+      const sideMatch = STACKED_MULTI_SIDE_RE.exec(line);
+      if (sideMatch) {
+        const key = `side-${sideMatch[1]}`;
+        if (!current.availableSides.includes(key)) {
+          current.availableSides.push(key);
+        }
+        continue;
+      }
+      const baseMatch = STACKED_MULTI_BASE_RE.exec(line);
+      if (baseMatch) {
+        const key = `base-${baseMatch[1]}`;
+        if (!current.availableSides.includes(key)) {
+          current.availableSides.push(key);
+        }
+        continue;
+      }
+      if (DIFF3_MARKER_SPECS.some((spec) => line === spec.end)) {
+        return [];
+      }
     }
+  }
+
+  // Unclosed marker block at EOF: fail closed.
+  if (current) {
+    return [];
   }
 
   return blocks;
@@ -254,14 +340,22 @@ export class ConflictCodeLensProvider
         const sides: Array<{ title: string; action: ResolveConflictAction }> = [
           { title: "Take Current", action: "current" },
           { title: "Take Before", action: "before" },
-          { title: "Take After", action: "after" },
         ];
+        if (block.availableSides.includes("after")) {
+          sides.push({ title: "Take After", action: "after" });
+        }
         for (const side of sides) {
           lenses.push(
             createCodeLens(this.vscodeApi, range, {
               title: side.title,
               command: "ordinality.resolveConflict",
-              arguments: [fsPath, relPath, repoRoot, side.action],
+              arguments: [
+                fsPath,
+                relPath,
+                repoRoot,
+                side.action,
+                block.hunkIndex,
+              ],
             })
           );
         }
@@ -269,14 +363,22 @@ export class ConflictCodeLensProvider
         const sides: Array<{ title: string; action: ResolveConflictAction }> = [
           { title: "Take Ours", action: "ours" },
           { title: "Take Theirs", action: "theirs" },
-          { title: "Take Base", action: "base" },
         ];
+        if (block.availableSides.includes("base")) {
+          sides.push({ title: "Take Base", action: "base" });
+        }
         for (const side of sides) {
           lenses.push(
             createCodeLens(this.vscodeApi, range, {
               title: side.title,
               command: "ordinality.resolveConflict",
-              arguments: [fsPath, relPath, repoRoot, side.action],
+              arguments: [
+                fsPath,
+                relPath,
+                repoRoot,
+                side.action,
+                block.hunkIndex,
+              ],
             })
           );
         }
@@ -285,7 +387,7 @@ export class ConflictCodeLensProvider
           createCodeLens(this.vscodeApi, range, {
             title: "Resolve Conflict",
             command: "ordinality.resolveConflict",
-            arguments: [fsPath, relPath, repoRoot],
+            arguments: [fsPath, relPath, repoRoot, undefined, block.hunkIndex],
           })
         );
       }
