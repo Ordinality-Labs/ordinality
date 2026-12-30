@@ -3,9 +3,9 @@
 
 use std::fs;
 
-use pqvcs_cli_test_support::OrdHarness;
+use pqvcs_cli_test_support::{assert_ok, snapshot_tree, OrdHarness};
 
-use super::cli_local_metadata_unification::{assert_ok, contains_rel_path, snapshot_tree};
+use super::cli_local_metadata_unification::contains_rel_path;
 
 #[test]
 fn corrupt_workspace_root_detected_and_repaired_across_corruption_modes() {
