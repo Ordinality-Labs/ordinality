@@ -2,20 +2,22 @@
 
 from __future__ import annotations
 
-import functools
+import contextlib
 import hashlib
-import http.server
 import os
 import platform
 import shutil
-import socketserver
 import stat
 import subprocess
 import tarfile
 import tempfile
-import threading
 import unittest
 from pathlib import Path
+
+try:
+    from scripts.automation.harness_helpers import serve_directory
+except ModuleNotFoundError:
+    from harness_helpers import serve_directory
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SH_INSTALLER = REPO_ROOT / "scripts" / "install-ord.sh"
@@ -146,20 +148,6 @@ def _make_path_without_gh(bin_dir: Path, *, include_pwsh: str | None = None) -> 
     if include_pwsh and not (bin_dir / "pwsh").exists():
         (bin_dir / "pwsh").symlink_to(include_pwsh)
     return str(bin_dir)
-
-
-class _QuietHandler(http.server.SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: object) -> None:
-        return
-
-
-def _start_file_server(directory: Path) -> tuple[socketserver.TCPServer, str]:
-    handler = functools.partial(_QuietHandler, directory=str(directory))
-    server = socketserver.TCPServer(("127.0.0.1", 0), handler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    return server, f"http://127.0.0.1:{port}"
 
 
 class InstallOrdShellTests(unittest.TestCase):
@@ -801,8 +789,7 @@ class InstallOrdPowerShellContractTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("pwsh"), "pwsh is not installed")
 class InstallOrdPowerShellTests(unittest.TestCase):
-    _fixture_tmp: tempfile.TemporaryDirectory[str]
-    _server: socketserver.TCPServer | None
+    _stack: contextlib.ExitStack
     pwsh_bin: str | None
     pwsh_dir: str
     ord_bin: Path
@@ -814,9 +801,8 @@ class InstallOrdPowerShellTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls._fixture_tmp = tempfile.TemporaryDirectory()
-        cls._server = None
-        root = Path(cls._fixture_tmp.name)
+        cls._stack = contextlib.ExitStack()
+        root = Path(cls._stack.enter_context(tempfile.TemporaryDirectory()))
         cls.pwsh_bin = shutil.which("pwsh")
         cls.pwsh_dir = str(Path(cls.pwsh_bin).parent) if cls.pwsh_bin else ""
         cls.ord_bin = _make_ord_stub(root / "build" / "ord")
@@ -836,14 +822,11 @@ class InstallOrdPowerShellTests(unittest.TestCase):
                 encoding="utf-8",
             )
             cls.no_gh_path = _make_path_without_gh(root / "no-gh-bin", include_pwsh=cls.pwsh_bin)
-            cls._server, cls.base_url = _start_file_server(release_dir)
+            cls.base_url = cls._stack.enter_context(serve_directory(release_dir))
 
     @classmethod
     def tearDownClass(cls) -> None:
-        if cls._server is not None:
-            cls._server.shutdown()
-            cls._server.server_close()
-        cls._fixture_tmp.cleanup()
+        cls._stack.close()
 
     def test_ps1_warns_not_on_path_and_installs_with_sign(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
