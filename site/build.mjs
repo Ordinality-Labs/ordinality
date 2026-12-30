@@ -15,23 +15,46 @@ const navItems = [
 ];
 const pages = [
   ['/', 'home', "Ordinality | Verifiable version control for humans and coding agents",
-    "See what you and your coding agent changed, undo a single task and share a signed record of the work with a reviewer."],
+    "See what you and your coding agent changed, undo a single task and share a signed record of the work with a reviewer.",
+    false],
   ['/how-it-works/', 'workflow', "How Ordinality works | From snapshot to signed history",
-    "Follow a dashboard update through signed saves, an agent run and a selective undo. See how a reviewer checks a change from a single file."],
+    "Follow a dashboard update through signed saves, an agent run and a selective undo. See how a reviewer checks a change from a single file.",
+    true],
   ['/try/', 'try', "Try Ordinality | Prebuilt binaries, Homebrew, container and source build",
-    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, or Windows via prebuilt binaries, Homebrew, installer scripts, the GHCR container, or a source build with Git-colocated ord init."],
+    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, or Windows via prebuilt binaries, Homebrew, installer scripts, the GHCR container, or a source build with Git-colocated ord init.",
+    true],
   ['/docs/', 'docs', "Ordinality documentation | Guides, Git colocation, proofs and tools",
-    "Browse the hosted searchable docs and interactive browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft file format specifications."],
+    "Browse the hosted searchable docs and interactive browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft file format specifications.",
+    false],
   ['/status/', 'status', "Project status | Ordinality",
-    "Ordinality 0.1.0 early developer preview status on macOS, Linux, and Windows, covering Git colocation, ord-tui, editors/vscode, docs/prototypes/, and draft format and compliance limitations."]
+    "Ordinality 0.1.0 early developer preview status on macOS, Linux, and Windows, covering Git colocation, ord-tui, editors/vscode, docs/prototypes/, and draft format and compliance limitations.",
+    false]
 ];
 const layout = read('layout.html');
+const tokensCss = read('../docs/prototypes/tokens.css');
+const siteCss = read('site.css');
+function minifyCss(css) {
+  const strings = [];
+  const withoutComments = css.replace(/\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, match => {
+    if (match.startsWith('/*')) return ' ';
+    const index = strings.push(match) - 1;
+    return `\0${index}\0`;
+  });
+  return withoutComments
+    .replace(/\s+/g, ' ')
+    .replace(/\s*([{};,>])\s*/g, '$1')
+    .replace(/:\s+/g, ':')
+    .replace(/;\}/g, '}')
+    .trim()
+    .replace(/\0(\d+)\0/g, (_, index) => strings[Number(index)]);
+}
+const inlineStyles = `<style>${minifyCss(`${tokensCss}\n${siteCss}`)}</style>`;
 const assets = {};
 function add(path, type, content) {
   const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
   assets[path] = [mime, gzipSync(content, { level: 9 }).toString('base64')];
 }
-function renderPage(path, id, title, description) {
+function renderPage(path, id, title, description, interactive = false) {
   const nav = navItems.map(([href, label]) =>
     `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
   const bodyClass = id === '404' ? 'not-found' : id;
@@ -39,12 +62,13 @@ function renderPage(path, id, title, description) {
     .replaceAll('{{repo}}', repo)
     .replaceAll('{{docs}}', docs)
     .replaceAll('{{walkthrough}}', walkthrough);
+  const scripts = interactive ? '\n  <script defer src="/assets/site.js"></script>' : '';
   const parts = { id: bodyClass, nav, title, description, path, origin, repo, docs, walkthrough,
-    main: mainHtml };
+    styles: inlineStyles, scripts, main: mainHtml };
   return layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]);
 }
-for (const [path, id, title, description] of pages) {
-  add(path, 'text/html', renderPage(path, id, title, description));
+for (const [path, id, title, description, interactive] of pages) {
+  add(path, 'text/html', renderPage(path, id, title, description, interactive));
 }
 add('/404.html', 'text/html', renderPage(
   '/404.html',
@@ -57,8 +81,8 @@ add('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${[...pages.map(([path]) => path), '/workbench/'].map(path => `  <url><loc>${origin}${path}</loc></url>`).join('\n')}
 </urlset>`);
-add('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'));
-add('/assets/site.css', 'text/css', read('site.css'));
+add('/assets/tokens.css', 'text/css', tokensCss);
+add('/assets/site.css', 'text/css', siteCss);
 add('/assets/site.js', 'text/javascript', read('site.js'));
 add('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'));
 add('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')));
