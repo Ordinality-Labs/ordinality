@@ -893,9 +893,7 @@ def verify_list_renderer_focus(browser, port: int, screenshots_dir: Path | None)
     assert info["hasIndicator"], f"Missing visible focus indicator after Workspace Rename: {info}"
 
     # Remove moves focus to next remaining .workspace-switch-btn (ci-stale)
-    remove_btn = page.locator(
-        '#workspace-list button[data-workspace-name="review-wt-renamed"][data-workspace-action="remove"]'
-    )
+    remove_btn = page.locator('#workspace-list button[data-workspace-name="review-wt-renamed"][data-workspace-action="remove"]')
     info = activate_with_keyboard(page, remove_btn, "Enter")
     assert page.locator("#workspace-popover").is_visible(), "Expected #workspace-popover to stay open on Remove"
     assert not info["isBody"], f"Workspace Remove dropped focus to BODY: {info}"

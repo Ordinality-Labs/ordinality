@@ -13,11 +13,9 @@
 html {
   scroll-padding-top: 56px;
 }
-
 html.cli-drawer-open {
   scroll-padding-bottom: 296px;
 }
-
 html.cli-drawer-open .app-shell {
   padding-bottom: 296px;
 }
