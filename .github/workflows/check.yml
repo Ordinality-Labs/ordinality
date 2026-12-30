@@ -533,6 +533,18 @@ jobs:
             --set oidc.jwksRefreshSecs=300 \
             -s templates/bootstrap-job.yaml)"
           printf "%s\n" "$rendered_pilot" | grep -Fq -- "--local-evaluation-pilot"
+          rendered_siem="$(helm template ordinality-ci deploy/helm/ordinality-appliance \
+            --set postgres.password=ci-lint-placeholder \
+            --set license.existingSecret=ci-vendor-license \
+            --set admin.existingTokenSecret=ordinality-admin-tokens \
+            --set audit.siemPush.webhookUrl=https://siem.example.com/services/collector/event \
+            --set audit.siemPush.format=splunk_hec \
+            --set audit.siemPush.existingAuthSecret=ordinality-siem-auth \
+            -s templates/hosted-service.yaml)"
+          printf "%s\n" "$rendered_siem" | grep -Fq "name: ordinality-admin-tokens"
+          printf "%s\n" "$rendered_siem" | grep -Fq 'value: "https://siem.example.com/services/collector/event"'
+          printf "%s\n" "$rendered_siem" | grep -Fq 'value: "splunk_hec"'
+          printf "%s\n" "$rendered_siem" | grep -Fq "name: ordinality-siem-auth"
           if helm template ordinality-ci deploy/helm/ordinality-appliance \
             --set postgres.password=ci-lint-placeholder \
             --set license.existingSecret=ci-vendor-license \
@@ -3596,6 +3608,29 @@ jobs:
           path: target/debug/ord.exe
           retention-days: 1
           if-no-files-found: error
+      - name: Compute ord binary cache key
+        id: ord_replay_key
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          $hash = (python scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli).Trim()
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "hash=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Check ord binary cache
+        id: ord_replay_lookup
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/ord.exe
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_replay_key.outputs.hash }}
+          lookup-only: true
+      - name: Save ord binary cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_replay_lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target/debug/ord.exe
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_replay_key.outputs.hash }}
       - name: Prune stale target artifacts
         id: prune_target_cache
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
@@ -5084,13 +5119,21 @@ jobs:
             Write-Error "Missing downloaded target/debug/ord.exe"
             exit 1
           }
+      - name: Compute ord binary cache key (standalone)
+        id: ord_cache_key
+        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success'
+        shell: pwsh
+        run: |
+          $hash = (python scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli).Trim()
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "hash=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Restore ord binary cache (standalone)
         id: ord_cache
         if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/debug/ord.exe
-          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**') }}
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
       - name: Setup CI tools
@@ -5122,6 +5165,28 @@ jobs:
         if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         shell: pwsh
         run: python scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Restore ord-tui target cache
+        id: ord_tui_target_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: sidecars/ord-tui/target
+          key: ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.windows_linker.outputs.rustflags_hash }}-${{ hashFiles('sidecars/ord-tui/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.windows_linker.outputs.rustflags_hash }}-
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && (steps.ord_tui_target_cache.outputs.cache-matched-key == '' || (needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && steps.target_cache.outputs.cache-matched-key == ''))
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.ord_tui_target_cache.outputs.cache-matched-key == '' || (needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && steps.target_cache.outputs.cache-matched-key == '')
+        shell: pwsh
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: ./scripts/sccache-probe.ps1
       - name: Build ord CLI binary
         if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -5133,16 +5198,6 @@ jobs:
         with:
           path: target/debug/ord.exe
           key: ${{ steps.ord_cache.outputs.cache-primary-key }}
-      - name: Restore ord-tui target cache
-        id: ord_tui_target_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: sidecars/ord-tui/target
-          key: ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('sidecars/ord-tui/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
-          restore-keys: |
-            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
-            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-
-            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-
       - name: Restore source mtimes from ord-tui target cache
         if: steps.ord_tui_target_cache.outputs.cache-matched-key != ''
         shell: pwsh
@@ -5155,8 +5210,6 @@ jobs:
         shell: pwsh
         run: |
           cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo check --locked --manifest-path sidecars/ord-tui/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -5173,6 +5226,11 @@ jobs:
         with:
           path: sidecars/ord-tui/target
           key: ${{ steps.ord_tui_target_cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        shell: pwsh
+        run: sccache --show-stats
 
   windows_vscode_extension:
     name: check (windows vscode extension)
@@ -5205,13 +5263,21 @@ jobs:
             Write-Error "Missing downloaded target/debug/ord.exe"
             exit 1
           }
+      - name: Compute ord binary cache key (standalone)
+        id: ord_cache_key
+        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success'
+        shell: pwsh
+        run: |
+          $hash = (python scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli).Trim()
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "hash=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Restore ord binary cache (standalone)
         id: ord_cache
         if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/debug/ord.exe
-          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**') }}
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}
       - name: Setup pinned Rust toolchain
         if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
         uses: ./actions/setup-rust-toolchain
@@ -5247,6 +5313,18 @@ jobs:
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.windows_linker.outputs.rustflags_hash }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && (runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == '')
+        shell: pwsh
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: ./scripts/sccache-probe.ps1
       - name: Restore source mtimes from target cache
         if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         shell: pwsh
@@ -5289,6 +5367,11 @@ jobs:
         with:
           path: ~/AppData/Local/npm-cache
           key: ${{ steps.npm_cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        shell: pwsh
+        run: sccache --show-stats
 
   windows:
     name: check (windows)
@@ -5803,6 +5886,28 @@ jobs:
           path: target/debug/ord
           retention-days: 1
           if-no-files-found: error
+      - name: Compute ord binary cache key
+        id: ord_replay_key
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          hash="$(python3 scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli)"
+          echo "hash=${hash}" >> "$GITHUB_OUTPUT"
+      - name: Check ord binary cache
+        id: ord_replay_lookup
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/ord
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_replay_key.outputs.hash }}
+          lookup-only: true
+      - name: Save ord binary cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_replay_lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target/debug/ord
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_replay_key.outputs.hash }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
@@ -6169,8 +6274,10 @@ jobs:
           fi
       - name: Test fault injection (pqvcs-cli)
         if: matrix.lane == 'FaultInjection'
+        env:
+          ORD_TEST_WORKERS: 2
         run: |
-          cargo nextest run --locked --profile ci -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
+          cargo nextest run --locked --profile ci-fault -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
             cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-cli --features fault-injection --test fault_integration >> "$CARGO_ACTIVE_UNITS_FILE"
           fi
@@ -6521,13 +6628,20 @@ jobs:
         run: |
           chmod +x target/debug/ord
           test -x target/debug/ord
+      - name: Compute ord binary cache key (standalone)
+        id: ord_cache_key
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success'
+        shell: bash
+        run: |
+          hash="$(python3 scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli)"
+          echo "hash=${hash}" >> "$GITHUB_OUTPUT"
       - name: Restore ord binary cache (standalone)
         id: ord_cache
         if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/debug/ord
-          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**') }}
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
       - name: Setup CI tools
@@ -6555,6 +6669,27 @@ jobs:
       - name: Restore source mtimes from target cache
         if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Restore ord-tui target cache
+        id: ord_tui_target_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: sidecars/ord-tui/target
+          key: ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('sidecars/ord-tui/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && (steps.ord_tui_target_cache.outputs.cache-matched-key == '' || (needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && steps.target_cache.outputs.cache-matched-key == ''))
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.ord_tui_target_cache.outputs.cache-matched-key == '' || (needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && steps.target_cache.outputs.cache-matched-key == '')
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
       - name: Build ord CLI binary
         if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
         shell: bash
@@ -6566,16 +6701,6 @@ jobs:
         with:
           path: target/debug/ord
           key: ${{ steps.ord_cache.outputs.cache-primary-key }}
-      - name: Restore ord-tui target cache
-        id: ord_tui_target_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: sidecars/ord-tui/target
-          key: ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('sidecars/ord-tui/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
-          restore-keys: |
-            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
-            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-
-            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-
       - name: Restore source mtimes from ord-tui target cache
         if: steps.ord_tui_target_cache.outputs.cache-matched-key != ''
         shell: bash
@@ -6589,7 +6714,6 @@ jobs:
         run: |
           set -euo pipefail
           cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
-          cargo check --locked --manifest-path sidecars/ord-tui/Cargo.toml
           cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
           cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
       - name: Prune stale ord-tui target artifacts
@@ -6603,6 +6727,10 @@ jobs:
         with:
           path: sidecars/ord-tui/target
           key: ${{ steps.ord_tui_target_cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
 
   macos_vscode_extension:
     name: check (macos vscode extension)
@@ -6633,13 +6761,20 @@ jobs:
         run: |
           chmod +x target/debug/ord
           test -x target/debug/ord
+      - name: Compute ord binary cache key (standalone)
+        id: ord_cache_key
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success'
+        shell: bash
+        run: |
+          hash="$(python3 scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli)"
+          echo "hash=${hash}" >> "$GITHUB_OUTPUT"
       - name: Restore ord binary cache (standalone)
         id: ord_cache
         if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/debug/ord
-          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**') }}
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}
       - name: Setup pinned Rust toolchain
         if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
         uses: ./actions/setup-rust-toolchain
@@ -6671,6 +6806,17 @@ jobs:
             rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && (runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == '')
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
       - name: Restore source mtimes from target cache
         if: needs.macos_build.result != 'success' && needs.macos_pr_core_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
@@ -6709,6 +6855,10 @@ jobs:
         with:
           path: ~/.npm
           key: ${{ steps.npm_cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
 
   macos:
     name: check (macos apple silicon)

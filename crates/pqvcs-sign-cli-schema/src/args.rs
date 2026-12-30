@@ -605,6 +605,12 @@ pub struct VerifyAttestationArgs {
     /// Trusted RFC 3161 TSA certificate (PEM or DER) to verify bound timestamp tokens.
     #[arg(long = "tsa-cert", value_name = "PATH")]
     pub tsa_cert: Option<PathBuf>,
+    /// Require and pin this transparency log operator Key_ID (96 hex characters).
+    #[arg(long = "tlog-key", value_name = "KEY_ID", value_parser = parse_key_id)]
+    pub tlog_key: Option<KeyIdArg>,
+    /// Require and pin this transparency log checkpoint Merkle root hash (hex).
+    #[arg(long = "tlog-root", value_name = "HEX")]
+    pub tlog_root: Option<String>,
     /// Signed revocation manifest checked offline (in addition to any manifest embedded in the bundle).
     #[arg(long = "revocation-file", value_name = "PATH")]
     pub revocation_file: Option<PathBuf>,

@@ -8,10 +8,11 @@ use pqvcs_kernel::ArtifactError;
 use super::{
     verify_artifact_file, verify_oidc_witnessed_times, FileVerifyOutcome, VerifyArgs, VerifyContext,
 };
-use crate::bundle::{read_bundle_file, BundleContent};
+use crate::bundle::{read_bundle_file, verify_bundle_rfc3161_timestamp, BundleContent};
 use crate::error::ToolError;
 use crate::oidc::{
-    verify_oidc_attestation_text_with_tsa_keys, VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
+    check_witnessed_time_within_oidc_window, verify_oidc_attestation_text_with_tsa_keys,
+    VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
 };
 use crate::revocation::parse_and_verify_manifest;
 use crate::tlog::{verify_tlog_proof_json, verify_tlog_proof_json_unpinned, VerifiedTlogProof};
@@ -117,6 +118,14 @@ pub(super) fn verify_one_bundle(
         }
     };
 
+    let bundle_ts_secs = verify_bundle_rfc3161_timestamp(
+        &bundle,
+        bundle_path,
+        sig_bytes,
+        ctx.tsa_keys.as_deref(),
+        ctx.oidc_mode,
+    )?;
+
     let embedded_rev = match bundle.revocation_manifest_json() {
         Some(rev_json) => {
             let authorities = super::key_ids_from_args(&args.revocation_authorities);
@@ -146,5 +155,12 @@ pub(super) fn verify_one_bundle(
         rev.check_not_revoked(&v.key_id)?;
     }
     verify_oidc_witnessed_times(&v, attested.as_ref(), tlog.as_ref())?;
+    if let (Some(att), Some(ts_secs)) = (attested.as_ref(), bundle_ts_secs) {
+        check_witnessed_time_within_oidc_window(
+            ts_secs.saturating_mul(1000),
+            att,
+            "bundle RFC 3161 timestamp",
+        )?;
+    }
     Ok((bundle_path.to_path_buf(), v, attested, tlog))
 }
