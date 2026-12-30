@@ -731,9 +731,7 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
     )
     assert get_active_info(page)["id"] == "proof-meta-file-btn"
     pre_vis = is_element_unobscured("button#proof-meta-file-btn")
-    assert not pre_vis["unobscured"], (
-        f"Expected open #more-views-menu to obscure button#proof-meta-file-btn before Escape: {pre_vis}"
-    )
+    assert not pre_vis["unobscured"], f"Expected open #more-views-menu to obscure button#proof-meta-file-btn before Escape: {pre_vis}"
     page.keyboard.press("Escape")
     assert not menu.evaluate("el => el.open"), "Expected Escape from outside to close #more-views-menu"
     info = get_active_info(page)
