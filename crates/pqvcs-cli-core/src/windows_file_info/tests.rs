@@ -1,6 +1,6 @@
 use super::{
     clear_readonly_no_follow, query_record_metadata, record_metadata_for_path,
-    regular_file_info_for_path,
+    regular_file_info_for_path, same_entry_for_paths,
 };
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -177,4 +177,137 @@ fn clear_readonly_no_follow_clears_file_and_dir_without_touching_junction_target
     }
 
     let _ = clear_readonly_no_follow(&external_dir);
+}
+
+#[test]
+fn same_entry_for_paths_distinguishes_siblings_and_matches_case_aliases() {
+    let dir = TestDir::new("same-entry");
+    let file_a = dir.path().join("Alpha.txt");
+    let file_b = dir.path().join("Beta.txt");
+    fs::write(&file_a, b"same-bytes").unwrap();
+    fs::write(&file_b, b"same-bytes").unwrap();
+    let missing = dir.path().join("missing.txt");
+
+    assert_eq!(same_entry_for_paths(&file_a, &file_a).unwrap(), Some(true));
+    assert_eq!(same_entry_for_paths(&file_a, &file_b).unwrap(), Some(false));
+    assert_eq!(
+        same_entry_for_paths(&file_a, &missing).unwrap(),
+        Some(false)
+    );
+    assert_eq!(
+        same_entry_for_paths(&missing, &file_a).unwrap(),
+        Some(false)
+    );
+
+    let file_a_lower = dir.path().join("alpha.txt");
+    if fs::symlink_metadata(&file_a_lower).is_ok() {
+        assert_eq!(
+            same_entry_for_paths(&file_a, &file_a_lower).unwrap(),
+            Some(true)
+        );
+    }
+
+    let dir_a = dir.path().join("DirOne");
+    let dir_b = dir.path().join("DirTwo");
+    fs::create_dir(&dir_a).unwrap();
+    fs::create_dir(&dir_b).unwrap();
+
+    assert_eq!(same_entry_for_paths(&dir_a, &dir_a).unwrap(), Some(true));
+    assert_eq!(same_entry_for_paths(&dir_a, &dir_b).unwrap(), Some(false));
+    assert_eq!(same_entry_for_paths(&file_a, &dir_a).unwrap(), Some(false));
+
+    let dir_a_lower = dir.path().join("dirone");
+    if fs::symlink_metadata(&dir_a_lower).is_ok() {
+        assert_eq!(
+            same_entry_for_paths(&dir_a, &dir_a_lower).unwrap(),
+            Some(true)
+        );
+    }
+}
+
+#[test]
+fn same_entry_for_paths_reports_reparse_point_identity_without_following() {
+    use std::process::Command;
+
+    let dir = TestDir::new("same-entry-reparse");
+    let target_file = dir.path().join("target.txt");
+    fs::write(&target_file, b"reparse-target").unwrap();
+    let target_dir = dir.path().join("target_dir");
+    fs::create_dir(&target_dir).unwrap();
+
+    let file_link = dir.path().join("FileLink.txt");
+    if std::os::windows::fs::symlink_file(&target_file, &file_link).is_ok() {
+        assert_eq!(
+            same_entry_for_paths(&file_link, &file_link).unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            same_entry_for_paths(&file_link, &target_file).unwrap(),
+            Some(false)
+        );
+        let file_link_lower = dir.path().join("filelink.txt");
+        if fs::symlink_metadata(&file_link_lower).is_ok() {
+            assert_eq!(
+                same_entry_for_paths(&file_link, &file_link_lower).unwrap(),
+                Some(true)
+            );
+        }
+    }
+
+    let dir_link = dir.path().join("DirLink");
+    if std::os::windows::fs::symlink_dir(&target_dir, &dir_link).is_ok() {
+        assert_eq!(
+            same_entry_for_paths(&dir_link, &dir_link).unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            same_entry_for_paths(&dir_link, &target_dir).unwrap(),
+            Some(false)
+        );
+        let dir_link_lower = dir.path().join("dirlink");
+        if fs::symlink_metadata(&dir_link_lower).is_ok() {
+            assert_eq!(
+                same_entry_for_paths(&dir_link, &dir_link_lower).unwrap(),
+                Some(true)
+            );
+        }
+    }
+
+    let junction_a = dir.path().join("JunctionA");
+    let junction_b = dir.path().join("JunctionB");
+    let out_a = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction_a)
+        .arg(&target_dir)
+        .output()
+        .unwrap();
+    let out_b = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction_b)
+        .arg(&target_dir)
+        .output()
+        .unwrap();
+    if out_a.status.success() {
+        assert_eq!(
+            same_entry_for_paths(&junction_a, &junction_a).unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            same_entry_for_paths(&junction_a, &target_dir).unwrap(),
+            Some(false)
+        );
+        let junction_a_lower = dir.path().join("junctiona");
+        if fs::symlink_metadata(&junction_a_lower).is_ok() {
+            assert_eq!(
+                same_entry_for_paths(&junction_a, &junction_a_lower).unwrap(),
+                Some(true)
+            );
+        }
+        if out_b.status.success() {
+            assert_eq!(
+                same_entry_for_paths(&junction_a, &junction_b).unwrap(),
+                Some(false)
+            );
+        }
+    }
 }
