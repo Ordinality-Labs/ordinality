@@ -2,6 +2,33 @@
 (function () {
   'use strict';
 
+  function writeClipboardText(text) {
+    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+      return Promise.reject(new Error('Clipboard API unavailable'));
+    }
+    try {
+      return Promise.resolve(navigator.clipboard.writeText(text));
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  }
+
+  function flashCopyButton(btn, nextLabel, durationMs) {
+    if (!btn) return;
+    if (!btn.hasAttribute('data-copy-orig-label')) {
+      btn.setAttribute('data-copy-orig-label', btn.textContent || '');
+    }
+    var orig = btn.getAttribute('data-copy-orig-label') || '';
+    if (btn._ordCopyResetTimer) {
+      window.clearTimeout(btn._ordCopyResetTimer);
+    }
+    btn.textContent = nextLabel;
+    btn._ordCopyResetTimer = window.setTimeout(function () {
+      btn._ordCopyResetTimer = null;
+      if (btn.isConnected) btn.textContent = orig;
+    }, durationMs || 1200);
+  }
+
   function create(ctx) {
     var state;
     var announceAlert = ctx.announceAlert;
@@ -25,21 +52,18 @@
     /* ── CLI Drawer Rendering & Local Command Execution ───────────────────── */
 
     function copyCliText(text, btn) {
-      var done = function () {
-        if (btn) {
-          var orig = btn.textContent;
-          btn.textContent = 'Copied';
-          setTimeout(function () {
-            if (btn.isConnected) btn.textContent = orig;
-          }, 1200);
+      return writeClipboardText(text).then(
+        function () {
+          flashCopyButton(btn, 'Copied', 1200);
+          announceStatus('Copied command: ' + text);
+          return true;
+        },
+        function () {
+          flashCopyButton(btn, 'Copy failed', 2000);
+          announceAlert('Clipboard unavailable. Unable to copy command.');
+          return false;
         }
-        announceStatus('Copied command: ' + text);
-      };
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        navigator.clipboard.writeText(text).then(done, done);
-      } else {
-        done();
-      }
+      );
     }
 
     function findActionLogOpByTarget(token) {
@@ -355,6 +379,7 @@
       if (
         cmdHead === 'stash' ||
         cmdHead === 'shelve' ||
+        (cmdHead === 'git' && args[0] === 'sparse') ||
         cmdHead === 'sparse' ||
         cmdHead === 'bisect' ||
         cmdHead === 'workspace'
@@ -430,7 +455,7 @@
       var helpOut =
         'Local prototype commands: ord status | ord log [--author all|human|agent|bridge] | ord undo [--dry-run] [--yes] [--op <op_id>|--run <run_id>] | ' +
         sampleProofCmd +
-        ' | ord stash list | ord shelve show | ord sparse list | ord bisect status | ord workspace list | ord pr list | ord rehearse pr 1786 | ord clone https://github.com/' +
+        ' | ord stash list | ord shelve show | ord git sparse list | ord bisect status | ord workspace list | ord pr list | ord pr view 1786 | ord clone https://github.com/' +
         activeRepoName +
         '.git | ord pull --dry-run';
       appendCliLog(displayCmd, helpOut);
@@ -536,5 +561,9 @@
     };
   }
 
-  window.OrdCliDrawer = { create: create };
+  window.OrdCliDrawer = {
+    create: create,
+    writeClipboardText: writeClipboardText,
+    flashCopyButton: flashCopyButton
+  };
 })();

@@ -30,7 +30,10 @@ def run_suite() -> None:
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True, args=["--no-sandbox"])
-            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page = browser.new_page(
+                viewport={"width": 1280, "height": 800},
+                permissions=["clipboard-read", "clipboard-write"],
+            )
             page.on(
                 "console",
                 lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
@@ -80,7 +83,13 @@ def run_suite() -> None:
             after_lines = page.locator("#diff-lines .diff-line").count()
             assert after_lines < before_lines, f"Changed only did not filter context lines ({after_lines} vs {before_lines})"
             page.click("#al-diff-copy-btn")
+            page.wait_for_function(
+                "() => (document.getElementById('al-diff-copy-btn')?.textContent || '').trim() === 'Copied'"
+            )
             page.click("#al-diff-export-btn")
+            page.wait_for_function(
+                "() => (document.getElementById('al-diff-export-btn')?.textContent || '').trim() === 'Copied'"
+            )
 
             # Click preserve #4092 row -> selects #4092 in inspector
             page.locator('#dry-run-panel .dry-run-file-btn[data-checkpoint-id="4092"]').click()
@@ -102,7 +111,9 @@ def run_suite() -> None:
             assert "proof_bundle" in filtered_pre and len(filtered_pre) < len(initial_pre)
             page.fill("#pr-cli-output-filter", "")
             page.click("#pr-cli-output-copy-btn")
-            assert "Copied" in (page.locator("#pr-cli-output-status").text_content() or "")
+            page.wait_for_function(
+                "() => (document.getElementById('pr-cli-output-status')?.textContent || '').includes('Copied')"
+            )
             page.click("#pr-cli-output-expand-btn")
             assert page.locator("#pr-cli-output-expand-btn").get_attribute("aria-expanded") == "true"
             assert page.locator("#pr-output-strip").evaluate("el => el.classList.contains('is-expanded')")
@@ -118,7 +129,9 @@ def run_suite() -> None:
             diff_manifest = page.locator("#key-manifest-preview").text_content() or ""
             assert "--- a/" in diff_manifest and "+++ b/" in diff_manifest
             page.click("#key-manifest-copy-btn")
-            assert "Copied" in (page.locator("#key-manifest-status").text_content() or "")
+            page.wait_for_function(
+                "() => (document.getElementById('key-manifest-status')?.textContent || '').includes('Copied')"
+            )
             page.click("#key-export-manifest-btn")
             assert "Exported" in (page.locator("#key-manifest-status").text_content() or "")
             assert page.evaluate("document.documentElement.scrollHeight") <= 800

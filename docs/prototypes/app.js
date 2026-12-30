@@ -210,19 +210,20 @@
     return (hex + hex).slice(0, 64);
   }
 
-  function copyValueText(label, text, feedbackEl) {
-    var done = function () {
+  function copyValueText(label, text, feedbackEl, triggerBtn) {
+    var helpers = window.OrdCliDrawer;
+    var write = helpers && helpers.writeClipboardText ? helpers.writeClipboardText(text) : Promise.reject(new Error('Clipboard API unavailable'));
+    return write.then(function () {
       var msg = 'Copied ' + label + ': ' + text;
-      if (feedbackEl) {
-        feedbackEl.textContent = msg;
-      }
-      announceStatus(msg);
-    };
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      navigator.clipboard.writeText(text).then(done, done);
-    } else {
-      done();
-    }
+      if (feedbackEl) feedbackEl.textContent = msg;
+      if (triggerBtn && helpers && helpers.flashCopyButton) helpers.flashCopyButton(triggerBtn, 'Copied', 1200);
+      announceStatus(msg); return true;
+    }, function () {
+      var errMsg = 'Clipboard unavailable. Unable to copy ' + label + '.';
+      if (feedbackEl) feedbackEl.textContent = errMsg;
+      if (triggerBtn && helpers && helpers.flashCopyButton) helpers.flashCopyButton(triggerBtn, 'Copy failed', 2000);
+      announceAlert(errMsg); return false;
+    });
   }
 
   function escapeHtml(str) {
@@ -3741,19 +3742,11 @@
       var savedMsg = 'Saved ' + file.path + ' via ord save (' + opId + ').';
       feedback.textContent = savedMsg;
       announceStatus(savedMsg);
-      var resolvedDiffLines = [];
-      var lineCursor = 1;
+      var resolvedDiffLines = [], lineCursor = 1;
       (file.hunks || []).forEach(function (h) {
-        String(h.resolvedText || '')
-          .split('\n')
-          .forEach(function (ln) {
-            resolvedDiffLines.push({
-              kind: 'add',
-              oldNo: '',
-              newNo: String(lineCursor++),
-              code: '+ ' + ln
-            });
-          });
+        String(h.resolvedText || '').split('\n').forEach(function (ln) {
+          resolvedDiffLines.push({ kind: 'add', oldNo: '', newNo: String(lineCursor++), code: '+ ' + ln });
+        });
       });
       recordActionLogEntry({
         opId: opId,
@@ -3762,25 +3755,33 @@
         node: 'human:dan',
         changeId: 'ord-change-4093',
         conflictId: file.id,
-        proofId: file.proof.bundleId,
-        paths: [file.path],
-        summaryHtml:
-          '<span class="actor-human">dan</span> resolved and saved <span class="summary-mono-ink">' +
-          escapeHtml(file.path) +
-          '</span>',
+        proofId: file.proof.bundleId, paths: [file.path],
+        summaryHtml: '<span class="actor-human">dan</span> resolved and saved <span class="summary-mono-ink">' + escapeHtml(file.path) + '</span>',
         summary: 'Resolved all hunks in ' + file.path + ' and saved signed snapshot to .ord/objects.',
-        files: [
-          {
-            path: file.path,
-            stats: '+' + resolvedDiffLines.length + ' -0',
-            lines: resolvedDiffLines
-          }
-        ]
+        files: [{ path: file.path, stats: '+' + resolvedDiffLines.length + ' -0', lines: resolvedDiffLines }]
       });
-      appendCliLog(
-        '$ ord resolve --mark-resolved ' + file.path + ' && ord save',
-        'Marked ' + file.path + ' resolved and recorded signed operation ' + opId
-      );
+      var clearedPairs = [];
+      var pairMatrix = state.data && state.data.rehearsal && state.data.rehearsal.pairMatrix;
+      if (pairMatrix) {
+        Object.keys(pairMatrix).forEach(function (pk) {
+          var entry = pairMatrix[pk];
+          if (!entry || !Array.isArray(entry.conflicts)) return;
+          var beforeLen = entry.conflicts.length;
+          entry.conflicts = entry.conflicts.filter(function (c) { return c.path !== file.path; });
+          if (entry.conflicts.length !== beforeLen) {
+            if (entry.conflicts.length === 0 && entry.class === 'conflict') {
+              entry.class = entry.shared_paths && entry.shared_paths.length > 0 ? 'clean_overlap' : 'clean_disjoint';
+            }
+            clearedPairs.push(pk);
+          }
+        });
+        if (clearedPairs.length > 0) renderRehearsalMatrix();
+      }
+      if (shellBus.store) {
+        if (clearedPairs.length > 0) shellBus.store.markViewImpact('rehearsal-matrix', 'info');
+        shellBus.store.emit('conflict:resolved', { fileId: file.id, path: file.path, opId: opId, clearedPairs: clearedPairs });
+      }
+      appendCliLog('$ ord resolve --mark-resolved ' + file.path + ' && ord save', 'Marked ' + file.path + ' resolved and recorded signed operation ' + opId);
       renderConflictResolver();
     });
 
@@ -4281,14 +4282,13 @@
       switchView('conflict-resolver');
     });
 
-    document.getElementById('rehearsal-copy-cmd-btn').addEventListener('click', function () {
+    var rehearsalCopyCmdBtn = document.getElementById('rehearsal-copy-cmd-btn');
+    rehearsalCopyCmdBtn.addEventListener('click', function () {
       var cmd = '$ ord rehearse pairs --base ' + state.data.rehearsal.base + ' --json';
+      var rawCmd = cmd.replace(/^\$\s*/, '');
       var jsonOut = cliEnvelope('rehearse pairs', buildRehearsalPairsPayload());
-      state.rehearsalLastCmd = cmd;
-      state.rehearsalLastJson = jsonOut;
-      var copyMsg = 'Logged command: ' + cmd;
-      document.getElementById('rehearsal-feedback').textContent = copyMsg;
-      announceStatus(copyMsg);
+      state.rehearsalLastCmd = cmd; state.rehearsalLastJson = jsonOut;
+      copyValueText('command', rawCmd, document.getElementById('rehearsal-feedback'), rehearsalCopyCmdBtn);
       appendCliLog(cmd, jsonOut);
       renderRehearsalMatrix();
     });
@@ -4296,13 +4296,13 @@
     var rehearsalCopyJsonBtn = document.getElementById('rehearsal-copy-json-btn');
     if (rehearsalCopyJsonBtn) {
       rehearsalCopyJsonBtn.addEventListener('click', function () {
-        var formatted = formatCliJson(
-          state.rehearsalLastJson || cliEnvelope('rehearse pairs', buildRehearsalPairsPayload())
-        );
-        copyCliText(formatted, rehearsalCopyJsonBtn);
-        var copyJsonMsg = 'Copied formatted rehearsal JSON payload.';
-        document.getElementById('rehearsal-feedback').textContent = copyJsonMsg;
-        announceStatus(copyJsonMsg);
+        var formatted = formatCliJson(state.rehearsalLastJson || cliEnvelope('rehearse pairs', buildRehearsalPairsPayload()));
+        copyCliText(formatted, rehearsalCopyJsonBtn).then(function (ok) {
+          var fb = document.getElementById('rehearsal-feedback');
+          var msg = ok ? 'Copied formatted rehearsal JSON payload.' : 'Clipboard unavailable. Unable to copy formatted rehearsal JSON payload.';
+          if (fb) fb.textContent = msg;
+          if (ok) announceStatus(msg);
+        });
       });
     }
 
@@ -4819,7 +4819,7 @@
   }
 
   function renderViewByName(viewName) {
-    var map = { 'conflict-resolver': renderConflictResolver, 'git-bridge': renderGitBridge, 'offline-proofs': renderOfflineProofs, 'action-log': renderActionLog, 'rehearsal-matrix': renderRehearsalMatrix, 'agent-guardrails': renderAgentGuardrails, 'op-diff-evolog': renderOpDiffEvolog, 'key-trust-blame': renderKeyTrustBlame, 'hosted-policy-gates': renderHostedPolicy };
+    var map = { 'conflict-resolver': renderConflictResolver, 'git-bridge': renderGitBridge, 'offline-proofs': renderOfflineProofs, 'action-log': renderActionLog, 'pr-workbench': function () { if (window.OrdPrWorkbench && window.OrdPrWorkbench.render) window.OrdPrWorkbench.render(); }, 'rehearsal-matrix': renderRehearsalMatrix, 'agent-guardrails': renderAgentGuardrails, 'op-diff-evolog': renderOpDiffEvolog, 'key-trust-blame': renderKeyTrustBlame, 'hosted-policy-gates': renderHostedPolicy };
     if (map[viewName]) map[viewName]();
   }
   function renderAll() {
