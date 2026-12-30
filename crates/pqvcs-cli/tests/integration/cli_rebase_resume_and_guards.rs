@@ -63,16 +63,16 @@ fn continue_blocks_unresolved_conflicts_and_resumes_after_resolve() {
     init_repo(&ord);
 
     write(&ord, "shared.txt", b"base\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     write(&ord, "shared.txt", b"from-a\n");
-    ok(ord.run(["save", "-m", "commit A"]));
+    ok(ord.run_in_process(["save", "-m", "commit A"]));
 
     write(&ord, "shared.txt", b"from-b\n");
-    ok(ord.run(["save", "-m", "commit B"]));
+    ok(ord.run_in_process(["save", "-m", "commit B"]));
 
     write(&ord, "after.txt", b"after\n");
-    ok(ord.run(["save", "-m", "commit C"]));
+    ok(ord.run_in_process(["save", "-m", "commit C"]));
 
     let scratch = ord.work().parent().unwrap().to_path_buf();
     // Drop commit A so picking commit B onto base conflicts on shared.txt,
@@ -111,7 +111,7 @@ LINE_C=$(grep "commit C" "$FILE" | head -n 1)
     let state_before = fs::read(&state_path).unwrap();
 
     // Continuing without resolving conflicts must fail and preserve rebase-state.
-    let blocked = ord.run(["rebase", "--continue"]);
+    let blocked = ord.run_in_process(["rebase", "--continue"]);
     assert!(
         !blocked.status.success(),
         "continue must fail while conflicts remain: stdout={} stderr={}",
@@ -130,10 +130,10 @@ LINE_C=$(grep "commit C" "$FILE" | head -n 1)
     );
 
     // Resolve the conflict via `ord resolve`, which must succeed while paused.
-    ok(ord.run(["resolve", "--take", "before", "shared.txt"]));
+    ok(ord.run_in_process(["resolve", "--take", "before", "shared.txt"]));
 
     // Now `--continue --json` must succeed and finish the rebase cleanly.
-    let done = ok(ord.run(["rebase", "--continue", "--json"]));
+    let done = ok(ord.run_in_process(["rebase", "--continue", "--json"]));
     let data = parse_rebase_json(&stdout(&done));
     let obj = data.as_object().unwrap();
     assert_eq!(
@@ -147,7 +147,7 @@ LINE_C=$(grep "commit C" "$FILE" | head -n 1)
     assert!(!state_path.exists(), ".ord/rebase-state should be removed");
     assert_eq!(read(&ord, "shared.txt"), b"from-b\n");
     assert_eq!(read(&ord, "after.txt"), b"after\n");
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[test]
@@ -156,13 +156,13 @@ fn continue_preserves_describe_updates_with_and_without_file_edits() {
     init_repo(&ord);
 
     write(&ord, "base.txt", b"base\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     write(&ord, "one.txt", b"one\n");
-    ok(ord.run(["save", "-m", "original one"]));
+    ok(ord.run_in_process(["save", "-m", "original one"]));
 
     write(&ord, "two.txt", b"two\n");
-    ok(ord.run(["save", "-m", "original two"]));
+    ok(ord.run_in_process(["save", "-m", "original two"]));
 
     let scratch = ord.work().parent().unwrap().to_path_buf();
     let editor = write_executable_script(
@@ -193,8 +193,8 @@ LINE_2=$(grep "original two" "$FILE" | head -n 1 | sed 's/^pick /edit /')
     );
 
     // Pause 1: update description ONLY (no file edits).
-    ok(ord.run(["describe", "-m", "updated one only"]));
-    ok(ord.run(["rebase", "--continue"]));
+    ok(ord.run_in_process(["describe", "-m", "updated one only"]));
+    ok(ord.run_in_process(["rebase", "--continue"]));
     assert!(
         ord.work().join(".ord/rebase-state").is_file(),
         "should still be paused at second edit step"
@@ -202,11 +202,11 @@ LINE_2=$(grep "original two" "$FILE" | head -n 1 | sed 's/^pick /edit /')
 
     // Pause 2: update both file contents and description.
     write(&ord, "two.txt", b"two-edited\n");
-    ok(ord.run(["describe", "-m", "updated two with edit"]));
-    ok(ord.run(["rebase", "--continue"]));
+    ok(ord.run_in_process(["describe", "-m", "updated two with edit"]));
+    ok(ord.run_in_process(["rebase", "--continue"]));
     assert!(!ord.work().join(".ord/rebase-state").exists());
 
-    let log_out = stdout(&ok(ord.run(["log"])));
+    let log_out = stdout(&ok(ord.run_in_process(["log"])));
     assert!(
         log_out.contains("updated one only"),
         "expected first described message in log:\n{log_out}"
@@ -216,7 +216,7 @@ LINE_2=$(grep "original two" "$FILE" | head -n 1 | sed 's/^pick /edit /')
         "expected second described message in log:\n{log_out}"
     );
     assert_eq!(read(&ord, "two.txt"), b"two-edited\n");
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[test]
@@ -225,13 +225,13 @@ fn interactive_rebase_json_covers_edit_pause_abort_and_completion_conflicts() {
     init_repo(&ord);
 
     write(&ord, "base.txt", b"base\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     write(&ord, "step1.txt", b"one\n");
-    ok(ord.run(["save", "-m", "step 1"]));
+    ok(ord.run_in_process(["save", "-m", "step 1"]));
 
     write(&ord, "step2.txt", b"two\n");
-    ok(ord.run(["save", "-m", "step 2"]));
+    ok(ord.run_in_process(["save", "-m", "step 2"]));
 
     let scratch = ord.work().parent().unwrap().to_path_buf();
     let edit_editor = write_executable_script(
@@ -282,7 +282,7 @@ LINE_2=$(grep "step 2" "$FILE" | head -n 1)
     );
 
     // 2. Abort emits valid pqvcs/rebase/v1 JSON.
-    let aborted = ok(ord.run(["rebase", "--abort", "--json"]));
+    let aborted = ok(ord.run_in_process(["rebase", "--abort", "--json"]));
     let abort_data = parse_rebase_json(&stdout(&aborted));
     let abort_obj = abort_data.as_object().unwrap();
     assert_eq!(
@@ -319,7 +319,7 @@ LINE_2=$(grep "step 2" "$FILE" | head -n 1)
         stdout(&paused2),
         stderr(&paused2)
     );
-    let done = ok(ord.run(["rebase", "--continue", "--json"]));
+    let done = ok(ord.run_in_process(["rebase", "--continue", "--json"]));
     let done_data = parse_rebase_json(&stdout(&done));
     let done_obj = done_data.as_object().unwrap();
     assert_eq!(
@@ -343,7 +343,7 @@ LINE_2=$(grep "step 2" "$FILE" | head -n 1)
         Some(0)
     );
     assert!(!ord.work().join(".ord/rebase-state").exists());
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[test]
@@ -353,15 +353,15 @@ fn active_rebase_guards_block_mutating_commands_and_allow_pause_safe_commands() 
 
     write(&ord, "base.txt", b"base\n");
     write(&ord, "ignored.log", b"tracked-ignored\n");
-    ok(ord.run(["save", "-m", "base"]));
-    ok(ord.run(["branch", "create", "other"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
+    ok(ord.run_in_process(["branch", "create", "other"]));
 
     write(&ord, "step1.txt", b"one\n");
     write(&ord, ".gitignore", b"ignored.log\n");
-    ok(ord.run(["save", "-m", "step 1"]));
+    ok(ord.run_in_process(["save", "-m", "step 1"]));
 
     write(&ord, "step2.txt", b"two\n");
-    ok(ord.run(["save", "-m", "step 2"]));
+    ok(ord.run_in_process(["save", "-m", "step 2"]));
 
     let scratch = ord.work().parent().unwrap().to_path_buf();
     let edit_editor = write_executable_script(
@@ -394,7 +394,7 @@ LINE_2=$(grep "step 2" "$FILE" | head -n 1)
     let state_before = fs::read(&state_path).unwrap();
 
     // 1. `ord switch` must fail with active-rebase error and leave state untouched.
-    let sw = ord.run(["switch", "other"]);
+    let sw = ord.run_in_process(["switch", "other"]);
     assert!(
         !sw.status.success(),
         "ord switch must be refused during active rebase: stdout={} stderr={}",
@@ -410,7 +410,7 @@ LINE_2=$(grep "step 2" "$FILE" | head -n 1)
     assert_eq!(read(&ord, "step1.txt"), b"one\n");
 
     // 2. `ord bisect start` must fail with active-rebase error and not create bisect-state.
-    let bs = ord.run(["bisect", "start", "--bad", "@", "--good", "@-"]);
+    let bs = ord.run_in_process(["bisect", "start", "--bad", "@", "--good", "@-"]);
     assert!(
         !bs.status.success(),
         "ord bisect start must be refused during active rebase: stdout={} stderr={}",
@@ -426,26 +426,26 @@ LINE_2=$(grep "step 2" "$FILE" | head -n 1)
     assert_eq!(fs::read(&state_path).unwrap(), state_before);
 
     // 3. Read-only inspection commands must succeed.
-    ok(ord.run(["status"]));
-    ok(ord.run(["status", "--no-snapshot"]));
-    ok(ord.run(["diff"]));
-    ok(ord.run(["log"]));
-    ok(ord.run(["show"]));
+    ok(ord.run_in_process(["status"]));
+    ok(ord.run_in_process(["status", "--no-snapshot"]));
+    ok(ord.run_in_process(["diff"]));
+    ok(ord.run_in_process(["log"]));
+    ok(ord.run_in_process(["show"]));
 
     // 4. Pause-compatible editing commands must succeed.
-    ok(ord.run(["describe", "-m", "step 1 paused describe"]));
+    ok(ord.run_in_process(["describe", "-m", "step 1 paused describe"]));
 
     write(&ord, "base.txt", b"dirty-temp\n");
-    ok(ord.run(["restore", "base.txt"]));
+    ok(ord.run_in_process(["restore", "base.txt"]));
     assert_eq!(read(&ord, "base.txt"), b"base\n");
 
     write(&ord, "extra.txt", b"extra\n");
-    ok(ord.run(["file", "track", "extra.txt"]));
+    ok(ord.run_in_process(["file", "track", "extra.txt"]));
 
-    ok(ord.run(["file", "untrack", "ignored.log"]));
+    ok(ord.run_in_process(["file", "untrack", "ignored.log"]));
 
     // Abort and verify repo integrity.
-    ok(ord.run(["rebase", "--abort"]));
+    ok(ord.run_in_process(["rebase", "--abort"]));
     assert!(!state_path.exists());
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
