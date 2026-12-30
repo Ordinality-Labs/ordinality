@@ -59,43 +59,28 @@
     </div>
     <div class="example" aria-live="polite" aria-atomic="true">
       <div class="example-bar">
-        <div class="example-cmd-box"><code id="example">ord save -m "Add CSV export"</code></div>
+        <div class="example-cmd-box"><code id="example">ord init</code></div>
         <div class="example-bar-actions">
           <button type="button" class="sandbox-btn primary run-cmd-btn" id="run-cmd-btn">Run command</button>
           <button type="button" class="sandbox-btn outline run-cmd-btn" id="reset-sandbox-btn">Reset sandbox</button>
           <a class="sandbox-open-link" id="family-workbench-link" href="/workbench/#working-copy">Open Working Copy in Workbench <span aria-hidden="true">&#8599;</span></a>
         </div>
       </div>
-      <p id="note">Save your export feature with a description you can find later.</p>
+      <p id="note">Start a Git-colocated Ordinality repository beside .git. Pass --no-git for a standalone repository without Git.</p>
       <div class="try-sandbox-output" id="try-sandbox-output">
         <div class="try-output-pane">
           <div class="try-output-head">
             <span class="micro">Working-copy status &amp; diff</span>
-            <span class="try-status-pill" id="cmd-status-pill">ready &middot; 1 pending (HEAD rev_4092)</span>
+            <span class="try-status-pill" id="cmd-status-pill">{{try_init_status}}</span>
           </div>
-          <pre><code id="cmd-diff-output">Ready to record signed revision rev_4093 ("Add CSV export")
-  A toolbar/Export.tsx (+24 -0)
-Working copy: 1 added, 0 modified (HEAD rev_4092)
-Signer: device-key-01 (ML-DSA-87 + ECDSA P-384)</code></pre>
+          <pre><code id="cmd-diff-output">{{try_init_diff}}</code></pre>
         </div>
         <div class="try-output-pane">
           <div class="try-output-head">
             <span class="micro">ordinality.cli.v1 JSON output</span>
-            <span class="try-status-pill is-ok" id="cmd-json-pill">ok: true &middot; HEAD rev_4092</span>
+            <span class="try-status-pill is-ok" id="cmd-json-pill">{{try_init_ok}}</span>
           </div>
-          <pre><code id="cmd-json-output">{
-  "schema": "ordinality.cli.v1",
-  "command": "save",
-  "ok": true,
-  "data": {
-    "head": "rev_4092",
-    "next_revision": "rev_4093",
-    "pending_paths": [
-      "toolbar/Export.tsx"
-    ],
-    "signed": true
-  }
-}</code></pre>
+          <pre><code id="cmd-json-output">{{try_init_json}}</code></pre>
         </div>
       </div>
       <div class="try-sandbox-foot">

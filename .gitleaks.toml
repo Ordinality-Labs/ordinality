@@ -285,3 +285,15 @@ condition = "AND"
 commits = ["741b98ff72cbd876494c73a1da1d3561b0d2743a"]
 paths = ['''^scripts/automation/test_stitch_loop_sync_hardening\.py$''']
 regexes = ['''^fcd78a2f58eaee07e418b93142dafd5efbb3913e$''']
+
+[[rules.allowlists]]
+description = "Allowlist pinned GitHub Actions commit SHAs in spannercg-scip-index.yml (triggered by @sourcegraph/scip-* package names) in commit 22e063d9"
+condition = "AND"
+commits = ["22e063d9356280bdb6cccac5330e2458f90c6aa7"]
+paths = ['''^\.github/workflows/spannercg-scip-index\.yml$''']
+regexes = [
+  '''^cf430e030ddbb5b0abf93d22962f4752f3646cd9$''',
+  '''^3d3c42e5aac5ba805825da76410c181273ba90b1$''',
+  '''^249970729cb0ef3589644e2896645e5dc5ba9c38$''',
+  '''^55cc8345863c7cc4c66a329aec7e433d2d1c52a9$''',
+]

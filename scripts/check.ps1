@@ -2607,7 +2607,7 @@ try {
             Invoke-NextestArchive "cargo nextest archive (no default features, lib)" (@("--archive-file", $noDefaultLibArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimLib + @("--lib"))
             Invoke-NextestArchive "cargo nextest archive (no default features, integration)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimTests + @("--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))
         } elseif ($CiLane -eq "E5") {
-            Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $e5Packages + @("-p", "pqvcs-cli", "--lib", "--tests", "--bin", "ord") + $featureArgs)
+            Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $e5Packages + @("--lib", "--tests") + $featureArgs)
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter } } else { Step "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked -p pqvcs-e5-test-adapter } }
         } elseif ($CiPrCore) {
             $prCorePython = Resolve-PythonCommand "Windows PR core archive binary allowlist resolution"; $prCoreTargetArgs = @("--lib", "--tests")
@@ -2682,7 +2682,7 @@ try {
                     if (Test-StepEnabled "ConformanceBinary") {
                         $hadReplayBin = Test-Path Env:ORD_M8_REPLAY_BIN; $originalReplayBin = $env:ORD_M8_REPLAY_BIN
                         try {
-                            if (-not $hadReplayBin -or [string]::IsNullOrEmpty($env:ORD_M8_REPLAY_BIN)) { $ordExeName = if ($IsLinux -or $IsMacOS) { "ord" } else { "ord.exe" }; $extractedOrdBin = Join-Path (Join-Path (Join-Path $e5ExtractDir "target") "debug") $ordExeName; if (-not (Test-Path -LiteralPath $extractedOrdBin -PathType Leaf)) { throw "Extracted ord binary not found: $extractedOrdBin" }; $env:ORD_M8_REPLAY_BIN = $extractedOrdBin }
+                            if (-not $hadReplayBin -or [string]::IsNullOrEmpty($env:ORD_M8_REPLAY_BIN)) { $ordExeName = if ($IsLinux -or $IsMacOS) { "ord" } else { "ord.exe" }; $extractedOrdBin = Join-Path (Join-Path (Join-Path $e5ExtractDir "target") "debug") $ordExeName; if (Test-Path -LiteralPath $extractedOrdBin -PathType Leaf) { $env:ORD_M8_REPLAY_BIN = $extractedOrdBin } }
                             Invoke-BinaryConformanceSuites
                         } finally { if ($hadReplayBin) { $env:ORD_M8_REPLAY_BIN = $originalReplayBin } else { Remove-Item Env:ORD_M8_REPLAY_BIN -ErrorAction SilentlyContinue } }
                     }

@@ -79,10 +79,6 @@ const WORKFLOW_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
         "PR suite subprocess checks (pending dedicated PR-suite migration)",
     ),
     (
-        "cli_pr_threads_and_checks.rs",
-        "PR thread actions and CI checks subprocess suite (pending dedicated PR-suite migration)",
-    ),
-    (
         "cli_rebase_resume_and_guards.rs",
         "`ord rebase -i` `$EDITOR` child invocations and active-rebase guard tests",
     ),
