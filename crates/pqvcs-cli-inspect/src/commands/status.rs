@@ -32,7 +32,7 @@ use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::term::{Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::state::{Entry, FlatEntries, WcState};
+use crate::wc::state::{Entry, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
 /// Arguments of `ord status`.
@@ -337,7 +337,8 @@ pub(crate) fn collect_status_with_store_and_view(
     let (changes, lfs_missing) = if let Some(GitObservation::Active { config, .. }) = &git {
         let entries = current_entries.get(&mut cache, state)?;
         let mut lazy_attrs = LazyStatusAttributes::new(repo, entries, config);
-        let changes = collect_changes(
+        let changes = collect::collect_changes(
+            repo,
             &mut cache,
             bisect.as_ref(),
             bisect_tree_override,
@@ -354,7 +355,8 @@ pub(crate) fn collect_status_with_store_and_view(
         } else {
             None
         };
-        let changes = collect_changes(
+        let changes = collect::collect_changes(
+            repo,
             &mut cache,
             bisect.as_ref(),
             bisect_tree_override,
@@ -443,44 +445,6 @@ pub(crate) fn collect_status_with_store_and_view(
         portability,
         warnings,
     })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn collect_changes(
-    cache: &mut TreeCache<'_>,
-    bisect: Option<&bisect::BisectStatus>,
-    bisect_tree_override: Option<&ObjectId>,
-    change_tree: &ObjectId,
-    parent_tree_id: Option<&ObjectId>,
-    lazy_attrs: Option<&mut LazyStatusAttributes<'_>>,
-    current_entries: Option<&FlatEntries>,
-) -> Result<Vec<PathChange>, CliError> {
-    if let Some(active) = bisect {
-        let on_disk_tree = bisect_tree_override.unwrap_or(change_tree);
-        if on_disk_tree == &active.checked_out_tree {
-            return Ok(Vec::new());
-        }
-        let diff = cache.diff_trees(&active.checked_out_tree, on_disk_tree)?;
-        return changed_paths_from_diff(cache, diff, lazy_attrs);
-    }
-    match parent_tree_id {
-        Some(parent_id) if parent_id == change_tree => Ok(Vec::new()),
-        Some(parent_id) => {
-            let diff = cache.diff_trees(parent_id, change_tree)?;
-            changed_paths_from_diff(cache, diff, lazy_attrs)
-        }
-        None => Ok(current_entries
-            .map(|entries| {
-                entries
-                    .keys()
-                    .map(|path| PathChange {
-                        path: path.to_vec(),
-                        kind: PathChangeKind::Added,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()),
-    }
 }
 
 mod attributes;
@@ -880,6 +844,7 @@ fn classify_path_change(
     before: Option<&Entry>,
     after: Option<&Entry>,
     git: Option<&mut LazyStatusAttributes<'_>>,
+    equiv: Option<&mut pqvcs_cli_git::git::promisor::PromisorEquivalence<'_>>,
 ) -> Result<Option<PathChangeKind>, CliError> {
     Ok(match (before, after) {
         (None, Some(_)) => Some(PathChangeKind::Added),
@@ -888,9 +853,16 @@ fn classify_path_change(
             from: old.kind,
             to: new.kind,
         }),
-        (Some(old), Some(new)) if old.target != new.target => Some(PathChangeKind::Modified {
-            line_endings: crlf::classify_line_endings(cache, path, old, new, git)?,
-        }),
+        (Some(old), Some(new)) if old.target != new.target => {
+            if let Some(equiv) = equiv
+                && equiv.entries_equivalent(path, old, new)?
+            {
+                return Ok(None);
+            }
+            Some(PathChangeKind::Modified {
+                line_endings: crlf::classify_line_endings(cache, path, old, new, git)?,
+            })
+        }
         _ => None,
     })
 }
@@ -899,6 +871,7 @@ fn changed_paths_from_diff(
     cache: &mut TreeCache<'_>,
     diff: BTreeMap<Vec<u8>, TreeDiffEntry>,
     mut git: Option<&mut LazyStatusAttributes<'_>>,
+    mut equiv: Option<&mut pqvcs_cli_git::git::promisor::PromisorEquivalence<'_>>,
 ) -> Result<Vec<PathChange>, CliError> {
     let mut out = Vec::new();
     for (path, TreeDiffEntry { old, new }) in diff {
@@ -916,6 +889,7 @@ fn changed_paths_from_diff(
             before.as_ref(),
             after.as_ref(),
             git.as_deref_mut(),
+            equiv.as_deref_mut(),
         )? {
             out.push(PathChange { path, kind });
         }
@@ -940,6 +914,7 @@ fn changed_paths(
             parent.get(&path),
             current.get(&path),
             git.as_deref_mut(),
+            None,
         )? {
             out.push(PathChange { path, kind });
         }
