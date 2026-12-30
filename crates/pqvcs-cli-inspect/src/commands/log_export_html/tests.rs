@@ -5,6 +5,8 @@ use crate::commands::log_export::{ExportFile, ExportNode};
 use crate::commands::log_graph::NodeKind;
 use crate::display::escape;
 
+mod interaction;
+
 fn id(name: &[u8]) -> ObjectId {
     ObjectId::of_encoded(HashAlgorithm::Sha384, name)
 }

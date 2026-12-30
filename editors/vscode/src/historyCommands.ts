@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { OrdClient } from "./ordClient";
+import { pickRevision, pickRevisionFiles, pickRevisions } from "./pickers";
 import { LogTreeItem } from "./providers";
 import { WorkspaceManager } from "./workspaceManager";
 
@@ -19,9 +20,7 @@ export function registerHistoryCommands(
     vscode.commands.registerCommand(
       "ordinality.merge",
       async (target?: string | vscode.SourceControl | LogTreeItem) => {
-        const defaultRev =
-          target instanceof LogTreeItem ? target.revision.revision : "";
-        const repoHint = target instanceof LogTreeItem ? undefined : target;
+        const repoHint = target instanceof LogTreeItem ? target.repoRoot : target;
         const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
         if (!repoRoot) {
           return;
@@ -30,15 +29,17 @@ export function registerHistoryCommands(
         if (!client) {
           return;
         }
-        const rawRevs = await vscode.window.showInputBox({
-          prompt: "Revision(s) or branch(es) to merge (space-separated)",
-          placeHolder: "feature-branch",
-          value: defaultRev,
-        });
-        if (!rawRevs?.trim()) {
+        const revisions =
+          target instanceof LogTreeItem
+            ? [target.revision.revision]
+            : await pickRevisions(client, {
+                placeHolder: "Select revision(s) or branch(es) to merge",
+                inputPrompt: "Revision(s) or branch(es) to merge (space-separated)",
+                inputPlaceHolder: "feature-branch",
+              });
+        if (!revisions || revisions.length === 0) {
           return;
         }
-        const revisions = rawRevs.trim().split(/\s+/);
         const message = await vscode.window.showInputBox({
           prompt: "Optional merge description (leave empty for default)",
           placeHolder: "Merge branch...",
@@ -90,9 +91,7 @@ export function registerHistoryCommands(
     vscode.commands.registerCommand(
       "ordinality.split",
       async (target?: string | vscode.SourceControl | LogTreeItem) => {
-        const defaultRev =
-          target instanceof LogTreeItem ? target.revision.revision : "@";
-        const repoHint = target instanceof LogTreeItem ? undefined : target;
+        const repoHint = target instanceof LogTreeItem ? target.repoRoot : target;
         const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
         if (!repoRoot) {
           return;
@@ -101,21 +100,21 @@ export function registerHistoryCommands(
         if (!client) {
           return;
         }
-        const revision = await vscode.window.showInputBox({
-          prompt: "Revision to split",
-          value: defaultRev,
-        });
+        const revision =
+          target instanceof LogTreeItem
+            ? target.revision.revision
+            : await pickRevision(client, {
+                placeHolder: "Select revision to split",
+                inputPrompt: "Revision to split",
+                defaultValue: "@",
+              });
         if (!revision?.trim()) {
           return;
         }
-        const rawPaths = await vscode.window.showInputBox({
-          prompt: "Paths to place in the first revision (space-separated)",
-          placeHolder: "src/foo.ts src/bar.ts",
-        });
-        if (!rawPaths?.trim()) {
+        const paths = await pickRevisionFiles(client, revision.trim());
+        if (!paths || paths.length === 0) {
           return;
         }
-        const paths = rawPaths.trim().split(/\s+/);
         const message = await vscode.window.showInputBox({
           prompt: "Optional description for the first split revision",
           placeHolder: "Leave empty to keep original description",
@@ -159,9 +158,7 @@ export function registerHistoryCommands(
     vscode.commands.registerCommand(
       "ordinality.revert",
       async (target?: string | vscode.SourceControl | LogTreeItem) => {
-        const defaultRev =
-          target instanceof LogTreeItem ? target.revision.revision : "@";
-        const repoHint = target instanceof LogTreeItem ? undefined : target;
+        const repoHint = target instanceof LogTreeItem ? target.repoRoot : target;
         const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
         if (!repoRoot) {
           return;
@@ -170,14 +167,17 @@ export function registerHistoryCommands(
         if (!client) {
           return;
         }
-        const rawRevs = await vscode.window.showInputBox({
-          prompt: "Revision(s) to revert (space-separated)",
-          value: defaultRev,
-        });
-        if (!rawRevs?.trim()) {
+        const revisions =
+          target instanceof LogTreeItem
+            ? [target.revision.revision]
+            : await pickRevisions(client, {
+                placeHolder: "Select revision(s) to revert",
+                inputPrompt: "Revision(s) to revert (space-separated)",
+                defaultValue: "@",
+              });
+        if (!revisions || revisions.length === 0) {
           return;
         }
-        const revisions = rawRevs.trim().split(/\s+/);
         const mode = await vscode.window.showQuickPick(
           [
             { label: "Create inverse commit(s)", noCommit: false },

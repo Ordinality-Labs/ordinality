@@ -1,11 +1,14 @@
 //! Ratatui modal overlay renderers for `ord-tui` (prompts, pickers, confirmations, help).
 
+use std::cell::Cell;
+
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
 
+use crate::app_mouse::LayoutCache;
 use crate::modal::{ActiveModal, ConfirmModal, LoadingModal, PickerModal, TextPromptModal};
 use crate::sanitize::sanitize_display;
 
@@ -13,16 +16,34 @@ const SPINNER_FRAMES: [&str; 4] = ["|", "/", "-", "\\"];
 
 /// Renders the currently active modal overlay centered over the terminal area.
 pub fn render_modal(frame: &mut Frame<'_>, modal: &ActiveModal, spinner_tick: u64) {
+    let picker_offset = Cell::new(0);
+    let mut cache = LayoutCache::default();
+    render_modal_with_cache(frame, modal, spinner_tick, &picker_offset, &mut cache);
+}
+
+pub(crate) fn render_modal_with_cache(
+    frame: &mut Frame<'_>,
+    modal: &ActiveModal,
+    spinner_tick: u64,
+    picker_offset: &Cell<usize>,
+    cache: &mut LayoutCache,
+) {
     match modal {
-        ActiveModal::Loading(loading) => render_loading_modal(frame, loading, spinner_tick),
-        ActiveModal::TextPrompt(prompt) => render_text_prompt_modal(frame, prompt),
-        ActiveModal::Picker(picker) => render_picker_modal(frame, picker),
-        ActiveModal::Confirm(confirm) => render_confirm_modal(frame, confirm),
+        ActiveModal::Loading(loading) => render_loading_modal(frame, loading, spinner_tick, cache),
+        ActiveModal::TextPrompt(prompt) => render_text_prompt_modal(frame, prompt, cache),
+        ActiveModal::Picker(picker) => render_picker_modal(frame, picker, picker_offset, cache),
+        ActiveModal::Confirm(confirm) => render_confirm_modal(frame, confirm, cache),
     }
 }
 
-fn render_loading_modal(frame: &mut Frame<'_>, modal: &LoadingModal, spinner_tick: u64) {
+fn render_loading_modal(
+    frame: &mut Frame<'_>,
+    modal: &LoadingModal,
+    spinner_tick: u64,
+    cache: &mut LayoutCache,
+) {
     let area = centered_rect(64, 28, frame.area());
+    cache.modal_area = Some(area);
     frame.render_widget(Clear, area);
 
     let spinner = SPINNER_FRAMES[(spinner_tick as usize) % SPINNER_FRAMES.len()];
@@ -58,12 +79,17 @@ fn render_loading_modal(frame: &mut Frame<'_>, modal: &LoadingModal, spinner_tic
     frame.render_widget(widget, area);
 }
 
-fn render_text_prompt_modal(frame: &mut Frame<'_>, modal: &TextPromptModal) {
+fn render_text_prompt_modal(
+    frame: &mut Frame<'_>,
+    modal: &TextPromptModal,
+    cache: &mut LayoutCache,
+) {
     let area = if modal.multiline {
         centered_rect(72, 55, frame.area())
     } else {
         centered_rect(70, 35, frame.area())
     };
+    cache.modal_area = Some(area);
     frame.render_widget(Clear, area);
 
     let (cursor_line, cursor_col) = modal.cursor_line_col();
@@ -139,8 +165,14 @@ fn render_text_prompt_modal(frame: &mut Frame<'_>, modal: &TextPromptModal) {
     frame.render_widget(widget, area);
 }
 
-fn render_picker_modal(frame: &mut Frame<'_>, modal: &PickerModal) {
+fn render_picker_modal(
+    frame: &mut Frame<'_>,
+    modal: &PickerModal,
+    picker_offset: &Cell<usize>,
+    cache: &mut LayoutCache,
+) {
     let area = centered_rect(70, 55, frame.area());
+    cache.modal_area = Some(area);
     frame.render_widget(Clear, area);
 
     let block = Block::default()
@@ -180,7 +212,7 @@ fn render_picker_modal(frame: &mut Frame<'_>, modal: &PickerModal) {
         })
         .collect();
 
-    let mut list_state = ListState::default();
+    let mut list_state = ListState::default().with_offset(picker_offset.get());
     if !modal.items.is_empty() {
         list_state.select(Some(modal.selected));
     }
@@ -190,16 +222,19 @@ fn render_picker_modal(frame: &mut Frame<'_>, modal: &PickerModal) {
             .add_modifier(Modifier::BOLD),
     );
     frame.render_stateful_widget(list, sections[1], &mut list_state);
+    picker_offset.set(list_state.offset());
+    cache.picker_list_area = Some(sections[1]);
 
     let footer = Paragraph::new(Line::from(Span::styled(
-        "j/k/Up/Down: Select | Enter: Choose | Esc: Cancel",
+        "j/k/Up/Down/Wheel: Select | Enter/Double-click: Choose | Esc: Cancel",
         Style::default().fg(Color::Cyan),
     )));
     frame.render_widget(footer, sections[2]);
 }
 
-fn render_confirm_modal(frame: &mut Frame<'_>, modal: &ConfirmModal) {
+fn render_confirm_modal(frame: &mut Frame<'_>, modal: &ConfirmModal, cache: &mut LayoutCache) {
     let area = centered_rect(72, 62, frame.area());
+    cache.modal_area = Some(area);
     frame.render_widget(Clear, area);
 
     let block = Block::default()
@@ -245,10 +280,16 @@ fn render_confirm_modal(frame: &mut Frame<'_>, modal: &ConfirmModal) {
 
 /// Renders the global keybinding help overlay.
 pub fn render_help_modal(frame: &mut Frame<'_>) {
+    let mut cache = LayoutCache::default();
+    render_help_modal_with_cache(frame, &mut cache);
+}
+
+pub(crate) fn render_help_modal_with_cache(frame: &mut Frame<'_>, cache: &mut LayoutCache) {
     let area = centered_rect(84, 94, frame.area());
+    cache.modal_area = Some(area);
     frame.render_widget(Clear, area);
     let lines = vec![
-        Line::from("Ordinality TUI Keybindings (all reads & mutations via `ord --json`)"),
+        Line::from("Ordinality TUI Keybindings & Mouse Controls (all reads & mutations via `ord --json`)"),
         Line::from("  1..9, 0, - / [ / ]     : Switch tabs (9:PRs opt-in forge, 0:Workspaces, -:Oplog)"),
         Line::from("  w / a / c (Workspaces) : Toggle live watch / All vs Selected / Clear stream"),
         Line::from("  Tab / Shift+Tab        : Toggle focus between left and right panes"),
@@ -276,6 +317,12 @@ pub fn render_help_modal(frame: &mut Frame<'_>) {
         ),
         Line::from(
             "  K/y/o/N/M (on 9:PRs)   : Offline Check / Stack Sync / Checkout / Create / Ready",
+        ),
+        Line::from(
+            "  Mouse Wheel / Click    : Scroll hovered pane or modal | Click tabs/panes/rows (2x: open)",
+        ),
+        Line::from(
+            "  Alt+m / F2 / --no-mouse: Toggle mouse capture for native terminal text selection",
         ),
         Line::from("  r / ? / Esc            : Refresh (forge on 9:PRs) / Help / Cancel / Clear"),
         Line::from("  q / Ctrl+c             : Quit (Ctrl+c exits from all modes & modals)"),
