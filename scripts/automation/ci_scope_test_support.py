@@ -23,6 +23,7 @@ try:
     )
     from scripts.automation.ci_scope_pulumi_test import LINUX_GATE_BASE_ENV, PulumiCiScopeMixin
     from scripts.automation.ci_scope_worker_plan_test import CiScopeWorkerPlanMixin
+    from scripts.automation.ci_scope_workflow_fixtures import build_check_workflow_pr_shas
     from scripts.automation.harness_helpers import (
         extract_workflow_job_body,
         git as _harness_git,
@@ -38,6 +39,7 @@ except ModuleNotFoundError:
     )
     from ci_scope_pulumi_test import LINUX_GATE_BASE_ENV, PulumiCiScopeMixin
     from ci_scope_worker_plan_test import CiScopeWorkerPlanMixin
+    from ci_scope_workflow_fixtures import build_check_workflow_pr_shas
     from harness_helpers import (
         extract_workflow_job_body,
         git as _harness_git,
@@ -200,9 +202,12 @@ class _SharedCiScopeFixtures:
 
     def __init__(self) -> None:
         self._owner_pid: int = os.getpid()
-        self._tmp: tempfile.TemporaryDirectory[str] | None = None
         self._workspace_graph: Any = None
         self._root_cargo_bytes: bytes | None = None
+        self._reset_process_local()
+
+    def _reset_process_local(self) -> None:
+        self._tmp: tempfile.TemporaryDirectory[str] | None = None
         self._graph_cache_path: Path | None = None
         self._classify_worker: subprocess.Popen[bytes] | None = None
         self._helper_worker: subprocess.Popen[bytes] | None = None
@@ -218,6 +223,7 @@ class _SharedCiScopeFixtures:
         self._check_workflow_template_repo: Path | None = None
         self._check_workflow_base_sha: str | None = None
         self._check_workflow_text: str | None = None
+        self._check_workflow_pr_shas: dict[str, str] | None = None
         self._workspace_docs_template_repo: Path | None = None
         self._workspace_docs_failed_sha: str | None = None
         self._workspace_docs_head_sha: str | None = None
@@ -227,25 +233,7 @@ class _SharedCiScopeFixtures:
         if pid != self._owner_pid:
             # Forked child process: never reuse or clean up parent's temp dir or pipes.
             self._owner_pid = pid
-            self._tmp = None
-            self._graph_cache_path = None
-            self._classify_worker = None
-            self._helper_worker = None
-            self._helper_addr = None
-            self._helper_token = None
-            self._tracked_non_crate_check_scopes = None
-            self._referenced_repo_paths_cache = {}
-            self._template_repo = None
-            self._template_head_sha = None
-            self._workspace_template_repo = None
-            self._workspace_base_sha = None
-            self._workspace_pr_shas = None
-            self._check_workflow_template_repo = None
-            self._check_workflow_base_sha = None
-            self._check_workflow_text = None
-            self._workspace_docs_template_repo = None
-            self._workspace_docs_failed_sha = None
-            self._workspace_docs_head_sha = None
+            self._reset_process_local()
 
     def _ensure_tmp_dir(self) -> Path:
         self._ensure_pid()
@@ -430,11 +418,7 @@ class _SharedCiScopeFixtures:
 
     def get_check_workflow_template_repo(self) -> tuple[Path, str, str]:
         self._ensure_pid()
-        if (
-            self._check_workflow_template_repo is None
-            or self._check_workflow_base_sha is None
-            or self._check_workflow_text is None
-        ):
+        if self._check_workflow_template_repo is None or self._check_workflow_base_sha is None or self._check_workflow_text is None:
             ws_repo, _ = self.get_workspace_template_repo()
             wf_repo = self._ensure_tmp_dir() / "check_workflow_repo"
             shutil.copytree(ws_repo, wf_repo, ignore=shutil.ignore_patterns("*.lock"))
@@ -448,6 +432,13 @@ class _SharedCiScopeFixtures:
             self._check_workflow_base_sha = git(wf_repo, "rev-parse", "HEAD")
             self._check_workflow_text = workflow_text
         return self._check_workflow_template_repo, self._check_workflow_base_sha, self._check_workflow_text
+
+    def get_check_workflow_pr_shas(self) -> dict[str, str]:
+        self._ensure_pid()
+        if self._check_workflow_pr_shas is None:
+            wf_repo, base_sha, workflow_text = self.get_check_workflow_template_repo()
+            self._check_workflow_pr_shas = build_check_workflow_pr_shas(wf_repo, base_sha, workflow_text, git)
+        return self._check_workflow_pr_shas
 
     def get_workspace_docs_template_repo(self) -> tuple[Path, str, str]:
         self._ensure_pid()
@@ -703,6 +694,10 @@ class CiScopeTestBase(unittest.TestCase):
 
     def get_tracked_non_crate_check_scopes(self) -> dict[str, dict[str, str]]:
         return _SHARED_FIXTURES.get_tracked_non_crate_check_scopes()
+
+    def get_check_workflow_shared_repo(self) -> tuple[Path, str, dict[str, str]]:
+        repo, base_sha, _ = _SHARED_FIXTURES.get_check_workflow_template_repo()
+        return repo, base_sha, _SHARED_FIXTURES.get_check_workflow_pr_shas()
 
     def init_check_workflow_workspace_repo(self) -> tuple[Path, str, str]:
         template_repo, base_sha, workflow_text = _SHARED_FIXTURES.get_check_workflow_template_repo()

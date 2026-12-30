@@ -5,8 +5,8 @@ const file = name => new URL(name, import.meta.url);
 const read = name => readFileSync(file(name), 'utf8');
 const origin = 'https://ordinality.dev';
 const repo = 'https://github.com/Ordinality-Labs/ordinality';
-const docs = 'https://ordinality-labs.github.io/ordinality';
-const walkthrough = 'https://ordinality-labs.github.io/ordinality/prototypes/';
+const docs = 'https://github.com/Ordinality-Labs/ordinality/blob/main/docs';
+const walkthrough = '/workbench/';
 const navItems = [
   ['/how-it-works/', 'How it works'],
   ['/try/', 'Try it'],
@@ -21,7 +21,7 @@ const pages = [
   ['/try/', 'try', "Try Ordinality | Prebuilt binaries, Homebrew, container and source build",
     "Try Ordinality 0.1.0 early developer preview on macOS, Linux, or Windows via prebuilt binaries, Homebrew, installer scripts, the GHCR container, or a source build with Git-colocated ord init."],
   ['/docs/', 'docs', "Ordinality documentation | Guides, Git colocation, proofs and tools",
-    "Browse the hosted searchable docs and interactive browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft file format specifications."],
+    "Browse the repository documentation and built-in browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft file format specifications."],
   ['/status/', 'status', "Project status | Ordinality",
     "Ordinality 0.1.0 early developer preview status on macOS, Linux, and Windows, covering Git colocation, ord-tui, editors/vscode, docs/prototypes/, and draft format and compliance limitations."]
 ];
@@ -35,12 +35,31 @@ function renderPage(path, id, title, description) {
   const nav = navItems.map(([href, label]) =>
     `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
   const bodyClass = id === '404' ? 'not-found' : id;
+  const seoHead = id === '404'
+    ? '<meta name="robots" content="noindex">'
+    : [
+        `<link rel="canonical" href="${origin}${path}">`,
+        '<meta property="og:type" content="website">',
+        '<meta property="og:site_name" content="Ordinality">',
+        `<meta property="og:url" content="${origin}${path}">`,
+        `<meta property="og:title" content="${title}">`,
+        `<meta property="og:description" content="${description}">`,
+        `<meta property="og:image" content="${origin}/assets/social.jpg">`,
+        '<meta property="og:image:width" content="1200">',
+        '<meta property="og:image:height" content="630">',
+        '<meta property="og:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
+        '<meta name="twitter:card" content="summary_large_image">',
+        `<meta name="twitter:title" content="${title}">`,
+        `<meta name="twitter:description" content="${description}">`,
+        `<meta name="twitter:image" content="${origin}/assets/social.jpg">`,
+        '<meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">'
+      ].join('\n  ');
   const mainHtml = read(`${id}.html`)
     .replaceAll('{{repo}}', repo)
     .replaceAll('{{docs}}', docs)
     .replaceAll('{{walkthrough}}', walkthrough);
   const parts = { id: bodyClass, nav, title, description, path, origin, repo, docs, walkthrough,
-    main: mainHtml };
+    seoHead, main: mainHtml };
   return layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]);
 }
 for (const [path, id, title, description] of pages) {
@@ -63,7 +82,7 @@ add('/assets/site.js', 'text/javascript', read('site.js'));
 add('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'));
 add('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')));
 
-// Package runtime workbench HTML, CSS, and JS assets under /workbench/, excluding Python scripts and docs.
+// Package runtime workbench index.html, CSS, and JS assets under /workbench/, excluding legacy HTML stubs, Python scripts, and docs.
 const protoDir = new URL('../docs/prototypes/', import.meta.url);
 const mimeByExt = {
   '.html': 'text/html',
@@ -72,14 +91,14 @@ const mimeByExt = {
 };
 const protoFiles = existsSync(protoDir)
   ? readdirSync(protoDir)
-      .filter(name => /\.(html|css|js)$/.test(name))
+      .filter(name => name === 'index.html' || /\.(css|js)$/.test(name))
       .sort()
   : [];
 for (const name of protoFiles) {
   const ext = name.slice(name.lastIndexOf('.'));
   const mime = mimeByExt[ext];
   let content = readFileSync(new URL(name, protoDir), 'utf8');
-  if (ext === '.html') {
+  if (name === 'index.html') {
     if (!content.includes('rel="icon"') && content.includes('</title>')) {
       content = content.replace(
         '</title>',
@@ -88,26 +107,11 @@ for (const name of protoFiles) {
     }
     content = content
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
-      .replaceAll('href="TryIt.html"', 'href="/try/"');
-    if (name === 'index.html') {
-      content = content.replace(
+      .replaceAll('href="TryIt.html"', 'href="/try/"')
+      .replace(
         '<a href="/how-it-works/">How It Works</a>\n            <a href="/try/">Try It</a>',
         '<a href="/">Home</a>\n            <a href="/how-it-works/">How It Works</a>\n            <a href="/try/">Try It</a>\n            <a href="/docs/">Docs</a>\n            <a href="/status/">Status</a>'
       );
-    } else if (name === 'HowItWorks.html' || name === 'TryIt.html') {
-      content = content
-        .replaceAll('<a href="index.html#working-copy">Home</a>', '<a href="/">Home</a>')
-        .replace(
-          /(<nav aria-label="Mobile Navigation">[\s\S]*?<a href="\/try\/"[^>]*>Try It<\/a>)/,
-          '$1\n        <a href="/docs/">Docs</a>\n        <a href="/status/">Status</a>'
-        )
-        .replace(
-          /(<nav aria-label="Footer Navigation" class="ord-footer-nav">[\s\S]*?<a href="\/try\/">Try It<\/a>)/,
-          '$1\n        <a href="/docs/">Docs</a>\n        <a href="/status/">Status</a>'
-        );
-    }
-  }
-  if (name === 'index.html') {
     add('/workbench/', mime, content);
   } else {
     add(`/workbench/${name}`, mime, content);
