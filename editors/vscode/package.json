@@ -393,6 +393,16 @@
           "group": "navigation@3"
         },
         {
+          "command": "ordinality.undo",
+          "when": "scmProvider == ordinality",
+          "group": "navigation@4"
+        },
+        {
+          "command": "ordinality.redo",
+          "when": "scmProvider == ordinality",
+          "group": "navigation@5"
+        },
+        {
           "command": "ordinality.branch",
           "when": "scmProvider == ordinality",
           "group": "1_branches@1"
@@ -411,16 +421,6 @@
           "command": "ordinality.rebase",
           "when": "scmProvider == ordinality",
           "group": "2_history@2"
-        },
-        {
-          "command": "ordinality.undo",
-          "when": "scmProvider == ordinality",
-          "group": "2_history@3"
-        },
-        {
-          "command": "ordinality.redo",
-          "when": "scmProvider == ordinality",
-          "group": "2_history@4"
         },
         {
           "command": "ordinality.stash",
