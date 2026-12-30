@@ -226,8 +226,8 @@
         "path": "crates/pqvcs-evidence-gate-adapter/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 620,
-        "sha384": "sha384:716d220bf35ec3848d83bdbcb4ef8bfa06a129c9b78ade4c23c154825ff592de3e16531e3389b22da47a51071d83014c",
+        "bytes": 640,
+        "sha384": "sha384:294d317b96cc4489e6230336875c88218cd5ad13e0460a1de34f1804da1c818678ac1800fccd6396bdd8fc48f656c613",
         "notes": "integrator-owned manifest for pqvcs-evidence-gate-adapter"
       },
       {

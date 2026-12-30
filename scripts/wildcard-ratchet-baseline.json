@@ -143,7 +143,6 @@
     "crates/pqvcs-evidence-gate-adapter/src/lib.rs": 1,
     "crates/pqvcs-evidence-gate-adapter/src/m5_handoff/tests.rs": 1,
     "crates/pqvcs-evidence-gate-adapter/src/public_release.rs": 1,
-    "crates/pqvcs-evidence-gate-adapter/src/strict_json.rs": 1,
     "crates/pqvcs-feature-qualification-adapter/src/tests.rs": 1,
     "crates/pqvcs-feature-qualification-adapter/src/weighted_partition/tests.rs": 1,
     "crates/pqvcs-hosted-client/src/hosted_transport.rs": 1,
