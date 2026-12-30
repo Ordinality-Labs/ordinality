@@ -560,32 +560,32 @@ class StitchLoopSyncTest(unittest.TestCase):
             self.assertIn("[REDACTED]", combined)
 
     def test_pulumi_esc_dev_env_satisfies_dry_run_required_env(self) -> None:
-        esc_path = ROOT / "infra" / "pulumi" / "esc" / "ordinality-dev.yaml"
-        self.assertTrue(esc_path.is_file(), "missing infra/pulumi/esc/ordinality-dev.yaml")
-        env_vars: dict[str, str] = {}
-        in_env_vars = False
-        for line in esc_path.read_text(encoding="utf-8").splitlines():
-            if line.strip() == "environmentVariables:":
-                in_env_vars = True
-                continue
-            if in_env_vars:
-                if line and not line.startswith("    "):
+        def _parse_esc_env(path: Path) -> dict[str, str]:
+            parsed, in_env = {}, False
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if line.strip() == "environmentVariables:":
+                    in_env = True
+                elif in_env and line and not line.startswith("    "):
                     break
-                stripped = line.strip()
-                if not stripped or stripped.startswith("#") or ":" not in stripped:
-                    continue
-                key, raw_val = stripped.split(":", 1)
-                env_vars[key.strip()] = raw_val.strip().strip('"').strip("'")
-
-        self.assertTrue(env_vars.get("SPANNERCG_API_URL"), "ordinality-dev.yaml must define SPANNERCG_API_URL")
-        self.assertTrue(env_vars.get("STITCH_API_URL"), "ordinality-dev.yaml must define STITCH_API_URL")
-        with self.assertRaisesRegex(SYNC.SyncError, "placeholder"):
-            SYNC.validate_required_env(env_vars, dry_run=True, using_spannercg_file=False)
+                elif in_env and (s := line.strip()) and not s.startswith("#") and ":" in s:
+                    k, v = s.split(":", 1)
+                    parsed[k.strip()] = v.strip().strip('"').strip("'")
+            return parsed
+        esc_dir = ROOT / "infra" / "pulumi" / "esc"
+        env_vars = _parse_esc_env(esc_dir / "ordinality-dev.yaml")
+        self.assertFalse({"STITCH_API_KEY", "STITCH_API_URL", "SPANNERCG_API_URL"} & env_vars.keys())
+        expected = ("ordinality-spannercg", "spannercg-free", "Ordinality-Labs/ordinality")
+        cli_cfg = SYNC.validate_required_env(env_vars, dry_run=True, using_spannercg_file=True)
         live_env = {**env_vars, "SPANNERCG_API_URL": "https://spannercg.ordinality.test/v1/status", "SPANNERCG_ACCESS_TOKEN": "test-token"}
-        config = SYNC.validate_required_env(live_env, dry_run=True, using_spannercg_file=False)
-        self.assertEqual((config["SPANNERCG_PROJECT"], config["SPANNERCG_INSTANCE"], config["SPANNERCG_REPO_ID"]), ("ordinality-spannercg", "spannercg-free", "Ordinality-Labs/ordinality"))
+        cfg = SYNC.validate_required_env(live_env, dry_run=True, using_spannercg_file=False)
+        for c in (cli_cfg, cfg):
+            self.assertEqual((c["SPANNERCG_PROJECT"], c["SPANNERCG_INSTANCE"], c["SPANNERCG_REPO_ID"]), expected)
+        example_vars = _parse_esc_env(esc_dir / "ordinality-dev.example.yaml")
+        self.assertTrue(example_vars.get("SPANNERCG_API_URL") and example_vars.get("STITCH_API_URL"))
+        with self.assertRaisesRegex(SYNC.SyncError, "placeholder"):
+            SYNC.validate_required_env(example_vars, dry_run=True, using_spannercg_file=False)
         with self.assertRaisesRegex(SYNC.SyncError, "STITCH_API_URL.*placeholder"):
-            SYNC.validate_required_env({**live_env, "STITCH_API_KEY": "real-key"}, dry_run=False, using_spannercg_file=False)
+            SYNC.validate_required_env({**live_env, "STITCH_API_KEY": "real-key", "STITCH_API_URL": example_vars["STITCH_API_URL"]}, dry_run=False, using_spannercg_file=False)
 
     def test_run_sync_overlaps_spannercg_fetch_and_local_build_then_merges(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

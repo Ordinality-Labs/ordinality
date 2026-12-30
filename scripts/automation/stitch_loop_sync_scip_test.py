@@ -215,28 +215,15 @@ class StitchLoopSyncScipTest(unittest.TestCase):
         assert script_lines, "failed to extract Check SpannerCG WIF credentials bash script"
         return "\n".join(script_lines) + "\n"
 
-    def test_scip_index_workflow_gate_requires_index_sa_and_skips_cleanly_on_push(self) -> None:
+    def test_scip_index_workflow_gate_requires_index_sa_and_fails_closed_on_push(self) -> None:
         if os.name == "nt":
             self.skipTest("bash workflow gate execution test is POSIX-only")
         gate_script = self._extract_scip_gate_bash_script()
         cases = (
             (
-                "push_missing_index_sa_skips_cleanly",
+                "push_missing_index_sa_fails_closed",
                 {
                     "EVENT_NAME": "push",
-                    "ENFORCE_PUSH": "",
-                    "HAS_WIF_PROVIDER": "true",
-                    "HAS_WIF_INDEX_SA": "false",
-                },
-                0,
-                "enabled=false",
-                ("GCP_WIF_INDEX_SERVICE_ACCOUNT",),
-            ),
-            (
-                "push_enforced_missing_index_sa_fails_closed",
-                {
-                    "EVENT_NAME": "push",
-                    "ENFORCE_PUSH": "true",
                     "HAS_WIF_PROVIDER": "true",
                     "HAS_WIF_INDEX_SA": "false",
                 },
@@ -245,10 +232,20 @@ class StitchLoopSyncScipTest(unittest.TestCase):
                 ("GCP_WIF_INDEX_SERVICE_ACCOUNT",),
             ),
             (
+                "push_missing_provider_fails_closed",
+                {
+                    "EVENT_NAME": "push",
+                    "HAS_WIF_PROVIDER": "false",
+                    "HAS_WIF_INDEX_SA": "true",
+                },
+                1,
+                "enabled=false",
+                ("GCP_WIF_PROVIDER",),
+            ),
+            (
                 "schedule_missing_index_sa_fails_closed",
                 {
                     "EVENT_NAME": "schedule",
-                    "ENFORCE_PUSH": "",
                     "HAS_WIF_PROVIDER": "true",
                     "HAS_WIF_INDEX_SA": "false",
                 },
@@ -260,7 +257,6 @@ class StitchLoopSyncScipTest(unittest.TestCase):
                 "workflow_dispatch_missing_both_fails_closed",
                 {
                     "EVENT_NAME": "workflow_dispatch",
-                    "ENFORCE_PUSH": "",
                     "HAS_WIF_PROVIDER": "false",
                     "HAS_WIF_INDEX_SA": "false",
                 },
@@ -272,7 +268,6 @@ class StitchLoopSyncScipTest(unittest.TestCase):
                 "push_with_provider_and_index_sa_enables_publish",
                 {
                     "EVENT_NAME": "push",
-                    "ENFORCE_PUSH": "",
                     "HAS_WIF_PROVIDER": "true",
                     "HAS_WIF_INDEX_SA": "true",
                 },
@@ -307,3 +302,6 @@ class StitchLoopSyncScipTest(unittest.TestCase):
                 for missing_var in expected_missing:
                     self.assertIn(missing_var, summary_text, f"{label}: {summary_text}")
                     self.assertIn(missing_var, proc.stdout, f"{label}: {proc.stdout}")
+                if expected_rc != 0:
+                    self.assertIn("::error::", proc.stdout, f"{label}: {proc.stdout}")
+                    self.assertIn("infra/pulumi/README.md", summary_text, f"{label}: {summary_text}")
