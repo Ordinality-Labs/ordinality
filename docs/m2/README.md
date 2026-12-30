@@ -524,7 +524,7 @@ ord: nothing to redo
 
 Like `ord undo`, `ord redo` never deletes operations, revisions, or objects; it records a new signed undo operation targeting the undone step and clears its undo marks.
 
-### `ord agent [--profile <name>] [--name <name>] [--hours <h> | --ttl <duration>] [--timeout <duration>] [--on-scope-violation <revert|keep|prompt>] [--scope <glob>]... [--deny-path <glob>]... [-m <text>] [--no-default-deny] [--allow-expired-exit] -- <command>...`
+### `ord agent [--profile <name>] [--name <name>] [--hours <h> | --ttl <duration>] [--timeout <duration>] [--on-scope-violation <revert|keep|prompt>] [--scope <glob>]... [--deny-path <glob>]... [-m <text>] [--no-default-deny] [--allow-expired-exit] [--isolated] [--workspace <name>] [--base <rev>] -- <command>...`
 
 Runs one command, normally a coding agent, under a key made for that one run.
 
@@ -541,6 +541,9 @@ Flags and defaults:
 - `-m <text>` / `--message <text>`: optional human-readable description or task label for this agent run (1 to 4096 UTF-8 bytes).
 - `--no-default-deny`: clear inherited preference and profile deny paths for this run only.
 - `--allow-expired-exit`: preserve the child process exit status even if the delegation expires before the run closes.
+- `--isolated`: provision an ephemeral managed secondary workspace under `.ord/agent-workspaces/<name>` (and a linked Git worktree when colocated), run the child command inside it, and leave the caller's working copy untouched (rolling back the workspace if child launch fails).
+- `--workspace <name>`: custom name for the isolated workspace (requires `--isolated`; defaults to `agent-<run_prefix>`).
+- `--base <rev>`: base revision revset for the isolated workspace (requires `--isolated`; defaults to `@`).
 
 Example:
 
@@ -591,7 +594,7 @@ In addition to running a child command, `ord agent` provides eleven subcommands 
 - `ord agent checkpoint <name> [-m | --message <text>] [--json]` / `ord agent checkpoint list [--json]`: inside an active agent run, saves a named local checkpoint under `.ord/runs/<run_id>/checkpoints` referencing a standard snapshot (or the current run operation when clean) without creating saved revisions in the DAG. Use `list` (optionally with `--run` for another run) to inspect recorded checkpoints.
 - `ord agent rollback (<name> | --to-start) [--run <prefix>] [-n | --dry-run] [-f | --force] [--json]`: restores the working copy to a named checkpoint or to the run's `run start` state by appending a forward operation-restore record. Pass `--dry-run` to preview the file diff without mutating disk or operation-log state.
 - `ord agent compare <Run_ID prefix> <Run_ID prefix>... [--stat] [--patch] [--path <path>...] [--json]`: compares two or more recorded agent runs side by side under a shared read lock without modifying `.ord/` or the working copy. Resolves each run's actual workspace working-copy tree, reports status, exit codes, timeout state, duration, checkpoints, base-view alignment, diffstats, and file overlap (shared vs. unique paths), and emits deterministic `ordinality.cli.v1` JSON when `--json` is passed.
-- `ord agent promote <Run_ID prefix> [--save] [-m | --message <text>] [--discard <Run_ID prefix>...] [-n | --dry-run] [-f | --force] [--json]`: applies a finished winning agent run's output tree to the current workspace with a forward Device-signed `OP_RESTORE` transaction (optionally recording a Device-signed `SAVE` revision when `--save` or `-m`/`--message` is supplied, and marking losing runs discarded in local `.ord/runs/<run_id>/metadata` via `--discard` without mutating signed history or deleting secondary workspaces). Pass `-n`/`--dry-run` to preview writes, removals, and discard targets without acquiring a write lock or modifying `.ord/`.
+- `ord agent promote <Run_ID prefix> [--save] [-m | --message <text>] [--discard <Run_ID prefix>...] [--keep-workspaces] [-n | --dry-run] [-f | --force] [--json]`: applies a finished winning agent run's output tree to the current workspace with a forward Device-signed `OP_RESTORE` transaction (optionally recording a Device-signed `SAVE` revision when `--save` or `-m`/`--message` is supplied, and marking losing runs discarded in local `.ord/runs/<run_id>/metadata` via `--discard` without mutating signed history). After promotion succeeds, automatically removes ephemeral workspaces created by `ord agent --isolated` for the promoted and `--discard` runs unless `--keep-workspaces` is passed; user-managed workspaces created with `ord workspace add` are never deleted. Pass `-n`/`--dry-run` to preview writes, removals, discard targets, and ephemeral workspace cleanups without acquiring a write lock or modifying `.ord/`.
 
 ### Ctrl-C and the run closed case
 

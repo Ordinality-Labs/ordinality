@@ -2,15 +2,15 @@
 //! native multi-workspace management and linked Git worktree colocation.
 
 use std::fmt::Write as _;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 use pqvcs_cli_core::workspace_registry;
+use pqvcs_cli_engine::commands::workspace::{create_workspace, CreateWorkspaceOptions};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
+use pqvcs_kernel::history::{Change, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -20,14 +20,9 @@ use super::save::print_snapshot_warnings;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::git::binary::Git;
-use crate::git::colocate;
-use crate::git::mapping;
-use crate::helpers::remove_dir_tree_no_follow;
 use crate::json::{self, Json};
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
-use crate::revset;
 use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
 use crate::wc::checkout;
 
@@ -133,149 +128,30 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
     print_snapshot_warnings(ctx, &report);
 
-    let view_id = idx
-        .current_view()
-        .cloned()
-        .ok_or(KernelError::InvalidParams(
-            "workspace add requires the init operation first",
-        ))?;
-    let view = load_view(&repo, &view_id)?;
-    if view.workspace(name.as_bytes()).is_some() {
-        return Err(CliError::Workspace(format!(
-            "workspace '{name}' already exists"
-        )));
-    }
-    if ws_root.join(".ord").exists() {
-        return Err(CliError::Workspace(format!(
-            "target path '{}' already contains a .ord directory",
-            ws_root.display()
-        )));
-    }
-
-    let (new_parents, new_tree) = match args.revision.as_deref() {
-        Some(rev_expr) => {
-            let base_rev = revset::resolve(&repo, &idx, rev_expr)?;
-            let base_change = load_change(&repo, &base_rev)?;
-            (vec![base_rev], base_change.tree)
-        }
-        None => {
-            let active_wc = repo.workspace_working_copy(&view)?;
-            let active_change = load_change(&repo, active_wc)?;
-            match active_change.parents.first() {
-                Some(parent_rev) => {
-                    let parent_change = load_change(&repo, parent_rev)?;
-                    (vec![parent_rev.clone()], parent_change.tree)
-                }
-                None => (Vec::new(), active_change.tree),
-            }
-        }
-    };
-
-    let empty_tree = ObjectId::of_encoded(repo.config().hash, &Tree::empty().encode()?);
-    let now = SystemClock.now();
-    let new_change = Change {
-        id: ChangeId::random()?,
-        parents: new_parents.clone(),
-        predecessors: Vec::new(),
-        tree: new_tree.clone(),
-        description: Vec::new(),
-        time: now,
-    };
-    let new_rev = repo.store().put(&new_change.encode()?)?;
-    let next_view = view.with_workspace_revision(name.as_bytes(), new_rev.clone())?;
-
-    let colocated = super::has_colocated_git(&repo);
-    let mut created_dir = false;
-    let mut created_git_worktree = false;
-    let mut initialized_ord = false;
-
-    let setup_result: Result<bool, CliError> = (|| {
-        let mut attached_or_created_git_wt = false;
-        if colocated {
-            let primary_git = colocate::resolve_git_dirs(repo.root())?;
-            if ws_root.join(".git").exists() {
-                let ws_git = colocate::resolve_git_dirs(&ws_root)?;
-                let primary_common =
-                    fs::canonicalize(&primary_git.common_dir).unwrap_or(primary_git.common_dir);
-                let ws_common = fs::canonicalize(&ws_git.common_dir).unwrap_or(ws_git.common_dir);
-                if !ws_git.is_linked_worktree || ws_common != primary_common {
-                    return Err(CliError::Workspace(format!(
-                        "target '{}' has a .git entry that is not a linked Git worktree of this repository",
-                        ws_root.display()
-                    )));
-                }
-                colocate::add_exclude_for_root(&ws_root)?;
-                attached_or_created_git_wt = true;
-            } else {
-                let commit_hex = resolve_git_commit_for_worktree(&repo, &idx, new_parents.first())?;
-                run_git_worktree_add(repo.root(), &ws_root, &commit_hex)?;
-                created_git_worktree = true;
-                colocate::add_exclude_for_root(&ws_root)?;
-                attached_or_created_git_wt = true;
-            }
-        } else if !ws_root.exists() {
-            fs::create_dir_all(&ws_root).map_err(|source| CliError::Io {
-                path: ws_root.clone(),
-                source,
-            })?;
-            created_dir = true;
-        } else if !ws_root.is_dir() {
-            return Err(CliError::Workspace(format!(
-                "target path '{}' exists and is not a directory",
-                ws_root.display()
-            )));
-        }
-
-        Repo::init_secondary_workspace(&ws_root, &name, repo.dir(), &new_rev)?;
-        initialized_ord = true;
-        workspace_registry::write_workspace_root(repo.dir(), &name, &ws_root)?;
-
-        if !attached_or_created_git_wt && new_tree != empty_tree {
-            let ws_repo = Repo::open(&ws_root, LockMode::Write)?;
-            checkout::begin(&ws_repo, &empty_tree, &new_tree)?;
-            checkout::checkout(&ws_repo, &mut idx, &signer, &empty_tree, &new_tree)?;
-            ws_repo.write_wc_rev(&new_rev)?;
-        }
-        Ok(attached_or_created_git_wt)
-    })();
-
-    let git_worktree = match setup_result {
-        Ok(wt) => wt,
-        Err(err) => {
-            if initialized_ord {
-                let _ = workspace_registry::remove_workspace_root(repo.dir(), &name);
-                let _ = remove_dir_tree_no_follow(&ws_root.join(".ord"));
-            }
-            if created_git_worktree {
-                let _ = run_git_worktree_remove(repo.root(), &ws_root);
-            } else if created_dir {
-                let _ = remove_dir_tree_no_follow(&ws_root);
-            }
-            return Err(err);
-        }
-    };
-
-    let op = record(
+    let created = create_workspace(
         &repo,
         &mut idx,
-        signer.resolve()?,
-        op_type::WORKSPACE,
-        &next_view,
-        std::slice::from_ref(&new_rev),
-        None,
+        &signer,
+        &CreateWorkspaceOptions {
+            name: &name,
+            root: &ws_root,
+            revision: args.revision.as_deref(),
+        },
     )?;
 
-    let change_id = new_change.id.render();
+    let change_id = created.change_id;
+    let new_rev = created.revision;
+    let op = created.op;
     let rev_hex = hex::encode(new_rev.digest());
     let output = if ctx.is_json() {
         json::success(
             "workspace add",
             Json::Object(vec![
-                ("name", Json::text(name)),
-                ("path", Json::text(ws_root.display().to_string())),
+                ("name", Json::text(created.name)),
+                ("path", Json::text(created.root.display().to_string())),
                 ("change_id", Json::text(change_id)),
                 ("revision", Json::text(format_object_id(&new_rev))),
-                ("git_worktree", Json::Bool(git_worktree)),
+                ("git_worktree", Json::Bool(created.git_worktree)),
                 ("operation", Json::text(format_object_id(&op))),
             ]),
         )
@@ -284,8 +160,8 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
         format!(
             "{} workspace {} at {} ({} {})\n",
             style.ok("added"),
-            style.branch_badge(&escape(name.as_bytes())),
-            style.path(&escape(ws_root.as_os_str().as_encoded_bytes())),
+            style.branch_badge(&escape(created.name.as_bytes())),
+            style.path(&escape(created.root.as_os_str().as_encoded_bytes())),
             style.format_unique_prefix(
                 prefix(&change_id, CHANGE_PREFIX),
                 MIN_UNIQUE_PREFIX,
@@ -568,61 +444,6 @@ fn update_stale(_args: &WorkspaceUpdateStaleArgs, ctx: &RunContext) -> Result<()
     } else {
         ctx.print_human(&output)
     }
-}
-
-fn resolve_git_commit_for_worktree(
-    repo: &Repo,
-    idx: &crate::ops::OpIndex,
-    base_rev: Option<&ObjectId>,
-) -> Result<String, CliError> {
-    if let Some(rev) = base_rev {
-        let mapping = mapping::load(repo, idx)?;
-        if let Some(git_id) = mapping.git_for_revision(rev) {
-            return Ok(hex::encode(git_id.bytes()));
-        }
-    }
-    let git = Git::find(repo.root()).map_err(|unavail| {
-        CliError::Workspace(format!(
-            "cannot create a linked Git worktree: {}",
-            unavail.0
-        ))
-    })?;
-    let hex = git.rev_parse_head().map_err(|_| {
-        CliError::Workspace(
-            "cannot create a linked Git worktree before the first Git commit; run `ord save` first"
-                .to_owned(),
-        )
-    })?;
-    if hex.is_empty() {
-        return Err(CliError::Workspace(
-            "git rev-parse HEAD returned an empty commit ID".to_owned(),
-        ));
-    }
-    Ok(hex)
-}
-
-fn run_git_worktree_add(
-    primary_root: &Path,
-    ws_root: &Path,
-    commit_hex: &str,
-) -> Result<(), CliError> {
-    let git = Git::find(primary_root).map_err(|unavail| {
-        CliError::Workspace(format!("git worktree add failed: {}", unavail.0))
-    })?;
-    git.worktree_add(ws_root, commit_hex)
-        .map_err(|err| match err {
-            CliError::Git { stderr, .. } => {
-                CliError::Workspace(format!("git worktree add failed: {}", stderr.trim()))
-            }
-            other => other,
-        })
-}
-
-fn run_git_worktree_remove(primary_root: &Path, ws_root: &Path) -> Result<(), CliError> {
-    if let Ok(git) = Git::find(primary_root) {
-        let _ = git.worktree_remove(ws_root);
-    }
-    Ok(())
 }
 
 fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {
