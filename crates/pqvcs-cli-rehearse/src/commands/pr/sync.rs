@@ -34,7 +34,7 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::provenance::{refresh_pr_body, BodyRefreshResult, ProvenanceRenderer};
+use super::provenance::{refresh_pr_body, ProvenanceRenderer};
 pub(super) use super::stack::select_best_pr;
 use super::stack::{collect_ordered_stack, compute_sync_plan, StackLink, SyncBranchPlan};
 mod git;
@@ -145,7 +145,7 @@ pub(super) fn sync(
         OsStr::new(trunk.as_str()),
     ];
     let _ = git.run(&fetch_args, b"")?;
-    let warnings: Vec<String> = fast_forward_local_trunk(&git, &remote, &trunk)
+    let mut warnings: Vec<String> = fast_forward_local_trunk(&git, &remote, &trunk)
         .into_iter()
         .collect();
 
@@ -281,12 +281,7 @@ pub(super) fn sync(
             .get(&item.head_ref)
             .and_then(|s| s.body.as_deref());
 
-        let BodyRefreshResult {
-            updated_body,
-            stack_updated,
-            proof_digest,
-            provenance_updated,
-        } = refresh_pr_body(
+        let refresh = refresh_pr_body(
             current_body,
             &surviving_links,
             &repo_root,
@@ -297,8 +292,14 @@ pub(super) fn sync(
             args.refresh_provenance,
             &mut provenance_renderer,
         )?;
-
-        if base_changed || updated_body.is_some() {
+        if base_changed || refresh.updated_body.is_some() {
+            if !adapter.capabilities().edit {
+                warnings.push(format!(
+                    "skipped updating {} #{number} ({}): pr edit is not supported by the {} adapter",
+                    target.kind.short_label(), item.head_ref, target.kind.as_str()
+                ));
+                continue;
+            }
             if base_changed {
                 retargeted.push(RetargetOutcome {
                     number,
@@ -306,20 +307,20 @@ pub(super) fn sync(
                     base_ref: item.new_base_ref.clone(),
                 });
             }
-            if updated_body.is_some() {
+            if refresh.updated_body.is_some() {
                 refreshed.push(RefreshOutcome {
                     number,
                     head_ref: item.head_ref.clone(),
                     base_ref: item.new_base_ref.clone(),
-                    stack_updated,
-                    proof_digest,
-                    provenance_updated,
+                    stack_updated: refresh.stack_updated,
+                    proof_digest: refresh.proof_digest,
+                    provenance_updated: refresh.provenance_updated,
                 });
             }
             pending_edits.push(EditChangeRequest {
                 number,
                 base_ref: base_changed.then(|| item.new_base_ref.clone()),
-                body: updated_body,
+                body: refresh.updated_body,
                 ..EditChangeRequest::default()
             });
         }
@@ -333,16 +334,12 @@ pub(super) fn sync(
             detail_parts.push(format!("push to {remote}: {}", branches_to_push.join(", ")));
         }
         if !pending_edits.is_empty() {
-            let pr_nums = pending_edits
+            let pr_nums: Vec<String> = pending_edits
                 .iter()
-                .map(|req| format!("#{}", req.number))
-                .collect::<Vec<_>>()
-                .join(", ");
-            detail_parts.push(format!(
-                "edit {} {pr_nums} in {}",
-                target.kind.short_label(),
-                target.repo_arg()
-            ));
+                .map(|r| format!("#{}", r.number))
+                .collect();
+            let (label, repo) = (target.kind.short_label(), target.repo_arg());
+            detail_parts.push(format!("edit {label} {} in {repo}", pr_nums.join(", ")));
         }
         let summary = detail_parts.join("; ");
         let approval = ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr sync", &summary)?;
