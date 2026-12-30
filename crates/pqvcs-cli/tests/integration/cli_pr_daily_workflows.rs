@@ -172,7 +172,10 @@ fi
                 "1",
                 "--required",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[
+                ("ORD_GH", Some(gh.as_os_str())),
+                ("ORD_TEST_PR_WATCH_INTERVAL_MS", Some(OsStr::new("10"))),
+            ],
         );
         assert!(ok.status.success(), "{ok:?}");
         assert!(read_log(&log_file).contains("--required"));

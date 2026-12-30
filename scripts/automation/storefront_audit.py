@@ -902,7 +902,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     drift.extend(find_contact_email_mx_drift())
-    drift.extend(site_audit.find_site_drift())
+    drift.extend(site_audit.find_site_drift(check_live=True))
 
     branch_summary_path: Path | None = None
     if args.branch_report_dir is not None and (

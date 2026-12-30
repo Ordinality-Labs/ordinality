@@ -177,7 +177,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
                     full_page=False,
                 )
 
-            page.locator("#command-palette-input").fill("ord log --actor agent")
+            page.locator("#command-palette-input").fill("ord log --author agent")
             page.locator("#command-run-btn").click()
             assert page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
             assert page.locator('#view-action-log .filter-pill[data-filter="agent"]').evaluate(
@@ -189,12 +189,62 @@ def run_verification(screenshots_dir: Path | None) -> None:
             if page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')"):
                 page.locator("#close-cli-btn").click()
             entries_before = page.locator("#cli-log-entries .cli-entry").count()
-            page.locator("#command-palette-input").fill("ord proof verify")
+            page.locator("#command-palette-input").fill("ord proof verify .ord/proofs/pcc_5103f0a1.ocp --trust-anchors .ord/signers")
             page.locator("#command-run-btn").click()
             assert not page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
             assert "Proof OK" in (page.locator("#command-output-pre").text_content() or "")
             assert page.locator("#cli-log-entries .cli-entry").count() == entries_before + 1
             assert "ord proof verify" in (page.locator("#cli-log-entries").text_content() or "")
+
+            # 6. Shared command router parity on non-Working-Copy views (#action-log)
+            page.locator("#repo-selector").select_option("my-team/app-repo@main")
+            _navigate_to_view(page, "action-log")
+            if page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')"):
+                page.locator("#close-cli-btn").click()
+
+            # Invalid undo target from #command-palette-form on Action Log exits 1 and leaves #4091 untouched
+            page.locator("#command-palette-input").fill("ord undo --run nonexistent")
+            page.locator("#command-run-btn").click()
+            assert page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
+            latest = page.locator("#cli-log-entries .cli-entry").first
+            assert latest.evaluate("el => el.classList.contains('is-error')")
+            assert "exit 1" in (latest.locator(".cli-entry-status").text_content() or "")
+            assert "nonexistent" in (latest.locator(".cli-entry-out").text_content() or "")
+            assert "(Reverted)" not in (page.locator("#card-4091-badge").text_content() or "")
+
+            # Empty submission from #command-palette-form on Action Log exits 1 with usage hint (never runs ord status)
+            page.locator("#command-palette-input").fill("")
+            page.locator("#command-run-btn").click()
+            empty_latest = page.locator("#cli-log-entries .cli-entry").first
+            assert empty_latest.evaluate("el => el.classList.contains('is-error')")
+            assert "Usage: ord <" in (empty_latest.locator(".cli-entry-out").text_content() or "")
+            assert "colocated" not in (empty_latest.locator(".cli-entry-out").text_content() or "")
+
+            # Working Copy verbs ord diff and ord save from Action Log palette execute real Working Copy handlers
+            page.locator("#command-palette-input").fill("ord diff")
+            page.locator("#command-run-btn").click()
+            diff_latest = page.locator("#cli-log-entries .cli-entry").first
+            assert not diff_latest.evaluate("el => el.classList.contains('is-error')")
+            assert "diff --ord" in (diff_latest.locator(".cli-entry-out").text_content() or "")
+
+            page.locator("#command-palette-input").fill("ord save")
+            page.locator("#command-run-btn").click()
+            save_latest = page.locator("#cli-log-entries .cli-entry").first
+            assert not save_latest.evaluate("el => el.classList.contains('is-error')")
+            assert "Saved local snapshot" in (save_latest.locator(".cli-entry-out").text_content() or "")
+
+            # help exits 0; ord foo exits 1 with error badge
+            page.locator("#command-palette-input").fill("help")
+            page.locator("#command-run-btn").click()
+            help_latest = page.locator("#cli-log-entries .cli-entry").first
+            assert not help_latest.evaluate("el => el.classList.contains('is-error')")
+            assert "Supported ord commands:" in (help_latest.locator(".cli-entry-out").text_content() or "")
+
+            page.locator("#command-palette-input").fill("ord foo")
+            page.locator("#command-run-btn").click()
+            foo_latest = page.locator("#cli-log-entries .cli-entry").first
+            assert foo_latest.evaluate("el => el.classList.contains('is-error')")
+            assert 'Unknown command: "ord foo"' in (foo_latest.locator(".cli-entry-out").text_content() or "")
 
             browser.close()
 

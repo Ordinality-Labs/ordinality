@@ -202,7 +202,7 @@ Usage: pqvcs-sign [OPTIONS] [COMMAND]
 Commands:
   sign                Sign files: writes <file>.pqsig for each one
   verify              Verify files against Key_IDs the project publishes
-  inspect             Show what a .pqsig file says, without verifying anything
+  inspect             Show what a .pqsig or .pqbundle file says, without verifying anything
   key                 Show the Key_ID and profile this computer would sign with (creates a laptop key if missing outside CI)
   setup-ci            Create a CI signing key and save it as a GitHub Actions secret (or print it to stdout with --print-secret)
   keygen              Generate a new local or CI signing key and write it to a new file
@@ -226,7 +226,7 @@ pub(super) const TOP_LEVEL_LONG_HELP_PLAIN: &str = concat!(
     "Commands:\n",
     "  sign                Sign files: writes <file>.pqsig for each one\n",
     "  verify              Verify files against Key_IDs the project publishes\n",
-    "  inspect             Show what a .pqsig file says, without verifying anything\n",
+    "  inspect             Show what a .pqsig or .pqbundle file says, without verifying anything\n",
     "  key                 Show the Key_ID and profile this computer would sign with (creates a laptop key if missing outside CI)\n",
     "  setup-ci            Create a CI signing key and save it as a GitHub Actions secret (or print it to stdout with --print-secret)\n",
     "  keygen              Generate a new local or CI signing key and write it to a new file\n",
@@ -261,7 +261,7 @@ Signs release files and CI artifacts with post-quantum signatures, and verifies 
 \x1b[1m\x1b[4mCommands:\x1b[0m
   \x1b[1msign\x1b[0m                Sign files: writes <file>.pqsig for each one
   \x1b[1mverify\x1b[0m              Verify files against Key_IDs the project publishes
-  \x1b[1minspect\x1b[0m             Show what a .pqsig file says, without verifying anything
+  \x1b[1minspect\x1b[0m             Show what a .pqsig or .pqbundle file says, without verifying anything
   \x1b[1mkey\x1b[0m                 Show the Key_ID and profile this computer would sign with (creates a laptop key if missing outside CI)
   \x1b[1msetup-ci\x1b[0m            Create a CI signing key and save it as a GitHub Actions secret (or print it to stdout with --print-secret)
   \x1b[1mkeygen\x1b[0m              Generate a new local or CI signing key and write it to a new file
@@ -285,7 +285,7 @@ pub(super) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
     "\x1b[1m\x1b[4mCommands:\x1b[0m\n",
     "  \x1b[1msign\x1b[0m                Sign files: writes <file>.pqsig for each one\n",
     "  \x1b[1mverify\x1b[0m              Verify files against Key_IDs the project publishes\n",
-    "  \x1b[1minspect\x1b[0m             Show what a .pqsig file says, without verifying anything\n",
+    "  \x1b[1minspect\x1b[0m             Show what a .pqsig or .pqbundle file says, without verifying anything\n",
     "  \x1b[1mkey\x1b[0m                 Show the Key_ID and profile this computer would sign with (creates a laptop key if missing outside CI)\n",
     "  \x1b[1msetup-ci\x1b[0m            Create a CI signing key and save it as a GitHub Actions secret (or print it to stdout with --print-secret)\n",
     "  \x1b[1mkeygen\x1b[0m              Generate a new local or CI signing key and write it to a new file\n",
