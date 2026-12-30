@@ -290,6 +290,24 @@ def audit_html_dag_viewer(
         a11y_errors.append("log_export_html/assets.rs: .brand must set flex-wrap: wrap for 320px reflow")
     if "min(230px, 100%)" not in css_text:
         a11y_errors.append("log_export_html/assets.rs: .controls input must use width: min(230px, 100%) for 320px reflow")
+    if 'aria-label=\\"{conflict_count} {conflict_word}, filter conflicted revisions\\"' not in html_text:
+        a11y_errors.append("log_export_html.rs: #conflict-filter aria-label must start with visible conflict count text")
+    if 'aria-label=\\"Filter conflicted revisions (' in html_text:
+        a11y_errors.append("log_export_html.rs: #conflict-filter must not wrap visible text in parentheses at end of aria-label")
+    if '<h2 id=\\"detail-heading\\" tabindex=\\"-1\\">Revision Details</h2>' not in html_text:
+        a11y_errors.append('log_export_html.rs: detail panel heading must set id="detail-heading" tabindex="-1"')
+    if "detailBody.contains(document.activeElement)" not in js_text or "detailHeading.focus()" not in js_text:
+        a11y_errors.append("log_export_html/assets.rs: selectNode() must restore focus to #detail-heading when rebuilding focused #detail-body")
+    if "detailPanel.contains(target)" not in js_text or "shortcutGuide.contains(target)" not in js_text:
+        a11y_errors.append("log_export_html/assets.rs: ArrowDown/ArrowUp must return early inside #detail-panel and #shortcut-guide")
+    if "preventScroll: true" not in js_text or "el.addEventListener('focus'" not in js_text:
+        a11y_errors.append("log_export_html/assets.rs: stepSelection() must focus .dag-node with preventScroll and .dag-node must center on focus")
+    if 'id=\\"dag-status\\" class=\\"sr-only\\" role=\\"status\\" aria-live=\\"polite\\" aria-atomic=\\"true\\"' not in html_text:
+        a11y_errors.append("log_export_html.rs: missing #dag-status polite live region")
+    if ".sr-only" not in css_text or "function announceStatus(" not in js_text:
+        a11y_errors.append("log_export_html/assets.rs: missing .sr-only utility CSS or announceStatus() live-region helper")
+    if "A: 'Added', M: 'Modified', D: 'Deleted', C: 'Conflicted'" not in js_text or "vis.setAttribute('aria-hidden', 'true')" not in js_text:
+        a11y_errors.append("log_export_html/assets.rs: .file-status badges must map A/M/D/C to full words with aria-hidden letter and .sr-only text")
 
     cleaned_css = _CSS_COMMENT_RE.sub("", css_text)
     for selector_raw, body in re.findall(r"([^{}@]+)\{([^{}]*)\}", cleaned_css):
