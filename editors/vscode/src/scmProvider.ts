@@ -167,6 +167,7 @@ export class OrdinalityScmProvider
       this.changesGroup.resourceStates = [];
       this.conflictsGroup.resourceStates = [];
       this.sourceControl.count = 0;
+      this.sourceControl.statusBarCommands = [];
       this.onStatusUpdated?.(this.repoRoot, undefined);
       return;
     }
@@ -189,7 +190,7 @@ export class OrdinalityScmProvider
       const branchSuffix = status.git?.head?.branch
         ? ` (${status.git.head.branch})`
         : "";
-      this.sourceControl.statusBarCommands = [
+      const statusBarCommands: vscode.Command[] = [
         {
           command: "ordinality.switch",
           title: `$(git-commit) @ ${changeLabel}${branchSuffix}`,
@@ -203,6 +204,16 @@ export class OrdinalityScmProvider
           arguments: [this.repoRoot],
         },
       ];
+      if (status.conflicts.length > 0) {
+        const conflictCount = status.conflicts.length;
+        statusBarCommands.push({
+          command: "ordinality.resolveConflict",
+          title: `$(warning) ${conflictCount} ${conflictCount === 1 ? "Conflict" : "Conflicts"}`,
+          tooltip: `Ordinality: ${conflictCount} unresolved ${conflictCount === 1 ? "conflict" : "conflicts"} — click to resolve`,
+          arguments: [undefined, undefined, this.repoRoot],
+        });
+      }
+      this.sourceControl.statusBarCommands = statusBarCommands;
       this.onStatusUpdated?.(this.repoRoot, status);
     } catch {
       // Errors are surfaced via the Ordinality Status view and command notifications.

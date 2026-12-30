@@ -1,3 +1,5 @@
+import type * as vscode from "vscode";
+import { OrdClientError } from "./ordClient";
 import {
   DescribeData,
   DryRunWcChange,
@@ -229,4 +231,82 @@ export function formatDescribeAppliedMessage(described: DescribeData): string {
     return `Updated description for ${described.change_prefix} (rev ${described.revision_prefix}, ${conflictSummary}).`;
   }
   return `Updated description for ${described.change_prefix} (rev ${described.revision_prefix}).`;
+}
+
+export type MutationToastAction = "Undo" | "Redo" | "Show Conflicts";
+
+export interface MutationToastOptions {
+  repoRoot: string;
+  action?: "undo" | "redo";
+  hasConflicts?: boolean;
+  showError?: (err: unknown) => void;
+  vscodeApi?: Pick<typeof vscode, "window" | "commands">;
+}
+
+function defaultShowToastError(
+  api: Pick<typeof vscode, "window">,
+  err: unknown
+): void {
+  const message =
+    err instanceof OrdClientError
+      ? err.formatForUser()
+      : err instanceof Error
+        ? err.message
+        : String(err);
+  void api.window.showErrorMessage(message);
+}
+
+export function showMutationToast(
+  message: string,
+  options: MutationToastOptions
+): void {
+  const api =
+    options.vscodeApi ??
+    // Lazy require avoids loading the VS Code host module in pure unit tests.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    (require("vscode") as typeof vscode);
+  const buttons: MutationToastAction[] = [
+    options.action === "redo" ? "Redo" : "Undo",
+  ];
+  if (options.hasConflicts) {
+    buttons.push("Show Conflicts");
+  }
+  const onError = (err: unknown): void => {
+    if (options.showError) {
+      options.showError(err);
+    } else {
+      defaultShowToastError(api, err);
+    }
+  };
+  void Promise.resolve(
+    api.window.showInformationMessage(message, ...buttons)
+  ).then((selected) => {
+    if (selected === "Undo") {
+      return Promise.resolve()
+        .then(() =>
+          api.commands.executeCommand("ordinality.undo", options.repoRoot)
+        )
+        .catch(onError);
+    }
+    if (selected === "Redo") {
+      return Promise.resolve()
+        .then(() =>
+          api.commands.executeCommand("ordinality.redo", options.repoRoot)
+        )
+        .catch(onError);
+    }
+    if (selected === "Show Conflicts") {
+      return Promise.resolve()
+        .then(() =>
+          api.commands.executeCommand(
+            "ordinality.resolveConflict",
+            undefined,
+            undefined,
+            options.repoRoot
+          )
+        )
+        .catch(onError);
+    }
+    return undefined;
+  }, onError);
 }
