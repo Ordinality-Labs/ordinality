@@ -9,8 +9,11 @@ from pathlib import Path
 try:
     from docs.prototypes.prototype_audit import (
         SUITE_CLUTTER_PATTERNS,
+        audit_control_border_contrast,
         audit_target_size_rules,
+        audit_token_contrast,
         audit_walkthrough_pages,
+        contrast_ratio,
         discover_prototype_files,
         is_core_view_covered,
     )
@@ -23,8 +26,11 @@ try:
 except ModuleNotFoundError:
     from prototype_audit import (  # type: ignore[import-not-found,no-redef]
         SUITE_CLUTTER_PATTERNS,
+        audit_control_border_contrast,
         audit_target_size_rules,
+        audit_token_contrast,
         audit_walkthrough_pages,
+        contrast_ratio,
         discover_prototype_files,
         is_core_view_covered,
     )
@@ -293,6 +299,53 @@ class PrototypeAuditParityTest(unittest.TestCase):
                 "var el = document.getElementById('pr-workbench-root'); el.innerHTML = '<button>Merge</button>';",
             )
         )
+
+    def test_workbench_control_border_contrast_audit_and_regressions(self) -> None:
+        tokens_path = PROTOTYPES_DIR / "tokens.css"
+        tokens_text = tokens_path.read_text(encoding="utf-8")
+        extensions_text = (PROTOTYPES_DIR / "workbench-extensions.css").read_text(encoding="utf-8")
+
+        # --control-border meets WCAG 2.2 SC 1.4.11 (>= 3.0:1) on light surfaces.
+        token_report = audit_token_contrast(
+            tokens_path,
+            pairs=(
+                ("--control-border", "--surface", 3.0),
+                ("--control-border", "--panel", 3.0),
+                ("--control-border", "--canvas", 3.0),
+            ),
+        )
+        self.assertTrue(token_report["passed"], token_report)
+        self.assertEqual(token_report["error_count"], 0)
+        self.assertAlmostEqual(contrast_ratio("#64748B", "#F7F9FB"), 4.51, places=2)
+        self.assertAlmostEqual(contrast_ratio("#64748B", "#FFFFFF"), 4.76, places=2)
+        self.assertAlmostEqual(contrast_ratio("#64748B", "#F8FAFC"), 4.55, places=2)
+
+        # Shipped workbench-extensions.css passes control border contrast checks
+        # and does not flag static containers using var(--border).
+        self.assertEqual(audit_control_border_contrast(tokens_text, extensions_text), [])
+
+        # Reverting any of the three interactive selectors to var(--border-strong) must fail.
+        for selector in (".pr-comments-input", ".wc-ref-input", ".wc-history-popover"):
+            block_start = extensions_text.index(f"{selector} {{")
+            block_end = extensions_text.index("}", block_start)
+            bad_block = extensions_text[block_start:block_end].replace(
+                "var(--control-border)", "var(--border-strong)", 1
+            )
+            regressed_css = extensions_text[:block_start] + bad_block + extensions_text[block_end:]
+            errors = audit_control_border_contrast(tokens_text, regressed_css)
+            self.assertGreaterEqual(len(errors), 3, f"expected contrast failure for {selector}: {errors}")
+            self.assertTrue(all(selector in err for err in errors), errors)
+            self.assertTrue(all("--border-strong" in err for err in errors), errors)
+
+        # Static containers on var(--border) must never be flagged.
+        static_only = (
+            ".pr-comments-panel { border: 1px solid var(--border); }\n"
+            ".rehearsal-plan-box { border: 1px solid var(--border); }\n"
+            ".pr-comments-input { border: 1px solid var(--control-border); }\n"
+            ".wc-ref-input { border: 1px solid var(--control-border); }\n"
+            ".wc-history-popover { border: 1px solid var(--control-border); }\n"
+        )
+        self.assertEqual(audit_control_border_contrast(tokens_text, static_only), [])
 
 
 if __name__ == "__main__":

@@ -8,20 +8,20 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
+try:
+    from docs.prototypes.prototype_border_contrast_audit import audit_control_border_contrast
+except ModuleNotFoundError:
+    from prototype_border_contrast_audit import audit_control_border_contrast  # type: ignore[import-not-found,no-redef]
 
 
 class StructuralA11yParser(HTMLParser):
     """Inspects skip links, landmarks, headings, button phrasing, and div/span section-labels."""
 
     _HEADING_TAGS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
-    _INVALID_BUTTON_CHILDREN = frozenset(
-        {
-            "h1", "h2", "h3", "h4", "h5", "h6",
-            "div", "p", "section", "article", "aside", "header", "footer",
-            "nav", "main", "ul", "ol", "li", "table", "form", "blockquote",
-            "pre", "figure", "figcaption", "dl", "dt", "dd", "hr", "address",
-        }
-    )
+    _INVALID_BUTTON_CHILDREN = frozenset({
+        "h1", "h2", "h3", "h4", "h5", "h6", "div", "p", "section", "article", "aside", "header", "footer",
+        "nav", "main", "ul", "ol", "li", "table", "form", "blockquote", "pre", "figure", "figcaption", "dl", "dt", "dd", "hr", "address",
+    })
     _VALID_TH_SCOPES = {"col", "row", "colgroup", "rowgroup"}
     _STATIC_PRESSED_IDS = {"agent-mode-diff-btn", "agent-mode-stat-btn"}
     _VOID_TAGS = {
