@@ -27,82 +27,76 @@ impl OrdClient {
         self.call_json_cancellable(&["git", "colocate"], handle)
     }
 
-    /// Runs `ord merge <revsets...> [-m <msg>] [--dry-run] --json`.
-    pub(crate) fn merge(
+    /// Runs `ord merge <revsets...> [-m <msg>] [--dry-run] --json` with cancellation support.
+    pub(crate) fn merge_cancellable(
         &self,
         revsets: &[String],
         message: Option<&str>,
         dry_run: bool,
+        handle: &Arc<ProcessHandle>,
     ) -> Result<MergeData, ClientError> {
-        let mut args: Vec<&str> = vec!["merge"];
-        if let Some(m) = message.filter(|s| !s.is_empty()) {
-            args.push("-m");
-            args.push(m);
-        }
-        if dry_run {
-            args.push("--dry-run");
-        }
-        for rev in revsets {
-            args.push(rev.as_str());
-        }
-        self.call_json(&args)
+        let args = build_merge_args(revsets, message, dry_run);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.call_json_cancellable(&refs, handle)
     }
 
-    /// Runs `ord split [-r <rev>] [-m <msg>] [--dry-run] -- <paths...> --json`.
-    pub(crate) fn split(&self, options: &SplitOptions) -> Result<SplitData, ClientError> {
-        let mut args: Vec<&str> = vec!["split"];
-        if let Some(rev) = options.revision.as_deref().filter(|s| !s.is_empty()) {
-            args.push("-r");
-            args.push(rev);
-        }
-        if let Some(msg) = options.message.as_deref().filter(|s| !s.is_empty()) {
-            args.push("-m");
-            args.push(msg);
-        }
-        if options.dry_run {
-            args.push("--dry-run");
-        }
-        if !options.paths.is_empty() {
-            args.push("--");
-            for p in &options.paths {
-                args.push(p.as_str());
-            }
-        }
-        self.call_json(&args)
+    /// Runs `ord split [-r <rev>] [-m <msg>] [--dry-run] -- <paths...> --json` with cancellation support.
+    pub(crate) fn split_cancellable(
+        &self,
+        options: &SplitOptions,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<SplitData, ClientError> {
+        let args = build_split_args(options);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.call_json_cancellable(&refs, handle)
     }
 
-    /// Runs `ord revert [--dry-run] <revsets...> --json`.
-    pub(crate) fn revert(
+    /// Runs `ord revert [--dry-run] <revsets...> --json` with cancellation support.
+    pub(crate) fn revert_cancellable(
         &self,
         revsets: &[String],
         dry_run: bool,
+        handle: &Arc<ProcessHandle>,
     ) -> Result<RevertData, ClientError> {
-        let mut args: Vec<&str> = vec!["revert"];
-        if dry_run {
-            args.push("--dry-run");
-        }
-        for rev in revsets {
-            args.push(rev.as_str());
-        }
-        self.call_json(&args)
+        let args = build_revert_args(revsets, dry_run);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.call_json_cancellable(&refs, handle)
     }
 
-    /// Runs `ord clean [--dry-run | --force] [--ignored] --json`.
-    pub(crate) fn clean(&self, dry_run: bool, ignored: bool) -> Result<CleanData, ClientError> {
-        let mut args = if dry_run {
-            vec!["clean", "--dry-run"]
-        } else {
-            vec!["clean", "--force"]
-        };
-        if ignored {
-            args.push("--ignored");
-        }
-        self.call_json(&args)
+    /// Runs `ord clean [--dry-run | --force] [--ignored] --json` with cancellation support.
+    pub(crate) fn clean_cancellable(
+        &self,
+        dry_run: bool,
+        ignored: bool,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<CleanData, ClientError> {
+        let args = build_clean_args(dry_run, ignored);
+        self.call_json_cancellable(&args, handle)
+    }
+
+    /// Runs `ord stash list --json` with cancellation support.
+    pub(crate) fn stash_list_cancellable(
+        &self,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<StashListData, ClientError> {
+        self.call_json_cancellable(&["stash", "list"], handle)
     }
 
     /// Runs `ord stash list --json`.
     pub fn stash_list(&self) -> Result<StashListData, ClientError> {
         self.call_json(&["stash", "list"])
+    }
+
+    /// Runs `ord stash push [-m <msg>] [--dry-run] --json` with cancellation support.
+    pub(crate) fn stash_push_cancellable(
+        &self,
+        message: Option<&str>,
+        dry_run: bool,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<StashPushData, ClientError> {
+        let args = build_stash_push_args(message, dry_run);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.call_json_cancellable(&refs, handle)
     }
 
     /// Runs `ord stash push [-m <msg>] [--dry-run] --json`.
@@ -111,31 +105,33 @@ impl OrdClient {
         message: Option<&str>,
         dry_run: bool,
     ) -> Result<StashPushData, ClientError> {
-        let mut args = vec!["stash", "push"];
-        if let Some(m) = message.filter(|s| !s.is_empty()) {
-            args.push("-m");
-            args.push(m);
-        }
-        if dry_run {
-            args.push("--dry-run");
-        }
-        self.call_json(&args)
+        let args = build_stash_push_args(message, dry_run);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.call_json(&refs)
     }
 
-    /// Runs `ord stash pop [<target>] [--dry-run] --json`.
-    pub(crate) fn stash_pop(
+    /// Runs `ord stash pop [<target>] [--dry-run] --json` with cancellation support.
+    pub(crate) fn stash_pop_cancellable(
         &self,
         target: Option<&str>,
         dry_run: bool,
+        handle: &Arc<ProcessHandle>,
     ) -> Result<StashApplyData, ClientError> {
-        let mut args = vec!["stash", "pop"];
-        if dry_run {
-            args.push("--dry-run");
-        }
-        if let Some(t) = target.filter(|s| !s.is_empty()) {
-            args.push(t);
-        }
-        self.call_json(&args)
+        let args = build_stash_target_args("pop", target, dry_run);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.call_json_cancellable(&refs, handle)
+    }
+
+    /// Runs `ord stash apply [<target>] [--dry-run] --json` with cancellation support.
+    pub(crate) fn stash_apply_cancellable(
+        &self,
+        target: Option<&str>,
+        dry_run: bool,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<StashApplyData, ClientError> {
+        let args = build_stash_target_args("apply", target, dry_run);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.call_json_cancellable(&refs, handle)
     }
 
     /// Runs `ord stash apply [<target>] [--dry-run] --json`.
@@ -144,14 +140,21 @@ impl OrdClient {
         target: Option<&str>,
         dry_run: bool,
     ) -> Result<StashApplyData, ClientError> {
-        let mut args = vec!["stash", "apply"];
-        if dry_run {
-            args.push("--dry-run");
-        }
-        if let Some(t) = target.filter(|s| !s.is_empty()) {
-            args.push(t);
-        }
-        self.call_json(&args)
+        let args = build_stash_target_args("apply", target, dry_run);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.call_json(&refs)
+    }
+
+    /// Runs `ord stash drop [<target>] [--dry-run] --json` with cancellation support.
+    pub(crate) fn stash_drop_cancellable(
+        &self,
+        target: Option<&str>,
+        dry_run: bool,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<StashDropData, ClientError> {
+        let args = build_stash_target_args("drop", target, dry_run);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.call_json_cancellable(&refs, handle)
     }
 
     /// Runs `ord stash drop [<target>] [--dry-run] --json`.
@@ -160,13 +163,92 @@ impl OrdClient {
         target: Option<&str>,
         dry_run: bool,
     ) -> Result<StashDropData, ClientError> {
-        let mut args = vec!["stash", "drop"];
-        if dry_run {
-            args.push("--dry-run");
-        }
-        if let Some(t) = target.filter(|s| !s.is_empty()) {
-            args.push(t);
-        }
-        self.call_json(&args)
+        let args = build_stash_target_args("drop", target, dry_run);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.call_json(&refs)
     }
+}
+
+fn build_merge_args(revsets: &[String], message: Option<&str>, dry_run: bool) -> Vec<String> {
+    let mut args = vec!["merge".to_owned()];
+    if let Some(m) = message.filter(|s| !s.is_empty()) {
+        args.push("-m".to_owned());
+        args.push(m.to_owned());
+    }
+    if dry_run {
+        args.push("--dry-run".to_owned());
+    }
+    for rev in revsets {
+        args.push(rev.clone());
+    }
+    args
+}
+
+fn build_split_args(options: &SplitOptions) -> Vec<String> {
+    let mut args = vec!["split".to_owned()];
+    if let Some(rev) = options.revision.as_deref().filter(|s| !s.is_empty()) {
+        args.push("-r".to_owned());
+        args.push(rev.to_owned());
+    }
+    if let Some(msg) = options.message.as_deref().filter(|s| !s.is_empty()) {
+        args.push("-m".to_owned());
+        args.push(msg.to_owned());
+    }
+    if options.dry_run {
+        args.push("--dry-run".to_owned());
+    }
+    if !options.paths.is_empty() {
+        args.push("--".to_owned());
+        for p in &options.paths {
+            args.push(p.clone());
+        }
+    }
+    args
+}
+
+fn build_revert_args(revsets: &[String], dry_run: bool) -> Vec<String> {
+    let mut args = vec!["revert".to_owned()];
+    if dry_run {
+        args.push("--dry-run".to_owned());
+    }
+    for rev in revsets {
+        args.push(rev.clone());
+    }
+    args
+}
+
+fn build_clean_args(dry_run: bool, ignored: bool) -> Vec<&'static str> {
+    let mut args = if dry_run {
+        vec!["clean", "--dry-run"]
+    } else {
+        vec!["clean", "--force"]
+    };
+    if ignored {
+        args.push("--ignored");
+    }
+    args.push("--too-large");
+    args
+}
+
+fn build_stash_push_args(message: Option<&str>, dry_run: bool) -> Vec<String> {
+    let mut args = vec!["stash".to_owned(), "push".to_owned()];
+    if let Some(m) = message.filter(|s| !s.is_empty()) {
+        args.push("-m".to_owned());
+        args.push(m.to_owned());
+    }
+    if dry_run {
+        args.push("--dry-run".to_owned());
+    }
+    args
+}
+
+fn build_stash_target_args(subcmd: &str, target: Option<&str>, dry_run: bool) -> Vec<String> {
+    let mut args = vec!["stash".to_owned(), subcmd.to_owned()];
+    if dry_run {
+        args.push("--dry-run".to_owned());
+    }
+    if let Some(t) = target.filter(|s| !s.is_empty()) {
+        args.push(t.to_owned());
+    }
+    args
 }

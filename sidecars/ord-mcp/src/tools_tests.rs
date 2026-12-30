@@ -9,12 +9,17 @@ const OPEN_WORLD_TOOLS: &[&str] = &[
     "ord_pr_view",
     "ord_pr_comments",
     "ord_pr_checks",
+    "ord_pr_list",
+    "ord_pr_create",
+    "ord_fetch",
+    "ord_pull",
+    "ord_push",
 ];
 
 #[test]
 fn catalog_contains_expected_read_and_write_tools_with_valid_schemas() {
     let tools = catalog();
-    assert_eq!(tools.len(), 34);
+    assert_eq!(tools.len(), 53);
 
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
     let unique: HashSet<&str> = names.iter().copied().collect();
@@ -36,6 +41,7 @@ fn catalog_contains_expected_read_and_write_tools_with_valid_schemas() {
         "ord_agent_diff",
         "ord_agent_compare",
         "ord_agent_promote",
+        "ord_agent_close",
         "ord_rehearse_plan",
         "ord_doctor",
         "ord_verify",
@@ -43,11 +49,29 @@ fn catalog_contains_expected_read_and_write_tools_with_valid_schemas() {
         "ord_resolve_list",
         "ord_resolve_show",
         "ord_workspace_list",
+        "ord_workspace_add",
+        "ord_workspace_remove",
+        "ord_workspace_prune",
+        "ord_workspace_update_stale",
         "ord_pr_check",
         "ord_pr_status",
         "ord_pr_view",
         "ord_pr_comments",
         "ord_pr_checks",
+        "ord_pr_list",
+        "ord_pr_create",
+        "ord_file_list",
+        "ord_file_search",
+        "ord_file_annotate",
+        "ord_fetch",
+        "ord_pull",
+        "ord_push",
+        "ord_rebase",
+        "ord_squash",
+        "ord_absorb",
+        "ord_merge",
+        "ord_stash",
+        "ord_restore",
         "ord_save",
         "ord_describe",
         "ord_switch",
@@ -427,6 +451,266 @@ fn resolve_apply_validates_mutually_exclusive_modes() {
         args,
         vec!["resolve", "--take", "ours", "--dry-run", "--", "a.txt"]
     );
+}
+
+#[test]
+fn workspace_mutate_and_agent_close_arg_builders_validate_and_format() {
+    assert_eq!(
+        build_ord_args(
+            "ord_workspace_add",
+            Some(&json!({ "path": "../ws2", "name": "ws2", "revision": "@-" }))
+        )
+        .unwrap(),
+        vec![
+            "workspace",
+            "add",
+            "--name",
+            "ws2",
+            "-r",
+            "@-",
+            "--",
+            "../ws2"
+        ]
+    );
+    assert!(build_ord_args("ord_workspace_add", Some(&json!({}))).is_err());
+
+    assert_eq!(
+        build_ord_args(
+            "ord_workspace_remove",
+            Some(&json!({ "name": "ws2", "force": true }))
+        )
+        .unwrap(),
+        vec!["workspace", "remove", "--force", "--", "ws2"]
+    );
+    assert_eq!(
+        build_ord_args("ord_workspace_prune", Some(&json!({ "dry_run": true }))).unwrap(),
+        vec!["workspace", "prune", "--dry-run"]
+    );
+    assert_eq!(
+        build_ord_args("ord_workspace_update_stale", Some(&json!({}))).unwrap(),
+        vec!["workspace", "update-stale"]
+    );
+
+    assert_eq!(
+        build_ord_args(
+            "ord_agent_close",
+            Some(&json!({ "run": "deadbeef", "snapshot": true }))
+        )
+        .unwrap(),
+        vec!["agent", "close", "--snapshot", "--", "deadbeef"]
+    );
+    assert_eq!(
+        build_ord_args("ord_agent_close", Some(&json!({ "all": true }))).unwrap(),
+        vec!["agent", "close", "--all"]
+    );
+    assert!(build_ord_args("ord_agent_close", Some(&json!({}))).is_err());
+    assert!(build_ord_args(
+        "ord_agent_close",
+        Some(&json!({ "run": "abc", "all": true }))
+    )
+    .is_err());
+}
+
+#[test]
+fn remote_and_pr_new_arg_builders_validate_and_format() {
+    assert_eq!(
+        build_ord_args(
+            "ord_fetch",
+            Some(&json!({ "remote": "origin", "refspecs": ["main"], "prune": true }))
+        )
+        .unwrap(),
+        vec!["fetch", "--prune", "--", "origin", "main"]
+    );
+    assert!(build_ord_args(
+        "ord_fetch",
+        Some(&json!({ "all": true, "remote": "origin" }))
+    )
+    .is_err());
+    assert!(build_ord_args("ord_fetch", Some(&json!({ "refspecs": ["main"] }))).is_err());
+
+    assert_eq!(
+        build_ord_args(
+            "ord_pull",
+            Some(&json!({ "remote": "origin", "branch": "main", "rebase": true, "dry_run": true }))
+        )
+        .unwrap(),
+        vec!["pull", "--rebase", "--dry-run", "--", "origin", "main"]
+    );
+    assert!(build_ord_args("ord_pull", Some(&json!({ "rebase": true, "merge": true }))).is_err());
+
+    assert_eq!(
+        build_ord_args(
+            "ord_push",
+            Some(&json!({ "stack": true, "include_trunk": true, "dry_run": true }))
+        )
+        .unwrap(),
+        vec!["push", "--stack", "--dry-run", "--include-trunk"]
+    );
+    assert!(build_ord_args("ord_push", Some(&json!({ "include_trunk": true }))).is_err());
+
+    assert_eq!(
+        build_ord_args(
+            "ord_pr_list",
+            Some(&json!({ "state": "open", "limit": 10, "draft": true, "labels": ["ci"] }))
+        )
+        .unwrap(),
+        vec!["pr", "list", "--state", "open", "--limit", "10", "--label", "ci", "--draft"]
+    );
+    assert!(build_ord_args("ord_pr_list", Some(&json!({ "state": "invalid" }))).is_err());
+
+    assert_eq!(
+        build_ord_args(
+            "ord_pr_create",
+            Some(&json!({ "title": "Add MCP", "draft": true, "dry_run": true, "labels": ["mcp"] }))
+        )
+        .unwrap(),
+        vec![
+            "pr",
+            "create",
+            "--title",
+            "Add MCP",
+            "--draft",
+            "--dry-run",
+            "--label",
+            "mcp"
+        ]
+    );
+    assert!(build_ord_args(
+        "ord_pr_create",
+        Some(&json!({ "head": "feat", "stack": true }))
+    )
+    .is_err());
+}
+
+#[test]
+fn history_and_file_arg_builders_validate_and_format() {
+    assert_eq!(
+        build_ord_args(
+            "ord_rebase",
+            Some(&json!({ "source": "@", "destination": ["main"], "dry_run": true }))
+        )
+        .unwrap(),
+        vec!["rebase", "-s", "@", "-d", "main", "--dry-run"]
+    );
+    assert!(build_ord_args("ord_rebase", Some(&json!({}))).is_err());
+    assert!(build_ord_args(
+        "ord_rebase",
+        Some(&json!({ "destination": ["main"], "abort": true }))
+    )
+    .is_err());
+
+    assert_eq!(
+        build_ord_args(
+            "ord_squash",
+            Some(&json!({ "from": "@", "into": "@-", "message": "fold", "dry_run": true }))
+        )
+        .unwrap(),
+        vec![
+            "squash",
+            "--from",
+            "@",
+            "--into",
+            "@-",
+            "-m",
+            "fold",
+            "--dry-run"
+        ]
+    );
+    assert!(build_ord_args(
+        "ord_squash",
+        Some(&json!({ "revision": "@", "from": "@-" }))
+    )
+    .is_err());
+
+    assert_eq!(
+        build_ord_args(
+            "ord_absorb",
+            Some(&json!({ "from": "@", "dry_run": true, "paths": ["src/lib.rs"] }))
+        )
+        .unwrap(),
+        vec!["absorb", "--from", "@", "--dry-run", "--", "src/lib.rs"]
+    );
+
+    assert_eq!(
+        build_ord_args(
+            "ord_merge",
+            Some(&json!({ "revisions": ["feat-a", "feat-b"], "no_ff": true, "dry_run": true }))
+        )
+        .unwrap(),
+        vec!["merge", "--no-ff", "--dry-run", "--", "feat-a", "feat-b"]
+    );
+    assert!(build_ord_args("ord_merge", Some(&json!({}))).is_err());
+
+    assert_eq!(
+        build_ord_args(
+            "ord_stash",
+            Some(&json!({ "action": "push", "name": "wip", "paths": ["a.txt"] }))
+        )
+        .unwrap(),
+        vec!["stash", "push", "--name", "wip", "--", "a.txt"]
+    );
+    assert_eq!(
+        build_ord_args("ord_stash", Some(&json!({ "action": "list" }))).unwrap(),
+        vec!["stash", "list"]
+    );
+    assert!(build_ord_args(
+        "ord_stash",
+        Some(&json!({ "action": "list", "force": true }))
+    )
+    .is_err());
+
+    assert_eq!(
+        build_ord_args(
+            "ord_restore",
+            Some(&json!({ "from": "@-", "dry_run": true, "paths": ["a.txt"] }))
+        )
+        .unwrap(),
+        vec!["restore", "--from", "@-", "--dry-run", "--", "a.txt"]
+    );
+
+    assert_eq!(
+        build_ord_args(
+            "ord_file_list",
+            Some(&json!({ "revision": "@-", "paths": ["src"] }))
+        )
+        .unwrap(),
+        vec!["file", "list", "-r", "@-", "--", "src"]
+    );
+    assert_eq!(
+        build_ord_args(
+            "ord_file_search",
+            Some(&json!({ "pattern": "hello", "fixed_strings": true, "ignore_case": true }))
+        )
+        .unwrap(),
+        vec!["file", "search", "-F", "-i", "--", "hello"]
+    );
+    assert!(build_ord_args(
+        "ord_file_search",
+        Some(&json!({ "pattern": "x", "files_with_matches": true, "count": true }))
+    )
+    .is_err());
+
+    assert_eq!(
+        build_ord_args(
+            "ord_file_annotate",
+            Some(&json!({ "path": "src/lib.rs", "lines": "1,10", "find_renames": 60 }))
+        )
+        .unwrap(),
+        vec![
+            "file",
+            "annotate",
+            "-L",
+            "1,10",
+            "--find-renames=60",
+            "--",
+            "src/lib.rs"
+        ]
+    );
+    assert!(build_ord_args(
+        "ord_file_annotate",
+        Some(&json!({ "path": "a.rs", "find_renames": 101 }))
+    )
+    .is_err());
 }
 
 #[test]
