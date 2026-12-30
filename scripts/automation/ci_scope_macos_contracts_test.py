@@ -328,7 +328,8 @@ class CiScopeMacosContractsMixin:
             'cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-sign --features https-transport --lib --test integration >> "$CARGO_ACTIVE_UNITS_FILE"',
         ):
             self.assertNotIn(forbidden, macos_build_body)
-        self.assertEqual(macos_build_body.count("target/debug/ord"), 1)
+        self.assertEqual(macos_build_body.count("target/debug/ord"), 3)
+        self.assertEqual(macos_build_body.count("path: target/debug/ord"), 3)
         self.assertIn(
             "name: macos-ord-binary\n          path: target/debug/ord\n",
             macos_build_body,
