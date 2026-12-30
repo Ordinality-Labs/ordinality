@@ -1,44 +1,13 @@
 //! Integration tests for `ord doctor` lock holder diagnostics and self-healing
 //! `.ord/lock` recovery in primary and secondary workspaces.
 
-use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
 
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli_test_support::OrdHarness;
+use pqvcs_cli_test_support::{assert_ok, snapshot_tree, OrdHarness};
 
 const BRIDGE_INDEX_LOCK_CONTENT: &[u8] = b"ord-index-lock/v1\npid = 999999\nsequence = 1\n";
-
-fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut out = BTreeMap::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(&dir).unwrap() {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            let ft = entry.file_type().unwrap();
-            if ft.is_dir() {
-                stack.push(path);
-            } else if ft.is_file() {
-                let rel = path.strip_prefix(root).unwrap().to_path_buf();
-                out.insert(rel, fs::read(&path).unwrap());
-            }
-        }
-    }
-    out
-}
-
-fn assert_ok(out: &std::process::Output, label: &str) {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{label} failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-}
 
 #[test]
 fn doctor_does_not_hang_behind_active_writer_lock() {
