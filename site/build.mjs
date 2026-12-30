@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 
@@ -18,8 +19,8 @@ const pages = [
     "See what you and your coding agent changed, undo a single task and share a signed record of the work with a reviewer."],
   ['/how-it-works/', 'workflow', "How Ordinality works | From snapshot to signed history",
     "Follow a dashboard update through signed saves, an agent run and a selective undo. See how a reviewer checks a change from a single file."],
-  ['/try/', 'try', "Try Ordinality | Prebuilt binaries, Homebrew, container and source build",
-    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, or Windows via prebuilt binaries, Homebrew, installer scripts, the GHCR container, or a source build with Git-colocated ord init."],
+  ['/try/', 'try', "Try Ordinality | Prebuilt binaries, installers, container and source build",
+    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, or Windows via prebuilt binaries, installer scripts, the GHCR container, or a local Cargo source build with Git-colocated ord init."],
   ['/docs/', 'docs', "Ordinality documentation | Guides, Git colocation, proofs and tools",
     "Browse the repository documentation and built-in browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft file format specifications."],
   ['/status/', 'status', "Project status | Ordinality",
@@ -28,7 +29,10 @@ const pages = [
 const layout = read('layout.html');
 const textChunks = [];
 const textManifest = {};
-const binaryAssets = {};
+const binaryBlobs = {};
+const binaryManifest = {};
+const assetUrls = new Map();
+const workbenchAssetUrls = new Map();
 let textOffset = 0;
 
 function minifyCss(css) {
@@ -96,17 +100,65 @@ function minifyCss(css) {
   return out;
 }
 
-function addText(path, type, content) {
+function hashBuffer(buf) {
+  return createHash('sha256').update(buf).digest('hex').slice(0, 16);
+}
+
+function fingerprintPath(path, hash) {
+  const dot = path.lastIndexOf('.');
+  return `${path.slice(0, dot)}.${hash}${path.slice(dot)}`;
+}
+
+function addText(path, type, content, immutable = false) {
   const mime = `${type}; charset=utf-8`;
   const processed = type === 'text/css' ? minifyCss(content) : content;
   const buf = Buffer.from(processed, 'utf8');
-  textManifest[path] = [mime, textOffset, buf.byteLength];
+  const hash = hashBuffer(buf);
+  textManifest[path] = [mime, textOffset, buf.byteLength, hash, immutable ? 1 : 0];
   textChunks.push(buf);
   textOffset += buf.byteLength;
+  return { mime, hash, length: buf.byteLength };
 }
 
-function addBinary(path, type, content) {
-  binaryAssets[path] = [type, content.toString('base64')];
+function addStaticText(path, type, content, urlMap) {
+  const mime = `${type}; charset=utf-8`;
+  const processed = type === 'text/css' ? minifyCss(content) : content;
+  const buf = Buffer.from(processed, 'utf8');
+  const hash = hashBuffer(buf);
+  const offset = textOffset;
+  textChunks.push(buf);
+  textOffset += buf.byteLength;
+  const fingerprinted = fingerprintPath(path, hash);
+  textManifest[fingerprinted] = [mime, offset, buf.byteLength, hash, 1];
+  textManifest[path] = [mime, offset, buf.byteLength, hash, 0];
+  urlMap.set(path, fingerprinted);
+  return fingerprinted;
+}
+
+function addStaticBinary(path, type, content, urlMap) {
+  const hash = hashBuffer(content);
+  if (!Object.hasOwn(binaryBlobs, hash)) {
+    binaryBlobs[hash] = content.toString('base64');
+  }
+  const fingerprinted = fingerprintPath(path, hash);
+  binaryManifest[fingerprinted] = [type, hash, content.byteLength, 1];
+  binaryManifest[path] = [type, hash, content.byteLength, 0];
+  urlMap.set(path, fingerprinted);
+  return fingerprinted;
+}
+
+addStaticText('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'), assetUrls);
+addStaticText('/assets/site.css', 'text/css', read('site.css'), assetUrls);
+addStaticText('/assets/site.js', 'text/javascript', read('site.js'), assetUrls);
+addStaticText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
+addStaticBinary('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')), assetUrls);
+
+function rewriteAssetRefs(html) {
+  let out = html;
+  for (const [unhashed, fingerprinted] of assetUrls) {
+    out = out.replaceAll(unhashed, fingerprinted);
+  }
+  return out;
 }
 
 function renderPage(path, id, title, description) {
@@ -138,7 +190,7 @@ function renderPage(path, id, title, description) {
     .replaceAll('{{walkthrough}}', walkthrough);
   const parts = { id: bodyClass, nav, title, description, path, origin, repo, docs, walkthrough,
     seoHead, main: mainHtml };
-  return layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]);
+  return rewriteAssetRefs(layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]));
 }
 for (const [path, id, title, description] of pages) {
   addText(path, 'text/html', renderPage(path, id, title, description));
@@ -154,11 +206,6 @@ addText('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${[...pages.map(([path]) => path), '/workbench/'].map(path => `  <url><loc>${origin}${path}</loc></url>`).join('\n')}
 </urlset>`);
-addText('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'));
-addText('/assets/site.css', 'text/css', read('site.css'));
-addText('/assets/site.js', 'text/javascript', read('site.js'));
-addText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'));
-addBinary('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')));
 
 // Package active workbench HTML, CSS, and JS assets referenced by docs/prototypes/index.html.
 // Legacy HTML pages (Home.html, HowItWorks.html, TryIt.html) are excluded, and tokens.css is
@@ -171,12 +218,6 @@ const mimeByExt = {
 };
 if (existsSync(protoIndexUrl)) {
   const rawIndex = readFileSync(protoIndexUrl, 'utf8');
-  const rewrittenIndex = rawIndex
-    .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
-    .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
-    .replaceAll('href="TryIt.html"', 'href="/try/"');
-  addText('/workbench/', 'text/html', rewrittenIndex);
-
   const referencedAssets = new Set();
   for (const match of rawIndex.matchAll(/(?:href|src)=["'](?:\.\/)?([^"'#?]+\.(?:css|js))["']/g)) {
     const assetName = match[1];
@@ -188,14 +229,29 @@ if (existsSync(protoIndexUrl)) {
     const assetUrl = new URL(name, protoDir);
     if (!existsSync(assetUrl)) continue;
     const ext = name.slice(name.lastIndexOf('.'));
-    addText(`/workbench/${name}`, mimeByExt[ext], readFileSync(assetUrl, 'utf8'));
+    addStaticText(`/workbench/${name}`, mimeByExt[ext], readFileSync(assetUrl, 'utf8'), workbenchAssetUrls);
   }
+
+  let rewrittenIndex = rawIndex
+    .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
+    .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
+    .replaceAll('href="TryIt.html"', 'href="/try/"')
+    .replaceAll('href="./tokens.css"', `href="${assetUrls.get('/assets/tokens.css')}"`);
+  rewrittenIndex = rewriteAssetRefs(rewrittenIndex);
+  for (const [unhashed, fingerprinted] of workbenchAssetUrls) {
+    const name = unhashed.slice('/workbench/'.length);
+    rewrittenIndex = rewrittenIndex
+      .replaceAll(`href="./${name}"`, `href="${fingerprinted}"`)
+      .replaceAll(`src="./${name}"`, `src="${fingerprinted}"`);
+  }
+  addText('/workbench/', 'text/html', rewrittenIndex);
 }
 
 const data = {
   archive: gzipSync(Buffer.concat(textChunks), { level: 9 }).toString('base64'),
   text: textManifest,
-  binary: binaryAssets
+  blobs: binaryBlobs,
+  binary: binaryManifest
 };
 
 // The live Worker serves an explicit asset map, not the workspace directory.
@@ -204,4 +260,4 @@ writeFileSync(
   file('dist/worker.mjs'),
   `${read('handler.mjs')}\nconst data=${JSON.stringify(data)};\nexport default createHandler(data);\n`
 );
-console.log('Packaged', [...Object.keys(textManifest), ...Object.keys(binaryAssets)].join(' '));
+console.log('Packaged', [...Object.keys(textManifest), ...Object.keys(binaryManifest)].join(' '));

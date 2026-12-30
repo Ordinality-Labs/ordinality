@@ -1,4 +1,4 @@
-// build.mjs passes { archive, text, binary } into createHandler(data).
+// build.mjs passes { archive, text, blobs, binary } into createHandler(data).
 const redirects = {
   '/Home.html': '/workbench/#working-copy',
   '/HowItWorks.html': '/how-it-works/',
@@ -76,8 +76,20 @@ function withSearch(target, search) {
   return hash === -1 ? target + search : target.slice(0, hash) + search + target.slice(hash);
 }
 
+function matchesIfNoneMatch(headerValue, etag) {
+  if (!headerValue) return false;
+  const trimmed = headerValue.trim();
+  if (trimmed === '*') return true;
+  for (const part of trimmed.split(',')) {
+    const token = part.trim();
+    if (token === etag || token === `W/${etag}`) return true;
+  }
+  return false;
+}
+
 export function createHandler(data) {
   const textRoutes = data.text ?? {};
+  const binaryBlobs = data.blobs ?? {};
   const binaryRoutes = data.binary ?? {};
   return {
     async fetch(request) {
@@ -91,6 +103,7 @@ export function createHandler(data) {
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         headers.set('Allow', 'GET, HEAD');
+        headers.set('Cache-Control', 'no-store');
         return new Response(null, { status: 405, headers });
       }
       if (
@@ -98,6 +111,7 @@ export function createHandler(data) {
         (protocol === 'https:' && hostname === 'www.ordinality.dev')
       ) {
         headers.set('Location', `https://ordinality.dev${pathname}${search}`);
+        headers.set('Cache-Control', 'public, max-age=3600');
         return new Response(null, { status: 308, headers });
       }
       if (
@@ -106,24 +120,48 @@ export function createHandler(data) {
         Object.hasOwn(binaryRoutes, pathname + '/')
       ) {
         headers.set('Location', withSearch(redirects[pathname] ?? pathname + '/', search));
+        headers.set('Cache-Control', 'public, max-age=3600');
         return new Response(null, { status: 308, headers });
       }
       const head = request.method === 'HEAD';
       const assetKey = Object.hasOwn(aliases, pathname) ? aliases[pathname] : pathname;
-      headers.set('Cache-Control', 'no-cache');
       if (assetKey !== '/404.html' && Object.hasOwn(binaryRoutes, assetKey)) {
-        const [type, payload] = binaryRoutes[assetKey];
+        const [type, hash, byteLength, immutable] = binaryRoutes[assetKey];
+        const etag = `"${hash}"`;
+        const cacheControl = immutable ? 'public, max-age=31536000, immutable' : 'no-cache';
+        headers.set('ETag', etag);
+        headers.set('Cache-Control', cacheControl);
+        if (matchesIfNoneMatch(request.headers.get('If-None-Match'), etag)) {
+          return new Response(null, { status: 304, headers });
+        }
         headers.set('Content-Type', type);
-        const body = head ? null : getBinaryAsset(assetKey, payload);
+        headers.set('Content-Length', String(byteLength));
+        const body = head ? null : getBinaryAsset(hash, binaryBlobs[hash]);
         return new Response(body, { status: 200, headers });
       }
 
       const found = assetKey !== '/404.html' && Object.hasOwn(textRoutes, assetKey);
-      const [type, offset, length] = found ? textRoutes[assetKey] : textRoutes['/404.html'];
-      headers.set('Content-Type', type);
       if (!found) headers.set('X-Robots-Tag', 'noindex');
-      const body = head ? null : (await getTextArchive(data.archive)).subarray(offset, offset + length);
-      return new Response(body, { status: found ? 200 : 404, headers });
+      if (!found) {
+        const [type, offset, byteLength] = textRoutes['/404.html'];
+        headers.set('Content-Type', type);
+        headers.set('Content-Length', String(byteLength));
+        headers.set('Cache-Control', 'no-store');
+        const body = head ? null : (await getTextArchive(data.archive)).subarray(offset, offset + byteLength);
+        return new Response(body, { status: 404, headers });
+      }
+      const [type, offset, byteLength, hash, immutable] = textRoutes[assetKey];
+      const etag = `"${hash}"`;
+      const cacheControl = immutable ? 'public, max-age=31536000, immutable' : 'no-cache';
+      headers.set('ETag', etag);
+      headers.set('Cache-Control', cacheControl);
+      if (matchesIfNoneMatch(request.headers.get('If-None-Match'), etag)) {
+        return new Response(null, { status: 304, headers });
+      }
+      headers.set('Content-Type', type);
+      headers.set('Content-Length', String(byteLength));
+      const body = head ? null : (await getTextArchive(data.archive)).subarray(offset, offset + byteLength);
+      return new Response(body, { status: 200, headers });
     }
   };
 }
