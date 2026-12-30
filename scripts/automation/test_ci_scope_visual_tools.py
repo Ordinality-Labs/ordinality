@@ -71,6 +71,14 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
     def test_sidecars_ord_tui_triggers_ord_tui_scope_only(self) -> None:
         flags = self._classify_paths(["sidecars/ord-tui/src/main.rs"])
         self.assertEqual(flags["ord_tui"], "true")
+        self.assertEqual(flags["ord_mcp"], "false")
+        self.assertEqual(flags["vscode_extension"], "false")
+        self.assertEqual(flags["linux_rust"], "false")
+
+    def test_sidecars_ord_mcp_triggers_ord_mcp_scope_only(self) -> None:
+        flags = self._classify_paths(["sidecars/ord-mcp/src/main.rs"])
+        self.assertEqual(flags["ord_mcp"], "true")
+        self.assertEqual(flags["ord_tui"], "false")
         self.assertEqual(flags["vscode_extension"], "false")
         self.assertEqual(flags["linux_rust"], "false")
 
@@ -93,6 +101,7 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
             with self.subTest(path=path):
                 flags = self._classify_paths([path])
                 self.assertEqual(flags["ord_tui"], "true")
+                self.assertEqual(flags["ord_mcp"], "true")
                 self.assertEqual(flags["vscode_extension"], "true")
 
     def test_pqvcs_cli_tests_benches_and_examples_exclude_both_visual_tools(self) -> None:
@@ -105,6 +114,7 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
             with self.subTest(path=path):
                 flags = self._classify_paths([path])
                 self.assertEqual(flags["ord_tui"], "false")
+                self.assertEqual(flags["ord_mcp"], "false")
                 self.assertEqual(flags["vscode_extension"], "false")
                 self.assertEqual(flags["linux_rust"], "true")
 
@@ -169,20 +179,24 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
             with self.subTest(cli_graph_path=path):
                 in_proc = self.classify_visual_tool_graph_in_process([path])
                 self.assertEqual(in_proc["ord_tui"], "true")
+                self.assertEqual(in_proc["ord_mcp"], "true")
                 self.assertEqual(in_proc["vscode_extension"], "true")
 
         # Direct CLI smoke check for ci-scope-graph.py argument parsing and stdout formatting.
         cli_out = classify_graph_cli(["crates/pqvcs-cli-runtime/src/json.rs"])
         self.assertEqual(cli_out["ord_tui"], "true")
+        self.assertEqual(cli_out["ord_mcp"], "true")
         self.assertEqual(cli_out["vscode_extension"], "true")
 
-        # Every non-dev transitive workspace dependency of pqvcs-cli triggers both lanes.
+        # Every non-dev transitive workspace dependency of pqvcs-cli triggers all three lanes.
         for dep in sorted(non_root_deps):
             with self.subTest(transitive_dep=dep):
                 lanes = ci_scope_graph.classify_visual_tool_lanes_for_graph(
                     graph, [f"crates/{dep}/src/lib.rs"]
                 )
-                self.assertEqual(lanes, {"ord_tui": True, "vscode_extension": True})
+                self.assertEqual(
+                    lanes, {"ord_tui": True, "ord_mcp": True, "vscode_extension": True}
+                )
 
     def test_graph_closure_excludes_non_lib_test_paths_and_unrelated_crates(
         self,
@@ -204,10 +218,13 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                 lanes = ci_scope_graph.classify_visual_tool_lanes_for_graph(
                     graph, [path]
                 )
-                self.assertEqual(lanes, {"ord_tui": False, "vscode_extension": False})
+                self.assertEqual(
+                    lanes, {"ord_tui": False, "ord_mcp": False, "vscode_extension": False}
+                )
 
         cli_out = classify_graph_cli(["crates/pqvcs-cli-runtime/tests/foo.rs"])
         self.assertEqual(cli_out["ord_tui"], "false")
+        self.assertEqual(cli_out["ord_mcp"], "false")
         self.assertEqual(cli_out["vscode_extension"], "false")
 
         # Unclassified global path and empty input fail closed.
@@ -216,7 +233,9 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                 lanes = ci_scope_graph.classify_visual_tool_lanes_for_graph(
                     graph, fail_closed_paths
                 )
-                self.assertEqual(lanes, {"ord_tui": True, "vscode_extension": True})
+                self.assertEqual(
+                    lanes, {"ord_tui": True, "ord_mcp": True, "vscode_extension": True}
+                )
 
     def test_gha_pr_mode_graph_scoping_and_fail_closed_for_visual_tools(self) -> None:
         repo, base_sha = self.init_workspace_repo()
