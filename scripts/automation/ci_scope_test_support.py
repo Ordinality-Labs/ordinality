@@ -608,6 +608,63 @@ class CiScopeTestBase(unittest.TestCase):
             fault=lanes["fault"], no_default=lanes["no_default"], e5=lanes["e5"], doctest=lanes["doctest"],
         )
 
+    def extract_linux_gate_script(self, linux_body: str) -> str:
+        gate_run_match = re.search(
+            r"^      - name: Require Linux checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
+            linux_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(gate_run_match, "missing Require Linux checks to pass run script")
+        assert gate_run_match is not None
+        return "\n".join(
+            line[10:] if line.startswith(" " * 10) else line
+            for line in gate_run_match.group(1).splitlines()
+        )
+
+    def linux_gate_non_rust_env(self, **overrides: str) -> dict[str, str]:
+        env = {
+            "EVENT_NAME": "pull_request",
+            "SCOPE_RESULT": "success",
+            "SCOPE_SKIP": "false",
+            "SCOPE_LINUX_RUST": "false",
+            "SCOPE_ACTIONS": "false",
+            "SCOPE_AUTOMATION": "false",
+            "SCOPE_M8_LAB": "false",
+            "SCOPE_SIGN_ACTION": "false",
+            "SCOPE_VERIFY_PROOF_ACTION": "false",
+            "SCOPE_SENTRY_SIDECAR": "false",
+            "LINUX_AUTOMATION_RESULT": "skipped",
+            "LINUX_BUILD_RESULT": "skipped",
+            "LINUX_STATIC_RESULT": "skipped",
+            "LINUX_SECONDARY_RESULT": "skipped",
+            "LINUX_SHARD_RESULT": "skipped",
+            "LINUX_E5_RESULT": "skipped",
+            "LINUX_CLI_SMOKE_RESULT": "skipped",
+            "LINUX_SIGN_ACTION_RESULT": "skipped",
+            "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+            "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
+        }
+        env.update(overrides)
+        return env
+
+    def linux_gate_rust_env(self, **overrides: str) -> dict[str, str]:
+        env = self.linux_gate_non_rust_env(
+            SCOPE_LINUX_RUST="true",
+            SCOPE_FAULT="true",
+            SCOPE_NO_DEFAULT="true",
+            SCOPE_E5="true",
+            LINUX_SECONDARY_LANES='["NoDefaultBackend","FaultInjection"]',
+            LINUX_AUTOMATION_RESULT="success",
+            LINUX_BUILD_RESULT="success",
+            LINUX_STATIC_RESULT="success",
+            LINUX_SECONDARY_RESULT="success",
+            LINUX_SHARD_RESULT="success",
+            LINUX_E5_RESULT="success",
+            LINUX_CLI_SMOKE_RESULT="success",
+        )
+        env.update(overrides)
+        return env
+
     def run_gate_script_cases(
         self, gate_script: str, cases: list[tuple[str, dict[str, str], int, str | None]],
         *, base_env: dict[str, str] | None = None, use_github_output: bool = True, subtest_key: str = "case",
@@ -848,59 +905,14 @@ elif endpoint.startswith("repos/") and "/compare/" in endpoint:
 
 
 def static_scripts_windows_gate_cases() -> tuple[tuple[str, dict[str, str], int], ...]:
+    base = {
+        "SCOPE_RESULT": "success", "SCOPE_SKIP": "false", "SCOPE_WINDOWS_RUST": "false",
+        "SCOPE_STATIC_SCRIPTS": "true", "SCOPE_FAULT": "false", "SCOPE_NO_DEFAULT": "false",
+        "SCOPE_E5": "false", "WINDOWS_SECONDARY_LANES": "[]", "WINDOWS_BUILD_RESULT": "skipped",
+        "WINDOWS_SECONDARY_RESULT": "skipped", "WINDOWS_SHARD_RESULT": "skipped",
+    }
     return (
-        (
-            "static_scripts_only_with_windows_static_success_passes",
-            {
-                "SCOPE_RESULT": "success",
-                "SCOPE_SKIP": "false",
-                "SCOPE_WINDOWS_RUST": "false",
-                "SCOPE_STATIC_SCRIPTS": "true",
-                "SCOPE_FAULT": "false",
-                "SCOPE_NO_DEFAULT": "false",
-                "SCOPE_E5": "false",
-                "WINDOWS_SECONDARY_LANES": "[]",
-                "WINDOWS_BUILD_RESULT": "skipped",
-                "WINDOWS_STATIC_RESULT": "success",
-                "WINDOWS_SECONDARY_RESULT": "skipped",
-                "WINDOWS_SHARD_RESULT": "skipped",
-            },
-            0,
-        ),
-        (
-            "static_scripts_only_with_windows_static_skipped_passes",
-            {
-                "SCOPE_RESULT": "success",
-                "SCOPE_SKIP": "false",
-                "SCOPE_WINDOWS_RUST": "false",
-                "SCOPE_STATIC_SCRIPTS": "true",
-                "SCOPE_FAULT": "false",
-                "SCOPE_NO_DEFAULT": "false",
-                "SCOPE_E5": "false",
-                "WINDOWS_SECONDARY_LANES": "[]",
-                "WINDOWS_BUILD_RESULT": "skipped",
-                "WINDOWS_STATIC_RESULT": "skipped",
-                "WINDOWS_SECONDARY_RESULT": "skipped",
-                "WINDOWS_SHARD_RESULT": "skipped",
-            },
-            0,
-        ),
-        (
-            "static_scripts_only_with_windows_static_failure_fails",
-            {
-                "SCOPE_RESULT": "success",
-                "SCOPE_SKIP": "false",
-                "SCOPE_WINDOWS_RUST": "false",
-                "SCOPE_STATIC_SCRIPTS": "true",
-                "SCOPE_FAULT": "false",
-                "SCOPE_NO_DEFAULT": "false",
-                "SCOPE_E5": "false",
-                "WINDOWS_SECONDARY_LANES": "[]",
-                "WINDOWS_BUILD_RESULT": "skipped",
-                "WINDOWS_STATIC_RESULT": "failure",
-                "WINDOWS_SECONDARY_RESULT": "skipped",
-                "WINDOWS_SHARD_RESULT": "skipped",
-            },
-            1,
-        ),
+        ("static_scripts_only_with_windows_static_success_passes", {**base, "WINDOWS_STATIC_RESULT": "success"}, 0),
+        ("static_scripts_only_with_windows_static_skipped_passes", {**base, "WINDOWS_STATIC_RESULT": "skipped"}, 0),
+        ("static_scripts_only_with_windows_static_failure_fails", {**base, "WINDOWS_STATIC_RESULT": "failure"}, 1),
     )
