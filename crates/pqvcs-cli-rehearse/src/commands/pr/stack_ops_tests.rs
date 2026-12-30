@@ -2,7 +2,10 @@
 //! fail-closed preflight gating, and proof block detection.
 
 use super::proof::has_proof_block;
-use super::stack_merge::{preflight_blockers, resolve_upto_index, StackMergeNode};
+use super::stack_merge::{
+    preflight_blockers, preflight_blockers_with_options, resolve_upto_index, PreflightOptions,
+    StackMergeNode,
+};
 use super::stack_status::CheckBucketSummary;
 use crate::forge::{ChangeRequestView, CheckStatus, ReviewFeedback};
 
@@ -131,6 +134,91 @@ fn preflight_fails_closed_on_draft_closed_unapproved_and_blocking_ci() {
     assert!(preflight_blockers(&missing_pr)
         .iter()
         .any(|b| b.contains("no linked pull/merge request")));
+}
+
+#[test]
+fn preflight_fails_closed_when_checks_or_reviews_unsupported_unless_skipped() {
+    let node = StackMergeNode {
+        head_ref: "feat/14".to_owned(),
+        base_ref: "main".to_owned(),
+        pr: Some(sample_view(14, "OPEN", false)),
+        checks: Vec::new(),
+        reviews: None,
+    };
+
+    let default_blockers = preflight_blockers_with_options(
+        &node,
+        PreflightOptions {
+            checks_supported: false,
+            reviews_supported: false,
+            skip_checks: false,
+            skip_reviews: false,
+        },
+    );
+    assert_eq!(default_blockers.len(), 2);
+    assert!(default_blockers.iter().any(
+        |b| b.contains("CI check verification is not supported") && b.contains("--skip-checks")
+    ));
+    assert!(default_blockers.iter().any(|b| b
+        .contains("review approval verification is not supported")
+        && b.contains("--skip-reviews")));
+
+    let skip_checks_only = preflight_blockers_with_options(
+        &node,
+        PreflightOptions {
+            checks_supported: false,
+            reviews_supported: false,
+            skip_checks: true,
+            skip_reviews: false,
+        },
+    );
+    assert_eq!(skip_checks_only.len(), 1);
+    assert!(skip_checks_only
+        .iter()
+        .any(|b| b.contains("--skip-reviews")));
+
+    let skip_both = preflight_blockers_with_options(
+        &node,
+        PreflightOptions {
+            checks_supported: false,
+            reviews_supported: false,
+            skip_checks: true,
+            skip_reviews: true,
+        },
+    );
+    assert!(skip_both.is_empty());
+
+    // Even when reviews are supported and approved, unsupported checks still block without --skip-checks.
+    let approved_without_checks = StackMergeNode {
+        reviews: Some(ReviewFeedback {
+            review_decision: Some("APPROVED".to_owned()),
+            ..ReviewFeedback::default()
+        }),
+        ..node
+    };
+    let check_only_blocker = preflight_blockers_with_options(
+        &approved_without_checks,
+        PreflightOptions {
+            checks_supported: false,
+            reviews_supported: true,
+            skip_checks: false,
+            skip_reviews: false,
+        },
+    );
+    assert_eq!(check_only_blocker.len(), 1);
+    assert!(check_only_blocker
+        .iter()
+        .any(|b| b.contains("--skip-checks")));
+    assert!(preflight_blockers_with_options(
+        &approved_without_checks,
+        PreflightOptions {
+            checks_supported: false,
+            reviews_supported: true,
+            skip_checks: true,
+            skip_reviews: false,
+        },
+    )
+    .is_empty());
 }
 
 #[test]

@@ -1,10 +1,10 @@
-//! Read-only offline verification for `ordinality-bundle/v1` (`.ordb`) files.
+//! Read-only offline verification for `ordinality-bundle/v1` and
+//! `ordinality-bundle/v2` (`.ordb`) files.
 //!
 //! Works both inside a repository (under `LockMode::Read`, never taking a
 //! working-copy snapshot) and outside any repository.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 use std::io::{self, Cursor};
 use std::path::Path;
 
@@ -20,7 +20,11 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::verify::{BorrowedLocalOp, Verifier};
 
 use super::format::{
-    decode_container, object_id_sort_key, BundlePayload, BUNDLE_VERSION, MAX_BUNDLE_BYTES,
+    decode_container, object_id_sort_key, BundlePayload, BundleVersion, MAX_BUNDLE_BYTES,
+};
+use super::refs::{
+    render_verified_human, validate_ref_table, validate_tag_objects_subset, verified_bundle_json,
+    verify_packaged_tags, VerifiedBundleTag,
 };
 use super::BundleVerifyArgs;
 use crate::commands::save::write_stdout;
@@ -41,6 +45,8 @@ pub(super) enum BundleSignerRole {
     Device,
     /// Ephemeral agent key authorized by a device `DelegationRecord`.
     Agent { run_id: [u8; 16] },
+    /// Device key that signed one or more packaged native `Tag` objects.
+    Tag,
 }
 
 /// Trust and revocation evaluation for one verified signer in a bundle.
@@ -58,11 +64,13 @@ pub(super) struct BundleSignerStatus {
 /// Complete verified bundle returned by [`verify_bundle_file`].
 #[derive(Debug, Clone)]
 pub(super) struct VerifiedBundle {
+    pub(super) version: BundleVersion,
     pub(super) payload: BundlePayload,
     pub(super) payload_digest: ArtifactDigest,
     pub(super) exporter_key_id: KeyId,
     pub(super) signing_time: u64,
     pub(super) signers: Vec<BundleSignerStatus>,
+    pub(super) verified_tags: Vec<VerifiedBundleTag>,
 }
 
 impl VerifiedBundle {
@@ -169,6 +177,7 @@ pub(super) fn verify_bundle_file(
         }
     })?;
     let decoded = decode_container(&raw_bytes)?;
+    let version = decoded.version;
     let payload = decoded.payload;
     let hash_alg = payload.hash_alg;
     let profile = payload.profile;
@@ -192,7 +201,7 @@ pub(super) fn verify_bundle_file(
         pins: &[exporter_key_id],
         profile: Some(profile),
         digest_pin: Some(&expected_digest),
-        expected_name: BUNDLE_VERSION.as_bytes(),
+        expected_name: version.as_str().as_bytes(),
         expected_repo: None,
         expected_revision: None,
         expected_tag: None,
@@ -233,6 +242,29 @@ pub(super) fn verify_bundle_file(
             return Err(CliError::Bundle(format!(
                 "bundle base {} also appears in exported revisions",
                 base.render()
+            )));
+        }
+    }
+
+    validate_ref_table(&payload.branches, "branches", true)?;
+    validate_ref_table(&payload.tags, "tags", false)?;
+    validate_ref_table(&payload.tag_objects, "tag_objects", false)?;
+    validate_tag_objects_subset(&payload.tags, &payload.tag_objects)?;
+    for (name, target) in &payload.branches {
+        if !rev_set.contains(target) {
+            return Err(CliError::Bundle(format!(
+                "bundle branch '{}' points to revision {} which is not in exported revisions",
+                escape(name),
+                target.render(),
+            )));
+        }
+    }
+    for (name, target) in &payload.tags {
+        if !rev_set.contains(target) {
+            return Err(CliError::Bundle(format!(
+                "bundle tag '{}' points to revision {} which is not in exported revisions",
+                escape(name),
+                target.render(),
             )));
         }
     }
@@ -631,6 +663,13 @@ pub(super) fn verify_bundle_file(
         }
     }
 
+    // 5b. Verify packaged Tag objects, target matching, and native PQ tag signatures.
+    let (verified_tags, tag_signers) =
+        verify_packaged_tags(&payload, &inspected_objects, &signer_keys, &agent_signers)?;
+    for signer in tag_signers {
+        raw_signers.push((signer, BundleSignerRole::Tag, None));
+    }
+
     // 6. Evaluate local TrustStore status for every signer (works inside or outside a repo).
     let global_store = if local_trust_only {
         None
@@ -666,11 +705,13 @@ pub(super) fn verify_bundle_file(
         .collect();
 
     Ok(VerifiedBundle {
+        version,
         payload,
         payload_digest: verified_artifact.digest,
         exporter_key_id,
         signing_time: verified_artifact.claims.signing_time,
         signers,
+        verified_tags,
     })
 }
 
@@ -714,6 +755,7 @@ pub(super) fn signers_to_json(signers: &[BundleSignerStatus]) -> Json {
                     BundleSignerRole::Agent { run_id } => {
                         ("agent", Json::text(hex::encode(run_id)))
                     }
+                    BundleSignerRole::Tag => ("tag", Json::Null),
                 };
                 Json::Object(vec![
                     ("key_id", Json::text(hex::encode(s.key_id.as_bytes()))),
@@ -742,120 +784,4 @@ pub(super) fn signers_to_json(signers: &[BundleSignerStatus]) -> Json {
             })
             .collect(),
     )
-}
-
-fn verified_bundle_json(path: &Path, verified: &VerifiedBundle) -> Json {
-    Json::Object(vec![
-        ("version", Json::text(BUNDLE_VERSION)),
-        (
-            "path",
-            Json::text(escape(path.as_os_str().as_encoded_bytes())),
-        ),
-        ("digest", Json::text(verified.payload_digest.render())),
-        ("hash", Json::text(verified.payload.hash_alg.name())),
-        (
-            "profile",
-            Json::text(String::from_utf8_lossy(verified.payload.profile.id()).into_owned()),
-        ),
-        (
-            "source_repository",
-            Json::text(hex::encode(verified.payload.source_repo)),
-        ),
-        (
-            "revset",
-            Json::text(escape(verified.payload.revset.as_bytes())),
-        ),
-        (
-            "exporter_key_id",
-            Json::text(hex::encode(verified.exporter_key_id.as_bytes())),
-        ),
-        ("signing_time", Json::Number(verified.signing_time)),
-        (
-            "bases",
-            Json::Array(
-                verified
-                    .payload
-                    .bases
-                    .iter()
-                    .map(|id| Json::text(id.render()))
-                    .collect(),
-            ),
-        ),
-        (
-            "tips",
-            Json::Array(
-                verified
-                    .payload
-                    .tips
-                    .iter()
-                    .map(|id| Json::text(id.render()))
-                    .collect(),
-            ),
-        ),
-        (
-            "revisions",
-            Json::Number(u64::try_from(verified.payload.revisions.len()).unwrap_or(u64::MAX)),
-        ),
-        (
-            "objects",
-            Json::Number(u64::try_from(verified.payload.objects.len()).unwrap_or(u64::MAX)),
-        ),
-        (
-            "operations",
-            Json::Number(u64::try_from(verified.payload.operations.len()).unwrap_or(u64::MAX)),
-        ),
-        ("signers", signers_to_json(&verified.signers)),
-    ])
-}
-
-fn render_verified_human(
-    path: &Path,
-    verified: &VerifiedBundle,
-    style: crate::term::Style,
-) -> String {
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "{} bundle {} ({}, {}, {})",
-        style.ok("verified"),
-        escape(path.as_os_str().as_encoded_bytes()),
-        BUNDLE_VERSION,
-        verified.payload.hash_alg.name(),
-        verified.payload_digest.render(),
-    );
-    let _ = writeln!(
-        out,
-        "  revisions: {}  objects: {}  operations: {}  bases: {}  tips: {}",
-        verified.payload.revisions.len(),
-        verified.payload.objects.len(),
-        verified.payload.operations.len(),
-        verified.payload.bases.len(),
-        verified.payload.tips.len(),
-    );
-    for s in &verified.signers {
-        let role = match s.role {
-            BundleSignerRole::Exporter => "exporter",
-            BundleSignerRole::Device => "device",
-            BundleSignerRole::Agent { .. } => "agent",
-        };
-        let status = if s.revoked {
-            style.conflict("revoked")
-        } else if s.trusted {
-            style.ok("trusted")
-        } else {
-            style.warning("untrusted")
-        };
-        let key_hex = hex::encode(s.key_id.as_bytes());
-        let short_key = key_hex.get(..16).unwrap_or(&key_hex);
-        let label_suffix = s
-            .label
-            .as_deref()
-            .map(|l| format!(" ({})", escape(l.as_bytes())))
-            .unwrap_or_default();
-        let _ = writeln!(
-            out,
-            "  signer [{role}]: {short_key}{label_suffix} [{status}]"
-        );
-    }
-    out
 }

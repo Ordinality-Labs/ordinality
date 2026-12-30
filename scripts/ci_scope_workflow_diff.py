@@ -65,7 +65,7 @@ VALID_SCOPE_FLAGS: frozenset[str] = frozenset(
     }
 )
 
-# Explicit mapping for all 49 top-level job IDs in `.github/workflows/check.yml`.
+# Explicit mapping for all 48 top-level job IDs in `.github/workflows/check.yml`.
 # `None` denotes a fail-closed job (the `scope` router or a required gate job).
 CHECK_WORKFLOW_JOB_SCOPE_MAP: dict[str, tuple[str, ...] | None] = {
     "scope": None,
@@ -80,7 +80,6 @@ CHECK_WORKFLOW_JOB_SCOPE_MAP: dict[str, tuple[str, ...] | None] = {
     "linux_static": ("linux_rust", "static_scripts", "doctest"),
     "linux_secondary": ("linux_fault", "linux_no_default"),
     "linux_shard": ("linux_rust",),
-    "linux_refusals": ("linux_rust",),
     "linux_e5": ("linux_rust", "e5"),
     "linux_cli_smoke": ("linux_rust",),
     "linux_sign_action": ("sign_action",),
