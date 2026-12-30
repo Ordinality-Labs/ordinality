@@ -19,6 +19,7 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 pub mod command_tokens;
+pub mod commit_graph;
 pub mod diag;
 pub(crate) mod diagnostic;
 pub mod display;
