@@ -6,14 +6,14 @@
 //! `ADVAPI32.dll` or `WS2_32.dll` at process startup.
 
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo::rerun-if-changed=build.rs");
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     if target_os == "windows" && target_env == "msvc" {
-        println!("cargo:rustc-link-arg-bin=ord=/DELAYLOAD:advapi32.dll");
+        println!("cargo::rustc-link-arg-bin=ord=/DELAYLOAD:advapi32.dll");
         if std::env::var_os("CARGO_FEATURE_HOSTED_CLIENT").is_some() {
-            println!("cargo:rustc-link-arg-bin=ord=/DELAYLOAD:ws2_32.dll");
+            println!("cargo::rustc-link-arg-bin=ord=/DELAYLOAD:ws2_32.dll");
         }
-        println!("cargo:rustc-link-arg-bin=ord=delayimp.lib");
+        println!("cargo::rustc-link-arg-bin=ord=delayimp.lib");
     }
 }
