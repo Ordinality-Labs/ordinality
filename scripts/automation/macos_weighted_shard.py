@@ -17,7 +17,9 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
+import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,6 +29,7 @@ DEFAULT_BASE_CONFIG = Path(".config/nextest.toml")
 DEFAULT_PARENT_PROFILE = "ci"
 DEFAULT_PROFILE_NAME = "ci-weighted-shard"
 DEFAULT_WEIGHT_SECS = 0.05
+DEFAULT_RUNNER_CONCURRENCY = 1
 
 
 class ShardSelectionError(ValueError):
@@ -98,6 +101,124 @@ class PartitionPlan:
         if not self.shard_loads_ms:
             return 0
         return max(self.shard_loads_ms) - min(self.shard_loads_ms)
+
+
+@dataclass(frozen=True)
+class ThreadsRequiredRule:
+    package: str | None
+    binary: str | None
+    selector_exact: str | None
+    selector_regex: re.Pattern[str] | None
+    threads_required: int | None
+
+    def matches(self, test: ListedTest) -> bool:
+        if self.package is not None and test.package != self.package:
+            return False
+        if self.binary is not None and test.binary != self.binary:
+            return False
+        if self.selector_exact is not None and test.selector != self.selector_exact:
+            return False
+        if self.selector_regex is not None and self.selector_regex.search(test.selector) is None:
+            return False
+        return True
+
+
+def _parse_threads_required_filter(
+    filter_expr: str,
+) -> tuple[str | None, str | None, str | None, re.Pattern[str] | None] | None:
+    package = binary = selector_exact = None
+    selector_regex: re.Pattern[str] | None = None
+    clauses = [part.strip().strip("()") if part.strip().startswith("(") and part.strip().endswith(")") else part.strip() for part in filter_expr.split("&")]
+    if not clauses or any(not clause for clause in clauses):
+        return None
+    for clause in clauses:
+        if m := re.fullmatch(r"package\(=([^)]+)\)", clause):
+            package = m.group(1)
+        elif m := re.fullmatch(r"binary\(=([^)]+)\)", clause):
+            binary = m.group(1)
+        elif m := re.fullmatch(r"test\(=([^)]+)\)", clause):
+            selector_exact = m.group(1)
+        elif m := re.fullmatch(r"test\(/(.+)/\)", clause):
+            try:
+                selector_regex = re.compile(m.group(1))
+            except re.error as exc:
+                raise ShardSelectionError(
+                    f"invalid regex in nextest threads-required override filter {filter_expr!r}: {exc}"
+                ) from exc
+        else:
+            return None
+    return package, binary, selector_exact, selector_regex
+
+
+def _parse_threads_required_value(raw: object, *, label: str) -> int | None:
+    if not isinstance(raw, bool) and isinstance(raw, int) and raw >= 1:
+        return raw
+    if isinstance(raw, str) and raw in ("num-cpus", "num-test-threads"):
+        return None
+    raise ShardSelectionError(
+        f"{label} must be a positive integer or 'num-cpus'/'num-test-threads', got {raw!r}"
+    )
+
+
+def load_threads_required_rules(
+    base_config_path: Path,
+    *,
+    profile_name: str = DEFAULT_PARENT_PROFILE,
+) -> tuple[ThreadsRequiredRule, ...]:
+    """Load ordered ``threads-required`` override rules for ``profile_name`` from nextest TOML."""
+    try:
+        data = tomllib.loads(base_config_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ShardSelectionError(f"unable to load base nextest config {base_config_path}: {exc}") from exc
+
+    profiles = data.get("profile")
+    if not isinstance(profiles, dict):
+        return ()
+
+    chain: list[str] = []
+    visited: set[str] = set()
+    current: str | None = profile_name
+    while current is not None and current not in visited:
+        visited.add(current)
+        profile_cfg = profiles.get(current)
+        if isinstance(profile_cfg, dict):
+            chain.append(current)
+            inherits = profile_cfg.get("inherits")
+            current = inherits if isinstance(inherits, str) and inherits else ("default" if current != "default" else None)
+        else:
+            current = "default" if current != "default" else None
+
+    rules: list[ThreadsRequiredRule] = []
+    for prof_name in chain:
+        overrides = profiles.get(prof_name, {}).get("overrides") if isinstance(profiles.get(prof_name), dict) else None
+        if not isinstance(overrides, list):
+            continue
+        for idx, override in enumerate(overrides):
+            if not isinstance(override, dict) or "threads-required" not in override:
+                continue
+            threads_val = _parse_threads_required_value(
+                override["threads-required"],
+                label=f"profile.{prof_name}.overrides[{idx}].threads-required",
+            )
+            filter_expr = override.get("filter")
+            if not isinstance(filter_expr, str) or not filter_expr.strip():
+                continue
+            parsed = _parse_threads_required_filter(filter_expr)
+            if parsed is not None:
+                rules.append(ThreadsRequiredRule(*parsed, threads_required=threads_val))
+    return tuple(rules)
+
+
+def resolve_threads_required(
+    test: ListedTest,
+    rules: Sequence[ThreadsRequiredRule],
+    runner_concurrency: int,
+) -> int:
+    """Resolve effective nextest ``threads-required`` slot count clamped to ``runner_concurrency``."""
+    for rule in rules:
+        if rule.matches(test):
+            return runner_concurrency if rule.threads_required is None else min(runner_concurrency, rule.threads_required)
+    return 1
 
 
 def _seconds_to_ms(value: object, *, label: str) -> int:
@@ -314,19 +435,32 @@ def partition_tests_lpt(
     shard_count: int,
     weights: ShardWeights,
     shard_overhead_ms: Mapping[int, int] | None = None,
+    *,
+    runner_concurrency: int = DEFAULT_RUNNER_CONCURRENCY,
+    threads_required_rules: Sequence[ThreadsRequiredRule] | None = None,
 ) -> PartitionPlan:
-    """Partition ``tests`` across ``shard_count`` shards via deterministic LPT.
+    """Partition ``tests`` across ``shard_count`` shards via concurrency-aware LPT.
 
-    Shard loads are initialized with any configured per-shard overhead offsets
-    (from ``weights.shard_overhead_ms`` merged with optional ``shard_overhead_ms``
-    overrides). Executable tests are assigned in descending weight order (using
-    looked-up duration weights and ``weights.default_weight_ms`` for unseen tests)
-    to the shard with the lowest accumulated load (breaking ties by lowest shard
-    index). Ignored tests are assigned via deterministic FNV-1a hash so they do
-    not skew active load estimates while keeping 100% of listed tests covered.
+    Each shard is modeled as ``runner_concurrency`` parallel worker slots initialized
+    to any configured per-shard serial wall-clock overhead (from
+    ``weights.shard_overhead_ms`` merged with optional ``shard_overhead_ms``
+    overrides). Executable tests are assigned in descending weight order (then
+    descending ``threads-required``, then canonical ``test_id`` ascending) to the
+    shard with the lowest resulting simulated makespan (breaking ties by lowest
+    total slot load, earliest completion time, and lowest shard index). Ignored
+    tests are assigned via deterministic FNV-1a hash so they do not skew active
+    load estimates while keeping 100% of listed tests covered.
     """
-    if shard_count < 1:
+    if isinstance(shard_count, bool) or not isinstance(shard_count, int) or shard_count < 1:
         raise ShardSelectionError(f"shard_count must be >= 1, got {shard_count}")
+    if (
+        isinstance(runner_concurrency, bool)
+        or not isinstance(runner_concurrency, int)
+        or runner_concurrency < 1
+    ):
+        raise ShardSelectionError(
+            f"runner_concurrency must be an integer >= 1, got {runner_concurrency!r}"
+        )
     if not tests:
         raise ShardSelectionError("cannot partition an empty test list")
 
@@ -335,7 +469,8 @@ def partition_tests_lpt(
         effective_overheads.update(shard_overhead_ms)
 
     buckets: list[list[ListedTest]] = [[] for _ in range(shard_count)]
-    shard_loads = [0] * shard_count
+    shard_slots: list[list[int]] = [[0] * runner_concurrency for _ in range(shard_count)]
+    shard_slot_sums: list[int] = [0] * shard_count
     for shard_idx, overhead_ms in effective_overheads.items():
         if isinstance(shard_idx, bool) or not isinstance(shard_idx, int) or shard_idx < 1 or shard_idx > shard_count:
             raise ShardSelectionError(
@@ -345,9 +480,11 @@ def partition_tests_lpt(
             raise ShardSelectionError(
                 f"shard overhead for shard {shard_idx} must be a non-negative integer ms, got {overhead_ms!r}"
             )
-        shard_loads[shard_idx - 1] = overhead_ms
+        shard_slots[shard_idx - 1] = [overhead_ms] * runner_concurrency
+        shard_slot_sums[shard_idx - 1] = overhead_ms * runner_concurrency
 
-    runnable: list[tuple[int, str, ListedTest]] = []
+    rules = tuple(threads_required_rules) if threads_required_rules else ()
+    runnable: list[tuple[int, int, str, ListedTest]] = []
     ignored_tests: list[ListedTest] = []
 
     for test in tests:
@@ -357,19 +494,32 @@ def partition_tests_lpt(
         weight_ms = weights.lookup_weight_ms(test)
         if weight_ms is None:
             weight_ms = weights.default_weight_ms
-        runnable.append((weight_ms, test.test_id, test))
+        threads_req = resolve_threads_required(test, rules, runner_concurrency)
+        runnable.append((weight_ms, threads_req, test.test_id, test))
 
-    # Deterministic LPT order: heaviest first, then canonical test_id ascending.
-    runnable.sort(key=lambda item: (-item[0], item[1]))
+    # Deterministic LPT order: heaviest first, then wider threads-required, then canonical test_id ascending.
+    runnable.sort(key=lambda item: (-item[0], -item[1], item[2]))
 
-    for weight_ms, _test_id, test in runnable:
+    for weight_ms, threads_req, _test_id, test in runnable:
         best_shard = 0
-        best_load = shard_loads[0]
-        for shard_idx in range(1, shard_count):
-            if shard_loads[shard_idx] < best_load:
-                best_load = shard_loads[shard_idx]
+        best_score: tuple[int, int, int, int] | None = None
+        for shard_idx in range(shard_count):
+            slots = shard_slots[shard_idx]
+            finish_time = slots[threads_req - 1] + weight_ms
+            new_makespan = finish_time if finish_time > slots[-1] else slots[-1]
+            occupied_before = sum(slots[:threads_req])
+            new_slot_sum = shard_slot_sums[shard_idx] + threads_req * finish_time - occupied_before
+            score = (new_makespan, new_slot_sum, finish_time, shard_idx)
+            if best_score is None or score < best_score:
+                best_score = score
                 best_shard = shard_idx
-        shard_loads[best_shard] += weight_ms
+
+        chosen_slots = shard_slots[best_shard]
+        chosen_finish = chosen_slots[threads_req - 1] + weight_ms
+        shard_slot_sums[best_shard] += threads_req * chosen_finish - sum(chosen_slots[:threads_req])
+        for slot_idx in range(threads_req):
+            chosen_slots[slot_idx] = chosen_finish
+        chosen_slots.sort()
         buckets[best_shard].append(test)
 
     for test in sorted(ignored_tests, key=lambda t: t.test_id):
@@ -381,7 +531,7 @@ def partition_tests_lpt(
 
     plan = PartitionPlan(
         buckets=tuple(tuple(bucket) for bucket in buckets),
-        shard_loads_ms=tuple(shard_loads),
+        shard_loads_ms=tuple(slots[-1] for slots in shard_slots),
     )
     verify_partition_completeness(tests, plan)
     return plan
@@ -502,6 +652,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Total number of shards (default: 4).",
     )
     parser.add_argument(
+        "--runner-concurrency",
+        type=int,
+        default=DEFAULT_RUNNER_CONCURRENCY,
+        help=(
+            "Parallel test worker slots per runner (default: 1 for scalar sum; "
+            "set to 3 on 3-vCPU macos-15 runners)."
+        ),
+    )
+    parser.add_argument(
         "--base-config",
         type=Path,
         default=DEFAULT_BASE_CONFIG,
@@ -545,6 +704,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ShardSelectionError(
                 f"--shard must be between 1 and {args.shard_count}, got {args.shard}"
             )
+        if args.runner_concurrency < 1:
+            raise ShardSelectionError(
+                f"--runner-concurrency must be >= 1, got {args.runner_concurrency}"
+            )
 
         cli_overheads: dict[int, int] = {}
         for raw_overhead in args.shard_overhead_secs:
@@ -553,11 +716,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         tests = load_nextest_list(args.test_list_json)
         weights = load_shard_weights(args.weights_file)
+        threads_required_rules = load_threads_required_rules(
+            args.base_config,
+            profile_name=args.parent_profile,
+        )
         plan = partition_tests_lpt(
             tests,
             args.shard_count,
             weights,
             shard_overhead_ms=cli_overheads or None,
+            runner_concurrency=args.runner_concurrency,
+            threads_required_rules=threads_required_rules,
         )
         assigned = plan.buckets[args.shard - 1]
         write_weighted_nextest_config(
