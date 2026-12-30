@@ -37,7 +37,8 @@
   .patch-shelf-name-btn, .wc-branches-toggle, .hiw-detail-toggle, .hosted-client-toggle,
   .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
   .json-field-btn, .snippet .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.primary,
-  .sandbox-btn.outline, .commands button, .switch button, .system-picker button
+  .sandbox-btn.outline, .hero-dry-run-btn, .proof-toggle, .commands button, .switch button,
+  .system-picker button
 ):hover:not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--control-hover-bg, #F1F5F9);
   border-color: var(--control-border-hover, #475569);
@@ -72,7 +73,7 @@
   .receipt-row-btn, .hunk-nav-btn, .header-toggle-btn, .drift-toggle-btn, .patch-shelf-toggle,
   .patch-shelf-name-btn, .wc-branches-toggle, .hiw-detail-toggle, .hosted-client-toggle,
   .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
-  .json-field-btn, .export-csv-btn, .run-cmd-btn, .sandbox-btn
+  .json-field-btn, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .hero-dry-run-btn, .proof-toggle
 ):focus-visible {
   outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--cobalt, #2151DA));
   outline-offset: var(--focus-ring-offset, 2px);
@@ -92,7 +93,7 @@
   .patch-shelf-name-btn, .wc-branches-toggle, .hiw-detail-toggle, .hosted-client-toggle,
   .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
   .json-field-btn, .snippet .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.outline,
-  .commands button, .switch button, .system-picker button
+  .hero-dry-run-btn, .proof-toggle, .commands button, .switch button, .system-picker button
 ):active:not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--control-active-bg, #E2E8F0);
   border-color: var(--control-border-active, #334155);
@@ -121,7 +122,8 @@
   .patch-shelf-name-btn, .wc-branches-toggle, .hiw-detail-toggle, .hosted-client-toggle,
   .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
   .json-field-btn, .snippet .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.primary,
-  .sandbox-btn.outline, .commands button, .switch button, .system-picker button
+  .sandbox-btn.outline, .hero-dry-run-btn, .proof-toggle, .commands button, .switch button,
+  .system-picker button
 ):is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active):not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--control-selected-bg, var(--cobalt, #2151DA));
   border-color: var(--control-selected-border, var(--cobalt, #2151DA));
@@ -309,7 +311,8 @@
   .patch-shelf-name-btn, .wc-branches-toggle, .hiw-detail-toggle, .hosted-client-toggle,
   .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
   .json-field-btn, .snippet .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.primary,
-  .sandbox-btn.outline, .commands button, .switch button, .system-picker button,
+  .sandbox-btn.outline, .hero-dry-run-btn, .proof-toggle, .commands button, .switch button,
+  .system-picker button,
   .nav-tab, .inspector-tab, .bridge-diff-tab, .log-path-tab, .ord-tab-btn, .qs-tab,
   .pr-forge-btn, .families button, .setup-tabs button, .sandbox-tabs [role="tab"],
   .filter-btn, .filter-pill, .filter-chip-btn, .ord-filter-btn, .delegation-filter-btn,

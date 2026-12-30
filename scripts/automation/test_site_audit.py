@@ -94,7 +94,7 @@ class SiteAuditSyntheticTests(unittest.TestCase):
             self.assertIn('data-system="macos"', joined)
             self.assertIn("Git colocation", joined)
 
-    def test_rejects_missing_visual_tools_and_hosted_docs_links(self) -> None:
+    def test_rejects_missing_visual_tools_and_docs_links(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_dir = _copy_site_tree(Path(tmp))
             (site_dir / "status.html").write_text(
@@ -103,8 +103,23 @@ class SiteAuditSyntheticTests(unittest.TestCase):
             )
             findings = site_audit.check_site_content(site_dir)
             joined = "\n".join(findings)
-            for expected in ("ord-tui", "editors/vscode", "docs/prototypes/", "hosted GitHub Pages docs link", "hosted /prototypes/ walkthrough link"):
+            for expected in ("ord-tui", "editors/vscode", "docs/prototypes/", "repository docs link", "/workbench/ walkthrough link"):
                 self.assertIn(expected, joined)
+
+    def test_rejects_disabled_github_pages_links(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_dir = _copy_site_tree(Path(tmp))
+            docs_path = site_dir / "docs.html"
+            docs_path.write_text(
+                docs_path.read_text(encoding="utf-8")
+                + '\n<p><a href="https://ordinality-labs.github.io/ordinality/">dead</a></p>\n',
+                encoding="utf-8",
+            )
+            findings = site_audit.check_site_honesty(site_dir)
+            self.assertTrue(
+                any("ordinality-labs.github.io" in item for item in findings),
+                findings,
+            )
 
     def test_build_check_executes_build_mjs_in_isolated_copy(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

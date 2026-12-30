@@ -125,6 +125,7 @@ _NON_INTERACTIVE_CLASSES: frozenset[str] = frozenset({
     ".switch",
     ".system-picker",
     ".try-status-pill",
+    ".workflow-intro-copy",
 })
 
 _MODIFIER_CLASSES: frozenset[str] = frozenset({
