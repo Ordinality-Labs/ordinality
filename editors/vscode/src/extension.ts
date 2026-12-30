@@ -9,6 +9,7 @@ import {
   formatSquashDryRunMessage,
   formatSwitchAppliedMessage,
   formatSwitchDryRunMessage,
+  showMutationToast,
 } from "./dialogFormatting";
 import { OrdinalityFileDecorationProvider } from "./fileDecorationProvider";
 import { registerWorkflowParityCommands } from "./gitCommands";
@@ -95,6 +96,7 @@ function showError(err: unknown): void {
 
 async function performGuardedSwitch(
   client: OrdClient,
+  repoRoot: string,
   target: string,
   options: { create?: boolean; detach?: boolean } = {}
 ): Promise<boolean> {
@@ -119,7 +121,11 @@ async function performGuardedSwitch(
     detach: options.detach,
     carry: choice === "Switch (Carry Edits)",
   });
-  void vscode.window.showInformationMessage(formatSwitchAppliedMessage(applied));
+  showMutationToast(formatSwitchAppliedMessage(applied), {
+    repoRoot,
+    hasConflicts: (applied.conflicts?.length ?? 0) > 0,
+    showError,
+  });
   return true;
 }
 
@@ -486,8 +492,9 @@ export function activate(context: vscode.ExtensionContext): void {
           const saved = await client.save(message.trim());
           scm?.clearInputBox();
           refreshRepositoryMutation(repoRoot);
-          void vscode.window.showInformationMessage(
-            `Saved ${saved.change_id.slice(0, 8)} (+${saved.summary.added} ~${saved.summary.modified} -${saved.summary.deleted}): ${saved.description}`
+          showMutationToast(
+            `Saved ${saved.change_id.slice(0, 8)} (+${saved.summary.added} ~${saved.summary.modified} -${saved.summary.deleted}): ${saved.description}`,
+            { repoRoot, showError }
           );
         } catch (err) {
           showError(err);
@@ -525,9 +532,11 @@ export function activate(context: vscode.ExtensionContext): void {
             scm?.clearInputBox();
           }
           refreshRepositoryMutation(repoRoot);
-          void vscode.window.showInformationMessage(
-            formatDescribeAppliedMessage(described)
-          );
+          showMutationToast(formatDescribeAppliedMessage(described), {
+            repoRoot,
+            hasConflicts: (described.conflicts?.length ?? 0) > 0,
+            showError,
+          });
         } catch (err) {
           showError(err);
         }
@@ -597,6 +606,7 @@ export function activate(context: vscode.ExtensionContext): void {
           if (action.action === "switch") {
             const switched = await performGuardedSwitch(
               client,
+              repoRoot,
               picked.branch.name
             );
             if (switched) {
@@ -636,9 +646,12 @@ export function activate(context: vscode.ExtensionContext): void {
           if (target instanceof LogTreeItem) {
             const branch = target.revision.branches[0];
             const switchTarget = branch || target.revision.revision;
-            const switched = await performGuardedSwitch(client, switchTarget, {
-              detach: !branch,
-            });
+            const switched = await performGuardedSwitch(
+              client,
+              repoRoot,
+              switchTarget,
+              { detach: !branch }
+            );
             if (switched) {
               refreshRepositoryMutation(repoRoot);
             }
@@ -692,10 +705,15 @@ export function activate(context: vscode.ExtensionContext): void {
             switchTarget = rev.trim();
             detach = !listed.branches.some((b) => b.name === switchTarget);
           }
-          const switched = await performGuardedSwitch(client, switchTarget, {
-            create,
-            detach,
-          });
+          const switched = await performGuardedSwitch(
+            client,
+            repoRoot,
+            switchTarget,
+            {
+              create,
+              detach,
+            }
+          );
           if (switched) {
             refreshRepositoryMutation(repoRoot);
           }
@@ -741,9 +759,11 @@ export function activate(context: vscode.ExtensionContext): void {
           if (confirm !== "Execute Squash") { return; }
           const applied = await client.squash(opts);
           refreshRepositoryMutation(repoRoot);
-          void vscode.window.showInformationMessage(
-            formatSquashAppliedMessage(applied)
-          );
+          showMutationToast(formatSquashAppliedMessage(applied), {
+            repoRoot,
+            hasConflicts: (applied.conflicts?.length ?? 0) > 0,
+            showError,
+          });
         } catch (err) {
           showError(err);
         }
@@ -794,8 +814,13 @@ export function activate(context: vscode.ExtensionContext): void {
             source: source.trim(),
           });
           refreshRepositoryMutation(repoRoot);
-          void vscode.window.showInformationMessage(
-            formatRebaseAppliedMessage(destination.trim(), applied)
+          showMutationToast(
+            formatRebaseAppliedMessage(destination.trim(), applied),
+            {
+              repoRoot,
+              hasConflicts: (applied.conflicts?.length ?? 0) > 0,
+              showError,
+            }
           );
         } catch (err) {
           showError(err);
@@ -845,8 +870,9 @@ export function activate(context: vscode.ExtensionContext): void {
           }
           const applied = await client.undoRunConfirm(runId);
           refreshRepositoryMutation(repoRoot);
-          void vscode.window.showInformationMessage(
-            `Undid agent run ${runId} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`
+          showMutationToast(
+            `Undid agent run ${runId} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
+            { repoRoot, showError }
           );
         } catch (err) {
           showError(err);
