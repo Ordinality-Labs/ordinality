@@ -182,6 +182,113 @@
   color: var(--ink-muted);
 }
 
+.pr-comment-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.pr-comment-card-body {
+  color: var(--ink);
+}
+
+.pr-comment-replies {
+  margin-top: var(--space-1-5);
+  margin-left: var(--space-2-5);
+  padding-left: var(--space-2-5);
+  border-left: 2px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.pr-comment-reply-item {
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+}
+
+.pr-thread-reply-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.pr-comments-list {
+  max-height: 240px;
+}
+
+/* PR Workbench: Proof Refusal Badge, Alert Bar, and Disabled Merge Gate */
+.pr-proof-tag.is-refused {
+  display: inline-block;
+  padding: var(--space-px) var(--space-1-5);
+  border: 1px solid var(--del-num);
+  border-radius: var(--radius-sm);
+  background: var(--del-bg);
+  color: var(--del-fg);
+  font-weight: 600;
+}
+
+.pr-proof-refusal-bar {
+  margin-top: var(--space-2-5);
+  padding: var(--space-2) var(--space-2-5);
+  background: var(--del-bg);
+  border: 1px solid var(--del-num);
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--del-fg);
+}
+
+.pr-proof-refusal-bar.is-hidden {
+  display: none;
+}
+
+.pr-proof-refusal-bar .btn {
+  border-color: var(--del-num);
+  color: var(--del-fg);
+  background: var(--panel);
+  flex-shrink: 0;
+}
+
+.pr-proof-refusal-bar .btn:hover {
+  background: var(--del-bg);
+}
+
+.pr-proof-refused-inline {
+  color: var(--del-fg);
+  font-weight: 600;
+}
+
+.pr-merge-cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+#pr-merge-btn:disabled {
+  background: var(--surface-low);
+  border-color: var(--border-strong);
+  color: var(--ink-muted);
+  cursor: not-allowed;
+}
+
+.pr-merge-refusal-note {
+  font-size: var(--text-xs);
+  line-height: 1.3;
+  color: var(--del-fg);
+  font-weight: 500;
+}
+
+.pr-merge-refusal-note.is-hidden {
+  display: none;
+}
+
 .pr-comments-form {
   display: flex;
   flex-wrap: wrap;
@@ -435,5 +542,19 @@
 }
 
 .settings-cli-output[hidden] {
+  display: none;
+}
+
+/* Working Copy: Inline Undo Patch Control */
+.btn-patch-undo {
+  margin-left: auto;
+  flex-shrink: 0;
+  min-height: var(--target-size-min, 24px);
+  color: var(--ink);
+  background: var(--panel);
+  border-color: var(--control-border);
+}
+
+.btn-patch-undo[hidden] {
   display: none;
 }

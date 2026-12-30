@@ -5,7 +5,17 @@
 /* ── 1. #offline-proofs Diagnostic JSON Viewer Density (1280x800 above-the-fold) ── */
 
 #view-offline-proofs aside.card .card-header {
-  padding: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-2-5);
+  gap: var(--space-1-5);
+}
+
+#view-offline-proofs aside.card .card-header .panel-heading {
+  font-size: var(--text-md);
+}
+
+#view-offline-proofs aside.card .card-header #proof-create-toggle-btn {
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 #view-offline-proofs aside.card .card-section {
