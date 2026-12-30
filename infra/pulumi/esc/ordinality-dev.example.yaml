@@ -1,0 +1,15 @@
+# Example Pulumi ESC template with placeholder endpoints and secrets.
+# Copy this file locally, replace the placeholder values, and import into ESC
+# without committing real secrets or placeholder endpoints into `ordinality-dev.yaml`.
+values:
+  environmentVariables:
+    STITCH_API_KEY: "PASTE_STITCH_API_KEY_HERE"
+    STITCH_API_URL: "https://stitch.example/v1/snapshots"
+    SPANNERCG_PROJECT: "ordinality-spannercg"
+    SPANNERCG_INSTANCE: "spannercg-free"
+    SPANNERCG_REPO_ID: "Ordinality-Labs/ordinality"
+    SPANNERCG_API_URL: "https://spannercg.example/v1/status"
+    SPANNERCG_IGNORE_FILE: ".spannercgignore"
+  pulumiConfig:
+    gcp:project: "ordinality-spannercg"
+    gcp:region: "us-central1"
