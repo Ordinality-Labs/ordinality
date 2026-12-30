@@ -388,7 +388,7 @@ body {
   }
 
   /* Wrapping top bars with static positioning at narrow widths */
-  html {
+  html, html.has-sticky-header {
     scroll-padding-top: 0;
   }
 
@@ -822,7 +822,7 @@ body {
     left: 8px;
     right: 8px;
     width: auto;
-    max-width: calc(100vw - 16px);
+    max-width: calc(100% - 16px);
   }
 
   /* Technique C33: Prevent long paths, hashes, and labels from overflowing */
