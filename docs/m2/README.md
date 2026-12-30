@@ -832,9 +832,9 @@ no revision changed <path>
 
 The path is read relative to the current directory. It does not need to exist.
 
-### `ord config <list | get <key> | set <key> <value> | unset <key> | path> [--global | --local] [--json]`
+### `ord config <list | get <key> | set <key> <value> | unset <key> | path> [--global | --local | --when-path <prefix> | --when-remote <pattern>] [--json]`
 
-Inspects or safely updates strict repository storage configuration in `.ord/config` and layered user-global or repository-local preferences.
+Inspects or safely updates strict repository storage configuration in `.ord/config` and layered user-global, conditional (`[when.path "<prefix>"]` / `[when.remote "<pattern>"]`), or repository-local preferences.
 
 `.ord/config` defines 22 repository storage keys (6 immutable and 16 mutable):
 
@@ -857,7 +857,7 @@ Inspects or safely updates strict repository storage configuration in `.ord/conf
   - `auto_pack_loose_objects`: resets to `256`;
   - `auto_pack_loose_bytes`: resets to `33554432` (32 MiB).
 
-Layered user preferences (`core.editor`, `commit.template`, `user.name`, `user.email`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.layout`, `diff.side_by_side_overflow`, `diff.syntax`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions` (default `true`), `git.auto_sync_lfs` (default `false`), `git.auto_sync_submodules` (default `false`), `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `fix.default_revset`, `fix.tool.<name>.<command|patterns|enabled>`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
+Layered user preferences (`core.editor`, `commit.template`, `user.name`, `user.email`, `key.dir`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.layout`, `diff.side_by_side_overflow`, `diff.syntax`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions` (default `true`), `git.auto_sync_lfs` (default `false`), `git.auto_sync_submodules` (default `false`), `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `fix.default_revset`, `fix.tool.<name>.<command|patterns|enabled>`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically. User-global preferences may also define `[when.path "<prefix>"]` and `[when.remote "<pattern>"]` conditional blocks evaluated in file order between global defaults and repository-local preferences (`Default < Global < Conditional < Local`).
 
 #### Local resolution cache (`.ord/resolution-cache/`)
 
@@ -869,17 +869,18 @@ When `merge.reuse_resolutions` is enabled (the default, `true`), `ord resolve` r
 
 Subcommands:
 
-- `ord config list [--global | --local] [--json]`: prints all 22 `.ord/config` keys plus effective preferences under a shared read lock (or only user-global preferences with `--global`, or `.ord/config` plus repository-local preferences with `--local`).
-- `ord config get <key> [--global | --local] [--json]`: reads one `.ord/config` key or preference key under a shared read lock.
-- `ord config set <key> <value> [--global | --local] [--json]`: updates one of the 16 mutable `.ord/config` keys under an exclusive write lock, or writes a preference key atomically to the selected scope (defaults to repository-local when neither `--global` nor `--local` is passed).
-- `ord config unset <key> [--global | --local] [--json]`: resets one of the 16 mutable `.ord/config` keys to its default above, or removes a preference key from the selected scope.
+- `ord config list [--global | --local | --when-path <prefix> | --when-remote <pattern>] [--json]`: prints all 22 `.ord/config` keys plus effective preferences under a shared read lock (or only user-global preferences with `--global`, a specific conditional block with `--when-path` / `--when-remote`, or `.ord/config` plus repository-local preferences with `--local`).
+- `ord config get <key> [--global | --local | --when-path <prefix> | --when-remote <pattern>] [--json]`: reads one `.ord/config` key or preference key under a shared read lock.
+- `ord config set <key> <value> [--global | --local | --when-path <prefix> | --when-remote <pattern>] [--json]`: updates one of the 16 mutable `.ord/config` keys under an exclusive write lock, or writes a preference key atomically to the selected scope (defaults to repository-local when no scope flag is passed).
+- `ord config unset <key> [--global | --local | --when-path <prefix> | --when-remote <pattern>] [--json]`: resets one of the 16 mutable `.ord/config` keys to its default above, or removes a preference key from the selected scope.
 - `ord config path [--global | --local] [--json]`: prints the path to `.ord/config` (default), the user-global preferences file (`--global`), or `.ord/preferences` (`--local`).
 
-Scope flags `--global` and `--local` are mutually exclusive:
+Scope flags `--global`, `--local`, `--when-path`, and `--when-remote` are mutually exclusive (except `--global` may be combined with `--when-path` or `--when-remote`):
 
 - `--global`: operates on user-global preferences and works outside a repository. Repository storage keys from `.ord/config` cannot be read, set, or unset with `--global`.
+- `--when-path <prefix>` / `--when-remote <pattern>`: operates on a conditional block in user-global preferences (works outside a repository; rejects `.ord/config` storage keys and conflicts with `--local`).
 - `--local`: operates on repository-local `.ord/config` and `.ord/preferences`.
-- Neither flag: merges repository-local preferences over user-global preferences for `list` and `get`, writes preference updates (`set`/`unset`) to `.ord/preferences`, and returns `.ord/config` for `path`.
+- Neither flag: merges repository-local preferences over matching conditional blocks and user-global preferences for `list` and `get`, writes preference updates (`set`/`unset`) to `.ord/preferences`, and returns `.ord/config` for `path`.
 
 ### `ord verify [--trusted-only] [--local-trust-only] [--repair [-n | --dry-run] [--yes]] [--json]`
 
