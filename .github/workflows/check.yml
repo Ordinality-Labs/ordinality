@@ -474,6 +474,14 @@ jobs:
           set -euo pipefail
           node site/build.mjs
           node site/smoke.mjs
+      - name: Run site parity, CSS, link, and ARIA audits
+        run: |
+          set -euo pipefail
+          python3 site/site_audit.py
+          python3 site/site_audit.py --json > /dev/null
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s site -p 'test_*.py'
+          python3 docs/prototypes/prototype_audit.py
+          python3 -m unittest docs/prototypes/test_prototype_site_audit.py
 
   linux_appliance_container:
     name: check (linux appliance container)
