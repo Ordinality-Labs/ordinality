@@ -460,7 +460,7 @@
       var errMsg =
         'error: unknown pr subcommand "' +
         sub +
-        '". Supported: list, view, create, review, merge, checks, check, sync, checkout, edit, close, reopen, ready, status, diff.';
+        '". Supported: list, view, create, review, merge, checks, check, comments, sync, checkout, edit, close, reopen, ready, status, diff.';
       ctx.setOutput(fullCmd, errMsg);
       ctx.announce(errMsg);
     }
