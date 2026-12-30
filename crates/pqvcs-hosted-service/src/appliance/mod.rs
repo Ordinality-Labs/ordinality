@@ -21,6 +21,9 @@ mod oidc_server_tests;
 mod ops;
 mod saml;
 mod saml_cli;
+mod saml_request_id;
+#[cfg(test)]
+mod saml_tests;
 mod saml_xml;
 mod scim_api;
 mod scim_discovery;
