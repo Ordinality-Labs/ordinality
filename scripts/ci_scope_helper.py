@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import site
 import socket
 import sys
@@ -305,3 +306,199 @@ def serve_tcp(bind_addr: str, *, auth_token: str = "") -> int:
         except OSError:
             pass
     return 0
+
+
+def format_worker_plan_stdout(
+    repo_root: Path,
+    graph: _WorkspaceGraph,
+    raw_paths: list[str],
+    *,
+    check_workflow_scoped: bool = False,
+) -> str:
+    """Format the exact stdout emitted by `scripts/ci-scope-graph.py --worker-plan`."""
+    lanes = _graph_mod.classify_secondary_lanes_for_graph(
+        graph, raw_paths, check_workflow_scoped=check_workflow_scoped
+    )
+    action_lanes = _graph_mod.classify_action_lanes_for_graph(
+        graph, raw_paths, check_workflow_scoped=check_workflow_scoped
+    )
+    visual_tool_lanes = _graph_mod.classify_visual_tool_lanes_for_graph(
+        graph, raw_paths, check_workflow_scoped=check_workflow_scoped
+    )
+    appliance_container = _graph_mod.classify_appliance_container_for_graph(
+        graph, raw_paths, check_workflow_scoped=check_workflow_scoped
+    )
+    lines: list[str] = []
+    for mapping, keys in (
+        (lanes, ("fault", "no_default", "e5", "doctest")),
+        (action_lanes, ("sign_action", "verify_proof_action")),
+        (visual_tool_lanes, ("ord_tui", "vscode_extension")),
+    ):
+        for key in keys:
+            lines.append(f"{key}={'true' if mapping[key] else 'false'}")
+    lines.append(f"appliance_container={'true' if appliance_container else 'false'}")
+    static_clippy = _graph_mod.compute_static_clippy_plan_for_graph(
+        graph, raw_paths, check_workflow_scoped=check_workflow_scoped
+    )
+    static_pkgs = (
+        "workspace"
+        if (static_clippy.fail_closed or not static_clippy.packages)
+        else ",".join(static_clippy.packages)
+    )
+    lines.append(f"static_clippy_packages={static_pkgs}")
+    lines.append(f"no_default_clippy={'true' if static_clippy.no_default_clippy else 'false'}")
+    lines.append(f"sign_https_clippy={'true' if static_clippy.sign_https_clippy else 'false'}")
+    lines.append(
+        f"firewall_provenance_clippy={'true' if static_clippy.firewall_provenance_clippy else 'false'}"
+    )
+    plan = _graph_mod.compute_worker_plan(
+        repo_root, raw_paths, check_workflow_scoped=check_workflow_scoped
+    )
+    lines.append(f"FAIL_CLOSED={int(plan.fail_closed)}")
+    if not plan.fail_closed:
+        clippy_lanes = (
+            _graph_mod._classify_lanes_for_graph(
+                graph,
+                list(plan.compile_paths),
+                ("fault", "no_default_clippy"),
+                check_workflow_scoped=check_workflow_scoped,
+            )
+            if plan.run_clippy and plan.compile_paths
+            else {"fault": False, "no_default_clippy": False}
+        )
+        lines.append(f"RUN_CLIPPY={int(plan.run_clippy)}")
+        lines.append(f"CLIPPY_FAULT={int(clippy_lanes['fault'])}")
+        lines.append(f"CLIPPY_NO_DEFAULT={int(clippy_lanes['no_default_clippy'])}")
+        for prefix, items in (
+            ("CLIPPY_CRATE", plan.clippy_crates),
+            ("CRATE", plan.crates),
+            ("EXISTING", plan.existing_files),
+            ("WILDCARD", plan.wildcard_files),
+        ):
+            for item in items:
+                lines.append(f"{prefix}={item}")
+    return "\n".join(lines) + "\n"
+
+
+def _parse_worker_plan_cli_args(
+    args: list[str],
+    default_root: Path,
+) -> tuple[Path, bool] | None:
+    """Parse `scripts/ci-scope-graph.py --repo-root <p> --worker-plan [--check-workflow-scoped]`."""
+    repo_root = default_root
+    worker_plan = False
+    check_workflow_scoped = False
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg == "--repo-root":
+            if idx + 1 >= len(args):
+                return None
+            raw_root = args[idx + 1]
+            repo_root = default_root if raw_root == "." else Path(raw_root)
+            idx += 2
+        elif arg == "--worker-plan":
+            worker_plan = True
+            idx += 1
+        elif arg == "--check-workflow-scoped":
+            check_workflow_scoped = True
+            idx += 1
+        else:
+            return None
+    if not worker_plan:
+        return None
+    return repo_root, check_workflow_scoped
+
+
+class WorkerPlanTcpHelper:
+    """In-process localhost TCP server for `ci-scope-graph.py --worker-plan` requests."""
+
+    def __init__(self, graph: _WorkspaceGraph, *, repo_root: Path = _REPO_ROOT) -> None:
+        self._graph = graph
+        self._default_root = repo_root
+        self._resolved_root = repo_root.resolve()
+        self.token = secrets.token_hex(16)
+        self._sentinel = f"__ORD_END_{self.token}__"
+        self._stop = threading.Event()
+        self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._server.bind(("127.0.0.1", 0))
+        self._host, self._port = self._server.getsockname()
+        self.addr = f"{self._host}:{self._port}"
+        self._server.listen(16)
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._server.accept()
+            except OSError:
+                break
+            if self._stop.is_set():
+                conn.close()
+                break
+            try:
+                conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+            with conn:
+                self._handle_conn(conn)
+
+    def _handle_conn(self, conn: socket.socket) -> None:
+        rfile = conn.makefile("r", encoding="utf-8", errors="replace")
+        wfile = conn.makefile("w", encoding="utf-8")
+        try:
+            token = rfile.readline().rstrip("\r\n")
+            if token != self.token:
+                return
+            argc_raw = rfile.readline().strip()
+            if not argc_raw.isdigit():
+                return
+            argc = int(argc_raw)
+            argv = [rfile.readline().rstrip("\r\n") for _ in range(argc)]
+            raw_paths: list[str] = []
+            for line in rfile:
+                stripped = line.rstrip("\r\n")
+                if stripped == self._sentinel:
+                    break
+                raw_paths.append(stripped)
+            parsed = _parse_worker_plan_cli_args(argv[1:], self._default_root) if argv else None
+            if parsed is None:
+                wfile.write("FALLBACK\n")
+                wfile.flush()
+                return
+            repo_root, scoped = parsed
+            graph = (
+                self._graph
+                if repo_root.resolve() == self._resolved_root
+                else _graph_mod.load_workspace_graph(repo_root)
+            )
+            out = format_worker_plan_stdout(
+                repo_root, graph, raw_paths, check_workflow_scoped=scoped
+            )
+            wfile.write("0\n")
+            wfile.write(out)
+            wfile.flush()
+        except Exception:  # noqa: BLE001
+            try:
+                wfile.write("FALLBACK\n")
+                wfile.flush()
+            except OSError:
+                pass
+        finally:
+            rfile.close()
+            wfile.close()
+
+    def close(self) -> None:
+        self._stop.set()
+        try:
+            with socket.create_connection((self._host, self._port), timeout=0.5):
+                pass
+        except OSError:
+            pass
+        try:
+            self._server.close()
+        except OSError:
+            pass
+        self._thread.join(timeout=1.0)
