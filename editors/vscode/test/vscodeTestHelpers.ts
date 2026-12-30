@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import Module from "node:module";
 import * as path from "node:path";
 import type * as ExtensionModule from "../src/extension";
@@ -127,6 +128,15 @@ export interface MockedExtensionModules {
   readonly watcherFilter: typeof WatcherFilterModule;
   readonly inlineBlame: typeof InlineBlameModule;
   readonly ordClient: typeof OrdClientModule;
+}
+
+export async function removeTempDir(dirPath: string): Promise<void> {
+  await fs.promises.rm(dirPath, {
+    recursive: true,
+    force: true,
+    maxRetries: 10,
+    retryDelay: 50,
+  });
 }
 
 export async function waitFor(
