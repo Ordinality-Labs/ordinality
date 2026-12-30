@@ -239,10 +239,11 @@
     return null;
   }
 
-  function appendCliLog(cmd, out) {
+  function appendCliLog(cmd, out, exitCode) {
     var entryId = 'cli-' + state.cliLogNextId;
     state.cliLogNextId += 1;
-    state.cliLog.unshift({ id: entryId, cmd: cmd, out: out });
+    var code = typeof exitCode === 'number' ? exitCode : 0;
+    state.cliLog.unshift({ id: entryId, cmd: cmd, out: out, exitCode: code, isError: code !== 0 });
     renderCliDrawer();
   }
 
@@ -3390,12 +3391,24 @@
   function renderKeyTrustBlame() { return runLazyView('view-trust-hosted', ensureTrustHostedViews, 'renderKeyTrustBlame', 'key-trust-blame', arguments); }
   function renderHostedPolicy() { return runLazyView('view-trust-hosted', ensureTrustHostedViews, 'renderHostedPolicy', 'hosted-policy-gates', arguments); }
 
+  var openCliDrawerRef = null;
   var cliDrawerModule = null;
   function ensureCliDrawerModule() {
     if (!cliDrawerModule && window.OrdCliDrawer) {
-      cliDrawerModule = window.OrdCliDrawer.create({ getState: function () { return state; }, announceAlert: announceAlert, announceStatus: announceStatus, appendCliLog: appendCliLog, cliEnvelope: cliEnvelope, escapeHtml: escapeHtml, evaluateProofBundle: evaluateProofBundle, formatActionStreamAnnouncement: formatActionStreamAnnouncement, getActionLogUndo: getActionLogUndo, getParkedCount: getParkedCount, getSelectedActionLogEntry: getSelectedActionLogEntry, matchesActionLogFilters: matchesActionLogFilters, preserveFocus: preserveFocus, renderActionLog: renderActionLog, renderConflictResolver: renderConflictResolver, renderOfflineProofs: renderOfflineProofs, shellBus: shellBus, syncSharedRevisionContext: syncSharedRevisionContext });
+      cliDrawerModule = window.OrdCliDrawer.create({ getState: function () { return state; }, announceAlert: announceAlert, announceStatus: announceStatus, appendCliLog: appendCliLog, cliEnvelope: cliEnvelope, escapeHtml: escapeHtml, evaluateProofBundle: evaluateProofBundle, formatActionStreamAnnouncement: formatActionStreamAnnouncement, getActionLogUndo: getActionLogUndo, getParkedCount: getParkedCount, getSelectedActionLogEntry: getSelectedActionLogEntry, matchesActionLogFilters: matchesActionLogFilters, openDrawer: function () { if (typeof openCliDrawerRef === 'function') openCliDrawerRef(); }, preserveFocus: preserveFocus, renderActionLog: renderActionLog, renderConflictResolver: renderConflictResolver, renderOfflineProofs: renderOfflineProofs, shellBus: shellBus, syncSharedRevisionContext: syncSharedRevisionContext });
     }
     return cliDrawerModule;
+  }
+  if (window.OrdCliDrawer) {
+    ensureCliDrawerModule();
+  } else if (window.OrdWorkbenchLoader && window.OrdCommandRouter && typeof window.OrdCommandRouter.registerAdapter === 'function') {
+    window.OrdCommandRouter.registerAdapter('cli-drawer', {
+      getActiveView: function () { return state.activeView; },
+      appendCliLog: appendCliLog,
+      openDrawer: function () { if (typeof openCliDrawerRef === 'function') openCliDrawerRef(); },
+      execute: function (parsed, opts) { window.OrdWorkbenchLoader.loadChunk('cli-drawer').then(function () { if (ensureCliDrawerModule()) window.OrdCommandRouter.dispatch(parsed.raw, opts); }); return { output: 'Loading CLI drawer...', exitCode: 0, announcement: false, isError: false, skipCliLog: true }; },
+      executeUndo: function (parsed) { window.OrdWorkbenchLoader.loadChunk('cli-drawer').then(function () { if (ensureCliDrawerModule()) window.OrdCommandRouter.dispatch(parsed.raw, { surface: 'cli-drawer', activeView: state.activeView }); }); return { output: 'Loading CLI drawer...', exitCode: 0, announcement: false, isError: false, skipCliLog: true }; }
+    });
   }
   function copyCliText(text, btn) { var mod = ensureCliDrawerModule(); return mod ? mod.copyCliText(text, btn) : copyValueText(text, btn); }
   function executeCliCommand(rawCmd) {
@@ -3470,7 +3483,7 @@
     document.addEventListener('ord:working-copy-command', function (e) {
       var detail = e.detail || {};
       if (detail.cmd) {
-        appendCliLog(detail.cmd, detail.output || '');
+        appendCliLog(detail.cmd, detail.output || '', detail.exitCode);
       }
     });
 
@@ -4604,27 +4617,20 @@
       if (ensureCliDrawerModule()) renderCliDrawer();
       else if (window.OrdWorkbenchLoader) window.OrdWorkbenchLoader.loadChunk('cli-drawer').then(renderCliDrawer);
     }
+    openCliDrawerRef = function () { if (!cliDrawer.classList.contains('is-open')) openCliDrawer(); };
     function closeCliDrawer() {
       syncSharedOverlay('cli-drawer', false);
       setOverlayOpen(cliDrawer, toggleCliBtn, false, { rootClass: 'cli-drawer-open' });
     }
 
     window.OrdShellCommandDispatcher = function (rawCmd) {
-      if (state.activeView === 'working-copy') {
-        if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.executeCommand === 'function') {
-          window.OrdWorkingCopy.executeCommand(rawCmd);
-        }
-        return;
-      }
       var cleaned = String(rawCmd || '').replace(/^\$\s*/, '').trim();
       var paletteInput = document.getElementById('command-palette-input');
-      if (paletteInput && cleaned) {
-        paletteInput.value = '$ ' + cleaned;
+      if (paletteInput && cleaned) paletteInput.value = '$ ' + cleaned;
+      if (window.OrdCommandRouter && typeof window.OrdCommandRouter.dispatch === 'function') {
+        return window.OrdCommandRouter.dispatch(rawCmd, { surface: 'palette', activeView: state.activeView });
       }
-      executeCliCommand(cleaned || 'ord status');
-      if (!cliDrawer.classList.contains('is-open')) {
-        openCliDrawer();
-      }
+      return executeCliCommand(rawCmd);
     };
     function openSettingsPopover() {
       setOverlayOpen(settingsPopover, toggleSettingsBtn, true, { initialFocusEl: resetFixturesBtn });
@@ -4698,8 +4704,7 @@
     if (cliCommandForm && cliCommandInput) {
       cliCommandForm.addEventListener('submit', function (e) {
         e.preventDefault();
-        var raw = cliCommandInput.value.trim();
-        if (!raw) return;
+        var raw = cliCommandInput.value;
         cliCommandInput.value = '';
         executeCliCommand(raw);
       });

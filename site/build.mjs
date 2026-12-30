@@ -173,6 +173,7 @@ const workbenchCoreJsFiles = [
   'focus-manager.js',
   'aria-state.js',
   'keyboard-widgets.js',
+  'command-router.js',
   'home-fixtures.js',
   'hunk-patch-engine.js',
   'hunk-selection.js',
