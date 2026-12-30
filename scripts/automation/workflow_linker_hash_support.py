@@ -152,6 +152,37 @@ def assert_target_cache_encodes_linker_rustflags_hash(
     for rk in (sidecar_rks[1], sidecar_rks[2], sidecar_rks[4], sidecar_rks[5]):
         test_case.assertNotIn("rustflags_hash", rk)
 
+    # windows_ord_tui ord_tui_target_cache must also encode windows_linker rustflags_hash.
+    tui_match = re.search(
+        r"^  windows_ord_tui:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+        jobs_section,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    test_case.assertIsNotNone(tui_match, "missing windows_ord_tui in check.yml")
+    assert tui_match is not None
+    tui_body = tui_match.group(1)
+    test_case.assertIn("id: windows_linker", tui_body)
+    test_case.assertLess(
+        tui_body.index("id: windows_linker"),
+        tui_body.index("- name: Restore ord-tui target cache"),
+    )
+    tui_restore = re.search(
+        r"^      - name: Restore ord-tui target cache\n(.*?)(?=^      - |\Z)",
+        tui_body,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    test_case.assertIsNotNone(tui_restore)
+    assert tui_restore is not None
+    tui_key = re.search(r"^\s+key:\s*(ord-tui-target-.+?)\s*$", tui_restore.group(1), flags=re.MULTILINE)
+    test_case.assertIsNotNone(tui_key)
+    assert tui_key is not None
+    test_case.assertIn(win_seg, tui_key.group(1))
+    tui_rks = re.findall(r"^\s{12}(ord-tui-target-.+?)\s*$", tui_restore.group(1), flags=re.MULTILINE)
+    test_case.assertEqual(len(tui_rks), 3)
+    test_case.assertTrue(tui_rks[0].endswith(win_seg))
+    for rk in tui_rks[1:]:
+        test_case.assertNotIn("rustflags_hash", rk)
+
     # Verify nightly.yml (tier4_rust) and bencher.yml (bench) omit linux_linker rustflags_hash.
     for rel_path, job_id in (
         (".github/workflows/nightly.yml", "tier4_rust"),
@@ -170,3 +201,93 @@ def assert_target_cache_encodes_linker_rustflags_hash(
             wf_body = wf_match.group(1)
             test_case.assertNotIn("id: linux_linker", wf_body)
             test_case.assertNotIn("steps.linux_linker.outputs.rustflags_hash", wf_body)
+
+
+def assert_windows_macos_ui_cache_and_sccache_parity(
+    test_case: unittest.TestCase,
+) -> None:
+    """Verify windows_build/macos_build publish ord-replay-* on main and all 4 Windows/macOS UI jobs
+    have closure-hash keys, sccache miss wiring, Windows ord_tui_target_cache rustflags_hash,
+    and no redundant cargo check before cargo clippy --all-targets."""
+    check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+    jobs_section = check_text.split("\njobs:\n", 1)[1]
+    main_guard = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    closure_cmd = "scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli"
+
+    def job_body(job_id: str) -> str:
+        match = re.search(
+            rf"^  {re.escape(job_id)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            jobs_section,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        test_case.assertIsNotNone(match, f"missing job {job_id} in check.yml")
+        assert match is not None
+        return match.group(1)
+
+    for build_job, artifact_name, bin_path, shell_name, py_bin in (
+        ("windows_build", "windows-ord-binary", "target/debug/ord.exe", "pwsh", "python"),
+        ("macos_build", "macos-ord-binary", "target/debug/ord", "bash", "python3"),
+    ):
+        with test_case.subTest(build_job=build_job):
+            body = job_body(build_job)
+            test_case.assertIn(f"name: {artifact_name}", body)
+            test_case.assertIn(f"path: {bin_path}", body)
+            test_case.assertIn("id: ord_replay_key", body)
+            test_case.assertIn(f"shell: {shell_name}", body)
+            test_case.assertIn(f"{py_bin} {closure_cmd}", body)
+            test_case.assertIn("id: ord_replay_lookup", body)
+            test_case.assertIn("lookup-only: true", body)
+            test_case.assertIn(
+                "key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_replay_key.outputs.hash }}",
+                body,
+            )
+            test_case.assertIn(
+                f"if: {main_guard} && steps.ord_replay_lookup.outputs.cache-hit != 'true'",
+                body,
+            )
+            test_case.assertIn("continue-on-error: true", body)
+
+    for ui_job, is_win, is_tui in (
+        ("windows_ord_tui", True, True),
+        ("windows_vscode_extension", True, False),
+        ("macos_ord_tui", False, True),
+        ("macos_vscode_extension", False, False),
+    ):
+        with test_case.subTest(ui_job=ui_job):
+            body = job_body(ui_job)
+            py_bin = "python" if is_win else "python3"
+            probe_cmd = "./scripts/sccache-probe.ps1" if is_win else "scripts/sccache-probe.sh"
+            test_case.assertIn("id: ord_cache_key", body)
+            test_case.assertIn(f"{py_bin} {closure_cmd}", body)
+            test_case.assertIn(
+                "key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}",
+                body,
+            )
+            test_case.assertNotIn("hashFiles('Cargo.toml', 'crates/**')", body)
+            test_case.assertIn("uses: ./actions/export-gha-cache-env", body)
+            test_case.assertIn(f"run: {probe_cmd}", body)
+            test_case.assertIn("run: sccache --show-stats", body)
+            test_case.assertLess(
+                body.index("uses: ./actions/export-gha-cache-env"),
+                body.index(f"run: {probe_cmd}"),
+            )
+            test_case.assertLess(
+                body.index(f"run: {probe_cmd}"),
+                body.index("- name: Build ord CLI binary"),
+            )
+            if is_tui:
+                test_case.assertNotIn(
+                    "cargo check --locked --manifest-path sidecars/ord-tui/Cargo.toml",
+                    body,
+                )
+                test_case.assertIn("cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check", body)
+                test_case.assertIn(
+                    "cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings",
+                    body,
+                )
+                test_case.assertIn("cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml", body)
+                if is_win:
+                    test_case.assertIn(
+                        "${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.windows_linker.outputs.rustflags_hash }}-${{ hashFiles('sidecars/ord-tui/Cargo.toml') }}",
+                        body,
+                    )
