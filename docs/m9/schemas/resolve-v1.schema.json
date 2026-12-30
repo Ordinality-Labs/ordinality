@@ -17,6 +17,7 @@
         { "$ref": "#/$defs/extract_data" },
         { "$ref": "#/$defs/mutate_data" },
         { "$ref": "#/$defs/mutate_dry_run_data" },
+        { "$ref": "#/$defs/take_hunk_data" },
         { "$ref": "#/$defs/cache_list_data" },
         { "$ref": "#/$defs/cache_clear_data" }
       ]
@@ -63,6 +64,22 @@
         }
       }
     },
+    "hunk_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "kind", "start_line", "end_line", "available_sides"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 1 },
+        "kind": { "type": "string", "enum": ["undo_run", "merge", "rebase", "multi"] },
+        "start_line": { "type": "integer", "minimum": 1 },
+        "end_line": { "type": "integer", "minimum": 1 },
+        "available_sides": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
     "conflict_show_entry": {
       "type": "object",
       "additionalProperties": false,
@@ -87,6 +104,10 @@
           "type": "array",
           "minItems": 1,
           "items": { "$ref": "#/$defs/side_summary" }
+        },
+        "hunks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/hunk_summary" }
         },
         "preview": { "type": "string" }
       }
@@ -295,6 +316,61 @@
           "items": { "$ref": "#/$defs/wc_change_item" }
         },
         "working_copy_summary": { "$ref": "#/$defs/wc_summary" }
+      }
+    },
+    "resolved_hunk_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "action", "hunk", "remaining_hunks"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "action": { "type": "string", "minLength": 1 },
+        "hunk": { "type": "integer", "minimum": 1 },
+        "remaining_hunks": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "take_hunk_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "mode",
+        "dry_run",
+        "revision",
+        "is_working_copy",
+        "op_id",
+        "resolved_revision",
+        "created_revisions",
+        "hunk",
+        "remaining_hunks",
+        "conflict_open",
+        "ready_to_mark_resolved",
+        "replayed_descendants",
+        "replay_conflicts",
+        "resolved",
+        "checkout"
+      ],
+      "properties": {
+        "schema": { "const": "pqvcs/resolve/v1" },
+        "mode": { "const": "take" },
+        "dry_run": { "type": "boolean" },
+        "revision": { "type": "string", "minLength": 1 },
+        "is_working_copy": { "const": true },
+        "op_id": { "type": "null" },
+        "resolved_revision": { "type": "string", "minLength": 1 },
+        "created_revisions": { "type": "array", "maxItems": 0 },
+        "hunk": { "type": "integer", "minimum": 1 },
+        "remaining_hunks": { "type": "integer", "minimum": 0 },
+        "conflict_open": { "const": true },
+        "ready_to_mark_resolved": { "type": "boolean" },
+        "replayed_descendants": { "const": 0 },
+        "replay_conflicts": { "type": "array", "maxItems": 0 },
+        "resolved": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/resolved_hunk_item" }
+        },
+        "checkout": { "type": "null" }
       }
     },
     "cache_entry": {

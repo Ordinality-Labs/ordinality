@@ -284,39 +284,7 @@ pub struct ResolveConflict {
     pub sides: Vec<ResolveSideSummary>,
 }
 
-/// Payload of `ord resolve --show -- <path> --json`.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ResolveShowData {
-    #[serde(default)]
-    pub schema: String,
-    #[serde(default)]
-    pub mode: String,
-    #[serde(default)]
-    pub revision: String,
-    #[serde(default)]
-    pub is_working_copy: bool,
-    #[serde(default)]
-    pub conflicts: Vec<ResolveShowEntry>,
-}
-
-/// Detailed conflict preview entry returned by `ord resolve --show --json`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ResolveShowEntry {
-    pub path: String,
-    pub kind: String,
-    #[serde(default)]
-    pub origin: Option<String>,
-    #[serde(default)]
-    pub multi_sided: bool,
-    #[serde(default)]
-    pub modified_on_disk: bool,
-    #[serde(default)]
-    pub hunk_count: Option<usize>,
-    #[serde(default)]
-    pub sides: Vec<ResolveSideSummary>,
-    #[serde(default)]
-    pub preview: String,
-}
+pub use crate::model_conflicts::{ResolveHunkInfo, ResolveShowData, ResolveShowEntry};
 
 /// Payload of `ord agent list --json`.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -790,6 +758,12 @@ pub struct ResolveApplyData {
     pub replay_conflicts: Vec<RevisionConflicts>,
     #[serde(default)]
     pub resolved: Vec<ResolvedPathEntry>,
+    #[serde(default)]
+    pub hunk: Option<usize>,
+    #[serde(default)]
+    pub remaining_hunks: Option<usize>,
+    #[serde(default)]
+    pub ready_to_mark_resolved: bool,
     #[serde(default)]
     pub checkout: Option<CheckoutCounts>,
     #[serde(default)]
