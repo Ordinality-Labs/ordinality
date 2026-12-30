@@ -89,13 +89,14 @@ pub(super) fn record_scan_returning_context_with_batch(
                 std::slice::from_ref(&pending),
                 None,
                 true,
-                CheckpointPolicy::Write,
+                CheckpointPolicy::Defer,
             )?;
             if syncfs_used {
                 published.mark_synced();
             } else {
                 published.sync_targeted()?;
             }
+            idx.write_checkpoint(repo);
             report.op = op_ids.pop();
             state.save_with_delta(repo, state_delta.as_ref())?;
             TreeStatsIndex::persist_entries(repo, &pending_tree_stats);
