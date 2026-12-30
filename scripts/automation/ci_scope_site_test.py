@@ -10,6 +10,7 @@ except ModuleNotFoundError:
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
+SITE_AUDIT_WORKFLOW = ROOT / ".github" / "workflows" / "site-audit.yml"
 
 
 class SiteCiScopeMixin:
@@ -20,6 +21,7 @@ class SiteCiScopeMixin:
             "site/src/worker.mjs",
             "site/src/pages/index.html",
             "site/wrangler.toml",
+            "site/site_audit.py",
         ):
             with self.subTest(site_path=path):
                 out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
@@ -29,13 +31,28 @@ class SiteCiScopeMixin:
                 for key in ("rust", "linux_rust", "windows_rust", "macos_rust"):
                     self.assertEqual(out[key], "false", f"expected {key}=false for {path}")
 
+        for path in (
+            "docs/prototypes/tokens.css",
+            "README.md",
+            "docs/format-spec/README.md",
+            "docs/index.md",
+            "docs/SUMMARY.md",
+            "docs/prototypes/prototype_audit.py",
+            "docs/prototypes/test_prototype_site_audit.py",
+        ):
+            with self.subTest(site_parity_doc_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                self.assertEqual(out["site"], "true", f"expected site=true for {path}")
+                for key in ("rust", "rust_compile", "linux_rust", "windows_rust", "macos_rust"):
+                    self.assertEqual(out[key], "false", f"expected {key}=false for {path}")
+
         self.assertEqual(
             self.run_classify_stdin(".github/workflows/check.yml\n", mode="check", include_metadata=True)["site"],
             "true",
         )
         for mode in ("check", "codeql"):
             self.assertEqual(self.run_classify_stdin("", mode=mode, include_metadata=True)["site"], "true")
-        for path in ("README.md", "docs/onramp/README.md", "crates/pqvcs-cli/src/main.rs", "scripts/check.sh"):
+        for path in ("docs/onramp/README.md", "CONTRIBUTING.md", "crates/pqvcs-cli/src/main.rs", "scripts/check.sh"):
             with self.subTest(unrelated_path=path):
                 self.assertEqual(
                     self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)["site"],
@@ -78,11 +95,22 @@ class SiteCiScopeMixin:
             "runs-on: ubuntu-latest",
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.site == 'true'",
             'node-version: "22"',
+            "set -euo pipefail",
             "node site/build.mjs",
             "node site/smoke.mjs",
+            "python3 site/site_audit.py",
+            "python3 site/site_audit.py --json > /dev/null",
+            "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s site -p 'test_*.py'",
+            "python3 docs/prototypes/prototype_audit.py",
+            "python3 -m unittest docs/prototypes/test_prototype_site_audit.py",
         ):
             self.assertIn(snippet, site_body)
         self.assertNotIn("npm ci", site_body)
+
+        site_audit_text = SITE_AUDIT_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("workflow_dispatch:", site_audit_text)
+        self.assertNotRegex(site_audit_text, r"(?m)^  pull_request:")
+        self.assertNotRegex(site_audit_text, r"(?m)^  push:")
 
         linux_body = extract_workflow_job_body(workflow_text, "linux")
         needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
