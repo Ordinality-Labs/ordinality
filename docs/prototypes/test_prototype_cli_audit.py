@@ -424,6 +424,44 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
 
                 browser.close()
 
+    def test_hidden_commands_rejected_in_interactive_prototypes_only(self) -> None:
+        global_flags, commands = load_ord_cli_schema()
+        self.assertTrue(commands["sparse"].hidden)
+        self.assertTrue(commands["rehearse"].subcommands["pr"].hidden)
+        self.assertFalse(commands["hosted"].hidden)
+        self.assertFalse(commands["git"].subcommands["sparse"].hidden)
+        self.assertFalse(commands["pr"].subcommands["view"].hidden)
+
+        self.assertIsNotNone(
+            validate_ord_command("ord sparse list", global_flags, commands, reject_hidden=True)
+        )
+        self.assertIsNotNone(
+            validate_ord_command("ord rehearse pr 1786", global_flags, commands, reject_hidden=True)
+        )
+        self.assertIsNone(
+            validate_ord_command("ord git sparse list", global_flags, commands, reject_hidden=True)
+        )
+        self.assertIsNone(
+            validate_ord_command("ord pr view 1786", global_flags, commands, reject_hidden=True)
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "controls.js").write_text(
+                "host.executeCommand('ord sparse list');\n"
+                "host.executeCommand('ord rehearse pr 1786');\n",
+                encoding="utf-8",
+            )
+            (tmp / "README.md").write_text(
+                "Legacy shims `ord sparse list` and `ord rehearse pr 1786` are deprecated.\n",
+                encoding="utf-8",
+            )
+            report = audit_cli_commands(tmp)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["error_count"], 2, report)
+            err_files = {e["file"] for e in report["errors"]}
+            self.assertEqual(err_files, {"controls.js"}, report)
+
 
 if __name__ == "__main__":
     unittest.main()

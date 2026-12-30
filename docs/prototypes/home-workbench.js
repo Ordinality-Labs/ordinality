@@ -200,9 +200,19 @@
     }
   }
 
-  function getActiveProofBundlePath() { const k = state.repoId || fixtures.defaultRepoId; const d = (global.ORD_FIXTURES_BY_REPO && global.ORD_FIXTURES_BY_REPO[k]) || global.ORD_FIXTURES; const b = d && Array.isArray(d.proofBundles) && d.proofBundles[0]; return (b && b.filePath) || '.ord/proofs/pcc_8f2a9c41.ocp'; }
+  function getActiveProofBundlePath() {
+    const k = state.repoId || fixtures.defaultRepoId;
+    const d = (global.ORD_FIXTURES_BY_REPO && global.ORD_FIXTURES_BY_REPO[k]) || global.ORD_FIXTURES;
+    const b = d && Array.isArray(d.proofBundles) && d.proofBundles[0];
+    return (b && b.filePath) || '.ord/proofs/pcc_8f2a9c41.ocp';
+  }
   function getProofVerifyCommand() { return 'ord proof verify ' + getActiveProofBundlePath() + ' --trust-anchors .ord/signers'; }
-  function syncProofVerifyVerbButton() { const pc = getProofVerifyCommand(); verbButtons.forEach(function (btn) { if (/^ord\s+proof\s+verify(?:\s|$)/.test(btn.dataset.ordCmd || '')) btn.dataset.ordCmd = pc; }); }
+  function syncProofVerifyVerbButton() {
+    const pc = getProofVerifyCommand();
+    verbButtons.forEach(function (btn) {
+      if (/^ord\s+proof\s+verify(?:\s|$)/.test(btn.dataset.ordCmd || '')) btn.dataset.ordCmd = pc;
+    });
+  }
   function setActiveVerbButton(verb) {
     state.activeVerb = verb;
     const isProofVerb = /^ord\s+proof\s+verify(?:\s|$)/.test(verb || '');
@@ -439,9 +449,6 @@
           hunkBlock.appendChild(linesWrap);
           diffContainer.appendChild(hunkBlock);
         });
-        if (global.OrdHunkSelection) {
-          global.OrdHunkSelection.updatePatchBarSummary(rev, ws.fileOrder);
-        }
       },
       {
         resolveFallback: function (container, snapshot) {
@@ -460,6 +467,9 @@
         },
       }
     );
+    if (global.OrdHunkSelection) {
+      global.OrdHunkSelection.updatePatchBarSummary(rev, ws.fileOrder, ws);
+    }
   }
 
   function renderDagAndScrubber() {
@@ -924,12 +934,11 @@
 
     if (global.OrdHunkSelection && global.OrdHunkSelection.tryRunHistoryCommand && global.OrdHunkSelection.tryRunHistoryCommand(cleaned, { ws: ws, rev: rev, renderDiffPane: renderDiffPane, renderDagAndScrubber: renderDagAndScrubber, setCommandOutput: setCommandOutput })) return;
 
-    const patchMatch = cleaned.match(/^ord\s+(save|split|squash)\s+(?:-p|--patch|-i|--interactive)\b/);
-    if (patchMatch && global.OrdHunkSelection) {
-      const patchRes = global.OrdHunkSelection.executePatchCommand(patchMatch[1], { rev: rev, fileOrder: ws.fileOrder });
-      setCommandOutput(patchRes.output, patchRes.exitCode, patchRes.announcement);
-      return;
-    }
+    if (global.OrdHunkSelection && global.OrdHunkSelection.tryRunPatchCommand && global.OrdHunkSelection.tryRunPatchCommand(cleaned, {
+      ws: ws, rev: rev, fileOrder: ws.fileOrder, recomputeFileStatusFromHunks: recomputeFileStatusFromHunks, computeSnapshotDigest: computeSnapshotDigest,
+      renderDagAndScrubber: renderDagAndScrubber, renderFileTree: renderFileTree, renderDiffPane: renderDiffPane, setCommandOutput: setCommandOutput, notifyChange: notifyChange
+    })) { return; }
+
     if (cleaned === 'ord save' || cleaned.indexOf('ord save ') === 0) {
       setActiveVerbButton('ord save');
       const payload = getStatusPayload();
@@ -998,6 +1007,7 @@
     }
 
     if (cleaned.indexOf('ord undo --run ') === 0 || cleaned === 'ord undo' || cleaned.indexOf('ord undo ') === 0) {
+      if (global.OrdHunkSelection && global.OrdHunkSelection.tryUndoPatch && global.OrdHunkSelection.tryUndoPatch(cleaned, { ws: ws, renderDagAndScrubber: renderDagAndScrubber, renderFileTree: renderFileTree, renderDiffPane: renderDiffPane, setCommandOutput: setCommandOutput, notifyChange: notifyChange })) return;
       setActiveVerbButton('ord undo --run 8f2a');
       const explicitTargetId = parseUndoTargetId(cleaned);
       let targetIdx = ws.selectedRevIndex;

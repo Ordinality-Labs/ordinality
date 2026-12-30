@@ -1,32 +1,72 @@
 <section class="hero">
-  <div class="wrap intro">
-    <div class="micro">Local-first version control</div>
-    <h1>Order <em>matters.</em></h1>
-    <p>Ordinality keeps a signed history of changes you and your coding agents make, right on your machine.</p>
-    <div class="actions">
-      <a class="btn" href="/try/">Try Ordinality <span aria-hidden="true">→</span></a>
-      <a class="btn outline" href="/workbench/#working-copy">Open Workbench <span aria-hidden="true">&#8599;</span></a>
+  <div class="wrap hero-split">
+    <div class="intro hero-copy">
+      <div class="micro">Local-first version control</div>
+      <h1>Order <em>matters.</em></h1>
+      <p>Ordinality keeps a signed history of changes you and your coding agents make, right on your machine.</p>
+      <div class="actions">
+        <a class="btn" href="/try/">Try Ordinality <span aria-hidden="true">→</span></a>
+        <a class="btn outline" href="/workbench/#working-copy">Open Workbench <span aria-hidden="true">&#8599;</span></a>
+      </div>
+      <p class="preview-note"><strong>0.1.0 early developer preview:</strong> local-first software with unfrozen draft formats, not a numbered stable release or compatibility promise. <a href="/status/">Read project status</a>.</p>
     </div>
-    <p class="preview-note"><strong>0.1.0 early developer preview:</strong> local-first software with unfrozen draft formats, not a numbered stable release or compatibility promise. <a href="/status/">Read project status</a>.</p>
+    <div class="panel hero-preview" id="home-preview" aria-label="Interactive Action Log preview">
+      <div class="hero-preview-head">
+        <span class="micro">Live preview &middot; Action Log</span>
+        <a class="hero-preview-link" id="home-open-full" href="/workbench/#action-log">Open full view</a>
+      </div>
+      <div class="hero-preview-list" id="home-preview-list">
+        <button type="button" class="hero-preview-row" data-home-step="0" aria-pressed="false">
+          <span class="hero-preview-text">1. Save dashboard <span class="hero-preview-meta">&mdash; rev_4091</span></span>
+          <span class="hero-preview-badge">You</span>
+        </button>
+        <button type="button" class="hero-preview-row is-active" data-home-step="1" aria-pressed="true">
+          <span class="hero-preview-text">2. Try line chart <span class="hero-preview-meta">&mdash; run 8f2a &middot; charts/Sales.tsx</span></span>
+          <span class="hero-preview-badge is-agent">Agent</span>
+        </button>
+        <button type="button" class="hero-preview-row" data-home-step="2" aria-pressed="false">
+          <span class="hero-preview-text">3. Add CSV export <span class="hero-preview-meta">&mdash; rev_4093 &middot; toolbar/Export.tsx</span></span>
+          <span class="hero-preview-badge">You</span>
+        </button>
+      </div>
+      <div class="hero-preview-foot">
+        <button type="button" class="sandbox-btn primary hero-dry-run-btn" id="home-dry-run-btn" aria-pressed="true">Dry-run undo 8f2a</button>
+        <div class="hero-preview-readout" id="home-preview-readout" aria-live="polite" aria-atomic="true">
+          <div class="cli-cmd">$ ord undo --run 8f2a --dry-run</div>
+          <div>Reverts: <span class="cli-val">charts/Sales.tsx</span></div>
+          <div>Preserves: <span class="cli-val">toolbar/Export.tsx</span></div>
+          <div>Proof change.ocp: <span class="cli-ok">Verified</span></div>
+        </div>
+      </div>
+    </div>
   </div>
 </section>
 <section class="overview" aria-label="What Ordinality does">
   <div class="wrap">
     <div class="overview-grid">
       <article id="history">
-        <svg viewBox="0 0 48 40" aria-hidden="true"><path d="M2 20h9m10 0h10m10 0h5M16 15V5h20v10"/><circle cx="16" cy="20" r="5"/><circle cx="36" cy="20" r="5"/><path d="M16 25v9h20v-9"/></svg>
-        <h2>Trace each change.</h2>
-        <p>See your saves and agent runs in order. Pick a file to see which changes touched it.</p>
+        <div>
+          <svg viewBox="0 0 48 40" aria-hidden="true"><path d="M2 20h9m10 0h10m10 0h5M16 15V5h20v10"/><circle cx="16" cy="20" r="5"/><circle cx="36" cy="20" r="5"/><path d="M16 25v9h20v-9"/></svg>
+          <h2>Trace each change.</h2>
+          <p>See your saves and agent runs in order. Pick a file to see which changes touched it.</p>
+        </div>
+        <a class="overview-link" href="/workbench/#action-log">Inspect Action Log</a>
       </article>
       <article id="demo">
-        <svg viewBox="0 0 48 40" aria-hidden="true"><path d="M3 28h15m12 0h15M37 22V16a9 9 0 0 0-9-9H12m6-6-6 6 6 6"/><circle cx="24" cy="28" r="6"/><path d="M20 32l8-8"/></svg>
-        <h2>Undo one task.</h2>
-        <p>Preview what would change if you reversed an agent run. Keep unrelated edits you made later.</p>
+        <div>
+          <svg viewBox="0 0 48 40" aria-hidden="true"><path d="M3 28h15m12 0h15M37 22V16a9 9 0 0 0-9-9H12m6-6-6 6 6 6"/><circle cx="24" cy="28" r="6"/><path d="M20 32l8-8"/></svg>
+          <h2>Undo one task.</h2>
+          <p>Preview what would change if you reversed an agent run. Keep unrelated edits you made later.</p>
+        </div>
+        <a class="overview-link" href="/workbench/#working-copy">Preview selective undo</a>
       </article>
       <article id="proof">
-        <svg viewBox="0 0 48 40" aria-hidden="true"><path d="M24 2 40 8v10c0 10-8 16-16 20C16 34 8 28 8 18V8Z"/><path d="m16 19 6 6 11-12"/></svg>
-        <h2>Verify the record.</h2>
-        <p>Check signatures offline to see whether a record has changed since it was signed.</p>
+        <div>
+          <svg viewBox="0 0 48 40" aria-hidden="true"><path d="M24 2 40 8v10c0 10-8 16-16 20C16 34 8 28 8 18V8Z"/><path d="m16 19 6 6 11-12"/></svg>
+          <h2>Verify the record.</h2>
+          <p>Check signatures offline to see whether a record has changed since it was signed.</p>
+        </div>
+        <a class="overview-link" href="/workbench/#offline-proofs">Inspect Offline Proofs</a>
       </article>
     </div>
   </div>
