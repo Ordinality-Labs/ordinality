@@ -67,7 +67,8 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
             ("actions/restore-aws-lc-prefix/action.yml", {"action_cold": "false"}),
             ("actions/cargo-registry-cache/action.yml", {"action_cold": "false"}),
             ("actions/verify-proof/README.md", {"verify_proof_action": "false", "action_cold": "false"}),
-            ("actions/verify-provenance/README.md", {"verify_provenance_action": "false", "action_cold": "false", "automation": "true", "docs_static": "true"}),
+            ("actions/verify-provenance/README.md", {"verify_provenance_action": "false", "verify_proof_action": "false", "action_cold": "false", "automation": "true", "docs_static": "true"}),
+            ("examples/ci/verify-provenance.yml", {"automation": "true", "action_cold": "false"}),
             ("actions/sign/README.md", {"sign_action": "false", "action_cold": "false"}),
             ("README.md", {"action_cold": "false"}),
             ("docs/README.md", {"action_cold": "false"}),
@@ -105,6 +106,9 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
             with self.subTest(cold_path=path):
                 out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
                 self.assertEqual(out["action_cold"], "true", f"{path} should set action_cold=true")
+                if path.startswith("actions/verify-provenance/"):
+                    self.assertEqual(out["automation"], "true", f"{path} should set automation=true")
+                    self.assertEqual(out["verify_provenance_action"], "true", f"{path} should set verify_provenance_action=true")
 
         # Fail-closed on empty diff
         empty_out = self.run_classify_stdin("", mode="check", include_metadata=True)

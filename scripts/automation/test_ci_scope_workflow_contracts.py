@@ -376,7 +376,7 @@ class CiScopeWorkflowContractsTest(
                 {
                     "fault": "false", "no_default": "false", "e5": "false", "doctest": "false",
                     "sign_action": "false", "verify_proof_action": "false", "verify_provenance_action": "false",
-                    "ord_tui": "false", "vscode_extension": "false", "appliance_container": "false",
+                    "ord_tui": "false", "ord_mcp": "false", "vscode_extension": "false", "appliance_container": "false",
                     "static_clippy_packages": "pqvcs-bench", "no_default_clippy": "false",
                     "sign_https_clippy": "false", "firewall_provenance_clippy": "false",
                 },
