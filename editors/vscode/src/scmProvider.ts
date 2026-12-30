@@ -205,11 +205,11 @@ export class OrdinalityScmProvider
         },
       ];
       if (status.conflicts.length > 0) {
-        const conflictCount = status.conflicts.length;
+        const count = status.conflicts.length;
         statusBarCommands.push({
           command: "ordinality.resolveConflict",
-          title: `$(warning) ${conflictCount} ${conflictCount === 1 ? "Conflict" : "Conflicts"}`,
-          tooltip: `Ordinality: ${conflictCount} unresolved ${conflictCount === 1 ? "conflict" : "conflicts"} — click to resolve`,
+          title: `$(warning) ${count} Conflict${count === 1 ? "" : "s"}`,
+          tooltip: `${count} unresolved conflict${count === 1 ? "" : "s"} — click to resolve`,
           arguments: [undefined, undefined, this.repoRoot],
         });
       }

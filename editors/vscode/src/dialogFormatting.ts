@@ -1,5 +1,4 @@
 import type * as vscode from "vscode";
-import { OrdClientError } from "./ordClient";
 import {
   DescribeData,
   DryRunWcChange,
@@ -8,6 +7,72 @@ import {
   SquashData,
   SwitchData,
 } from "./types";
+
+export const TOAST_ACTION_UNDO = "Undo";
+export const TOAST_ACTION_REDO = "Redo";
+export const TOAST_ACTION_SHOW_CONFLICTS = "Show Conflicts";
+
+export interface MutationToastOptions {
+  repoRoot: string;
+  primaryAction?: "undo" | "redo";
+  hasConflicts?: boolean;
+  showError?: (err: unknown) => void;
+}
+
+export function showMutationToast(
+  vscodeApi: Pick<typeof vscode, "window" | "commands">,
+  message: string,
+  options: MutationToastOptions
+): void {
+  const actions: string[] = [
+    options.primaryAction === "redo" ? TOAST_ACTION_REDO : TOAST_ACTION_UNDO,
+  ];
+  if (options.hasConflicts) {
+    actions.push(TOAST_ACTION_SHOW_CONFLICTS);
+  }
+  const onError = (err: unknown): void => {
+    if (options.showError) {
+      options.showError(err);
+    } else {
+      const msg = err instanceof Error ? err.message : String(err);
+      void vscodeApi.window.showErrorMessage(msg);
+    }
+  };
+  const toastPromise = vscodeApi.window.showInformationMessage(
+    message,
+    ...actions
+  );
+  if (!toastPromise || typeof toastPromise.then !== "function") {
+    return;
+  }
+  void toastPromise.then((selection) => {
+    if (!selection) {
+      return;
+    }
+    let cmdPromise: Thenable<unknown> | undefined;
+    if (selection === TOAST_ACTION_UNDO) {
+      cmdPromise = vscodeApi.commands.executeCommand(
+        "ordinality.undo",
+        options.repoRoot
+      );
+    } else if (selection === TOAST_ACTION_REDO) {
+      cmdPromise = vscodeApi.commands.executeCommand(
+        "ordinality.redo",
+        options.repoRoot
+      );
+    } else if (selection === TOAST_ACTION_SHOW_CONFLICTS) {
+      cmdPromise = vscodeApi.commands.executeCommand(
+        "ordinality.resolveConflict",
+        undefined,
+        undefined,
+        options.repoRoot
+      );
+    }
+    if (cmdPromise && typeof cmdPromise.then === "function") {
+      void Promise.resolve(cmdPromise).catch(onError);
+    }
+  }, onError);
+}
 
 const MAX_DISPLAYED_PATHS = 8;
 
@@ -116,7 +181,7 @@ export function formatSwitchPathsSummary(
 export function formatSwitchDryRunMessage(
   target: string,
   preview: SwitchData,
-  options: { create?: boolean } = {}
+  options: { create?: boolean; detach?: boolean } = {}
 ): string {
   const headLabel = preview.head.branch
     ? `${preview.head.branch} (${preview.head.state})`
@@ -126,6 +191,9 @@ export function formatSwitchDryRunMessage(
   ];
   if (preview.created_branch) {
     details.push("Will create new branch.");
+  }
+  if (options.detach) {
+    details.push("Will detach HEAD (not attached to a branch).");
   }
   const filesSummary = formatSwitchPathsSummary(
     preview.paths,
@@ -143,7 +211,15 @@ export function formatSwitchDryRunMessage(
   if (countConflicts(preview.conflicts) > 0) {
     details.push(`Conflicts: ${formatConflictDetail(preview.conflicts)}.`);
   }
-  return `Dry-run preview for 'ord switch ${options.create ? "-c " : ""}${target}':\n${details.join("\n")}`;
+  const flags: string[] = [];
+  if (options.create) {
+    flags.push("-c");
+  }
+  if (options.detach) {
+    flags.push("--detach");
+  }
+  const flagPrefix = flags.length > 0 ? `${flags.join(" ")} ` : "";
+  return `Dry-run preview for 'ord switch ${flagPrefix}${target}':\n${details.join("\n")}`;
 }
 
 export function formatSwitchAppliedMessage(applied: SwitchData): string {
@@ -220,82 +296,4 @@ export function formatDescribeAppliedMessage(described: DescribeData): string {
     return `Updated description for ${described.change_prefix} (rev ${described.revision_prefix}, ${conflictSummary}).`;
   }
   return `Updated description for ${described.change_prefix} (rev ${described.revision_prefix}).`;
-}
-
-export type MutationToastAction = "Undo" | "Redo" | "Show Conflicts";
-
-export interface MutationToastOptions {
-  repoRoot: string;
-  action?: "undo" | "redo";
-  hasConflicts?: boolean;
-  showError?: (err: unknown) => void;
-  vscodeApi?: Pick<typeof vscode, "window" | "commands">;
-}
-
-function defaultShowToastError(
-  api: Pick<typeof vscode, "window">,
-  err: unknown
-): void {
-  const message =
-    err instanceof OrdClientError
-      ? err.formatForUser()
-      : err instanceof Error
-        ? err.message
-        : String(err);
-  void api.window.showErrorMessage(message);
-}
-
-export function showMutationToast(
-  message: string,
-  options: MutationToastOptions
-): void {
-  const api =
-    options.vscodeApi ??
-    // Lazy require avoids loading the VS Code host module in pure unit tests.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    (require("vscode") as typeof vscode);
-  const buttons: MutationToastAction[] = [
-    options.action === "redo" ? "Redo" : "Undo",
-  ];
-  if (options.hasConflicts) {
-    buttons.push("Show Conflicts");
-  }
-  const onError = (err: unknown): void => {
-    if (options.showError) {
-      options.showError(err);
-    } else {
-      defaultShowToastError(api, err);
-    }
-  };
-  void Promise.resolve(
-    api.window.showInformationMessage(message, ...buttons)
-  ).then((selected) => {
-    if (selected === "Undo") {
-      return Promise.resolve()
-        .then(() =>
-          api.commands.executeCommand("ordinality.undo", options.repoRoot)
-        )
-        .catch(onError);
-    }
-    if (selected === "Redo") {
-      return Promise.resolve()
-        .then(() =>
-          api.commands.executeCommand("ordinality.redo", options.repoRoot)
-        )
-        .catch(onError);
-    }
-    if (selected === "Show Conflicts") {
-      return Promise.resolve()
-        .then(() =>
-          api.commands.executeCommand(
-            "ordinality.resolveConflict",
-            undefined,
-            undefined,
-            options.repoRoot
-          )
-        )
-        .catch(onError);
-    }
-    return undefined;
-  }, onError);
 }

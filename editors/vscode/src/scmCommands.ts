@@ -243,12 +243,9 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
                 : await client.stashApply(chosen.selector);
             refreshAll(repoRoot);
             showMutationToast(
+              vscode,
               `${followUp.op === "pop" ? "Popped" : "Applied"} ${res.label}${res.conflicts.length > 0 ? ` (${res.conflicts.length} conflict(s))` : ""}.`,
-              {
-                repoRoot,
-                hasConflicts: (res.conflicts?.length ?? 0) > 0,
-                showError,
-              }
+              { repoRoot, hasConflicts: res.conflicts.length > 0, showError }
             );
             return;
           }
@@ -287,12 +284,9 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
               : await client.stashApply(chosen.selector);
           refreshAll(repoRoot);
           showMutationToast(
+            vscode,
             `${action.action === "pop" ? "Popped" : "Applied"} ${res.label}${res.conflicts.length > 0 ? ` (${res.conflicts.length} conflict(s))` : ""}.`,
-            {
-              repoRoot,
-              hasConflicts: (res.conflicts?.length ?? 0) > 0,
-              showError,
-            }
+            { repoRoot, hasConflicts: res.conflicts.length > 0, showError }
           );
         } catch (err) {
           showError(err);
@@ -303,8 +297,7 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
     vscode.commands.registerCommand(
       "ordinality.abandon",
       async (target?: string | vscode.SourceControl | LogTreeItem) => {
-        const repoHint = target instanceof LogTreeItem ? target.repoRoot : target;
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
         if (!repoRoot) {
           return;
         }
@@ -338,12 +331,9 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
           const applied = await client.abandon([revision.trim()]);
           refreshAll(repoRoot);
           showMutationToast(
+            vscode,
             `Abandoned ${applied.abandoned_count} revision(s) (replayed ${applied.replayed_descendants} descendant(s)).`,
-            {
-              repoRoot,
-              hasConflicts: (applied.conflicts?.length ?? 0) > 0,
-              showError,
-            }
+            { repoRoot, hasConflicts: applied.conflicts.length > 0, showError }
           );
         } catch (err) {
           showError(err);
@@ -410,11 +400,16 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
           return;
         }
         try {
-          await client.resolveMarkResolved([resolved.relPath]);
+          const applied = await client.resolveMarkResolved([resolved.relPath]);
           refreshAll(resolved.repoRoot);
           showMutationToast(
+            vscode,
             `Marked '${resolved.relPath}' as resolved.`,
-            { repoRoot: resolved.repoRoot, showError }
+            {
+              repoRoot: resolved.repoRoot,
+              hasConflicts: (applied.replay_conflicts?.length ?? 0) > 0,
+              showError,
+            }
           );
         } catch (err) {
           showError(err);

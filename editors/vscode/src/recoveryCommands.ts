@@ -299,8 +299,9 @@ export function registerRecoveryCommands(
           const applied = await client.undo();
           refreshAll(repoRoot);
           showMutationToast(
+            vscode,
             `Undid ${applied.target_op_type} (${applied.target_op_id?.slice(0, 12) ?? "-"}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
-            { repoRoot, action: "redo", showError }
+            { repoRoot, primaryAction: "redo", showError }
           );
         } catch (err) {
           showError(err);
@@ -339,8 +340,9 @@ export function registerRecoveryCommands(
           const applied = await client.redo();
           refreshAll(repoRoot);
           showMutationToast(
+            vscode,
             `Redid ${applied.target_op_type} (${applied.target_op_id.slice(0, 12)}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
-            { repoRoot, action: "undo", showError }
+            { repoRoot, primaryAction: "undo", showError }
           );
         } catch (err) {
           showError(err);
@@ -442,6 +444,7 @@ export function registerRecoveryCommands(
           const applied = await client.restore([relPath]);
           refreshAll(repoRoot);
           showMutationToast(
+            vscode,
             `Discarded changes to '${relPath}' from ${applied.from} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
             { repoRoot, showError }
           );
@@ -492,6 +495,7 @@ export function registerRecoveryCommands(
           const applied = await client.opRestore(opId);
           refreshAll(repoRoot);
           showMutationToast(
+            vscode,
             `Restored operation ${applied.target_op_id.slice(0, 12)} (${applied.target_op_type}) as ${applied.op_id?.slice(0, 12) ?? "-"}.`,
             { repoRoot, showError }
           );
@@ -734,6 +738,7 @@ export function registerRecoveryCommands(
                 const marked = await client.resolveMarkResolved([relPath]);
                 refreshAll(repoRoot);
                 showMutationToast(
+                  vscode,
                   `Marked '${relPath}' resolved (op ${marked.op_id?.slice(0, 12) ?? "-"}).`,
                   {
                     repoRoot,
@@ -743,13 +748,13 @@ export function registerRecoveryCommands(
                 );
               }
             } else {
-              showMutationToast(
-                `Resolved hunk ${validHunk} in '${relPath}' (${remaining ?? "more"} hunk(s) remaining; conflict remains open).`,
-                { repoRoot, showError }
+              void vscode.window.showInformationMessage(
+                `Resolved hunk ${validHunk} in '${relPath}' (${remaining ?? "more"} hunk(s) remaining; conflict remains open).`
               );
             }
           } else {
             showMutationToast(
+              vscode,
               `Resolved '${relPath}' (${applied.mode}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
               {
                 repoRoot,

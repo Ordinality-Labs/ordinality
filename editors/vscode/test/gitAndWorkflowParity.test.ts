@@ -42,7 +42,7 @@ test("package.json contributes Git sync, history/clean, and agent commands", () 
   const pkgPath = path.resolve(__dirname, "..", "..", "package.json");
   const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as {
     contributes: {
-      commands: Array<{ command: string }>;
+      commands: Array<{ command: string; icon?: string }>;
       menus: { "scm/title": Array<{ command: string; group?: string }> };
     };
   };
@@ -63,30 +63,29 @@ test("package.json contributes Git sync, history/clean, and agent commands", () 
   ]) {
     assert.ok(cmdIds.has(expected), `missing command ${expected} in package.json`);
   }
-  const scmTitleCmds = new Set(
-    pkg.contributes.menus["scm/title"].map((m) => m.command)
-  );
+  const scmTitleEntries = pkg.contributes.menus["scm/title"];
+  const scmTitleCmds = new Set(scmTitleEntries.map((m) => m.command));
   assert.ok(scmTitleCmds.has("ordinality.gitSync"));
   assert.ok(scmTitleCmds.has("ordinality.gitPull"));
   assert.ok(scmTitleCmds.has("ordinality.gitPush"));
 
-  const undoMenu = pkg.contributes.menus["scm/title"].find(
-    (m) => m.command === "ordinality.undo"
-  );
-  const redoMenu = pkg.contributes.menus["scm/title"].find(
-    (m) => m.command === "ordinality.redo"
+  const undoEntry = scmTitleEntries.find((m) => m.command === "ordinality.undo");
+  const redoEntry = scmTitleEntries.find((m) => m.command === "ordinality.redo");
+  assert.ok(
+    undoEntry?.group?.startsWith("navigation"),
+    `expected ordinality.undo in scm/title navigation group, got ${undoEntry?.group}`
   );
   assert.ok(
-    undoMenu?.group?.startsWith("navigation"),
-    `expected ordinality.undo in scm/title navigation group, got ${undoMenu?.group}`
+    redoEntry?.group?.startsWith("navigation"),
+    `expected ordinality.redo in scm/title navigation group, got ${redoEntry?.group}`
   );
-  assert.ok(
-    redoMenu?.group?.startsWith("navigation"),
-    `expected ordinality.redo in scm/title navigation group, got ${redoMenu?.group}`
-  );
+  const undoCmd = pkg.contributes.commands.find((c) => c.command === "ordinality.undo");
+  const redoCmd = pkg.contributes.commands.find((c) => c.command === "ordinality.redo");
+  assert.ok(undoCmd?.icon, "expected icon on ordinality.undo");
+  assert.ok(redoCmd?.icon, "expected icon on ordinality.redo");
 });
 
-test("OrdinalityScmProvider statusBarCommands includes Git Sync and toggles conflict indicator", async () => {
+test("OrdinalityScmProvider statusBarCommands includes Git Sync and updates conflict indicator on refresh", async () => {
   const createdScm = {
     quickDiffProvider: undefined as unknown,
     inputBox: { placeholder: "", value: "" },
@@ -166,29 +165,29 @@ test("OrdinalityScmProvider statusBarCommands includes Git Sync and toggles conf
       ["ordinality.switch", "ordinality.gitSync"]
     );
 
-    // Conflicts present -> appends repo-scoped conflict resolution status bar item
-    currentConflicts = [{ path: "conflict.txt", kind: "content" }];
+    // Conflicts present -> appends repo-scoped resolveConflict status bar entry
+    currentConflicts = [
+      { path: "a.txt", kind: "text" },
+      { path: "b.txt", kind: "text" },
+    ];
     await provider.refresh();
     assert.deepEqual(
       createdScm.statusBarCommands.map((c) => c.command),
       ["ordinality.switch", "ordinality.gitSync", "ordinality.resolveConflict"]
     );
-    assert.match(createdScm.statusBarCommands[2].title, /1 Conflict\b/);
+    assert.match(createdScm.statusBarCommands[2].title, /2 Conflicts/);
     assert.deepEqual(createdScm.statusBarCommands[2].arguments, [
       undefined,
       undefined,
       "/tmp/repo",
     ]);
 
-    // Multiple conflicts -> plural label
-    currentConflicts = [
-      { path: "a.txt", kind: "content" },
-      { path: "b.txt", kind: "content" },
-    ];
+    // Single conflict uses singular label
+    currentConflicts = [{ path: "a.txt", kind: "text" }];
     await provider.refresh();
-    assert.match(createdScm.statusBarCommands[2].title, /2 Conflicts\b/);
+    assert.match(createdScm.statusBarCommands[2].title, /1 Conflict$/);
 
-    // Conflicts cleared -> removes third status bar item
+    // Conflicts cleared -> removes third status bar entry
     currentConflicts = [];
     await provider.refresh();
     assert.deepEqual(

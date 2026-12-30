@@ -21,8 +21,7 @@ export function registerHistoryCommands(
     vscode.commands.registerCommand(
       "ordinality.merge",
       async (target?: string | vscode.SourceControl | LogTreeItem) => {
-        const repoHint = target instanceof LogTreeItem ? target.repoRoot : target;
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
         if (!repoRoot) {
           return;
         }
@@ -80,11 +79,12 @@ export function registerHistoryCommands(
           const applied = await client.merge(revisions, opts);
           refreshAll(repoRoot);
           showMutationToast(
+            vscode,
             applied.summary ||
               `Merged ${revisions.join(", ")} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
             {
               repoRoot,
-              hasConflicts: (applied.conflicts?.length ?? 0) > 0,
+              hasConflicts: applied.conflicts.length > 0,
               showError,
             }
           );
@@ -97,8 +97,7 @@ export function registerHistoryCommands(
     vscode.commands.registerCommand(
       "ordinality.split",
       async (target?: string | vscode.SourceControl | LogTreeItem) => {
-        const repoHint = target instanceof LogTreeItem ? target.repoRoot : target;
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
         if (!repoRoot) {
           return;
         }
@@ -153,10 +152,11 @@ export function registerHistoryCommands(
           const applied = await client.split(opts);
           refreshAll(repoRoot);
           showMutationToast(
+            vscode,
             `Split ${applied.target_change_prefix} into ${applied.first_change_prefix} and ${applied.second_change_prefix}.`,
             {
               repoRoot,
-              hasConflicts: (applied.conflicts?.length ?? 0) > 0,
+              hasConflicts: applied.conflicts.length > 0,
               showError,
             }
           );
@@ -169,8 +169,7 @@ export function registerHistoryCommands(
     vscode.commands.registerCommand(
       "ordinality.revert",
       async (target?: string | vscode.SourceControl | LogTreeItem) => {
-        const repoHint = target instanceof LogTreeItem ? target.repoRoot : target;
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
         if (!repoRoot) {
           return;
         }
@@ -225,11 +224,12 @@ export function registerHistoryCommands(
           const applied = await client.revert(revisions, opts);
           refreshAll(repoRoot);
           showMutationToast(
+            vscode,
             applied.summary.join("; ") ||
               `Reverted ${revisions.join(", ")} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
             {
               repoRoot,
-              hasConflicts: (applied.conflicts?.length ?? 0) > 0,
+              hasConflicts: applied.conflicts.length > 0,
               showError,
             }
           );

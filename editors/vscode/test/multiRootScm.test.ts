@@ -52,6 +52,7 @@ function createMultiRootVscodeMock({
   executablePath: string;
 }) {
   const registeredCommands = new Map<string, CommandHandler>();
+  const executedCommands: Array<{ command: string; args: unknown[] }> = [];
   const contentProviders = new Map<
     string,
     { provideTextDocumentContent: (uri: MockUri) => Promise<string> }
@@ -65,7 +66,6 @@ function createMultiRootVscodeMock({
   const infoMessages: string[] = [];
   const infoPrompts: Array<{ msg: string; actions: unknown[] }> = [];
   const errorMessages: string[] = [];
-  const executedCommands: Array<{ command: string; args: unknown[] }> = [];
   const folderListeners: Array<(e: { added: unknown[]; removed: unknown[] }) => void> = [];
   let nextWarningResponse: string | undefined;
   const nextInfoResponses: Array<string | undefined> = [];
@@ -197,13 +197,13 @@ function createMultiRootVscodeMock({
   return {
     vscodeMock,
     registeredCommands,
+    executedCommands,
     contentProviders,
     sourceControls,
     warningPrompts,
     infoMessages,
     infoPrompts,
     errorMessages,
-    executedCommands,
     setWorkspaceFolders(newFolders: string[]) {
       vscodeMock.workspace.workspaceFolders = newFolders.map((f) => ({
         name: path.basename(f),
@@ -498,6 +498,79 @@ test("multi-root recovery commands (discardFile, undo, redo, restoreOperation, r
       ) as { data: { conflicts: unknown[] } };
       assert.equal(conflictsAfter.data.conflicts.length, 0);
 
+      // 5. Multi-root toast action scoping: Undo, Redo, and Show Conflicts dispatch with owning repoRoot
+      harness.executedCommands.length = 0;
+      harness.infoPrompts.length = 0;
+
+      // Save in repoB while repoA is first folder -> clicking Undo dispatches ordinality.undo(repoB)
+      fs.writeFileSync(path.join(repoB, "b1.txt"), "toast-save-edit\n");
+      const saveCmd = harness.registeredCommands.get("ordinality.save");
+      assert.ok(saveCmd);
+      harness.queueInputs("toast save in repoB");
+      harness.queueInfoResponses("Undo");
+      await saveCmd(repoB);
+      await new Promise((r) => setImmediate(r));
+      assert.deepEqual(harness.infoPrompts[0]?.actions, ["Undo"]);
+      assert.deepEqual(harness.executedCommands[0], {
+        command: "ordinality.undo",
+        args: [repoB],
+      });
+
+      // Undo in repoB -> toast offers Redo; clicking Redo dispatches ordinality.redo(repoB)
+      harness.setNextWarningResponse("Execute Undo");
+      harness.queueInfoResponses("Redo");
+      await undoCmd(repoB);
+      await new Promise((r) => setImmediate(r));
+      assert.deepEqual(harness.infoPrompts[1]?.actions, ["Redo"]);
+      assert.deepEqual(harness.executedCommands[1], {
+        command: "ordinality.redo",
+        args: [repoB],
+      });
+
+      // Redo in repoB -> toast offers Undo; dismissing (undefined) is a safe no-op
+      harness.setNextWarningResponse("Execute Redo");
+      harness.queueInfoResponses(undefined);
+      await redoCmd(repoB);
+      await new Promise((r) => setImmediate(r));
+      assert.deepEqual(harness.infoPrompts[2]?.actions, ["Undo"]);
+      assert.equal(harness.executedCommands.length, 2);
+
+      // Trigger a rebase with conflicts in repoB -> toast offers Undo + Show Conflicts
+      runOrd(repoB, ["branch", "create", "conflict-left"]);
+      runOrd(repoB, ["switch", "conflict-left", "--non-interactive"]);
+      fs.writeFileSync(path.join(repoB, "b1.txt"), "conflict-left-v2\n");
+      runOrd(repoB, ["save", "-m", "conflict left v2", "--non-interactive"]);
+
+      const logB2 = JSON.parse(runOrd(repoB, ["--json", "log", "--all", "-n", "20"])) as {
+        data: { revisions: Array<{ description: string; revision: string }> };
+      };
+      const toastBase = logB2.data.revisions.find((r) =>
+        r.description.includes("toast save in repoB")
+      );
+      assert.ok(toastBase);
+      runOrd(repoB, ["switch", "--detach", toastBase.revision, "--non-interactive"]);
+      runOrd(repoB, ["branch", "create", "conflict-right"]);
+      runOrd(repoB, ["switch", "conflict-right", "--non-interactive"]);
+      fs.writeFileSync(path.join(repoB, "b1.txt"), "conflict-right-v2\n");
+      runOrd(repoB, ["save", "-m", "conflict right v2", "--non-interactive"]);
+
+      const rebaseCmd = harness.registeredCommands.get("ordinality.rebase");
+      assert.ok(rebaseCmd);
+      harness.queueQuickPicks(
+        (items) => items.find((i) => i.custom === true),
+        (items) => items.find((i) => i.custom === true)
+      );
+      harness.queueInputs("conflict-right", "conflict-left");
+      harness.setNextWarningResponse("Execute Rebase");
+      harness.queueInfoResponses("Show Conflicts");
+      await rebaseCmd(repoB);
+      await new Promise((r) => setImmediate(r));
+      assert.deepEqual(harness.infoPrompts[3]?.actions, ["Undo", "Show Conflicts"]);
+      assert.deepEqual(harness.executedCommands[2], {
+        command: "ordinality.resolveConflict",
+        args: [undefined, undefined, repoB],
+      });
+
       for (const sub of context.subscriptions) {
         sub.dispose?.();
       }
@@ -508,7 +581,7 @@ test("multi-root recovery commands (discardFile, undo, redo, restoreOperation, r
     } else {
       process.env.PQVCS_KEY_DIR = prevKeyDir;
     }
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 3 });
   }
 });
 
