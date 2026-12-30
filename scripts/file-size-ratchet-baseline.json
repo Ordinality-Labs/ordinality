@@ -350,7 +350,7 @@
     "sidecars/ord-tui/src/app_remote.rs": 873,
     "sidecars/ord-tui/src/client.rs": 895,
     "sidecars/ord-tui/src/model.rs": 896,
-    "sidecars/ord-tui/src/ui_views.rs": 823
+    "sidecars/ord-tui/src/ui_views.rs": 820
   },
   "test_allowlist": {
     "crates/pqvcs-build-firewall/src/firewall/tests/mod.rs": 892,
