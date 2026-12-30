@@ -120,68 +120,17 @@ class SiteCiScopeMixin:
         self.assertIn("SCOPE_SITE: ${{ needs.scope.outputs.site }}", linux_body)
         self.assertIn("LINUX_SITE_RESULT: ${{ needs.linux_site.result }}", linux_body)
 
-        gate_run_match = re.search(
-            r"^      - name: Require Linux checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
-            linux_body,
-            flags=re.MULTILINE | re.DOTALL,
-        )
-        self.assertIsNotNone(gate_run_match, "missing Require Linux checks to pass run script")
-        assert gate_run_match is not None
-        gate_script = "\n".join(
-            line[10:] if line.startswith(" " * 10) else line
-            for line in gate_run_match.group(1).splitlines()
-        )
-
-        def non_rust_env(**overrides: str) -> dict[str, str]:
-            env = {
-                "EVENT_NAME": "pull_request",
-                "SCOPE_RESULT": "success",
-                "SCOPE_SKIP": "false",
-                "SCOPE_LINUX_RUST": "false",
-                "SCOPE_ACTIONS": "false",
-                "SCOPE_AUTOMATION": "false",
-                "SCOPE_M8_LAB": "false",
-                "SCOPE_SIGN_ACTION": "false",
-                "SCOPE_VERIFY_PROOF_ACTION": "false",
-                "LINUX_AUTOMATION_RESULT": "skipped",
-                "LINUX_BUILD_RESULT": "skipped",
-                "LINUX_STATIC_RESULT": "skipped",
-                "LINUX_SECONDARY_RESULT": "skipped",
-                "LINUX_SHARD_RESULT": "skipped",
-                "LINUX_CLI_SMOKE_RESULT": "skipped",
-                "LINUX_SIGN_ACTION_RESULT": "skipped",
-                "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-            }
-            env.update(overrides)
-            return env
-
-        def rust_env(**overrides: str) -> dict[str, str]:
-            env = non_rust_env(
-                SCOPE_LINUX_RUST="true",
-                SCOPE_FAULT="true",
-                SCOPE_NO_DEFAULT="true",
-                SCOPE_E5="true",
-                LINUX_SECONDARY_LANES='["NoDefaultBackend","FaultInjection"]',
-                LINUX_AUTOMATION_RESULT="success",
-                LINUX_BUILD_RESULT="success",
-                LINUX_STATIC_RESULT="success",
-                LINUX_SECONDARY_RESULT="success",
-                LINUX_SHARD_RESULT="success",
-                LINUX_E5_RESULT="success",
-                LINUX_CLI_SMOKE_RESULT="success",
-            )
-            env.update(overrides)
-            return env
+        gate_script = self.extract_linux_gate_script(linux_body)
 
         self.run_gate_script_cases(
             gate_script,
             [
-                ("non_rust_site_pr_passes_when_site_succeeds", non_rust_env(SCOPE_SITE="true", LINUX_SITE_RESULT="success"), 0, "verify=false"),
-                ("non_rust_site_pr_fails_when_site_skipped", non_rust_env(SCOPE_SITE="true", LINUX_SITE_RESULT="skipped"), 1, None),
-                ("non_rust_site_pr_fails_when_site_fails", non_rust_env(SCOPE_SITE="true", LINUX_SITE_RESULT="failure"), 1, None),
-                ("rust_and_site_pr_passes_when_site_succeeds", rust_env(SCOPE_SITE="true", LINUX_SITE_RESULT="success"), 0, "verify=true"),
-                ("rust_and_site_pr_fails_when_site_fails", rust_env(SCOPE_SITE="true", LINUX_SITE_RESULT="failure"), 1, None),
-                ("rust_and_site_pr_fails_when_site_skipped", rust_env(SCOPE_SITE="true", LINUX_SITE_RESULT="skipped"), 1, None),
+                ("non_rust_site_pr_passes_when_site_succeeds", self.linux_gate_non_rust_env(SCOPE_SITE="true", LINUX_SITE_RESULT="success"), 0, "verify=false"),
+                ("non_rust_site_pr_fails_when_site_skipped", self.linux_gate_non_rust_env(SCOPE_SITE="true", LINUX_SITE_RESULT="skipped"), 1, None),
+                ("non_rust_site_pr_fails_when_site_fails", self.linux_gate_non_rust_env(SCOPE_SITE="true", LINUX_SITE_RESULT="failure"), 1, None),
+                ("rust_and_site_pr_passes_when_site_succeeds", self.linux_gate_rust_env(SCOPE_SITE="true", LINUX_SITE_RESULT="success"), 0, "verify=true"),
+                ("rust_and_site_pr_fails_when_site_fails", self.linux_gate_rust_env(SCOPE_SITE="true", LINUX_SITE_RESULT="failure"), 1, None),
+                ("rust_and_site_pr_fails_when_site_skipped", self.linux_gate_rust_env(SCOPE_SITE="true", LINUX_SITE_RESULT="skipped"), 1, None),
             ],
             base_env=LINUX_GATE_BASE_ENV,
             use_github_output=True,
