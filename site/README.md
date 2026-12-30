@@ -19,6 +19,6 @@ This writes the deployable Worker bundle to `dist/worker.mjs`. Generated output 
 - `site.css`, `site.js`, `ordinality-icon.svg`, and `social.jpg` provide styling, client behavior, and visual assets, sharing canonical design tokens bundled from `docs/prototypes/tokens.css`.
 - `handler.mjs` serves the built asset map, redirects, and styled HTML 404 responses with `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 - `build.mjs` packages all routes (including `404.html`, `robots.txt`, and `sitemap.xml`) into `dist/worker.mjs`.
-- `site_audit.py` and `test_site_audit.py` validate the Worker build, preview/format parity, install coverage, hosted docs links, mobile CSS cascade ordering, and 404 responses offline.
+- `site_audit.py` and `test_site_audit.py` validate the Worker build, preview/format parity, install coverage, repository docs links, mobile CSS cascade ordering, and 404 responses offline (with optional live external link verification via `--check-external-links`).
 
 Cloudflare account IDs, zone IDs, Worker bindings, DNS configuration, and deployment credentials are intentionally kept outside this repository.
