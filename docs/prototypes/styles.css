@@ -2278,6 +2278,12 @@ textarea.hunk-card-editor:focus-visible {
   border-bottom: 1px solid var(--border);
 }
 
+.cli-entry.is-error {
+  background: var(--del-bg);
+  border-left: 3px solid var(--del-num);
+  padding: 6px 8px;
+}
+
 .cli-entry:last-child {
   border-bottom: none;
 }
@@ -2290,10 +2296,46 @@ textarea.hunk-card-editor:focus-visible {
   margin-bottom: 2px;
 }
 
+.cli-entry-cmd-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
 .cli-entry-cmd {
   color: var(--accent);
   font-weight: 500;
   overflow-wrap: anywhere;
+}
+
+.cli-entry.is-error .cli-entry-cmd {
+  color: var(--del-fg);
+}
+
+.cli-entry-status {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--ok-border);
+  background: var(--ok-tint);
+  color: var(--ok);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 15px;
+  flex-shrink: 0;
+}
+
+.cli-entry-status.is-error {
+  border-color: var(--del-num);
+  background: var(--panel);
+  color: var(--del-fg);
+}
+
+.cli-entry.is-error .cli-entry-out {
+  color: var(--del-fg);
 }
 
 .cli-entry-actions {
