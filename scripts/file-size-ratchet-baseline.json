@@ -127,7 +127,7 @@
     "crates/pqvcs-hosted-service/src/appliance/siem_forwarder.rs": 943,
     "crates/pqvcs-hosted-service/src/bin/pqvcs_appliance.rs": 999,
     "crates/pqvcs-hosted-service/src/control_plane_audit.rs": 870,
-    "crates/pqvcs-hosted-service/src/daemon_backup.rs": 1086,
+    "crates/pqvcs-hosted-service/src/daemon_backup.rs": 1061,
     "crates/pqvcs-hosted-service/src/daemon_config.rs": 831,
     "crates/pqvcs-hosted-service/src/ingress.rs": 828,
     "crates/pqvcs-hosted-service/src/license/mod.rs": 870,
