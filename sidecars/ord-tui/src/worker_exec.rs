@@ -101,29 +101,6 @@ pub(crate) fn execute_request(
             client.git_colocate_cancellable(handle),
             WorkerPayload::GitColocate,
         ),
-        RequestKind::GitSyncExt => map_cancelled(
-            client.git_sync_ext_cancellable(handle),
-            WorkerPayload::GitSyncExt,
-        ),
-        RequestKind::GitFetchExt { remote, prune } => map_cancelled(
-            client.git_fetch_ext_cancellable(remote.as_deref(), *prune, handle),
-            WorkerPayload::GitFetchExt,
-        ),
-        RequestKind::GitPull { options } => {
-            map_cancelled(client.git_pull_cancellable(options, handle), |result| {
-                WorkerPayload::GitPull {
-                    options: options.clone(),
-                    result,
-                }
-            })
-        }
-        RequestKind::GitPushOpts { options } => map_cancelled(
-            client.git_push_opts_cancellable(options, handle),
-            |result| WorkerPayload::GitPushOpts {
-                options: options.clone(),
-                result,
-            },
-        ),
         RequestKind::Workspaces => map_cancelled(
             client.workspace_list_status_cancellable(handle),
             WorkerPayload::Workspaces,
@@ -458,15 +435,12 @@ impl RequestKind {
             Self::OpShow { .. } => CancelSlot::OpShow,
             Self::UndoDryRun { .. } => CancelSlot::UndoDryRun,
             Self::UndoConfirm { .. } => CancelSlot::UndoConfirm,
-            Self::GitColocate
-            | Self::GitSyncExt
-            | Self::GitFetchExt { .. }
-            | Self::GitPull { .. }
-            | Self::GitPushOpts { .. } => CancelSlot::GitRemote,
             Self::Workspaces => CancelSlot::Workspaces,
-            Self::GitFetch { .. } | Self::Pull { .. } | Self::GitPush { .. } | Self::GitSync => {
-                CancelSlot::RemoteSync
-            }
+            Self::GitColocate
+            | Self::GitFetch { .. }
+            | Self::Pull { .. }
+            | Self::GitPush { .. }
+            | Self::GitSync => CancelSlot::RemoteSync,
             Self::PrStatus => CancelSlot::PrStatus,
             Self::PrStackStatus => CancelSlot::PrStackStatus,
             Self::PrList { .. } => CancelSlot::PrList,
