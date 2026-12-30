@@ -38,33 +38,23 @@ pub struct SplitOptions {
 
 impl OrdClient {
     /// Runs `ord git colocate --json` with cancellation support.
-    pub fn git_colocate_cancellable(
+    pub(crate) fn git_colocate_cancellable(
         &self,
         handle: &Arc<ProcessHandle>,
     ) -> Result<GitColocateData, ClientError> {
         self.call_json_cancellable(&["git", "colocate"], handle)
     }
 
-    /// Runs `ord git colocate --json`.
-    pub fn git_colocate(&self) -> Result<GitColocateData, ClientError> {
-        self.call_json(&["git", "colocate"])
-    }
-
     /// Runs `ord git sync --json` with cancellation support.
-    pub fn git_sync_ext_cancellable(
+    pub(crate) fn git_sync_ext_cancellable(
         &self,
         handle: &Arc<ProcessHandle>,
     ) -> Result<GitSyncData, ClientError> {
         self.call_json_cancellable(&["git", "sync"], handle)
     }
 
-    /// Runs `ord git sync --json`.
-    pub fn git_sync(&self) -> Result<GitSyncData, ClientError> {
-        self.call_json(&["git", "sync"])
-    }
-
     /// Runs `ord git fetch [remote] [--prune] --json` with cancellation support.
-    pub fn git_fetch_ext_cancellable(
+    pub(crate) fn git_fetch_ext_cancellable(
         &self,
         remote: Option<&str>,
         prune: bool,
@@ -80,24 +70,8 @@ impl OrdClient {
         self.call_json_cancellable(&args, handle)
     }
 
-    /// Runs `ord git fetch [remote] [--prune] --json`.
-    pub fn git_fetch(
-        &self,
-        remote: Option<&str>,
-        prune: bool,
-    ) -> Result<GitFetchData, ClientError> {
-        let mut args = vec!["git", "fetch"];
-        if prune {
-            args.push("--prune");
-        }
-        if let Some(r) = remote.filter(|s| !s.is_empty()) {
-            args.push(r);
-        }
-        self.call_json(&args)
-    }
-
     /// Runs `ord git pull [--dry-run] [remote] [branch] --json` with cancellation support.
-    pub fn git_pull_cancellable(
+    pub(crate) fn git_pull_cancellable(
         &self,
         options: &GitPullOptions,
         handle: &Arc<ProcessHandle>,
@@ -107,15 +81,8 @@ impl OrdClient {
         self.call_json_cancellable(&refs, handle)
     }
 
-    /// Runs `ord git pull [--dry-run] [remote] [branch] --json`.
-    pub fn git_pull(&self, options: &GitPullOptions) -> Result<GitPullData, ClientError> {
-        let args = build_git_pull_args(options);
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.call_json(&refs)
-    }
-
     /// Runs `ord git push [--dry-run] [--force-with-lease] [remote] [refspecs...] --json` with cancellation support.
-    pub fn git_push_opts_cancellable(
+    pub(crate) fn git_push_opts_cancellable(
         &self,
         options: &GitPushOptions,
         handle: &Arc<ProcessHandle>,
@@ -125,15 +92,8 @@ impl OrdClient {
         self.call_json_cancellable(&refs, handle)
     }
 
-    /// Runs `ord git push [--dry-run] [--force-with-lease] [remote] [refspecs...] --json`.
-    pub fn git_push(&self, options: &GitPushOptions) -> Result<GitPushData, ClientError> {
-        let args = build_git_push_args(options);
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.call_json(&refs)
-    }
-
     /// Runs `ord merge <revsets...> [-m <msg>] [--dry-run] --json`.
-    pub fn merge(
+    pub(crate) fn merge(
         &self,
         revsets: &[String],
         message: Option<&str>,
@@ -154,7 +114,7 @@ impl OrdClient {
     }
 
     /// Runs `ord split [-r <rev>] [-m <msg>] [--dry-run] -- <paths...> --json`.
-    pub fn split(&self, options: &SplitOptions) -> Result<SplitData, ClientError> {
+    pub(crate) fn split(&self, options: &SplitOptions) -> Result<SplitData, ClientError> {
         let mut args: Vec<&str> = vec!["split"];
         if let Some(rev) = options.revision.as_deref().filter(|s| !s.is_empty()) {
             args.push("-r");
@@ -177,7 +137,11 @@ impl OrdClient {
     }
 
     /// Runs `ord revert [--dry-run] <revsets...> --json`.
-    pub fn revert(&self, revsets: &[String], dry_run: bool) -> Result<RevertData, ClientError> {
+    pub(crate) fn revert(
+        &self,
+        revsets: &[String],
+        dry_run: bool,
+    ) -> Result<RevertData, ClientError> {
         let mut args: Vec<&str> = vec!["revert"];
         if dry_run {
             args.push("--dry-run");
@@ -189,7 +153,7 @@ impl OrdClient {
     }
 
     /// Runs `ord clean [--dry-run | --force] [--ignored] --json`.
-    pub fn clean(&self, dry_run: bool, ignored: bool) -> Result<CleanData, ClientError> {
+    pub(crate) fn clean(&self, dry_run: bool, ignored: bool) -> Result<CleanData, ClientError> {
         let mut args = if dry_run {
             vec!["clean", "--dry-run"]
         } else {
@@ -224,7 +188,7 @@ impl OrdClient {
     }
 
     /// Runs `ord stash pop [<target>] [--dry-run] --json`.
-    pub fn stash_pop(
+    pub(crate) fn stash_pop(
         &self,
         target: Option<&str>,
         dry_run: bool,
