@@ -306,8 +306,16 @@ class CheckFeatureParityTests(unittest.TestCase):
             self.assertIn("pqvcs-kernel/default", stderr.getvalue())
 
     def test_check_sh_invokes_feature_parity_guard_in_ci_static(self) -> None:
-        for script_name in ("check.sh", "check.ps1"):
-            script_text = (ROOT / "scripts" / script_name).read_text(encoding="utf-8")
+        for script_name, helper_dir, helper_glob in (
+            ("check.sh", "check_sh", "*.sh"),
+            ("check.ps1", "check_ps1", "*.ps1"),
+        ):
+            parts = [(ROOT / "scripts" / script_name).read_text(encoding="utf-8")]
+            parts.extend(
+                p.read_text(encoding="utf-8")
+                for p in sorted((ROOT / "scripts" / helper_dir).glob(helper_glob))
+            )
+            script_text = "\n".join(parts)
             self.assertIn("scripts/check-feature-parity.py", script_text, script_name)
             self.assertIn("scripts/test_check_feature_parity.py", script_text, script_name)
 
