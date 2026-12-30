@@ -73,6 +73,18 @@ impl OpIndex {
             if let Some(state) = self.chain_state.as_mut() {
                 state.needs_settle = false;
             }
+            if let Some(last_op) = full.index.ops.last() {
+                let start = full.index.ops.len().saturating_sub(stored_records.len());
+                let extra: Vec<ObjectId> = full
+                    .index
+                    .ops
+                    .get(start..)
+                    .unwrap_or_default()
+                    .iter()
+                    .flat_map(|op| op.created.iter().cloned())
+                    .collect();
+                crate::commit_graph::persist_for_view_id(repo, &last_op.output_view, &extra);
+            }
         }
     }
 
