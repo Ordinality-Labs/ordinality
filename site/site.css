@@ -13,23 +13,27 @@ body, h1, h2, h3, p, figure, pre, dl, dd, ul, ol { margin: 0 }
 ul, ol { padding: 0 }
 
 body {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
   font: 1rem/1.6 var(--font-sans);
   background: var(--canvas);
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
 }
+main { flex: 1 0 auto }
 
 ::selection { background: var(--cobalt-tint); color: var(--ink) }
 a { color: inherit; text-decoration: none }
 button, input { font: inherit; color: inherit }
 button { border: 0; padding: 0; cursor: pointer; background: none }
 :focus-visible { outline: 2px solid var(--cobalt); outline-offset: 2px }
-[hidden] { display: none !important }
+[hidden], html:not(.js) .js-only { display: none !important }
 svg, img { display: block }
 
 pre, code { font: inherit; font-family: var(--font-mono); overflow-wrap: anywhere; white-space: pre-wrap }
 pre { tab-size: 2 }
-p code, summary code, li code, dd code {
+p code, summary code, li code, dd code, td code, th code {
   font-size: .875em;
   color: var(--ink);
   background: var(--surface-low);
@@ -265,7 +269,9 @@ p + .textlink { margin-top: .75rem }
 .hero .intro { padding-block: 0 }
 .hero h1 { font-size: clamp(2.5rem, 4.5vw, 3.5rem); letter-spacing: -.03em; margin-bottom: .9rem }
 .hero p { font-size: 1.0625rem; max-width: 48ch }
-.preview-note {
+.preview-note,
+.hero .preview-note,
+.intro .preview-note {
   margin-top: 1.35rem;
   max-width: 52ch;
   font-size: .875rem;
@@ -695,6 +701,7 @@ p + .textlink { margin-top: .75rem }
   padding: 1rem 1.25rem;
   border-bottom: 1px solid var(--hairline);
   overflow-wrap: break-word;
+  vertical-align: top;
 }
 .availability code { overflow-wrap: break-word }
 .availability th[scope="col"] {
@@ -712,7 +719,7 @@ p + .textlink { margin-top: .75rem }
   position: absolute;
   content: "";
   left: 1.15rem;
-  top: calc(50% - .25rem);
+  top: 1.5rem;
   width: .5rem;
   height: .5rem;
   border-radius: 50%;
@@ -730,7 +737,7 @@ p + .textlink { margin-top: .75rem }
   border-top: 1px solid var(--hairline);
 }
 .limitations dt { font-weight: 600; color: var(--ink); font-size: .9375rem }
-.limitations dd { color: var(--ink-muted); font-size: .9375rem; line-height: 1.6; overflow-wrap: anywhere }
+.limitations dd { color: var(--ink-muted); font-size: .9375rem; line-height: 1.6; max-width: 70ch; overflow-wrap: anywhere }
 .limitations dd a { color: var(--cobalt); text-decoration: underline; text-underline-offset: .2em }
 .limitations dd a:hover { color: var(--cobalt-hover) }
 
@@ -968,7 +975,7 @@ p + .textlink { margin-top: .75rem }
   border-bottom: 1px solid var(--hairline);
 }
 .try-status-pill {
-  font: 500 .72rem/1.2 var(--font-mono);
+  font: 500 .75rem/1.2 var(--font-mono);
   padding: .18rem .5rem;
   border-radius: var(--radius-sm);
   background: var(--surface-low);
