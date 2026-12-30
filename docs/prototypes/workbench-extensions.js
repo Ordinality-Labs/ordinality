@@ -315,9 +315,21 @@
       st.rehearsalWaves = waves;
 
       var cmd = ['$ ord rehearse plan', '--base', base, '--json'].join(' ');
-      var payload = typeof b.cliEnvelope === 'function'
-        ? b.cliEnvelope('rehearse plan', { base: base, strategy: 'min-conflict-order', waves: waves })
-        : JSON.stringify({ base: base, waves: waves });
+      var basePin = (reh.bases && (reh.bases[base] || reh.bases.main)) || { head: 'sha384:0123456789abcdef', tree: 'sha384:fedcba9876543210' };
+      var ordered = reh.candidates.filter(function (c) {
+        return c.availability === 'available' && c.selected;
+      }).slice().sort(function (a, c) {
+        return (a.overlayMib || 0) - (c.overlayMib || 0);
+      });
+      var payload = global.OrdCliEnvelope.buildRehearsePlan({
+        base: basePin,
+        overlay_cap_bytes: Math.round((reh.overlayCapMib || 64) * 1024 * 1024),
+        candidates: ordered.map(function (c, idx) {
+          return { index: idx, source: c.source, name: c.id + ' ' + c.name, head: c.head, availability: c.availability, state: c.state || 'rehearsed' };
+        }),
+        pairs: [],
+        waves: waves
+      });
 
       st.rehearsalLastCmd = cmd;
       st.rehearsalLastJson = payload;
@@ -430,9 +442,12 @@
       st.proofDirty[bundleId] = false;
 
       var cmd = ['$ ord proof create', '-m', '"' + msgText + '"', '--output', filePath, '--json'].join(' ');
-      var payload = typeof b.cliEnvelope === 'function'
-        ? b.cliEnvelope('proof create', { bundle_id: bundleId, output: filePath, message: msgText })
-        : JSON.stringify({ bundle_id: bundleId, output: filePath });
+      var payload = global.OrdCliEnvelope.buildProofCreate({
+        proof_path: filePath,
+        proof_digest: newBundle.treeDigest,
+        warrant_id: newBundle.acwId || 'acw_4092_8f2a',
+        branch: (st.data.repo && st.data.repo.branch) || 'main'
+      });
       logCli(cmd, payload);
       var fb = document.getElementById('proof-verify-feedback');
       if (fb) fb.textContent = 'Created offline proof bundle ' + filePath + ' via ord proof create.';
@@ -472,7 +487,7 @@
       if (dryOut) dryOut.textContent = out;
       if (badge) badge.textContent = 'colocated';
       if (fb) fb.innerHTML = 'Verified colocation for <code class="mono">' + escapeHtml(repoName) + '</code> via <code class="mono">ord git colocate</code>';
-      logCli(cmd, typeof b.cliEnvelope === 'function' ? b.cliEnvelope('git colocate', { repo: repoName, colocated: true }) : out);
+      logCli(cmd, global.OrdCliEnvelope.buildGitColocate({ already_colocated: true, colocated: true }));
       announce('Verified Git colocation for ' + repoName + ' via ord git colocate.');
     });
   }
@@ -511,7 +526,18 @@
     document.getElementById('settings-who-btn').addEventListener('click', function () {
       showOut(
         '$ ord who --json',
-        { schema: 'ordinality.cli.v1', command: 'who', signer: 'dan@local-workstation', device_key: '7f05f2e8812c', profile: 'default (ML-DSA-87 + ECDSA P-384)' },
+        global.OrdCliEnvelope.buildWho(
+          {
+            mode: 'key',
+            key_id: '7f05f2e8812c4a91d0e8f3b2',
+            label: 'dan@local-workstation',
+            profile: 'default',
+            algorithm: 'id-MLDSA87-ECDSA-P384-SHA512',
+            key_store: 'local-keyring',
+            agent_run_id: null
+          },
+          { pretty: true }
+        ),
         'Loaded local signer identity via ord who.'
       );
     });
@@ -519,7 +545,7 @@
     document.getElementById('settings-version-btn').addEventListener('click', function () {
       showOut(
         '$ ord version --json',
-        { schema: 'ordinality.cli.v1', command: 'version', version: '0.1.0-preview', local_first: true, hosted_client: false },
+        global.OrdCliEnvelope.buildVersion({ version: '0.1.0-preview', commit: 'local-preview' }, { pretty: true }),
         'Displayed local CLI version via ord version.'
       );
     });
@@ -527,7 +553,19 @@
     document.getElementById('settings-init-btn').addEventListener('click', function () {
       showOut(
         '$ ord init --strict --json',
-        { schema: 'ordinality.cli.v1', command: 'init', strict: true, git_colocation: 'active', signing_profile: 'strict' },
+        global.OrdCliEnvelope.buildInit(
+          {
+            root: '.',
+            op_id: 'op_0001_init',
+            colocated: true,
+            git_colocation: 'active',
+            signing_profile: 'strict',
+            hash: 'sha384',
+            device_key_id: '7f05f2e8812c4a91d0e8f3b2',
+            tracked_files: 42
+          },
+          { pretty: true }
+        ),
         'Previewed strict repository initialization via ord init --strict.'
       );
     });

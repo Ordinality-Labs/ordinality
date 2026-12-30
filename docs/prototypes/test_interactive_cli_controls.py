@@ -193,7 +193,7 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             page.locator("#toggle-settings-btn").click()
             assert page.locator("#settings-popover").is_visible()
             page.locator("#settings-who-btn").click()
-            assert "ML-DSA-87" in (page.locator("#settings-cli-output").text_content() or "")
+            assert "id-MLDSA87-ECDSA-P384-SHA512" in (page.locator("#settings-cli-output").text_content() or "")
             page.locator("#settings-version-btn").click()
             assert "0.1.0-preview" in (page.locator("#settings-cli-output").text_content() or "")
             page.locator("#settings-init-btn").click()
