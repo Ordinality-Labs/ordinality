@@ -36,16 +36,24 @@ from pathlib import Path
 
 try:
     from scripts.guard_git import (
+        collect_diff_targets,
         git_run,
         list_staged_files,
+        list_tracked_files,
+        read_commit_blob,
         read_staged_blob,
+        resolve_range_tip,
         resolve_repo_root,
     )
 except ModuleNotFoundError:
     from guard_git import (
+        collect_diff_targets,
         git_run,
         list_staged_files,
+        list_tracked_files,
+        read_commit_blob,
         read_staged_blob,
+        resolve_range_tip,
         resolve_repo_root,
     )
 
@@ -144,78 +152,6 @@ def resolve_staged_author_email(
     if cfg_proc.returncode == 0:
         return cfg_proc.stdout.decode("utf-8", errors="replace").strip()
     return ""
-
-
-def list_tracked_files(repo_root: Path) -> list[str]:
-    proc = git_run(
-        ["ls-tree", "-r", "-z", "--name-only", "HEAD"],
-        cwd=repo_root,
-        check=False,
-    )
-    if proc.returncode != 0:
-        return []
-    raw = proc.stdout.decode("utf-8", errors="surrogateescape")
-    return [entry for entry in raw.split("\x00") if entry]
-
-
-def resolve_range_tip(repo_root: Path, rev_range: str) -> str | None:
-    if not rev_range or rev_range.startswith("-"):
-        return None
-    if "..." in rev_range:
-        left, right = rev_range.split("...", 1)
-    elif ".." in rev_range:
-        left, right = rev_range.split("..", 1)
-    else:
-        return None
-    if not left.strip():
-        return None
-    tip = right.strip() or "HEAD"
-    proc = git_run(
-        ["rev-parse", "--verify", "--quiet", f"{tip}^{{commit}}"],
-        cwd=repo_root,
-        check=False,
-    )
-    if proc.returncode != 0:
-        return None
-    resolved = proc.stdout.decode("utf-8", errors="replace").strip()
-    return resolved or None
-
-
-def collect_diff_targets(
-    repo_root: Path,
-    explicit_ranges: list[str],
-) -> list[tuple[str, str]] | None:
-    if not explicit_ranges:
-        return None
-    targets: list[tuple[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-    for rev_range in explicit_ranges:
-        tip_sha = resolve_range_tip(repo_root, rev_range)
-        if tip_sha is None:
-            return None
-        proc = git_run(
-            ["diff", "--name-only", "-z", "--diff-filter=ACMR", rev_range, "--"],
-            cwd=repo_root,
-            check=False,
-        )
-        if proc.returncode != 0:
-            return None
-        raw = proc.stdout.decode("utf-8", errors="surrogateescape")
-        for rel_path in raw.split("\x00"):
-            if not rel_path:
-                continue
-            key = (tip_sha, rel_path)
-            if key not in seen:
-                seen.add(key)
-                targets.append(key)
-    return targets
-
-
-def read_commit_blob(repo_root: Path, rev: str, rel_path: str) -> bytes | None:
-    proc = git_run(["show", f"{rev}:{rel_path}"], cwd=repo_root, check=False)
-    if proc.returncode != 0:
-        return None
-    return proc.stdout
 
 
 def is_valid_before_ancestor(repo_root: Path, before: str) -> bool:

@@ -195,6 +195,28 @@ pub(crate) fn render_scrollable_paragraph<'a>(
     render_vertical_scrollbar(frame, area, content_len, clamped, focused);
 }
 
+pub(crate) fn render_scrollable_code_paragraph<'a>(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: impl Into<Line<'a>>,
+    lines: Vec<Line<'a>>,
+    scroll: (u16, u16),
+    focused: bool,
+    wrap_code: bool,
+) {
+    let content_len = lines.len();
+    let clamped = clamp_scroll_for_area(scroll.0, content_len, area);
+    let paragraph = crate::ui_diff::build_code_paragraph(
+        lines,
+        pane_block(title, focused),
+        clamped,
+        scroll.1,
+        wrap_code,
+    );
+    frame.render_widget(paragraph, area);
+    render_vertical_scrollbar(frame, area, content_len, clamped, focused);
+}
+
 pub(crate) fn format_list_title(base: &str, filter: &str, shown: usize, total: usize) -> String {
     if filter.is_empty() {
         format!(" {base} ")

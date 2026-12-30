@@ -300,8 +300,12 @@ impl App {
         self.mouse.list_scroll_offsets[tab.index()].set(0);
         match tab {
             Tab::Log => self.log_scroll = 0,
-            Tab::Diff => self.diff_scroll = 0,
+            Tab::Diff => {
+                self.diff_scroll = 0;
+                self.diff_hscroll = 0;
+            }
             Tab::Blame => {
+                self.blame_hscroll = 0;
                 if let Some(path) = self.selected_blame_file().map(str::to_owned) {
                     self.schedule_blame_debounce(path);
                 }
@@ -391,17 +395,12 @@ impl App {
             (Tab::Blame, _) => self.blame.lines.len().max(1),
             (Tab::Conflicts, _) => match &self.conflict_preview {
                 Some(entry) => {
-                    let hunk_lines = if entry.hunks.is_empty() {
-                        0
-                    } else {
-                        2 + entry.hunks.len()
-                    };
                     let preview_lines = if entry.preview.trim().is_empty() {
                         1
                     } else {
                         entry.preview.lines().count().max(1)
                     };
-                    10 + entry.sides.len().max(1) + hunk_lines + preview_lines
+                    crate::ui_conflicts::conflict_preview_header_line_count(entry) + preview_lines
                 }
                 None => 1,
             },
@@ -563,11 +562,13 @@ impl App {
                 if next != self.diff_selected {
                     self.diff_selected = next;
                     self.diff_scroll = 0;
+                    self.diff_hscroll = 0;
                 }
             }
             Tab::Blame => {
                 if next != self.blame_file_selected {
                     self.blame_file_selected = next;
+                    self.blame_hscroll = 0;
                     if let Some(path) = self.selected_blame_file().map(str::to_owned) {
                         self.schedule_blame_debounce(path);
                     }
