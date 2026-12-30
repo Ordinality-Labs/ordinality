@@ -93,7 +93,7 @@ impl ProtectedPaths {
 
     fn insert(&mut self, path: Vec<u8>) {
         if self.folding.any() {
-            self.folded.insert(fold_path(self.folding, &path));
+            self.folded.insert(self.folding.path_key(&path));
         }
         self.exact.insert(path);
     }
@@ -102,7 +102,7 @@ impl ProtectedPaths {
         if self.exact.contains(path) {
             return true;
         }
-        self.folding.any() && self.folded.contains(&fold_path(self.folding, path))
+        self.folding.any() && self.folded.contains(&self.folding.path_key(path))
     }
 
     fn any_under(&self, dir: &[u8]) -> bool {
@@ -110,7 +110,7 @@ impl ProtectedPaths {
             return true;
         }
         if self.folding.any() {
-            let key = fold_path(self.folding, dir);
+            let key = self.folding.path_key(dir);
             return any_prefix_in_set(&self.folded, &key);
         }
         false
@@ -491,17 +491,6 @@ fn contains_nested_repo(dir: &Path) -> bool {
         }
     }
     false
-}
-
-fn fold_path(folding: NameFolding, path: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(path.len());
-    for (i, comp) in path.split(|&b| b == b'/').enumerate() {
-        if i > 0 {
-            out.push(b'/');
-        }
-        out.extend_from_slice(&folding.key(comp));
-    }
-    out
 }
 
 fn any_prefix_in_set(set: &BTreeSet<Vec<u8>>, dir: &[u8]) -> bool {
