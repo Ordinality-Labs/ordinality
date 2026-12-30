@@ -292,7 +292,7 @@ fn valid_fuzz_name(name: &str) -> bool {
 }
 
 fn valid_test_selector(selector: &str) -> bool {
-    selector.split("::").count() >= 2 && selector.split("::").all(validation::valid_ident_segment)
+    validation::valid_test_selector(selector)
 }
 
 fn byte_carrier(carrier: RegistryCarrier) -> bool {
