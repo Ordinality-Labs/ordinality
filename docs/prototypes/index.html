@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="has-sticky-header">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -162,7 +162,7 @@
                   <button class="ord-verb-btn is-active" data-ord-cmd="ord status" aria-pressed="true" type="button">ord status</button>
                   <button class="ord-verb-btn" data-ord-cmd="ord diff" aria-pressed="false" type="button">ord diff</button>
                   <button class="ord-verb-btn" data-ord-cmd="ord save" aria-pressed="false" type="button">ord save</button>
-                  <button class="ord-verb-btn" data-ord-cmd="ord undo --run 8f2a --yes" aria-pressed="false" type="button">ord undo --run 8f2a --yes</button>
+                  <button class="ord-verb-btn" data-ord-cmd="ord undo" aria-pressed="false" type="button">ord undo</button>
                   <button class="ord-verb-btn" data-ord-cmd="ord log" aria-pressed="false" type="button">ord log</button>
                   <button class="ord-verb-btn" data-ord-cmd="ord proof verify --trust-anchors .ord/signers bundle.ocp" title="ord proof verify --trust-anchors .ord/signers bundle.ocp" aria-pressed="false" type="button">verify proof</button>
                 </div>
@@ -1308,7 +1308,7 @@
     </footer>
   </div>
   <script src="./cli-envelope.js"></script><script src="./ord-cli-builders.js"></script><script src="./live-announcer.js"></script><script src="./focus-manager.js"></script><script src="./aria-state.js"></script>
-  <script src="./keyboard-widgets.js"></script>
+  <script src="./keyboard-widgets.js"></script><script src="./command-router.js"></script>
   <script src="./home-fixtures.js"></script>
   <script src="./hunk-patch-engine.js"></script><script src="./hunk-selection.js"></script><script src="./repo-doctor.js"></script><script src="./workbench-branches-history.js"></script><script src="./workbench-controls-cmds.js"></script><script src="./workbench-controls.js"></script>
   <script src="./home-workbench.js"></script>
