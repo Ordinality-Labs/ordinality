@@ -180,6 +180,7 @@ class HelperDispatcher:
             "doctest": bool(lanes["doctest"]),
             "sign_action": bool(action_lanes["sign_action"]),
             "verify_proof_action": bool(action_lanes["verify_proof_action"]),
+            "verify_provenance_action": bool(action_lanes["verify_provenance_action"]),
             "ord_tui": bool(visual_tool_lanes["ord_tui"]),
             "vscode_extension": bool(visual_tool_lanes["vscode_extension"]),
             "appliance_container": bool(appliance_container),
