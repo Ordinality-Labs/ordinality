@@ -30,6 +30,10 @@ use pqvcs_cli_test_support::git::{
 };
 use pqvcs_cli_test_support::{self as common, checked_action, join, load, OrdHarness};
 
+mod commit_builder;
+
+use commit_builder::commit_case_in_process;
+
 const CASES: u32 = 100;
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 const FILES_PER_CASE: usize = 4;
@@ -363,20 +367,6 @@ fn write_file(ord: &OrdHarness, path: &str, bytes: &[u8]) {
         fs::create_dir_all(parent).expect("create generated file directory");
     }
     fs::write(target, bytes).expect("write generated file bytes");
-}
-
-fn write_tree(ord: &OrdHarness, attrs: AttrKind, case: &Case, child: bool) {
-    if !child || case.child_attrs != case.base_attrs {
-        fs::write(ord.work().join(".gitattributes"), attrs.attributes())
-            .expect("write generated .gitattributes");
-    }
-    for (file, changed) in case.files.iter().zip(&case.modify) {
-        if child && !*changed {
-            continue;
-        }
-        let bytes = if child { &file.changed } else { &file.base };
-        write_file(ord, &file.path, bytes);
-    }
 }
 
 fn configure_repo(ord: &OrdHarness, case: &Case, filter_process: &str) {
@@ -755,18 +745,18 @@ fn run_case(
     let ord = git_template.instantiate("git-smudge-prop");
     configure_repo(&ord, case, filter_process);
 
-    write_tree(&ord, case.base_attrs, case, false);
-    let base_hex = commit_tree(&ord, "base");
-    let base_entries = git_entries(&ord, &base_hex);
-    let base_oracle_dir = read_tree_checkout(&ord, "oracle-base", &base_hex);
+    let base = commit_case_in_process(&ord, case, case.base_attrs, None, "base");
+    let base_hex = base.commit_hex.as_str();
+    let base_entries = git_entries(&ord, base_hex);
+    let base_oracle_dir = read_tree_checkout(&ord, "oracle-base", base_hex);
     let base_oracle = oracle_files(&base_oracle_dir, &base_entries);
 
     copy_initialized_repo(ord_template, &ord, case, filter_process);
 
-    write_tree(&ord, case.child_attrs, case, true);
-    let child_hex = commit_tree(&ord, "child");
-    let child_entries = git_entries(&ord, &child_hex);
-    let child_oracle_dir = read_tree_checkout(&ord, "oracle-child", &child_hex);
+    let child = commit_case_in_process(&ord, case, case.child_attrs, Some(&base), "child");
+    let child_hex = child.commit_hex.as_str();
+    let child_entries = git_entries(&ord, child_hex);
+    let child_oracle_dir = read_tree_checkout(&ord, "oracle-child", child_hex);
     let child_oracle = oracle_files(&child_oracle_dir, &child_entries);
 
     status_in_process(&ord, &StatusArgs::default());
@@ -774,8 +764,8 @@ fn run_case(
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, report) = OpIndex::open_read_only(&repo).unwrap();
     assert_eq!(report.unrecovered_tail_bytes, 0);
-    let base_id = oid(&base_hex);
-    let child_id = oid(&child_hex);
+    let base_id = oid(base_hex);
+    let child_id = oid(child_hex);
     let base_record = imported_record(&repo, &idx, &base_id)
         .unwrap_or_else(|| panic!("base commit {base_hex} was not imported"));
     let child_record = imported_record(&repo, &idx, &child_id)

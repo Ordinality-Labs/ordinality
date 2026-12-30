@@ -780,7 +780,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     missing_views = [n for n, ok in view_coverage if not ok]
 
     for required_token in (
-        '<html lang="en">',
+        '<html lang="en"',
         "<header",
         '<nav aria-label="Primary"',
         '<main id="main-content" tabindex="-1">',

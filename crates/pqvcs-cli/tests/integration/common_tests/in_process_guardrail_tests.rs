@@ -2,239 +2,79 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SUBPROCESS_PATTERNS: &[&str] = &["ord_command(", ".command(", ".command_in(", ".run("];
+const SUBPROCESS_PATTERNS: &[&str] = &[
+    "ord_command(",
+    "ord_ok(",
+    ".command(",
+    ".command_in(",
+    ".run(",
+];
 const ORD_HARNESS_NEW_PATTERNS: &[&str] = &["OrdHarness::new("];
 const PROCESS_LOCAL_REPO_TEMPLATE_PATTERNS: &[&str] =
     &["RepoTemplate::new(", "RepoTemplate::sharing_keys("];
 const PYTHON3_PATTERNS: &[&str] = &["Command::new(\"python3\")"];
 
-/// Explicit allowlist of `cli_core_integration` module files permitted to
-/// spawn the `ord` binary as a subprocess, with a one-line reason for each.
-const CORE_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
-    (
-        "cli_auto_pack_counter.rs",
-        "`ord agent -- ...` child run for bulk save `preserve_loose` warrant verification",
-    ),
-    (
-        "cli_daily_vcs.rs",
-        "`ord agent -- ...` child runs (calls process::exit / inherits child stdio)",
-    ),
-    (
-        "cli_doctor_lock.rs",
-        "cross-process OS flock contention test (`doctor --fix` against held lock)",
-    ),
-    (
-        "cli_ergonomics.rs",
-        "single end-to-end binary smoke test (`ord completions bash`)",
-    ),
-    (
-        "cli_hooks.rs",
-        "inherited hook stdout/stderr capture and `ord agent -- ...` child runs",
-    ),
-    (
-        "cli_hosted.rs",
-        "piped child process with kill timeout for FIFO/symlink non-hanging check",
-    ),
-    (
-        "cli_json_early_errors.rs",
-        "binary vs in-process parity checks for early `--json` error envelopes",
-    ),
-    (
-        "cli_lock_timeout.rs",
-        "cross-process OS flock contention test (`--lock-timeout`)",
-    ),
-    (
-        "cli_preferences.rs",
-        "`ord agent -- ...` child runs for policy, scope, and deny-path enforcement",
-    ),
-    (
-        "cli_presentation.rs",
-        "OS BrokenPipe (SIGPIPE) and pager subprocess handling",
-    ),
-    (
-        "cli_workspace.rs",
-        "concurrent `ord agent -- ...` child processes across separate workspaces",
-    ),
-];
+mod allowlists;
 
-/// Explicit allowlist of `cli_workflow_integration` module files permitted to
-/// spawn the `ord` binary as a subprocess, with a one-line reason for each.
-const WORKFLOW_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
-    (
-        "cli_agent_inspect.rs",
-        "`ord agent -- ...` child runs for run inspection and metadata",
-    ),
-    (
-        "cli_apply.rs",
-        "`ord agent -- ...` delegation scope and `--no-verify` refusal checks",
-    ),
-    (
-        "cli_fix.rs",
-        "`ord fix` formatter workflow suite (pending dedicated in-process migration)",
-    ),
-    (
-        "cli_interactive_workflows.rs",
-        "`ord rebase -i` `$EDITOR` child invocations and dynamic completion binary checks",
-    ),
-    (
-        "cli_pr.rs",
-        "PR suite subprocess checks (pending dedicated PR-suite migration)",
-    ),
-    (
-        "cli_pr_threads_and_checks.rs",
-        "PR thread actions and CI checks subprocess suite (pending dedicated PR-suite migration)",
-    ),
-    (
-        "cli_rebase_resume_and_guards.rs",
-        "`ord rebase -i` `$EDITOR` child invocations and active-rebase guard tests",
-    ),
-    (
-        "cli_rehearse.rs",
-        "single binary `--help` smoke check (`ord rehearse --help`)",
-    ),
-    (
-        "cli_reshape.rs",
-        "`ord agent -- ...` delegation scope enforcement checks",
-    ),
-    (
-        "cli_resolve.rs",
-        "external merge `--tool` subprocess invocation checks",
-    ),
-];
+use allowlists::{
+    BACKEND_ORD_HARNESS_NEW_ALLOWLIST, BACKEND_REPO_TEMPLATE_ALLOWLIST,
+    BACKEND_SUBPROCESS_ALLOWLIST, CORE_ORD_HARNESS_NEW_ALLOWLIST, CORE_REPO_TEMPLATE_ALLOWLIST,
+    CORE_SUBPROCESS_ALLOWLIST, FAULT_SUBPROCESS_ALLOWLIST, GIT_ORD_HARNESS_NEW_ALLOWLIST,
+    GIT_REPO_TEMPLATE_ALLOWLIST, GIT_SUBPROCESS_ALLOWLIST, PYTHON3_ALLOWLIST,
+    VERIFY_PROP_ORD_HARNESS_NEW_ALLOWLIST, VERIFY_PROP_REPO_TEMPLATE_ALLOWLIST,
+    VERIFY_PROP_SUBPROCESS_ALLOWLIST, WORKFLOW_ORD_HARNESS_NEW_ALLOWLIST,
+    WORKFLOW_REPO_TEMPLATE_ALLOWLIST, WORKFLOW_SUBPROCESS_ALLOWLIST,
+};
 
-/// Explicit allowlist of `cli_core_integration` module files permitted to
-/// allocate unshared key directories via `OrdHarness::new`.
-const CORE_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[
-    (
-        "cli_bundle.rs",
-        "tests cross-device bundle trust/untrusted verification with independent device keystores",
-    ),
-    (
-        "cli_bundle_v2.rs",
-        "tests cross-device bundle v2 trust, tag signer revocation, and multi-ref import with independent device keystores",
-    ),
-    (
-        "cli_doctor_keystore.rs",
-        "mutates/corrupts device keystore directory to verify `doctor` checks",
-    ),
-    (
-        "cli_init.rs",
-        "verifies `ord init` device key creation, strict key generation, and keystore-inside-wc guardrails",
-    ),
-    (
-        "cli_key.rs",
-        "mutates device/trust keystores during key export, trust, rotate, and revoke tests",
-    ),
-    (
-        "cli_key_prefix.rs",
-        "mutates device/trust keystores during key prefix label, trust, untrust, and revoke tests",
-    ),
-    (
-        "cli_recovery_bugreport.rs",
-        "verifies `ORD_KEY_DIR` redaction in bugreport output",
-    ),
-    (
-        "cli_usage.rs",
-        "verifies no-repo commands leave fresh device-keys and sign-keys directories empty",
-    ),
-];
+fn trailing_identifier(text: &str) -> &str {
+    let trimmed = text.trim_end();
+    let start = trimmed
+        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map_or(0, |i| i + 1);
+    &trimmed[start..]
+}
 
-/// Explicit allowlist of `cli_workflow_integration` module files permitted to
-/// allocate unshared key directories via `OrdHarness::new`.
-const WORKFLOW_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[(
-    "cli_pr_trust.rs",
-    "tests `ord pr check` signer trust-gating with an isolated device keystore",
-)];
+fn is_ord_receiver(ident: &str) -> bool {
+    if ident.is_empty() {
+        return false;
+    }
+    let lower = ident.to_ascii_lowercase();
+    lower.contains("ord") || lower.contains("harness")
+}
 
-/// Explicit allowlist of `cli_git_integration` module files permitted to
-/// allocate unshared key directories via `OrdHarness::new`.
-const GIT_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[(
-    "git_common.rs",
-    "verifies `ord init` / `ord git` device key creation count and keystore-inside-wc refusal",
-)];
-
-/// Explicit allowlist of `cli_verify_prop_integration` module files permitted
-/// to allocate unshared key directories via `OrdHarness::new`.
-const VERIFY_PROP_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[
-    (
-        "cli_provenance.rs",
-        "mutates trust/revocation stores during signer label and trust-gating provenance tests",
-    ),
-    (
-        "m8_protected.rs",
-        "generates an independent signer anchor set distinct from the shared device key",
-    ),
-    (
-        "proof_verify_crypto.rs",
-        "creates an independent untrusted signer key to verify proof signer rejection",
-    ),
-];
-
-/// Explicit allowlist of `backend_integration` module files permitted to
-/// allocate unshared key directories via `OrdHarness::new`.
-const BACKEND_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[
-    (
-        "backend_agent.rs",
-        "verifies invalid `--hours` exits before creating any files in `ord.key_dir()`",
-    ),
-    (
-        "cli_backend_smoke.rs",
-        "verifies `ord init` creates a device key in a fresh keystore directory",
-    ),
-];
-
-/// Explicit allowlist of `cli_core_integration` module files permitted to
-/// construct process-local `RepoTemplate` instances.
-const CORE_REPO_TEMPLATE_ALLOWLIST: &[(&str, &str)] = &[];
-
-/// Explicit allowlist of `cli_workflow_integration` module files permitted to
-/// construct process-local `RepoTemplate` instances.
-const WORKFLOW_REPO_TEMPLATE_ALLOWLIST: &[(&str, &str)] = &[];
-
-/// Explicit allowlist of `cli_git_integration` module files permitted to
-/// construct process-local `RepoTemplate` instances.
-const GIT_REPO_TEMPLATE_ALLOWLIST: &[(&str, &str)] = &[
-    (
-        "git_common.rs",
-        "unit tests exercising `RepoTemplate::sharing_keys` config-cache rebasing directly",
-    ),
-    (
-        "prop_git_clean.rs",
-        "per-shard ephemeral `RepoTemplate::new` for Git clean filter property tests",
-    ),
-    (
-        "prop_git_ignore.rs",
-        "per-shard ephemeral `RepoTemplate::new` for Git ignore property tests",
-    ),
-];
-
-/// Explicit allowlist of `cli_verify_prop_integration` module files permitted
-/// to construct process-local `RepoTemplate` instances.
-const VERIFY_PROP_REPO_TEMPLATE_ALLOWLIST: &[(&str, &str)] = &[
-    (
-        "prop_undo.rs",
-        "per-shard `RepoTemplate::sharing_keys` paired with a per-shard generated agent keypair",
-    ),
-    (
-        "prop_undo_run.rs",
-        "per-shard `RepoTemplate::sharing_keys` paired with a per-shard generated agent keypair",
-    ),
-];
-
-/// Explicit allowlist of `backend_integration` module files permitted to
-/// construct process-local `RepoTemplate` instances.
-const BACKEND_REPO_TEMPLATE_ALLOWLIST: &[(&str, &str)] = &[];
-
-/// Explicit allowlist of module files permitted to spawn `python3` directly
-/// (empty: PTY tests must use `unix_pty::run_ord_in_pty*`).
-const PYTHON3_ALLOWLIST: &[(&str, &str)] = &[];
+fn has_ord_run_call(lines: &[&str], idx: usize) -> bool {
+    let code = lines[idx].split("//").next().unwrap_or(lines[idx]);
+    for (pos, _) in code.match_indices(".run(") {
+        let prefix = code[..pos].trim_end();
+        let ident = if prefix.is_empty() {
+            lines[..idx]
+                .iter()
+                .rev()
+                .map(|line| line.split("//").next().unwrap_or(line).trim_end())
+                .find(|line| !line.is_empty())
+                .map(trailing_identifier)
+                .unwrap_or("")
+        } else {
+            trailing_identifier(prefix)
+        };
+        if is_ord_receiver(ident) {
+            return true;
+        }
+    }
+    false
+}
 
 fn find_pattern_hits(source: &str, patterns: &[&'static str]) -> Vec<(usize, &'static str)> {
+    let lines: Vec<&str> = source.lines().collect();
     let mut hits = Vec::new();
-    for (idx, line) in source.lines().enumerate() {
+    for (idx, &line) in lines.iter().enumerate() {
         let code = line.split("//").next().unwrap_or(line);
         for &pattern in patterns {
-            if code.contains(pattern) {
+            if pattern == ".run(" {
+                if has_ord_run_call(&lines, idx) {
+                    hits.push((idx + 1, pattern));
+                }
+            } else if code.contains(pattern) {
                 hits.push((idx + 1, pattern));
             }
         }
@@ -402,6 +242,94 @@ fn cli_workflow_integration_subprocess_calls_are_explicitly_allowlisted() {
 }
 
 #[test]
+fn cli_verify_prop_integration_subprocess_calls_are_explicitly_allowlisted() {
+    let integration_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
+    let sources = discover_suite_sources(&integration_dir, "cli_verify_prop_integration.rs");
+    assert!(
+        sources.len() >= 25,
+        "expected at least 25 cli_verify_prop_integration module files, found {}",
+        sources.len()
+    );
+    if let Err(err) = check_sources_for_patterns(
+        "cli_verify_prop_integration",
+        "subprocess helper",
+        "VERIFY_PROP_SUBPROCESS_ALLOWLIST",
+        "Use `run_in_process` / `run_in_process_in` / `run_ord_in_process`, or add a justified entry to VERIFY_PROP_SUBPROCESS_ALLOWLIST.",
+        &sources,
+        SUBPROCESS_PATTERNS,
+        VERIFY_PROP_SUBPROCESS_ALLOWLIST,
+    ) {
+        panic!("{err}");
+    }
+}
+
+#[test]
+fn cli_git_integration_subprocess_calls_are_explicitly_allowlisted() {
+    let integration_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
+    let sources = discover_suite_sources(&integration_dir, "cli_git_integration.rs");
+    assert!(
+        sources.len() >= 30,
+        "expected at least 30 cli_git_integration module files, found {}",
+        sources.len()
+    );
+    if let Err(err) = check_sources_for_patterns(
+        "cli_git_integration",
+        "subprocess helper",
+        "GIT_SUBPROCESS_ALLOWLIST",
+        "Use `run_ord_in_process` / `ok_ord_in_process` / `GitProbe::ok_in_process`, or add a justified entry to GIT_SUBPROCESS_ALLOWLIST.",
+        &sources,
+        SUBPROCESS_PATTERNS,
+        GIT_SUBPROCESS_ALLOWLIST,
+    ) {
+        panic!("{err}");
+    }
+}
+
+#[test]
+fn backend_integration_subprocess_calls_are_explicitly_allowlisted() {
+    let integration_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
+    let sources = discover_suite_sources(&integration_dir, "backend_integration.rs");
+    assert!(
+        sources.len() >= 10,
+        "expected at least 10 backend_integration module files, found {}",
+        sources.len()
+    );
+    if let Err(err) = check_sources_for_patterns(
+        "backend_integration",
+        "subprocess helper",
+        "BACKEND_SUBPROCESS_ALLOWLIST",
+        "Use `run_in_process` / `run_in_process_in` / `run_in_process_with_env`, or add a justified entry to BACKEND_SUBPROCESS_ALLOWLIST.",
+        &sources,
+        SUBPROCESS_PATTERNS,
+        BACKEND_SUBPROCESS_ALLOWLIST,
+    ) {
+        panic!("{err}");
+    }
+}
+
+#[test]
+fn fault_integration_subprocess_calls_are_explicitly_allowlisted() {
+    let integration_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
+    let sources = discover_suite_sources(&integration_dir, "fault_integration.rs");
+    assert!(
+        sources.len() >= 3,
+        "expected at least 3 fault_integration module files, found {}",
+        sources.len()
+    );
+    if let Err(err) = check_sources_for_patterns(
+        "fault_integration",
+        "subprocess helper",
+        "FAULT_SUBPROCESS_ALLOWLIST",
+        "Use `run_in_process` / `run_ord_in_process`, or add a justified entry to FAULT_SUBPROCESS_ALLOWLIST.",
+        &sources,
+        SUBPROCESS_PATTERNS,
+        FAULT_SUBPROCESS_ALLOWLIST,
+    ) {
+        panic!("{err}");
+    }
+}
+
+#[test]
 fn ord_harness_new_calls_are_explicitly_allowlisted() {
     let integration_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
     for (suite_name, entry_file, allowlist_name, allowlist) in [
@@ -512,6 +440,13 @@ fn python3_subprocess_calls_are_explicitly_allowlisted() {
     for (suite_name, entry_file) in [
         ("cli_core_integration", "cli_core_integration.rs"),
         ("cli_workflow_integration", "cli_workflow_integration.rs"),
+        (
+            "cli_verify_prop_integration",
+            "cli_verify_prop_integration.rs",
+        ),
+        ("cli_git_integration", "cli_git_integration.rs"),
+        ("backend_integration", "backend_integration.rs"),
+        ("fault_integration", "fault_integration.rs"),
     ] {
         let sources = discover_suite_sources(&integration_dir, entry_file);
         if let Err(err) = check_sources_for_patterns(
@@ -655,4 +590,41 @@ fn guardrail_rejects_unallowlisted_process_local_repo_templates_and_stale_entrie
     assert!(err.contains("colocated_with_save_repo"), "{err}");
     assert!(err.contains("cli_stale.rs"), "{err}");
     assert!(!err.contains("cli_cached.rs"), "{err}");
+}
+
+#[test]
+fn guardrail_rejects_ord_ok_and_ignores_non_ord_run_calls() {
+    let mut sources = BTreeMap::new();
+    sources.insert(
+        "prop_clean.rs".to_owned(),
+        "runner\n    .run(&case_input(), |case| Ok(()));\nlet out = git.run(&[], b\"\");\nlet r = command.run(&ord);\n".to_owned(),
+    );
+    sources.insert(
+        "cli_bad_ord_ok.rs".to_owned(),
+        "ord_ok(&ord, &[\"verify\"]);\n".to_owned(),
+    );
+    sources.insert(
+        "cli_bad_multiline_ord_run.rs".to_owned(),
+        "ord\n    .run([\"status\"]);\n".to_owned(),
+    );
+
+    let err = check_sources_for_patterns(
+        "cli_git_integration",
+        "subprocess helper",
+        "GIT_SUBPROCESS_ALLOWLIST",
+        "Use `run_ord_in_process`.",
+        &sources,
+        SUBPROCESS_PATTERNS,
+        &[],
+    )
+    .expect_err("expected ord_ok and multiline ord.run to fail guardrail");
+    assert!(
+        err.contains("cli_bad_ord_ok.rs:1: forbidden `ord_ok(`"),
+        "{err}"
+    );
+    assert!(
+        err.contains("cli_bad_multiline_ord_run.rs:2: forbidden `.run(`"),
+        "{err}"
+    );
+    assert!(!err.contains("prop_clean.rs"), "{err}");
 }
