@@ -3,7 +3,16 @@
 # and .githooks/pre-commit so both use identical linker and sccache settings and
 # preserve Cargo build fingerprints across commits and full checks.
 
-_cargo_env_os="$(uname -s 2>/dev/null || printf '%s' "${OS:-}")"
+if [ -n "${hook_host_uname_s:-}" ]; then
+    _cargo_env_os="$hook_host_uname_s"
+elif [ "${hook_host_uname_s+set}" = "set" ]; then
+    _cargo_env_os="${OS:-}"
+else
+    _cargo_env_os="$(uname -s 2>/dev/null || true)"
+    if [ -z "$_cargo_env_os" ]; then
+        _cargo_env_os="${OS:-}"
+    fi
+fi
 
 case "$_cargo_env_os" in
     MINGW*|MSYS*|CYGWIN*|Windows_NT)

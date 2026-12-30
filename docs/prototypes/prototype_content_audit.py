@@ -268,6 +268,7 @@ class CommandSpec:
     subcommands: dict[str, "CommandSpec"]
     required_flags: tuple[frozenset[str], ...] = ()
     requires_positional: bool = False
+    hidden: bool = False
 
 
 _STRUCT_DEF_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z][A-Za-z0-9_]*)\s*\{")
@@ -278,6 +279,7 @@ _FIELD_DECL_RE = re.compile(
 )
 _WHITESPACE_RE = re.compile(r"\s+")
 _CMD_SUBCOMMAND_RE = re.compile(r"#\[command\([^)]*\bsubcommand\b")
+_CMD_HIDE_RE = re.compile(r"#\[command\([^)]*\bhide\s*=\s*true\b")
 _CMD_FLATTEN_RE = re.compile(r"#\[command\([^)]*\bflatten\b")
 _CMD_NAME_RE = re.compile(r'#\[command\([^)]*\bname\s*=\s*"([^"]+)"')
 _CMD_ALIAS_RE = re.compile(r'#\[command\([^)]*\b(?:visible_)?alias\s*=\s*"([^"]+)"')
@@ -302,7 +304,7 @@ _VARIANT_DECL_RE = re.compile(r"^([A-Z][A-Za-z0-9_]*)\s*(?:\(([^)]*)\)|\{(.*)\})
 def _parse_rust_structs_and_enums(
     cli_rs: Path,
     commands_dir: Path | Sequence[Path],
-) -> tuple[dict[str, _StructSpec], dict[str, dict[str, tuple[str | None, bool]]]]:
+) -> tuple[dict[str, _StructSpec], dict[str, dict[str, tuple[str | None, bool, bool]]]]:
     """Parse clap Parser/Args structs and Subcommand enums from the CLI crates."""
     dirs = (commands_dir,) if isinstance(commands_dir, Path) else tuple(commands_dir)
     rust_files = [cli_rs]
@@ -310,7 +312,7 @@ def _parse_rust_structs_and_enums(
         if directory.is_dir():
             rust_files.extend(sorted(directory.rglob("*.rs")))
     structs: dict[str, _StructSpec] = {}
-    enums: dict[str, dict[str, tuple[str | None, bool]]] = {}
+    enums: dict[str, dict[str, tuple[str | None, bool, bool]]] = {}
 
     for rs_path in rust_files:
         if not rs_path.exists():
@@ -510,6 +512,7 @@ def _parse_rust_structs_and_enums(
                 name_override = _CMD_NAME_RE.search(attr_blob) if attr_blob else None
                 cmd_name = name_override.group(1) if name_override else _pascal_to_kebab(variant_ident)
                 is_subcmd = bool(attr_blob and _CMD_SUBCOMMAND_RE.search(attr_blob))
+                is_hidden = bool(attr_blob and _CMD_HIDE_RE.search(attr_blob))
 
                 payload_type: str | None = None
                 if vm.group(3) is not None:
@@ -520,10 +523,10 @@ def _parse_rust_structs_and_enums(
                     if pm:
                         payload_type = pm.group(1)
 
-                variants[cmd_name] = (payload_type, is_subcmd)
+                variants[cmd_name] = (payload_type, is_subcmd, is_hidden)
                 if attr_blob and "alias" in attr_blob:
                     for am in _CMD_ALIAS_RE.finditer(attr_blob):
-                        variants[am.group(1)] = (payload_type, is_subcmd)
+                        variants[am.group(1)] = (payload_type, is_subcmd, is_hidden)
 
             if variants:
                 enums[enum_name] = variants
@@ -575,35 +578,21 @@ def _load_ord_cli_schema_cached(
             return {}
         visited.add(enum_name)
         result: dict[str, CommandSpec] = {}
-        for cmd_name, (payload_type, is_subcmd) in enums[enum_name].items():
+        for cmd_name, (payload_type, is_subcmd, is_hidden) in enums[enum_name].items():
             if payload_type is None:
-                result[cmd_name] = CommandSpec(
-                    name=cmd_name, flags={}, has_positional=False, positional_requires=None, subcommands={}
-                )
+                result[cmd_name] = CommandSpec(cmd_name, {}, False, None, {}, hidden=is_hidden)
             elif is_subcmd and payload_type in enums:
                 result[cmd_name] = CommandSpec(
-                    name=cmd_name,
-                    flags={},
-                    has_positional=False,
-                    positional_requires=None,
-                    subcommands=build_enum_commands(payload_type, visited),
+                    cmd_name, {}, False, None, build_enum_commands(payload_type, visited), hidden=is_hidden
                 )
             elif payload_type in structs:
                 sflags, spos, spos_req, ssub, sreq_flags, sreq_pos = resolve_struct(payload_type)
                 subcmds = build_enum_commands(ssub, visited) if ssub else {}
                 result[cmd_name] = CommandSpec(
-                    name=cmd_name,
-                    flags=sflags,
-                    has_positional=spos,
-                    positional_requires=spos_req,
-                    subcommands=subcmds,
-                    required_flags=sreq_flags,
-                    requires_positional=sreq_pos,
+                    cmd_name, sflags, spos, spos_req, subcmds, sreq_flags, sreq_pos, is_hidden
                 )
             else:
-                result[cmd_name] = CommandSpec(
-                    name=cmd_name, flags={}, has_positional=True, positional_requires=None, subcommands={}
-                )
+                result[cmd_name] = CommandSpec(cmd_name, {}, True, None, {}, hidden=is_hidden)
         return result
 
     return global_flags, build_enum_commands("Command")
@@ -813,6 +802,8 @@ def validate_ord_command(
     command: str,
     global_flags: dict[str, bool],
     commands: dict[str, CommandSpec],
+    *,
+    reject_hidden: bool = False,
 ) -> str | None:
     """Validate a single `ord ...` invocation against the parsed CLI schema. Returns error string or None."""
     try:
@@ -849,6 +840,8 @@ def validate_ord_command(
     if sub_name not in commands:
         return f"unknown `ord` subcommand `{sub_name}` in `{command}`"
     spec = commands[sub_name]
+    if reject_hidden and spec.hidden:
+        return f"hidden/deprecated `ord` subcommand `{sub_name}` in `{command}`"
     idx += 1
 
     if spec.subcommands and idx < len(args) and not args[idx].startswith("-"):
@@ -856,6 +849,8 @@ def validate_ord_command(
         if child_name not in spec.subcommands:
             return f"unknown `{sub_name}` subcommand `{child_name}` in `{command}`"
         spec = spec.subcommands[child_name]
+        if reject_hidden and spec.hidden:
+            return f"hidden/deprecated `{sub_name}` subcommand `{child_name}` in `{command}`"
         idx += 1
     elif spec.subcommands and not spec.flags and not spec.has_positional:
         if idx < len(args) and args[idx] not in ("-h", "--help"):
@@ -898,6 +893,8 @@ def validate_ord_command(
         else:
             if spec.subcommands and tok in spec.subcommands:
                 spec = spec.subcommands[tok]
+                if reject_hidden and spec.hidden:
+                    return f"hidden/deprecated `{sub_name}` subcommand `{tok}` in `{command}`"
                 allowed_flags = dict(global_flags)
                 allowed_flags.update(spec.flags)
                 idx += 1
@@ -938,19 +935,13 @@ def audit_cli_commands(
 
     for path in collect_prototype_files(prototype_dir, CLI_SCAN_EXTENSIONS):
         rel = path.relative_to(prototype_dir).as_posix()
+        is_interactive = path.suffix.lower() != ".md" and path.name not in {"TryIt.html", "HowItWorks.html", "Home.html"}
         text = path.read_text(encoding="utf-8")
         for line_no, cmd in extract_ord_commands_from_text(path, text):
             checked_count += 1
-            err = validate_ord_command(cmd, global_flags, commands)
+            err = validate_ord_command(cmd, global_flags, commands, reject_hidden=is_interactive)
             if err is not None:
-                errors.append(
-                    {
-                        "file": rel,
-                        "line": line_no,
-                        "command": cmd,
-                        "error": err,
-                    }
-                )
+                errors.append({"file": rel, "line": line_no, "command": cmd, "error": err})
 
     live_report: dict[str, object] | None = None
     if exec_ord_bin is not None:

@@ -3,13 +3,15 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{ListItem, Paragraph, Wrap};
+use ratatui::widgets::ListItem;
 use ratatui::Frame;
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::ResolveShowEntry;
 use crate::sanitize::{sanitize_code_line, sanitize_display};
-use crate::ui::{format_list_title, pane_block, record_split_panes, render_tab_list};
+use crate::ui::{
+    format_list_title, pane_block, record_split_panes, render_detail_paragraph, render_tab_list,
+};
 
 /// Number of metadata header lines rendered above `entry.preview` in
 /// [`render_conflicts`].
@@ -261,12 +263,12 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         " Conflict Preview "
     };
-    let preview = Paragraph::new(preview_lines)
-        .block(pane_block(
-            preview_title,
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.conflict_scroll, 0));
-    frame.render_widget(preview, panes[1]);
+    render_detail_paragraph(
+        frame,
+        panes[1],
+        preview_title,
+        preview_lines,
+        app.conflict_scroll,
+        app.focused_pane == PaneFocus::Right,
+    );
 }
