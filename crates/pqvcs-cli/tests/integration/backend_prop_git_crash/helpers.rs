@@ -3,18 +3,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, ErrorKind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use pqvcs_cli::git::config::{parse_cache, render_cache, Cache, FileKey, GitConfig};
 use pqvcs_cli::git::index::dirc::{
     compute_staged_tree, parse_dirc, serialize_dirc, DircEntry, DircEntryRef, StatFields,
 };
 use pqvcs_cli::git::objects::zlib::write_stored_zlib_unbuffered;
 use pqvcs_cli::git::objects::{commit_body, tree_body, GitTreeEntry, NewCommit};
-use pqvcs_cli_test_support::git::git_ok;
-use pqvcs_cli_test_support::OrdHarness;
+use pqvcs_cli::keys::Signer;
+use pqvcs_cli_test_support::git::{git_ok, RepoTemplate};
+use pqvcs_cli_test_support::{self as common, OrdHarness};
 use pqvcs_kernel::clock::{Clock, SystemClock};
+use pqvcs_kernel::crypto::{default_composite_algorithm, Profile};
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
 use pqvcs_kernel::history::ChangeId;
+use pqvcs_keystore::{device_entry_name, KeyStore};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -275,4 +279,66 @@ pub(super) fn assert_staged_input_preserved(
         still_staged,
         "seed {seed:#x}: staged bytes were neither rescued nor left in Git's index; index entry {index_entry:?}"
     );
+}
+
+pub(super) fn encode_git_config(config: &GitConfig) -> Vec<u8> {
+    let cache = Cache {
+        version: (0, 0, 0),
+        binary: FileKey {
+            path: PathBuf::from("git"),
+            size: 0,
+            mtime_ns: 0,
+        },
+        git_dir: PathBuf::from(".git"),
+        files: Vec::new(),
+        candidates: Vec::new(),
+        home: None,
+        xdg_config_home: None,
+        git_config_nosystem: None,
+        userprofile: None,
+        ord_git: None,
+        path: None,
+        pathext: None,
+        msystem: None,
+        config: config.clone(),
+    };
+    render_cache(&cache).into_bytes()
+}
+
+pub(super) fn decode_git_config(bytes: &[u8]) -> GitConfig {
+    parse_cache(bytes)
+        .expect("cached crash template GitConfig metadata should parse")
+        .config
+}
+
+pub(super) struct CrashTemplate {
+    pub(super) template: RepoTemplate,
+    pub(super) signer: Signer,
+    pub(super) git_config: GitConfig,
+}
+
+pub(super) fn build_cached_crash_template(
+    init: impl FnOnce(&OrdHarness, &Signer) -> GitConfig,
+) -> CrashTemplate {
+    let entry = device_entry_name(default_composite_algorithm());
+    let (template, git_config) = RepoTemplate::cached_with_metadata(
+        "backend-prop-git-crash",
+        |ord| {
+            let (key, _) = common::key_store(ord)
+                .load_or_create_key_pair(entry, Profile::Default)
+                .expect("create cached crash template device key");
+            init(ord, &Signer::Device(key))
+        },
+        encode_git_config,
+        decode_git_config,
+    );
+    let key = KeyStore::file(template.key_dir())
+        .load_key_pair(entry)
+        .expect("read cached crash template device key")
+        .expect("cached crash template device key should exist");
+    CrashTemplate {
+        template,
+        signer: Signer::Device(key),
+        git_config,
+    }
 }

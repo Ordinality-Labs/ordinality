@@ -22,7 +22,7 @@
 # 2. Publish the printed Key_ID in your README or SECURITY.md.
 # 3. Copy this file to `.github/workflows/sign-release.yml` in your repository.
 # 4. Keep the action pinned to a full 40-character commit SHA from
-#    https://github.com/Ordinality-Labs/ordinality (for example, `v0.1.0-preview.1`).
+#    https://github.com/Ordinality-Labs/ordinality (for example, a `v0.1.0-preview.N` release commit).
 
 name: sign-release
 
@@ -47,7 +47,7 @@ jobs:
       - name: Sign release artifacts with pqvcs-sign
         id: sign
         # Pinned to a full 40-character commit SHA from Ordinality-Labs/ordinality.
-        uses: Ordinality-Labs/ordinality/actions/sign@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1
+        uses: Ordinality-Labs/ordinality/actions/sign@9b762cca91083515fb0d4bd026b8cb899133de74 # main
         with:
           files: |
             dist/*.tar.gz
