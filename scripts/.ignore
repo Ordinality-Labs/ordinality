@@ -3,3 +3,6 @@
 file-size-ratchet-baseline.json
 wildcard-ratchet-baseline.json
 *-baseline.json
+automation/harness_helpers.py
+automation/workflow_cache_keys_support.py
+automation/workflow_linker_hash_support.py
