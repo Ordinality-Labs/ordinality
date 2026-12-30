@@ -309,8 +309,8 @@ cat "{caches_file.as_posix()}"
                 "refs/heads/main",
                 "--keep",
                 "1",
-                "--sccache-max-mib",
-                "10",
+                "--sccache-max-mib", "10",
+                "--delete-delay-ms", "0",
                 "--now",
                 "2026-12-21T12:00:00Z",
             ],
@@ -854,11 +854,6 @@ cat "{caches_file.as_posix()}"
         graph_mod = _load_ci_scope_graph_module()
         real_hash = graph_mod.compute_binary_closure_hash(ROOT, "pqvcs-cli")
         self.assertRegex(real_hash, r"^[0-9a-f]{64}$")
-        cli_real = subprocess.run(
-            [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT), "--binary-closure-hash", "pqvcs-cli"],
-            capture_output=True, text=True, check=True,
-        )
-        self.assertEqual(cli_real.stdout.strip(), real_hash)
         member_dir_to_pkg, closures = graph_mod.load_workspace_closures(
             ROOT, roots=("pqvcs-cli",), include_root_dev=False
         )
@@ -894,6 +889,11 @@ cat "{caches_file.as_posix()}"
 
             base = graph_mod.compute_binary_closure_hash(ws, "pqvcs-cli")
             self.assertRegex(base, r"^[0-9a-f]{64}$")
+            cli_ws = subprocess.run(
+                [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ws), "--binary-closure-hash", "pqvcs-cli"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(cli_ws.stdout.strip(), base)
 
             # Unrelated crate, dev-only dep, and out-of-closure embedded fixture must not change hash.
             (ws / "crates" / "pqvcs-unrelated" / "src" / "lib.rs").write_text("pub fn v() -> u32 { 2 }\n", encoding="utf-8")
