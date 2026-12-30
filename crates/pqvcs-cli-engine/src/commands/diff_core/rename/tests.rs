@@ -11,7 +11,10 @@ use pqvcs_kernel::KernelError;
 use super::super::{
     plan_tree_diffs, read_file_if_within_limit, DiffChangeKind, MAX_SIMILARITY_BLOB_BYTES,
 };
-use super::{match_rename_pairs, resolve_rename_source, DEFAULT_RENAME_THRESHOLD};
+use super::{
+    match_rename_pairs, resolve_rename_source, resolve_rename_source_cached, RenameDiffCache,
+    DEFAULT_RENAME_THRESHOLD,
+};
 use crate::wc::portable::NameFolding;
 use crate::wc::state::Entry;
 use crate::wc::tree::TreeCache;
@@ -20,6 +23,7 @@ struct BlobCountingStore {
     inner: MemoryStore,
     blob_reads: Cell<usize>,
     chunk_reads: Cell<usize>,
+    tree_reads: Cell<usize>,
 }
 
 impl BlobCountingStore {
@@ -28,6 +32,7 @@ impl BlobCountingStore {
             inner: MemoryStore::new(HashAlgorithm::Sha384),
             blob_reads: Cell::new(0),
             chunk_reads: Cell::new(0),
+            tree_reads: Cell::new(0),
         }
     }
 
@@ -51,6 +56,7 @@ impl BlobCountingStore {
     fn reset_counts(&self) {
         self.blob_reads.set(0);
         self.chunk_reads.set(0);
+        self.tree_reads.set(0);
     }
 
     fn put_tree(&self, entries: &[(&[u8], EntryKind, &ObjectId)]) -> ObjectId {
@@ -80,6 +86,8 @@ impl ObjectStore for BlobCountingStore {
         } else if has_tag(&bytes, Chunk::TAG) {
             self.chunk_reads
                 .set(self.chunk_reads.get().saturating_add(1));
+        } else if has_tag(&bytes, Tree::TAG) {
+            self.tree_reads.set(self.tree_reads.get().saturating_add(1));
         }
         Ok(bytes)
     }
@@ -534,4 +542,189 @@ fn plan_tree_diffs_copy_detection_skips_chunks_for_oversized_files_and_matches_e
     assert!(copied
         .similarity
         .is_some_and(|s| s >= DEFAULT_RENAME_THRESHOLD));
+}
+
+fn file_entry(target: &ObjectId) -> Entry {
+    Entry {
+        kind: EntryKind::File,
+        target: target.clone(),
+    }
+}
+
+#[test]
+fn match_rename_pairs_duplicate_object_ids_pair_in_ascending_order_and_respect_preset_flags() {
+    let store = BlobCountingStore::new();
+    let dup_id = store.put_blob(b"shared exact content\n");
+    let unique_id = store.put_blob(b"unique content\n");
+
+    let deleted = vec![
+        (b"a_del.txt".to_vec(), file_entry(&dup_id)),
+        (b"b_del.txt".to_vec(), file_entry(&dup_id)),
+        (b"c_del.txt".to_vec(), file_entry(&dup_id)),
+        (b"d_del.txt".to_vec(), file_entry(&unique_id)),
+    ];
+    let added = vec![
+        (b"a_add.txt".to_vec(), file_entry(&dup_id)),
+        (b"b_add.txt".to_vec(), file_entry(&dup_id)),
+        (b"c_add.txt".to_vec(), file_entry(&dup_id)),
+        (b"d_add.txt".to_vec(), file_entry(&dup_id)),
+        (b"e_add.txt".to_vec(), file_entry(&unique_id)),
+    ];
+
+    // Pre-mark deleted[0] and added[1] as already matched to verify Pass 1 skips them.
+    let mut matched_del = vec![true, false, false, false];
+    let mut matched_add = vec![false, true, false, false, false];
+
+    store.reset_counts();
+    let pairs = match_rename_pairs(
+        &store,
+        &deleted,
+        &added,
+        DEFAULT_RENAME_THRESHOLD,
+        &mut matched_del,
+        &mut matched_add,
+    )
+    .unwrap();
+
+    assert_eq!(
+        pairs
+            .iter()
+            .map(|p| (p.deleted_idx, p.added_idx, p.similarity))
+            .collect::<Vec<_>>(),
+        vec![(1, 0, 100), (2, 2, 100), (3, 4, 100)]
+    );
+    assert_eq!(matched_del, vec![true, true, true, true]);
+    assert_eq!(matched_add, vec![true, true, true, false, true]);
+    assert_eq!(store.blob_reads.get(), 0);
+}
+
+#[test]
+fn resolve_rename_source_cached_reuses_edge_diff_and_breaks_duplicate_ties() {
+    let store = BlobCountingStore::new();
+    let dup_blob = store.put_blob(b"duplicate blob content\n");
+    let other_blob = store.put_blob(b"other blob content\n");
+    let unmatched_blob = store.put_blob(b"brand new content\n");
+
+    let parent_tree = store.put_tree(&[
+        (b"z_dup.txt", EntryKind::File, &dup_blob),
+        (b"a_dup.txt", EntryKind::File, &dup_blob),
+        (b"other_old.txt", EntryKind::File, &other_blob),
+    ]);
+    let child_tree = store.put_tree(&[
+        (b"dup_new.txt", EntryKind::File, &dup_blob),
+        (b"other_new.txt", EntryKind::File, &other_blob),
+        (b"unmatched.txt", EntryKind::File, &unmatched_blob),
+    ]);
+
+    let mut rename_cache = RenameDiffCache::new();
+
+    // Fast path: parent_tree == child_tree performs zero tree reads and does not insert.
+    store.reset_counts();
+    let mut cold = TreeCache::new(&store);
+    let same = resolve_rename_source_cached(
+        &store,
+        &mut cold,
+        &mut rename_cache,
+        &parent_tree,
+        &parent_tree,
+        &file_entry(&dup_blob),
+        DEFAULT_RENAME_THRESHOLD,
+    )
+    .unwrap();
+    assert!(same.is_none());
+    assert_eq!(store.tree_reads.get(), 0);
+    assert!(rename_cache.entries.is_empty());
+
+    // First lookup populates the edge cache and breaks duplicate ties lexicographically.
+    store.reset_counts();
+    let mut cold = TreeCache::new(&store);
+    let matched = resolve_rename_source_cached(
+        &store,
+        &mut cold,
+        &mut rename_cache,
+        &parent_tree,
+        &child_tree,
+        &file_entry(&dup_blob),
+        DEFAULT_RENAME_THRESHOLD,
+    )
+    .unwrap()
+    .expect("duplicate exact rename should match");
+    assert_eq!(matched.old_path, b"a_dup.txt");
+    assert_eq!(matched.similarity, 100);
+    assert!(store.tree_reads.get() > 0);
+    assert_eq!(store.blob_reads.get(), 0);
+
+    // Subsequent lookup on the same edge hits RenameDiffCache even with a cold TreeCache.
+    store.reset_counts();
+    let mut cold = TreeCache::new(&store);
+    let matched = resolve_rename_source_cached(
+        &store,
+        &mut cold,
+        &mut rename_cache,
+        &parent_tree,
+        &child_tree,
+        &file_entry(&other_blob),
+        DEFAULT_RENAME_THRESHOLD,
+    )
+    .unwrap()
+    .expect("second file on same edge should match");
+    assert_eq!(matched.old_path, b"other_old.txt");
+    assert_eq!(matched.similarity, 100);
+    assert_eq!(store.tree_reads.get(), 0);
+    assert_eq!(store.blob_reads.get(), 0);
+}
+
+#[test]
+fn rename_diff_cache_enforces_bounded_capacity_with_fifo_eviction() {
+    let store = BlobCountingStore::new();
+    let b1 = store.put_blob(b"edge-1-content\n");
+    let b2 = store.put_blob(b"edge-2-content\n");
+    let b3 = store.put_blob(b"edge-3-content\n");
+
+    let p1 = store.put_tree(&[(b"old1.txt", EntryKind::File, &b1)]);
+    let c1 = store.put_tree(&[(b"new1.txt", EntryKind::File, &b1)]);
+    let p2 = store.put_tree(&[(b"old2.txt", EntryKind::File, &b2)]);
+    let c2 = store.put_tree(&[(b"new2.txt", EntryKind::File, &b2)]);
+    let p3 = store.put_tree(&[(b"old3.txt", EntryKind::File, &b3)]);
+    let c3 = store.put_tree(&[(b"new3.txt", EntryKind::File, &b3)]);
+
+    let mut cache = RenameDiffCache::with_capacity(2);
+    let query = |cache: &mut RenameDiffCache, p: &ObjectId, c: &ObjectId, b: &ObjectId| {
+        let mut cold = TreeCache::new(&store);
+        resolve_rename_source_cached(
+            &store,
+            &mut cold,
+            cache,
+            p,
+            c,
+            &file_entry(b),
+            DEFAULT_RENAME_THRESHOLD,
+        )
+        .unwrap()
+        .expect("should match")
+    };
+
+    assert_eq!(query(&mut cache, &p1, &c1, &b1).old_path, b"old1.txt");
+    assert_eq!(query(&mut cache, &p2, &c2, &b2).old_path, b"old2.txt");
+    assert_eq!(cache.entries.len(), 2);
+
+    // Inserting edge 3 evicts edge 1 (FIFO), retaining edge 2 and edge 3.
+    assert_eq!(query(&mut cache, &p3, &c3, &b3).old_path, b"old3.txt");
+    assert_eq!(cache.entries.len(), 2);
+
+    // Edge 2 is still cached (0 tree reads with cold TreeCache).
+    store.reset_counts();
+    assert_eq!(query(&mut cache, &p2, &c2, &b2).old_path, b"old2.txt");
+    assert_eq!(store.tree_reads.get(), 0);
+
+    // Edge 1 was evicted, so querying it re-reads trees.
+    store.reset_counts();
+    assert_eq!(query(&mut cache, &p1, &c1, &b1).old_path, b"old1.txt");
+    assert!(store.tree_reads.get() > 0);
+    assert_eq!(cache.entries.len(), 2);
+
+    // Zero-capacity cache never retains entries and still resolves correctly.
+    let mut zero_cache = RenameDiffCache::with_capacity(0);
+    assert_eq!(query(&mut zero_cache, &p1, &c1, &b1).old_path, b"old1.txt");
+    assert!(zero_cache.entries.is_empty());
 }
