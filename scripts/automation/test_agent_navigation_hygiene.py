@@ -953,11 +953,11 @@ class AgentNavigationHygieneTest(
 
         conventions_text = CONVENTIONS_MD_PATH.read_text(encoding="utf-8")
         for token in (
-            "action_cold",
-            "scripts/fetch-release-binary.sh",
-            "deploy/helm/*",
-            "helm lint",
-            "docs/prototypes/run_browser_tests.py",
+            "action_cold", "scripts/fetch-release-binary.sh",
+            "deploy/helm/*", "helm lint",
+            "docs/prototypes/run_browser_tests.py", "scripts/build-appliance-binaries.sh",
+            "windows_ord_tui", "macos_ord_tui",
+            "windows_vscode_extension", "macos_vscode_extension",
         ):
             self.assertIn(
                 token,
