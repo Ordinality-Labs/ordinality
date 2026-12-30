@@ -13,8 +13,7 @@ use pqvcs_server_proofs::offline_bundle::{
 };
 use pqvcs_server_sim_test_support::m6_signed_proof::trust_anchors_from_signer_keys;
 use pqvcs_server_sim_test_support::m6_signed_proof_cache::{
-    atomic_write_file, read_archive_objects, read_signer_keys, unhex_digest, write_archive_objects,
-    write_signer_keys, BinReader, BinWriter,
+    atomic_write_file, unhex_digest, BinaryCacheReader, BinaryCacheWriter,
 };
 pub(crate) use pqvcs_server_sim_test_support::m6_signed_proof_cache::{
     m6_cache_dir, SignerKeyPairs,
@@ -70,12 +69,12 @@ pub(crate) struct PilotProduction {
 }
 
 const PRODUCED_PROOF_CACHE_VERSION: u32 = 3;
-const PRODUCED_PROOF_CACHE_MAGIC: &[u8; 8] = b"ORDM6PP\0";
 const LINUX_UNSHARE_CACHE_VERSION: u32 = 2;
 const PILOT_PRODUCTION_CACHE_VERSION: u32 = 2;
-const PILOT_PRODUCTION_CACHE_MAGIC: &[u8; 8] = b"ORDM6PL\0";
 const LOCAL_BASELINE_CACHE_VERSION: u32 = 2;
-const LOCAL_BASELINE_CACHE_MAGIC: &[u8; 8] = b"ORDM6LB\0";
+const PRODUCED_PROOF_CACHE_MAGIC: [u8; 4] = *b"OM6P";
+const PILOT_PRODUCTION_CACHE_MAGIC: [u8; 4] = *b"OM6L";
+const LOCAL_BASELINE_CACHE_MAGIC: [u8; 4] = *b"OM6B";
 pub(crate) const LOCAL_BASELINE_SUMMARY_FILE: &str = "m6-local-baseline-summary.json";
 
 pub(crate) fn warrant_eval_time(proof_bytes: &[u8]) -> Option<String> {
@@ -255,13 +254,13 @@ pub(crate) fn produced_proof_cache_path(cache_dir: &Path, ord_sha384_hex: &str) 
 }
 
 fn serialize_produced_proof_fields(
-    writer: &mut BinWriter,
+    writer: &mut BinaryCacheWriter,
     produced: &ProducedProof,
     signer_keys: &[(Vec<u8>, Vec<u8>)],
 ) {
     writer.write_bytes(&produced.proof_bytes);
-    write_archive_objects(writer, &produced.objects);
-    write_signer_keys(writer, signer_keys);
+    writer.write_archive_objects(&produced.objects);
+    writer.write_signer_keys(signer_keys);
     writer.write_len(produced.signer_files.len());
     for (name, bytes) in &produced.signer_files {
         writer.write_str(name);
@@ -270,24 +269,24 @@ fn serialize_produced_proof_fields(
     writer.write_bytes(&produced.original_verify_stdout);
     writer.write_bytes(&produced.create_stdout);
     writer.write_bytes(&produced.stderr_bytes);
-    writer.write_u64(u64::try_from(produced.ord_invocations).unwrap());
+    writer.write_u64(u64::try_from(produced.ord_invocations).expect("ord_invocations fits in u64"));
 }
 
-fn deserialize_produced_proof_fields(reader: &mut BinReader<'_>) -> Option<ProducedProof> {
-    let proof_bytes = reader.read_bytes()?.to_vec();
-    let objects = read_archive_objects(reader)?;
-    let signer_keys = read_signer_keys(reader)?;
+fn deserialize_produced_proof_fields(reader: &mut BinaryCacheReader<'_>) -> Option<ProducedProof> {
+    let proof_bytes = reader.read_bytes_vec()?;
+    let objects = reader.read_archive_objects()?;
+    let signer_keys = reader.read_signer_keys()?;
     let trust_anchors = trust_anchors_from_signer_keys(&signer_keys, true)?;
-    let signer_file_count = reader.read_count(8)?;
-    let mut signer_files = Vec::with_capacity(signer_file_count);
+    let signer_file_count = reader.read_len()?;
+    let mut signer_files = Vec::with_capacity(signer_file_count.min(reader.remaining()));
     for _ in 0..signer_file_count {
         let name = reader.read_str()?.to_owned();
-        let bytes = reader.read_bytes()?.to_vec();
+        let bytes = reader.read_bytes_vec()?;
         signer_files.push((name, bytes));
     }
-    let original_verify_stdout = reader.read_bytes()?.to_vec();
-    let create_stdout = reader.read_bytes()?.to_vec();
-    let stderr_bytes = reader.read_bytes()?.to_vec();
+    let original_verify_stdout = reader.read_bytes_vec()?;
+    let create_stdout = reader.read_bytes_vec()?;
+    let stderr_bytes = reader.read_bytes_vec()?;
     let ord_invocations = usize::try_from(reader.read_u64()?).ok()?;
     Some(ProducedProof {
         proof_bytes,
@@ -306,17 +305,18 @@ fn serialize_produced_proof_cache(
     produced: &ProducedProof,
     signer_keys: &[(Vec<u8>, Vec<u8>)],
 ) -> Vec<u8> {
-    let mut writer = BinWriter::new(PRODUCED_PROOF_CACHE_MAGIC, PRODUCED_PROOF_CACHE_VERSION);
+    let mut writer =
+        BinaryCacheWriter::with_header(PRODUCED_PROOF_CACHE_MAGIC, PRODUCED_PROOF_CACHE_VERSION);
     writer.write_str(ord_sha384_hex);
     serialize_produced_proof_fields(&mut writer, produced, signer_keys);
-    writer.into_bytes()
+    writer.finish()
 }
 
 fn deserialize_produced_proof_cache(
     bytes: &[u8],
     expected_ord_sha384_hex: &str,
 ) -> Option<ProducedProof> {
-    let mut reader = BinReader::new(
+    let mut reader = BinaryCacheReader::with_header(
         bytes,
         PRODUCED_PROOF_CACHE_MAGIC,
         PRODUCED_PROOF_CACHE_VERSION,
@@ -375,7 +375,10 @@ fn serialize_pilot_production_cache(
     pilot: &PilotProduction,
     signer_keys: &[(Vec<u8>, Vec<u8>)],
 ) -> Vec<u8> {
-    let mut writer = BinWriter::new(PILOT_PRODUCTION_CACHE_MAGIC, PILOT_PRODUCTION_CACHE_VERSION);
+    let mut writer = BinaryCacheWriter::with_header(
+        PILOT_PRODUCTION_CACHE_MAGIC,
+        PILOT_PRODUCTION_CACHE_VERSION,
+    );
     writer.write_str(cache_key);
     writer.write_str(ord_sha384_hex);
     writer.write_str(agent_helper_sha384_hex);
@@ -384,7 +387,7 @@ fn serialize_pilot_production_cache(
     writer.write_i32(pilot.agent_wrapper_exit_code);
     writer.write_i32(pilot.negative_exit_code);
     writer.write_i32(pilot.verify_exit_code);
-    writer.into_bytes()
+    writer.finish()
 }
 
 fn deserialize_pilot_production_cache(
@@ -393,7 +396,7 @@ fn deserialize_pilot_production_cache(
     expected_ord_sha384_hex: &str,
     expected_agent_helper_sha384_hex: &str,
 ) -> Option<PilotProduction> {
-    let mut reader = BinReader::new(
+    let mut reader = BinaryCacheReader::with_header(
         bytes,
         PILOT_PRODUCTION_CACHE_MAGIC,
         PILOT_PRODUCTION_CACHE_VERSION,
@@ -408,7 +411,7 @@ fn deserialize_pilot_production_cache(
         return None;
     }
     let produced = deserialize_produced_proof_fields(&mut reader)?;
-    let refusal_bytes = reader.read_bytes()?.to_vec();
+    let refusal_bytes = reader.read_bytes_vec()?;
     let agent_wrapper_exit_code = reader.read_i32()?;
     let negative_exit_code = reader.read_i32()?;
     let verify_exit_code = reader.read_i32()?;
@@ -513,7 +516,8 @@ fn serialize_local_baseline_cache(
     inputs: &LocalBaselineCacheInputs<'_>,
     summary_bytes: &[u8],
 ) -> Vec<u8> {
-    let mut writer = BinWriter::new(LOCAL_BASELINE_CACHE_MAGIC, LOCAL_BASELINE_CACHE_VERSION);
+    let mut writer =
+        BinaryCacheWriter::with_header(LOCAL_BASELINE_CACHE_MAGIC, LOCAL_BASELINE_CACHE_VERSION);
     writer.write_str(cache_key);
     writer.write_str(inputs.ord_sha384);
     writer.write_str(inputs.local_baseline_py_sha384);
@@ -522,7 +526,7 @@ fn serialize_local_baseline_cache(
     writer.write_opt_str(inputs.offline_runner);
     writer.write_fixed(&sha384(summary_bytes));
     writer.write_bytes(summary_bytes);
-    writer.into_bytes()
+    writer.finish()
 }
 
 fn deserialize_local_baseline_cache(
@@ -530,7 +534,7 @@ fn deserialize_local_baseline_cache(
     expected_cache_key: &str,
     expected_inputs: &LocalBaselineCacheInputs<'_>,
 ) -> Option<(serde_json::Value, Vec<u8>)> {
-    let mut reader = BinReader::new(
+    let mut reader = BinaryCacheReader::with_header(
         bytes,
         LOCAL_BASELINE_CACHE_MAGIC,
         LOCAL_BASELINE_CACHE_VERSION,
@@ -554,7 +558,7 @@ fn deserialize_local_baseline_cache(
         return None;
     }
     let expected_summary_digest = reader.read_fixed::<48>()?;
-    let summary_bytes = reader.read_bytes()?.to_vec();
+    let summary_bytes = reader.read_bytes_vec()?;
     reader.finish()?;
     if sha384(&summary_bytes) != expected_summary_digest {
         return None;

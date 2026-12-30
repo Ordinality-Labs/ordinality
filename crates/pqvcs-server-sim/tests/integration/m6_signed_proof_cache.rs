@@ -20,12 +20,11 @@ fn signed_proof_disk_cache_round_trips_recovers_from_corruption_and_invalidates_
     assert_ne!(key_a, key_b);
     assert_ne!(key_a, key_other_scope);
 
-    let fixture_a = build_signed_agent_proof_for_scope(&scope, 100, 200);
-
+    let (fixture_a, signer_keys_a) = build_signed_agent_proof_for_scope(&scope, 100, 200);
     let mut builds = 0usize;
     let first = load_or_build_signed_proof_in(dir.path(), &key_a, &scope, 100, 200, || {
         builds += 1;
-        fixture_a.clone()
+        (fixture_a.clone(), signer_keys_a.clone())
     });
     assert_eq!(builds, 1);
 
@@ -40,42 +39,54 @@ fn signed_proof_disk_cache_round_trips_recovers_from_corruption_and_invalidates_
     assert_eq!(second.not_before, first.not_before);
     assert_eq!(second.expiry, first.expiry);
 
-    // Corrupt binary cache triggers rebuild and atomic overwrite.
+    // Corrupt binary payload triggers rebuild and atomic overwrite.
     let path_a = signed_proof_cache_path(dir.path(), &key_a);
-    fs::write(&path_a, b"{corrupt-signed-proof-cache").unwrap();
+    fs::write(&path_a, b"corrupt-signed-proof-cache").unwrap();
     let recovered = load_or_build_signed_proof_in(dir.path(), &key_a, &scope, 100, 200, || {
         builds += 1;
-        fixture_a.clone()
+        (fixture_a.clone(), signer_keys_a.clone())
     });
     assert_eq!(builds, 2);
 
     // Tampered closure object bytes fail SHA-384 integrity check and trigger rebuild.
     let mut raw = fs::read(&path_a).unwrap();
     let needle = &recovered.closure_objects[0].bytes;
-    let offset = raw
+    let pos = raw
         .windows(needle.len())
         .position(|window| window == needle.as_slice())
-        .expect("closure object bytes present in binary cache");
-    raw[offset] ^= 0xff;
+        .expect("closure object payload present in binary cache");
+    raw[pos] ^= 0xff;
     fs::write(&path_a, &raw).unwrap();
     let after_tamper = load_or_build_signed_proof_in(dir.path(), &key_a, &scope, 100, 200, || {
         builds += 1;
-        fixture_a.clone()
+        (fixture_a.clone(), signer_keys_a.clone())
     });
     assert_eq!(builds, 3);
     assert_eq!(after_tamper.closure_objects, recovered.closure_objects);
+
+    // Trailing bytes fail binary framing check and trigger rebuild.
+    let mut trailing = fs::read(&path_a).unwrap();
+    trailing.push(0x00);
+    fs::write(&path_a, &trailing).unwrap();
+    let after_trailing =
+        load_or_build_signed_proof_in(dir.path(), &key_a, &scope, 100, 200, || {
+            builds += 1;
+            (fixture_a.clone(), signer_keys_a.clone())
+        });
+    assert_eq!(builds, 4);
+    assert_eq!(after_trailing.proof_bytes, recovered.proof_bytes);
 
     // Repaired cache entry is reused on next read.
     let reused = load_or_build_signed_proof_in(dir.path(), &key_a, &scope, 100, 200, || {
         panic!("repaired SignedM6Proof cache entry must be reused");
     });
-    assert_eq!(reused.proof_bytes, after_tamper.proof_bytes);
+    assert_eq!(reused.proof_bytes, after_trailing.proof_bytes);
 
     // Distinct cache key misses and writes a separate file.
     let _other = load_or_build_signed_proof_in(dir.path(), &key_b, &scope, 100, 201, || {
         builds += 1;
         build_signed_agent_proof_for_scope(&scope, 100, 201)
     });
-    assert_eq!(builds, 4);
+    assert_eq!(builds, 5);
     assert!(signed_proof_cache_path(dir.path(), &key_b).is_file());
 }
