@@ -17,6 +17,7 @@
   /* Non-text Contrast Controls & Graph Edges (WCAG 2.2 SC 1.4.11 >= 3:1 on light surfaces) */
   --control-border: #64748B;
   --control-border-hover: #475569;
+  --danger-border: #DC2626;
   --track-bg: #64748B;
   --graph-edge: #64748B;
 
@@ -35,6 +36,7 @@
   --accent: var(--cobalt);
   --accent-hover: #0039B5;
   --accent-tint: #EEF2FF;
+  --accent-hover-tint: rgba(33, 81, 218, 0.08);
   --accent-fixed: #DCE1FF;
   --accent-border: #3B66E0;
 
@@ -48,10 +50,14 @@
   --del-bg: #FEF2F2;
   --del-fg: #991B1B;
   --del-num: #B91C1C;
+  --del-border: #FECACA;
   --warn: #802A00;
   --warn-tint: #FFF7ED;
   --warn-fixed: #FFDBCF;
   --warn-border: #FDBA74;
+  --amber: #92400E;
+  --amber-tint: #FFFBEB;
+  --amber-border: #FCD34D;
 
   /* Reverted Diff & DAG State Tokens (WCAG 2.2 SC 1.4.3 >= 4.5:1 & SC 1.4.11 >= 3:1) */
   --reverted-bg: var(--surface-low);
@@ -76,13 +82,23 @@
   --target-size-min: 24px;
 }
 
+html {
+  scrollbar-gutter: stable;
+}
+
 html.has-sticky-header {
   scroll-padding-top: var(--sticky-header-offset, var(--sticky-header-scroll-padding));
 }
 
 @media (max-height: 400px) {
+  html.has-sticky-header {
+    scroll-padding-top: 0;
+  }
+
   html.has-sticky-header .ord-header,
-  html.has-sticky-header header.sticky {
+  html.has-sticky-header header.sticky,
+  html.has-sticky-header .masthead,
+  html.has-sticky-header .unified-header {
     position: static;
   }
 }

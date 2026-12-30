@@ -7,10 +7,15 @@ unittest suite.
 
 from __future__ import annotations
 
+import io
+import os
 import shutil
 import subprocess
+import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
+from typing import TextIO
 
 try:
     from scripts.automation.agent_navigation_hygiene_support import (
@@ -22,14 +27,18 @@ try:
         MAX_UNIGNORED_DOCS_DIR_BYTES,
         MAX_UNIGNORED_DOCS_TOTAL_BYTES,
         MAX_UNIGNORED_REPO_CORPUS_BYTES,
+        WARN_UNIGNORED_REPO_CORPUS_RATIO,
         _glob_to_regex,
         collect_unignored_repo_files,
         find_large_unignored_data_files,
         find_large_unignored_docs,
         find_large_unignored_docs_dirs,
+        format_repo_corpus_headroom_warning,
+        format_repo_corpus_over_cap_error,
         is_ignored_by_patterns,
         parse_ignore_patterns,
         parse_spannercg_json_excludes,
+        summarize_top_contributing_dirs,
         total_unignored_docs_bytes,
         total_unignored_repo_bytes,
     )
@@ -43,14 +52,18 @@ except ModuleNotFoundError:
         MAX_UNIGNORED_DOCS_DIR_BYTES,
         MAX_UNIGNORED_DOCS_TOTAL_BYTES,
         MAX_UNIGNORED_REPO_CORPUS_BYTES,
+        WARN_UNIGNORED_REPO_CORPUS_RATIO,
         _glob_to_regex,
         collect_unignored_repo_files,
         find_large_unignored_data_files,
         find_large_unignored_docs,
         find_large_unignored_docs_dirs,
+        format_repo_corpus_headroom_warning,
+        format_repo_corpus_over_cap_error,
         is_ignored_by_patterns,
         parse_ignore_patterns,
         parse_spannercg_json_excludes,
+        summarize_top_contributing_dirs,
         total_unignored_docs_bytes,
         total_unignored_repo_bytes,
     )
@@ -294,24 +307,124 @@ class AgentIgnoreHygieneMixin:
             "exclude historical archives in both .ignore and .spannercgignore",
         )
 
+    def _assert_repo_corpus_within_cap(
+        self,
+        files: Sequence[tuple[str, int]],
+        *,
+        max_bytes: int = MAX_UNIGNORED_REPO_CORPUS_BYTES,
+        warn_ratio: float = WARN_UNIGNORED_REPO_CORPUS_RATIO,
+        stderr: TextIO | None = None,
+        github_actions: bool | None = None,
+    ) -> None:
+        total_bytes = sum(size for _, size in files)
+        if total_bytes > max_bytes:
+            self.assertLessEqual(
+                total_bytes,
+                max_bytes,
+                format_repo_corpus_over_cap_error(files, max_bytes=max_bytes),
+            )
+            return
+
+        warning = format_repo_corpus_headroom_warning(
+            files,
+            max_bytes=max_bytes,
+            warn_ratio=warn_ratio,
+        )
+        if warning is not None:
+            headline, details = warning
+            out = sys.stderr if stderr is None else stderr
+            in_gha = (
+                os.environ.get("GITHUB_ACTIONS") == "true"
+                if github_actions is None
+                else github_actions
+            )
+            prefix = "::warning::" if in_gha else "warning: "
+            print(f"{prefix}{headline}\n{details}", file=out, flush=True)
+
     def test_total_unignored_repo_bytes_within_cap(self) -> None:
         patterns = parse_ignore_patterns(IGNORE_PATH.read_text(encoding="utf-8"))
         files = collect_unignored_repo_files(ROOT, patterns)
-        total_bytes = sum(size for _, size in files)
-        largest = sorted(files, key=lambda item: (-item[1], item[0]))[:15]
-        largest_report = "\n".join(
-            f"  {path} ({size} bytes)" for path, size in largest
+        self._assert_repo_corpus_within_cap(files)
+
+    def test_repo_corpus_budget_below_warning_warning_band_and_over_cap(self) -> None:
+        cap = MAX_UNIGNORED_REPO_CORPUS_BYTES
+        self.assertEqual(cap, 32 * 1024 * 1024)
+        self.assertEqual(WARN_UNIGNORED_REPO_CORPUS_RATIO, 0.90)
+
+        # Below warning threshold (including exact 90% boundary): passes silently.
+        warn_boundary = int(cap * WARN_UNIGNORED_REPO_CORPUS_RATIO)
+        for label, size in (("well_below", cap // 2), ("at_boundary", warn_boundary)):
+            with self.subTest(case=label):
+                files = [("crates/pqvcs-kernel/src/lib.rs", size)]
+                buf = io.StringIO()
+                self._assert_repo_corpus_within_cap(
+                    files,
+                    stderr=buf,
+                    github_actions=True,
+                )
+                self.assertEqual(buf.getvalue(), "")
+
+        # Warning band (91% of cap): passes and emits GitHub Actions ::warning:: and local notice.
+        warning_total = int(cap * 0.91)
+        crates_part = warning_total - 200_000
+        scripts_part = 150_000
+        docs_part = 50_000
+        warning_files = [
+            ("crates/pqvcs-cli/src/main.rs", crates_part),
+            ("scripts/automation/run_tests.py", scripts_part),
+            ("docs/agent-context/conventions.md", docs_part),
+        ]
+        self.assertEqual(
+            summarize_top_contributing_dirs(warning_files),
+            [
+                ("crates/pqvcs-cli", crates_part),
+                ("scripts/automation", scripts_part),
+                ("docs/agent-context", docs_part),
+            ],
         )
-        self.assertLessEqual(
-            total_bytes,
-            MAX_UNIGNORED_REPO_CORPUS_BYTES,
-            f"total unignored repository corpus ({total_bytes} bytes across {len(files)} files) "
-            f"exceeds {MAX_UNIGNORED_REPO_CORPUS_BYTES} bytes "
-            f"({MAX_UNIGNORED_REPO_CORPUS_BYTES // (1024 * 1024)} MiB);\n"
-            "exclude tests, harnesses, or large non-production payloads in both .ignore and "
-            ".spannercgignore.\nLargest unignored files:\n"
-            f"{largest_report}",
+
+        gha_buf = io.StringIO()
+        self._assert_repo_corpus_within_cap(
+            warning_files,
+            stderr=gha_buf,
+            github_actions=True,
         )
+        gha_output = gha_buf.getvalue()
+        self.assertTrue(gha_output.startswith("::warning::"), gha_output)
+        self.assertIn(f"{cap - warning_total} bytes remaining", gha_output)
+        self.assertIn("crates/pqvcs-cli", gha_output)
+        self.assertIn("crates/pqvcs-cli/src/main.rs", gha_output)
+
+        local_buf = io.StringIO()
+        self._assert_repo_corpus_within_cap(
+            warning_files,
+            stderr=local_buf,
+            github_actions=False,
+        )
+        local_output = local_buf.getvalue()
+        self.assertTrue(local_output.startswith("warning: "), local_output)
+        self.assertNotIn("::warning::", local_output)
+        self.assertIn(f"{cap - warning_total} bytes remaining", local_output)
+        self.assertIn("scripts/automation", local_output)
+
+        # Over cap (>100% of cap): hard failure with largest-file breakdown.
+        over_cap_files = [
+            ("crates/pqvcs-kernel/src/lib.rs", cap),
+            ("crates/pqvcs-cli/src/extra.rs", 4096),
+        ]
+        over_buf = io.StringIO()
+        with self.assertRaises(AssertionError) as ctx:
+            self._assert_repo_corpus_within_cap(
+                over_cap_files,
+                stderr=over_buf,
+                github_actions=True,
+            )
+        error_text = str(ctx.exception)
+        self.assertIn("Largest unignored files:", error_text)
+        self.assertIn("crates/pqvcs-kernel/src/lib.rs", error_text)
+        self.assertIn("crates/pqvcs-cli/src/extra.rs", error_text)
+        self.assertIn("Largest unignored directories:", error_text)
+        self.assertEqual(over_buf.getvalue(), "")
 
     def test_total_unignored_repo_bytes_catches_crates_bloat(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

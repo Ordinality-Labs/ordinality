@@ -621,12 +621,6 @@ impl OrdClient {
         self.call_json(&["status", "--no-snapshot"])
     }
 
-    /// Revision log graph with optional revset filter (`ord log -r <revset> --json` or `--all`).
-    pub fn log_revset(&self, revset: Option<&str>, limit: usize) -> Result<LogData, ClientError> {
-        let args = build_log_args(revset, limit);
-        self.call_json_owned(&args)
-    }
-
     /// Line-level blame (`ord blame -- <path> --json`).
     pub fn blame(&self, path: &str) -> Result<BlameData, ClientError> {
         self.call_json(&["blame", "--", path])
@@ -644,103 +638,9 @@ impl OrdClient {
         self.call_json_owned(&args)
     }
 
-    /// Update revision description (`ord describe [-r <rev>] -m <msg> [--dry-run] --json`).
-    pub fn describe(
-        &self,
-        revision: Option<&str>,
-        message: &str,
-        dry_run: bool,
-    ) -> Result<DescribeData, ClientError> {
-        let args = build_describe_args(revision, message, dry_run);
-        self.call_json_owned(&args)
-    }
-
     /// List local branches (`ord branch list --json`).
     pub fn branch_list(&self) -> Result<BranchListData, ClientError> {
         self.call_json(&["branch", "list"])
-    }
-
-    /// Create a local branch (`ord branch create [-r <rev>] -- <name> --json`).
-    pub fn branch_create(
-        &self,
-        name: &str,
-        revision: Option<&str>,
-    ) -> Result<BranchCreateData, ClientError> {
-        let args = build_branch_create_args(name, revision);
-        self.call_json_owned(&args)
-    }
-
-    /// Delete a local branch (`ord branch delete -- <name> --json`).
-    pub fn branch_delete(&self, name: &str) -> Result<BranchDeleteData, ClientError> {
-        let args = build_branch_delete_args(name);
-        self.call_json_owned(&args)
-    }
-
-    /// Switch branch or revision (`ord switch --non-interactive [...] -- <target> --json`).
-    pub fn switch(&self, target: &str, options: SwitchOptions) -> Result<SwitchData, ClientError> {
-        let args = build_switch_args(target, options);
-        self.call_json_owned(&args)
-    }
-
-    /// Restore file(s) (`ord restore [--from <rev>] [--dry-run] [-- <path>] --json`).
-    pub fn restore(
-        &self,
-        path: Option<&str>,
-        from: Option<&str>,
-        dry_run: bool,
-    ) -> Result<RestoreData, ClientError> {
-        let args = build_restore_args(path, from, dry_run);
-        self.call_json_owned(&args)
-    }
-
-    /// Resolve a conflicted path by taking a side (`ord resolve --take <side> [--dry-run] -- <path> --json`).
-    pub fn resolve_take(
-        &self,
-        path: &str,
-        side: &str,
-        dry_run: bool,
-    ) -> Result<ResolveApplyData, ClientError> {
-        let args = build_resolve_take_args(path, side, None, dry_run);
-        self.call_json_owned(&args)
-    }
-    /// Mark a conflicted path resolved using its on-disk state (`ord resolve --mark-resolved [--dry-run] -- <path> --json`).
-    pub fn resolve_mark_resolved(
-        &self,
-        path: &str,
-        dry_run: bool,
-    ) -> Result<ResolveApplyData, ClientError> {
-        let args = build_resolve_mark_resolved_args(path, dry_run);
-        self.call_json_owned(&args)
-    }
-
-    /// Squash changes into another revision (`ord squash [...] [--dry-run] --json`).
-    pub fn squash(
-        &self,
-        from: Option<&str>,
-        into: Option<&str>,
-        revision: Option<&str>,
-        message: Option<&str>,
-        dry_run: bool,
-    ) -> Result<SquashData, ClientError> {
-        let args = build_squash_args(from, into, revision, message, dry_run);
-        self.call_json_owned(&args)
-    }
-
-    /// Rebase revision onto destination (`ord rebase [-r <rev>] -d <dest> [--dry-run] --json`).
-    pub fn rebase(
-        &self,
-        destination: &str,
-        revision: Option<&str>,
-        dry_run: bool,
-    ) -> Result<RebaseData, ClientError> {
-        let args = build_rebase_args(destination, revision, dry_run);
-        self.call_json_owned(&args)
-    }
-
-    /// Abandon a revision (`ord abandon [--dry-run] -- <rev> --json`).
-    pub fn abandon(&self, revision: &str, dry_run: bool) -> Result<AbandonData, ClientError> {
-        let args = build_abandon_args(revision, dry_run);
-        self.call_json_owned(&args)
     }
 
     /// Undo the latest operation (`ord undo [--dry-run] --json`).
@@ -749,27 +649,9 @@ impl OrdClient {
         self.call_json_owned(&args)
     }
 
-    /// Redo the latest undone operation (`ord redo [--dry-run] --json`).
-    pub fn redo(&self, dry_run: bool) -> Result<RedoOpData, ClientError> {
-        let args = build_redo_args(dry_run);
-        self.call_json_owned(&args)
-    }
-
     /// Operation log (`ord op log -n <limit> --json`).
     pub fn op_log(&self, limit: usize) -> Result<OpLogData, ClientError> {
         let args = build_op_log_args(limit);
-        self.call_json_owned(&args)
-    }
-
-    /// Detailed summary of one operation (`ord op show -- <op> --json`).
-    pub fn op_show(&self, op: &str) -> Result<OpShowData, ClientError> {
-        let args = build_op_show_args(op);
-        self.call_json_owned(&args)
-    }
-
-    /// Restore repository to a past operation (`ord op restore [--dry-run] -- <op> --json`).
-    pub fn op_restore(&self, op: &str, dry_run: bool) -> Result<OpRestoreData, ClientError> {
-        let args = build_op_restore_args(op, dry_run);
         self.call_json_owned(&args)
     }
 

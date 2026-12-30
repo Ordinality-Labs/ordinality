@@ -21,11 +21,13 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 
 try:
     from scripts import ci_scope_graph as _graph_mod
+    from scripts import ci_scope_graph_cache as _graph_cache_mod
     from scripts import ci_scope_workflow_diff as _wf_diff_mod
     from scripts.automation import run_tests as _run_tests_mod
 except ModuleNotFoundError:
     site.addsitedir(str(_REPO_ROOT))
     from scripts import ci_scope_graph as _graph_mod
+    from scripts import ci_scope_graph_cache as _graph_cache_mod
     from scripts import ci_scope_workflow_diff as _wf_diff_mod
     from scripts.automation import run_tests as _run_tests_mod
 
@@ -72,13 +74,16 @@ class HelperDispatcher:
                     return cached_graph
 
         graph: _WorkspaceGraph | None = None
+        fp: str | None = None
         cache_path_str = graph_cache_file.strip() or os.environ.get(
             _graph_mod.CI_SCOPE_GRAPH_CACHE_ENV, ""
         ).strip()
         if cache_path_str:
-            graph = _graph_mod.load_workspace_graph_from_cache(
+            loaded = _graph_cache_mod.load_workspace_graph_from_cache_with_fingerprint(
                 resolved, Path(cache_path_str)
             )
+            if loaded is not None:
+                graph, fp = loaded
         if graph is None:
             member_dir_to_pkg, closures, reverse_deps_with_dev = (
                 _graph_mod._load_workspace_graph_data(resolved)
@@ -90,7 +95,8 @@ class HelperDispatcher:
             )
 
         member_dirs = tuple(sorted(graph.member_dir_to_pkg))
-        fp = _graph_mod.compute_workspace_manifest_fingerprint(resolved, member_dirs)
+        if fp is None:
+            fp = _graph_mod.compute_workspace_manifest_fingerprint(resolved, member_dirs)
         self._graph_cache[(root_key, fp)] = graph
         self._root_manifest_index[root_key] = (member_dirs, fp)
         return graph
@@ -181,6 +187,7 @@ class HelperDispatcher:
             "sign_action": bool(action_lanes["sign_action"]),
             "verify_proof_action": bool(action_lanes["verify_proof_action"]),
             "ord_tui": bool(visual_tool_lanes["ord_tui"]),
+            "ord_mcp": bool(visual_tool_lanes["ord_mcp"]),
             "vscode_extension": bool(visual_tool_lanes["vscode_extension"]),
             "appliance_container": bool(appliance_container),
             "static_clippy_packages": static_pkgs,

@@ -54,10 +54,17 @@ docs/m6/**
 docs/m7/**
 docs/m8/**
 docs/m9/**
+scripts/m5-*
+scripts/m6-*
+scripts/m7-*
+scripts/m8-*
 scripts/m7_*
 scripts/m8_*
 scripts/m8_lab/
 scripts/experiment-2/
+scripts/experiment-2.sh
+scripts/qualify_common.py
+scripts/onramp-action-test.sh
 
 # Non-default simulation, qualification, benchmark, adapter, and m8 crates omitted from Cargo.toml default-members (mirrored from .ignore).
 crates/pqvcs-server-sim/
@@ -72,6 +79,8 @@ crates/pqvcs-nextest-adapter-common/
 crates/pqvcs-m8-production-adapter/
 crates/pqvcs-m8-production-service/
 crates/pqvcs-test-git-shim/
+crates/pqvcs-build-firewall/
+crates/pqvcs-primitive-boundary/
 
 # Test directories, test-support crates, and standalone test files (mirrored from .ignore).
 crates/*/tests/**
@@ -98,6 +107,16 @@ scripts/automation/harness_helpers.py
 docs/harness_common.py
 **/*.test.ts
 **/*.spec.ts
+**/tests_*.rs
+**/test_*.rs
+**/*_bench.rs
+**/*_harness.rs
+**/*_fixtures.rs
+**/*_oracle.rs
+**/*-test.sh
+**/*_fixtures.py
+docs/harness_common.py
+**/harness_helpers.py
 
 # Static site binary media, icon assets, and generated Worker bundles while keeping HTML/CSS/JS sources searchable (mirrored from .ignore).
 site/dist/**
