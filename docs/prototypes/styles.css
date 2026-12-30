@@ -2699,8 +2699,6 @@ textarea.hunk-card-editor:focus-visible {
   max-width: 100%;
 }
 
-/* Inline stepper, link/copy, chip, and blame-rev button styles live in workbench-controls.css. */
-
 .blame-table tbody tr.is-blame-highlighted {
   background: var(--accent-tint);
 }

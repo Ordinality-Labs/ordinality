@@ -99,7 +99,6 @@ def verify_core_suite(browser, port: int, screenshots_dir: Path | None) -> None:
     page_errors: list[str] = []
     page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
     page.on("pageerror", lambda err: page_errors.append(str(err)))
-
     page.goto(f"http://127.0.0.1:{port}/index.html#conflict-resolver", wait_until="load")
     assert_focus_manager_loaded(page, "index.html#conflict-resolver")
 
@@ -714,9 +713,8 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
         }"""
     )
     assert menu.evaluate("el => el.open"), "Expected #more-views-menu to be open before Escape-outside"
-    # Opening <details> programmatically only queues the `toggle` task that pushes the overlay onto the
-    # shared Escape stack, and Chromium may service a queued keydown input task ahead of it. Wait for the
-    # registration instead of assuming the ordering, so Escape is not delivered to an unregistered overlay.
+    # Chromium may process Escape before the queued `toggle` task from opening <details>.
+    # Wait for that task to register the overlay on the shared Escape stack.
     page.wait_for_function(
         """() => {
             const state = window.OrdAriaState;
