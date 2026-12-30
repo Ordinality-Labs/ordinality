@@ -97,6 +97,8 @@ impl DomainTag {
     pub const GIT_SYNC_V2: Self = Self("pqvcs/gitsync/v2");
     /// `pqvcs/gitlink/v1`: an M3 Git_Link object.
     pub const GIT_LINK: Self = Self("pqvcs/gitlink/v1");
+    /// `pqvcs/gitpromisor/v1`: a deferred Git partial-clone promisor blob reference.
+    pub const GIT_PROMISOR: Self = Self("pqvcs/gitpromisor/v1");
     /// `pqvcs/agent-change-warrant/v1`: an M5 Agent_Change_Warrant signed payload.
     pub const AGENT_CHANGE_WARRANT: Self = Self("pqvcs/agent-change-warrant/v1");
     /// Team-bound signed portable policy bytes.
@@ -115,7 +117,7 @@ impl DomainTag {
     pub const REKOR_KEY_ID: Self = Self("pqvcs/rekor-key-id/v1");
 
     /// Every tag the kernel defines.
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 42] = [
         Self::BLOB,
         Self::CHUNK,
         Self::FILE_MANIFEST,
@@ -149,6 +151,7 @@ impl DomainTag {
         Self::GIT_SYNC,
         Self::GIT_SYNC_V2,
         Self::GIT_LINK,
+        Self::GIT_PROMISOR,
         Self::AGENT_CHANGE_WARRANT,
         Self::HOSTED_POLICY_RELEASE,
         Self::HOSTED_POLICY_DECISION,

@@ -130,7 +130,8 @@ pub(super) fn create(args: &BundleCreateArgs, ctx: &RunContext) -> Result<(), Cl
             | InspectedObject::MultiConflict(_)
             | InspectedObject::Blob { .. }
             | InspectedObject::Chunk { .. }
-            | InspectedObject::GitLink(_) => {
+            | InspectedObject::GitLink(_)
+            | InspectedObject::GitPromisorRef(_) => {
                 for child in inspected.child_refs() {
                     queue.push_back(child.id);
                 }
