@@ -5,6 +5,7 @@ use super::format::{
     decode_container, encode_container, encode_container_version, BundlePayload, BundleVersion,
     BUNDLE_MAGIC_V2,
 };
+use super::refs::validate_ref_table;
 
 fn sample_v1_payload() -> BundlePayload {
     let alg = HashAlgorithm::Sha384;
@@ -359,6 +360,105 @@ fn verify_rejects_missing_tag_object_bad_tag_sig_and_mismatched_target() {
     assert_eq!(verified.version, BundleVersion::V2);
     assert_eq!(verified.verified_tags.len(), 1);
     assert_eq!(verified.verified_tags[0].kind.as_str(), "signed");
+}
+
+#[test]
+fn non_adjacent_ref_prefix_conflicts_fail_closed() {
+    let alg = HashAlgorithm::Sha384;
+    let id1 = ObjectId::of_encoded(alg, b"pqvcs/blob/v1\0\0\0\0\x02hi");
+
+    // '-' (0x2D) sorts before '/' (0x2F), separating "a" and "a/c" with "a-b".
+    let branch_entries = vec![
+        (b"a".to_vec(), id1.clone()),
+        (b"a-b".to_vec(), id1.clone()),
+        (b"a/c".to_vec(), id1.clone()),
+    ];
+    let err = validate_ref_table(&branch_entries, "branches", true).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("bundle branches contains conflicting ref hierarchy: 'a' and 'a/c'"),
+        "unexpected error: {err}"
+    );
+
+    // '.' (0x2E) sorts before '/' (0x2F), separating "v1" and "v1/rc1" with "v1.0".
+    let tag_entries = vec![
+        (b"v1".to_vec(), id1.clone()),
+        (b"v1.0".to_vec(), id1.clone()),
+        (b"v1/rc1".to_vec(), id1.clone()),
+    ];
+    let err = validate_ref_table(&tag_entries, "tags", false).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("bundle tags contains conflicting ref hierarchy: 'v1' and 'v1/rc1'"),
+        "unexpected error: {err}"
+    );
+
+    // Deeper nested non-adjacent prefix conflict: "a/b", "a/b-c", "a/b/d".
+    let nested_entries = vec![
+        (b"a/b".to_vec(), id1.clone()),
+        (b"a/b-c".to_vec(), id1.clone()),
+        (b"a/b/d".to_vec(), id1.clone()),
+    ];
+    let err = validate_ref_table(&nested_entries, "branches", true).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("bundle branches contains conflicting ref hierarchy: 'a/b' and 'a/b/d'"),
+        "unexpected error: {err}"
+    );
+
+    // Non-conflicting siblings with '-' and '.' prefixes must succeed.
+    let valid_entries = vec![
+        (b"a-b".to_vec(), id1.clone()),
+        (b"a/b".to_vec(), id1.clone()),
+        (b"a/c".to_vec(), id1.clone()),
+        (b"v1.0".to_vec(), id1.clone()),
+        (b"v1/rc1".to_vec(), id1.clone()),
+    ];
+    validate_ref_table(&valid_entries, "branches", true).expect("siblings should be valid");
+
+    // Verify BundlePayload::encode rejects non-adjacent branch and tag conflicts.
+    let mut bad_branches = sample_v1_payload();
+    bad_branches.branches = branch_entries;
+    let err = bad_branches.encode().unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("bundle branches contains conflicting ref hierarchy: 'a' and 'a/c'"),
+        "unexpected encode error: {err}"
+    );
+
+    let mut bad_tags = sample_v1_payload();
+    bad_tags.tags = tag_entries;
+    let err = bad_tags.encode().unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("bundle tags contains conflicting ref hierarchy: 'v1' and 'v1/rc1'"),
+        "unexpected encode error: {err}"
+    );
+
+    // Verify decode_container rejects raw v2 payload bytes with non-adjacent conflicts.
+    let base = sample_v1_payload();
+    let mut raw_payload = base
+        .encode_version(BundleVersion::V1)
+        .expect("encode v1 base");
+    raw_payload.extend_from_slice(&3u32.to_be_bytes());
+    for name in [b"a".as_slice(), b"a-b".as_slice(), b"a/c".as_slice()] {
+        raw_payload.extend_from_slice(&(name.len() as u32).to_be_bytes());
+        raw_payload.extend_from_slice(name);
+        let alg_name = id1.alg().name().as_bytes();
+        raw_payload.extend_from_slice(&(alg_name.len() as u32).to_be_bytes());
+        raw_payload.extend_from_slice(alg_name);
+        raw_payload.extend_from_slice(&(id1.digest().len() as u32).to_be_bytes());
+        raw_payload.extend_from_slice(id1.digest());
+    }
+    raw_payload.extend_from_slice(&0u32.to_be_bytes());
+    raw_payload.extend_from_slice(&0u32.to_be_bytes());
+    let container = encode_container(&raw_payload, b"sig").expect("container");
+    let err = decode_container(&container).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("bundle branches contains conflicting ref hierarchy: 'a' and 'a/c'"),
+        "unexpected decode error: {err}"
+    );
 }
 
 #[test]
