@@ -458,7 +458,7 @@
     "crates/pqvcs-cli/tests/integration/cli_shelve.rs": 811,
     "crates/pqvcs-cli/tests/integration/cli_show_range_diff.rs": 869,
     "crates/pqvcs-cli/tests/integration/cli_status.rs": 894,
-    "crates/pqvcs-cli/tests/integration/cli_undo.rs": 989,
+    "crates/pqvcs-cli/tests/integration/cli_undo.rs": 979,
     "crates/pqvcs-cli/tests/integration/cli_verify.rs": 850,
     "crates/pqvcs-cli/tests/integration/cli_workspace.rs": 938,
     "crates/pqvcs-cli/tests/integration/git_commands.rs": 1271,

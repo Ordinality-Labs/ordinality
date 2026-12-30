@@ -2,7 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SUBPROCESS_PATTERNS: &[&str] = &["ord_command(", ".command(", ".command_in(", ".run("];
+const SUBPROCESS_PATTERNS: &[&str] = &[
+    "ord_command(",
+    "ord_ok(",
+    ".command(",
+    ".command_in(",
+    ".run(",
+];
 const ORD_HARNESS_NEW_PATTERNS: &[&str] = &["OrdHarness::new("];
 const PYTHON3_PATTERNS: &[&str] = &["Command::new(\"python3\")"];
 
@@ -67,10 +73,6 @@ const WORKFLOW_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
         "`ord agent -- ...` delegation scope and `--no-verify` refusal checks",
     ),
     (
-        "cli_fix.rs",
-        "`ord fix` formatter workflow suite (pending dedicated in-process migration)",
-    ),
-    (
         "cli_interactive_workflows.rs",
         "`ord rebase -i` `$EDITOR` child invocations and dynamic completion binary checks",
     ),
@@ -84,7 +86,7 @@ const WORKFLOW_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
     ),
     (
         "cli_rebase_resume_and_guards.rs",
-        "`ord rebase -i` `$EDITOR` child invocations and active-rebase guard tests",
+        "`ord rebase -i` `$EDITOR` child invocations (5 calls)",
     ),
     (
         "cli_rehearse.rs",
@@ -97,6 +99,100 @@ const WORKFLOW_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
     (
         "cli_resolve.rs",
         "external merge `--tool` subprocess invocation checks",
+    ),
+];
+
+/// Explicit allowlist of `cli_verify_prop_integration` module files permitted to
+/// spawn the `ord` binary as a subprocess, with a one-line reason for each.
+const VERIFY_PROP_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
+    (
+        "cli_verify.rs",
+        "subdirectory `ord verify` binary smoke check",
+    ),
+    (
+        "proof_verify_contract.rs",
+        "`ord agent -- ...` child run for warrant refusal checks",
+    ),
+    (
+        "proof_verify_crypto.rs",
+        "`ord agent -- ...` child run for tampered warrant signature checks",
+    ),
+    (
+        "wc_windows.rs",
+        "Windows-only working-copy subprocess suite",
+    ),
+];
+
+/// Explicit allowlist of `cli_git_integration` module files permitted to
+/// spawn the `ord` binary as a subprocess, with a one-line reason for each.
+const GIT_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
+    (
+        "cli_git_colocate.rs",
+        "symlinked parent working-directory `ord_command` cwd checks",
+    ),
+    (
+        "cli_git_export.rs",
+        "cross-process lock contention and paused export subprocess checks",
+    ),
+    (
+        "git_commands.rs",
+        "cross-process `ord` fetch/push/lock subprocess checks",
+    ),
+    (
+        "git_windows.rs",
+        "Windows-only colocated Git subprocess suite",
+    ),
+    (
+        "prop_git_agent.rs",
+        "`ord agent -- ...` child runs and CLI smoke checks",
+    ),
+    (
+        "prop_git_no_panic.rs",
+        "CLI crash-resistance subprocess checks",
+    ),
+    ("prop_git_smudge.rs", "CLI subprocess smudge smoke check"),
+    ("prop_git_undo.rs", "CLI subprocess undo smoke check"),
+];
+
+/// Explicit allowlist of `backend_integration` module files permitted to
+/// spawn the `ord` binary as a subprocess, with a one-line reason for each.
+const BACKEND_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
+    (
+        "backend_agent.rs",
+        "backend agent subprocess suite (pending dedicated backend-agent migration)",
+    ),
+    (
+        "backend_agent_scope.rs",
+        "backend agent scope subprocess suite (pending dedicated backend-agent migration)",
+    ),
+    (
+        "backend_agent_timeout_revert.rs",
+        "backend agent timeout/revert subprocess suite (pending dedicated backend-agent migration)",
+    ),
+    (
+        "backend_agent_watch_and_gates.rs",
+        "backend agent watch/gates subprocess suite (pending dedicated backend-agent migration)",
+    ),
+    (
+        "backend_multi_workspace_supervision.rs",
+        "backend multi-workspace supervision subprocess suite (pending dedicated backend-agent migration)",
+    ),
+    (
+        "cli_backend_smoke.rs",
+        "backend CLI smoke subprocess suite (pending dedicated backend-agent migration)",
+    ),
+];
+
+/// Explicit allowlist of `fault_integration` module files permitted to
+/// spawn the `ord` binary as a subprocess, with a one-line reason for each.
+const FAULT_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
+    (
+        "backend_prop_git_crash.rs",
+        "post-crash `ord verify` subprocess verification",
+    ),
+    (
+        "export_fault_env.rs",
+        "process-fault injection checks using `ORD_TEST_FAULT`",
     ),
 ];
 
@@ -182,12 +278,55 @@ const WORKFLOW_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[
 /// (empty: PTY tests must use `unix_pty::run_ord_in_pty*`).
 const PYTHON3_ALLOWLIST: &[(&str, &str)] = &[];
 
+fn trailing_identifier(text: &str) -> &str {
+    let trimmed = text.trim_end();
+    let start = trimmed
+        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map_or(0, |i| i + 1);
+    &trimmed[start..]
+}
+
+fn is_ord_receiver(ident: &str) -> bool {
+    if ident.is_empty() {
+        return false;
+    }
+    let lower = ident.to_ascii_lowercase();
+    lower.contains("ord") || lower.contains("harness")
+}
+
+fn has_ord_run_call(lines: &[&str], idx: usize) -> bool {
+    let code = lines[idx].split("//").next().unwrap_or(lines[idx]);
+    for (pos, _) in code.match_indices(".run(") {
+        let prefix = code[..pos].trim_end();
+        let ident = if prefix.is_empty() {
+            lines[..idx]
+                .iter()
+                .rev()
+                .map(|line| line.split("//").next().unwrap_or(line).trim_end())
+                .find(|line| !line.is_empty())
+                .map(trailing_identifier)
+                .unwrap_or("")
+        } else {
+            trailing_identifier(prefix)
+        };
+        if is_ord_receiver(ident) {
+            return true;
+        }
+    }
+    false
+}
+
 fn find_pattern_hits(source: &str, patterns: &[&'static str]) -> Vec<(usize, &'static str)> {
+    let lines: Vec<&str> = source.lines().collect();
     let mut hits = Vec::new();
-    for (idx, line) in source.lines().enumerate() {
+    for (idx, &line) in lines.iter().enumerate() {
         let code = line.split("//").next().unwrap_or(line);
         for &pattern in patterns {
-            if code.contains(pattern) {
+            if pattern == ".run(" {
+                if has_ord_run_call(&lines, idx) {
+                    hits.push((idx + 1, pattern));
+                }
+            } else if code.contains(pattern) {
                 hits.push((idx + 1, pattern));
             }
         }
@@ -355,6 +494,94 @@ fn cli_workflow_integration_subprocess_calls_are_explicitly_allowlisted() {
 }
 
 #[test]
+fn cli_verify_prop_integration_subprocess_calls_are_explicitly_allowlisted() {
+    let integration_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
+    let sources = discover_suite_sources(&integration_dir, "cli_verify_prop_integration.rs");
+    assert!(
+        sources.len() >= 25,
+        "expected at least 25 cli_verify_prop_integration module files, found {}",
+        sources.len()
+    );
+    if let Err(err) = check_sources_for_patterns(
+        "cli_verify_prop_integration",
+        "subprocess helper",
+        "VERIFY_PROP_SUBPROCESS_ALLOWLIST",
+        "Use `run_in_process` / `run_in_process_in` / `run_ord_in_process`, or add a justified entry to VERIFY_PROP_SUBPROCESS_ALLOWLIST.",
+        &sources,
+        SUBPROCESS_PATTERNS,
+        VERIFY_PROP_SUBPROCESS_ALLOWLIST,
+    ) {
+        panic!("{err}");
+    }
+}
+
+#[test]
+fn cli_git_integration_subprocess_calls_are_explicitly_allowlisted() {
+    let integration_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
+    let sources = discover_suite_sources(&integration_dir, "cli_git_integration.rs");
+    assert!(
+        sources.len() >= 30,
+        "expected at least 30 cli_git_integration module files, found {}",
+        sources.len()
+    );
+    if let Err(err) = check_sources_for_patterns(
+        "cli_git_integration",
+        "subprocess helper",
+        "GIT_SUBPROCESS_ALLOWLIST",
+        "Use `run_ord_in_process` / `ok_ord_in_process` / `GitProbe::ok_in_process`, or add a justified entry to GIT_SUBPROCESS_ALLOWLIST.",
+        &sources,
+        SUBPROCESS_PATTERNS,
+        GIT_SUBPROCESS_ALLOWLIST,
+    ) {
+        panic!("{err}");
+    }
+}
+
+#[test]
+fn backend_integration_subprocess_calls_are_explicitly_allowlisted() {
+    let integration_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
+    let sources = discover_suite_sources(&integration_dir, "backend_integration.rs");
+    assert!(
+        sources.len() >= 10,
+        "expected at least 10 backend_integration module files, found {}",
+        sources.len()
+    );
+    if let Err(err) = check_sources_for_patterns(
+        "backend_integration",
+        "subprocess helper",
+        "BACKEND_SUBPROCESS_ALLOWLIST",
+        "Use `run_in_process` / `run_in_process_in` / `run_in_process_with_env`, or add a justified entry to BACKEND_SUBPROCESS_ALLOWLIST.",
+        &sources,
+        SUBPROCESS_PATTERNS,
+        BACKEND_SUBPROCESS_ALLOWLIST,
+    ) {
+        panic!("{err}");
+    }
+}
+
+#[test]
+fn fault_integration_subprocess_calls_are_explicitly_allowlisted() {
+    let integration_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
+    let sources = discover_suite_sources(&integration_dir, "fault_integration.rs");
+    assert!(
+        sources.len() >= 3,
+        "expected at least 3 fault_integration module files, found {}",
+        sources.len()
+    );
+    if let Err(err) = check_sources_for_patterns(
+        "fault_integration",
+        "subprocess helper",
+        "FAULT_SUBPROCESS_ALLOWLIST",
+        "Use `run_in_process` / `run_ord_in_process`, or add a justified entry to FAULT_SUBPROCESS_ALLOWLIST.",
+        &sources,
+        SUBPROCESS_PATTERNS,
+        FAULT_SUBPROCESS_ALLOWLIST,
+    ) {
+        panic!("{err}");
+    }
+}
+
+#[test]
 fn ord_harness_new_calls_are_explicitly_allowlisted() {
     let integration_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
     let core_sources = discover_suite_sources(&integration_dir, "cli_core_integration.rs");
@@ -390,6 +617,13 @@ fn python3_subprocess_calls_are_explicitly_allowlisted() {
     for (suite_name, entry_file) in [
         ("cli_core_integration", "cli_core_integration.rs"),
         ("cli_workflow_integration", "cli_workflow_integration.rs"),
+        (
+            "cli_verify_prop_integration",
+            "cli_verify_prop_integration.rs",
+        ),
+        ("cli_git_integration", "cli_git_integration.rs"),
+        ("backend_integration", "backend_integration.rs"),
+        ("fault_integration", "fault_integration.rs"),
     ] {
         let sources = discover_suite_sources(&integration_dir, entry_file);
         if let Err(err) = check_sources_for_patterns(
@@ -493,4 +727,41 @@ fn guardrail_rejects_unallowlisted_ord_harness_new_python3_and_stale_entries() {
         "{py_err}"
     );
     assert!(py_err.contains("unix_pty"), "{py_err}");
+}
+
+#[test]
+fn guardrail_rejects_ord_ok_and_ignores_non_ord_run_calls() {
+    let mut sources = BTreeMap::new();
+    sources.insert(
+        "prop_clean.rs".to_owned(),
+        "runner\n    .run(&case_input(), |case| Ok(()));\nlet out = git.run(&[], b\"\");\nlet r = command.run(&ord);\n".to_owned(),
+    );
+    sources.insert(
+        "cli_bad_ord_ok.rs".to_owned(),
+        "ord_ok(&ord, &[\"verify\"]);\n".to_owned(),
+    );
+    sources.insert(
+        "cli_bad_multiline_ord_run.rs".to_owned(),
+        "ord\n    .run([\"status\"]);\n".to_owned(),
+    );
+
+    let err = check_sources_for_patterns(
+        "cli_git_integration",
+        "subprocess helper",
+        "GIT_SUBPROCESS_ALLOWLIST",
+        "Use `run_ord_in_process`.",
+        &sources,
+        SUBPROCESS_PATTERNS,
+        &[],
+    )
+    .expect_err("expected ord_ok and multiline ord.run to fail guardrail");
+    assert!(
+        err.contains("cli_bad_ord_ok.rs:1: forbidden `ord_ok(`"),
+        "{err}"
+    );
+    assert!(
+        err.contains("cli_bad_multiline_ord_run.rs:2: forbidden `.run(`"),
+        "{err}"
+    );
+    assert!(!err.contains("prop_clean.rs"), "{err}");
 }
