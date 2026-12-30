@@ -9,13 +9,24 @@ function withSearch(target, search) {
   return hash === -1 ? target + search : target.slice(0, hash) + search + target.slice(hash);
 }
 
+const STATIC_CACHE_CONTROL = 'public, max-age=86400, stale-while-revalidate=604800';
+
+function cacheControlFor(assetKey, found) {
+  if (!found) return 'no-cache';
+  if (assetKey.startsWith('/assets/')) return STATIC_CACHE_CONTROL;
+  if (assetKey.startsWith('/workbench/') && (assetKey.endsWith('.css') || assetKey.endsWith('.js'))) {
+    return STATIC_CACHE_CONTROL;
+  }
+  return 'no-cache';
+}
+
 export function createHandler(data) {
   return {
     fetch(request) {
       const { pathname, search } = new URL(request.url);
       const headers = new Headers({
         'X-Content-Type-Options': 'nosniff',
-        'Referrer-Policy': 'no-referrer'
+        'Referrer-Policy': 'strict-origin-when-cross-origin'
       });
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         headers.set('Allow', 'GET, HEAD');
@@ -30,7 +41,7 @@ export function createHandler(data) {
       const found = assetKey !== '/404.html' && Object.hasOwn(data, assetKey);
       const [type, payload] = found ? data[assetKey] : data['/404.html'];
       headers.set('Content-Type', type);
-      headers.set('Cache-Control', 'no-cache');
+      headers.set('Cache-Control', cacheControlFor(assetKey, found));
       const body = head ? null : new Response(Uint8Array.from(atob(payload), ch => ch.charCodeAt(0)))
         .body.pipeThrough(new DecompressionStream('gzip'));
       return new Response(body, { status: found ? 200 : 404, headers });
