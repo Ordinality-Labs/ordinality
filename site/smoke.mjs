@@ -21,11 +21,29 @@ const ISO_LASTMOD_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+
 
 assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
 assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
+assert.ok(Object.hasOwn(routes, '/assets/control-states.css'), 'Worker routes manifest must include /assets/control-states.css.');
 assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
 assert.ok(Object.hasOwn(routes, '/robots.txt'), 'Worker routes manifest must include /robots.txt.');
 assert.ok(Object.hasOwn(routes, '/sitemap.xml'), 'Worker routes manifest must include /sitemap.xml.');
 assert.ok(Object.hasOwn(routes, '/llms.txt'), 'Worker routes manifest must include /llms.txt.');
 assert.ok(Object.hasOwn(routes, '/llms-full.txt'), 'Worker routes manifest must include /llms-full.txt.');
+
+for (const bundledWorkbenchPath of [
+  '/workbench/workbench-core.css',
+  '/workbench/workbench-core.js',
+  '/workbench/chunks/pr-workbench.js',
+  '/workbench/chunks/view-agent-ops.js',
+  '/workbench/chunks/view-trust-hosted.js',
+  '/workbench/chunks/cli-drawer.js',
+  '/workbench/chunks/workbench-controls-cmds.js',
+  '/workbench/chunks/repo-fixtures-auth-v2.js',
+  '/workbench/chunks/repo-fixtures-core-sdk.js',
+]) {
+  assert.ok(
+    Object.hasOwn(routes, bundledWorkbenchPath),
+    `Worker routes manifest must include bundled workbench asset: ${bundledWorkbenchPath}`
+  );
+}
 
 for (const legacyWorkbenchPath of [
   '/workbench/Home.html',
@@ -201,12 +219,11 @@ for (const [path, expectedType] of expectedRoutes) {
     `GET ${path}: expected exact Content-Length`
   );
   if (isFingerprinted) {
-    if (path.startsWith('/workbench/styles.')) {
+    if (path.startsWith('/workbench/workbench-core.') && path.endsWith('.css')) {
       const cssText = new TextDecoder().decode(bytes);
-      assert.match(
-        cssText,
-        /@import "\.\/tokens\.[0-9a-f]{16}\.css";/,
-        `GET ${path}: expected rewritten fingerprinted @import for tokens.css`
+      assert.ok(
+        !cssText.includes('@import "./tokens.css"'),
+        `GET ${path}: unexpected @import "./tokens.css" in bundled core CSS`
       );
     }
     const unhashedPath = path.replace(/\.[0-9a-f]{16}(\.[^.]+)$/, '$1');
@@ -335,11 +352,13 @@ for (const [path, expectedType] of expectedRoutes) {
   await assert304Variants(path, etag, expectedCacheControl);
 }
 
+const workbenchCoreJs = new TextDecoder().decode(unhashedBodies.get('/workbench/workbench-core.js'));
 const fingerprintedRefs = new Set([
   ...[...homeHtml.matchAll(/\/assets\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
   ...[...workbenchHtml.matchAll(/\/(?:assets|workbench)\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
+  ...[...workbenchCoreJs.matchAll(/\/workbench\/chunks\/[a-z0-9-]+\.[0-9a-f]{16}\.js/g)].map(m => m[0]),
 ]);
-assert.ok(fingerprintedRefs.size >= 40, `Expected fingerprinted static URLs in HTML, found ${fingerprintedRefs.size}`);
+assert.ok(fingerprintedRefs.size >= 14, `Expected fingerprinted static URLs in HTML and chunk loader, found ${fingerprintedRefs.size}`);
 assert.ok(
   !/(?:href|src)="\.\/[^"]+\.(?:css|js)"/.test(workbenchHtml),
   'Found unhashed CSS/JS asset reference in /workbench/ HTML'
@@ -481,6 +500,32 @@ for (const [fromPath, expectedLocation] of expectedRedirects) {
     const bytes = new Uint8Array(await res.arrayBuffer());
     assert.equal(bytes.byteLength, 0, `${method} ${fromPath}: expected empty redirect body`);
   }
+}
+
+const wbStylesheets = workbenchHtml.match(/<link\b[^>]*rel="stylesheet"[^>]*>/gi) || [];
+assert.equal(wbStylesheets.length, 1, 'GET /workbench/: expected exactly 1 stylesheet link');
+assert.match(
+  wbStylesheets[0],
+  /href="\/workbench\/workbench-core\.[0-9a-f]{16}\.css"/,
+  'GET /workbench/: expected fingerprinted core CSS bundle'
+);
+const wbScripts = workbenchHtml.match(/<script\b[^>]*src="[^"]+"[^>]*>/gi) || [];
+assert.equal(wbScripts.length, 1, 'GET /workbench/: expected exactly 1 script tag');
+assert.match(
+  wbScripts[0],
+  /src="\/workbench\/workbench-core\.[0-9a-f]{16}\.js"/,
+  'GET /workbench/: expected fingerprinted core JS bundle'
+);
+assert.match(wbScripts[0], /\bdefer\b/, 'GET /workbench/: expected deferred core JS bundle');
+assert.ok(
+  !workbenchHtml.includes('./tokens.css') && !workbenchHtml.includes('./app.js'),
+  'GET /workbench/: must not reference raw prototype files'
+);
+
+for (const excludedPath of ['/workbench/tokens.css', '/workbench/app.js']) {
+  const excludedRes = await worker.fetch(new Request(`${origin}${excludedPath}`, { method: 'GET' }));
+  assert.equal(excludedRes.status, 404, `GET ${excludedPath}: expected 404 (excluded from Worker asset map)`);
+  assertSecurityHeaders(excludedRes, `GET ${excludedPath}`);
 }
 
 for (const notFoundPath of ['/no-such-route', '/404.html', '/missing/index.html']) {

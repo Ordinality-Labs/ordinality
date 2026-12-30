@@ -165,7 +165,7 @@ fn plan_step(
 ) -> Result<SwitchPlan, CliError> {
     let active_wc = repo.workspace_working_copy(view)?;
     let current = load_change(store, active_wc)?;
-    let start_rev = if is_in_place_revision(store, view, active_wc)? {
+    let start_rev = if is_in_place_revision(repo, store, view, active_wc)? {
         active_wc.clone()
     } else {
         match current.parents.as_slice() {
