@@ -258,27 +258,14 @@ impl App {
     }
 
     fn scroll_pane_wheel(&mut self, pane: PaneFocus, down: bool) -> bool {
-        let scroll = match (self.active_tab, pane) {
-            (Tab::Status, PaneFocus::Right) => Some(&mut self.status_scroll),
-            (Tab::Log, PaneFocus::Right) => Some(&mut self.log_scroll),
-            (Tab::Diff, PaneFocus::Right) => Some(&mut self.diff_scroll),
-            (Tab::Blame, PaneFocus::Right) => Some(&mut self.blame_scroll),
-            (Tab::Conflicts, PaneFocus::Right) => Some(&mut self.conflict_scroll),
-            (Tab::Agents, PaneFocus::Right) => Some(&mut self.agent_scroll),
-            (Tab::ProofAndWaves, PaneFocus::Left) => Some(&mut self.proof_scroll),
-            (Tab::ProofAndWaves, PaneFocus::Right) => Some(&mut self.waves_scroll),
-            (Tab::PullRequests, PaneFocus::Right) => Some(&mut self.pr_scroll),
-            (Tab::Workspaces, PaneFocus::Right) => Some(&mut self.watch_scroll),
-            (Tab::Oplog, PaneFocus::Right) => Some(&mut self.oplog_scroll),
-            _ => None,
-        };
-        let Some(scroll) = scroll else {
+        let max_scroll = self.max_pane_scroll(pane);
+        let Some(scroll) = self.pane_scroll_mut(pane) else {
             return false;
         };
         if down {
-            *scroll = scroll.saturating_add(MOUSE_WHEEL_LINES);
+            *scroll = scroll.saturating_add(MOUSE_WHEEL_LINES).min(max_scroll);
         } else {
-            *scroll = scroll.saturating_sub(MOUSE_WHEEL_LINES);
+            *scroll = (*scroll).min(max_scroll).saturating_sub(MOUSE_WHEEL_LINES);
         }
         true
     }
