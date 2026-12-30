@@ -150,7 +150,7 @@
   function initPrWorkbench() {
     var panel = document.getElementById('view-pr-workbench');
     if (!panel || !global.ORD_PR_FIXTURES) return;
-    mountPrWorkbenchShell();
+    mountPrWorkbenchShell(); if (global.OrdAppBridge && typeof global.OrdAppBridge.refreshIndicators === 'function') global.OrdAppBridge.refreshIndicators();
 
     var state = null;
     var commentsCtrl = null;

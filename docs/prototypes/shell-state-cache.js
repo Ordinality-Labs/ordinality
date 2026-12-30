@@ -388,6 +388,30 @@
     }
   }
 
+  function findVisibleHeaderHost(panel) {
+    var preferred = panel.querySelector('.pr-center-col .card-header');
+    if (preferred && !preferred.classList.contains('sr-only') && !preferred.closest('.sr-only')) {
+      return preferred;
+    }
+    var hosts = panel.querySelectorAll(
+      '.panel-header, .card-header, .view-header, .resolver-header, .al-header, .bridge-header, .stream-header, .file-header'
+    );
+    for (var i = 0; i < hosts.length; i += 1) {
+      var candidate = hosts[i];
+      if (!candidate.classList.contains('sr-only') && !candidate.closest('.sr-only')) {
+        return candidate;
+      }
+    }
+    var child = panel.firstElementChild;
+    while (child) {
+      if (!child.classList.contains('sr-only') && child.id !== 'pr-workbench-root') {
+        return child;
+      }
+      child = child.nextElementSibling;
+    }
+    return null;
+  }
+
   function syncViewContextBadges(state) {
     if (!state) return;
     var wsName = state.activeWorkspaceName || 'default';
@@ -400,10 +424,12 @@
       if (revClean) panel.setAttribute('data-active-rev', revClean);
       if (viewId === 'working-copy') return;
       var chip = panel.querySelector('.view-ws-context');
+      if (chip && chip.closest('.sr-only')) {
+        chip.parentNode.removeChild(chip);
+        chip = null;
+      }
       if (!chip) {
-        var host =
-          panel.querySelector('.panel-header, .card-header, .view-header, .resolver-header, .al-header, .bridge-header') ||
-          panel.firstElementChild;
+        var host = findVisibleHeaderHost(panel);
         if (host) {
           chip = document.createElement('span');
           chip.className = 'view-ws-context';
