@@ -117,7 +117,7 @@ function loadPackagedAssets(skipBuild) {
     throw new Error('Could not locate packaged asset map (`const data=`) in site/dist/worker.mjs');
   }
   const jsonStart = startIdx + marker.length;
-  const endMarker = ';\nexport default createHandler(data);';
+  const endMarker = ';\nexport ';
   const endIdx = source.indexOf(endMarker, jsonStart);
   if (endIdx === -1) {
     throw new Error('Could not locate end of packaged asset map in site/dist/worker.mjs');

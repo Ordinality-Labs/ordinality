@@ -38,7 +38,7 @@ def _load_worker_assets() -> dict[str, tuple[str, bytes]]:
     source = WORKER_BUNDLE.read_text(encoding="utf-8")
     marker = "\nconst data="
     start = source.index(marker) + len(marker)
-    end = source.index(";\nexport default createHandler(data);", start)
+    end = source.index(";\nexport ", start)
     raw = json.loads(source[start:end])
     if isinstance(raw, dict) and "blobs" in raw and "routes" in raw:
         blobs = {
