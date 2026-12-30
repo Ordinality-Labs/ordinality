@@ -930,7 +930,6 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ needs.resolve.outputs.tag }}
-          cache-from: type=gha,scope=appliance-container
       - name: Smoke-test appliance container
         shell: bash
         env:

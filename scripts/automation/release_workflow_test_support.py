@@ -221,9 +221,9 @@ def _assert_appliance_buildx_steps(
         f"ghcr.io/ordinality-labs/ordinality-appliance:{secondary_tag}",
         "org.opencontainers.image.revision=${{ github.sha }}",
         "org.opencontainers.image.version=${{ needs.resolve.outputs.tag }}",
-        "cache-from: type=gha,scope=appliance-container",
     ):
         test_case.assertIn(expected, build_step)
+    test_case.assertNotIn("cache-from:", build_step)
     test_case.assertNotIn("cache-to:", build_step)
     test_case.assertNotIn("needs.resolve.outputs.publish == 'true'", build_step)
     smoke_step = extract_step_block(job_body, smoke_step_name)
