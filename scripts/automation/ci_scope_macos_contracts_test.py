@@ -247,11 +247,21 @@ class CiScopeMacosContractsMixin:
             'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level 6 --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"',
             "macos-pr-core-list.json",
             "name: macos-pr-core-archive",
+            "name: macos-ord-binary",
+            "path: target/debug/ord",
             "compression-level: 0",
             "retention-days: 1",
+            "if-no-files-found: error",
         ):
             self.assertIn(token, macos_pr_core_build_body)
         self.assertNotIn("- name: Save target cache", macos_pr_core_build_body)
+
+        for macos_ui_job in ("macos_ord_tui", "macos_vscode_extension"):
+            macos_ui_body = self._extract_check_workflow_job_body(workflow_text, macos_ui_job)
+            self.assertIn("needs: [scope, macos_build, macos_pr_core_build]", macos_ui_body)
+            self.assertIn("ORD_BUILD_COMMIT: ci-build", macos_ui_body)
+            self.assertIn("key: rust-target-macosbuild-", macos_ui_body)
+            self.assertNotIn("rust-target-build-", macos_ui_body)
 
         for token in (
             "name: check (macos pr core shard ${{ matrix.shard }}/2)",
@@ -517,7 +527,7 @@ class CiScopeMacosContractsMixin:
 
         pr_core_if = "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')"
         pr_core_build_body = self._extract_check_workflow_job_body(workflow_text, "windows_pr_core_build")
-        for needle in ("runs-on: windows-latest", pr_core_if, "./scripts/check.ps1 -CiPrCore -CiBuild", "name: windows-pr-core-archive", "compression-level: 0", "retention-days: 1"):
+        for needle in ("runs-on: windows-latest", pr_core_if, "./scripts/check.ps1 -CiPrCore -CiBuild", "name: windows-pr-core-archive", "name: windows-ord-binary", "path: target/debug/ord.exe", "compression-level: 0", "retention-days: 1", "if-no-files-found: error"):
             self.assertIn(needle, pr_core_build_body)
 
         pr_core_shard_body = self._extract_check_workflow_job_body(workflow_text, "windows_pr_core_shard")

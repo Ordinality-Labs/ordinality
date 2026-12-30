@@ -8,8 +8,9 @@ use ratatui::Frame;
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::short_id;
-use crate::sanitize::{sanitize_code_line, sanitize_display};
+use crate::sanitize::sanitize_display;
 use crate::ui::{format_list_title, pane_block, record_split_panes, render_tab_list};
+use crate::ui_diff::{build_code_paragraph, code_view_mode_indicator, style_patch_lines};
 pub(crate) use crate::ui_oplog::render_oplog;
 
 pub(crate) fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -340,21 +341,7 @@ pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
     let patch_lines: Vec<Line<'_>> = match app.selected_diff_file() {
         Some(file) => match &file.patch {
-            Some(patch) => patch
-                .lines()
-                .map(|line| {
-                    let style = if line.starts_with("@@") {
-                        Style::default().fg(Color::Cyan)
-                    } else if line.starts_with('+') && !line.starts_with("+++") {
-                        Style::default().fg(Color::Green)
-                    } else if line.starts_with('-') && !line.starts_with("---") {
-                        Style::default().fg(Color::Red)
-                    } else {
-                        Style::default()
-                    };
-                    Line::from(Span::styled(sanitize_code_line(line), style))
-                })
-                .collect(),
+            Some(patch) => style_patch_lines(patch),
             None => vec![Line::from(if file.binary {
                 "Binary file changed"
             } else {
@@ -364,12 +351,15 @@ pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
         None => vec![Line::from("No diff selected.")],
     };
 
-    let patch = Paragraph::new(patch_lines)
-        .block(pane_block(
-            " Unified Patch (Tab: focus, PgUp/PgDn: scroll) ",
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .scroll((app.diff_scroll, 0));
+    let mode = code_view_mode_indicator(app.wrap_code, app.diff_hscroll);
+    let patch_title = format!(" Unified Patch{mode} (Tab: focus, {{/}}: hunk, h/l: pan, W: wrap) ");
+    let patch = build_code_paragraph(
+        patch_lines,
+        pane_block(patch_title, app.focused_pane == PaneFocus::Right),
+        app.diff_scroll,
+        app.diff_hscroll,
+        app.wrap_code,
+    );
     frame.render_widget(patch, panes[1]);
 }
 
@@ -440,20 +430,22 @@ pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         ""
     };
+    let blame_mode = code_view_mode_indicator(app.wrap_code, app.blame_hscroll);
     let blame_title = format!(
-        " Blame: {}{blame_loading} (Tab: focus, PgUp/PgDn: scroll) ",
+        " Blame: {}{blame_loading}{blame_mode} (h/l: pan, W: wrap) ",
         if app.blame.path.is_empty() {
             std::borrow::Cow::Borrowed("-")
         } else {
             sanitize_display(&app.blame.path)
         }
     );
-    let blame_view = Paragraph::new(blame_lines)
-        .block(pane_block(
-            blame_title,
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .scroll((app.blame_scroll, 0));
+    let blame_view = build_code_paragraph(
+        blame_lines,
+        pane_block(blame_title, app.focused_pane == PaneFocus::Right),
+        app.blame_scroll,
+        app.blame_hscroll,
+        app.wrap_code,
+    );
     frame.render_widget(blame_view, panes[1]);
 }
 
