@@ -30,7 +30,7 @@ PR_HEAVY_WORKFLOWS = (
 # job publishes idempotent latest-commit snapshots.
 MAIN_PUSH_COALESCING_ALLOWLIST: frozenset[str] = frozenset(
     {
-        "stitch-loop-sync.yml",
+        "spannercg-scip-index.yml", "stitch-loop-sync.yml",
     }
 )
 
@@ -50,7 +50,7 @@ MAIN_PUSH_SERIALIZED_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset(
         "check.yml",
         "gitleaks.yml",
         "privacy-guard.yml",
-        "pages.yml",
+        "pages.yml", "site-deploy.yml",
         "ruleset-drift.yml",
         "storefront-drift.yml",
     }

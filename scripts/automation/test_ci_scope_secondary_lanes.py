@@ -95,7 +95,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             'ORD_M8_REPLAY_BIN="${PWD}/target/debug/ord" python3 -m unittest docs/m8/test_qualification_cases.py',
         ):
             self.assertIn(expected, linux_e5)
-        self.assertNotIn("rust-target-", linux_e5)
+        self.assertNotIn("- name: Save target cache", linux_e5)
 
         linux_conformance_static = self._extract_check_workflow_job_body(workflow_text, "linux_conformance_static")
         for expected in (
@@ -217,13 +217,24 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "if: needs.windows_build.result == 'success' || needs.windows_pr_core_build.result == 'success'",
             "name: windows-e5-test-adapter",
             "name: windows-pr-core-e5-test-adapter",
+            "- name: Download Windows ord binary",
+            "name: windows-ord-binary",
+            "path: ${{ runner.temp }}/ord-bin",
+            "- name: Verify downloaded ord binary",
             "PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\\adapter\\pqvcs-e5-test-adapter.exe",
-            'run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\\windows-nextest-archive.tar.zst"',
+            "      - name: Run Windows E5 checks (archive)\n"
+            "        if: needs.windows_build.result == 'success'\n"
+            "        shell: pwsh\n"
+            "        env:\n"
+            "          PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\\adapter\\pqvcs-e5-test-adapter.exe\n"
+            "          ORD_M8_REPLAY_BIN: ${{ runner.temp }}\\ord-bin\\ord.exe\n"
+            '        run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\\windows-nextest-archive.tar.zst"',
             "      - name: Run Windows E5 checks (PR core archive)\n"
             "        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result == 'success'\n"
             "        shell: pwsh\n"
             "        env:\n"
             "          PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\\adapter\\pqvcs-e5-test-adapter.exe\n"
+            "          ORD_M8_REPLAY_BIN: ${{ runner.temp }}\\ord-bin\\ord.exe\n"
             '        run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-e5-archive.tar.zst"',
             "key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-",
             "      - name: Run Windows E5 checks (standalone)\n"

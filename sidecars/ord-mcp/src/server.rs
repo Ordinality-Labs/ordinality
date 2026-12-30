@@ -8,24 +8,21 @@ use std::thread::{self, JoinHandle};
 use serde_json::{json, Value};
 
 use crate::client::{ClientError, OrdClient, ProcessHandle};
+use crate::prompts::{self, PromptError};
 use crate::protocol::{
     negotiate_protocol_version, IncomingMessage, JsonRpcResponse, RequestId, ResourceContents,
     ResourceDefinition, ResourceReadResult, ToolCallResult, INTERNAL_ERROR, INVALID_PARAMS,
     INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND, PARSE_ERROR, RESOURCE_NOT_FOUND,
 };
+use crate::resources;
 use crate::tools::{build_ord_args, catalog, ToolArgsError};
 
 /// Read-only MCP resource URI backed by `ord context --json`.
-pub const CONTEXT_RESOURCE_URI: &str = "ord://context";
+pub const CONTEXT_RESOURCE_URI: &str = resources::URI_CONTEXT;
 
 /// Returns the catalog of read-only MCP resources exposed by `ord-mcp`.
 pub fn resource_catalog() -> Vec<ResourceDefinition> {
-    vec![ResourceDefinition {
-        uri: CONTEXT_RESOURCE_URI.to_owned(),
-        name: "Repository Context".to_owned(),
-        description: "Read-only, budget-capped repository orientation packet (`ord context --json`) containing working-copy status, diffstat counts, branch stack, recent revisions, agent guardrails, and sibling workspaces.".to_owned(),
-        mime_type: "application/json".to_owned(),
-    }]
+    resources::catalog()
 }
 
 /// Stateful MCP JSON-RPC 2.0 server backed by an [`OrdClient`].
@@ -117,6 +114,9 @@ impl McpServer {
                                 "resources": {
                                     "subscribe": false,
                                     "listChanged": false
+                                },
+                                "prompts": {
+                                    "listChanged": false
                                 }
                             },
                             "serverInfo": {
@@ -158,7 +158,7 @@ impl McpServer {
                 }
                 "resources/list" => {
                     if let Some(id) = msg.id {
-                        let result = json!({ "resources": resource_catalog() });
+                        let result = json!({ "resources": resources::catalog() });
                         write_response(&writer, &JsonRpcResponse::ok(id, result))?;
                     }
                 }
@@ -172,6 +172,17 @@ impl McpServer {
                         workers.push(worker);
                     }
                     workers.retain(|w| !w.is_finished());
+                }
+                "prompts/list" => {
+                    if let Some(id) = msg.id {
+                        let result = json!({ "prompts": prompts::catalog() });
+                        write_response(&writer, &JsonRpcResponse::ok(id, result))?;
+                    }
+                }
+                "prompts/get" => {
+                    if let Some(id) = msg.id {
+                        self.handle_prompt_get(id, msg.params.as_ref(), &writer)?;
+                    }
                 }
                 other => {
                     if let Some(id) = msg.id {
@@ -322,7 +333,7 @@ impl McpServer {
             return Ok(None);
         };
 
-        if uri != CONTEXT_RESOURCE_URI {
+        let Some(ord_args) = resources::resolve_uri_args(uri) else {
             let resp = JsonRpcResponse::err_with_data(
                 Some(id),
                 RESOURCE_NOT_FOUND,
@@ -331,7 +342,7 @@ impl McpServer {
             );
             write_response(writer, &resp)?;
             return Ok(None);
-        }
+        };
 
         let handle = ProcessHandle::new();
         {
@@ -345,7 +356,6 @@ impl McpServer {
         let uri_owned = uri.to_owned();
 
         let worker = thread::spawn(move || {
-            let ord_args = vec!["context".to_owned()];
             let outcome = client.call_json_cancellable(&ord_args, &handle);
 
             {
@@ -363,7 +373,7 @@ impl McpServer {
                     let read_result = ResourceReadResult {
                         contents: vec![ResourceContents {
                             uri: uri_owned,
-                            mime_type: "application/json".to_owned(),
+                            mime_type: resources::JSON_MIME_TYPE.to_owned(),
                             text,
                         }],
                     };
@@ -400,6 +410,54 @@ impl McpServer {
         });
 
         Ok(Some(worker))
+    }
+
+    fn handle_prompt_get<W>(
+        &self,
+        id: RequestId,
+        params: Option<&Value>,
+        writer: &Arc<Mutex<W>>,
+    ) -> io::Result<()>
+    where
+        W: Write,
+    {
+        let Some(params_obj) = params.and_then(Value::as_object) else {
+            let resp = JsonRpcResponse::err(
+                Some(id),
+                INVALID_PARAMS,
+                "prompts/get requires a JSON object `params`",
+            );
+            return write_response(writer, &resp);
+        };
+
+        let Some(name) = params_obj.get("name").and_then(Value::as_str) else {
+            let resp = JsonRpcResponse::err(
+                Some(id),
+                INVALID_PARAMS,
+                "prompts/get requires string `params.name`",
+            );
+            return write_response(writer, &resp);
+        };
+
+        let resp = match prompts::get_prompt(name, params_obj.get("arguments")) {
+            Ok(result) => match serde_json::to_value(&result) {
+                Ok(val) => JsonRpcResponse::ok(id, val),
+                Err(err) => JsonRpcResponse::err(
+                    Some(id),
+                    INTERNAL_ERROR,
+                    format!("failed to serialize prompt result: {err}"),
+                ),
+            },
+            Err(PromptError::UnknownPrompt(unknown)) => JsonRpcResponse::err(
+                Some(id),
+                INVALID_PARAMS,
+                format!("unknown prompt `{unknown}`"),
+            ),
+            Err(PromptError::InvalidParams(detail)) => {
+                JsonRpcResponse::err(Some(id), INVALID_PARAMS, detail)
+            }
+        };
+        write_response(writer, &resp)
     }
 }
 

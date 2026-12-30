@@ -62,7 +62,7 @@ Example: SHA-384 Object_ID with digest `07 × 48` encodes as
 
 ## 2.3 Object kinds
 
-The kernel's object store accepts 12 `ObjectKind` values (`crates/pqvcs-kernel/src/object.rs`). A file is stored as either one `Blob` or one `File_Manifest` plus its `Chunk`s (Req. 4.4); its file ID is the Object_ID of the `Blob` or of the `File_Manifest` (Req. 4.5).
+The kernel's object store accepts 13 `ObjectKind` values (`crates/pqvcs-kernel/src/object.rs`). A file is stored as either one `Blob` or one `File_Manifest` plus its `Chunk`s (Req. 4.4); its file ID is the Object_ID of the `Blob` or of the `File_Manifest` (Req. 4.5).
 
 | Kind | Tag(s) | Milestone / purpose |
 | --- | --- | --- |
@@ -77,9 +77,10 @@ The kernel's object store accepts 12 `ObjectKind` values (`crates/pqvcs-kernel/s
 | `GitCommit` | `pqvcs/gitcommit/v1` | M3: Git commit bridge record (defined in `docs/m3/format.md`) |
 | `GitSync` | `pqvcs/gitsync/v1`, `pqvcs/gitsync/v2` | M3: Git sync bridge record (defined in `docs/m3/format.md`) |
 | `GitLink` | `pqvcs/gitlink/v1` | M3: Git link bridge object (defined in `docs/m3/format.md`) |
+| `GitPromisorRef` | `pqvcs/gitpromisor/v1` | M3: deferred Git partial-clone promisor blob reference (defined in `docs/m3/format.md`) |
 | `AgentChangeWarrant` | `pqvcs/agent-change-warrant/v1` | M5: device-signed agent change warrant payload |
 
-Only the three M1 file object kinds (`Blob`, `Chunk`, and `File_Manifest`) are defined in detail below; the remaining eight kinds are validated by `check_object` when stored or dispatched.
+Only the three M1 file object kinds (`Blob`, `Chunk`, and `File_Manifest`) are defined in detail below; the remaining ten kinds are validated by `check_object` when stored or dispatched.
 
 ## 2.4 Blob and Chunk
 
@@ -192,14 +193,14 @@ To read file ID `id` from a store (`read_file`):
 
 1. Fetch the bytes for `id` and check that `H(bytes) = id` with `id`'s own
    algorithm. A mismatch is `Integrity`; a missing object is `NotFound`.
-2. Dispatch on the domain tag using `check_object` across the 11 accepted
+2. Dispatch on the domain tag using `check_object` across the 13 accepted
    `ObjectKind` values in section 2.3. Bytes that do not start with one of
    those known object tags fail as `UnknownRecord` (or `Truncated` if they are
    a cut-off `pqvcs/blob/v1` tag).
 3. A `Blob`: the file is its content.
-4. Any other known non-file kind (`Chunk`, `Tree`, `Change`, `View`,
-   `Conflict`, `GitCommit`, `GitSync`, `GitLink`, or `AgentChangeWarrant`):
-   not a file. Reject with `InvalidParams`.
+4. Any other known non-file kind (`Chunk`, `Tree`, `Change`, `View`, `Tag`,
+   `Conflict`, `GitCommit`, `GitSync`, `GitLink`, `GitPromisorRef`, or
+   `AgentChangeWarrant`): not a file. Reject with `InvalidParams`.
 5. A `File_Manifest`: first, before fetching any chunk, run all pre-fetch
    manifest checks (below) and the host-memory guard (`total_length <=
    isize::MAX`, failing with `InvalidParams` if exceeded). Then for each entry
@@ -263,11 +264,12 @@ The filesystem store initially writes one loose file per object:
 <root>/objects/<algorithm name>/<first 2 hex digits>/<remaining hex digits>
 ```
 
-A store accepts an object only if `check_object` decodes it as one of the 11
+A store accepts an object only if `check_object` decodes it as one of the 13
 accepted `ObjectKind` values listed in section 2.3 (`Blob`, `Chunk`,
-`File_Manifest`, `Tree`, `Change`, `View`, `Conflict`, `GitCommit`, `GitSync`,
-`GitLink`, or `AgentChangeWarrant`); bytes with any other tag fail as
-`UnknownRecord`. A write goes to a temporary file in the same directory (named
+`File_Manifest`, `Tree`, `Change`, `View`, `Tag`, `Conflict`, `GitCommit`,
+`GitSync`, `GitLink`, `GitPromisorRef`, or `AgentChangeWarrant`); bytes with
+any other tag fail as `UnknownRecord`. A write goes to a temporary file in the
+same directory (named
 `.tmp-<pid>-<n>`, never valid hex), is flushed to disk, then renamed into
 place; an existing loose object is never overwritten.
 

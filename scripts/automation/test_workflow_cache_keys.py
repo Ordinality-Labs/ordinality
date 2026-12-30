@@ -350,10 +350,10 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     test_case.assertEqual(
         shared_action_counts,
         {
-            ".github/workflows/check.yml": 21,
+            ".github/workflows/check.yml": 22,
             ".github/workflows/codeql.yml": 1,
             ".github/workflows/preview-release.yml": 4,
-            ".github/workflows/release.yml": 1,
+            ".github/workflows/release.yml": 2,
             ".github/workflows/nightly.yml": 2,
             ".github/workflows/bencher.yml": 1,
             ".github/workflows/spannercg-scip-index.yml": 1,
@@ -372,7 +372,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
         "linux_secondary",
         "linux_sign_action",
         "linux_verify_proof_action",
-        "linux_ord_tui", "linux_vscode_extension",
+        "linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension",
         "windows_ord_tui", "windows_vscode_extension",
         "macos_clippy", "macos_pr_core_build", "macos_secondary",
         "macos_ord_tui", "macos_vscode_extension",
@@ -726,29 +726,18 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         action_path = by_rel["actions/verify-proof/action.yml"]
         text = action_path.read_text(encoding="utf-8")
         assert_verify_proof_source_hash_closure_and_pruning(self, text)
-        self.assertIn("local-bin-hit=", text)
-        self.assertIn("steps.cache_keys.outputs.local-bin-hit != 'true'", text)
-        self.assertIn("ord.cache-stamp", text)
-        expected_bin_path = "${{ runner.temp }}/ord-verify-proof-target/${{ steps.cache_keys.outputs.build-profile }}/${{ steps.cache_keys.outputs.bin-name }}"
-        self.assertIn(
-            "key: ord-verify-proof-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}",
-            text,
-        )
-        for forbidden in (
-            "~/.cargo/registry/index",
-            "~/.cargo/registry/cache",
-            "~/.cargo/git/db",
+        for token in (
+            "local-bin-hit=", "steps.cache_keys.outputs.local-bin-hit != 'true'", "ord.cache-stamp",
+            "deps-env-hash=$deps_env_hash",
+            'build_stamp="${build_profile}:${toolchain_hash}:${cargo_lock_hash}:${source_hash}:${deps_env_hash}"',
+            "key: ord-verify-proof-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.deps-env-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}",
+            "-path 'crates/*/tests'", "-path 'crates/*/benches'", "-path 'crates/*/examples'", "-prune -o",
         ):
+            self.assertIn(token, text)
+        expected_bin_path = "${{ runner.temp }}/ord-verify-proof-target/${{ steps.cache_keys.outputs.build-profile }}/${{ steps.cache_keys.outputs.bin-name }}"
+        for forbidden in ("~/.cargo/registry/index", "~/.cargo/registry/cache", "~/.cargo/git/db"):
             self.assertNotIn(forbidden, text)
-        self.assertIn("-path 'crates/*/tests'", text)
-        self.assertIn("-path 'crates/*/benches'", text)
-        self.assertIn("-path 'crates/*/examples'", text)
-        self.assertIn("-prune -o", text)
-        restore_step = re.search(
-            r"    - name: Restore pqvcs-cli build cache\n(.*?)(?=    - name:|\Z)",
-            text,
-            flags=re.DOTALL,
-        )
+        restore_step = re.search(r"    - name: Restore pqvcs-cli build cache\n(.*?)(?=    - name:|\Z)", text, flags=re.DOTALL)
         self.assertIsNotNone(restore_step)
         assert restore_step is not None
         self.assertIn(f"path: {expected_bin_path}", restore_step.group(1))
@@ -760,12 +749,9 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             save_name="Save pqvcs-cli dependency cache",
             target_dir="ord-verify-proof-target",
             key_prefix="ord-verify-proof-deps",
+            include_deps_env_hash=True,
         )
-        save_step = re.search(
-            r"    - name: Save pqvcs-cli build cache\n(.*?)(?=    - name:|\Z)",
-            text,
-            flags=re.DOTALL,
-        )
+        save_step = re.search(r"    - name: Save pqvcs-cli build cache\n(.*?)(?=    - name:|\Z)", text, flags=re.DOTALL)
         self.assertIsNotNone(save_step)
         assert save_step is not None
         self.assertIn(f"path: {expected_bin_path}", save_step.group(1))
@@ -836,7 +822,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertNotIn(forbidden, body)
             if job_name == "linux_sign_action":
                 for sign_tok in ('cache: "true"', "path: ${{ runner.temp }}/pqvcs-sign-target", "pqvcs-sign-target-${{ runner.os }}-${{ runner.arch }}-release-", "hashFiles('.cargo/config.toml')", "hashFiles('Cargo.toml')", '--restore-mtimes --target "${RUNNER_TEMP}/pqvcs-sign-target" --repo .', '--prepare --target "${RUNNER_TEMP}/pqvcs-sign-target" --marker "${RUNNER_TEMP}/pqvcs-sign-target-cache-marker.json"', 'cargo test --locked --target-dir "${RUNNER_TEMP}/pqvcs-sign-target" -p pqvcs-sign --features https-transport --lib --test integration', '--target "${RUNNER_TEMP}/pqvcs-sign-target" --repo . --marker "${RUNNER_TEMP}/pqvcs-sign-target-cache-marker.json"'): self.assertIn(sign_tok, body)
-                for sign_forbid in ("pqvcs-sign-test-target", "steps.sign_target_cache.outputs.cache-matched-key == ''"): self.assertNotIn(sign_forbid, body)
+                for sign_forbid in ("pqvcs-sign-test-target",): self.assertNotIn(sign_forbid, body)
                 next_step = "- name: Run actions/sign"
             else:
                 self.assertEqual(body.count('cache: "false"'), 3)

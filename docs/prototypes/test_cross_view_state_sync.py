@@ -57,6 +57,16 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
                 page.locator("#resolver-save-feedback").text_content() or ""
             )
 
+            # Verify Rehearsal Matrix updates #4091 x #4093 from Conflict (1) to Clean without reload
+            page.locator("#more-views-menu > summary").click()
+            page.locator('#more-views-menu .nav-tab[data-view="rehearsal-matrix"]').click()
+            page.wait_for_selector("#view-rehearsal-matrix.is-active")
+            pair_cell = page.locator('#rehearsal-matrix-table [data-rehearse-pair="#4091|#4093"]').first
+            pair_label = (pair_cell.text_content() or "").strip()
+            assert "Clean" in pair_label and "Conflict" not in pair_label, (
+                f"Expected #4091|#4093 cell to update to Clean after saving src/auth/token.rs, got: {pair_label}"
+            )
+
             # Switch to Action Log and verify #4093 prepended at top of #action-cards
             page.locator('button.nav-tab[data-view="action-log"]').click()
             page.wait_for_selector("#view-action-log.is-active")
@@ -161,8 +171,8 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
             assert "(Reverted)" in (page.locator("#card-4091-badge").text_content() or "")
             assert page.locator("#confirm-undo-btn").is_disabled()
 
-            # 4. ord log --actor bridge + Git Bridge sync logging
-            bridge_log_initial = _run_cli(page, "ord log --actor bridge")
+            # 4. ord log --author bridge + Git Bridge sync logging
+            bridge_log_initial = _run_cli(page, "ord log --author bridge")
             assert page.locator('#view-action-log .filter-pill[data-filter="bridge"]').evaluate(
                 "el => el.classList.contains('is-active')"
             ), "Expected Bridge filter pill to be active"
@@ -185,7 +195,7 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
             # Return to Action Log and filter bridge operations via CLI
             page.locator('button.nav-tab[data-view="action-log"]').click()
             page.wait_for_selector("#view-action-log.is-active")
-            bridge_log_after = _run_cli(page, "ord log --actor bridge")
+            bridge_log_after = _run_cli(page, "ord log --author bridge")
             assert page.locator('#view-action-log .filter-pill[data-filter="bridge"]').evaluate(
                 "el => el.classList.contains('is-active')"
             )
@@ -302,13 +312,28 @@ def run_shell_bus_reactive_e2e(screenshots_dir: Path | None = None) -> None:
             page.locator("#key-revoke-reason-input").fill("lost-device")
             page.locator('#key-trust-list [data-key-revoke="8f2a9c8f2a30"]').click()
 
-            # Impact badges appear on Offline Proofs (danger) and Action Log without wrapping header
+            # Impact badges appear on Offline Proofs (danger), Pull Requests (danger), and Action Log without wrapping header
             proofs_badge = page.locator('.unified-header .nav-tab[data-view="offline-proofs"] .nav-impact-badge')
+            pr_badge_revoke = page.locator('.unified-header .nav-tab[data-view="pr-workbench"] .nav-impact-badge')
             action_badge = page.locator('.unified-header .nav-tab[data-view="action-log"] .nav-impact-badge')
             assert proofs_badge.text_content().strip() == "1"
             assert "is-danger" in (proofs_badge.get_attribute("class") or "")
+            assert pr_badge_revoke.text_content().strip() == "1"
+            assert "is-danger" in (pr_badge_revoke.get_attribute("class") or "")
             assert action_badge.text_content().strip() == "1"
             _assert_header_single_line(page, "header-with-revoke-badges")
+
+            # Visit Pull Requests -> badge clears, PR #1786 flips to REFUSED, refusal bar visible, Merge PR disabled
+            page.locator('.unified-header .nav-tab[data-view="pr-workbench"]').click()
+            page.wait_for_selector("#view-pr-workbench.is-active")
+            assert pr_badge_revoke.count() == 0, "PR Workbench impact badge should clear on visit"
+            pr_1786_tag = page.locator('.pr-list-item[data-pr-number="1786"] .pr-proof-tag')
+            assert (pr_1786_tag.text_content() or "").strip() == "REFUSED"
+            assert "is-refused" in (pr_1786_tag.get_attribute("class") or "")
+            assert page.locator("#pr-proof-refusal-bar").is_visible()
+            assert "ci-release-signer" in (page.locator("#pr-proof-refusal-text").text_content() or "")
+            assert page.locator("#pr-merge-btn").is_disabled()
+            assert "Blocked: proof signer" in (page.locator("#pr-merge-refusal-note").text_content() or "")
 
             # Visit Offline Proofs -> badge clears, pcc_8f2a9c41 is REFUSED with Updated tag & sync banner
             page.locator('.unified-header .nav-tab[data-view="offline-proofs"]').click()

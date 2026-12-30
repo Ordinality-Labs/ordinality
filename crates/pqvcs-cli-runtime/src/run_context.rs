@@ -861,8 +861,8 @@ fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
 
 mod git;
 mod interactive;
+mod prefs;
 mod sinks;
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -10,35 +10,64 @@ import re
 import subprocess
 import sys
 import tempfile
-import threading
 from typing import Any
 
 try:
     from scripts.automation import ruleset_sync
-    from scripts.automation.harness_helpers import extract_indented_block, strip_yaml_scalar
+    from scripts.automation.harness_helpers import (
+        extract_indented_block,
+        serve_http_server,
+        strip_yaml_scalar,
+    )
 except ModuleNotFoundError:
-    from harness_helpers import extract_indented_block, strip_yaml_scalar
+    from harness_helpers import (
+        extract_indented_block,
+        serve_http_server,
+        strip_yaml_scalar,
+    )
     import ruleset_sync
 
 
-def extract_mergify_conditions(text: str, section_name: str) -> list[str]:
+def extract_mergify_block(text: str, section_name: str) -> list[str]:
     lines = text.splitlines()
     pattern = re.compile(rf"^(?P<indent>\s*){re.escape(section_name)}:\s*(?:#.*)?$")
     for idx, line in enumerate(lines):
         match = pattern.match(line)
-        if not match:
-            continue
-        header_indent = len(match.group("indent"))
-        block = extract_indented_block(lines, idx, header_indent)
-        items: list[str] = []
-        for item_line in block:
-            stripped = item_line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            if stripped.startswith("- "):
-                items.append(strip_yaml_scalar(stripped[2:]))
-        return items
+        if match:
+            return extract_indented_block(lines, idx, len(match.group("indent")))
     raise AssertionError(f"missing {section_name} section in .mergify.yml")
+
+
+def extract_mergify_queue_rules(text: str) -> dict[str, str]:
+    block = extract_mergify_block(text, "queue_rules")
+    rules: dict[str, str] = {}
+    for idx, line in enumerate(block):
+        match = re.fullmatch(r"  - name: (.+)", line)
+        if match:
+            name = strip_yaml_scalar(match.group(1))
+            if name in rules:
+                raise AssertionError(f"duplicate queue rule {name!r} in .mergify.yml")
+            rules[name] = "\n".join(extract_indented_block(block, idx, 2))
+        elif line.strip() and not line.lstrip().startswith("#") and not line.startswith("    "):
+            raise AssertionError(f"unexpected queue_rules entry in .mergify.yml: {line!r}")
+    if not rules:
+        raise AssertionError("no queue rules in .mergify.yml")
+    return rules
+
+
+def extract_mergify_conditions(text: str, section_name: str) -> list[str]:
+    items = [
+        line for line in extract_mergify_block(text, section_name)
+        if line.lstrip().startswith("- ")
+    ]
+    if not items:
+        return []
+    item_indent = min(len(line) - len(line.lstrip()) for line in items)
+    return [
+        strip_yaml_scalar(line[item_indent + 2 :])
+        for line in items
+        if line[item_indent:].startswith("- ")
+    ]
 
 
 def extract_mergify_check_names(conditions: list[str]) -> list[str]:
@@ -48,6 +77,58 @@ def extract_mergify_check_names(conditions: list[str]) -> list[str]:
         if match:
             names.append(match.group(1).strip())
     return names
+
+
+def assert_mergify_queue_policy(test_case: Any, text: str) -> None:
+    rules = extract_mergify_queue_rules(text)
+    test_case.assertEqual(list(rules), ["core-solo", "default"])
+    test_case.assertRegex(rules["core-solo"], r"(?m)^    batch_size: 1$")
+    queue_conditions = "\n".join(extract_mergify_block(rules["core-solo"], "queue_conditions"))
+    test_case.assertEqual(
+        extract_mergify_conditions(queue_conditions, "- or"),
+        [
+            "files~=^crates/pqvcs-kernel/",
+            "files~=^crates/pqvcs-keystore/",
+            r"files~=^\.github/workflows/",
+            "files=.mergify.yml",
+        ],
+    )
+    batch_size = extract_mergify_block(rules["default"], "batch_size")
+    test_case.assertEqual([line.strip() for line in batch_size], ["min: 1", "max: 3"])
+    test_case.assertRegex(rules["default"], r"(?m)^    batch_max_wait_time: 1 min$")
+    test_case.assertIn("  max_parallel_checks: 3", extract_mergify_block(text, "merge_queue"))
+    test_case.assertNotRegex(text, r"(?m)^\s*allow_inplace_checks\s*:")
+
+
+def assert_mergify_full_ci_guards(test_case: Any, text: str) -> None:
+    expected_checks = (
+        "full-ci / check (linux)",
+        "full-ci / check (windows)",
+        "full-ci / check (macos apple silicon)",
+    )
+    condition_sections = [
+        (name, section, extract_mergify_conditions(rule, section))
+        for name, rule in extract_mergify_queue_rules(text).items()
+        for section in ("queue_conditions", "merge_conditions")
+    ]
+    condition_sections.append((
+        "merge_protections",
+        "success_conditions",
+        extract_mergify_conditions(text, "success_conditions"),
+    ))
+    for name, section, conditions in condition_sections:
+        with test_case.subTest(rule=name, section=section):
+            negated_failures = [
+                re.sub(r"\s*=\s*", "=", cond)
+                for cond in conditions
+                if re.match(r"^-check-failure\s*=", cond)
+            ]
+            for check_name in expected_checks:
+                test_case.assertIn(
+                    f"-check-failure={check_name}",
+                    negated_failures,
+                    f".mergify.yml {section} must block auto-merge when {check_name!r} fails",
+                )
 
 
 def extract_workflow_job_ids(text: str) -> list[str]:
@@ -297,37 +378,32 @@ def run_bash_script_with_mock_api(
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             return
 
-    server = HTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            summary_file = Path(tmpdir) / "step-summary.md"
-            env = {
-                **os.environ,
-                "GITHUB_API_URL": f"http://127.0.0.1:{server.server_port}",
-                "GITHUB_REPOSITORY": ruleset_sync.DEFAULT_REPO,
-                "GITHUB_STEP_SUMMARY": str(summary_file),
-                "PYTHON": sys.executable,
-                **env_overrides,
-            }
-            proc = subprocess.run(
-                ["bash", "-c", script],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            summary_text = (
-                summary_file.read_text(encoding="utf-8")
-                if summary_file.exists()
-                else ""
-            )
-            return proc, summary_text, requests_seen
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+    with (
+        serve_http_server(HTTPServer(("127.0.0.1", 0), Handler)) as server,
+        tempfile.TemporaryDirectory() as tmpdir,
+    ):
+        summary_file = Path(tmpdir) / "step-summary.md"
+        env = {
+            **os.environ,
+            "GITHUB_API_URL": f"http://127.0.0.1:{server.server_port}",
+            "GITHUB_REPOSITORY": ruleset_sync.DEFAULT_REPO,
+            "GITHUB_STEP_SUMMARY": str(summary_file),
+            "PYTHON": sys.executable,
+            **env_overrides,
+        }
+        proc = subprocess.run(
+            ["bash", "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        summary_text = (
+            summary_file.read_text(encoding="utf-8")
+            if summary_file.exists()
+            else ""
+        )
+        return proc, summary_text, requests_seen
 
 
 def assert_ruleset_plan_preflight_behavior(test_case: Any, script: str) -> None:
