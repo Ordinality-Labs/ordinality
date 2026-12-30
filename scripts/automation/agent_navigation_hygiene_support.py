@@ -12,6 +12,23 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+try:
+    from scripts.automation.agent_corpus_budget_support import (
+        MAX_UNIGNORED_REPO_CORPUS_BYTES,
+        WARN_UNIGNORED_REPO_CORPUS_RATIO,
+        format_repo_corpus_headroom_warning,
+        format_repo_corpus_over_cap_error,
+        summarize_top_contributing_dirs,
+    )
+except ModuleNotFoundError:
+    from agent_corpus_budget_support import (
+        MAX_UNIGNORED_REPO_CORPUS_BYTES,
+        WARN_UNIGNORED_REPO_CORPUS_RATIO,
+        format_repo_corpus_headroom_warning,
+        format_repo_corpus_over_cap_error,
+        summarize_top_contributing_dirs,
+    )
+
 HYGIENE_SCAN_DIRS: tuple[str, ...] = (
     "docs",
     "artifacts",
@@ -67,7 +84,6 @@ MAX_UNIGNORED_DOCS_BYTES = 200 * 1024
 MAX_UNIGNORED_DOCS_DIR_BYTES = 640 * 1024
 MAX_UNIGNORED_DOCS_TOTAL_BYTES = 1024 * 1024
 MAX_UNIGNORED_DATA_PAYLOAD_BYTES = 16 * 1024
-MAX_UNIGNORED_REPO_CORPUS_BYTES = 24 * 1024 * 1024
 
 REQUIRED_COPILOT_LIFECYCLE_HOOKS = (
     "agentStop",
