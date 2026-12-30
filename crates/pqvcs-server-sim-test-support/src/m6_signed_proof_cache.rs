@@ -15,9 +15,217 @@ static CACHE_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub type SignerKeyPairs = Vec<(Vec<u8>, Vec<u8>)>;
 
-const SIGNED_PROOF_CACHE_VERSION: u32 = 1;
+const SIGNED_PROOF_CACHE_VERSION: u32 = 2;
+const SIGNED_PROOF_CACHE_MAGIC: &[u8; 8] = b"ORDM6SP\0";
 
-pub fn unhex_bytes(text: &str) -> Option<Vec<u8>> {
+pub struct BinWriter {
+    buf: Vec<u8>,
+}
+
+impl BinWriter {
+    pub fn new(magic: &[u8; 8], version: u32) -> Self {
+        let mut buf = Vec::with_capacity(12);
+        buf.extend_from_slice(magic);
+        buf.extend_from_slice(&version.to_le_bytes());
+        Self { buf }
+    }
+
+    pub fn write_u8(&mut self, value: u8) {
+        self.buf.push(value);
+    }
+
+    pub fn write_bool(&mut self, value: bool) {
+        self.write_u8(u8::from(value));
+    }
+
+    pub fn write_u32(&mut self, value: u32) {
+        self.buf.extend_from_slice(&value.to_le_bytes());
+    }
+
+    pub fn write_i32(&mut self, value: i32) {
+        self.buf.extend_from_slice(&value.to_le_bytes());
+    }
+
+    pub fn write_u64(&mut self, value: u64) {
+        self.buf.extend_from_slice(&value.to_le_bytes());
+    }
+
+    pub fn write_len(&mut self, len: usize) {
+        self.write_u32(u32::try_from(len).expect("binary cache length fits in u32"));
+    }
+
+    pub fn write_bytes(&mut self, bytes: &[u8]) {
+        self.write_len(bytes.len());
+        self.buf.extend_from_slice(bytes);
+    }
+
+    pub fn write_fixed<const N: usize>(&mut self, bytes: &[u8; N]) {
+        self.buf.extend_from_slice(bytes);
+    }
+
+    pub fn write_str(&mut self, text: &str) {
+        self.write_bytes(text.as_bytes());
+    }
+
+    pub fn write_opt_str(&mut self, text: Option<&str>) {
+        match text {
+            Some(s) => {
+                self.write_bool(true);
+                self.write_str(s);
+            }
+            None => self.write_bool(false),
+        }
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.buf
+    }
+}
+
+pub struct BinReader<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> BinReader<'a> {
+    pub fn new(bytes: &'a [u8], expected_magic: &[u8; 8], expected_version: u32) -> Option<Self> {
+        let mut reader = Self { bytes };
+        if reader.take(expected_magic.len())? != expected_magic {
+            return None;
+        }
+        if reader.read_u32()? != expected_version {
+            return None;
+        }
+        Some(reader)
+    }
+
+    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+        let (head, tail) = self.bytes.split_at_checked(len)?;
+        self.bytes = tail;
+        Some(head)
+    }
+
+    pub fn read_u8(&mut self) -> Option<u8> {
+        self.take(1)?.first().copied()
+    }
+
+    pub fn read_bool(&mut self) -> Option<bool> {
+        match self.read_u8()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    pub fn read_u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    pub fn read_i32(&mut self) -> Option<i32> {
+        Some(i32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    pub fn read_u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+
+    pub fn read_len(&mut self) -> Option<usize> {
+        usize::try_from(self.read_u32()?).ok()
+    }
+
+    pub fn read_count(&mut self, min_entry_bytes: usize) -> Option<usize> {
+        let count = self.read_len()?;
+        let min_bytes = count.checked_mul(min_entry_bytes)?;
+        if min_bytes > self.bytes.len() {
+            return None;
+        }
+        Some(count)
+    }
+
+    pub fn read_bytes(&mut self) -> Option<&'a [u8]> {
+        let len = self.read_len()?;
+        self.take(len)
+    }
+
+    pub fn read_fixed<const N: usize>(&mut self) -> Option<[u8; N]> {
+        self.take(N)?.try_into().ok()
+    }
+
+    pub fn read_str(&mut self) -> Option<&'a str> {
+        std::str::from_utf8(self.read_bytes()?).ok()
+    }
+
+    pub fn read_opt_str(&mut self) -> Option<Option<&'a str>> {
+        if self.read_bool()? {
+            Some(Some(self.read_str()?))
+        } else {
+            Some(None)
+        }
+    }
+
+    pub fn finish(self) -> Option<()> {
+        self.bytes.is_empty().then_some(())
+    }
+}
+
+pub fn write_archive_objects(writer: &mut BinWriter, objects: &[ArchiveObjectInput]) {
+    writer.write_len(objects.len());
+    for object in objects {
+        writer.write_str(&object.name);
+        writer.write_u64(object.kind.code());
+        writer.write_u64(object.class.code());
+        writer.write_fixed(&object.object_id);
+        writer.write_bytes(&object.bytes);
+        writer.write_bool(object.in_declared_closure);
+    }
+}
+
+pub fn read_archive_objects(reader: &mut BinReader<'_>) -> Option<Vec<ArchiveObjectInput>> {
+    // Minimum encoded size per entry: 4 (name len) + 8 (kind) + 8 (class) + 48 (digest) + 4 (bytes len) + 1 (bool).
+    let count = reader.read_count(73)?;
+    let mut objects = Vec::with_capacity(count);
+    for _ in 0..count {
+        let name = reader.read_str()?.to_owned();
+        let kind = ArchiveObjectKind::from_code(reader.read_u64()?)?;
+        let class = EvidenceClass::from_code(reader.read_u64()?, 0).ok()?;
+        let object_id = reader.read_fixed::<48>()?;
+        let bytes = reader.read_bytes()?.to_vec();
+        if sha384(&bytes) != object_id {
+            return None;
+        }
+        let in_declared_closure = reader.read_bool()?;
+        objects.push(ArchiveObjectInput {
+            name,
+            kind,
+            class,
+            object_id,
+            bytes,
+            in_declared_closure,
+        });
+    }
+    Some(objects)
+}
+
+pub fn write_signer_keys(writer: &mut BinWriter, signer_keys: &[(Vec<u8>, Vec<u8>)]) {
+    writer.write_len(signer_keys.len());
+    for (alg, encoded) in signer_keys {
+        writer.write_bytes(alg);
+        writer.write_bytes(encoded);
+    }
+}
+
+pub fn read_signer_keys(reader: &mut BinReader<'_>) -> Option<SignerKeyPairs> {
+    // Minimum encoded size per entry: 4 (alg len) + 4 (key len).
+    let count = reader.read_count(8)?;
+    let mut signer_keys = Vec::with_capacity(count);
+    for _ in 0..count {
+        let alg = reader.read_bytes()?.to_vec();
+        let public_key = reader.read_bytes()?.to_vec();
+        signer_keys.push((alg, public_key));
+    }
+    Some(signer_keys)
+}
+
+fn unhex_bytes(text: &str) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
     if !bytes.len().is_multiple_of(2) {
         return None;
@@ -117,7 +325,7 @@ pub fn signed_proof_cache_key(scope: &HostedScope, not_before: u64, expiry: u64)
 
 pub fn signed_proof_cache_path(cache_dir: &Path, cache_key: &str) -> PathBuf {
     cache_dir.join(format!(
-        "signed-proof-v{SIGNED_PROOF_CACHE_VERSION}-{cache_key}.json"
+        "signed-proof-v{SIGNED_PROOF_CACHE_VERSION}-{cache_key}.bin"
     ))
 }
 
@@ -126,41 +334,16 @@ fn serialize_signed_proof_cache(
     signed: &SignedM6Proof,
     signer_keys: &[(Vec<u8>, Vec<u8>)],
 ) -> Vec<u8> {
-    let closure_objects = signed
-        .closure_objects
-        .iter()
-        .map(|object| {
-            serde_json::json!({
-                "name": object.name,
-                "kind": object.kind.code(),
-                "class": object.class.code(),
-                "object_id": hex(&object.object_id),
-                "bytes": hex(&object.bytes),
-                "in_declared_closure": object.in_declared_closure,
-            })
-        })
-        .collect::<Vec<_>>();
-    let keys = signer_keys
-        .iter()
-        .map(|(alg, encoded)| {
-            serde_json::json!({
-                "alg": hex(alg),
-                "public_key": hex(encoded),
-            })
-        })
-        .collect::<Vec<_>>();
     let encoded_scope = signed.scope.encode_vec().expect("encode hosted scope");
-    serde_json::to_vec(&serde_json::json!({
-        "version": SIGNED_PROOF_CACHE_VERSION,
-        "cache_key": cache_key,
-        "scope": hex(&encoded_scope),
-        "proof_bytes": hex(&signed.proof_bytes),
-        "closure_objects": closure_objects,
-        "signer_keys": keys,
-        "not_before": signed.not_before,
-        "expiry": signed.expiry,
-    }))
-    .unwrap()
+    let mut writer = BinWriter::new(SIGNED_PROOF_CACHE_MAGIC, SIGNED_PROOF_CACHE_VERSION);
+    writer.write_str(cache_key);
+    writer.write_bytes(&encoded_scope);
+    writer.write_u64(signed.not_before);
+    writer.write_u64(signed.expiry);
+    writer.write_bytes(&signed.proof_bytes);
+    write_archive_objects(&mut writer, &signed.closure_objects);
+    write_signer_keys(&mut writer, signer_keys);
+    writer.into_bytes()
 }
 
 fn deserialize_signed_proof_cache(
@@ -170,52 +353,23 @@ fn deserialize_signed_proof_cache(
     expected_not_before: u64,
     expected_expiry: u64,
 ) -> Option<SignedM6Proof> {
-    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    let version = value.get("version")?.as_u64()?;
-    if version != u64::from(SIGNED_PROOF_CACHE_VERSION) {
-        return None;
-    }
-    if value.get("cache_key")?.as_str()? != expected_key {
+    let mut reader = BinReader::new(bytes, SIGNED_PROOF_CACHE_MAGIC, SIGNED_PROOF_CACHE_VERSION)?;
+    if reader.read_str()? != expected_key {
         return None;
     }
     let expected_scope = scope.encode_vec().ok()?;
-    if unhex_bytes(value.get("scope")?.as_str()?)? != expected_scope {
+    if reader.read_bytes()? != expected_scope.as_slice() {
         return None;
     }
-    let not_before = value.get("not_before")?.as_u64()?;
-    let expiry = value.get("expiry")?.as_u64()?;
+    let not_before = reader.read_u64()?;
+    let expiry = reader.read_u64()?;
     if not_before != expected_not_before || expiry != expected_expiry {
         return None;
     }
-    let proof_bytes = unhex_bytes(value.get("proof_bytes")?.as_str()?)?;
-    let raw_objects = value.get("closure_objects")?.as_array()?;
-    let mut closure_objects = Vec::with_capacity(raw_objects.len());
-    for entry in raw_objects {
-        let name = entry.get("name")?.as_str()?.to_owned();
-        let kind = ArchiveObjectKind::from_code(entry.get("kind")?.as_u64()?)?;
-        let class = EvidenceClass::from_code(entry.get("class")?.as_u64()?, 0).ok()?;
-        let object_id = unhex_digest(entry.get("object_id")?.as_str()?)?;
-        let bytes = unhex_bytes(entry.get("bytes")?.as_str()?)?;
-        if sha384(&bytes) != object_id {
-            return None;
-        }
-        let in_declared_closure = entry.get("in_declared_closure")?.as_bool()?;
-        closure_objects.push(ArchiveObjectInput {
-            name,
-            kind,
-            class,
-            object_id,
-            bytes,
-            in_declared_closure,
-        });
-    }
-    let raw_keys = value.get("signer_keys")?.as_array()?;
-    let mut signer_keys = Vec::with_capacity(raw_keys.len());
-    for entry in raw_keys {
-        let alg = unhex_bytes(entry.get("alg")?.as_str()?)?;
-        let public_key = unhex_bytes(entry.get("public_key")?.as_str()?)?;
-        signer_keys.push((alg, public_key));
-    }
+    let proof_bytes = reader.read_bytes()?.to_vec();
+    let closure_objects = read_archive_objects(&mut reader)?;
+    let signer_keys = read_signer_keys(&mut reader)?;
+    reader.finish()?;
     let trust_anchors = trust_anchors_from_signer_keys(&signer_keys, false)?;
     Some(SignedM6Proof {
         proof_bytes,

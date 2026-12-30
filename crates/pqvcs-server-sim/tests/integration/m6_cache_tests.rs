@@ -185,12 +185,32 @@ fn produced_proof_disk_cache_round_trips_recovers_from_corruption_and_invalidate
 
     // Corrupt entry triggers regeneration and atomic overwrite.
     let path_a = produced_proof_cache_path(dir.path(), &digest_a);
+    let valid_bytes = fs::read(&path_a).unwrap();
     fs::write(&path_a, b"corrupt-cache-bytes").unwrap();
     let recovered = load_or_produce_real_proof_in(dir.path(), &digest_a, || {
         produce_calls += 1;
         synthetic_produced_proof_with_signer_keys()
     });
     assert_eq!(produce_calls, 2);
+
+    // Truncated binary entry triggers regeneration without panicking.
+    fs::write(&path_a, &valid_bytes[..valid_bytes.len() / 2]).unwrap();
+    let _ = load_or_produce_real_proof_in(dir.path(), &digest_a, || {
+        produce_calls += 1;
+        synthetic_produced_proof_with_signer_keys()
+    });
+    assert_eq!(produce_calls, 3);
+
+    // Trailing bytes trigger regeneration without panicking.
+    let mut with_trailing = valid_bytes.clone();
+    with_trailing.push(0x00);
+    fs::write(&path_a, &with_trailing).unwrap();
+    let _ = load_or_produce_real_proof_in(dir.path(), &digest_a, || {
+        produce_calls += 1;
+        synthetic_produced_proof_with_signer_keys()
+    });
+    assert_eq!(produce_calls, 4);
+
     let reused = load_or_produce_real_proof_in(dir.path(), &digest_a, || {
         panic!("repaired ProducedProof cache entry must be reused");
     });
@@ -201,7 +221,7 @@ fn produced_proof_disk_cache_round_trips_recovers_from_corruption_and_invalidate
         produce_calls += 1;
         synthetic_produced_proof_with_signer_keys()
     });
-    assert_eq!(produce_calls, 3);
+    assert_eq!(produce_calls, 5);
     assert!(!rebuilt.proof_bytes.is_empty());
     assert!(produced_proof_cache_path(dir.path(), &digest_b).is_file());
 
@@ -313,11 +333,15 @@ fn pilot_production_disk_cache_round_trips_recovers_from_corruption_and_invalida
     assert_eq!(produce_calls, 2);
     assert_eq!(recovered.refusal_bytes, first.refusal_bytes);
 
-    // Tampered object digest inside cached JSON triggers regeneration.
-    let mut cached_json: serde_json::Value =
-        serde_json::from_slice(&fs::read(&path_v1).unwrap()).unwrap();
-    cached_json["produced"]["objects"][0]["bytes"] = serde_json::json!(hex_bytes(b"tampered"));
-    fs::write(&path_v1, serde_json::to_vec(&cached_json).unwrap()).unwrap();
+    // Tampered object bytes inside cached binary payload fail SHA-384 check and trigger regeneration.
+    let mut raw = fs::read(&path_v1).unwrap();
+    let needle = &first.produced.objects[0].bytes;
+    let offset = raw
+        .windows(needle.len())
+        .position(|window| window == needle.as_slice())
+        .expect("object bytes present in binary pilot cache");
+    raw[offset] ^= 0xff;
+    fs::write(&path_v1, &raw).unwrap();
     let recovered_after_tamper =
         load_or_produce_pilot_production_in(dir.path(), &ord_v1, &helper_v1, || {
             produce_calls += 1;
@@ -425,10 +449,17 @@ fn local_baseline_disk_cache_round_trips_materializes_summary_recovers_from_corr
     assert_eq!(recovered, sample_summary);
 
     // Tampered summary bytes failing SHA-384 verification triggers regeneration.
-    let mut cached_json: serde_json::Value =
-        serde_json::from_slice(&fs::read(&base_path).unwrap()).unwrap();
-    cached_json["summary_bytes"] = serde_json::json!(hex_bytes(b"{\"passed\":false}"));
-    fs::write(&base_path, serde_json::to_vec(&cached_json).unwrap()).unwrap();
+    let mut raw = fs::read(&base_path).unwrap();
+    let offset = raw
+        .windows(sample_bytes.len())
+        .position(|window| window == sample_bytes.as_slice())
+        .expect("summary bytes present in binary local baseline cache");
+    let digit_offset = sample_bytes
+        .iter()
+        .position(|&b| b == b'1')
+        .expect("sample summary contains digit");
+    raw[offset + digit_offset] = b'2';
+    fs::write(&base_path, &raw).unwrap();
     let archive_4 = dir.path().join("archive-4");
     let _ = load_or_run_local_baseline_in(dir.path(), &archive_4, &base_inputs, || {
         runs += 1;
