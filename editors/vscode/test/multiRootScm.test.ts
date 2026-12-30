@@ -580,6 +580,6 @@ test("multi-root recovery commands (discardFile, undo, redo, restoreOperation, r
     } else {
       process.env.PQVCS_KEY_DIR = prevKeyDir;
     }
-    fs.rmSync(base, { recursive: true, force: true });
+    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 3 });
   }
 });
