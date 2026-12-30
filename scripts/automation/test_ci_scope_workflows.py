@@ -253,27 +253,16 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         windows_static_body = self._extract_check_workflow_job_body(workflow_text, "windows_static")
         self.assertIn("ORD_BUILD_COMMIT: static-check", windows_static_body)
         self.assertIn('./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ScopeSignHttps "$env:SCOPE_SIGN_HTTPS" -ScopeClippyPackages "$env:SCOPE_CLIPPY_PACKAGES"', windows_static_body)
-        for job_name in ("linux_build", "linux_secondary", "windows_build", "windows_secondary_fault_build", "windows_pr_core_build"):
+        for job_name in ("linux_build", "linux_secondary", "linux_ord_tui", "linux_vscode_extension", "windows_build", "windows_secondary_fault_build", "windows_pr_core_build", "windows_ord_tui", "windows_vscode_extension", "macos_ord_tui", "macos_vscode_extension"):
             with self.subTest(ord_build_commit_job=job_name):
                 self.assertIn("ORD_BUILD_COMMIT: ci-build", self._extract_check_workflow_job_body(workflow_text, job_name))
+        self.assertIn("ORD_BUILD_COMMIT: ci-build", self._extract_check_workflow_job_body(CHECK_WORKFLOW.with_name("nightly.yml").read_text(encoding="utf-8"), "tier4_rust"))
 
         linux_gate = self._extract_check_workflow_job_body(workflow_text, "linux")
-        self.assertIn(
-            "SCOPE_LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}",
-            linux_gate,
-        )
-        self.assertIn(
-            "SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}",
-            linux_gate,
-        )
-        self.assertIn(
-            "SCOPE_CONFORMANCE_STATIC: ${{ needs.scope.outputs.conformance_static }}",
-            linux_gate,
-        )
-        self.assertIn(
-            "LINUX_CONFORMANCE_STATIC_RESULT: ${{ needs.linux_conformance_static.result }}",
-            linux_gate,
-        )
+        self.assertIn("SCOPE_LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}", linux_gate)
+        self.assertIn("SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}", linux_gate)
+        self.assertIn("SCOPE_CONFORMANCE_STATIC: ${{ needs.scope.outputs.conformance_static }}", linux_gate)
+        self.assertIn("LINUX_CONFORMANCE_STATIC_RESULT: ${{ needs.linux_conformance_static.result }}", linux_gate)
         assert_docs_static_workflow_contract(
             self, scope_block, conformance_static_block, self._extract_check_workflow_job_body(workflow_text, "linux_docs_static"), linux_gate
         )

@@ -876,42 +876,16 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// Matching Operations, newest first (or oldest first with `--reverse`),
     /// at most `query.limit`.
     pub(super) fn operations(&mut self, query: &OpsQuery<'_>) -> Result<String, CliError> {
-        let want_op_type = query.op_type.map(normalize_op_type);
-        let author_needle = query.author.map(str::to_lowercase);
+        let positions = self.matching_op_positions(query);
         let mut tree_cache = TreeCache::new(self.repo.store());
-        let mut matched = Vec::new();
-        for op in self.idx.ops().iter().rev() {
-            if matched.len() >= query.limit {
-                break;
-            }
+        let mut matched = Vec::with_capacity(positions.len());
+        for pos in positions {
+            let Some(op) = self.idx.ops().get(pos) else {
+                continue;
+            };
             let op_type_label = type_name(op.op_type);
-            if let Some(ref want) = want_op_type
-                && normalize_op_type(&op_type_label) != *want
-            {
-                continue;
-            }
             let time = self.time(op);
-            if let Some(since) = query.since_ms
-                && time < since
-            {
-                continue;
-            }
-            if let Some(until) = query.until_ms
-                && time > until
-            {
-                continue;
-            }
             let signer = self.signer(op);
-            if let Some(ref needle) = author_needle {
-                let signer_matches = signer.to_lowercase().contains(needle);
-                let run_matches = op
-                    .run
-                    .as_ref()
-                    .is_some_and(|run| hex::encode(run).contains(needle));
-                if !signer_matches && !run_matches {
-                    continue;
-                }
-            }
             let detail = if matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
                 self.git_operation_info(op)?
                     .map_or_else(String::new, |info| {
@@ -935,9 +909,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             };
             let op_hex = hex::encode(op.op_id.digest());
             matched.push((op_hex, time, op_type_label, signer, detail, op.undone));
-        }
-        if query.reverse {
-            matched.reverse();
         }
         let op_unique =
             shortest_unique_prefixes(matched.iter().map(|m| m.0.as_str()), MIN_UNIQUE_PREFIX);
