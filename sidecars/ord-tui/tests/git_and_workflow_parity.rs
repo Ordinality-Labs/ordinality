@@ -184,6 +184,8 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
         paths: vec!["a.txt".to_owned()],
         dry_run: true,
     });
+    assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     app.handle_key(key(KeyCode::Esc));
     assert_eq!(ops_before, app.client.op_log(50).unwrap().operations.len());
@@ -194,13 +196,18 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
         paths: vec!["a.txt".to_owned()],
         dry_run: true,
     });
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     app.handle_key(key(KeyCode::Char('y')));
+    assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     assert!(app.client.op_log(50).unwrap().operations.len() > ops_before);
 
     // 2. Revert dry-run cancel vs confirm
     let ops_before_revert = app.client.op_log(50).unwrap().operations.len();
     app.preview_revert(vec!["@-".to_owned()]);
+    assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     app.handle_key(key(KeyCode::Char('n')));
     assert_eq!(
@@ -209,6 +216,8 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     );
 
     app.preview_revert(vec!["@-".to_owned()]);
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     app.handle_key(key(KeyCode::Char('y')));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     assert!(app.client.op_log(50).unwrap().operations.len() > ops_before_revert);
@@ -234,6 +243,8 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
 
     let ops_before_merge = app.client.op_log(50).unwrap().operations.len();
     app.preview_merge(vec!["feat".to_owned()]);
+    assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     app.handle_key(key(KeyCode::Char('n')));
     assert_eq!(
@@ -242,51 +253,232 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     );
 
     app.preview_merge(vec!["feat".to_owned()]);
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     app.handle_key(key(KeyCode::Char('y')));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     assert!(repo.join("feat.txt").is_file());
 
-    // 4. Clean dry-run cancel vs confirm
+    // 4. Clean mode picker: default untracked-only preserves ignored files; explicit ignored deletes them.
     fs::write(repo.join(".gitignore"), "*.tmp\n").unwrap();
-    let untracked = repo.join("scratch.tmp");
-    fs::write(&untracked, "temp\n").unwrap();
-    app.handle_key(key(KeyCode::Char('X')));
-    assert!(
-        matches!(app.modal, Some(ActiveModal::Confirm(_))),
-        "expected clean confirm modal, banner={:?}",
-        app.banner
+    run_ord(&ord, &repo, &key_dir, &["save", "-m", "add gitignore"]);
+    run_ord(
+        &ord,
+        &repo,
+        &key_dir,
+        &["config", "set", "max_new_file_size", "16"],
     );
-    app.handle_key(key(KeyCode::Char('n')));
-    assert!(
-        untracked.is_file(),
-        "canceling clean must keep untracked file"
-    );
+    let ignored_file = repo.join("scratch.tmp");
+    let untracked_file = repo.join("untracked.txt");
+    fs::write(&ignored_file, "ignored temp\n").unwrap();
+    fs::write(&untracked_file, "untracked artifact exceeding 16 bytes\n").unwrap();
 
+    // Pressing 'X' opens CleanMode picker with untracked-only selected by default.
     app.handle_key(key(KeyCode::Char('X')));
+    match &app.modal {
+        Some(ActiveModal::Picker(picker)) => {
+            assert_eq!(picker.action, PickerAction::CleanMode);
+            assert_eq!(picker.selected, 0);
+            assert_eq!(picker.items[0].value, "untracked");
+            assert_eq!(picker.items[1].value, "ignored");
+        }
+        other => panic!("expected CleanMode picker modal, got {other:?}"),
+    }
+    // Pressing Enter previews untracked-only (`ignored = false`), cancel preserves both files.
+    app.handle_key(key(KeyCode::Enter));
+    assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    match &app.modal {
+        Some(ActiveModal::Confirm(confirm)) => {
+            assert!(matches!(
+                confirm.action,
+                ConfirmAction::Clean { ignored: false }
+            ));
+            let joined = confirm.lines.join("\n");
+            assert!(joined.contains("untracked.txt"), "lines: {joined}");
+            assert!(
+                !joined.contains("scratch.tmp"),
+                "untracked-only preview must not list ignored file: {joined}"
+            );
+        }
+        other => panic!(
+            "expected Clean confirm modal, got {other:?}, banner={:?}",
+            app.banner
+        ),
+    }
+    app.handle_key(key(KeyCode::Char('n')));
+    assert!(untracked_file.is_file());
+    assert!(ignored_file.is_file());
+
+    // Confirming untracked-only deletes untracked.txt while preserving scratch.tmp.
+    app.handle_key(key(KeyCode::Char('X')));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
     app.handle_key(key(KeyCode::Char('y')));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     assert!(
-        !untracked.is_file(),
-        "confirming clean must delete untracked file"
+        !untracked_file.is_file(),
+        "confirming untracked-only clean must delete untracked file"
+    );
+    assert!(
+        ignored_file.is_file(),
+        "confirming untracked-only clean must preserve ignored file"
     );
 
-    // 5. Stash push, list, apply, drop (with dry-run confirm)
+    // Selecting the second option ("ignored") shows ignored candidates and deletes them only after 'y'.
+    app.handle_key(key(KeyCode::Char('X')));
+    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    match &app.modal {
+        Some(ActiveModal::Confirm(confirm)) => {
+            assert!(matches!(
+                confirm.action,
+                ConfirmAction::Clean { ignored: true }
+            ));
+            let joined = confirm.lines.join("\n");
+            assert!(
+                joined.contains("scratch.tmp"),
+                "ignored clean preview must list ignored file: {joined}"
+            );
+        }
+        other => panic!(
+            "expected ignored Clean confirm modal, got {other:?}, banner={:?}",
+            app.banner
+        ),
+    }
+    app.handle_key(key(KeyCode::Char('n')));
+    assert!(
+        ignored_file.is_file(),
+        "canceling ignored clean must keep ignored file"
+    );
+
+    app.handle_key(key(KeyCode::Char('X')));
+    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    app.handle_key(key(KeyCode::Char('y')));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    assert!(
+        !ignored_file.is_file(),
+        "confirming ignored clean must delete ignored file"
+    );
+
+    // 5. Stash push, list, apply (dry-run confirm), pop (dry-run confirm), and drop (dry-run confirm) via UI modals.
+    let original_a = fs::read_to_string(repo.join("a.txt")).unwrap();
     fs::write(repo.join("a.txt"), "stashed edit\n").unwrap();
-    let pushed = app.client.stash_push(Some("wip"), false).unwrap();
-    assert!(!pushed.dry_run);
-    let listed = app.client.stash_list().unwrap();
-    assert_eq!(listed.stashes.len(), 1);
-    let stash_name = listed.stashes[0].name.clone();
 
-    let applied = app.client.stash_apply(Some(&stash_name), false).unwrap();
-    assert!(!applied.dropped);
-
-    // Drop via menu -> confirm cancel keeps stash, confirm 'y' drops it
-    let drop_preview = app.client.stash_drop(Some(&stash_name), true).unwrap();
-    assert!(drop_preview.dry_run);
+    // Push via stash menu -> text prompt -> background write mutation
+    app.handle_key(key(KeyCode::Char('z')));
+    app.handle_key(key(KeyCode::Enter)); // Push
+    for ch in "wip".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
     assert_eq!(app.client.stash_list().unwrap().stashes.len(), 1);
-    let dropped = app.client.stash_drop(Some(&stash_name), false).unwrap();
-    assert!(dropped.dropped);
+    assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), original_a);
+
+    // Apply via stash menu -> background stash_list -> dry-run confirm -> cancel leaves working copy & stash intact
+    app.handle_key(key(KeyCode::Char('z')));
+    app.handle_key(key(KeyCode::Char('j'))); // Pop
+    app.handle_key(key(KeyCode::Char('j'))); // Apply
+    app.handle_key(key(KeyCode::Enter));
+    assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    assert!(matches!(app.modal, Some(ActiveModal::Picker(_))));
+    app.handle_key(key(KeyCode::Enter)); // Select first stash -> dry-run preview
+    assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::Confirm(ref c)) if matches!(c.action, ConfirmAction::StashApply { .. })
+    ));
+    app.handle_key(key(KeyCode::Char('n')));
+    assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), original_a);
+    assert_eq!(app.client.stash_list().unwrap().stashes.len(), 1);
+
+    // Confirm Apply -> working copy gets stashed edit, stash is kept
+    app.handle_key(key(KeyCode::Char('z')));
+    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    app.handle_key(key(KeyCode::Char('y')));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    assert_eq!(
+        fs::read_to_string(repo.join("a.txt")).unwrap(),
+        "stashed edit\n"
+    );
+    assert_eq!(app.client.stash_list().unwrap().stashes.len(), 1);
+
+    // Restore a.txt, then Pop via stash menu -> dry-run confirm -> Esc cancels cleanly -> y pops & drops
+    run_ord(&ord, &repo, &key_dir, &["restore", "--", "a.txt"]);
+    assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), original_a);
+
+    app.handle_key(key(KeyCode::Char('z')));
+    app.handle_key(key(KeyCode::Char('j'))); // Pop
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::Confirm(ref c)) if matches!(c.action, ConfirmAction::StashPop { .. })
+    ));
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), original_a);
+    assert_eq!(app.client.stash_list().unwrap().stashes.len(), 1);
+
+    app.handle_key(key(KeyCode::Char('z')));
+    app.handle_key(key(KeyCode::Char('j'))); // Pop
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    app.handle_key(key(KeyCode::Char('y')));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    assert_eq!(
+        fs::read_to_string(repo.join("a.txt")).unwrap(),
+        "stashed edit\n"
+    );
+    assert!(app.client.stash_list().unwrap().stashes.is_empty());
+
+    // Push again and Drop via stash menu -> dry-run confirm cancel keeps stash, 'y' drops it
+    app.handle_key(key(KeyCode::Char('z')));
+    app.handle_key(key(KeyCode::Enter)); // Push
+    app.handle_key(key(KeyCode::Enter)); // empty message
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    assert_eq!(app.client.stash_list().unwrap().stashes.len(), 1);
+
+    app.handle_key(key(KeyCode::Char('z')));
+    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Char('j'))); // Drop
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::Confirm(ref c)) if matches!(c.action, ConfirmAction::StashDrop { .. })
+    ));
+    app.handle_key(key(KeyCode::Char('n')));
+    assert_eq!(app.client.stash_list().unwrap().stashes.len(), 1);
+
+    app.handle_key(key(KeyCode::Char('z')));
+    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Char('j'))); // Drop
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    app.handle_key(key(KeyCode::Char('y')));
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
     assert!(app.client.stash_list().unwrap().stashes.is_empty());
 
     app.shutdown();

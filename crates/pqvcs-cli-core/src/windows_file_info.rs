@@ -147,17 +147,83 @@ pub fn regular_file_info_for_path(path: &Path) -> io::Result<Option<WindowsFileI
     query_regular_file_info(&file)
 }
 
+/// Opens `path` with metadata-only access (`access_mode(0)`) without following
+/// reparse points and with `FILE_FLAG_BACKUP_SEMANTICS` so regular files,
+/// directories, symlinks, and junctions can all be opened.
+fn open_entry_no_follow(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .access_mode(0)
+        .share_mode(SHARE_ALL)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+}
+
+/// Queries the `(volume_serial, file_index)` identity of an open disk handle
+/// via `GetFileType` and `GetFileInformationByHandle`.
+///
+/// Returns `Ok(None)` when the handle is not `FILE_TYPE_DISK` or reports a zero
+/// `volume_serial` or `file_index`.
+fn query_entry_id(file: &File) -> io::Result<Option<(u32, u64)>> {
+    let handle = file.as_raw_handle();
+    // SAFETY: `handle` is borrowed from a live `std::fs::File` for the
+    // duration of this call.
+    let file_type = unsafe { GetFileType(handle) };
+    if file_type != FILE_TYPE_DISK {
+        return Ok(None);
+    }
+
+    let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: `handle` is a valid open file handle and `info.as_mut_ptr()`
+    // points to writable storage for `BY_HANDLE_FILE_INFORMATION`.
+    let ok = unsafe { GetFileInformationByHandle(handle, info.as_mut_ptr()) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `GetFileInformationByHandle` returned non-zero and initialized
+    // `info`.
+    let info = unsafe { info.assume_init() };
+    let volume_serial = info.dwVolumeSerialNumber;
+    let file_index = ((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64);
+    if volume_serial == 0 || file_index == 0 {
+        return Ok(None);
+    }
+    Ok(Some((volume_serial, file_index)))
+}
+
+/// Returns `Ok(true)` if `a` and `b` refer to the same Windows disk directory
+/// entry without following symlinks or reparse points.
+///
+/// Both paths are opened concurrently with `access_mode(0)`,
+/// `share_mode(SHARE_ALL)`, and
+/// `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS` so directories,
+/// symlinks, and junctions are inspected as their own entries and NTFS cannot
+/// reuse a file index between the two queries.
+///
+/// Returns `Ok(false)` when either path is `NotFound`, either handle is not
+/// `FILE_TYPE_DISK`, or either entry reports a zero `volume_serial` or
+/// `file_index`.
+pub fn same_entry_no_follow(a: &Path, b: &Path) -> io::Result<bool> {
+    let (file_a, file_b) = match (open_entry_no_follow(a), open_entry_no_follow(b)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        (Err(e), _) | (_, Err(e)) => return Err(e),
+    };
+    let (Some(id_a), Some(id_b)) = (query_entry_id(&file_a)?, query_entry_id(&file_b)?) else {
+        return Ok(false);
+    };
+    // Keep both handles open across both queries to prevent NTFS file-index
+    // reuse between calls.
+    drop((file_a, file_b));
+    Ok(id_a == id_b)
+}
+
 /// Queries [`WindowsFileInfo`] for a non-reparse regular disk file or
 /// directory at `path` without following reparse points and without requesting
 /// read or write data access (`access_mode(0)`). Returns `Ok(None)` if `path`
 /// is a reparse point, device, or non-disk handle.
 #[doc(hidden)]
 pub fn entry_info_for_path(path: &Path) -> io::Result<Option<WindowsFileInfo>> {
-    let file = OpenOptions::new()
-        .access_mode(0)
-        .share_mode(SHARE_ALL)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)?;
+    let file = open_entry_no_follow(path)?;
     let handle = file.as_raw_handle();
     // SAFETY: `handle` is borrowed from a live `std::fs::File` for the
     // duration of this call.

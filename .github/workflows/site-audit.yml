@@ -23,10 +23,10 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
-      - name: Run site build, parity, CSS, and 404 audit
+      - name: Run site build, parity, CSS, external link, and 404 audit
         run: |
           set -euo pipefail
-          python3 site/site_audit.py
+          python3 site/site_audit.py --check-external-links
           python3 site/site_audit.py --json > /dev/null
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s site -p 'test_*.py'
           python3 docs/prototypes/prototype_audit.py

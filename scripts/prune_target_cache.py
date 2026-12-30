@@ -53,6 +53,7 @@ parse_package_name_from_id = _units.parse_package_name_from_id
 _prune_profile_top_level_artifacts = _units.prune_profile_top_level_artifacts
 _select_retained_unhashed_units = _units.select_retained_unhashed_units
 unit_timestamps = _units.unit_timestamps
+_write_restore_mtimes_github_output = _units.write_restore_mtimes_github_output
 
 SOURCE_MTIMES_MANIFEST = ".ci-source-mtimes.json"
 SOURCE_MTIMES_VERSION = 1
@@ -680,13 +681,25 @@ def restore_source_mtimes(
     target_dir: Path,
     repo: Path,
     pathspecs: Sequence[str] | None = CARGO_INPUT_PATHSPECS,
+    refresh_threshold: int | None = None,
+    github_output: Path | None = None,
 ) -> int:
     """Restore `st_mtime_ns` for clean tracked files matching `target/.ci-source-mtimes.json`."""
     start = time.monotonic()
     manifest_path = target_dir / SOURCE_MTIMES_MANIFEST
 
+    def _emit_output(mismatched: int, uncached_count: int, *, allow_refresh: bool = True) -> None:
+        _write_restore_mtimes_github_output(
+            github_output,
+            mismatched=mismatched,
+            uncached=uncached_count,
+            refresh_threshold=refresh_threshold,
+            allow_refresh=allow_refresh,
+        )
+
     def _warn_skip(message: str) -> int:
         print(f"prune-target-cache: warning: {message}; skipping.", file=sys.stderr)
+        _emit_output(0, 0, allow_refresh=False)
         return 0
 
     if manifest_path.is_symlink() or not manifest_path.is_file():
@@ -710,6 +723,7 @@ def restore_source_mtimes(
 
     discovered = _discover_clean_tracked_entries(repo, pathspecs=pathspecs)
     if discovered is None:
+        _emit_output(0, 0, allow_refresh=False)
         return 0
 
     repo_root, clean_entries, total_tracked, dirty_count = discovered
@@ -771,6 +785,7 @@ def restore_source_mtimes(
         f"prune-target-cache: restored mtimes for {counts['restored']}/{total_tracked} tracked files "
         f"in {elapsed:.2f}s{suffix}"
     )
+    _emit_output(counts["mismatched"], uncached)
     return 0
 
 
@@ -887,70 +902,18 @@ def prune(
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(
-        description="Prune non-reusable and stale artifacts from Cargo's target/ directory."
-    )
-    parser.add_argument(
-        "--target",
-        type=Path,
-        default=Path("target"),
-        help="Path to the Cargo target directory (default: target).",
-    )
-    parser.add_argument(
-        "--repo",
-        type=Path,
-        default=None,
-        help="Path inside the git repository (defaults to parent of --target).",
-    )
-    parser.add_argument(
-        "--restore-mtimes",
-        action="store_true",
-        help="Restore tracked source file mtimes from target/.ci-source-mtimes.json.",
-    )
-    parser.add_argument(
-        "--prepare",
-        action="store_true",
-        help="Prepare atime tracking before the build and write the marker file.",
-    )
-    parser.add_argument(
-        "--skip-atime-rewind",
-        action="store_true",
-        help=(
-            "Skip probing atime and rewinding target/ files during --prepare "
-            "(for callers that prune with --active-units)."
-        ),
-    )
-    parser.add_argument(
-        "--marker",
-        type=Path,
-        default=None,
-        help="Path to the JSON build-start marker file.",
-    )
-    parser.add_argument(
-        "--active-units",
-        action="append",
-        type=Path,
-        default=[],
-        help=(
-            "Path to a Cargo JSON message stream or newline-delimited active-unit "
-            "manifest (may be passed multiple times)."
-        ),
-    )
-    parser.add_argument(
-        "--max-age-days",
-        type=float,
-        default=7.0,
-        help="Fallback age threshold in days when atime tracking is unavailable (default: 7).",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help=(
-            "Compute and print pruning statistics without deleting files or "
-            "writing target/.ci-source-mtimes.json; fails if --active-units "
-            "yields no valid Cargo units."
-        ),
-    )
+    parser = argparse.ArgumentParser(description="Prune non-reusable and stale artifacts from Cargo's target/ directory.")
+    parser.add_argument("--target", type=Path, default=Path("target"), help="Path to the Cargo target directory (default: target).")
+    parser.add_argument("--repo", type=Path, default=None, help="Path inside the git repository (defaults to parent of --target).")
+    parser.add_argument("--restore-mtimes", action="store_true", help="Restore tracked source file mtimes from target/.ci-source-mtimes.json.")
+    parser.add_argument("--refresh-threshold", type=int, default=None, help="Drift count (mismatched + uncached) threshold to set needs_refresh=true during --restore-mtimes.")
+    parser.add_argument("--github-output", type=Path, default=None, help="Optional GitHub Actions output file path for --restore-mtimes metrics (defaults to GITHUB_OUTPUT when --refresh-threshold is set).")
+    parser.add_argument("--prepare", action="store_true", help="Prepare atime tracking before the build and write the marker file.")
+    parser.add_argument("--skip-atime-rewind", action="store_true", help="Skip probing atime and rewinding target/ files during --prepare (for callers that prune with --active-units).")
+    parser.add_argument("--marker", type=Path, default=None, help="Path to the JSON build-start marker file.")
+    parser.add_argument("--active-units", action="append", type=Path, default=[], help="Path to a Cargo JSON message stream or newline-delimited active-unit manifest (may be passed multiple times).")
+    parser.add_argument("--max-age-days", type=float, default=7.0, help="Fallback age threshold in days when atime tracking is unavailable (default: 7).")
+    parser.add_argument("--dry-run", action="store_true", help="Compute and print pruning statistics without deleting files or writing target/.ci-source-mtimes.json; fails if --active-units yields no valid Cargo units.")
     args = parser.parse_args(argv)
 
     if args.skip_atime_rewind and not args.prepare:
@@ -959,12 +922,23 @@ def main(argv: list[str]) -> int:
         parser.error("--dry-run cannot be combined with --prepare or --restore-mtimes")
     if args.prepare and args.marker is None:
         parser.error("--prepare requires --marker PATH")
+    if args.refresh_threshold is not None and not args.restore_mtimes:
+        parser.error("--refresh-threshold requires --restore-mtimes")
+    if args.github_output is not None and not args.restore_mtimes:
+        parser.error("--github-output requires --restore-mtimes")
+    if args.refresh_threshold is not None and args.refresh_threshold < 0:
+        parser.error("--refresh-threshold must be >= 0")
 
     if args.restore_mtimes or args.prepare:
         rc = 0
         if args.restore_mtimes:
             repo_dir = args.repo if args.repo is not None else args.target.resolve().parent
-            rc = restore_source_mtimes(args.target, repo_dir)
+            rc = restore_source_mtimes(
+                args.target,
+                repo_dir,
+                refresh_threshold=args.refresh_threshold,
+                github_output=args.github_output,
+            )
         if rc == 0 and args.prepare:
             rc = prepare(args.target, args.marker, skip_atime_rewind=args.skip_atime_rewind)
         return rc

@@ -44,6 +44,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         self.assertIn("stash", cov["covered"])
         self.assertIn("shelve", cov["covered"])
         self.assertNotIn("sparse", cov["covered"])
+        self.assertIn("sparse", cov["subcommand_covered"]["git"])
         self.assertIn("bisect", cov["covered"])
         self.assertIn("workspace", cov["covered"])
         self.assertIn("branch", cov["covered"])
@@ -69,7 +70,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         self.assertIn("checkpoint", cov["subcommand_covered"]["agent"])
         self.assertIn("rollback", cov["subcommand_covered"]["agent"])
         self.assertIn("watch", cov["subcommand_covered"]["agent"])
-        self.assertIn("comments", cov["subcommand_covered"]["pr"])
+        self.assertTrue({"comments", "reply", "resolve-thread"}.issubset(cov["subcommand_covered"]["pr"]))
         self.assertIn("plan", cov["subcommand_covered"]["rehearse"])
         self.assertIn("create", cov["subcommand_covered"]["proof"])
         self.assertIn("colocate", cov["subcommand_covered"]["git"])
@@ -764,21 +765,21 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                     self.assertIn(expected_out, latest_out)
                     self.assertNotIn("Local prototype commands:", latest_out)
 
-                # 5. Unknown PR number returns clean local error without throwing
-                page.locator("#cli-command-input").fill("ord pr view 9999")
-                page.locator("#cli-run-btn").click()
+                # 5. Inline thread Reply + Resolve/Reopen and CLI drawer replay
+                from docs.prototypes.pr_workbench_focus_gitlab_checks import assert_thread_reply_and_resolve_cli_flows
+                assert_thread_reply_and_resolve_cli_flows(self, page)
+
+                # 6. Unknown PR number returns clean local error without throwing
+                page.locator("#cli-command-input").fill("ord pr view 9999"); page.locator("#cli-run-btn").click()
                 err_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
                 self.assertIn("error: no PR #9999 found", err_out)
-
-                # 6. Fallback help includes active repo proof path and all supported command families
-                page.locator("#cli-command-input").fill("ord help")
-                page.locator("#cli-run-btn").click()
+                page.locator("#cli-command-input").fill("ord help"); page.locator("#cli-run-btn").click()
                 help_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
                 self.assertIn(".ord/proofs/pcc_2203c9e1.ocp", help_out)
                 for token in [
                     "ord stash",
-                    "ord shelve",
-                    "ord git sparse",
+                    "ord shelve show wip-hunks",
+                    "ord git sparse list",
                     "ord bisect",
                     "ord workspace",
                     "ord pr",

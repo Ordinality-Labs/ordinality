@@ -236,7 +236,7 @@ pub(super) fn verify_packaged_tags(
                 Some(InspectedObject::Tag(tag)) => tag,
                 Some(other) => {
                     return Err(CliError::Bundle(format!(
-                        "bundle tag '{}' object {} has unexpected kind {:?}",
+                        "bundle tag '{}' object {} has unexpected kind {}",
                         escape(tag_name),
                         tag_obj_id.render(),
                         other.kind(),

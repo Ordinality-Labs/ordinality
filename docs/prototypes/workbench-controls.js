@@ -805,7 +805,7 @@
         bisect: ws.bisect,
         absorbTargets: ws.absorbTargets,
         rebasePreview: ws.rebasePreview,
-        rangeDiffPreview: ws.rangeDiffPreview
+        rangeDiffPreview: ws.rangeDiffPreview, patchUndoStack: ws.patchUndoStack || []
       });
       ws.activeWorkspaceName = targetEntry.name;
       var cached = ws.workspaceStates[targetEntry.name];
@@ -820,7 +820,7 @@
         ws.nextSnapshotNumber = fresh.nextSnapshotNumber;
         ws.absorbTargets = {};
         ws.rebasePreview = null;
-        ws.rangeDiffPreview = null;
+        ws.rangeDiffPreview = null; ws.patchUndoStack = [];
         var targetRevClean = String(targetEntry.rev || '').replace(/^#/, '');
         var revIdx = ws.revisions.findIndex(function (r) { return r.id.replace(/^#/, '') === targetRevClean; });
         ws.selectedRevIndex = revIdx !== -1 ? revIdx : fresh.selectedRevIndex;
