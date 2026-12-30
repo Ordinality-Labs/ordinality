@@ -231,9 +231,8 @@ for (const [path, expectedType] of expectedRoutes) {
         '<meta property="og:title" content="',
         '<meta property="og:description" content="',
         '<meta name="twitter:card" content="summary_large_image">',
-        'href="/workbench/"',
-        'href="/workbench/#action-log"',
-        'href="/workbench/#working-copy"',
+        'href="#action-log"',
+        'href="#working-copy"',
       ]) {
         assert.ok(html.includes(expectedTag), `GET /workbench/: missing ${expectedTag}`);
       }
@@ -458,6 +457,12 @@ for (const notFoundPath of ['/no-such-route', '/404.html', '/missing/index.html'
   assert.ok(!notFoundHtml.includes('rel="canonical"'), `GET ${notFoundPath}: must not emit rel="canonical"`);
   assert.ok(!notFoundHtml.includes('og:'), `GET ${notFoundPath}: must not emit og: tags`);
   assert.ok(!notFoundHtml.includes('twitter:'), `GET ${notFoundPath}: must not emit twitter: tags`);
+  for (const recoveryHref of ['/', '/docs/', '/try/', '/workbench/']) {
+    assert.ok(
+      notFoundHtml.includes(`href="${recoveryHref}"`),
+      `GET ${notFoundPath}: expected 404 HTML to contain link to ${recoveryHref}`
+    );
+  }
 
   const notFoundWithInm = await worker.fetch(
     new Request(`${origin}${notFoundPath}`, { method: 'GET', headers: { 'If-None-Match': '*' } })

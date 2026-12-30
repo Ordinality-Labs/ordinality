@@ -230,10 +230,11 @@ for (const name of protoHtmlFiles) {
     ].join('\n');
     content = content
       .replace(/<title>[^<]*<\/title>/, workbenchHead)
-      .replaceAll('href="index.html"', 'href="/workbench/"')
-      .replaceAll('href="index.html#', 'href="/workbench/#')
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
       .replaceAll('href="TryIt.html"', 'href="/try/"');
+    if (/href=["']index\.html(?:#[^"']*)?["']/.test(content)) {
+      throw new Error('docs/prototypes/index.html contains non-canonical index.html workbench link(s); use hash routes instead.');
+    }
     add('/workbench/', mimeByExt['.html'], rewriteWorkbenchRefs(content));
   } else {
     add(`/workbench/${name}`, mimeByExt['.html'], rewriteWorkbenchRefs(content));
