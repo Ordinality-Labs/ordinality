@@ -3,10 +3,13 @@
 
 Performs two checks across workspace members:
 1. Internal feature forwarding (`cargo metadata`): fails when any workspace crate
-   disables default features on a normal/build internal workspace dependency that
-   defines a `default` feature without explicitly enabling `default` on the
-   dependency or forwarding `<dep>/default` (or `<dep>?/default`) from its own
-   `[features] default` table.
+   disables default features on a normal/build/dev internal workspace dependency
+   that defines a `default` feature without explicitly enabling `default` on the
+   dependency or (for normal/build deps) forwarding `<dep>/default` (or
+   `<dep>?/default`) from its own `[features] default` table. Dev-only workspace
+   crates (referenced only via `kind == "dev"` and defining no `default` feature)
+   are exempt on their normal dependencies so they never re-enable default
+   features during `--no-default-features` test builds.
 2. External target feature parity (`cargo tree --locked -e no-build`): compares
    resolved target dependency features for `--workspace` against every
    single-package build (`-p <member>`). When a single-package build resolves an
@@ -61,9 +64,16 @@ class UnforwardedInternalDefault:
     member: str
     dependency: str
     dep_key: str
+    kind: str | None = None
 
     def format_error(self) -> str:
         alias = f" (as `{self.dep_key}`)" if self.dep_key != self.dependency else ""
+        if self.kind == "dev":
+            return (
+                f"{self.member}: internal dev-dependency `{self.dependency}`{alias} disables "
+                f"default features without enabling `default` (Cargo cannot forward features "
+                f"to dev-dependencies)"
+            )
         return (
             f"{self.member}: internal dependency `{self.dependency}`{alias} disables "
             f"default features without forwarding `{self.dep_key}/default` "
@@ -123,6 +133,28 @@ def find_unforwarded_internal_defaults(
     else:
         target_members = sorted(workspace_by_name)
 
+    referenced_kinds: dict[str, set[str | None]] = {}
+    for pkg in workspace_by_name.values():
+        pkg_deps = pkg.get("dependencies")
+        if not isinstance(pkg_deps, list):
+            continue
+        for dep in pkg_deps:
+            if not isinstance(dep, dict) or dep.get("source") is not None:
+                continue
+            dep_name = dep.get("name")
+            if isinstance(dep_name, str) and dep_name in workspace_by_name:
+                raw_kind = dep.get("kind")
+                dep_kind = raw_kind if isinstance(raw_kind, str) else None
+                referenced_kinds.setdefault(dep_name, set()).add(dep_kind)
+
+    dev_only_crates: set[str] = set()
+    for name, pkg in workspace_by_name.items():
+        if referenced_kinds.get(name) != {"dev"}:
+            continue
+        pkg_features = pkg.get("features")
+        if not isinstance(pkg_features, dict) or "default" not in pkg_features:
+            dev_only_crates.add(name)
+
     violations: list[UnforwardedInternalDefault] = []
     for member in target_members:
         pkg = workspace_by_name[member]
@@ -140,8 +172,9 @@ def find_unforwarded_internal_defaults(
         for dep in raw_deps:
             if not isinstance(dep, dict):
                 continue
-            # Cargo cannot forward features to dev-only dependencies.
-            if dep.get("kind") == "dev":
+            raw_kind = dep.get("kind")
+            dep_kind = raw_kind if isinstance(raw_kind, str) else None
+            if member in dev_only_crates and dep_kind is None:
                 continue
             if dep.get("uses_default_features", True):
                 continue
@@ -168,9 +201,13 @@ def find_unforwarded_internal_defaults(
                         member=member,
                         dependency=dep_name,
                         dep_key=dep_key,
+                        kind=dep_kind,
                     )
                 )
-    return sorted(violations, key=lambda item: (item.member, item.dependency, item.dep_key))
+    return sorted(
+        violations,
+        key=lambda item: (item.member, item.dependency, item.dep_key, item.kind or ""),
+    )
 
 
 def parse_cargo_tree_features(output: str) -> dict[str, set[str]]:
