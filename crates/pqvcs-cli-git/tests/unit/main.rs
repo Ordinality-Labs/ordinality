@@ -23,6 +23,7 @@ mod git_objects_pack_lazy;
 mod git_objects_zlib;
 mod git_refs;
 mod git_remotes;
+mod git_sparse_match;
 mod git_sync;
 mod git_tracking;
 mod git_tree_summary_cache;
