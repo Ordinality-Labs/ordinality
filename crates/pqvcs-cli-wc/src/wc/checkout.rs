@@ -943,18 +943,16 @@ fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
 }
 
 /// Whether `a` and `b` are one directory entry reached by two spellings.
-/// std has no stable file ID on Windows, so this compares what each reports.
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
-    let (a, b) = match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
-        (Ok(a), Ok(b)) => (a, b),
-        (Err(e), _) | (_, Err(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        (Err(e), _) | (_, Err(e)) => return Err(e),
-    };
-    Ok(a.file_type() == b.file_type()
-        && a.len() == b.len()
-        && a.modified().ok() == b.modified().ok()
-        && a.created().ok() == b.created().ok())
+    match pqvcs_cli_core::windows_file_info::same_entry_for_paths(a, b)? {
+        Some(same) => Ok(same),
+        None => same_entry::by_metadata(a, b),
+    }
+}
+#[cfg(not(any(unix, windows)))]
+fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
+    same_entry::by_metadata(a, b)
 }
 
 /// A real directory: not a symlink, junction or other link std reports as one.
@@ -3177,6 +3175,8 @@ mod fs_ops;
 mod parents;
 pub(crate) mod plan;
 mod prepass;
+#[cfg(not(unix))]
+mod same_entry;
 mod staging;
 mod sync;
 mod transaction;
