@@ -46,7 +46,7 @@ export function registerAgentCommands(
     vscode.commands.registerCommand(
       "ordinality.agentReview",
       async (item?: AgentRunTreeItem) => {
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot();
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(item);
         if (!repoRoot) {
           return;
         }
@@ -103,7 +103,7 @@ export function registerAgentCommands(
     vscode.commands.registerCommand(
       "ordinality.agentCheckpoint",
       async (item?: AgentRunTreeItem) => {
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot();
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(item);
         if (!repoRoot) {
           return;
         }
@@ -187,7 +187,7 @@ export function registerAgentCommands(
     vscode.commands.registerCommand(
       "ordinality.agentRollback",
       async (item?: AgentRunTreeItem) => {
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot();
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(item);
         if (!repoRoot) {
           return;
         }
