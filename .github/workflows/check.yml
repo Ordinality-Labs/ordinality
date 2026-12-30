@@ -5728,8 +5728,6 @@ jobs:
           cargo nextest list --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-nextest-list.json"
           nextest_bin="$(command -v cargo-nextest)"
           cp "$nextest_bin" "${RUNNER_TEMP}/cargo-nextest"
-          cp target/debug/pqvcs-sign "${RUNNER_TEMP}/pqvcs-sign"
-          cp target/debug/ord "${RUNNER_TEMP}/ord"
       - name: Upload macOS nextest archive
         if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -5739,8 +5737,6 @@ jobs:
             ${{ runner.temp }}/macos-nextest-archive.tar.zst
             ${{ runner.temp }}/macos-nextest-list.json
             ${{ runner.temp }}/cargo-nextest
-            ${{ runner.temp }}/pqvcs-sign
-            ${{ runner.temp }}/ord
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -6025,6 +6021,7 @@ jobs:
             --weights-file .config/linux-shard-weights.json \
             --shard "${{ matrix.shard }}" \
             --shard-count 2 \
+            --runner-concurrency 3 \
             --base-config .config/nextest.toml \
             --output-config "${RUNNER_TEMP}/macos-pr-core-shard-${{ matrix.shard }}-nextest.toml"
       - name: Test macOS PR core crates (shard ${{ matrix.shard }}/2)
@@ -6243,6 +6240,31 @@ jobs:
             /opt/homebrew/opt/ncurses
             /opt/homebrew/Cellar/ncurses
           key: ${{ steps.homebrew_bash_cache.outputs.cache-primary-key }}
+      - name: Extract pqvcs-sign and ord binaries from macOS nextest archive
+        if: matrix.shard == 4
+        run: |
+          set -euo pipefail
+          extract_dir="${RUNNER_TEMP}/macos-smoke-bins"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+          if command -v zstd >/dev/null 2>&1; then
+            set +o pipefail
+            zstd -dc "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" \
+              | tar -xf - -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord
+            pipe_status=("${PIPESTATUS[@]}")
+            set -o pipefail
+            zstd_rc="${pipe_status[0]}"
+            tar_rc="${pipe_status[1]}"
+            if (( tar_rc != 0 )) || (( zstd_rc != 0 && zstd_rc != 141 )); then
+              echo "Failed to extract pqvcs-sign and ord from macos-nextest-archive.tar.zst (zstd=$zstd_rc, tar=$tar_rc)" >&2
+              exit 1
+            fi
+          else
+            tar -xf "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord
+          fi
+          cp "$extract_dir/target/debug/pqvcs-sign" "${RUNNER_TEMP}/pqvcs-sign"
+          cp "$extract_dir/target/debug/ord" "${RUNNER_TEMP}/ord"
+          chmod +x "${RUNNER_TEMP}/pqvcs-sign" "${RUNNER_TEMP}/ord"
       - name: Smoke-test pqvcs-sign locally on macOS
         if: matrix.shard == 4
         run: |
@@ -6447,6 +6469,7 @@ jobs:
             --weights-file .config/macos-shard-weights.json \
             --shard "${{ matrix.shard }}" \
             --shard-count 4 \
+            --runner-concurrency 3 \
             --base-config .config/nextest.toml \
             --output-config "${RUNNER_TEMP}/macos-shard-${{ matrix.shard }}-nextest.toml"
       - name: Test CLI, colocation, wire, and proof crates (default features, shard ${{ matrix.shard }}/4)
