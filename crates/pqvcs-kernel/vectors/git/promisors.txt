@@ -1,0 +1,23 @@
+# Golden vectors for Git_Promisor_Ref objects (pqvcs/gitpromisor/v1). Part of the open file-format spec.
+# Fields after the domain tag: object format (u64), Git_ID (bytes), optional filter (bytes; empty when absent).
+# Format: `key = lowercasehex`; each case starts with tcId. Text fields are their ASCII bytes.
+# Integers are 8-byte big-endian.
+# `encoding` is the canonical bytes; `sha384` and `sha512` are its Object_ID digests.
+
+tcId = sha1_blob_none
+# A Git_Promisor_Ref in the sha1 object format with partial-clone filter "blob:none".
+format = 0000000000000001
+git_id = 64ae1fb64118eb18ff1b9ba6924a86923bcf276e
+filter = 626c6f623a6e6f6e65
+encoding = 70717663732f67697470726f6d69736f722f76310000000000000000010000001464ae1fb64118eb18ff1b9ba6924a86923bcf276e00000009626c6f623a6e6f6e65
+sha384 = 9f0f99af02a8644ecfae3140492ddf864c7c449f90b2ed474d6d5a8afadce07c936ec6c800ba281e22ef7017cdba1e99
+sha512 = 13aaef18ef959612a660e744fa329af780d0b60eb99009d678c6757909943d8f13e62c63aaea34833c406944abf21cec63209e75283fc1fdf5b2291d1f62c8a1
+
+tcId = sha256_no_filter
+# A Git_Promisor_Ref in the sha256 object format with no filter metadata.
+format = 0000000000000002
+git_id = 7e998dcf5805813c48774ec4a3b9cfc712418bdf699ad84a4aa1ff41d8e0fc6a
+filter = 
+encoding = 70717663732f67697470726f6d69736f722f7631000000000000000002000000207e998dcf5805813c48774ec4a3b9cfc712418bdf699ad84a4aa1ff41d8e0fc6a00000000
+sha384 = 56fb0b232db4582feeb63526d7f0cb49f8dce7cb3fe8587943e94ef198d70226ed27df64de28031cfecc41ea838b24a4
+sha512 = 51a71fa41e0a6fac628c13ed37b2d23e8642acb2aaee9d4ecca94a0ead4acbb304258d31868d80bd09426bd939eea1e313db7eaf3948f22c20b770fe6e46f970
