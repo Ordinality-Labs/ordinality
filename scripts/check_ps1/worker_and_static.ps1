@@ -4,9 +4,10 @@ if ($CiStatic) {
     $ciStaticClippyFault = ($ScopeFault -ne "false")
     $ciStaticClippyNoDefault = ($ScopeNoDefault -ne "false")
     $ciStaticClippySignHttps = ($ScopeSignHttps -ne "false")
-    $ciStaticClippyPkgArgs = @("--workspace")
+    $ciStaticClippyPkgArgs = @("--workspace"); $ciStaticAdapterPackages = @("pqvcs-e5-test-adapter", "pqvcs-feature-qualification-adapter")
     if ($ScopeClippyPackages -ne "workspace" -and $ScopeClippyPackages -cmatch '^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$') {
-        $ciStaticClippyPkgArgs = @(); foreach ($pkg in $ScopeClippyPackages.Split(",")) { $ciStaticClippyPkgArgs += @("-p", $pkg) }
+        $scopedPkgs = $ScopeClippyPackages.Split(","); $ciStaticClippyPkgArgs = @(); foreach ($pkg in $scopedPkgs) { $ciStaticClippyPkgArgs += @("-p", $pkg) }
+        $ciStaticAdapterPackages = @($ciStaticAdapterPackages | Where-Object { $scopedPkgs -ccontains $_ })
     }
     Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @ciStaticClippyPkgArgs --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } }
     if ($ciStaticClippyFault) {
@@ -24,7 +25,7 @@ if ($CiStatic) {
     } else {
         Write-Host "==> cargo clippy (pqvcs-sign https-transport) (skipped; outside sign_https closure)" -ForegroundColor Cyan
     }
-    Invoke-AdapterLibTests
+    if ($ciStaticAdapterPackages.Count -gt 0) { Invoke-AdapterLibTests -Packages $ciStaticAdapterPackages } else { Write-Host "==> cargo test (adapter crates) (skipped; outside clippy closure)" -ForegroundColor Cyan }
     Write-Host "Windows CI static checks passed." -ForegroundColor Green
     exit 0
 }

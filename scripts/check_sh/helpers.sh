@@ -76,7 +76,7 @@ for r in open(sys.argv[1],encoding="utf-8",errors="replace"):
         (( test_rc == 0 )) || return "$test_rc"
     done
 }
-run_adapter_lib_tests_rc() { run_recorded_cargo_tests_rc "adapter crates" 2 -p pqvcs-e5-test-adapter -p pqvcs-feature-qualification-adapter --lib ::; }
+run_adapter_lib_tests_rc() { local -a p=("$@"); (( ${#p[@]} > 0 )) || p=(pqvcs-e5-test-adapter pqvcs-feature-qualification-adapter); local -a a=(); local c; for c in "${p[@]}"; do a+=(-p "$c"); done; run_recorded_cargo_tests_rc "adapter crates" "${#p[@]}" "${a[@]}" --lib ::; }
 run_firewall_provenance_tests_rc() { run_recorded_cargo_tests_rc "pqvcs-build-firewall provenance" 1 -p pqvcs-build-firewall --features provenance --test integration :: -- at_c20_provenance provenance_bounded_reads; }
 
 # Swatinem/rust-cache removes config.json from sparse registry indices.
