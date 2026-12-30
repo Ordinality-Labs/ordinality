@@ -7,7 +7,7 @@
   <div class="micro kicker">01 / Setup</div>
   <h2>Choose <em>your install path.</em></h2>
   <p>Default <code>ord</code> is local-first <code>0.1.0</code> early developer preview software with zero hosted network calls and no background daemon. Install prebuilt <code>v0.1.0-preview.N</code> archives from <a href="{{repo}}/releases">GitHub Releases</a>, use the collision-aware installer scripts, launch the published GHCR container, or build natively with Cargo from <a href="{{repo}}">Ordinality-Labs/ordinality</a>. Want a zero-install tour first? Launch the <a href="{{walkthrough}}">built-in browser walkthrough</a> or browse the <a href="{{docs}}/index.md">repository documentation</a>.</p>
-  <div class="setup-tabs switch" role="tablist" aria-label="Setup path" hidden>
+  <div class="setup-tabs switch js-only" role="tablist" aria-label="Setup path">
     <button type="button" role="tab" id="tab-prebuilt" aria-selected="true" aria-controls="panel-prebuilt" tabindex="0">Prebuilt &amp; installers</button>
     <button type="button" role="tab" id="tab-container" aria-selected="false" aria-controls="panel-container" tabindex="-1">Container / 5-minute demo</button>
     <button type="button" role="tab" id="tab-source" aria-selected="false" aria-controls="panel-source" tabindex="-1">Build from source</button>
@@ -90,7 +90,7 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
       </figure>
     </div>
     <div>
-      <div class="system-picker switch" role="group" aria-label="Quickstart platform" hidden>
+      <div class="system-picker switch js-only" role="group" aria-label="Quickstart platform">
         <button value="macos" aria-pressed="true">macOS</button>
         <button value="linux" aria-pressed="false">Linux</button>
         <button value="windows" aria-pressed="false">Windows</button>
@@ -177,7 +177,7 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
       </figure>
     </div>
     <div>
-      <div class="system-picker switch" role="group" aria-label="Proof verification platform" hidden>
+      <div class="system-picker switch js-only" role="group" aria-label="Proof verification platform">
         <button value="macos" aria-pressed="true">macOS</button>
         <button value="linux" aria-pressed="false">Linux</button>
         <button value="windows" aria-pressed="false">Windows</button>
@@ -253,13 +253,13 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
   <h2>Run <em>ord</em> in your browser.</h2>
   <p>Select any command family to simulate local fixture output, inspect working-copy diffs and <code>ordinality.cli.v1</code> JSON envelopes, jump into the matching <a href="/workbench/#working-copy">Workbench</a> view, or browse the full <a href="{{docs}}/reference/cli-commands.md">CLI documentation</a>.</p>
   <div class="panel explorer" id="try-sandbox">
-    <div class="families" role="group" aria-label="Command family" hidden>
+    <div class="families js-only" role="group" aria-label="Command family">
       <button type="button" aria-pressed="true" data-wb-href="/workbench/#working-copy" data-wb-label="Open Working Copy in Workbench">History</button>
       <button type="button" data-wb-href="/workbench/#action-log" data-wb-label="Open Action Log in Workbench">Agents</button>
       <button type="button" data-wb-href="/workbench/#offline-proofs" data-wb-label="Open Offline Proofs in Workbench">Proofs</button>
       <button type="button" data-wb-href="/workbench/#git-bridge" data-wb-label="Open Git Bridge in Workbench">Setup</button>
     </div>
-    <div class="commands" role="group" aria-label="CLI examples" hidden>
+    <div class="commands js-only" role="group" aria-label="CLI examples">
       <div>
         <button type="button" data-cmd="init" data-example="ord init" data-note="Start a Git-colocated Ordinality repository beside .git. Pass --no-git for a standalone repository without Git.">init</button>
         <button type="button" data-cmd="status" data-example="ord status" data-note="See how the working copy differs from the last saved change.">status</button>
@@ -317,10 +317,10 @@ HEAD: rev_4091 (composite ML-DSA-87 + ECDSA P-384)</code></pre>
             <span class="try-status-pill is-ok" id="cmd-json-pill">ok: true</span>
           </div>
           <pre><code id="cmd-json-output">{
-  "schema_version": "ordinality.cli.v1",
+  "schema": "ordinality.cli.v1",
   "command": "init",
   "ok": true,
-  "result": {
+  "data": {
     "repo_root": ".ord",
     "colocated_git": true,
     "signature_profile": "composite-mldsa87-p384"
