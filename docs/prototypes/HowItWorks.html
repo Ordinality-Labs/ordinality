@@ -157,7 +157,7 @@
               <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
                 <path d="M8 1.8l5 2v4.3c0 3.1-2.1 5.4-5 6.3-2.9-.9-5-3.2-5-6.3V3.8l5-2z"></path>
               </svg>
-              <span>ord proof verify</span>
+              <span>ord proof verify --trust-anchors .ord/signers bundle.ocp</span>
             </button>
             <span class="ord-badge-chip">OFFLINE VERIFIED · #4092</span>
           </div>
@@ -262,7 +262,7 @@
         <div class="ord-stack-sm">
           <div class="ord-mono ord-text-secondary" style="font-size:11px;font-weight:600;">UNDER THE HOOD</div>
           <h2 class="ord-h2">Post-quantum signatures, verified offline.</h2>
-          <p class="ord-body">Composite ML-DSA-87 + ECDSA P-384 signing with SHA-384 object IDs (optional <code class="ord-code">--sha512</code>) and draft proof bundles checked via <code class="ord-code">ord proof verify</code>.</p>
+          <p class="ord-body">Composite ML-DSA-87 + ECDSA P-384 signing with SHA-384 object IDs (optional <code class="ord-code">--sha512</code>) and draft proof bundles checked via <code class="ord-code">ord proof verify --trust-anchors .ord/signers bundle.ocp</code>.</p>
         </div>
         <div class="ord-stack-md">
           <div class="ord-grid-2" role="group" aria-label="Signature profile selectors">
@@ -295,7 +295,7 @@
             </div>
             <div class="hiw-sig-grid">
               <div class="hiw-sig-kv"><span class="ord-text-muted">Init command</span><code class="ord-code" id="sig-profile-cmd">ord init</code></div>
-              <div class="hiw-sig-kv"><span class="ord-text-muted">Verify command</span><code class="ord-code" id="sig-profile-verify-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json</code></div>
+              <div class="hiw-sig-kv"><span class="ord-text-muted">Verify command</span><code class="ord-code" id="sig-profile-verify-cmd">ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp --json</code></div>
               <div class="hiw-sig-kv"><span class="ord-text-muted">Key &amp; signature sizes</span><code class="ord-code" id="sig-profile-sizes">ML-DSA-87 (2,592 B pub / 4,627 B sig) + ECDSA P-384 (97 B pub / 96 B sig)</code></div>
             </div>
             <pre class="hiw-sig-output" id="sig-profile-output" aria-live="polite">{ "profile": "id-MLDSA87-ECDSA-P384-SHA512", "verdict": "accepted", "exitCode": 0, "networkCalls": 0 }</pre>
@@ -330,9 +330,11 @@
     </div>
   </footer>
 
+  <script src="./ord-cli-builders.js"></script>
   <script src="./live-announcer.js"></script>
   <script src="./aria-state.js"></script>
   <script>
+    var cliBuilders = window.OrdCliBuilders;
     var ariaState = window.OrdAriaState;
     if (ariaState && typeof ariaState.bindStickyMobileMenu === 'function') {
       ariaState.bindStickyMobileMenu({
@@ -344,7 +346,7 @@
     var stageCopy = {
       '1': ['Stage 01:', 'Before any edit or agent run starts, <code class="ord-code">ord</code> captures a local snapshot so you can always step back.', 'Automatic · Local'],
       '2': ['Stage 02:', 'AI tools run under a scoped delegation (<code class="ord-code">#8f2a</code>), keeping agent edits isolated from your commits.', 'Isolated · One-command undo'],
-      '3': ['Stage 03:', 'Every action is signed with composite post-quantum keys and verified offline with <code class="ord-code">ord verify</code> or <code class="ord-code">ord proof verify</code>.', 'Local-only · Offline ready']
+      '3': ['Stage 03:', 'Every action is signed with composite post-quantum keys and verified offline with <code class="ord-code">ord verify</code> or <code class="ord-code">ord proof verify --trust-anchors .ord/signers bundle.ocp</code>.', 'Local-only · Offline ready']
     };
     var readout = document.getElementById('stage-readout');
     var stageCards = document.querySelectorAll('.stage-card');
@@ -480,6 +482,7 @@
     var status4091Label = document.getElementById('hiw-4091-status-label');
     var dryRun4091Heading = document.getElementById('hiw-dry-run-4091-heading');
     var hiw4091Reverted = false;
+    var hiw4091PendingConfirm = false;
     if (dryRun4091Btn && dryRun4091Panel) {
       if (ariaState) {
         ariaState.syncDisclosure(dryRun4091Btn, dryRun4091Panel, false);
@@ -504,9 +507,28 @@
     }
     if (applyUndo4091Btn) {
       applyUndo4091Btn.addEventListener('click', function () {
+        if (!hiw4091Reverted && !hiw4091PendingConfirm) {
+          var check = cliBuilders
+            ? cliBuilders.evaluateUndoRunInvocation({ runId: '8f2a', yes: false, json: false })
+            : { requiresConfirmation: true, message: 'Confirmation required before applying undo for run 8f2a.' };
+          if (check.requiresConfirmation) {
+            hiw4091PendingConfirm = true;
+            applyUndo4091Btn.textContent = 'Confirm ord undo --run 8f2a --yes';
+            if (undo4091Feedback) undo4091Feedback.textContent = check.message;
+            if (window.OrdLiveAnnouncer) window.OrdLiveAnnouncer.announceStatus(check.message);
+            return;
+          }
+        }
+        hiw4091PendingConfirm = false;
         hiw4091Reverted = !hiw4091Reverted;
         applyUndo4091Btn.setAttribute('aria-pressed', hiw4091Reverted ? 'true' : 'false');
         applyUndo4091Btn.textContent = hiw4091Reverted ? 'Reset Simulated Undo' : 'Apply Simulated Undo';
+        var executedCmd = cliBuilders
+          ? cliBuilders.buildUndoRunCommand({ runId: '8f2a', yes: true })
+          : 'ord undo --run 8f2a --yes';
+        var dryRunCmd = cliBuilders
+          ? cliBuilders.buildUndoRunCommand({ runId: '8f2a', dryRun: true })
+          : 'ord undo --run 8f2a --dry-run';
         if (status4091Label) {
           status4091Label.textContent = hiw4091Reverted
             ? '#4091 · AI Run #8f2a · Reverted (Simulated)'
@@ -514,11 +536,11 @@
         }
         if (dryRun4091Heading) {
           dryRun4091Heading.textContent = hiw4091Reverted
-            ? 'Simulated undo applied · ord undo --run 8f2a'
-            : 'Dry-run ready · ord undo --run 8f2a';
+            ? 'Simulated undo applied · ' + executedCmd
+            : 'Dry-run ready · ' + dryRunCmd;
         }
         var msg = hiw4091Reverted
-          ? 'OK: Simulated ord undo --run 8f2a (2 files restored, #4092 preserved).'
+          ? 'OK: Simulated ' + executedCmd + ' (2 files restored, #4092 preserved).'
           : 'Restored preview state for run #8f2a.';
         if (undo4091Feedback) undo4091Feedback.textContent = msg;
         if (window.OrdLiveAnnouncer) window.OrdLiveAnnouncer.announceStatus(msg);
@@ -526,18 +548,21 @@
     }
 
     // Interactive Under the Hood signature profile selectors
+    var hiwVerifyCmd = cliBuilders
+      ? cliBuilders.buildProofVerifyCommand({ path: '.ord/proofs/pcc_8f2a9c41.ocp', warranted: true, json: true })
+      : 'ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp --json';
     var sigProfiles = {
       hybrid: {
         title: 'Composite Hybrid (ML-DSA-87 + ECDSA P-384)',
         cmd: 'ord init',
-        verifyCmd: 'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json',
+        verifyCmd: hiwVerifyCmd,
         sizes: 'ML-DSA-87 (2,592 B pub / 4,627 B sig) + ECDSA P-384 (97 B pub / 96 B sig)',
         alg: 'id-MLDSA87-ECDSA-P384-SHA512'
       },
       strict: {
         title: 'ML-DSA-87 Strict (Post-Quantum Only)',
         cmd: 'ord init --strict',
-        verifyCmd: 'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json',
+        verifyCmd: hiwVerifyCmd,
         sizes: 'ML-DSA-87 only (2,592 B pub / 4,627 B sig · classical ECDSA disabled)',
         alg: 'ML-DSA-87'
       }

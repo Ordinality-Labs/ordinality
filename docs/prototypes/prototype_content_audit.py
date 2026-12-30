@@ -19,6 +19,8 @@ PROTOTYPE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PROTOTYPE_DIR.parent.parent
 README_MD = REPO_ROOT / "README.md"
 FIREWALL_RS = REPO_ROOT / "crates" / "pqvcs-build-firewall" / "src" / "firewall.rs"
+WIRE_CHANGE_PROOF_RS = REPO_ROOT / "crates" / "pqvcs-wire-proofs" / "src" / "change_proof" / "mod.rs"
+ORD_CLI_BUILDERS_JS = PROTOTYPE_DIR / "ord-cli-builders.js"
 
 try:
     from docs.prototypes.prototype_docs_audit import (
@@ -204,48 +206,14 @@ def audit_forbidden_crypto(
             matched_text = match.group(0)
             if group == "blake3_prefix":
                 if "blake3" in token_set:
-                    violations.append(
-                        {
-                            "file": rel,
-                            "line": line_no,
-                            "rule": "forbidden_crypto_blake3",
-                            "match": matched_text[:-1],
-                        }
-                    )
-                violations.append(
-                    {
-                        "file": rel,
-                        "line": line_no,
-                        "rule": "forbidden_crypto_blake3_prefix",
-                        "match": matched_text,
-                    }
-                )
+                    violations.append({"file": rel, "line": line_no, "rule": "forbidden_crypto_blake3", "match": matched_text[:-1]})
+                violations.append({"file": rel, "line": line_no, "rule": "forbidden_crypto_blake3_prefix", "match": matched_text})
             elif group == "b3_prefix":
-                violations.append(
-                    {
-                        "file": rel,
-                        "line": line_no,
-                        "rule": "forbidden_crypto_b3_prefix",
-                        "match": matched_text,
-                    }
-                )
+                violations.append({"file": rel, "line": line_no, "rule": "forbidden_crypto_b3_prefix", "match": matched_text})
             else:
-                violations.append(
-                    {
-                        "file": rel,
-                        "line": line_no,
-                        "rule": f"forbidden_crypto_{matched_text.lower()}",
-                        "match": matched_text,
-                    }
-                )
+                violations.append({"file": rel, "line": line_no, "rule": f"forbidden_crypto_{matched_text.lower()}", "match": matched_text})
 
-    return {
-        "passed": len(violations) == 0,
-        "scanned_file_count": len(scanned_files),
-        "token_count": len(tokens),
-        "violation_count": len(violations),
-        "violations": violations,
-    }
+    return {"passed": len(violations) == 0, "scanned_file_count": len(scanned_files), "token_count": len(tokens), "violation_count": len(violations), "violations": violations}
 
 
 @dataclass
@@ -924,6 +892,32 @@ def validate_ord_command(
     return None
 
 
+def audit_wire_constant_parity(builders_js: Path = ORD_CLI_BUILDERS_JS, wire_rs: Path = WIRE_CHANGE_PROOF_RS) -> dict[str, object]:
+    """Compare shared JS PCC_MAX_BYTES against crates/pqvcs-wire-proofs/src/change_proof/mod.rs."""
+    errors: list[dict[str, object]] = []
+    rust_val: int | None = None
+    js_val: int | None = None
+    if not wire_rs.exists():
+        errors.append({"file": str(wire_rs), "line": 1, "command": "PCC_MAX_BYTES", "error": f"Rust wire source not found: {wire_rs}"})
+    else:
+        rust_m = re.search(r"pub\s+const\s+PCC_MAX_BYTES\s*:\s*usize\s*=\s*([0-9_]+)\s*;", wire_rs.read_text(encoding="utf-8"))
+        if rust_m:
+            rust_val = int(rust_m.group(1).replace("_", ""))
+        else:
+            errors.append({"file": str(wire_rs), "line": 1, "command": "PCC_MAX_BYTES", "error": "Could not parse pub const PCC_MAX_BYTES in change_proof/mod.rs"})
+    if not builders_js.exists():
+        errors.append({"file": builders_js.name, "line": 1, "command": "PCC_MAX_BYTES", "error": f"Shared JS builders module not found: {builders_js}"})
+    else:
+        js_m = re.search(r"\bPCC_MAX_BYTES\s*=\s*([0-9_]+)\s*;", builders_js.read_text(encoding="utf-8"))
+        if js_m:
+            js_val = int(js_m.group(1).replace("_", ""))
+        else:
+            errors.append({"file": builders_js.name, "line": 1, "command": "PCC_MAX_BYTES", "error": "Could not parse PCC_MAX_BYTES in ord-cli-builders.js"})
+    if rust_val is not None and js_val is not None and rust_val != js_val:
+        errors.append({"file": builders_js.name, "line": 1, "command": "PCC_MAX_BYTES", "error": f"JS PCC_MAX_BYTES ({js_val}) != Rust PCC_MAX_BYTES ({rust_val})"})
+    return {"passed": len(errors) == 0, "rust_pcc_max_bytes": rust_val, "js_pcc_max_bytes": js_val, "error_count": len(errors), "errors": errors}
+
+
 def audit_cli_commands(
     prototype_dir: Path = PROTOTYPE_DIR,
     cli_rs: Path = CLI_RS,
@@ -943,30 +937,35 @@ def audit_cli_commands(
             checked_count += 1
             err = validate_ord_command(cmd, global_flags, commands)
             if err is not None:
-                errors.append(
-                    {
-                        "file": rel,
-                        "line": line_no,
-                        "command": cmd,
-                        "error": err,
-                    }
-                )
+                errors.append({"file": rel, "line": line_no, "command": cmd, "error": err})
+
+    parity_report: dict[str, object] | None = None
+    builders_path = prototype_dir / "ord-cli-builders.js"
+    wire_path = repo_root / "crates" / "pqvcs-wire-proofs" / "src" / "change_proof" / "mod.rs"
+    if builders_path.exists() and wire_path.exists():
+        parity_report = audit_wire_constant_parity(builders_path, wire_path)
+        errors.extend(parity_report["errors"])  # type: ignore[arg-type]
 
     live_report: dict[str, object] | None = None
     if exec_ord_bin is not None:
-        live_report = audit_live_prototype_execution(
-            exec_ord_bin,
-            prototype_dir=prototype_dir,
-            repo_root=repo_root,
-        )
+        live_report = audit_live_prototype_execution(exec_ord_bin, prototype_dir=prototype_dir, repo_root=repo_root)
         errors.extend(live_report["errors"])  # type: ignore[arg-type]
 
-    report: dict[str, object] = {
-        "passed": len(errors) == 0,
-        "checked_command_count": checked_count,
-        "error_count": len(errors),
-        "errors": errors,
-    }
+    report: dict[str, object] = {"passed": len(errors) == 0, "checked_command_count": checked_count, "error_count": len(errors), "errors": errors}
+    if parity_report is not None:
+        report["wire_constant_parity"] = parity_report
     if live_report is not None:
         report["live_execution"] = live_report
     return report
+
+
+if __name__ == "__main__":
+    import sys as _sys
+    _parity = audit_wire_constant_parity()
+    _crypto = audit_forbidden_crypto()
+    _cli = audit_cli_commands()
+    print(f"CONTENT AUDIT: pcc_max_bytes={_parity['js_pcc_max_bytes']}, parity_errors={_parity['error_count']}, crypto_violations={_crypto['violation_count']}, cli_errors={_cli['error_count']}")
+    if not (_parity["passed"] and _crypto["passed"] and _cli["passed"]):
+        for _err in [*_parity["errors"], *_crypto["violations"], *_cli["errors"]]:  # type: ignore[misc]
+            print(f"  FAIL: {_err}", file=_sys.stderr)
+        raise SystemExit(1)

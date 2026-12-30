@@ -376,10 +376,7 @@
         pccHash: linkedBundle ? linkedBundle.treeDigest : 'sha384:9f82c1e4...7b0a',
         sigStatus: 'Valid (Local Keyring)',
         verifiedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-        cliCmd:
-          'ord proof verify ' +
-          (linkedBundle ? linkedBundle.filePath : '.ord/proofs/' + proofId + '.ocp') +
-          ' --json',
+        cliCmd: window.OrdCliBuilders ? window.OrdCliBuilders.buildProofVerifyCommand({ bundle: linkedBundle, path: linkedBundle ? linkedBundle.filePath : '.ord/proofs/' + proofId + '.ocp', json: true }) : 'ord proof verify --trust-anchors .ord/signers ' + (linkedBundle ? linkedBundle.filePath : '.ord/proofs/' + proofId + '.ocp') + ' --json',
         rootHash: '0x' + id + 'a9c4e7f01b22d810',
         parent: '#4092 (Human Checkpoint)'
       },
@@ -1748,15 +1745,16 @@
         ? candidateInput
         : bundle.defaultOutOfScopePath || 'src/billing/charge.rs';
 
-    var envelopeOk = bundle.envelopeBytes <= 1048576;
+    var cliBuilders = window.OrdCliBuilders;
+    var pccMaxBytes = cliBuilders ? cliBuilders.PCC_MAX_BYTES : 268435456;
+    var envelopeOk = cliBuilders ? cliBuilders.isWithinEnvelopeLimit(bundle.envelopeBytes) : bundle.envelopeBytes <= pccMaxBytes;
     var checks = [];
 
     checks.push({
       key: 'envelope',
       name: 'Canonical .ocp envelope bounds',
       status: envelopeOk ? 'PASS' : 'REFUSED',
-      detail:
-        bundle.envelopeBytes.toLocaleString('en-US') + ' bytes <= 1,048,576 limit',
+      detail: cliBuilders ? cliBuilders.formatEnvelopeBoundsDetail(bundle.envelopeBytes) : bundle.envelopeBytes.toLocaleString('en-US') + ' bytes <= 268,435,456 limit (256 MiB)',
       refusal: envelopeOk
         ? null
         : {
@@ -2143,7 +2141,7 @@
       if (isDirty) {
         banner.innerHTML =
           '<span class="mono">diagnosticOnly: true</span>' +
-          '<span>Pending re-verification — run <code class="mono">ord proof verify</code></span>';
+          '<span>Pending re-verification — run <code class="mono">ord proof verify --trust-anchors .ord/signers bundle.ocp</code></span>';
       } else {
         banner.innerHTML =
           '<span class="mono">diagnosticOnly: true</span>' +
@@ -2277,7 +2275,7 @@
     }
 
     if (!options || options.log !== false) {
-      appendCliLog('$ ord proof verify ' + bundle.filePath + ' --json', cliOut);
+      appendCliLog('$ ' + (window.OrdCliBuilders ? window.OrdCliBuilders.buildProofVerifyCommand({ bundle: bundle, json: true }) : 'ord proof verify --trust-anchors .ord/signers ' + bundle.filePath + ' --json'), cliOut);
       if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') {
         window.OrdLiveAnnouncer.announceStatus(cliOut);
       }
@@ -2362,8 +2360,7 @@
     });
 
     document.getElementById('proof-detail-title').textContent = selected.bundleId;
-    document.getElementById('proof-detail-cmd').textContent =
-      'ord proof verify ' + selected.filePath + ' --json';
+    document.getElementById('proof-detail-cmd').textContent = window.OrdCliBuilders ? window.OrdCliBuilders.buildProofVerifyCommand({ bundle: selected, json: true }) : 'ord proof verify --trust-anchors .ord/signers ' + selected.filePath + ' --json';
     var verdictEl = document.getElementById('proof-detail-verdict');
     if (isDirty) {
       verdictEl.textContent = 'RE-VERIFY REQUIRED';
@@ -2864,9 +2861,7 @@
       sigVerdict = 'incomplete';
       sigStatusText = liveVer.badgeText + ' · MISSING_PARENT_OBJECT';
     }
-    var proofCliCmd = liveBundle
-      ? 'ord proof verify ' + liveBundle.filePath + ' --json'
-      : action.proof.cliCmd;
+    var proofCliCmd = liveBundle ? (window.OrdCliBuilders ? window.OrdCliBuilders.buildProofVerifyCommand({ bundle: liveBundle, json: true }) : 'ord proof verify --trust-anchors .ord/signers ' + liveBundle.filePath + ' --json') : action.proof.cliCmd;
 
     var setText = function (id, val) {
       var node = document.getElementById(id);
@@ -3699,7 +3694,7 @@
             ' (ML-DSA-87 + ECDSA P-384 + SHA-384 + ACW ' +
             file.proof.warrantScope +
             ').';
-          appendCliLog('$ ord proof verify .ord/proofs/' + bundleId + '.ocp', fallbackOut);
+          appendCliLog('$ ' + (window.OrdCliBuilders ? window.OrdCliBuilders.buildProofVerifyCommand({ path: '.ord/proofs/' + bundleId + '.ocp', warranted: true }) : 'ord proof verify --trust-anchors .ord/signers --evaluation-time 1766332330 .ord/proofs/' + bundleId + '.ocp'), fallbackOut);
           announceStatus(fallbackOut);
           state.resolverProofStatus[bundleId] = {
             verdict: 'accepted',
@@ -4085,7 +4080,7 @@
             state.actionLogDryRunOpen = !state.actionLogDryRunOpen;
             renderActionLog();
             if (undoCfg) {
-              appendCliLog('$ ord undo --run ' + undoCfg.runId + ' --dry-run', undoCfg.dryRunMessage);
+              appendCliLog('$ ' + (window.OrdCliBuilders ? window.OrdCliBuilders.buildUndoRunCommand({ runId: undoCfg.runId, dryRun: true }) : 'ord undo --run ' + undoCfg.runId + ' --dry-run'), undoCfg.dryRunMessage);
             }
             return;
           }
@@ -4108,7 +4103,7 @@
               ? feedbackEl.textContent.trim()
               : (undoCfgConfirm ? undoCfgConfirm.confirmMessage : 'Executed ord undo');
             announceStatus(msg);
-            appendCliLog('$ ord undo --run ' + (undoCfgConfirm ? undoCfgConfirm.runId : '8f2a'), msg);
+            appendCliLog('$ ' + (window.OrdCliBuilders ? window.OrdCliBuilders.buildUndoRunCommand({ runId: undoCfgConfirm ? undoCfgConfirm.runId : '8f2a', yes: true }) : 'ord undo --run ' + (undoCfgConfirm ? undoCfgConfirm.runId : '8f2a') + ' --yes'), msg);
             return;
           }
           var card = target.closest('.action-card');
@@ -4158,9 +4153,7 @@
           if (!action) return;
           var proofCtx = getProofContextForAction(action);
           var bundle = proofCtx ? proofCtx.bundle : null;
-          var cliCmd = bundle
-            ? 'ord proof verify ' + bundle.filePath + ' --json'
-            : action.proof.cliCmd;
+          var cliCmd = bundle ? (window.OrdCliBuilders ? window.OrdCliBuilders.buildProofVerifyCommand({ bundle: bundle, json: true }) : 'ord proof verify --trust-anchors .ord/signers ' + bundle.filePath + ' --json') : action.proof.cliCmd;
           var verification = bundle ? evaluateProofBundle(bundle) : null;
           if (bundle && verification) {
             state.proofVerifications[bundle.bundleId] = verification;

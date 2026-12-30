@@ -110,7 +110,7 @@
         <button type="button" class="cli-chip-btn" data-quick-cmd="ord status">ord status</button>
         <button type="button" class="cli-chip-btn" data-quick-cmd="ord log --author agent">ord log --author agent</button>
         <button type="button" class="cli-chip-btn" data-quick-cmd="ord undo --dry-run">ord undo --dry-run</button>
-        <button type="button" class="cli-chip-btn" data-quick-cmd="ord proof verify .ord/proofs/pcc_8f2a9c41.ocp">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp</button>
+        <button type="button" class="cli-chip-btn" data-quick-cmd="ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp">ord proof verify --trust-anchors .ord/signers .ord/proofs/pcc_8f2a9c41.ocp</button>
       </div>
       <div class="cli-drawer-body" id="cli-log-entries" tabindex="0" role="region" aria-label="ord CLI command log output"></div>
       <form class="cli-command-form" id="cli-command-form" autocomplete="off">
@@ -162,9 +162,9 @@
                   <button class="ord-verb-btn is-active" data-ord-cmd="ord status" aria-pressed="true" type="button">ord status</button>
                   <button class="ord-verb-btn" data-ord-cmd="ord diff" aria-pressed="false" type="button">ord diff</button>
                   <button class="ord-verb-btn" data-ord-cmd="ord save" aria-pressed="false" type="button">ord save</button>
-                  <button class="ord-verb-btn" data-ord-cmd="ord undo --run 8f2a" aria-pressed="false" type="button">ord undo --run 8f2a</button>
+                  <button class="ord-verb-btn" data-ord-cmd="ord undo --run 8f2a --yes" aria-pressed="false" type="button">ord undo --run 8f2a --yes</button>
                   <button class="ord-verb-btn" data-ord-cmd="ord log" aria-pressed="false" type="button">ord log</button>
-                  <button class="ord-verb-btn" data-ord-cmd="ord proof verify" aria-pressed="false" type="button">ord proof verify</button>
+                  <button class="ord-verb-btn" data-ord-cmd="ord proof verify --trust-anchors .ord/signers bundle.ocp" title="ord proof verify --trust-anchors .ord/signers bundle.ocp" aria-pressed="false" type="button">verify proof</button>
                 </div>
                 <span class="active-file-label" id="active-file-label">src/auth/token.rs</span>
               </div>
@@ -314,7 +314,7 @@
                 <button type="button" class="btn btn-sm" id="collapse-proof-rail-btn" aria-controls="resolver-proof-rail" aria-expanded="true" title="Hide Proof Rail">Collapse</button>
               </div>
               <div class="proof-cmd-strip">
-                <span class="code-chip" id="resolver-proof-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp</span>
+                <span class="code-chip" id="resolver-proof-cmd">ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp</span>
                 <div class="proof-rail-actions">
                   <button type="button" class="btn btn-sm" id="resolver-reverify-proof-btn">Re-verify Offline</button>
                   <button type="button" class="btn btn-sm" id="resolver-open-proofs-btn">Open in Offline Proofs</button>
@@ -529,7 +529,7 @@
               <div class="card-header">
                 <div class="file-header-left">
                   <h2 class="panel-heading" id="proof-detail-title">pcc_8f2a9c41</h2>
-                  <span class="code-chip" id="proof-detail-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json</span>
+                  <span class="code-chip" id="proof-detail-cmd">ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp --json</span>
                 </div>
                 <span class="badge badge-accent badge-mono" id="proof-detail-verdict">ACCEPTED (EXIT 0)</span>
               </div>
@@ -576,7 +576,7 @@
               <div class="card-section">
                 <div class="diagnostic-banner" id="proof-diagnostic-banner">
                   <span class="mono">diagnosticOnly: true</span>
-                  <span>Unverified until <code class="mono">ord proof verify</code> runs</span>
+                  <span>Unverified until <code class="mono">ord proof verify --trust-anchors .ord/signers bundle.ocp</code> runs</span>
                 </div>
                 <div class="json-viewer" id="proof-json-viewer" role="region" aria-label="Diagnostic JSON projection" tabindex="0"></div>
               </div>
@@ -704,7 +704,7 @@
                       </button>
                     </div>
                     <div class="undo-feedback is-hidden" id="undo-feedback">
-                      OK: Executed ord undo --run 8f2a (2 files restored, #4092 preserved)
+                      OK: Executed ord undo --run 8f2a --yes (2 files restored, #4092 preserved)
                     </div>
                   </div>
                 </div>
@@ -823,11 +823,11 @@
                   <div>
                     <h3 class="proof-title" id="proof-title">Cryptographic Receipt (#4091)</h3>
                     <p class="proof-desc">
-                      Verified locally with zero network calls using <code>ord proof verify</code>.
+                      Verified locally with zero network calls using <code>ord proof verify --trust-anchors .ord/signers bundle.ocp</code>.
                     </p>
                   </div>
                   <button class="btn-outline" id="reverify-proof-btn" type="button">
-                    Run ord proof verify
+                    Run ord proof verify --trust-anchors .ord/signers bundle.ocp
                   </button>
                 </div>
 
@@ -846,7 +846,7 @@
                   </div>
                   <div class="checklist-row">
                     <dt>Verification Command</dt>
-                    <dd id="proof-cli-cmd">ord proof verify .ord/proofs/4091.ocp --json</dd>
+                    <dd id="proof-cli-cmd">ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/4091.ocp --json</dd>
                   </div>
                   <div class="checklist-row">
                     <dt>Root Hash</dt>
@@ -1307,7 +1307,7 @@
       </div>
     </footer>
   </div>
-  <script src="./live-announcer.js"></script><script src="./focus-manager.js"></script><script src="./aria-state.js"></script>
+  <script src="./ord-cli-builders.js"></script><script src="./live-announcer.js"></script><script src="./focus-manager.js"></script><script src="./aria-state.js"></script>
   <script src="./keyboard-widgets.js"></script>
   <script src="./home-fixtures.js"></script>
   <script src="./hunk-selection.js"></script><script src="./repo-doctor.js"></script><script src="./workbench-branches-history.js"></script><script src="./workbench-controls-cmds.js"></script><script src="./workbench-controls.js"></script>

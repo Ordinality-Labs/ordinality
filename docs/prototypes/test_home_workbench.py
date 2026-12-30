@@ -290,8 +290,8 @@ def verify_dag_zoom_resize_and_keyboard_scroll(
     page.locator("#timeline-scrubber").dispatch_event("input")
     assert_selected_node_visible_in_container("scrub to #4092")
 
-    # Running ord undo --run 8f2a from #4092 scrolls back to parent #4091 and keeps it visible
-    page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']").click()
+    # Running ord undo --run 8f2a --yes from #4092 scrolls back to parent #4091 and keeps it visible
+    page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a --yes']").click()
     assert page.locator("#wc-head-label").text_content() == "HEAD: #4091"
     assert_selected_node_visible_in_container("ord undo --run 8f2a (#4091)")
 
@@ -514,7 +514,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert "o #4090 .git Sync" in log_out
             wait_for_live_text(page, "#ord-live-status", "ord log exited 0")
 
-            page.locator(".ord-verb-btn[data-ord-cmd='ord proof verify']").click()
+            page.locator(".ord-verb-btn[data-ord-cmd='ord proof verify --trust-anchors .ord/signers bundle.ocp']").click()
             proof_out = page.locator("#command-output-pre").text_content() or ""
             assert "Proof OK (offline)" in proof_out
             assert "ML-DSA-87 + ECDSA P-384" in proof_out
@@ -586,7 +586,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             # 5c. Target-aware ord undo --run 8f2a from #4092 reverts #4092 and moves HEAD to #4091 (leaving #4091 active)
             page.locator(".dag-node[data-id='#4092']").click()
             assert page.locator("#wc-head-label").text_content() == "HEAD: #4092"
-            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']").click()
+            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a --yes']").click()
             undo_4092_out = page.locator("#command-output-pre").text_content() or ""
             assert "Reverted Human Checkpoint (#4092)" in undo_4092_out
             assert "#4091" in undo_4092_out
@@ -604,16 +604,16 @@ def run_verification(screenshots_dir: Path | None) -> None:
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / "home-workbench-after-undo.png"), full_page=False)
 
-            # Attempting ord undo --run 8f2a on already-reverted #4092 returns exit 1
+            # Attempting ord undo --run 8f2a --yes on already-reverted #4092 returns exit 1
             page.locator(".dag-node[data-id='#4092']").click()
-            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']").click()
+            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a --yes']").click()
             assert page.locator("#cmd-status-code").text_content() == "exit 1"
             assert "already reverted" in (page.locator("#command-output-pre").text_content() or "")
             wait_for_live_text(page, "#ord-live-alert", "already reverted")
 
-            # Attempting ord undo --run 8f2a on root revision #4089 returns exit 1
+            # Attempting ord undo --run 8f2a --yes on root revision #4089 returns exit 1
             page.locator(".dag-node[data-id='#4089']").click()
-            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']").click()
+            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a --yes']").click()
             assert page.locator("#cmd-status-code").text_content() == "exit 1"
             assert "root revision #4089" in (page.locator("#command-output-pre").text_content() or "")
             wait_for_live_text(page, "#ord-live-alert", "root revision #4089")
@@ -730,7 +730,7 @@ def verify_reverted_contrast_and_dag_markers(
     }"""
 
     for route, diff_selector, undo_selector, shot_prefix in (
-        ("index.html#working-copy", "#view-working-copy .diff-lines.is-reverted", "#view-working-copy .ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']", "working-copy"),
+        ("index.html#working-copy", "#view-working-copy .diff-lines.is-reverted", "#view-working-copy .ord-verb-btn[data-ord-cmd='ord undo --run 8f2a --yes']", "working-copy"),
     ):
         ctx = browser.new_context(viewport={"width": 1280, "height": 800})
         page = ctx.new_page()
