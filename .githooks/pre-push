@@ -302,6 +302,17 @@ run_ord_tui_checks() {
     fi
 }
 
+has_pushed_scripts_python_files() {
+    printf '%s\n' "$pushed_changed_files" | (
+        while IFS= read -r _path; do
+            case "$_path" in
+                scripts/*.py) exit 0 ;;
+            esac
+        done
+        exit 1
+    )
+}
+
 has_pushed_vscode_extension_files() {
     case "
 ${pushed_changed_files}
@@ -383,6 +394,7 @@ fail_open_all() {
     needs_action_pins=true
     needs_automation=true
     needs_m8_lab=true
+    needs_python_imports=true
     needs_docs_static=true
     needs_binary_replay=true
     needs_sentry_sidecar=true
@@ -574,6 +586,7 @@ needs_deps=false
 needs_action_pins=false
 needs_automation=false
 needs_m8_lab=false
+needs_python_imports=false
 needs_docs_static=false
 needs_binary_replay=false
 needs_sentry_sidecar=false
@@ -711,6 +724,10 @@ if [ "$saw_line" = "false" ]; then
     has_non_delete_push=true
     has_new_commits=true
     privacy_fail_open=true
+fi
+
+if [ "$needs_python_imports" = "false" ] && has_pushed_scripts_python_files; then
+    needs_python_imports=true
 fi
 
 export PYTHONDONTWRITEBYTECODE=1
@@ -1143,6 +1160,7 @@ pid_prototype_audit=""
 pid_action_pins=""
 pid_automation=""
 pid_m8_lab=""
+pid_python_imports=""
 py_bg_pids=""
 pid_pulumi=""
 pid_sentry_sidecar=""
@@ -1238,13 +1256,18 @@ if [ "$has_new_commits" = "true" ] || [ "$privacy_fail_open" = "true" ]; then
         pid_m8_lab="$bg_step_pid"
         py_bg_pids="$py_bg_pids $pid_m8_lab"
     fi
+    if [ "$needs_python_imports" = "true" ]; then
+        start_bg_step "$pre_push_tmp/python_imports" without_hook_git_environment "$python_bin" scripts/check-python-imports.py
+        pid_python_imports="$bg_step_pid"
+        py_bg_pids="$py_bg_pids $pid_python_imports"
+    fi
 elif [ "$has_non_delete_push" = "true" ]; then
     printf '==> [pre-push] no new commits or file changes in pushed refs; skipping checks\n'
     exit 0
 fi
 
-if [ "${ORD_FULL_PREPUSH:-0}" != "1" ] && [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_docs_static" = "false" ] && [ "$needs_binary_replay" = "false" ] && [ "$needs_sentry_sidecar" = "false" ] && [ "$needs_ord_tui" = "false" ] && [ "$needs_vscode_extension" = "false" ] && [ "$needs_pulumi" = "false" ] && [ "$needs_site" = "false" ]; then
-    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, docs, binary replay, Sentry sidecar, ord-tui, VS Code extension, Pulumi, or site files changed; skipping remaining checks\n'
+if [ "${ORD_FULL_PREPUSH:-0}" != "1" ] && [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_python_imports" = "false" ] && [ "$needs_docs_static" = "false" ] && [ "$needs_binary_replay" = "false" ] && [ "$needs_sentry_sidecar" = "false" ] && [ "$needs_ord_tui" = "false" ] && [ "$needs_vscode_extension" = "false" ] && [ "$needs_pulumi" = "false" ] && [ "$needs_site" = "false" ]; then
+    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, scripts Python, docs, binary replay, Sentry sidecar, ord-tui, VS Code extension, Pulumi, or site files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -1272,6 +1295,7 @@ wait_and_flush_py_bg_pids() {
     rc_action_pins=0; [ -n "$pid_action_pins" ] && { wait "$pid_action_pins" || rc_action_pins=$?; }
     rc_automation=0; [ -n "$pid_automation" ] && { wait "$pid_automation" || rc_automation=$?; }
     rc_m8_lab=0; [ -n "$pid_m8_lab" ] && { wait "$pid_m8_lab" || rc_m8_lab=$?; }
+    rc_python_imports=0; [ -n "$pid_python_imports" ] && { wait "$pid_python_imports" || rc_python_imports=$?; }
     py_bg_pids=""
     pre_push_bg_pids="$visual_bg_pids"
 
@@ -1282,6 +1306,7 @@ wait_and_flush_py_bg_pids() {
     flush_py_bg_step "$pid_action_pins" "GitHub Actions SHA pinning" "$pre_push_tmp/action_pins" "$rc_action_pins"
     flush_py_bg_step "$pid_automation" "automation unit tests" "$pre_push_tmp/automation" "$rc_automation"
     flush_py_bg_step "$pid_m8_lab" "M8 lab unit tests" "$pre_push_tmp/m8_lab" "$rc_m8_lab"
+    flush_py_bg_step "$pid_python_imports" "python import hygiene check" "$pre_push_tmp/python_imports" "$rc_python_imports"
     return "$py_batch_rc"
 }
 
