@@ -1,14 +1,5 @@
-//! M7 hosted transport substrate.
-//!
-//! The crate deliberately uses a small synchronous socket protocol.  The wire
-//! records are length-prefixed, bounded, canonical and independent of HTTP so
-//! the same authenticated exchange can be used by the client and operator
-//! processes.  A service adapter can sit behind [`ServiceListener`] without
-//! taking a dependency on a database or on a runtime.
-//!
-//! This is the frame, challenge, chunk, deadline and cancellation substrate
-//! for qualification. It is not the TLS 1.3 HTTPS reference transport in the
-//! M7 design and must not be presented as a production encrypted endpoint.
+//! M7 hosted transport substrate: length-prefixed, bounded, canonical synchronous socket protocol
+//! (not the TLS 1.3 HTTPS reference transport; must not be presented as a production encrypted endpoint).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -162,15 +153,16 @@ impl ClientPoolConfig {
     }
 }
 
-/// A pooled connection entry paired with its creation and last-used timestamps.
-#[allow(missing_docs)]
+/// A pooled client connection together with its creation and last-use timestamps.
 pub struct PooledEntry<T> {
+    /// Underlying pooled connection.
     pub conn: T,
-    pub created_at: Instant,
-    pub last_used: Instant,
+    pub(crate) created_at: Instant,
+    pub(crate) last_used: Instant,
 }
-#[allow(missing_docs)]
+
 impl<T> PooledEntry<T> {
+    /// Wraps a newly established connection with `now` as both creation and last-use time.
     pub fn new(conn: T, now: Instant) -> Self {
         Self {
             conn,
@@ -178,16 +170,19 @@ impl<T> PooledEntry<T> {
             last_used: now,
         }
     }
+
     fn is_expired(&self, config: ClientPoolConfig, now: Instant) -> bool {
         now.saturating_duration_since(self.last_used) >= config.idle_ttl
             || now.saturating_duration_since(self.created_at) >= config.max_age
     }
 }
-/// Bounded LIFO pool of idle client connections enforcing idle TTL and max-age limits.
+
+/// Bounded LIFO idle connection pool with idle TTL and max-age eviction.
 pub struct ConnectionPool<T> {
     config: ClientPoolConfig,
     idle: VecDeque<PooledEntry<T>>,
 }
+
 impl<T> fmt::Debug for ConnectionPool<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConnectionPool")
@@ -196,8 +191,9 @@ impl<T> fmt::Debug for ConnectionPool<T> {
             .finish()
     }
 }
-#[allow(missing_docs)]
+
 impl<T> ConnectionPool<T> {
+    /// Creates a new bounded idle connection pool using `config`.
     pub fn new(config: ClientPoolConfig) -> Self {
         Self {
             config,
@@ -210,6 +206,7 @@ impl<T> ConnectionPool<T> {
         self.idle.retain(|entry| !entry.is_expired(config, now));
     }
 
+    /// Checks out the most recently used non-expired connection, if any.
     pub fn checkout(&mut self, now: Instant) -> Option<PooledEntry<T>> {
         if self.config.max_idle == 0 {
             self.idle.clear();
@@ -220,6 +217,7 @@ impl<T> ConnectionPool<T> {
         self.idle.pop_back()
     }
 
+    /// Returns a reusable connection to the pool unless it has exceeded `max_age`.
     pub fn checkin(&mut self, mut entry: PooledEntry<T>, now: Instant) {
         if self.config.max_idle == 0 {
             return;

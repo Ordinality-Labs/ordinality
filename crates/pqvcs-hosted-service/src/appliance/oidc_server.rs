@@ -1,31 +1,29 @@
-//! TLS 1.3 HTTPS OIDC token-exchange server backed by a nonblocking accept loop
-//! and a bounded standard-library worker thread pool.
+//! TLS 1.3 HTTPS OIDC token-exchange server backed by an OS-multiplexed idle
+//! keep-alive reactor and a bounded standard-library worker thread pool.
 
-#[cfg(test)]
 use std::io::Write;
-use std::net::{SocketAddr, TcpListener};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-#[cfg(not(unix))]
-use pqvcs_hosted_net::ParkedSession;
 use pqvcs_hosted_net::{
     serve_accept_loop_with_reactor, CancellationToken, KeepAliveConfig, WorkItem, WorkerOutcome,
     DEFAULT_SERVER_MAX_IDLE_CONNECTIONS,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::WebPkiClientVerifier;
-use rustls::{RootCertStore, ServerConfig};
+use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{json, Value};
 
 use super::admin_api::{handle_admin_request, AdminAuthConfig, HttpRequestContext, HttpResponse};
-use super::http_keepalive::{
-    drive_http_session_with, establish_http_tls_session, read_http_request,
-    request_wants_keep_alive, write_http_json, write_http_response_with_keep_alive,
-    write_http_text, HttpStepOutcome, ParkedHttpSession, ReadHttpRequestResult,
+#[cfg(not(unix))]
+use super::http_keepalive::configure_http_socket;
+use super::http_keepalive::{drive_http_session, establish_http_tls_session, HttpTlsSession};
+use super::http_safety::{
+    format_validated_http_head, write_response_bytes, INVALID_RESPONSE_HEADER_BODY,
 };
 use super::iam::{exchange_oidc_token, exchange_saml_assertion, load_iam_state};
 use super::jwks_cache::with_allowed_private_jwks_hosts;
@@ -38,13 +36,13 @@ use super::scim_api::{handle_scim_request, percent_decode};
 use super::siem_forwarder::{SiemForwarderHandle, SiemPushConfig, SiemPushForwarder};
 
 /// Default bounded HTTP request size limit (64 KiB) for OIDC and admin routes.
-const MAX_HTTP_REQUEST_BYTES: usize = 64 * 1024;
+pub(super) const MAX_HTTP_REQUEST_BYTES: usize = 64 * 1024;
 /// Extended bounded HTTP request size limit (512 KiB) for signed SAML 2.0 POST
 /// assertions (`/v1/saml/acs`) and SCIM 2.0 directory payloads (`/scim/v2/*`).
-const MAX_SAML_OR_SCIM_HTTP_REQUEST_BYTES: usize = 512 * 1024;
-const CONNECTION_IO_TIMEOUT: Duration = Duration::from_secs(10);
-const READ_POLL_INTERVAL: Duration = Duration::from_millis(200);
-const STOP_POLL_INTERVAL: Duration = Duration::from_millis(5);
+pub(super) const MAX_SAML_OR_SCIM_HTTP_REQUEST_BYTES: usize = 512 * 1024;
+pub(super) const CONNECTION_IO_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const READ_POLL_INTERVAL: Duration = Duration::from_millis(200);
+const STOP_BRIDGE_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const MIN_OIDC_WORKERS: usize = 4;
 const MAX_OIDC_WORKERS: usize = 8;
 const MIN_OIDC_QUEUE_CAPACITY: usize = 16;
@@ -245,14 +243,16 @@ impl OidcExchangeServer {
         self
     }
 
-    /// Configures HTTP/1.1 persistent keep-alive bounds.
+    /// Overrides the HTTP/1.1 keep-alive bounds (`idle_timeout`, `max_requests`,
+    /// `max_lifetime`) enforced on persistent TLS 1.3 connections.
     #[must_use]
     pub fn with_keep_alive(mut self, keep_alive: KeepAliveConfig) -> Self {
         self.keep_alive = keep_alive;
         self
     }
 
-    /// Configures the maximum number of idle keep-alive TLS sessions parked in the reactor.
+    /// Overrides the maximum number of idle keep-alive TLS sessions parked in
+    /// the reactor.
     #[must_use]
     pub fn with_max_idle_connections(mut self, max_idle_connections: usize) -> Self {
         self.max_idle_connections = max_idle_connections;
@@ -292,10 +292,9 @@ impl OidcExchangeServer {
         })
     }
 
-    /// Runs the nonblocking accept loop backed by a bounded queue, idle
-    /// keep-alive reactor, and fixed worker thread pool until `stop` becomes
-    /// `true`, returning a startup error if configured SIEM push settings fail
-    /// to initialize.
+    /// Runs the reactor-backed accept loop with a bounded queue and fixed
+    /// worker thread pool until `stop` becomes `true`, returning a startup
+    /// error if configured SIEM push settings fail to initialize.
     pub fn try_serve_loop(mut self, stop: &AtomicBool) -> Result<(), String> {
         let siem_handle = match self.siem_push.take() {
             Some(cfg) => Some(SiemPushForwarder::spawn(cfg)?),
@@ -303,28 +302,26 @@ impl OidcExchangeServer {
         };
         let cancel = CancellationToken::new();
         if stop.load(Ordering::SeqCst) {
-            cancel.cancel();
+            if let Some(handle) = siem_handle {
+                handle.shutdown();
+            }
+            return Ok(());
         }
-        let finished = AtomicBool::new(false);
+        let done = AtomicBool::new(false);
         thread::scope(|scope| {
             let cancel_watcher = cancel.clone();
-            let finished_ref = &finished;
-            let watcher = thread::Builder::new()
-                .name("oidc-stop-watcher".to_owned())
-                .spawn_scoped(scope, move || {
-                    while !finished_ref.load(Ordering::Acquire) {
-                        if stop.load(Ordering::SeqCst) {
-                            cancel_watcher.cancel();
-                            break;
-                        }
-                        thread::sleep(STOP_POLL_INTERVAL);
+            let done_ref = &done;
+            let _watcher = scope.spawn(move || {
+                while !done_ref.load(Ordering::Acquire) {
+                    if stop.load(Ordering::SeqCst) {
+                        cancel_watcher.cancel();
+                        break;
                     }
-                });
+                    thread::sleep(STOP_BRIDGE_POLL_INTERVAL);
+                }
+            });
             self.serve_loop_with_siem(siem_handle, &cancel);
-            finished.store(true, Ordering::Release);
-            if let Ok(handle) = watcher {
-                let _ = handle.join();
-            }
+            done.store(true, Ordering::Release);
         });
         Ok(())
     }
@@ -336,8 +333,6 @@ impl OidcExchangeServer {
     ) {
         let worker_count = self.worker_count.max(1);
         let queue_capacity = self.queue_capacity.max(1);
-        let max_idle_connections = self.max_idle_connections;
-        let keep_alive = self.keep_alive;
         let tls_config = self.tls_config;
         let auth_config = self.auth_config;
         let allowed_private_jwks_hosts = self.allowed_private_jwks_hosts;
@@ -351,8 +346,10 @@ impl OidcExchangeServer {
             self.siem_max_lag_bytes,
             self.readyz_cache_ttl,
         ));
-        let accepted_connections = self.accepted_connections;
-        let tls_handshakes = self.tls_handshakes;
+        let keep_alive = self.keep_alive;
+        let max_idle_connections = self.max_idle_connections;
+        let accepted_connections = Arc::clone(&self.accepted_connections);
+        let tls_handshakes = Arc::clone(&self.tls_handshakes);
 
         let _ = serve_accept_loop_with_reactor(
             &self.listener,
@@ -360,7 +357,7 @@ impl OidcExchangeServer {
             worker_count,
             queue_capacity,
             max_idle_connections,
-            move |work: WorkItem<ParkedHttpSession>, worker_cancel| {
+            move |work: WorkItem<HttpTlsSession>, worker_cancel| {
                 with_allowed_private_jwks_hosts(&allowed_private_jwks_hosts, || match work {
                     WorkItem::New(stream) => {
                         accepted_connections.fetch_add(1, Ordering::SeqCst);
@@ -368,19 +365,16 @@ impl OidcExchangeServer {
                             stream,
                             &tls_config,
                             keep_alive,
-                            READ_POLL_INTERVAL,
-                            CONNECTION_IO_TIMEOUT,
                             worker_cancel,
+                            &tls_handshakes,
                         ) else {
                             return WorkerOutcome::Done;
                         };
-                        tls_handshakes.fetch_add(1, Ordering::SeqCst);
                         drive_http_session(
                             session,
                             None,
-                            max_idle_connections,
                             &auth_config,
-                            &appliance_dir,
+                            appliance_dir.as_path(),
                             &http_metrics,
                             siem_metrics.as_deref(),
                             &readiness,
@@ -389,22 +383,15 @@ impl OidcExchangeServer {
                     }
                     WorkItem::Parked { session, deadline } => {
                         #[cfg(not(unix))]
-                        if super::http_keepalive::configure_http_socket(
-                            session.tcp_stream(),
-                            READ_POLL_INTERVAL,
-                            CONNECTION_IO_TIMEOUT,
-                        )
-                        .is_err()
-                        {
-                            session.close_clean();
+                        if !configure_http_socket(session.stream.get_ref()) {
+                            pqvcs_hosted_net::ParkedSession::close_clean(session);
                             return WorkerOutcome::Done;
                         }
                         drive_http_session(
                             session,
                             Some(deadline),
-                            max_idle_connections,
                             &auth_config,
-                            &appliance_dir,
+                            appliance_dir.as_path(),
                             &http_metrics,
                             siem_metrics.as_deref(),
                             &readiness,
@@ -414,44 +401,10 @@ impl OidcExchangeServer {
                 })
             },
         );
-
         if let Some(handle) = siem_handle {
             handle.shutdown();
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn drive_http_session(
-    session: ParkedHttpSession,
-    current_deadline: Option<Instant>,
-    max_idle_connections: usize,
-    auth_config: &AdminAuthConfig,
-    appliance_dir: &Path,
-    http_metrics: &HttpMetrics,
-    siem_metrics: Option<&SiemMetrics>,
-    readiness: &ReadinessChecker,
-    cancel: &CancellationToken,
-) -> WorkerOutcome<ParkedHttpSession> {
-    drive_http_session_with(
-        session,
-        current_deadline,
-        max_idle_connections,
-        cancel,
-        |sess, deadline| {
-            handle_http_request_step(
-                sess,
-                deadline,
-                max_idle_connections,
-                auth_config,
-                appliance_dir,
-                http_metrics,
-                siem_metrics,
-                readiness,
-                cancel,
-            )
-        },
-    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -519,51 +472,37 @@ pub(super) fn parse_content_length(head: &str) -> Result<usize, RequestFramingEr
 }
 
 #[allow(clippy::too_many_arguments)]
-fn handle_http_request_step(
-    session: &mut ParkedHttpSession,
-    current_deadline: Option<Instant>,
-    max_idle_connections: usize,
+pub(super) fn dispatch_http_request(
+    stream: &mut StreamOwned<ServerConnection, TcpStream>,
+    head_str: &str,
+    body: &[u8],
+    keep_alive: bool,
     auth_config: &AdminAuthConfig,
     appliance_dir: &Path,
     http_metrics: &HttpMetrics,
     siem_metrics: Option<&SiemMetrics>,
     readiness: &ReadinessChecker,
-    cancel: &CancellationToken,
-) -> HttpStepOutcome {
-    let parsed = match read_http_request(
-        session,
-        current_deadline,
-        MAX_HTTP_REQUEST_BYTES,
-        MAX_SAML_OR_SCIM_HTTP_REQUEST_BYTES,
-        CONNECTION_IO_TIMEOUT,
-        cancel,
-    ) {
-        ReadHttpRequestResult::Request(req) => req,
-        ReadHttpRequestResult::WouldBlock => return HttpStepOutcome::WouldBlock,
-        ReadHttpRequestResult::Close => return HttpStepOutcome::Close,
-    };
-    let head_str = parsed.head.as_str();
-    let body = parsed.body.as_slice();
+) -> Result<(), String> {
     let request_line = head_str.lines().next().unwrap_or("");
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let raw_target = parts.next().unwrap_or("");
-    let http_version = parts.next().unwrap_or("");
     let (path, query) = match raw_target.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (raw_target, None),
     };
     let authorization = extract_header_value(head_str, "authorization");
-    let keep_alive = request_wants_keep_alive(http_version, head_str)
-        && session.can_keep_alive_after_current(Instant::now(), max_idle_connections, cancel);
-    let peer_leaf_der = session.peer_leaf_der.as_deref();
-    let stream = &mut session.stream;
+    let peer_leaf_der = stream
+        .conn
+        .peer_certificates()
+        .and_then(|certs| certs.first())
+        .map(|c| c.as_ref().to_vec());
 
-    let write_res = if path.starts_with("/v1/admin/") || path.starts_with("/scim/v2/") {
+    if path.starts_with("/v1/admin/") || path.starts_with("/scim/v2/") {
         let req = HttpRequestContext {
             appliance_dir,
             auth_config,
-            peer_leaf_der,
+            peer_leaf_der: peer_leaf_der.as_deref(),
             authorization_header: authorization,
             method,
             path,
@@ -576,148 +515,127 @@ fn handle_http_request_step(
             handle_scim_request(&req)
         };
         http_metrics.record(path, resp.status);
-        write_http_response_with_keep_alive(stream, &resp, keep_alive)
-    } else {
-        match (method, path) {
-            ("GET", "/healthz") => {
-                http_metrics.record(path, 200);
-                write_http_json(stream, 200, "OK", &json!({"status": "ok"}), keep_alive)
-            }
-            ("GET", "/readyz") => {
-                let (ready, body) = readiness.check();
-                let (status, reason) = if ready {
-                    (200, "OK")
-                } else {
-                    (503, "Service Unavailable")
-                };
-                http_metrics.record(path, status);
-                write_http_json(stream, status, reason, &body, keep_alive)
-            }
-            ("GET", "/metrics") => {
-                http_metrics.record(path, 200);
-                let body = render_prometheus_metrics(http_metrics, siem_metrics);
-                write_http_text(
-                    stream,
-                    200,
-                    "OK",
-                    "text/plain; version=0.0.4; charset=utf-8",
-                    &body,
-                    keep_alive,
-                )
-            }
-            ("POST", "/v1/oidc/exchange") => {
-                let parsed: Value = match serde_json::from_slice(body) {
-                    Ok(v) => v,
-                    Err(err) => {
-                        http_metrics.record(path, 400);
-                        return if write_http_json(
-                            stream,
-                            400,
-                            "Bad Request",
-                            &json!({"error": format!("invalid JSON body: {err}")}),
-                            keep_alive,
-                        )
-                        .is_ok()
-                            && keep_alive
-                        {
-                            HttpStepOutcome::KeepAlive
-                        } else {
-                            HttpStepOutcome::Close
-                        };
-                    }
-                };
-                let Some(id_token) = parsed.get("id_token").and_then(Value::as_str) else {
+        return write_http_response(stream, &resp, keep_alive);
+    }
+
+    match (method, path) {
+        ("GET", "/healthz") => {
+            http_metrics.record(path, 200);
+            write_http_json(stream, 200, "OK", &json!({"status": "ok"}), keep_alive)
+        }
+        ("GET", "/readyz") => {
+            let (ready, body) = readiness.check();
+            let (status, reason) = if ready {
+                (200, "OK")
+            } else {
+                (503, "Service Unavailable")
+            };
+            http_metrics.record(path, status);
+            write_http_json(stream, status, reason, &body, keep_alive)
+        }
+        ("GET", "/metrics") => {
+            http_metrics.record(path, 200);
+            let body = render_prometheus_metrics(http_metrics, siem_metrics);
+            write_http_text(
+                stream,
+                200,
+                "OK",
+                "text/plain; version=0.0.4; charset=utf-8",
+                &body,
+                keep_alive,
+            )
+        }
+        ("POST", "/v1/oidc/exchange") => {
+            let parsed: Value = match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(err) => {
                     http_metrics.record(path, 400);
-                    return if write_http_json(
+                    return write_http_json(
                         stream,
                         400,
                         "Bad Request",
-                        &json!({"error": "missing id_token"}),
+                        &json!({"error": format!("invalid JSON body: {err}")}),
+                        keep_alive,
+                    );
+                }
+            };
+            let Some(id_token) = parsed.get("id_token").and_then(Value::as_str) else {
+                http_metrics.record(path, 400);
+                return write_http_json(
+                    stream,
+                    400,
+                    "Bad Request",
+                    &json!({"error": "missing id_token"}),
+                    keep_alive,
+                );
+            };
+            let repo_id = parsed
+                .get("repository_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            match exchange_oidc_token(appliance_dir, id_token, repo_id, now_ms) {
+                Ok(result) => {
+                    http_metrics.record(path, 200);
+                    write_http_json(
+                        stream,
+                        200,
+                        "OK",
+                        &json!({
+                            "schema": "pqvcs/oidc-exchange-response/v1",
+                            "identity": result.peer_identity,
+                            "subject": result.subject,
+                            "expires_at_ms": result.expires_at_ms,
+                            "leaf_digest_hex": result.leaf_digest_hex,
+                            "grants": result.grants,
+                            "repository_ids": result.repository_ids,
+                            "credentials_conf": result.credentials_conf,
+                        }),
                         keep_alive,
                     )
-                    .is_ok()
-                        && keep_alive
-                    {
-                        HttpStepOutcome::KeepAlive
-                    } else {
-                        HttpStepOutcome::Close
-                    };
-                };
-                let repo_id = parsed
-                    .get("repository_id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty());
-                let now_ms = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
-                match exchange_oidc_token(appliance_dir, id_token, repo_id, now_ms) {
-                    Ok(result) => {
-                        http_metrics.record(path, 200);
-                        write_http_json(
-                            stream,
-                            200,
-                            "OK",
-                            &json!({
-                                "schema": "pqvcs/oidc-exchange-response/v1",
-                                "identity": result.peer_identity,
-                                "subject": result.subject,
-                                "expires_at_ms": result.expires_at_ms,
-                                "leaf_digest_hex": result.leaf_digest_hex,
-                                "grants": result.grants,
-                                "repository_ids": result.repository_ids,
-                                "credentials_conf": result.credentials_conf,
-                            }),
-                            keep_alive,
-                        )
-                    }
-                    Err(err) => {
-                        eprintln!("oidc-exchange error: {err}");
-                        let (code, reason, client_error) =
-                            sanitize_auth_exchange_error("OIDC", &err);
-                        http_metrics.record(path, code);
-                        write_http_json(
-                            stream,
-                            code,
-                            reason,
-                            &json!({"error": client_error}),
-                            keep_alive,
-                        )
-                    }
+                }
+                Err(err) => {
+                    eprintln!("oidc-exchange error: {err}");
+                    let (code, reason, client_error) = sanitize_auth_exchange_error("OIDC", &err);
+                    http_metrics.record(path, code);
+                    write_http_json(
+                        stream,
+                        code,
+                        reason,
+                        &json!({"error": client_error}),
+                        keep_alive,
+                    )
                 }
             }
-            ("GET", "/v1/saml/metadata") => {
-                let resp = handle_saml_metadata(appliance_dir);
-                http_metrics.record(path, resp.status);
-                write_http_response_with_keep_alive(stream, &resp, keep_alive)
-            }
-            ("GET", "/v1/saml/login") => {
-                let resp = handle_saml_login(appliance_dir, query);
-                http_metrics.record(path, resp.status);
-                write_http_response_with_keep_alive(stream, &resp, keep_alive)
-            }
-            ("POST", "/v1/saml/acs") => {
-                let resp = handle_saml_acs(appliance_dir, body);
-                http_metrics.record(path, resp.status);
-                write_http_response_with_keep_alive(stream, &resp, keep_alive)
-            }
-            _ => {
-                http_metrics.record(path, 404);
-                write_http_json(
-                    stream,
-                    404,
-                    "Not Found",
-                    &json!({"error": "not found"}),
-                    keep_alive,
-                )
-            }
         }
-    };
-
-    if write_res.is_ok() && keep_alive {
-        HttpStepOutcome::KeepAlive
-    } else {
-        HttpStepOutcome::Close
+        ("GET", "/v1/saml/metadata") => {
+            let resp = handle_saml_metadata(appliance_dir);
+            http_metrics.record(path, resp.status);
+            write_http_response(stream, &resp, keep_alive)
+        }
+        ("GET", "/v1/saml/login") => {
+            let resp = handle_saml_login(appliance_dir, query);
+            http_metrics.record(path, resp.status);
+            write_http_response(stream, &resp, keep_alive)
+        }
+        ("POST", "/v1/saml/acs") => {
+            let resp = handle_saml_acs(appliance_dir, body);
+            http_metrics.record(path, resp.status);
+            write_http_response(stream, &resp, keep_alive)
+        }
+        _ => {
+            http_metrics.record(path, 404);
+            write_http_json(
+                stream,
+                404,
+                "Not Found",
+                &json!({"error": "not found"}),
+                keep_alive,
+            )
+        }
     }
 }
 
@@ -877,6 +795,10 @@ fn extract_saml_acs_params(body: &[u8]) -> Result<(String, Option<String>), Stri
     Ok((saml_resp, repo_id))
 }
 
+pub(super) fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
 fn extract_header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     head.lines().skip(1).find_map(|line| {
         let (k, v) = line.split_once(':')?;
@@ -888,10 +810,66 @@ fn extract_header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
-#[cfg(test)]
 pub(super) fn write_http_response<S: Write>(
     stream: &mut S,
     resp: &HttpResponse,
+    keep_alive: bool,
 ) -> Result<(), String> {
-    write_http_response_with_keep_alive(stream, resp, false)
+    let head = match format_validated_http_head(resp, keep_alive) {
+        Ok(head) => head,
+        Err(err) => {
+            let _ = write_http_text(
+                stream,
+                500,
+                "Internal Server Error",
+                "application/json",
+                INVALID_RESPONSE_HEADER_BODY,
+                false,
+            );
+            return Err(err);
+        }
+    };
+    write_response_bytes(stream, head.as_bytes(), &resp.body)
+}
+
+fn write_http_text<S: Write>(
+    stream: &mut S,
+    status: u16,
+    reason: &str,
+    content_type: &str,
+    body: &str,
+    keep_alive: bool,
+) -> Result<(), String> {
+    let payload = body.as_bytes();
+    let connection = if keep_alive { "keep-alive" } else { "close" };
+    let resp = format!(
+        "HTTP/1.1 {status} {reason}\r\n\
+         Content-Type: {content_type}\r\n\
+         Content-Length: {}\r\n\
+         Connection: {connection}\r\n\r\n",
+        payload.len()
+    );
+    stream
+        .write_all(resp.as_bytes())
+        .and_then(|()| stream.write_all(payload))
+        .and_then(|()| stream.flush())
+        .map_err(|err| format!("write HTTP text response: {err}"))
+}
+
+pub(super) fn write_http_json<S: Write>(
+    stream: &mut S,
+    status: u16,
+    reason: &str,
+    body: &Value,
+    keep_alive: bool,
+) -> Result<(), String> {
+    let payload = serde_json::to_string(body).map_err(|err| format!("encode JSON: {err}"))?;
+    write_http_text(
+        stream,
+        status,
+        reason,
+        "application/json",
+        &payload,
+        keep_alive,
+    )
 }

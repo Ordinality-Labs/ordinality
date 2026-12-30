@@ -2,18 +2,28 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::net::{SocketAddr, ToSocketAddrs};
-use std::time::Duration;
+#[cfg(test)]
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+#[cfg(test)]
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use pqvcs_hosted_net::tls::{PeerPin, TlsClient, TlsIdentityMaterial, TlsTrust};
 use pqvcs_hosted_net::{
     AuthenticatedClient, CancellationToken, Deadline, HostedRequest, HostedResponse,
-    HostedTransport, PeerCredential, PeerRole, TransportError,
+    HostedTransport, PeerCredential, PeerRole, PooledEntry, TransportError,
 };
 use pqvcs_wire::hosted_enrollment::{LocalEnrollmentPin, TransferKind};
+#[cfg(test)]
+use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::pki_types::ServerName;
+use rustls::{ClientConnection, StreamOwned};
 
-use crate::https_pool::{execute_pooled_https, load_cached_https_client_config, HttpsPoolKey};
+use crate::https_pool::{
+    checkin_https_stream, checkout_https_stream, execute_https_on_stream, finalize_https_response,
+    load_cached_https_client_config, HttpsExchangeError, HttpsPoolKey,
+};
 
 /// Exact schema identifier for local appliance transport profiles (`.ord/hosted-transport`).
 pub const TRANSPORT_PROFILE_SCHEMA: &str = "pqvcs/hosted-transport-profile/v1";
@@ -411,18 +421,8 @@ fn https_request(
     }
 
     let (host, port) = parse_host_port(authority)?;
-    let connect_target = format!("{host}:{port}");
-    let addresses = connect_target
-        .to_socket_addrs()
-        .map_err(|err| TransportError::Io(err.to_string()))?
-        .collect::<Vec<_>>();
-    let addr = addresses
-        .first()
-        .copied()
-        .ok_or_else(|| TransportError::Io("no address resolved".to_owned()))?;
-
     let ca_der = ca_cert_der.ok_or(TransportError::AuthenticationFailed)?;
-    let (ca_digest, tls_config) = load_cached_https_client_config(ca_der)?;
+    let (tls_config, ca_digest) = load_cached_https_client_config(ca_der)?;
 
     let sni_host = server_name_override.unwrap_or(host);
     let server_name = ServerName::try_from(sni_host.to_owned())
@@ -440,39 +440,91 @@ fn https_request(
     req_head.push_str("\r\n");
 
     let pool_key = HttpsPoolKey {
-        host: host.to_ascii_lowercase(),
+        host: host.to_owned(),
         port,
-        sni_host: sni_host.to_ascii_lowercase(),
+        sni_host: sni_host.to_owned(),
         ca_digest,
     };
-    let resp = execute_pooled_https(
-        pool_key,
-        addr,
-        &tls_config,
-        &server_name,
+    let start = Instant::now();
+
+    if let Some(mut pooled) = checkout_https_stream(&pool_key) {
+        match execute_https_on_stream(
+            &mut pooled.conn,
+            method,
+            req_head.as_bytes(),
+            req_body,
+            start,
+            timeout,
+            max_bytes,
+            true,
+        ) {
+            Ok((status_code, body, can_reuse)) => {
+                if can_reuse && !(300..400).contains(&status_code) && start.elapsed() < timeout {
+                    checkin_https_stream(pool_key, pooled);
+                }
+                return finalize_https_response(method, status_code, body);
+            }
+            Err(HttpsExchangeError::StalePooled(_)) => {
+                drop(pooled);
+            }
+            Err(HttpsExchangeError::Fatal(err)) => {
+                drop(pooled);
+                return Err(err);
+            }
+        }
+    }
+
+    let connect_target = format!("{host}:{port}");
+    let addresses = connect_target
+        .to_socket_addrs()
+        .map_err(|err| TransportError::Io(err.to_string()))?
+        .collect::<Vec<_>>();
+    let addr = addresses
+        .first()
+        .copied()
+        .ok_or_else(|| TransportError::Io("no address resolved".to_owned()))?;
+
+    let remaining = timeout.saturating_sub(start.elapsed());
+    if remaining.is_zero() {
+        return Err(TransportError::DeadlineExceeded);
+    }
+    let stream = TcpStream::connect_timeout(&addr, remaining)
+        .map_err(|err| TransportError::Io(err.to_string()))?;
+    let _ = stream.set_nodelay(true);
+    let remaining = timeout.saturating_sub(start.elapsed());
+    if remaining.is_zero() {
+        return Err(TransportError::DeadlineExceeded);
+    }
+    stream
+        .set_read_timeout(Some(remaining))
+        .map_err(|err| TransportError::Io(err.to_string()))?;
+    stream
+        .set_write_timeout(Some(remaining))
+        .map_err(|err| TransportError::Io(err.to_string()))?;
+
+    let conn = ClientConnection::new(tls_config, server_name)
+        .map_err(|_| TransportError::AuthenticationFailed)?;
+    let mut fresh = PooledEntry::new(StreamOwned::new(conn, stream), Instant::now());
+
+    let (status_code, body, can_reuse) = match execute_https_on_stream(
+        &mut fresh.conn,
+        method,
         req_head.as_bytes(),
         req_body,
-        method,
+        start,
         timeout,
         max_bytes,
-    )?;
-
-    let status_code = resp.status_code;
-    if (300..400).contains(&status_code) {
-        return Err(TransportError::RedirectDenied);
-    }
-    if status_code != 200 {
-        let detail = std::str::from_utf8(&resp.body).unwrap_or("").trim();
-        if detail.is_empty() {
-            return Err(TransportError::Rejected(format!(
-                "HTTPS {method} returned HTTP {status_code}"
-            )));
+        false,
+    ) {
+        Ok(res) => res,
+        Err(HttpsExchangeError::StalePooled(err) | HttpsExchangeError::Fatal(err)) => {
+            return Err(err);
         }
-        return Err(TransportError::Rejected(format!(
-            "HTTPS {method} returned HTTP {status_code}: {detail}"
-        )));
+    };
+    if can_reuse && !(300..400).contains(&status_code) && start.elapsed() < timeout {
+        checkin_https_stream(pool_key, fresh);
     }
-    Ok(resp.body)
+    finalize_https_response(method, status_code, body)
 }
 
 fn parse_host_port(authority: &str) -> Result<(&str, u16), TransportError> {
@@ -542,10 +594,10 @@ mod tests {
         EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity,
         HostedScope as EnrollmentScope, RetentionTerms, TransferChoices,
     };
-    use std::collections::BTreeSet;
-    use std::io::{Read, Write};
+    use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::thread;
+
     fn pin() -> LocalEnrollmentPin {
         let identity = HostedRepositoryIdentity::new(
             [2; 16],
@@ -590,19 +642,19 @@ mod tests {
 
     #[test]
     fn disabled_sync_is_refused_before_connection() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         listener.set_nonblocking(true).unwrap();
         let accepted = Arc::new(AtomicUsize::new(0));
         let accepted_bg = Arc::clone(&accepted);
         let stop = Arc::new(AtomicUsize::new(0));
         let stop_bg = Arc::clone(&stop);
-        let handle = std::thread::spawn(move || {
+        let handle = thread::spawn(move || {
             while stop_bg.load(Ordering::SeqCst) == 0 {
                 if listener.accept().is_ok() {
                     accepted_bg.fetch_add(1, Ordering::SeqCst);
                 }
-                std::thread::sleep(Duration::from_millis(2));
+                thread::sleep(Duration::from_millis(2));
             }
         });
 
@@ -741,9 +793,8 @@ mod tests {
         let issuer = Issuer::from_params(&ca_params, &ca_key);
         let srv_cert = srv_params.signed_by(&srv_key, &issuer).unwrap();
 
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let server_cfg = Arc::new(
-            ServerConfig::builder_with_provider(provider)
+            ServerConfig::builder_with_provider(Arc::new(default_provider()))
                 .with_protocol_versions(&[&rustls::version::TLS13])
                 .unwrap()
                 .with_no_client_auth()
@@ -754,11 +805,11 @@ mod tests {
                 .unwrap(),
         );
 
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let expected_body = b"schema = pqvcs/hosted-enrollment-bundle/v1\ntest = ok\n".to_vec();
         let body_clone = expected_body.clone();
-        let server_handle = std::thread::spawn(move || {
+        let server_handle = thread::spawn(move || {
             for (idx, resp_status) in [(0, "200 OK"), (1, "302 Found")] {
                 let (stream, _) = listener.accept().unwrap();
                 let conn = ServerConnection::new(Arc::clone(&server_cfg)).unwrap();

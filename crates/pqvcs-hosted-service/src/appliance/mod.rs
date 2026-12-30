@@ -3,9 +3,9 @@
 
 mod admin_api;
 mod admin_client;
-mod admin_client_pool;
 #[cfg(test)]
 mod admin_client_tests;
+mod admin_pool;
 mod bootstrap;
 mod http_keepalive;
 mod http_safety;

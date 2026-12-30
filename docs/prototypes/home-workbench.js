@@ -139,8 +139,8 @@
   }
 
   function formatStatusJson() {
-    const p = getStatusPayload();
-    return JSON.stringify({ repo: p.repo, working_copy: p.working_copy, head: p.head, branch: p.branch, changes: p.changes, conflicts: p.conflicts }, null, 0).replace(/,"/g, ', "').replace(/":/g, '": ').replace(/^\{/, '{ ').replace(/\}$/, ' }');
+    const p = getStatusPayload(), rev = getCurrentRevision();
+    return global.OrdCliEnvelope.buildStatus({ working_copy: p.working_copy, parent: (rev && rev.parents && rev.parents[0]) || null, branch: p.branch, changes: p.changes, conflicts: p.conflicts });
   }
 
   function renderAsciiLogGraph() {
@@ -435,9 +435,6 @@
           hunkBlock.appendChild(linesWrap);
           diffContainer.appendChild(hunkBlock);
         });
-        if (global.OrdHunkSelection) {
-          global.OrdHunkSelection.updatePatchBarSummary(rev, ws.fileOrder);
-        }
       },
       {
         resolveFallback: function (container, snapshot) {
@@ -456,6 +453,9 @@
         },
       }
     );
+    if (global.OrdHunkSelection) {
+      global.OrdHunkSelection.updatePatchBarSummary(rev, ws.fileOrder, ws);
+    }
   }
 
   function renderDagAndScrubber() {
@@ -920,12 +920,11 @@
 
     if (global.OrdHunkSelection && global.OrdHunkSelection.tryRunHistoryCommand && global.OrdHunkSelection.tryRunHistoryCommand(cleaned, { ws: ws, rev: rev, renderDiffPane: renderDiffPane, renderDagAndScrubber: renderDagAndScrubber, setCommandOutput: setCommandOutput })) return;
 
-    const patchMatch = cleaned.match(/^ord\s+(save|split|squash)\s+(?:-p|--patch|-i|--interactive)\b/);
-    if (patchMatch && global.OrdHunkSelection) {
-      const patchRes = global.OrdHunkSelection.executePatchCommand(patchMatch[1], { rev: rev, fileOrder: ws.fileOrder });
-      setCommandOutput(patchRes.output, patchRes.exitCode, patchRes.announcement);
-      return;
-    }
+    if (global.OrdHunkSelection && global.OrdHunkSelection.tryRunPatchCommand && global.OrdHunkSelection.tryRunPatchCommand(cleaned, {
+      ws: ws, rev: rev, fileOrder: ws.fileOrder, recomputeFileStatusFromHunks: recomputeFileStatusFromHunks, computeSnapshotDigest: computeSnapshotDigest,
+      renderDagAndScrubber: renderDagAndScrubber, renderFileTree: renderFileTree, renderDiffPane: renderDiffPane, setCommandOutput: setCommandOutput, notifyChange: notifyChange
+    })) { return; }
+
     if (cleaned === 'ord save' || cleaned.indexOf('ord save ') === 0) {
       setActiveVerbButton('ord save');
       const payload = getStatusPayload();
@@ -994,6 +993,7 @@
     }
 
     if (cleaned.indexOf('ord undo --run ') === 0 || cleaned === 'ord undo' || cleaned.indexOf('ord undo ') === 0) {
+      if (global.OrdHunkSelection && global.OrdHunkSelection.tryUndoPatch && global.OrdHunkSelection.tryUndoPatch(cleaned, { ws: ws, renderDagAndScrubber: renderDagAndScrubber, renderFileTree: renderFileTree, renderDiffPane: renderDiffPane, setCommandOutput: setCommandOutput, notifyChange: notifyChange })) return;
       setActiveVerbButton('ord undo --run 8f2a');
       const explicitTargetId = parseUndoTargetId(cleaned);
       let targetIdx = ws.selectedRevIndex;

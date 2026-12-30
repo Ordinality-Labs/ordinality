@@ -1,23 +1,22 @@
-//! Bounded TLS 1.3 `ClientConfig` cache, connection pool, and HTTP/1.1
-//! keep-alive response framing for [`crate::hosted_transport`].
+//! Bounded TLS 1.3 connection pooling, `ClientConfig` caching, and HTTP/1.1
+//! response framing (`Content-Length` / incremental chunked) for the hosted
+//! HTTPS client (`fetch_https_bundle`, `post_https_json`, `post_https_form`).
 
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::TcpStream;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_hosted_net::{ClientPoolConfig, ConnectionPool, PooledEntry, TransportError};
 use rustls::crypto::aws_lc_rs::default_provider;
-use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::pki_types::CertificateDer;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
 const MAX_HTTPS_TLS_CACHE_ENTRIES: usize = 64;
-const MAX_HTTPS_POOLS: usize = 64;
-const HEADER_BUDGET: usize = 8_192;
-
-type HttpsStream = StreamOwned<ClientConnection, TcpStream>;
+const MAX_HTTPS_POOL_KEYS: usize = 64;
+const MAX_HTTPS_HEADER_BYTES: usize = 8_192;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct HttpsPoolKey {
@@ -27,54 +26,63 @@ pub(crate) struct HttpsPoolKey {
     pub(crate) ca_digest: [u8; 48],
 }
 
-static TLS_CONFIG_CACHE: OnceLock<Mutex<HashMap<[u8; 48], Arc<ClientConfig>>>> = OnceLock::new();
-static HTTPS_CONN_POOLS: OnceLock<Mutex<HashMap<HttpsPoolKey, ConnectionPool<HttpsStream>>>> =
+pub(crate) type PooledHttpsStream = StreamOwned<ClientConnection, TcpStream>;
+
+static HTTPS_TLS_CONFIG_CACHE: OnceLock<Mutex<HashMap<[u8; 48], Arc<ClientConfig>>>> =
+    OnceLock::new();
+static HTTPS_CONN_POOLS: OnceLock<Mutex<HashMap<HttpsPoolKey, ConnectionPool<PooledHttpsStream>>>> =
     OnceLock::new();
 
-pub(crate) fn load_cached_https_client_config(
-    ca_cert_der: &[u8],
-) -> Result<([u8; 48], Arc<ClientConfig>), TransportError> {
-    let digest_val = digest(&SHA384, ca_cert_der);
-    let mut ca_digest = [0u8; 48];
-    ca_digest.copy_from_slice(digest_val.as_ref());
+fn sha384_bytes(data: &[u8]) -> [u8; 48] {
+    let mut out = [0u8; 48];
+    out.copy_from_slice(digest(&SHA384, data).as_ref());
+    out
+}
 
-    let cache = TLS_CONFIG_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+pub(crate) fn load_cached_https_client_config(
+    ca_der: &[u8],
+) -> Result<(Arc<ClientConfig>, [u8; 48]), TransportError> {
+    let ca_digest = sha384_bytes(ca_der);
+    let cache = HTTPS_TLS_CONFIG_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock()
-        && let Some(cfg) = guard.get(&ca_digest)
+        && let Some(existing) = guard.get(&ca_digest)
     {
-        return Ok((ca_digest, Arc::clone(cfg)));
+        return Ok((Arc::clone(existing), ca_digest));
     }
 
     let mut roots = RootCertStore::empty();
     roots
-        .add(CertificateDer::from(ca_cert_der.to_vec()))
+        .add(CertificateDer::from(ca_der.to_vec()))
         .map_err(|_| TransportError::AuthenticationFailed)?;
-    let config = Arc::new(
+    let built = Arc::new(
         ClientConfig::builder_with_provider(Arc::new(default_provider()))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(|_| TransportError::AuthenticationFailed)?
             .with_root_certificates(roots)
             .with_no_client_auth(),
     );
+
     if let Ok(mut guard) = cache.lock() {
-        if guard.len() >= MAX_HTTPS_TLS_CACHE_ENTRIES {
+        if !guard.contains_key(&ca_digest) && guard.len() >= MAX_HTTPS_TLS_CACHE_ENTRIES {
             guard.clear();
         }
-        guard.insert(ca_digest, Arc::clone(&config));
+        let cached = guard.entry(ca_digest).or_insert_with(|| Arc::clone(&built));
+        return Ok((Arc::clone(cached), ca_digest));
     }
-    Ok((ca_digest, config))
+    Ok((built, ca_digest))
 }
 
-fn checkout_pooled(key: &HttpsPoolKey) -> Option<PooledEntry<HttpsStream>> {
+pub(crate) fn checkout_https_stream(key: &HttpsPoolKey) -> Option<PooledEntry<PooledHttpsStream>> {
     let pools = HTTPS_CONN_POOLS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = pools.lock().ok()?;
-    guard.get_mut(key)?.checkout(Instant::now())
+    let pool = guard.get_mut(key)?;
+    pool.checkout(Instant::now())
 }
 
-fn checkin_pooled(key: HttpsPoolKey, entry: PooledEntry<HttpsStream>) {
+pub(crate) fn checkin_https_stream(key: HttpsPoolKey, entry: PooledEntry<PooledHttpsStream>) {
     let pools = HTTPS_CONN_POOLS.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(mut guard) = pools.lock() {
-        if !guard.contains_key(&key) && guard.len() >= MAX_HTTPS_POOLS {
+        if !guard.contains_key(&key) && guard.len() >= MAX_HTTPS_POOL_KEYS {
             guard.clear();
         }
         let pool = guard
@@ -84,125 +92,221 @@ fn checkin_pooled(key: HttpsPoolKey, entry: PooledEntry<HttpsStream>) {
     }
 }
 
-fn is_stale_io_error(err: &std::io::Error) -> bool {
+fn is_stale_io_error(kind: ErrorKind) -> bool {
     matches!(
-        err.kind(),
-        ErrorKind::UnexpectedEof
-            | ErrorKind::ConnectionReset
-            | ErrorKind::BrokenPipe
-            | ErrorKind::ConnectionAborted
+        kind,
+        ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::BrokenPipe
     )
 }
 
-enum ExchangeError {
-    RetryableStale(TransportError),
+pub(crate) enum HttpsExchangeError {
+    StalePooled(TransportError),
     Fatal(TransportError),
 }
 
-pub(crate) struct HttpsResponse {
-    pub(crate) status_code: u16,
-    pub(crate) body: Vec<u8>,
+enum HttpsBodyFraming {
+    ContentLength(usize),
+    Chunked,
+    UntilEof,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn execute_pooled_https(
-    pool_key: HttpsPoolKey,
-    addr: SocketAddr,
-    tls_config: &Arc<ClientConfig>,
-    server_name: &ServerName<'static>,
-    req_head: &[u8],
-    req_body: &[u8],
-    method: &str,
-    timeout: Duration,
-    max_bytes: usize,
-) -> Result<HttpsResponse, TransportError> {
-    let start = Instant::now();
+enum HttpsChunkedParse {
+    NeedMore,
+    Complete { body: Vec<u8>, consumed: usize },
+    TooLarge,
+    Malformed(&'static str),
+}
 
-    if let Some(mut pooled) = checkout_pooled(&pool_key) {
-        let remaining = timeout.saturating_sub(start.elapsed());
-        if !remaining.is_zero() {
-            let _ = pooled.conn.get_ref().set_read_timeout(Some(remaining));
-            let _ = pooled.conn.get_ref().set_write_timeout(Some(remaining));
-            match exchange_once(
-                &mut pooled.conn,
-                req_head,
-                req_body,
-                method,
-                start,
-                timeout,
-                max_bytes,
-                true,
-            ) {
-                Ok((resp, reusable)) => {
-                    if reusable && resp.status_code == 200 && start.elapsed() < timeout {
-                        checkin_pooled(pool_key, pooled);
-                    }
-                    return Ok(resp);
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|window| window == b"\r\n\r\n")
+}
+
+fn try_parse_https_chunked(input: &[u8], max_bytes: usize) -> HttpsChunkedParse {
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    loop {
+        let Some(rest) = input.get(cursor..) else {
+            return HttpsChunkedParse::NeedMore;
+        };
+        let Some(rel_crlf) = rest.windows(2).position(|w| w == b"\r\n") else {
+            return HttpsChunkedParse::NeedMore;
+        };
+        let Some(size_bytes) = rest.get(..rel_crlf) else {
+            return HttpsChunkedParse::Malformed("invalid chunked size header");
+        };
+        let Ok(size_line) = std::str::from_utf8(size_bytes) else {
+            return HttpsChunkedParse::Malformed("invalid chunked size header");
+        };
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        if size_hex.is_empty() {
+            return HttpsChunkedParse::Malformed("empty chunked hex length");
+        }
+        let Ok(chunk_len) = usize::from_str_radix(size_hex, 16) else {
+            return HttpsChunkedParse::Malformed("invalid chunked hex length");
+        };
+        let Some(next_cursor) = cursor.checked_add(rel_crlf).and_then(|v| v.checked_add(2)) else {
+            return HttpsChunkedParse::TooLarge;
+        };
+        cursor = next_cursor;
+        if chunk_len == 0 {
+            loop {
+                let Some(trailer_rest) = input.get(cursor..) else {
+                    return HttpsChunkedParse::NeedMore;
+                };
+                let Some(trailer_crlf) = trailer_rest.windows(2).position(|w| w == b"\r\n") else {
+                    return HttpsChunkedParse::NeedMore;
+                };
+                let Some(after_trailer) = cursor
+                    .checked_add(trailer_crlf)
+                    .and_then(|v| v.checked_add(2))
+                else {
+                    return HttpsChunkedParse::TooLarge;
+                };
+                cursor = after_trailer;
+                if trailer_crlf == 0 {
+                    return HttpsChunkedParse::Complete {
+                        body: out,
+                        consumed: cursor,
+                    };
                 }
-                Err(ExchangeError::RetryableStale(_)) => {
-                    drop(pooled);
-                }
-                Err(ExchangeError::Fatal(err)) => {
-                    drop(pooled);
-                    return Err(err);
+            }
+        }
+        if out.len().saturating_add(chunk_len) > max_bytes {
+            return HttpsChunkedParse::TooLarge;
+        }
+        let Some(data_end) = cursor.checked_add(chunk_len) else {
+            return HttpsChunkedParse::TooLarge;
+        };
+        let Some(chunk_end) = data_end.checked_add(2) else {
+            return HttpsChunkedParse::TooLarge;
+        };
+        if input.len() < chunk_end {
+            return HttpsChunkedParse::NeedMore;
+        }
+        if input.get(data_end..chunk_end) != Some(b"\r\n".as_slice()) {
+            return HttpsChunkedParse::Malformed("malformed chunked framing");
+        }
+        let Some(chunk_data) = input.get(cursor..data_end) else {
+            return HttpsChunkedParse::Malformed("malformed chunked framing");
+        };
+        out.extend_from_slice(chunk_data);
+        cursor = chunk_end;
+    }
+}
+
+fn parse_https_response_head(
+    header_text: &str,
+    method: &str,
+) -> Result<(u16, HttpsBodyFraming, bool), TransportError> {
+    let status_line = header_text
+        .lines()
+        .next()
+        .ok_or(TransportError::MalformedFrame("missing HTTP status line"))?;
+    let mut parts = status_line.split_whitespace();
+    let version = parts.next().unwrap_or("");
+    let status_code = parts
+        .next()
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or(TransportError::MalformedFrame("invalid HTTP status code"))?;
+
+    let mut content_length: Option<usize> = None;
+    let mut has_chunked = false;
+    let mut has_other_te = false;
+    let mut saw_close = false;
+    let mut saw_keep_alive = false;
+
+    for line in header_text.lines().skip(1) {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let name = k.trim();
+        let val = v.trim();
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            if val.to_ascii_lowercase().contains("chunked") {
+                has_chunked = true;
+            } else {
+                has_other_te = true;
+            }
+        } else if name.eq_ignore_ascii_case("content-length") {
+            if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(TransportError::MalformedFrame("invalid Content-Length"));
+            }
+            let len = val
+                .parse::<usize>()
+                .map_err(|_| TransportError::FrameTooLarge)?;
+            if content_length.is_some_and(|prev| prev != len) {
+                return Err(TransportError::MalformedFrame("conflicting Content-Length"));
+            }
+            content_length = Some(len);
+        } else if name.eq_ignore_ascii_case("connection") {
+            for token in val.split(',').map(str::trim) {
+                if token.eq_ignore_ascii_case("close") {
+                    saw_close = true;
+                } else if token.eq_ignore_ascii_case("keep-alive") {
+                    saw_keep_alive = true;
                 }
             }
         }
     }
 
-    let remaining = timeout.saturating_sub(start.elapsed());
-    if remaining.is_zero() {
-        return Err(TransportError::DeadlineExceeded);
+    if has_other_te {
+        return Err(TransportError::MalformedFrame(
+            "unsupported Transfer-Encoding",
+        ));
     }
-    let stream = TcpStream::connect_timeout(&addr, remaining)
-        .map_err(|err| TransportError::Io(err.to_string()))?;
-    let _ = stream.set_nodelay(true);
-    let remaining = timeout.saturating_sub(start.elapsed());
-    if remaining.is_zero() {
-        return Err(TransportError::DeadlineExceeded);
+    if has_chunked && content_length.is_some() {
+        return Err(TransportError::MalformedFrame(
+            "conflicting Transfer-Encoding and Content-Length",
+        ));
     }
-    stream
-        .set_read_timeout(Some(remaining))
-        .map_err(|err| TransportError::Io(err.to_string()))?;
-    stream
-        .set_write_timeout(Some(remaining))
-        .map_err(|err| TransportError::Io(err.to_string()))?;
 
-    let conn = ClientConnection::new(Arc::clone(tls_config), server_name.clone())
-        .map_err(|_| TransportError::AuthenticationFailed)?;
-    let mut fresh = PooledEntry::new(StreamOwned::new(conn, stream), Instant::now());
+    let framing = if has_chunked {
+        HttpsBodyFraming::Chunked
+    } else if let Some(len) = content_length {
+        HttpsBodyFraming::ContentLength(len)
+    } else if method.eq_ignore_ascii_case("HEAD")
+        || (100..200).contains(&status_code)
+        || status_code == 204
+        || status_code == 304
+    {
+        HttpsBodyFraming::ContentLength(0)
+    } else {
+        HttpsBodyFraming::UntilEof
+    };
 
-    match exchange_once(
-        &mut fresh.conn,
-        req_head,
-        req_body,
-        method,
-        start,
-        timeout,
-        max_bytes,
-        false,
-    ) {
-        Ok((resp, reusable)) => {
-            if reusable && resp.status_code == 200 && start.elapsed() < timeout {
-                checkin_pooled(pool_key, fresh);
-            }
-            Ok(resp)
-        }
-        Err(ExchangeError::RetryableStale(err) | ExchangeError::Fatal(err)) => Err(err),
-    }
+    let version_allows_ka = if version.eq_ignore_ascii_case("HTTP/1.1") {
+        !saw_close
+    } else if version.eq_ignore_ascii_case("HTTP/1.0") {
+        saw_keep_alive && !saw_close
+    } else {
+        false
+    };
+    let can_keep_alive = version_allows_ka && !matches!(framing, HttpsBodyFraming::UntilEof);
+    Ok((status_code, framing, can_keep_alive))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn exchange_once(
-    tls: &mut HttpsStream,
+pub(crate) fn execute_https_on_stream(
+    tls: &mut PooledHttpsStream,
+    method: &str,
     req_head: &[u8],
     req_body: &[u8],
-    method: &str,
     start: Instant,
     timeout: Duration,
     max_bytes: usize,
     is_pooled: bool,
-) -> Result<(HttpsResponse, bool), ExchangeError> {
+) -> Result<(u16, Vec<u8>, bool), HttpsExchangeError> {
+    let remaining = timeout.saturating_sub(start.elapsed());
+    if remaining.is_zero() {
+        return Err(HttpsExchangeError::Fatal(TransportError::DeadlineExceeded));
+    }
+    tls.get_ref()
+        .set_read_timeout(Some(remaining))
+        .map_err(|err| HttpsExchangeError::Fatal(TransportError::Io(err.to_string())))?;
+    tls.get_ref()
+        .set_write_timeout(Some(remaining))
+        .map_err(|err| HttpsExchangeError::Fatal(TransportError::Io(err.to_string())))?;
+
     let write_res = tls
         .write_all(req_head)
         .and_then(|()| {
@@ -215,367 +319,192 @@ fn exchange_once(
         .and_then(|()| tls.flush());
     if let Err(err) = write_res {
         let te = TransportError::Io(err.to_string());
-        return if is_pooled && is_stale_io_error(&err) {
-            Err(ExchangeError::RetryableStale(te))
-        } else {
-            Err(ExchangeError::Fatal(te))
-        };
+        if is_pooled && is_stale_io_error(err.kind()) {
+            return Err(HttpsExchangeError::StalePooled(te));
+        }
+        return Err(HttpsExchangeError::Fatal(te));
     }
 
+    let total_budget = max_bytes.saturating_add(MAX_HTTPS_HEADER_BYTES);
     let mut raw = Vec::new();
     let mut buf = [0u8; 4096];
-    let split = loop {
+    let mut parsed_head: Option<(usize, u16, HttpsBodyFraming, bool)> = None;
+
+    loop {
+        if let Some((body_start, status_code, ref framing, can_keep_alive)) = parsed_head {
+            match framing {
+                HttpsBodyFraming::ContentLength(len) => {
+                    let expected_end = body_start.saturating_add(*len);
+                    if raw.len() >= expected_end {
+                        let reusable = can_keep_alive && raw.len() == expected_end;
+                        let body = raw
+                            .get(body_start..expected_end)
+                            .ok_or(HttpsExchangeError::Fatal(TransportError::MalformedFrame(
+                                "http body",
+                            )))?
+                            .to_vec();
+                        return Ok((status_code, body, reusable));
+                    }
+                }
+                HttpsBodyFraming::Chunked => {
+                    let body_slice = raw.get(body_start..).ok_or(HttpsExchangeError::Fatal(
+                        TransportError::MalformedFrame("http body"),
+                    ))?;
+                    match try_parse_https_chunked(body_slice, max_bytes) {
+                        HttpsChunkedParse::Complete { body, consumed } => {
+                            let reusable =
+                                can_keep_alive && raw.len() == body_start.saturating_add(consumed);
+                            return Ok((status_code, body, reusable));
+                        }
+                        HttpsChunkedParse::NeedMore => {}
+                        HttpsChunkedParse::TooLarge => {
+                            return Err(HttpsExchangeError::Fatal(TransportError::FrameTooLarge));
+                        }
+                        HttpsChunkedParse::Malformed(field) => {
+                            return Err(HttpsExchangeError::Fatal(TransportError::MalformedFrame(
+                                field,
+                            )));
+                        }
+                    }
+                }
+                HttpsBodyFraming::UntilEof => {}
+            }
+        }
+
         if start.elapsed() >= timeout {
-            return Err(ExchangeError::Fatal(TransportError::DeadlineExceeded));
+            return Err(HttpsExchangeError::Fatal(TransportError::DeadlineExceeded));
         }
         match tls.read(&mut buf) {
             Ok(0) => {
                 if raw.is_empty() && is_pooled {
-                    return Err(ExchangeError::RetryableStale(TransportError::Io(
+                    return Err(HttpsExchangeError::StalePooled(TransportError::Io(
                         "pooled HTTPS connection closed before response".to_owned(),
                     )));
                 }
-                return Err(ExchangeError::Fatal(TransportError::MalformedFrame(
-                    "missing HTTP header terminator",
-                )));
+                break;
             }
             Ok(n) => {
                 let slice = buf
                     .get(..n)
-                    .ok_or(ExchangeError::Fatal(TransportError::FrameTooLarge))?;
-                raw.extend_from_slice(slice);
-                if let Some(pos) = find_header_end(&raw) {
-                    break pos;
+                    .ok_or(HttpsExchangeError::Fatal(TransportError::FrameTooLarge))?;
+                if raw.len().saturating_add(slice.len()) > total_budget {
+                    return Err(HttpsExchangeError::Fatal(TransportError::FrameTooLarge));
                 }
-                if raw.len() > HEADER_BUDGET {
-                    return Err(ExchangeError::Fatal(TransportError::FrameTooLarge));
+                raw.extend_from_slice(slice);
+                if parsed_head.is_none() {
+                    if let Some(split) = find_header_end(&raw) {
+                        let header_bytes = raw.get(..split).ok_or(HttpsExchangeError::Fatal(
+                            TransportError::MalformedFrame("http headers"),
+                        ))?;
+                        let header_text = std::str::from_utf8(header_bytes).map_err(|_| {
+                            HttpsExchangeError::Fatal(TransportError::MalformedFrame(
+                                "http headers utf8",
+                            ))
+                        })?;
+                        let (status_code, framing, can_keep_alive) =
+                            parse_https_response_head(header_text, method)
+                                .map_err(HttpsExchangeError::Fatal)?;
+                        if let HttpsBodyFraming::ContentLength(len) = framing
+                            && len > max_bytes
+                        {
+                            return Err(HttpsExchangeError::Fatal(TransportError::FrameTooLarge));
+                        }
+                        let body_start = split.checked_add(4).ok_or(HttpsExchangeError::Fatal(
+                            TransportError::MalformedFrame("http body offset"),
+                        ))?;
+                        parsed_head = Some((body_start, status_code, framing, can_keep_alive));
+                    } else if raw.len() > MAX_HTTPS_HEADER_BYTES {
+                        return Err(HttpsExchangeError::Fatal(TransportError::FrameTooLarge));
+                    }
                 }
             }
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-            Err(err) if raw.is_empty() && is_pooled && is_stale_io_error(&err) => {
-                return Err(ExchangeError::RetryableStale(TransportError::Io(
+            Err(err) if raw.is_empty() && is_pooled && is_stale_io_error(err.kind()) => {
+                return Err(HttpsExchangeError::StalePooled(TransportError::Io(
                     err.to_string(),
                 )));
             }
-            Err(err) if matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                return Err(ExchangeError::Fatal(TransportError::DeadlineExceeded));
-            }
-            Err(err) => {
-                return Err(ExchangeError::Fatal(TransportError::Io(err.to_string())));
-            }
-        }
-    };
-
-    let header_bytes =
-        raw.get(..split)
-            .ok_or(ExchangeError::Fatal(TransportError::MalformedFrame(
-                "http headers",
-            )))?;
-    let header_text = std::str::from_utf8(header_bytes)
-        .map_err(|_| ExchangeError::Fatal(TransportError::MalformedFrame("http headers utf8")))?;
-    let status_line =
-        header_text
-            .lines()
-            .next()
-            .ok_or(ExchangeError::Fatal(TransportError::MalformedFrame(
-                "missing HTTP status line",
-            )))?;
-    let mut parts = status_line.split_whitespace();
-    let http_version = parts.next().unwrap_or("");
-    let status_code =
-        parts
-            .next()
-            .and_then(|s| s.parse::<u16>().ok())
-            .ok_or(ExchangeError::Fatal(TransportError::MalformedFrame(
-                "invalid HTTP status code",
-            )))?;
-
-    let framing =
-        parse_response_framing(http_version, header_text).map_err(ExchangeError::Fatal)?;
-    let body_start =
-        split
-            .checked_add(4)
-            .ok_or(ExchangeError::Fatal(TransportError::MalformedFrame(
-                "http body offset",
-            )))?;
-    let initial_body = raw.split_off(body_start);
-
-    if method.eq_ignore_ascii_case("HEAD") || status_code == 204 || status_code == 304 {
-        let reusable = !framing.server_wants_close && initial_body.is_empty();
-        return Ok((
-            HttpsResponse {
-                status_code,
-                body: Vec::new(),
-            },
-            reusable,
-        ));
-    }
-
-    if framing.is_chunked {
-        let (body, clean_end) = read_chunked_body(tls, initial_body, start, timeout, max_bytes)
-            .map_err(ExchangeError::Fatal)?;
-        let reusable = !framing.server_wants_close && clean_end;
-        return Ok((HttpsResponse { status_code, body }, reusable));
-    }
-
-    if let Some(content_length) = framing.content_length {
-        if content_length > max_bytes {
-            return Err(ExchangeError::Fatal(TransportError::FrameTooLarge));
-        }
-        let mut body = initial_body;
-        if body.len() > content_length {
-            body.truncate(content_length);
-            return Ok((HttpsResponse { status_code, body }, false));
-        }
-        while body.len() < content_length {
-            if start.elapsed() >= timeout {
-                return Err(ExchangeError::Fatal(TransportError::DeadlineExceeded));
-            }
-            let remaining = content_length.saturating_sub(body.len());
-            let cap = remaining.min(buf.len());
-            let dst = buf
-                .get_mut(..cap)
-                .ok_or(ExchangeError::Fatal(TransportError::FrameTooLarge))?;
-            match tls.read(dst) {
-                Ok(0) => {
-                    return Err(ExchangeError::Fatal(TransportError::MalformedFrame(
-                        "truncated http body",
-                    )));
-                }
-                Ok(n) => {
-                    let slice = dst
-                        .get(..n)
-                        .ok_or(ExchangeError::Fatal(TransportError::FrameTooLarge))?;
-                    body.extend_from_slice(slice);
-                }
-                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                Err(err) if matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                    return Err(ExchangeError::Fatal(TransportError::DeadlineExceeded));
-                }
-                Err(err) => {
-                    return Err(ExchangeError::Fatal(TransportError::Io(err.to_string())));
-                }
-            }
-        }
-        let reusable = !framing.server_wants_close;
-        return Ok((HttpsResponse { status_code, body }, reusable));
-    }
-
-    // EOF-delimited fallback (non-reusable).
-    let mut body = initial_body;
-    if body.len() > max_bytes {
-        return Err(ExchangeError::Fatal(TransportError::FrameTooLarge));
-    }
-    loop {
-        if start.elapsed() >= timeout {
-            return Err(ExchangeError::Fatal(TransportError::DeadlineExceeded));
-        }
-        match tls.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                let slice = buf
-                    .get(..n)
-                    .ok_or(ExchangeError::Fatal(TransportError::FrameTooLarge))?;
-                if body.len().saturating_add(slice.len()) > max_bytes {
-                    return Err(ExchangeError::Fatal(TransportError::FrameTooLarge));
-                }
-                body.extend_from_slice(slice);
-            }
-            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
             Err(err) if err.kind() == ErrorKind::UnexpectedEof => break,
             Err(err) if matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                return Err(ExchangeError::Fatal(TransportError::DeadlineExceeded));
+                return Err(HttpsExchangeError::Fatal(TransportError::DeadlineExceeded));
             }
             Err(err) => {
-                return Err(ExchangeError::Fatal(TransportError::Io(err.to_string())));
+                return Err(HttpsExchangeError::Fatal(TransportError::Io(
+                    err.to_string(),
+                )));
             }
         }
     }
-    Ok((HttpsResponse { status_code, body }, false))
-}
 
-struct ResponseFraming {
-    is_chunked: bool,
-    content_length: Option<usize>,
-    server_wants_close: bool,
-}
-
-fn parse_response_framing(
-    http_version: &str,
-    head: &str,
-) -> Result<ResponseFraming, TransportError> {
-    let mut is_chunked = false;
-    let mut content_length: Option<usize> = None;
-    let mut has_close = false;
-    let mut has_keep_alive = false;
-
-    for line in head.lines().skip(1) {
-        let Some((k, v)) = line.split_once(':') else {
-            continue;
-        };
-        let name = k.trim();
-        if name.eq_ignore_ascii_case("transfer-encoding") {
-            if v.to_ascii_lowercase().contains("chunked") {
-                is_chunked = true;
-            }
-        } else if name.eq_ignore_ascii_case("content-length") {
-            let len = v
-                .trim()
-                .parse::<usize>()
-                .map_err(|_| TransportError::MalformedFrame("invalid Content-Length"))?;
-            if content_length.is_some_and(|prev| prev != len) {
-                return Err(TransportError::MalformedFrame("conflicting Content-Length"));
-            }
-            content_length = Some(len);
-        } else if name.eq_ignore_ascii_case("connection") {
-            for token in v.split(',') {
-                let t = token.trim();
-                if t.eq_ignore_ascii_case("close") {
-                    has_close = true;
-                } else if t.eq_ignore_ascii_case("keep-alive") {
-                    has_keep_alive = true;
-                }
-            }
-        }
-    }
-    let server_wants_close = if has_close {
-        true
-    } else if http_version.eq_ignore_ascii_case("HTTP/1.1") {
-        false
-    } else if http_version.eq_ignore_ascii_case("HTTP/1.0") {
-        !has_keep_alive
-    } else {
-        true
+    let Some((body_start, status_code, framing, _)) = parsed_head else {
+        return Err(HttpsExchangeError::Fatal(TransportError::MalformedFrame(
+            "missing HTTP header terminator",
+        )));
     };
-    Ok(ResponseFraming {
-        is_chunked,
-        content_length,
-        server_wants_close,
-    })
-}
-
-fn read_chunked_body<R: Read>(
-    stream: &mut R,
-    mut buf: Vec<u8>,
-    start: Instant,
-    timeout: Duration,
-    max_bytes: usize,
-) -> Result<(Vec<u8>, bool), TransportError> {
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    let mut tmp = [0u8; 4096];
-
-    let read_more = |stream: &mut R,
-                     buf: &mut Vec<u8>,
-                     tmp: &mut [u8; 4096]|
-     -> Result<(), TransportError> {
-        loop {
-            if start.elapsed() >= timeout {
-                return Err(TransportError::DeadlineExceeded);
+    match framing {
+        HttpsBodyFraming::UntilEof => {
+            let body = raw.get(body_start..).ok_or(HttpsExchangeError::Fatal(
+                TransportError::MalformedFrame("http body"),
+            ))?;
+            if body.len() > max_bytes {
+                return Err(HttpsExchangeError::Fatal(TransportError::FrameTooLarge));
             }
-            match stream.read(tmp) {
-                Ok(0) => {
-                    return Err(TransportError::MalformedFrame("truncated chunked body"));
-                }
-                Ok(n) => {
-                    let slice = tmp.get(..n).ok_or(TransportError::FrameTooLarge)?;
-                    buf.extend_from_slice(slice);
-                    return Ok(());
-                }
-                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                Err(err) if matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                    return Err(TransportError::DeadlineExceeded);
-                }
-                Err(err) => return Err(TransportError::Io(err.to_string())),
+            Ok((status_code, body.to_vec(), false))
+        }
+        HttpsBodyFraming::ContentLength(len) => {
+            let expected_end = body_start.saturating_add(len);
+            if raw.len() >= expected_end {
+                let body = raw
+                    .get(body_start..expected_end)
+                    .ok_or(HttpsExchangeError::Fatal(TransportError::MalformedFrame(
+                        "http body",
+                    )))?
+                    .to_vec();
+                Ok((status_code, body, false))
+            } else {
+                Err(HttpsExchangeError::Fatal(TransportError::MalformedFrame(
+                    "truncated HTTP body",
+                )))
             }
         }
-    };
-
-    loop {
-        let crlf_rel = loop {
-            let tail = buf
-                .get(pos..)
-                .ok_or(TransportError::MalformedFrame("chunked offset"))?;
-            if let Some(rel) = tail.windows(2).position(|w| w == b"\r\n") {
-                break rel;
-            }
-            if tail.len() > HEADER_BUDGET {
-                return Err(TransportError::FrameTooLarge);
-            }
-            read_more(stream, &mut buf, &mut tmp)?;
-        };
-        let line_end = pos
-            .checked_add(crlf_rel)
-            .ok_or(TransportError::MalformedFrame("chunked line end"))?;
-        let size_bytes = buf
-            .get(pos..line_end)
-            .ok_or(TransportError::MalformedFrame("chunked size"))?;
-        let size_line = std::str::from_utf8(size_bytes)
-            .map_err(|_| TransportError::MalformedFrame("chunked size utf8"))?;
-        let size_hex = size_line.split(';').next().unwrap_or("").trim();
-        let chunk_len = usize::from_str_radix(size_hex, 16)
-            .map_err(|_| TransportError::MalformedFrame("chunked hex length"))?;
-        pos = line_end
-            .checked_add(2)
-            .ok_or(TransportError::MalformedFrame("chunked advance"))?;
-
-        if chunk_len == 0 {
-            loop {
-                let tail = buf
-                    .get(pos..)
-                    .ok_or(TransportError::MalformedFrame("chunked trailer offset"))?;
-                if tail.starts_with(b"\r\n") {
-                    pos = pos
-                        .checked_add(2)
-                        .ok_or(TransportError::MalformedFrame("chunked trailer end"))?;
-                    break;
+        HttpsBodyFraming::Chunked => {
+            let body_slice = raw.get(body_start..).ok_or(HttpsExchangeError::Fatal(
+                TransportError::MalformedFrame("http body"),
+            ))?;
+            match try_parse_https_chunked(body_slice, max_bytes) {
+                HttpsChunkedParse::Complete { body, .. } => Ok((status_code, body, false)),
+                HttpsChunkedParse::TooLarge => {
+                    Err(HttpsExchangeError::Fatal(TransportError::FrameTooLarge))
                 }
-                if let Some(end_rel) = tail.windows(4).position(|w| w == b"\r\n\r\n") {
-                    pos = pos
-                        .checked_add(end_rel)
-                        .and_then(|v| v.checked_add(4))
-                        .ok_or(TransportError::MalformedFrame("chunked trailer end"))?;
-                    break;
-                }
-                if tail.len() > HEADER_BUDGET {
-                    return Err(TransportError::FrameTooLarge);
-                }
-                read_more(stream, &mut buf, &mut tmp)?;
+                HttpsChunkedParse::NeedMore => Err(HttpsExchangeError::Fatal(
+                    TransportError::MalformedFrame("truncated chunked HTTP body"),
+                )),
+                HttpsChunkedParse::Malformed(field) => Err(HttpsExchangeError::Fatal(
+                    TransportError::MalformedFrame(field),
+                )),
             }
-            let clean_end = pos == buf.len();
-            return Ok((out, clean_end));
-        }
-
-        if out.len().saturating_add(chunk_len) > max_bytes {
-            return Err(TransportError::FrameTooLarge);
-        }
-        let data_end = pos
-            .checked_add(chunk_len)
-            .ok_or(TransportError::FrameTooLarge)?;
-        let needed = data_end
-            .checked_add(2)
-            .ok_or(TransportError::FrameTooLarge)?;
-        while buf.len() < needed {
-            read_more(stream, &mut buf, &mut tmp)?;
-        }
-        let crlf = buf
-            .get(data_end..needed)
-            .ok_or(TransportError::MalformedFrame("chunked terminator"))?;
-        if crlf != b"\r\n" {
-            return Err(TransportError::MalformedFrame("chunked framing"));
-        }
-        let data = buf
-            .get(pos..data_end)
-            .ok_or(TransportError::MalformedFrame("chunked data"))?;
-        out.extend_from_slice(data);
-        pos = needed;
-        if pos > 8_192 {
-            buf.drain(..pos);
-            pos = 0;
         }
     }
 }
 
-fn find_header_end(bytes: &[u8]) -> Option<usize> {
-    bytes.windows(4).position(|window| window == b"\r\n\r\n")
+pub(crate) fn finalize_https_response(
+    method: &str,
+    status_code: u16,
+    body: Vec<u8>,
+) -> Result<Vec<u8>, TransportError> {
+    if (300..400).contains(&status_code) {
+        return Err(TransportError::RedirectDenied);
+    }
+    if status_code != 200 {
+        let detail = std::str::from_utf8(&body).unwrap_or("").trim();
+        if detail.is_empty() {
+            return Err(TransportError::Rejected(format!(
+                "HTTPS {method} returned HTTP {status_code}"
+            )));
+        }
+        return Err(TransportError::Rejected(format!(
+            "HTTPS {method} returned HTTP {status_code}: {detail}"
+        )));
+    }
+    Ok(body)
 }

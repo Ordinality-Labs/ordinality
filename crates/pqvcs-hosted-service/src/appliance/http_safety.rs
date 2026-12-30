@@ -114,11 +114,8 @@ pub(super) fn format_validated_http_head(
     for (k, v) in &resp.extra_headers {
         head.push_str(&format!("{k}: {v}\r\n"));
     }
-    if keep_alive {
-        head.push_str("Connection: keep-alive\r\n\r\n");
-    } else {
-        head.push_str("Connection: close\r\n\r\n");
-    }
+    let connection = if keep_alive { "keep-alive" } else { "close" };
+    head.push_str(&format!("Connection: {connection}\r\n\r\n"));
     Ok(head)
 }
 

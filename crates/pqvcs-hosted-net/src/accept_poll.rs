@@ -13,11 +13,7 @@ use std::os::fd::OwnedFd;
 
 use crate::{io_error, TransportError};
 
-/// A cooperative cancellation flag.
-///
-/// Constructing a token allocates no OS file descriptors. On Unix, accept loops
-/// lazily register a nonblocking wakeup pipe with the token so [`Self::cancel`]
-/// wakes blocked `poll(2)` waiters immediately without periodic polling.
+/// A cooperative cancellation flag with lazy Unix wakeup pipes.
 #[derive(Clone, Default, Debug)]
 pub struct CancellationToken(Arc<CancellationInner>);
 
@@ -63,8 +59,7 @@ impl CancellationToken {
         Self::default()
     }
 
-    /// Creates a child token that observes cancellation of `self` without
-    /// propagating child cancellation back to `self`.
+    /// Creates a child token observing `self` without propagating cancellation back.
     pub fn child(&self) -> Self {
         Self(Arc::new(CancellationInner {
             cancelled: AtomicBool::new(false),
@@ -267,21 +262,31 @@ pub trait ParkedSession: Send + 'static {
     /// any clean-close observations.
     fn close_clean(self);
 }
+
 /// Work dispatched from the accept/reactor loop to the bounded worker pool.
-#[allow(missing_docs)]
 pub enum WorkItem<S> {
     /// A newly accepted TCP connection.
     New(TcpStream),
     /// A parked keep-alive session whose socket became readable before expiry.
-    Parked { session: S, deadline: Instant },
+    Parked {
+        /// Previously parked session ready for another request step.
+        session: S,
+        /// Idle/lifetime deadline assigned when this session was parked.
+        deadline: Instant,
+    },
 }
+
 /// Outcome returned by a worker after handling one [`WorkItem`].
-#[allow(missing_docs)]
 pub enum WorkerOutcome<S> {
     /// Session finished or closed; nothing to park.
     Done,
     /// Session is idle between requests and should be parked until `deadline`.
-    Park { session: S, deadline: Instant },
+    Park {
+        /// Session to park in the idle reactor.
+        session: S,
+        /// Instant at which the idle session expires if no bytes arrive.
+        deadline: Instant,
+    },
 }
 
 struct ParkedEntry<S> {
@@ -398,14 +403,7 @@ fn poll_reactor_once<S: ParkedSession>(
     Ok(())
 }
 
-/// Runs a nonblocking accept loop coupled with a bounded OS-multiplexed idle
-/// keep-alive reactor and a fixed worker pool.
-///
-/// Newly accepted connections and readable parked sessions are dispatched onto
-/// the bounded worker queue without blocking the accept/reactor thread. Idle
-/// sessions are parked in the reactor until they become readable, close, expire
-/// (`idle_timeout` / `max_lifetime`), are evicted by `max_idle_connections`, or
-/// are cancelled.
+/// Nonblocking accept loop coupled with a bounded OS-multiplexed idle reactor and worker pool.
 pub fn serve_accept_loop_with_reactor<S, F>(
     listener: &TcpListener,
     cancel: &CancellationToken,

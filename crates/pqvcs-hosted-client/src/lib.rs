@@ -19,6 +19,8 @@
 
 pub mod hosted_transport;
 mod https_pool;
+#[cfg(test)]
+mod https_pool_tests;
 
 pub use hosted_transport::{
     fetch_https_bundle, post_https_form, post_https_json, ClientCredentials,
