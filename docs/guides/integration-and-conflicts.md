@@ -279,7 +279,7 @@ Flags:
 - `-f` / `--force`: allow editing an immutable/protected revision (`immutable()`) or proceeding during an in-progress colocated Git operation.
 - `--json`: emit machine-readable `ordinality.cli.v1` JSON output.
 
-You can also step through a stack in place with `ord next --edit` / `ord prev --edit`, or jump directly onto the next or previous conflicted revision with `ord next --conflict --edit` / `ord prev --conflict --edit` (see [`ord next` and `ord prev` in the M2 user guide](../m2/README.md)).
+You can also step through a stack in place with `ord next --edit` / `ord prev --edit`, or jump directly onto the next or previous conflicted revision with `ord next --conflict --edit` / `ord prev --conflict --edit` (see [`ord next` and `ord prev` in the Local CLI user guide](../m2/README.md)).
 
 ---
 
