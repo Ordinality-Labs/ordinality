@@ -252,12 +252,13 @@ p + .textlink { margin-top: .75rem }
 
 /* Intro & Home Hero */
 .intro {
-  padding-block: 4rem 2.75rem;
+  padding-block: 2.25rem 1.75rem;
   text-align: left;
 }
-.intro .micro { margin-bottom: 1rem }
-.intro h1 { margin-bottom: 1.125rem }
-.intro p { font-size: 1.125rem; line-height: 1.6; max-width: 58ch }
+.intro .micro { margin-bottom: .6rem }
+.intro h1 { margin-bottom: .75rem }
+.intro p { font-size: 1.0625rem; line-height: 1.55; max-width: 58ch }
+.intro .actions { margin-top: 1.15rem }
 
 .hero-split {
   display: grid;
@@ -500,14 +501,15 @@ p + .textlink { margin-top: .75rem }
 .build {
   width: min(calc(100% - 2 * var(--gutter)), calc(1280px - 2 * var(--gutter)));
   margin-bottom: var(--space);
-  padding: 2rem;
+  padding: 1.5rem 2rem;
 }
 .build h2 { font-size: clamp(1.5rem, 2.2vw, 2rem) }
 .build h3 { font-size: 1.125rem; margin-top: 1.25rem }
 .build p { max-width: 72ch; font-size: .96875rem }
-.build .snippet { margin-block: 1.15rem }
+.build .snippet { margin-block: .95rem }
 
-.setup-tabs { margin-top: 1.25rem; flex-wrap: wrap }
+.setup-tabs { margin-top: 1rem; flex-wrap: wrap }
+.setup-tabs button { min-height: 2.75rem }
 .setup-panel { margin-top: .75rem }
 .setup-panel + .setup-panel { margin-top: 1.75rem; padding-top: 1.5rem; border-top: 1px solid var(--hairline) }
 .setup-panel[hidden] + .setup-panel { margin-top: .75rem; padding-top: 0; border-top: 0 }
@@ -622,7 +624,7 @@ p + .textlink { margin-top: .75rem }
 .example p { margin-top: .65rem; font-size: .9375rem; max-width: 68ch; min-height: 3em }
 
 /* Docs Directory */
-.docs .intro { padding-bottom: 2.5rem }
+.docs .intro { padding-bottom: 1.75rem }
 .directory .split { padding-block: 3rem }
 .directory h2 { font-size: clamp(1.5rem, 2.2vw, 2rem) }
 .directory ul { list-style: none }
@@ -703,6 +705,10 @@ p + .textlink { margin-top: .75rem }
 .limitations dd { color: var(--ink-muted); font-size: .9375rem; line-height: 1.6; max-width: 70ch; overflow-wrap: anywhere }
 .limitations dd a { color: var(--cobalt); text-decoration: underline; text-underline-offset: .2em }
 .limitations dd a:hover { color: var(--cobalt-hover) }
+
+.status-next { margin-top: 1.5rem; padding: 1.75rem 2rem }
+.status-next h2 { font-size: clamp(1.375rem, 2vw, 1.875rem) }
+.status-next .actions { margin-top: 1.25rem }
 
 /* Interactive workflow sandbox (/how-it-works/) and CLI sandbox (/try/) */
 .workflow-intro {
@@ -1001,7 +1007,7 @@ p + .textlink { margin-top: .75rem }
 
 @media (max-width: 38rem) {
   .hero-preview-foot { flex-direction: column }
-  .build, .explorer, .limitations { padding: 1.25rem }
+  .build, .explorer, .limitations, .status-next { padding: 1.25rem }
   .setup-tabs { display: flex; width: 100%; gap: .25rem }
   .setup-tabs button { flex: 1 1 auto; padding: .5rem .75rem; font-size: .8125rem }
   .snippet { --pad: .95rem }
@@ -1032,10 +1038,10 @@ p + .textlink { margin-top: .75rem }
 
 @media (max-width: 36rem) {
   nav ul { justify-content: space-between; gap: 0 .25rem }
-  .intro, .hero .intro { padding-block: 2.5rem 2rem }
+  .intro, .hero .intro { padding-block: 1.75rem 1.5rem }
   .intro h1, .hero h1 { font-size: clamp(2rem, 8vw, 2.75rem) }
   .btn { padding: .65rem 1rem; font-size: .875rem }
-  .actions { gap: .6rem; margin-top: 1.25rem }
+  .actions { gap: .6rem; margin-top: 1.1rem }
 }
 
 @media (max-width: 22rem) {
