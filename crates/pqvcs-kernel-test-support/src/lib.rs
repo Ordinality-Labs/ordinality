@@ -26,6 +26,8 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::store::{MemoryStore, ObjectStore, PreparedObject};
 use pqvcs_kernel::KernelError;
 
+pub mod sim;
+
 #[derive(Default)]
 struct StoreCounters {
     gets: Vec<ObjectId>,
