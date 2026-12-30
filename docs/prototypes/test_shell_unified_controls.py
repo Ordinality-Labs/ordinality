@@ -189,7 +189,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             if page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')"):
                 page.locator("#close-cli-btn").click()
             entries_before = page.locator("#cli-log-entries .cli-entry").count()
-            page.locator("#command-palette-input").fill("ord proof verify")
+            page.locator("#command-palette-input").fill("ord proof verify --trust-anchors .ord/signers bundle.ocp")
             page.locator("#command-run-btn").click()
             assert not page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
             assert "Proof OK" in (page.locator("#command-output-pre").text_content() or "")
