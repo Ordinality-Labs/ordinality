@@ -42,7 +42,6 @@ REPLAY_SEED = "m4-df09-replay-v1"
 KEY_NOTE = "ephemeral AWS-LC test key; only the pinned public key and signature are corpus inputs"
 
 RESERVED_NAMES = (
-    "tag/v1",
     "coauthorattestation/v1",
     "deppointer/v1",
     "logfreeze/v1",
