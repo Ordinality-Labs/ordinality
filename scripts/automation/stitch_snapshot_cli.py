@@ -219,10 +219,8 @@ def run_cli(
             print(f"{prefix}{warn}", file=sys.stderr)
         return report_errors(errors, "OK: workspace crates, context docs, and snapshot schema checks passed.")
     if args.command == "workspace-map":
-        from pathlib import Path
-
         return import_workspace_map().run_workspace_map_cli(
-            Path(args.repo_root).resolve(), compact=args.compact, parse_crates_fn=parse_workspace_crates
+            os.path.realpath(os.fspath(args.repo_root)), compact=args.compact
         )
     if args.command == "build":
         try:
