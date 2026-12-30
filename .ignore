@@ -52,10 +52,17 @@ docs/m6/**
 docs/m7/**
 docs/m8/**
 docs/m9/**
+scripts/m6-local-baseline.*
 scripts/m7_*
+scripts/m7-*
 scripts/m8_*
+scripts/m8-*
 scripts/m8_lab/
 scripts/experiment-2/
+scripts/experiment-2.sh
+scripts/qualify_common.py
+docs/harness_common.py
+**/harness_helpers.py
 
 # Exclude non-default simulation, qualification, benchmark, adapter, and m8 crates omitted from Cargo.toml default-members.
 crates/pqvcs-server-sim/
@@ -79,10 +86,19 @@ editors/vscode/test/**
 crates/*-test-support/**
 *-test-support/
 **/tests.rs
+**/tests_*.rs
+**/test_*.rs
 **/*_test*.rs
+**/*_bench.rs
+**/*_harness.rs
+**/*_fixtures.rs
 **/test_*.py
 **/*_test.py
 **/*_test_support.py
+**/*_fixtures.py
+scripts/onramp-action-test.sh
+scripts/*-smoke.sh
+scripts/site_try_smoke.py
 **/*.test.ts
 **/*.spec.ts
 
