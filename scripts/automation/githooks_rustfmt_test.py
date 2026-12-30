@@ -2,28 +2,14 @@
 
 import io
 import shutil
-import sys
-from pathlib import Path
 
-try:
-    from scripts import staged_rustfmt
-    from scripts.automation.githooks_test_support import (
-        git,
-        shell_path,
-        write_executable,
-        write_text,
-    )
-except ModuleNotFoundError:
-    _SCRIPTS_DIR = str(Path(__file__).resolve().parents[1])
-    if _SCRIPTS_DIR not in sys.path:
-        sys.path.insert(0, _SCRIPTS_DIR)
-    import staged_rustfmt
-    from githooks_test_support import (
-        git,
-        shell_path,
-        write_executable,
-        write_text,
-    )
+from scripts import staged_rustfmt
+from scripts.automation.githooks_test_support import (
+    git,
+    shell_path,
+    write_executable,
+    write_text,
+)
 
 
 class RustfmtPreCommitHooksMixin:

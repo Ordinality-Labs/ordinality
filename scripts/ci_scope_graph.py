@@ -175,7 +175,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     ".spannercgignore",
     "spannercg.json",
     ".mergify.yml",
-    ".githooks/*",
+    ".githooks/*", "scripts/staged_rustfmt.py",
     "scripts/guard_git.py",
     "scripts/privacy-guard.py",
     "scripts/privacy_guard.py",
