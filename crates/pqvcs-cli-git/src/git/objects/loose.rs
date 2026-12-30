@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use pqvcs_kernel::atomic_rename::rename_with_retry;
-use pqvcs_kernel::chunk::{read_file_length, read_file_to_writer};
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectHasher, GitObjectType, ObjectFormat};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
@@ -297,17 +296,14 @@ impl LooseWriter {
     }
 
     /// Streams a stored blob or chunked `FileManifest` directly from `store`
-    /// into a staged temporary file in `objects_dir`, hashing and writing
-    /// stored-zlib blocks in a single pass without buffering the full file.
+    /// into a staged temporary file in `objects_dir` in a single pass.
     pub fn write_blob_from_store(
         &self,
         store: &dyn ObjectStore,
         id: &ObjectId,
     ) -> Result<GitId, CliError> {
-        let body_len = read_file_length(store, id)?;
-        self.write_stream(GitObjectType::Blob, body_len, |mut writer| {
-            Ok(read_file_to_writer(store, id, &mut writer)?)
-        })
+        let encoded = store.get(id)?;
+        crate::git::promisor::write_blob_from_encoded(self, store, id, &encoded)
     }
 
     /// Streams an object of known byte length `body_len` by teeing bytes from

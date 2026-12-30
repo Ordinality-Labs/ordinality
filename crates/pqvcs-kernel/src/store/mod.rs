@@ -209,6 +209,25 @@ pub trait ObjectStore {
     ) -> Result<Vec<Vec<u8>>, KernelError> {
         self.get_batch(ids)
     }
+
+    /// Lightweight probe returning `Ok(false)` only when the backend can prove
+    /// without a full verified read that object `id` does not start with
+    /// `prefix` (or, when `max_uncompressed_len` is `Some(limit)`, exceeds
+    /// `limit` uncompressed canonical bytes).
+    ///
+    /// Returning `Ok(true)` means the object may match or cannot be ruled out
+    /// cheaply; callers must still call [`Self::get`] to verify and decode it.
+    /// The default implementation returns `Ok(true)` so wrapper stores and
+    /// test mocks fall back to [`Self::get`] unchanged.
+    #[doc(hidden)]
+    fn may_have_prefix(
+        &self,
+        _id: &ObjectId,
+        _prefix: &[u8],
+        _max_uncompressed_len: Option<u64>,
+    ) -> Result<bool, KernelError> {
+        Ok(true)
+    }
 }
 
 impl<S: ObjectStore + ?Sized> ObjectStore for &S {
@@ -256,6 +275,15 @@ impl<S: ObjectStore + ?Sized> ObjectStore for &S {
         total_bytes: usize,
     ) -> Result<Vec<Vec<u8>>, KernelError> {
         (**self).get_batch_with_bytes(ids, total_bytes)
+    }
+
+    fn may_have_prefix(
+        &self,
+        id: &ObjectId,
+        prefix: &[u8],
+        max_uncompressed_len: Option<u64>,
+    ) -> Result<bool, KernelError> {
+        (**self).may_have_prefix(id, prefix, max_uncompressed_len)
     }
 }
 

@@ -82,6 +82,20 @@ impl ObjectStore for MemoryStore {
             .contains_key(id))
     }
 
+    fn may_have_prefix(
+        &self,
+        id: &ObjectId,
+        prefix: &[u8],
+        _max_uncompressed_len: Option<u64>,
+    ) -> Result<bool, KernelError> {
+        let guard = self.objects.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(bytes) = guard.get(id) else {
+            // Return true so the caller's subsequent `get(id)` reports NotFound.
+            return Ok(true);
+        };
+        Ok(bytes.starts_with(prefix))
+    }
+
     fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
         match encoded {
             [] => return Ok(Vec::new()),

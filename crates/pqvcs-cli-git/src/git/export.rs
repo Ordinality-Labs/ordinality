@@ -21,9 +21,10 @@ use super::drift::{ref_for_branch, ref_for_tag};
 use super::import::tree_budget::TreeBudgetCache;
 use super::mapping::Mapping;
 use super::objects::{
-    check_object_type_or_loose, commit_body, parse_tree, read_blob_source, tree_body, CatFile,
-    CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
+    check_object_type_or_loose, commit_body, parse_tree, tree_body, CatFile, CatFileCheck,
+    GitTreeEntry, LooseWriter, NewCommit,
 };
+use super::promisor::{read_blob_from_encoded, write_blob_from_encoded, write_blob_or_promisor};
 use super::refs::RefUpdate;
 use crate::bridge_context::DesiredHead;
 use pqvcs_cli_core::display::escape;
@@ -942,9 +943,6 @@ impl TreeBuilder<'_, '_> {
     ) -> BuildResult<LeafOutcome> {
         let store = self.objects.store;
         let fmt = self.objects.cfg.object_format;
-        if let Some(id) = super::promisor::try_load_promisor_id_for_entry(store, entry, fmt)? {
-            return Ok(LeafOutcome::Ready(id));
-        }
         match entry.kind {
             EntryKind::File | EntryKind::Executable => {
                 let attrs = self.attrs.for_path(path)?;
@@ -962,14 +960,16 @@ impl TreeBuilder<'_, '_> {
                         return Ok(LeafOutcome::Ready(had.id.clone()));
                     }
                 }
-                if convert::is_passthrough_binary(&attrs, self.objects.cfg) {
-                    return Ok(LeafOutcome::Ready(
-                        self.objects
-                            .writer
-                            .write_blob_from_store(store, &entry.target)?,
-                    ));
+                let raw = store.get(&entry.target).map_err(CliError::from)?;
+                if let Some(id) = super::promisor::try_decode_promisor_id(&raw, fmt)? {
+                    return Ok(LeafOutcome::Ready(id));
                 }
-                let bytes = read_blob_source(store, &entry.target)?;
+                if convert::is_passthrough_binary(&attrs, self.objects.cfg) {
+                    let id =
+                        write_blob_from_encoded(&self.objects.writer, store, &entry.target, &raw)?;
+                    return Ok(LeafOutcome::Ready(id));
+                }
+                let bytes = read_blob_from_encoded(store, &entry.target, &raw)?;
                 let parent_blob = match parent {
                     Some(had)
                         if convert::needs_parent(&attrs, self.objects.cfg, &bytes)
@@ -1000,11 +1000,8 @@ impl TreeBuilder<'_, '_> {
                 if let Some(id) = self.reuse_parent_blob(entry, parent_ord, parent)? {
                     return Ok(LeafOutcome::Ready(id));
                 }
-                Ok(LeafOutcome::Ready(
-                    self.objects
-                        .writer
-                        .write_blob_from_store(store, &entry.target)?,
-                ))
+                let id = write_blob_or_promisor(&self.objects.writer, store, &entry.target, fmt)?;
+                Ok(LeafOutcome::Ready(id))
             }
             EntryKind::Conflict => {
                 if let Some(id) = self.reuse_parent_blob(entry, parent_ord, parent)? {

@@ -546,28 +546,68 @@ fn read_manifest_to_writer<W: io::Write>(
 }
 
 /// Returns the total byte length of a stored file (`Blob` or validated
-/// `FileManifest`) without fetching any chunk payloads.
-pub fn read_file_length(store: &dyn ObjectStore, id: &ObjectId) -> Result<u64, KernelError> {
-    let encoded = store.get(id)?;
+/// `FileManifest`) from its already-fetched canonical `encoded` bytes without
+/// fetching any chunk payloads.
+pub fn file_length_from_encoded(id: &ObjectId, encoded: &[u8]) -> Result<u64, KernelError> {
     let blob_len = |encoded: &[u8]| -> Result<u64, KernelError> {
         let content = decode_content_slice(encoded, Blob::TAG)?;
         u64::try_from(content.len())
             .map_err(|_| KernelError::InvalidParams("file longer than u64::MAX bytes"))
     };
-    if has_tag(&encoded, Blob::TAG) {
-        return blob_len(&encoded);
+    if has_tag(encoded, Blob::TAG) {
+        return blob_len(encoded);
     }
-    if has_tag(&encoded, FileManifest::TAG) {
-        let manifest = FileManifest::decode(&encoded)?;
+    if has_tag(encoded, FileManifest::TAG) {
+        let manifest = FileManifest::decode(encoded)?;
         validate_manifest_for_read(id, &manifest)?;
         return Ok(manifest.total_length);
     }
-    match check_object(&encoded)? {
-        ObjectKind::Blob => blob_len(&encoded),
+    match check_object(encoded)? {
+        ObjectKind::Blob => blob_len(encoded),
         ObjectKind::FileManifest => {
-            let manifest = FileManifest::decode(&encoded)?;
+            let manifest = FileManifest::decode(encoded)?;
             validate_manifest_for_read(id, &manifest)?;
             Ok(manifest.total_length)
+        }
+        other => Err(non_file_object_error(other)),
+    }
+}
+
+/// Returns the total byte length of a stored file (`Blob` or validated
+/// `FileManifest`) without fetching any chunk payloads.
+pub fn read_file_length(store: &dyn ObjectStore, id: &ObjectId) -> Result<u64, KernelError> {
+    let encoded = store.get(id)?;
+    file_length_from_encoded(id, &encoded)
+}
+
+/// Streams a stored file's verified bytes directly into `writer` from its
+/// already-fetched canonical `encoded` root object bytes, fetching only chunks
+/// when `encoded` is a `FileManifest`, and returns the total bytes written.
+pub fn read_file_from_encoded_to_writer<W: io::Write>(
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+    encoded: &[u8],
+    writer: &mut W,
+) -> Result<u64, KernelError> {
+    let write_blob = |encoded: &[u8], writer: &mut W| -> Result<u64, KernelError> {
+        let content = decode_content_slice(encoded, Blob::TAG)?;
+        let total = u64::try_from(content.len())
+            .map_err(|_| KernelError::InvalidParams("file longer than u64::MAX bytes"))?;
+        writer.write_all(content)?;
+        Ok(total)
+    };
+    if has_tag(encoded, Blob::TAG) {
+        return write_blob(encoded, writer);
+    }
+    if has_tag(encoded, FileManifest::TAG) {
+        let manifest = FileManifest::decode(encoded)?;
+        return read_manifest_to_writer(store, id, &manifest, writer);
+    }
+    match check_object(encoded)? {
+        ObjectKind::Blob => write_blob(encoded, writer),
+        ObjectKind::FileManifest => {
+            let manifest = FileManifest::decode(encoded)?;
+            read_manifest_to_writer(store, id, &manifest, writer)
         }
         other => Err(non_file_object_error(other)),
     }
@@ -581,25 +621,28 @@ pub fn read_file_to_writer<W: io::Write>(
     writer: &mut W,
 ) -> Result<u64, KernelError> {
     let encoded = store.get(id)?;
-    let write_blob = |encoded: &[u8], writer: &mut W| -> Result<u64, KernelError> {
-        let content = decode_content_slice(encoded, Blob::TAG)?;
-        let total = u64::try_from(content.len())
-            .map_err(|_| KernelError::InvalidParams("file longer than u64::MAX bytes"))?;
-        writer.write_all(content)?;
-        Ok(total)
-    };
-    if has_tag(&encoded, Blob::TAG) {
-        return write_blob(&encoded, writer);
+    read_file_from_encoded_to_writer(store, id, &encoded, writer)
+}
+
+/// Reads a stored file from its already-fetched canonical `encoded` root
+/// object bytes, fetching only chunks when `encoded` is a `FileManifest`.
+pub fn read_file_from_encoded(
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+    encoded: &[u8],
+) -> Result<Vec<u8>, KernelError> {
+    if has_tag(encoded, Blob::TAG) {
+        return Ok(Blob::decode(encoded)?.content);
     }
-    if has_tag(&encoded, FileManifest::TAG) {
-        let manifest = FileManifest::decode(&encoded)?;
-        return read_manifest_to_writer(store, id, &manifest, writer);
+    if has_tag(encoded, FileManifest::TAG) {
+        let manifest = FileManifest::decode(encoded)?;
+        return read_manifest_file(store, id, &manifest);
     }
-    match check_object(&encoded)? {
-        ObjectKind::Blob => write_blob(&encoded, writer),
+    match check_object(encoded)? {
+        ObjectKind::Blob => Ok(Blob::decode(encoded)?.content),
         ObjectKind::FileManifest => {
-            let manifest = FileManifest::decode(&encoded)?;
-            read_manifest_to_writer(store, id, &manifest, writer)
+            let manifest = FileManifest::decode(encoded)?;
+            read_manifest_file(store, id, &manifest)
         }
         other => Err(non_file_object_error(other)),
     }
@@ -614,37 +657,7 @@ pub fn read_file_to_writer<W: io::Write>(
 /// for the manifest.
 pub fn read_file(store: &dyn ObjectStore, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
     let encoded = store.get(id)?;
-    if has_tag(&encoded, Blob::TAG) {
-        return Ok(Blob::decode(&encoded)?.content);
-    }
-    if has_tag(&encoded, FileManifest::TAG) {
-        let manifest = FileManifest::decode(&encoded)?;
-        return read_manifest_file(store, id, &manifest);
-    }
-    match check_object(&encoded)? {
-        ObjectKind::Blob => Ok(Blob::decode(&encoded)?.content),
-        ObjectKind::FileManifest => {
-            let manifest = FileManifest::decode(&encoded)?;
-            read_manifest_file(store, id, &manifest)
-        }
-        ObjectKind::Chunk => Err(KernelError::InvalidParams("object is a chunk, not a file")),
-        ObjectKind::Tree
-        | ObjectKind::Change
-        | ObjectKind::View
-        | ObjectKind::Tag
-        | ObjectKind::Conflict => Err(KernelError::InvalidParams(
-            "object is a history object, not a file",
-        )),
-        ObjectKind::GitCommit | ObjectKind::GitSync | ObjectKind::GitLink => Err(
-            KernelError::InvalidParams("object is a Git bridge object, not a file"),
-        ),
-        ObjectKind::GitPromisorRef => Err(KernelError::InvalidParams(
-            "object is a deferred Git promisor reference, not a materialized file",
-        )),
-        ObjectKind::AgentChangeWarrant => Err(KernelError::InvalidParams(
-            "object is a proof object, not a file",
-        )),
-    }
+    read_file_from_encoded(store, id, &encoded)
 }
 
 /// Checks one fetched chunk against entry `index` of `manifest`, without the

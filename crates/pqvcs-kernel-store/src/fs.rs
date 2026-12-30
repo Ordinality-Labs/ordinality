@@ -878,19 +878,7 @@ pub mod synced {
     }
 }
 
-/// Returns `Ok(true)` if `path` exists as a regular loose object file whose
-/// bytes verify against `id`. Returns `Ok(false)` if the file vanished or its
-/// bytes fail hash verification (for example, a zero-length or torn file left
-/// behind after an unclean shutdown), so the caller can atomically replace it.
-pub(super) fn existing_loose_object_is_valid(path: &Path, id: &ObjectId) -> io::Result<bool> {
-    match read_object(path) {
-        Ok(bytes) => Ok(loose::decode_loose_bytes(id, bytes)
-            .and_then(|canonical| verified(id, canonical))
-            .is_ok()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
-}
+pub(super) use loose::existing_loose_object_is_valid;
 
 impl ObjectStore for FsStore {
     fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
@@ -991,5 +979,14 @@ impl ObjectStore for FsStore {
         } else {
             try_map_parallel(ids, fetch)
         }
+    }
+
+    fn may_have_prefix(
+        &self,
+        id: &ObjectId,
+        prefix: &[u8],
+        max_uncompressed_len: Option<u64>,
+    ) -> Result<bool, KernelError> {
+        loose::probe_may_have_prefix(self, id, prefix, max_uncompressed_len)
     }
 }

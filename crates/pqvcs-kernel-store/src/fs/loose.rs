@@ -27,6 +27,109 @@ pub(super) fn read_object(path: &Path) -> io::Result<Vec<u8>> {
     read_object_from(file, metadata.len())
 }
 
+fn uncompressed_len_may_match(
+    uncompressed_len: u32,
+    prefix_len: usize,
+    max_uncompressed_len: Option<u64>,
+) -> bool {
+    let len = u64::from(uncompressed_len);
+    if len > MAX_OBJECT_LEN {
+        return true;
+    }
+    let min_len = u64::try_from(prefix_len).unwrap_or(u64::MAX);
+    if len < min_len {
+        return false;
+    }
+    !max_uncompressed_len.is_some_and(|max| len > max)
+}
+
+fn read_prefix_bytes(mut reader: impl Read, dst: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0usize;
+    while filled < dst.len() {
+        let Some(slice) = dst.get_mut(filled..) else {
+            break;
+        };
+        match reader.read(slice) {
+            Ok(0) => break,
+            Ok(n) => filled = filled.saturating_add(n),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(filled)
+}
+
+pub(super) fn probe_loose_file(
+    path: &Path,
+    prefix: &[u8],
+    max_uncompressed_len: Option<u64>,
+) -> io::Result<bool> {
+    let (file, _metadata) = regular_file::open_with_metadata(path, false)?;
+    let need = prefix.len().max(LOOSE_HEADER_LEN);
+    let mut stack_buf = [0u8; 64];
+    let mut heap_buf;
+    let buf: &mut [u8] = if let Some(slice) = stack_buf.get_mut(..need) {
+        slice
+    } else {
+        heap_buf = vec![0u8; need];
+        heap_buf.as_mut_slice()
+    };
+    let filled = read_prefix_bytes(file, buf)?;
+    let Some(sample) = buf.get(..filled) else {
+        return Ok(true);
+    };
+    if sample.is_empty() {
+        return Ok(true);
+    }
+    if sample.first() == Some(&0) {
+        let Some(header) = sample.get(..LOOSE_HEADER_LEN) else {
+            return Ok(true);
+        };
+        if header.get(..7) != Some(LOOSE_MAGIC.as_slice()) {
+            return Ok(true);
+        }
+        let Some(len_bytes) = header.get(8..12).and_then(|s| <[u8; 4]>::try_from(s).ok()) else {
+            return Ok(true);
+        };
+        return Ok(uncompressed_len_may_match(
+            u32::from_be_bytes(len_bytes),
+            prefix.len(),
+            max_uncompressed_len,
+        ));
+    }
+    Ok(sample.starts_with(prefix))
+}
+
+pub(super) fn probe_may_have_prefix(
+    store: &super::FsStore,
+    id: &ObjectId,
+    prefix: &[u8],
+    max_uncompressed_len: Option<u64>,
+) -> Result<bool, KernelError> {
+    if let Some(len) = store.pack_cache.snapshot()?.lookup_uncompressed_len(id)? {
+        return Ok(uncompressed_len_may_match(
+            len,
+            prefix.len(),
+            max_uncompressed_len,
+        ));
+    }
+    match probe_loose_file(&store.object_path(id), prefix, max_uncompressed_len) {
+        Ok(res) => Ok(res),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub(crate) fn existing_loose_object_is_valid(path: &Path, id: &ObjectId) -> io::Result<bool> {
+    match read_object(path) {
+        Ok(bytes) => Ok(decode_loose_bytes(id, bytes)
+            .and_then(|canonical| pqvcs_kernel::store::verified(id, canonical))
+            .is_ok()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 #[doc(hidden)]
 pub fn read_object_from(mut reader: impl Read, hinted_len: u64) -> io::Result<Vec<u8>> {
     check_object_len(hinted_len)?;

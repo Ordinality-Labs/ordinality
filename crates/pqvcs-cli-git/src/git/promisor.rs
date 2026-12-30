@@ -33,40 +33,42 @@ pub struct PromisorEntry {
     pub promisor: GitPromisorRef,
 }
 
+/// Canonical domain-tag prefix (`pqvcs/gitpromisor/v1\0`) for [`GitPromisorRef`].
+const PROMISOR_TAG_PREFIX: &[u8] = b"pqvcs/gitpromisor/v1\0";
+
+/// Conservative uncompressed byte cap used by the lightweight probe when
+/// filtering compressed loose or packed objects. A typical [`GitPromisorRef`]
+/// is ~70 bytes; 16 KiB safely accommodates very long filter specifications
+/// while skipping full decompression and hashing for larger blobs.
+const MAX_PROMISOR_PROBE_LEN: u64 = 16 * 1024;
+
 /// Returns `Ok(Some(GitPromisorRef))` if `id` in `store` is a canonical
 /// `pqvcs/gitpromisor/v1` object, or `Ok(None)` for any other object kind.
 pub fn try_load_promisor_ref(
     store: &dyn ObjectStore,
     id: &ObjectId,
 ) -> Result<Option<GitPromisorRef>, CliError> {
+    if !store.may_have_prefix(id, PROMISOR_TAG_PREFIX, Some(MAX_PROMISOR_PROBE_LEN))? {
+        return Ok(None);
+    }
     let raw = store.get(id)?;
-    let tag = GitPromisorRef::TAG.name().as_bytes();
-    if raw
-        .strip_prefix(tag)
-        .is_some_and(|rest| rest.first() == Some(&0))
-    {
+    if raw.starts_with(PROMISOR_TAG_PREFIX) {
         let decoded = GitPromisorRef::decode(&raw).map_err(KernelError::from)?;
         return Ok(Some(decoded));
     }
     Ok(None)
 }
 
-/// Returns the recorded [`GitId`] when `entry` is a file/executable/symlink
-/// whose target is a [`GitPromisorRef`] matching `expected_format`.
-pub(crate) fn try_load_promisor_id_for_entry(
-    store: &dyn ObjectStore,
-    entry: &pqvcs_kernel::history::TreeEntry,
+/// Decodes a [`GitPromisorRef`] from already-verified canonical object `raw`
+/// bytes and returns its recorded [`GitId`] if it matches `expected_format`.
+pub(crate) fn try_decode_promisor_id(
+    raw: &[u8],
     expected_format: pqvcs_kernel::git::ObjectFormat,
 ) -> Result<Option<GitId>, CliError> {
-    if !matches!(
-        entry.kind,
-        EntryKind::File | EntryKind::Executable | EntryKind::Symlink
-    ) {
+    if !raw.starts_with(PROMISOR_TAG_PREFIX) {
         return Ok(None);
     }
-    let Some(promisor) = try_load_promisor_ref(store, &entry.target)? else {
-        return Ok(None);
-    };
+    let promisor = GitPromisorRef::decode(raw).map_err(KernelError::from)?;
     if promisor.id.format() != expected_format {
         return Err(CliError::GitData(
             "promisor object format does not match Git",
@@ -75,17 +77,66 @@ pub(crate) fn try_load_promisor_id_for_entry(
     Ok(Some(promisor.id))
 }
 
+/// Reads the complete stored file from its already-fetched root object bytes.
+pub(crate) fn read_blob_from_encoded(
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+    encoded: &[u8],
+) -> Result<Vec<u8>, CliError> {
+    Ok(pqvcs_kernel::chunk::read_file_from_encoded(
+        store, id, encoded,
+    )?)
+}
+
+/// Streams a stored blob or chunked `FileManifest` into `writer` from its
+/// already-fetched root object bytes without re-reading `id` from `store`.
+pub(crate) fn write_blob_from_encoded(
+    writer: &super::objects::LooseWriter,
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+    encoded: &[u8],
+) -> Result<GitId, CliError> {
+    let body_len = pqvcs_kernel::chunk::file_length_from_encoded(id, encoded)?;
+    writer.write_stream(GitObjectType::Blob, body_len, |mut out| {
+        Ok(pqvcs_kernel::chunk::read_file_from_encoded_to_writer(
+            store, id, encoded, &mut out,
+        )?)
+    })
+}
+
+/// Reads `id` once from `store`, returning its recorded promisor [`GitId`] if
+/// it is a [`GitPromisorRef`] matching `fmt`, or streaming it into `writer` as
+/// a Git blob otherwise.
+pub(crate) fn write_blob_or_promisor(
+    writer: &super::objects::LooseWriter,
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+    fmt: pqvcs_kernel::git::ObjectFormat,
+) -> Result<GitId, CliError> {
+    let raw = store.get(id)?;
+    if let Some(promisor_id) = try_decode_promisor_id(&raw, fmt)? {
+        return Ok(promisor_id);
+    }
+    write_blob_from_encoded(writer, store, id, &raw)
+}
+
 /// Walks `tree_id` iteratively and collects all deferred [`GitPromisorRef`]
-/// leaf entries whose `/`-separated path satisfies `include_path`.
-pub fn collect_promisor_entries_in_tree<F>(
+/// leaf entries whose `/`-separated path satisfies `include_path`, descending
+/// only into subdirectories whose path satisfies `visit_dir`.
+///
+/// Each unique leaf [`ObjectId`] is probed at most once per walk.
+pub fn collect_promisor_entries_in_tree<F, D>(
     store: &dyn ObjectStore,
     tree_id: &ObjectId,
     include_path: F,
+    visit_dir: D,
 ) -> Result<Vec<PromisorEntry>, CliError>
 where
     F: Fn(&[u8]) -> bool,
+    D: Fn(&[u8]) -> bool,
 {
     let mut out = Vec::new();
+    let mut seen_leaves: HashMap<ObjectId, Option<GitPromisorRef>> = HashMap::new();
     let mut stack: Vec<(Vec<u8>, ObjectId)> = vec![(Vec::new(), tree_id.clone())];
     while let Some((dir, id)) = stack.pop() {
         let raw = store.get(&id)?;
@@ -104,13 +155,22 @@ where
             };
             match entry.kind {
                 EntryKind::Directory => {
-                    stack.push((path, entry.target.clone()));
+                    if visit_dir(&path) {
+                        stack.push((path, entry.target.clone()));
+                    }
                 }
                 EntryKind::File | EntryKind::Executable | EntryKind::Symlink => {
                     if !include_path(&path) {
                         continue;
                     }
-                    if let Some(promisor) = try_load_promisor_ref(store, &entry.target)? {
+                    let promisor = if let Some(cached) = seen_leaves.get(&entry.target) {
+                        cached.clone()
+                    } else {
+                        let loaded = try_load_promisor_ref(store, &entry.target)?;
+                        seen_leaves.insert(entry.target.clone(), loaded.clone());
+                        loaded
+                    };
+                    if let Some(promisor) = promisor {
                         out.push(PromisorEntry {
                             path,
                             kind: entry.kind,

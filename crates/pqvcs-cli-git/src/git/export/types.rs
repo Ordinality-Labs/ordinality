@@ -140,6 +140,13 @@ pub struct ParentDir {
     pub(super) git: GitId,
 }
 
+impl ParentDir {
+    #[doc(hidden)]
+    pub fn new(ord: Option<ObjectId>, git: GitId) -> Self {
+        Self { ord, git }
+    }
+}
+
 pub(super) fn parent_dir(ord: Option<&TreeEntry>, git: Option<&GitTreeEntry>) -> Option<ParentDir> {
     let git = git.filter(|entry| entry.mode & 0o170000 == mode(EntryKind::Directory))?;
     Some(ParentDir {

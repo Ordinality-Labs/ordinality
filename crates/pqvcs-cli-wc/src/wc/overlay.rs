@@ -493,6 +493,25 @@ impl ObjectStore for ScanOverlayStore<'_> {
         }
         self.backing.contains(id)
     }
+
+    fn may_have_prefix(
+        &self,
+        id: &ObjectId,
+        prefix: &[u8],
+        max_uncompressed_len: Option<u64>,
+    ) -> Result<bool, KernelError> {
+        if let Some(staged) = self.state.borrow().written.get(id) {
+            return Ok(match staged {
+                StagedObject::InMemory(prepared) => prepared.as_bytes().starts_with(prefix),
+                StagedObject::Spilled { .. } => true,
+            });
+        }
+        if let Some(bytes) = self.read_cache.borrow().get(id) {
+            return Ok(bytes.starts_with(prefix));
+        }
+        self.backing
+            .may_have_prefix(id, prefix, max_uncompressed_len)
+    }
 }
 
 #[cfg(test)]
