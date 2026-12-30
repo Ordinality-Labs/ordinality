@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { formatRelativeTime } from "./formatting";
 import { OrdClient, OrdClientError } from "./ordClient";
 import {
   AgentRunSummary,
@@ -427,7 +428,7 @@ export class OpLogTreeItem extends vscode.TreeItem {
     );
     this.entry = entry;
     this.repoRoot = repoRoot;
-    this.description = `${entry.timestamp} · ${entry.signer}`;
+    this.description = `${formatRelativeTime(entry.time, entry.timestamp)} · ${entry.signer}`;
     this.tooltip = [
       `Op ID:     ${entry.op_id}`,
       `Type:      ${entry.op_type}`,

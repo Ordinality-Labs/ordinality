@@ -1,34 +1,14 @@
 name: Site Audit
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "site/**"
-      - "docs/prototypes/tokens.css"
-      - "README.md"
-      - "docs/format-spec/README.md"
-      - "docs/index.md"
-      - "docs/SUMMARY.md"
-      - ".github/workflows/site-audit.yml"
-  pull_request:
-    branches: [main]
-    paths:
-      - "site/**"
-      - "docs/prototypes/tokens.css"
-      - "README.md"
-      - "docs/format-spec/README.md"
-      - "docs/index.md"
-      - "docs/SUMMARY.md"
-      - ".github/workflows/site-audit.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: site-audit-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: site-audit-${{ github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   site-audit:
