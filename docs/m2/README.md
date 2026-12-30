@@ -1053,7 +1053,7 @@ Flags:
 
 - `<offset>` (mutually exclusive with `--conflict`): positive integer step count (defaults to `1`).
 - `--conflict` (mutually exclusive with `<offset>`): jumps to the nearest conflicted descendant along a linear path.
-- `--edit`: edits the target revision directly in place without creating a child working-copy change.
+- `--edit`: edit the target revision directly in place without creating a child working-copy change (equivalent to stepping and running `ord edit`; see [`ord edit` in the revision integration and conflict resolution guide](../guides/integration-and-conflicts.md)).
 - `--carry` (mutually exclusive with `--discard`): carries unsaved working-copy edits onto the target revision.
 - `--discard` (mutually exclusive with `--carry`): discards unsaved working-copy edits into an unreferenced snapshot revision before stepping.
 - `-n` / `--dry-run`: previews the planned transition without mutating `.ord/`, `.git/`, or the working copy.
@@ -1068,7 +1068,7 @@ Flags:
 
 - `<offset>` (mutually exclusive with `--conflict`): positive integer step count (defaults to `1`).
 - `--conflict` (mutually exclusive with `<offset>`): jumps to the nearest conflicted ancestor along a linear path.
-- `--edit`: edits the target revision directly in place without creating a child working-copy change.
+- `--edit`: edit the target revision directly in place without creating a child working-copy change (equivalent to stepping and running `ord edit`; see [`ord edit` in the revision integration and conflict resolution guide](../guides/integration-and-conflicts.md)).
 - `--carry` (mutually exclusive with `--discard`): carries unsaved working-copy edits onto the target revision.
 - `--discard` (mutually exclusive with `--carry`): discards unsaved working-copy edits into an unreferenced snapshot revision before stepping.
 - `-n` / `--dry-run`: previews the planned transition without mutating `.ord/`, `.git/`, or the working copy.

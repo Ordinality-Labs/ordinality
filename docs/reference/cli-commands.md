@@ -69,7 +69,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord fix` | Format matching files across mutable revisions in one signed operation. |
 | `ord split` | Partition a revision into two sequential revisions by path. |
 | `ord abandon` | Remove revisions from the active history and reparent their children. |
-| `ord rebase` | Rebase revisions onto a new destination, replaying cached conflict resolutions (unless `--no-reuse-resolutions`) and preserving remaining conflicts. |
+| `ord rebase` | Rebase revisions onto a new destination (`-d`), splice revisions linearly (`-A`/`--insert-after`, `-B`/`--insert-before`), or run interactive / command-checked plans (`-i`/`--interactive <BASE>`, `--exec`, `--continue`, `--abort`), with `-n`/`--dry-run` preview, cached conflict resolution replay (unless `--no-reuse-resolutions`), and conflict preservation. |
 | `ord merge` | Merge two or more revisions into a multi-parent change. |
 | `ord duplicate` | Copy revisions with new Change IDs, optionally onto a new destination. |
 | `ord cherry-pick` | Replay revisions linearly onto the active branch or working copy (alias `pick`). |
