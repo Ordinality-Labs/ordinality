@@ -2091,7 +2091,7 @@
       if (isDirty) {
         banner.innerHTML =
           '<span class="mono">diagnostic_only: true</span>' +
-          '<span>Pending re-verification — run <code class="mono">ord proof verify ' + bundle.filePath + ' --trust-anchors .ord/signers</code></span>';
+          '<span>Pending re-verification — run <code class="mono">ord proof verify ' + escapeHtml(bundle.filePath) + ' --trust-anchors .ord/signers</code></span>';
       } else {
         banner.innerHTML =
           '<span class="mono">diagnostic_only: true</span>' +

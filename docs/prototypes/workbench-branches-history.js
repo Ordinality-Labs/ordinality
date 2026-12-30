@@ -1,5 +1,5 @@
 /* Interactive Branches & Tags drawer (`ord branch`, `ord tag`, `ord switch`) and
- * History Revision Action controls (`ord cherry-pick`, `ord revert`, `ord abandon`,
+ * History Revision Action controls (`ord cherry-pick <rev>`, `ord revert <rev>`, `ord abandon <rev>`,
  * `ord describe`, `ord restore`, `ord verify`) for #view-working-copy and #view-op-diff-evolog.
  */
 (function (global) {
@@ -460,7 +460,7 @@
           '<div class="wc-history-btn-grid">' +
             '<button type="button" class="wb-ctrl-btn" data-wc-hist="cherry-pick">ord cherry-pick &lt;rev&gt;</button>' +
             '<button type="button" class="wb-ctrl-btn" data-wc-hist="revert">ord revert &lt;rev&gt;</button>' +
-            '<button type="button" class="wb-ctrl-btn" data-wc-hist="abandon">ord abandon</button>' +
+            '<button type="button" class="wb-ctrl-btn" data-wc-hist="abandon">ord abandon &lt;rev&gt;</button>' +
             '<button type="button" class="wb-ctrl-btn" data-wc-hist="describe">ord describe</button>' +
             '<button type="button" class="wb-ctrl-btn" data-wc-hist="restore">ord restore</button>' +
             '<button type="button" class="wb-ctrl-btn" data-wc-hist="verify">ord verify</button>' +

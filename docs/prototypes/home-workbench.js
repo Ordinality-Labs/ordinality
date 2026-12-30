@@ -200,12 +200,25 @@
     }
   }
 
+  function getActiveProofBundlePath() {
+    const k = state.repoId || fixtures.defaultRepoId;
+    const d = (global.ORD_FIXTURES_BY_REPO && global.ORD_FIXTURES_BY_REPO[k]) || global.ORD_FIXTURES;
+    return (d && Array.isArray(d.proofBundles) && d.proofBundles[0] && d.proofBundles[0].filePath) || '.ord/proofs/pcc_8f2a9c41.ocp';
+  }
+  function getProofVerifyCommand() { return 'ord proof verify ' + getActiveProofBundlePath() + ' --trust-anchors .ord/signers'; }
+  function syncProofVerifyVerbButton() {
+    const pc = getProofVerifyCommand();
+    verbButtons.forEach(function (btn) {
+      if (/^ord\s+proof\s+verify(?:\s|$)/.test(btn.dataset.ordCmd || '')) btn.dataset.ordCmd = pc;
+    });
+  }
   function setActiveVerbButton(verb) {
     state.activeVerb = verb;
+    const isProofVerb = /^ord\s+proof\s+verify(?:\s|$)/.test(verb || '');
     verbButtons.forEach(function (btn) {
-      const isMatch = btn.dataset.ordCmd === verb;
-      btn.classList.toggle('is-active', isMatch);
-      btn.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
+      const cmd = btn.dataset.ordCmd || '';
+      const isMatch = cmd === verb || (isProofVerb && /^ord\s+proof\s+verify(?:\s|$)/.test(cmd));
+      btn.classList.toggle('is-active', isMatch); btn.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
     });
   }
 
@@ -816,7 +829,7 @@
     const activeWs = getActiveWorkspace();
     if (activeWs && !activeWs.workspaceBaselines[activeWs.activeWorkspaceName || 'default']) captureWcBaseline();
     reportWcDirty();
-    setActiveVerbButton('ord status');
+    syncProofVerifyVerbButton(); setActiveVerbButton('ord status');
     if (paletteInput) paletteInput.value = '$ ord status --json';
     const shouldAnnounce = !opts.silent && isWorkingCopyVisible();
     setCommandOutput(formatStatusJson(), 0, shouldAnnounce ? 'Switched repository to ' + match.repo + ' on ' + match.branch + '. ' + wcChangeCounter.textContent + '.' : false);
@@ -840,7 +853,7 @@
     if (state.repoId === match.id) {
       state.activeVerb = 'ord status'; if (paletteInput) paletteInput.value = '$ ord status --json';
       renderDagAndScrubber(); renderFileTree(); renderDiffPane(); if (controls) controls.renderAll();
-      captureWcBaseline(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
+      captureWcBaseline(); syncProofVerifyVerbButton(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
     }
     reportWcDirty();
   }
@@ -849,7 +862,7 @@
     if (repoSelector) repoSelector.value = state.repoId;
     if (paletteInput) paletteInput.value = '$ ord status --json';
     renderDagAndScrubber(); renderFileTree(); renderDiffPane(); if (controls) controls.renderAll();
-    captureWcBaseline(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false); reportWcDirty();
+    captureWcBaseline(); syncProofVerifyVerbButton(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false); reportWcDirty();
   }
 
   function executeWorkingCopyUndo(parsed, undoParsed) {
@@ -1035,36 +1048,26 @@
     }
 
     if (parsed.verb === 'proof') {
-      setActiveVerbButton('ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers');
+      setActiveVerbButton(getProofVerifyCommand());
       const proofMsg =
         'Proof OK (offline): ML-DSA-87 + ECDSA P-384 composite signature + SHA-384 tree digest ' +
-        rev.proofDigest +
-        ' verified for ' +
-        rev.id +
-        ' (' +
-        rev.changeId +
-        ', early-preview draft format).';
-      return { output: proofMsg, exitCode: 0, announcement: 'Proof verification exited 0. ' + proofMsg, isError: false };
+        rev.proofDigest + ' verified for ' + rev.id + ' (' + rev.changeId + ', early-preview draft format).';
+      return { output: proofMsg, exitCode: 0, announcement: 'ord proof verify ' + getActiveProofBundlePath() + ' exited 0. ' + proofMsg, isError: false };
     }
-
     if (controls && typeof controls.executeControlCommand === 'function') {
       capturedCommandResult = null;
-      const prevSetOutput = state.lastOutput;
-      const prevExit = state.lastExitCode;
-      const handled = controls.executeControlCommand(cleaned);
-      if (handled) {
+      const prevSetOutput = state.lastOutput, prevExit = state.lastExitCode;
+      if (controls.executeControlCommand(cleaned)) {
         reportWcDirty();
         const res = capturedCommandResult || {
           output: state.lastOutput !== prevSetOutput ? state.lastOutput : '',
           exitCode: state.lastExitCode !== prevExit ? state.lastExitCode : state.lastExitCode,
-          announcement: false,
-          isError: state.lastExitCode !== 0,
+          announcement: false, isError: state.lastExitCode !== 0,
         };
         capturedCommandResult = null;
         return res;
       }
     }
-
     return null;
   }
 
@@ -1072,8 +1075,7 @@
     if (paletteInput && normalizedCmd) {
       paletteInput.value = '$ ' + normalizedCmd;
     }
-    setCommandOutput(output, exitCode, false);
-    reportWcDirty();
+    setCommandOutput(output, exitCode, false); reportWcDirty();
   }
 
   function executeCommand(rawCmd) {
@@ -1085,7 +1087,7 @@
     }
     const cleaned = String(rawCmd || '').replace(/^\$\s*/, '').trim();
     if (!cleaned) {
-      setCommandOutput('Usage: ord <status|diff|save|undo|log|proof verify|help>', 1);
+      setCommandOutput('Usage: ord <status|diff|save|undo --run 8f2a|log|proof verify ' + getActiveProofBundlePath() + ' --trust-anchors .ord/signers|help>', 1);
       return null;
     }
     emitCommandEvent('$ ' + cleaned, state.lastOutput, state.lastExitCode);
@@ -1127,12 +1129,10 @@
   workspaceStore = buildWorkspaceStore();
   renderDagAndScrubber(); renderFileTree(); renderDiffPane();
   if (controls) controls.renderAll();
-  captureWcBaseline(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
+  captureWcBaseline(); syncProofVerifyVerbButton(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
   if (global.OrdCommandRouter && typeof global.OrdCommandRouter.registerAdapter === 'function') {
     global.OrdCommandRouter.registerAdapter('working-copy', {
-      execute: executeWorkingCopyAdapter,
-      executeUndo: executeWorkingCopyUndo,
-      syncOutput: syncWorkingCopyOutput,
+      execute: executeWorkingCopyAdapter, executeUndo: executeWorkingCopyUndo, syncOutput: syncWorkingCopyOutput,
     });
   }
   global.OrdWorkingCopy = {

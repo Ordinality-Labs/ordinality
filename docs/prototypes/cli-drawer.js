@@ -225,10 +225,42 @@
       }
 
       if (cmdHead === 'log') {
-        var authorIdx = args.indexOf('--author');
+        var reqAuthor = null;
+        var unknownFlag = null;
+        var validValueFlags = ['--author', '-n', '-r', '--revision'];
+        var validBoolFlags = ['--all', '--ops', '--json', '--no-graph'];
+        for (var li = 0; li < args.length; li += 1) {
+          var tok = args[li];
+          if (tok === '--author') {
+            if (li + 1 >= args.length || args[li + 1].indexOf('-') === 0) {
+              var missingAuthorMsg =
+                'error: flag `--author` requires a value (use `--author all|human|agent|bridge`).';
+              return { output: missingAuthorMsg, exitCode: 1, announcement: missingAuthorMsg, isError: true };
+            }
+            reqAuthor = args[li + 1].toLowerCase();
+            li += 1;
+          } else if (tok.indexOf('--author=') === 0) {
+            reqAuthor = tok.slice('--author='.length).toLowerCase();
+          } else if (validValueFlags.indexOf(tok) !== -1) {
+            li += 1;
+          } else if (validBoolFlags.indexOf(tok) !== -1) {
+            // supported boolean flag
+          } else if (tok.indexOf('-') === 0) {
+            unknownFlag = tok;
+            break;
+          }
+        }
+        if (unknownFlag) {
+          var flagHint =
+            unknownFlag === '--actor' || unknownFlag === '--node'
+              ? ' Use `--author all|human|agent|bridge` instead.'
+              : '';
+          var unknownFlagMsg =
+            'error: unknown flag `' + unknownFlag + '` for `ord log`.' + flagHint;
+          return { output: unknownFlagMsg, exitCode: 1, announcement: unknownFlagMsg, isError: true };
+        }
         var hasExplicitFilter = false;
-        if (authorIdx !== -1 && args[authorIdx + 1]) {
-          var reqAuthor = args[authorIdx + 1].toLowerCase();
+        if (reqAuthor !== null) {
           if (['all', 'human', 'agent', 'bridge'].indexOf(reqAuthor) !== -1) {
             state.actionLogFilter = reqAuthor;
             state.actionLogNode = 'all';

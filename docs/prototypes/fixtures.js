@@ -1,5 +1,5 @@
-/* Realistic local JSON fixtures modeled on `ord resolve`, `ord proof show`,
- * `ord proof verify`, `ord git sync`, `ord git mapping`, and `ord log`.
+/* Realistic local JSON fixtures modeled on `ord resolve`, `ord proof show <bundle>`,
+ * `ord proof verify <bundle>`, `ord git sync`, `ord git mapping`, and `ord log`.
  * Strictly uses post-migration `ord` / `.ord` / `refs/ord/` / `ord-change` naming
  * and local-first preview honesty (no unshipped compliance or daemon claims).
  */

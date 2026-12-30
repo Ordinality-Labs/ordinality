@@ -49,8 +49,17 @@
       watchBtn.setAttribute('aria-pressed', 'false');
       watchBtn.textContent = 'Watch Stream';
 
+      var compareBtn = document.createElement('button');
+      compareBtn.type = 'button';
+      compareBtn.className = 'btn btn-sm';
+      compareBtn.id = 'agent-mode-compare-btn';
+      compareBtn.setAttribute('data-agent-pane', 'compare');
+      compareBtn.setAttribute('aria-pressed', 'false');
+      compareBtn.textContent = 'Compare Runs';
+
       modeGroup.appendChild(reviewBtn);
       modeGroup.appendChild(watchBtn);
+      modeGroup.appendChild(compareBtn);
 
       reviewBtn.addEventListener('click', function () {
         var st = ctx.getState();
@@ -81,6 +90,34 @@
         }
         ctx.renderAgentGuardrails();
       });
+
+      compareBtn.addEventListener('click', function () {
+        var st = ctx.getState();
+        st.agentPaneMode = 'compare';
+        var compared = getComparedRuns(st);
+        if (compared.length >= 2) {
+          var analysis = buildCompareAnalysis(compared);
+          var prefixes = compared.map(function (r) { return r.prefix; });
+          ctx.appendCliLog(
+            '$ ord agent compare ' + prefixes.join(' ') + ' --stat --patch --json',
+            ctx.cliEnvelope('agent compare', {
+              runs: compared.map(function (r) {
+                return { run_id: r.run_id, prefix: r.prefix, status: r.discarded ? 'discarded' : r.status, files: r.files.length };
+              }),
+              base_aligned: true,
+              overlap: {
+                shared: analysis.shared,
+                unique_count: analysis.unique.length
+              },
+              pairwise_count: compared.length - 1
+            })
+          );
+          ctx.announceStatus('Comparing ' + prefixes.join(' vs ') + ' (' + analysis.shared.length + ' overlapping paths).');
+        } else {
+          ctx.announceStatus('Select two or more agent runs in the left rail to compare.');
+        }
+        ctx.renderAgentGuardrails();
+      });
     }
 
     var centerCard = document.querySelector('#view-agent-guardrails section.card');
@@ -92,6 +129,52 @@
         '<span class="agent-watch-status" id="agent-watch-status">Watch: paused</span>' +
         '<button type="button" class="btn btn-sm" id="agent-watch-toggle-btn" aria-pressed="false">Start Watch (ord agent watch)</button>';
       centerCard.appendChild(footer);
+
+      var promoteFooter = document.createElement('div');
+      promoteFooter.className = 'agent-promote-footer';
+      promoteFooter.id = 'agent-promote-footer';
+      promoteFooter.hidden = true;
+      promoteFooter.innerHTML =
+        '<div class="agent-promote-controls">' +
+          '<label class="sr-only" for="agent-promote-winner-select">Select winning run</label>' +
+          '<select id="agent-promote-winner-select" class="compact-select" aria-label="Select winning run"></select>' +
+          '<label class="sr-only" for="agent-promote-message-input">Save message</label>' +
+          '<input type="text" id="agent-promote-message-input" class="agent-promote-msg-input" placeholder="Save message (-m)" aria-label="Save message">' +
+          '<label class="agent-promote-check-label">' +
+            '<input type="checkbox" id="agent-promote-keep-ws">' +
+            '<span>Keep Workspaces</span>' +
+          '</label>' +
+        '</div>' +
+        '<div class="agent-promote-actions">' +
+          '<span class="agent-promote-discard" id="agent-promote-discard-summary"></span>' +
+          '<button type="button" class="btn btn-sm" id="agent-promote-dry-run-btn">Dry Run</button>' +
+          '<button type="button" class="btn btn-sm btn-primary" id="agent-promote-submit-btn">Promote Winner</button>' +
+        '</div>';
+      centerCard.appendChild(promoteFooter);
+
+      document.getElementById('agent-promote-winner-select').addEventListener('change', function (e) {
+        var st = ctx.getState();
+        st.agentPromoteWinner = e.target.value;
+        ctx.renderAgentGuardrails();
+      });
+
+      document.getElementById('agent-promote-message-input').addEventListener('input', function (e) {
+        var st = ctx.getState();
+        st.agentPromoteMessage = e.target.value;
+      });
+
+      document.getElementById('agent-promote-keep-ws').addEventListener('change', function (e) {
+        var st = ctx.getState();
+        st.agentPromoteKeepWorkspaces = Boolean(e.target.checked);
+      });
+
+      document.getElementById('agent-promote-dry-run-btn').addEventListener('click', function () {
+        executePromoteAction(ctx, true);
+      });
+
+      document.getElementById('agent-promote-submit-btn').addEventListener('click', function () {
+        executePromoteAction(ctx, false);
+      });
 
       document.getElementById('agent-watch-toggle-btn').addEventListener('click', function () {
         var st = ctx.getState();
@@ -162,6 +245,119 @@
     return ag.runs.find(function (r) { return r.prefix === state.selectedAgentRun; }) || ag.runs[0] || null;
   }
 
+  function getComparedRuns(state) {
+    var ag = state && state.data && state.data.agentGuardrails;
+    if (!ag || !Array.isArray(ag.runs)) return [];
+    var prefixes = Array.isArray(state.agentCompareRuns) ? state.agentCompareRuns : [];
+    return prefixes
+      .map(function (p) { return ag.runs.find(function (r) { return r.prefix === p; }); })
+      .filter(Boolean);
+  }
+
+  function isPromotableRun(run) {
+    if (!run || run.discarded) return false;
+    return run.status !== 'active' && run.status !== 'dead';
+  }
+
+  function buildCompareAnalysis(runs) {
+    var byPath = {};
+    var pathOrder = [];
+    runs.forEach(function (run) {
+      (run.files || []).forEach(function (f) {
+        if (!byPath[f.path]) {
+          byPath[f.path] = { path: f.path, added: 0, removed: 0, runs: [] };
+          pathOrder.push(f.path);
+        }
+        byPath[f.path].added += f.added || 0;
+        byPath[f.path].removed += f.removed || 0;
+        byPath[f.path].runs.push(run.prefix);
+      });
+    });
+    var rows = pathOrder.map(function (p) { return byPath[p]; });
+    var shared = rows.filter(function (row) { return row.runs.length > 1; });
+    var unique = rows.filter(function (row) { return row.runs.length === 1; });
+    return { rows: rows, shared: shared, unique: unique };
+  }
+
+  function bumpWorkspaceRev() {
+    var tag = document.getElementById('synced-workspace-tag');
+    if (!tag) return '#4092';
+    var txt = tag.textContent || '';
+    var m = txt.match(/#(\d+)/);
+    var nextRev = '#' + (m ? parseInt(m[1], 10) + 1 : 4092);
+    if (m) tag.textContent = txt.replace(/#\d+/, nextRev);
+    if (global.OrdAppBridge && typeof global.OrdAppBridge.refreshIndicators === 'function') {
+      global.OrdAppBridge.refreshIndicators();
+    }
+    return nextRev;
+  }
+
+  function executePromoteAction(ctx, isDryRun) {
+    var st = ctx.getState();
+    var compared = getComparedRuns(st);
+    if (compared.length < 2) return;
+    var winner = compared.find(function (r) { return r.prefix === st.agentPromoteWinner; }) || compared[0];
+    if (!winner) return;
+    if (!isDryRun && !isPromotableRun(winner)) {
+      var blockedMsg = 'Run ' + winner.prefix + ' is ' + (winner.discarded ? 'discarded' : winner.status) + ' and cannot be promoted.';
+      var fbBlocked = document.getElementById('agent-action-feedback');
+      if (fbBlocked) fbBlocked.textContent = blockedMsg;
+      ctx.announceStatus(blockedMsg);
+      return;
+    }
+
+    var losers = compared.filter(function (r) { return r.prefix !== winner.prefix; });
+    var msgText = (st.agentPromoteMessage || '').trim();
+    var keepWs = Boolean(st.agentPromoteKeepWorkspaces);
+    var parts = ['$ ord agent promote ' + winner.prefix];
+    if (msgText) {
+      parts.push('--save', '-m', '"' + msgText.replace(/"/g, '\\"') + '"');
+    }
+    losers.forEach(function (l) {
+      parts.push('--discard', l.prefix);
+    });
+    if (isDryRun) parts.push('--dry-run');
+    if (keepWs) parts.push('--keep-workspaces');
+    parts.push('--json');
+    var cmd = parts.join(' ');
+
+    var newRev = null;
+    if (!isDryRun) {
+      winner.promoted = true;
+      losers.forEach(function (l) {
+        l.discarded = true;
+        l.status = 'discarded';
+      });
+      newRev = bumpWorkspaceRev();
+    }
+
+    var cleanedWs = keepWs ? [] : losers.map(function (l) { return 'agent-' + l.prefix; });
+    ctx.appendCliLog(
+      cmd,
+      ctx.cliEnvelope('agent promote', {
+        winner_run_id: winner.run_id,
+        winner_prefix: winner.prefix,
+        dry_run: Boolean(isDryRun),
+        saved: Boolean(msgText),
+        message: msgText || null,
+        discarded_runs: losers.map(function (l) { return l.prefix; }),
+        keep_workspaces: keepWs,
+        cleaned_workspaces: cleanedWs,
+        workspace_revision: newRev
+      })
+    );
+
+    var feedback = isDryRun
+      ? 'Dry-run preview: would promote ' + winner.prefix + (losers.length ? ' and discard ' + losers.map(function (l) { return l.prefix; }).join(', ') : '') + ' (0 mutations).'
+      : 'Promoted ' + winner.prefix + (losers.length ? '; marked ' + losers.map(function (l) { return l.prefix; }).join(', ') + ' as discarded' : '') + ' (' + newRev + ').';
+    var fb = document.getElementById('agent-action-feedback');
+    if (fb) fb.textContent = feedback;
+    ctx.announceStatus(feedback);
+    if (!isDryRun) {
+      ctx.renderAgentGuardrails();
+    }
+  }
+
   function renderDiffLinesHtml(lines, escapeHtml) {
     return (lines || []).map(function (line) {
       var cls = 'udiff-line';
@@ -169,8 +365,66 @@
       else if (line.type === 'hunk') cls += ' udiff-hunk';
       else if (line.type === 'add') cls += ' udiff-add';
       else if (line.type === 'del') cls += ' udiff-del';
-      return '<div class="' + cls + '">' + escapeHtml(String(line.text || '')) + '</div>';
+      var statusLabel = line.type === 'add' ? 'Added line ' : line.type === 'del' ? 'Removed line ' : '';
+      var srHtml = statusLabel ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>' : '';
+      var txt = String(line.text || '');
+      if ((line.type === 'add' || line.type === 'del') && (txt.charAt(0) === '+' || txt.charAt(0) === '-')) {
+        return '<div class="' + cls + '">' + srHtml + '<span class="udiff-sign" aria-hidden="true">' + escapeHtml(txt.charAt(0)) + '</span>' + escapeHtml(txt.slice(1)) + '</div>';
+      }
+      return '<div class="' + cls + '">' + srHtml + escapeHtml(txt) + '</div>';
     }).join('');
+  }
+
+  function syncPromoteFooter(ctx, state, compared, isCompareMode) {
+    var watchFooter = document.getElementById('agent-watch-footer');
+    var promoteFooter = document.getElementById('agent-promote-footer');
+    if (watchFooter) watchFooter.hidden = Boolean(isCompareMode);
+    if (!promoteFooter) return;
+    if (!isCompareMode || compared.length < 2) {
+      promoteFooter.hidden = true;
+      return;
+    }
+    promoteFooter.hidden = false;
+    var winnerSelect = document.getElementById('agent-promote-winner-select');
+    var msgInput = document.getElementById('agent-promote-message-input');
+    var keepWsCb = document.getElementById('agent-promote-keep-ws');
+    var discardEl = document.getElementById('agent-promote-discard-summary');
+    var submitBtn = document.getElementById('agent-promote-submit-btn');
+
+    var currentWinner = compared.find(function (r) { return r.prefix === state.agentPromoteWinner; })
+      || compared.find(isPromotableRun)
+      || compared[0];
+    state.agentPromoteWinner = currentWinner.prefix;
+
+    if (winnerSelect) {
+      var optsHtml = compared.map(function (r) {
+        var stLabel = r.discarded ? 'discarded' : r.status;
+        return '<option value="' + ctx.escapeHtml(r.prefix) + '"' + (r.prefix === currentWinner.prefix ? ' selected' : '') + '>' +
+          ctx.escapeHtml('Winner: ' + r.prefix + ' (' + stLabel + ')') + '</option>';
+      }).join('');
+      if (winnerSelect.innerHTML !== optsHtml) winnerSelect.innerHTML = optsHtml;
+      winnerSelect.value = currentWinner.prefix;
+    }
+    if (msgInput && msgInput.value !== (state.agentPromoteMessage || '')) {
+      msgInput.value = state.agentPromoteMessage || '';
+    }
+    if (keepWsCb) {
+      keepWsCb.checked = Boolean(state.agentPromoteKeepWorkspaces);
+    }
+
+    var losers = compared.filter(function (r) { return r.prefix !== currentWinner.prefix; });
+    if (discardEl) {
+      discardEl.textContent = losers.length
+        ? 'Discards ' + losers.map(function (l) { return l.prefix; }).join(', ')
+        : 'No runs discarded';
+    }
+    if (submitBtn) {
+      var canPromote = isPromotableRun(currentWinner);
+      submitBtn.disabled = !canPromote;
+      submitBtn.title = canPromote
+        ? 'Promote ' + currentWinner.prefix + ' into the active workspace'
+        : 'Cannot promote ' + (currentWinner.discarded ? 'discarded' : currentWinner.status) + ' run (finished runs only)';
+    }
   }
 
   function renderExtensions(ctx, state, selected) {
@@ -183,9 +437,14 @@
     var statBtn = document.getElementById('agent-mode-stat-btn');
     var reviewBtn = document.getElementById('agent-mode-review-btn');
     var watchBtn = document.getElementById('agent-mode-watch-btn');
-    var modeBtns = [diffBtn, statBtn, reviewBtn, watchBtn].filter(Boolean);
+    var compareBtn = document.getElementById('agent-mode-compare-btn');
+    var modeBtns = [diffBtn, statBtn, reviewBtn, watchBtn, compareBtn].filter(Boolean);
     var activeBtn =
-      mode === 'stat' ? statBtn : mode === 'review' ? reviewBtn : mode === 'watch' ? watchBtn : diffBtn;
+      mode === 'stat' ? statBtn
+      : mode === 'review' ? reviewBtn
+      : mode === 'watch' ? watchBtn
+      : mode === 'compare' ? compareBtn
+      : diffBtn;
 
     if (global.OrdAriaState && typeof global.OrdAriaState.syncPressedGroup === 'function') {
       global.OrdAriaState.syncPressedGroup(modeBtns, activeBtn, {
@@ -193,6 +452,13 @@
         inactiveClassName: 'btn btn-sm'
       });
     }
+
+    var compared = getComparedRuns(state);
+    var detailMetaEl = document.getElementById('agent-detail-meta');
+    var detailStatusEl = document.getElementById('agent-detail-status');
+    if (detailMetaEl) detailMetaEl.hidden = mode === 'compare';
+    if (detailStatusEl) detailStatusEl.hidden = mode === 'compare';
+    syncPromoteFooter(ctx, state, compared, mode === 'compare');
 
     var watchStatus = document.getElementById('agent-watch-status');
     var watchToggle = document.getElementById('agent-watch-toggle-btn');
@@ -245,13 +511,104 @@
       });
     }
 
-    if (mode !== 'review' && mode !== 'watch') {
+    if (mode !== 'review' && mode !== 'watch' && mode !== 'compare') {
       return false;
     }
 
     var labelEl = document.getElementById('agent-pane-label');
     var cmdEl = document.getElementById('agent-pane-cmd');
     var bodyEl = document.getElementById('agent-pane-body');
+
+    if (mode === 'compare') {
+      var headingEl = document.getElementById('agent-detail-heading');
+      if (compared.length < 2) {
+        if (labelEl) labelEl.textContent = 'COMPARE RUNS';
+        if (cmdEl) cmdEl.textContent = 'ord agent compare run-a run-b --stat --patch --json';
+        bodyEl.innerHTML = '<div class="notice-bar">Select two or more runs using the checkboxes in the left Agent Runs rail to compare changes and promote a winner.</div>';
+        return true;
+      }
+
+      var prefixes = compared.map(function (r) { return r.prefix; });
+      if (headingEl) headingEl.textContent = 'Compare ' + prefixes.join(' vs ');
+      if (labelEl) labelEl.textContent = 'COMPARE RUNS';
+      if (cmdEl) cmdEl.textContent = 'ord agent compare ' + prefixes.join(' ') + ' --stat --patch --json';
+
+      var analysis = buildCompareAnalysis(compared);
+      var baseRun = compared[0];
+      var otherRuns = compared.slice(1);
+      var activeRight = otherRuns.find(function (r) { return r.prefix === state.agentCompareRightRun; }) || otherRuns[0];
+      state.agentCompareRightRun = activeRight.prefix;
+
+      var overlapBadgeCls = analysis.shared.length > 0 ? 'badge badge-warn' : 'badge badge-ok';
+      var overlapBadgeText = analysis.shared.length + (analysis.shared.length === 1 ? ' overlapping path' : ' overlapping paths');
+
+      var pairTabsHtml = otherRuns.length > 1
+        ? '<div class="agent-compare-pair-tabs" role="group" aria-label="Pairwise diff tabs">' +
+            otherRuns.map(function (other) {
+              var isOn = other.prefix === activeRight.prefix;
+              return '<button type="button" class="btn btn-xs' + (isOn ? ' btn-primary' : '') + '" data-compare-pair-right="' + ctx.escapeHtml(other.prefix) + '" aria-pressed="' + String(isOn) + '">' +
+                ctx.escapeHtml(baseRun.prefix + ' vs ' + other.prefix) + '</button>';
+            }).join('') +
+          '</div>'
+        : '';
+
+      ctx.preserveFocus(bodyEl, function () {
+        bodyEl.innerHTML =
+          '<div class="agent-compare-overlap">' +
+            '<div class="agent-compare-overlap-head">' +
+              '<h4 class="section-label">CHANGED PATHS &amp; OVERLAP</h4>' +
+              '<span class="' + overlapBadgeCls + '" id="agent-compare-overlap-badge">' + ctx.escapeHtml(overlapBadgeText) + '</span>' +
+            '</div>' +
+            '<table class="agent-compare-table"><tbody>' +
+              analysis.rows.map(function (row) {
+                var runAttr = row.runs.length > 1
+                  ? 'shared (' + row.runs.join(', ') + ')'
+                  : 'in ' + row.runs[0];
+                return '<tr>' +
+                  '<td>' + ctx.escapeHtml(row.path) + '</td>' +
+                  '<td class="agent-compare-stat-cell">' +
+                    '<span class="agent-compare-add">+' + row.added + '</span>' +
+                    '<span class="agent-compare-del">-' + row.removed + '</span>' +
+                    '<span class="agent-compare-run-tag">' + ctx.escapeHtml(runAttr) + '</span>' +
+                  '</td>' +
+                '</tr>';
+              }).join('') +
+            '</tbody></table>' +
+          '</div>' +
+          pairTabsHtml +
+          '<div class="agent-compare-diff-grid">' +
+            '<div class="agent-compare-diff-panel">' +
+              '<div class="agent-compare-diff-head">' +
+                '<strong>' + ctx.escapeHtml(baseRun.prefix) + '</strong>' +
+                '<span class="text-muted">' + ctx.escapeHtml((baseRun.files[0] && baseRun.files[0].path) || '') + '</span>' +
+              '</div>' +
+              '<div class="unified-diff-box" tabindex="0" role="region" aria-label="Diff for run ' + ctx.escapeHtml(baseRun.prefix) + '">' +
+                renderDiffLinesHtml(baseRun.diff, ctx.escapeHtml) +
+              '</div>' +
+            '</div>' +
+            '<div class="agent-compare-diff-panel">' +
+              '<div class="agent-compare-diff-head">' +
+                '<strong>' + ctx.escapeHtml(activeRight.prefix) + '</strong>' +
+                '<span class="text-muted">' + ctx.escapeHtml((activeRight.files[0] && activeRight.files[0].path) || '') + '</span>' +
+              '</div>' +
+              '<div class="unified-diff-box" tabindex="0" role="region" aria-label="Diff for run ' + ctx.escapeHtml(activeRight.prefix) + '">' +
+                renderDiffLinesHtml(activeRight.diff, ctx.escapeHtml) +
+              '</div>' +
+            '</div>' +
+          '</div>';
+
+        bodyEl.querySelectorAll('[data-compare-pair-right]').forEach(function (tabBtn) {
+          tabBtn.addEventListener('click', function () {
+            state.agentCompareRightRun = tabBtn.getAttribute('data-compare-pair-right');
+            ctx.announceStatus('Switched pairwise diff to ' + baseRun.prefix + ' vs ' + state.agentCompareRightRun + '.');
+            ctx.renderAgentGuardrails();
+          });
+        });
+      }, {
+        getKey: function (el) { return el && el.getAttribute ? el.getAttribute('data-compare-pair-right') : null; }
+      });
+      return true;
+    }
 
     if (mode === 'review') {
       var hunk = selected.hunkDecisions[0];
@@ -348,7 +705,38 @@
     return false;
   }
 
+  function ensureCompareRuns(state, ag) {
+    if (!Array.isArray(state.agentCompareRuns)) {
+      state.agentCompareRuns = (ag && Array.isArray(ag.runs) ? ag.runs : [])
+        .filter(function (r) { return r.status === 'ended' || r.status === 'closed'; })
+        .slice(0, 2)
+        .map(function (r) { return r.prefix; });
+    }
+    return state.agentCompareRuns;
+  }
+
+  function wireCompareChecks(listEl, state, announceStatus, renderAgentGuardrails) {
+    listEl.querySelectorAll('[data-agent-compare-check]').forEach(function (cb) {
+      cb.addEventListener('change', function () {
+        var prefix = cb.getAttribute('data-agent-compare-check');
+        var idx = state.agentCompareRuns.indexOf(prefix);
+        if (cb.checked && idx === -1) state.agentCompareRuns.push(prefix);
+        else if (!cb.checked && idx !== -1) state.agentCompareRuns.splice(idx, 1);
+        announceStatus(
+          (cb.checked ? 'Selected ' : 'Deselected ') +
+            prefix +
+            ' for comparison (' +
+            state.agentCompareRuns.length +
+            ' selected).'
+        );
+        renderAgentGuardrails();
+      });
+    });
+  }
+
   global.OrdAgentControls = {
-    renderExtensions: renderExtensions
+    renderExtensions: renderExtensions,
+    ensureCompareRuns: ensureCompareRuns,
+    wireCompareChecks: wireCompareChecks
   };
 })(window);

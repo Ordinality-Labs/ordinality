@@ -481,9 +481,9 @@ def extract_imperative_handler_flags(text: str) -> list[tuple[int, str, str]]:
             continue
         body_start = brace_idx + 1
         for fm in _IMPERATIVE_FLAG_RE.finditer(body):
-            flag = fm.group(2)
-            line_no = text.count("\n", 0, body_start + fm.start()) + 1
-            key = (line_no, cmd_name, flag)
+            if re.search(r"\bunknownFlag\s*$", body[max(0, fm.start() - 32) : fm.start()]):
+                continue
+            key = (text.count("\n", 0, body_start + fm.start()) + 1, cmd_name, fm.group(2))
             if key not in seen:
                 seen.add(key)
                 hits.append(key)

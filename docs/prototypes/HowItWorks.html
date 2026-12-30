@@ -262,7 +262,7 @@
         <div class="ord-stack-sm">
           <div class="ord-mono ord-text-secondary" style="font-size:11px;font-weight:600;">UNDER THE HOOD</div>
           <h2 class="ord-h2">Post-quantum signatures, verified offline.</h2>
-          <p class="ord-body">Composite ML-DSA-87 + ECDSA P-384 signing with SHA-384 object IDs (optional <code class="ord-code">--sha512</code>) and draft proof bundles checked via <code class="ord-code">ord proof verify &lt;bundle.ocp&gt; --trust-anchors .ord/signers</code>.</p>
+          <p class="ord-body">Composite ML-DSA-87 + ECDSA P-384 signing with SHA-384 object IDs (optional <code class="ord-code">--sha512</code>) and draft proof bundles checked via <code class="ord-code">ord proof verify &lt;bundle&gt; --trust-anchors .ord/signers</code>.</p>
         </div>
         <div class="ord-stack-md">
           <div class="ord-grid-2" role="group" aria-label="Signature profile selectors">
@@ -345,7 +345,7 @@
     var stageCopy = {
       '1': ['Stage 01:', 'Before any edit or agent run starts, <code class="ord-code">ord</code> captures a local snapshot so you can always step back.', 'Automatic · Local'],
       '2': ['Stage 02:', 'AI tools run under a scoped delegation (<code class="ord-code">#8f2a</code>), keeping agent edits isolated from your commits.', 'Isolated · One-command undo'],
-      '3': ['Stage 03:', 'Every action is signed with composite post-quantum keys and verified offline with <code class="ord-code">ord verify</code> or <code class="ord-code">ord proof verify &lt;bundle.ocp&gt; --trust-anchors .ord/signers</code>.', 'Local-only · Offline ready']
+      '3': ['Stage 03:', 'Every action is signed with composite post-quantum keys and verified offline with <code class="ord-code">ord verify</code> or <code class="ord-code">ord proof verify &lt;bundle&gt; --trust-anchors .ord/signers</code>.', 'Local-only · Offline ready']
     };
     var readout = document.getElementById('stage-readout');
     var stageCards = document.querySelectorAll('.stage-card');
