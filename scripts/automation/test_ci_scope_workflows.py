@@ -253,7 +253,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         windows_static_body = self._extract_check_workflow_job_body(workflow_text, "windows_static")
         self.assertIn("ORD_BUILD_COMMIT: static-check", windows_static_body)
         self.assertIn('./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ScopeSignHttps "$env:SCOPE_SIGN_HTTPS" -ScopeClippyPackages "$env:SCOPE_CLIPPY_PACKAGES"', windows_static_body)
-        for job_name in ("linux_build", "linux_secondary", "linux_ord_tui", "linux_vscode_extension", "windows_build", "windows_secondary_fault_build", "windows_pr_core_build", "windows_ord_tui", "windows_vscode_extension", "macos_ord_tui", "macos_vscode_extension"):
+        for job_name in ("linux_build", "linux_e5", "linux_cli_smoke", "linux_secondary", "linux_ord_tui", "linux_vscode_extension", "windows_build", "windows_e5", "windows_secondary_fault_build", "windows_pr_core_build", "windows_ord_tui", "windows_vscode_extension", "macos_ord_tui", "macos_vscode_extension"):
             with self.subTest(ord_build_commit_job=job_name):
                 self.assertIn("ORD_BUILD_COMMIT: ci-build", self._extract_check_workflow_job_body(workflow_text, job_name))
         self.assertIn("ORD_BUILD_COMMIT: ci-build", self._extract_check_workflow_job_body(CHECK_WORKFLOW.with_name("nightly.yml").read_text(encoding="utf-8"), "tier4_rust"))
@@ -531,6 +531,29 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("SCOPE_CLI_SMOKE: ${{ needs.scope.outputs.cli_smoke }}", linux_body)
         self.assertIn("LINUX_CLI_SMOKE_RESULT: ${{ needs.linux_cli_smoke.result }}", linux_body)
         self.assertIn('"linux_cli_smoke:$LINUX_CLI_SMOKE_RESULT"', linux_body)
+
+    def test_check_workflow_standalone_ord_fallback_cache_and_env_parity(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        env_flags = ("CARGO_INCREMENTAL: 0", "CARGO_PROFILE_DEV_DEBUG: 0", "CARGO_PROFILE_TEST_DEBUG: 0", "CARGO_PROFILE_DEV_STRIP: symbols", "CARGO_PROFILE_TEST_STRIP: symbols", "ORD_BUILD_COMMIT: ci-build")
+        for job_name, scope_flag in (("linux_e5", "binary_replay"), ("linux_cli_smoke", "cli_smoke")):
+            with self.subTest(job=job_name):
+                body = self._extract_check_workflow_job_body(workflow_text, job_name)
+                header = body.split("    steps:\n", 1)[0]
+                for flag in env_flags:
+                    self.assertIn(flag, header)
+                miss = f"needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.{scope_flag} == 'true' && steps.ord_cache.outputs.cache-hit != 'true'"
+                for expected in (
+                    f"      - name: Setup CI tools\n        if: {miss}\n        uses: ./actions/setup-ci-tools\n",
+                    f"      - name: Restore target cache\n        id: target_cache\n        if: {miss} && runner.environment == 'github-hosted'\n",
+                    "key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-",
+                    f"      - name: Export GitHub Actions cache env\n        if: {miss} && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''\n        continue-on-error: true\n        uses: ./actions/export-gha-cache-env\n",
+                    f"      - name: Configure sccache\n        id: sccache\n        if: {miss} && (runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == '')\n",
+                    "run: scripts/sccache-probe.sh",
+                    f"      - name: Restore source mtimes from target cache\n        if: {miss} && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''\n        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target\n",
+                    "run: sccache --show-stats",
+                ):
+                    self.assertIn(expected, body)
+                self.assertNotIn("- name: Save target cache", body)
 
     def test_check_workflow_linux_sign_action_smoke_job(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
@@ -817,58 +840,35 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             [
                 (
                     "non_rust_appliance_pr_passes_when_appliance_succeeds",
-                    self.linux_gate_non_rust_env(
-                        SCOPE_APPLIANCE_CONTAINER="true",
-                        LINUX_APPLIANCE_CONTAINER_RESULT="success",
-                    ),
+                    self.linux_gate_non_rust_env(SCOPE_APPLIANCE_CONTAINER="true", LINUX_APPLIANCE_CONTAINER_RESULT="success"),
                     0,
                     "verify=false",
                 ),
                 (
                     "non_rust_appliance_pr_fails_when_appliance_skipped",
-                    self.linux_gate_non_rust_env(
-                        SCOPE_APPLIANCE_CONTAINER="true",
-                        LINUX_APPLIANCE_CONTAINER_RESULT="skipped",
-                    ),
+                    self.linux_gate_non_rust_env(SCOPE_APPLIANCE_CONTAINER="true", LINUX_APPLIANCE_CONTAINER_RESULT="skipped"),
                     1,
                     None,
                 ),
                 (
                     "non_rust_appliance_pr_fails_when_appliance_fails",
-                    self.linux_gate_non_rust_env(
-                        SCOPE_APPLIANCE_CONTAINER="true",
-                        LINUX_APPLIANCE_CONTAINER_RESULT="failure",
-                    ),
+                    self.linux_gate_non_rust_env(SCOPE_APPLIANCE_CONTAINER="true", LINUX_APPLIANCE_CONTAINER_RESULT="failure"),
                     1,
                     None,
                 ),
                 (
                     "rust_and_appliance_pr_passes_when_appliance_succeeds",
-                    self.linux_gate_rust_env(
-                        SCOPE_APPLIANCE_CONTAINER="true",
-                        LINUX_APPLIANCE_CONTAINER_RESULT="success",
-                    ),
+                    self.linux_gate_rust_env(SCOPE_APPLIANCE_CONTAINER="true", LINUX_APPLIANCE_CONTAINER_RESULT="success"),
                     0,
                     "verify=true",
                 ),
                 (
                     "rust_and_appliance_pr_fails_when_appliance_fails",
-                    self.linux_gate_rust_env(
-                        SCOPE_APPLIANCE_CONTAINER="true",
-                        LINUX_APPLIANCE_CONTAINER_RESULT="failure",
-                    ),
+                    self.linux_gate_rust_env(SCOPE_APPLIANCE_CONTAINER="true", LINUX_APPLIANCE_CONTAINER_RESULT="failure"),
                     1,
                     None,
                 ),
-                (
-                    "rust_and_appliance_pr_fails_when_appliance_skipped",
-                    self.linux_gate_rust_env(
-                        SCOPE_APPLIANCE_CONTAINER="true",
-                        LINUX_APPLIANCE_CONTAINER_RESULT="skipped",
-                    ),
-                    1,
-                    None,
-                ),
+                ("rust_and_appliance_pr_fails_when_appliance_skipped", self.linux_gate_rust_env(SCOPE_APPLIANCE_CONTAINER="true", LINUX_APPLIANCE_CONTAINER_RESULT="skipped"), 1, None),
             ],
             base_env=LINUX_GATE_BASE_ENV,
             use_github_output=True,

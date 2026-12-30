@@ -95,7 +95,8 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             'ORD_M8_REPLAY_BIN="${PWD}/target/debug/ord" python3 -m unittest docs/m8/test_qualification_cases.py',
         ):
             self.assertIn(expected, linux_e5)
-        self.assertNotIn("rust-target-", linux_e5)
+        self.assertNotIn("rust-target-E5-", linux_e5)
+        self.assertNotIn("- name: Save target cache", linux_e5)
 
         linux_conformance_static = self._extract_check_workflow_job_body(workflow_text, "linux_conformance_static")
         for expected in (
