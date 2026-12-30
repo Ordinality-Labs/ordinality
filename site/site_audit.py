@@ -50,6 +50,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import html as html_lib
 import importlib.util
 import json
 import re
@@ -572,6 +573,27 @@ def audit_tablist_aria(site_dir: Path) -> list[str]:
     return errors
 
 
+def _extract_status_limitations_pairs(status_path: Path) -> list[tuple[str, str]]:
+    text = status_path.read_text(encoding="utf-8")
+    aside_match = re.search(
+        r'<aside\b[^>]*class="[^"]*\blimitations\b[^"]*"[^>]*>(.*?)</aside>',
+        text,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not aside_match:
+        return []
+    pairs: list[tuple[str, str]] = []
+    for dt_raw, dd_raw in re.findall(
+        r"<dt>(.*?)</dt>\s*<dd>(.*?)</dd>",
+        aside_match.group(1),
+        flags=re.IGNORECASE | re.DOTALL,
+    ):
+        dt = re.sub(r"\s+", " ", html_lib.unescape(re.sub(r"<[^>]+>", "", dt_raw))).strip()
+        dd = re.sub(r"\s+", " ", html_lib.unescape(re.sub(r"<[^>]+>", "", dd_raw))).strip()
+        pairs.append((dt, dd))
+    return pairs
+
+
 _PROTO_CLI_AUDIT_CACHE: dict[Path, Any] = {}
 _TRY_INIT_PLACEHOLDERS = {
     "cmd-status-pill": "{{try_init_status}}",
@@ -970,6 +992,7 @@ import { pathToFileURL } from 'node:url';
 const workerMod = await import(pathToFileURL(process.argv[1]).href);
 const worker = workerMod.default;
 const errors = [];
+let statusFaq = null;
 
 const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
 const EXPECTED_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
@@ -1017,6 +1040,83 @@ function checkSecurityHeaders(r, label, isWorkbench = false) {
   }
 }
 
+function extractJsonLd(html) {
+  return [...html.matchAll(/<script\\b[^>]*type=["']application\\/ld\\+json["'][^>]*>([\\s\\S]*?)<\\/script>/gi)].map(
+    m => m[1]
+  );
+}
+
+const expectedJsonLdTypes = {
+  '/': ['Organization', 'WebSite', 'SoftwareApplication'],
+  '/how-it-works/': ['HowTo', 'BreadcrumbList'],
+  '/try/': ['HowTo', 'BreadcrumbList'],
+  '/docs/': ['TechArticle', 'BreadcrumbList'],
+  '/status/': ['FAQPage', 'BreadcrumbList'],
+  '/workbench/': ['WebApplication', 'BreadcrumbList']
+};
+
+function validateRouteJsonLd(route, html) {
+  const blocks = extractJsonLd(html);
+  if (blocks.length !== 1) {
+    errors.push(`${route}: expected 1 JSON-LD script block, got ${blocks.length}`);
+    return;
+  }
+  if (blocks[0].includes('<')) {
+    errors.push(`${route}: JSON-LD script block contains unescaped '<'`);
+  }
+  let doc;
+  try {
+    doc = JSON.parse(blocks[0]);
+  } catch (err) {
+    errors.push(`${route}: invalid JSON-LD (${err.message})`);
+    return;
+  }
+  if (doc['@context'] !== 'https://schema.org') {
+    errors.push(`${route}: unexpected JSON-LD @context ${JSON.stringify(doc['@context'])}`);
+  }
+  if (!Array.isArray(doc['@graph']) || doc['@graph'].length === 0) {
+    errors.push(`${route}: JSON-LD @graph must be a non-empty array`);
+    return;
+  }
+  const types = new Set(doc['@graph'].map(node => node && node['@type']).filter(Boolean));
+  for (const expectedType of expectedJsonLdTypes[route]) {
+    if (!types.has(expectedType)) {
+      errors.push(`${route}: JSON-LD @graph missing @type ${expectedType}`);
+    }
+  }
+  if (route === '/') {
+    const sw = doc['@graph'].find(node => node && node['@type'] === 'SoftwareApplication');
+    if (sw) {
+      if (sw['@id'] !== 'https://ordinality.dev/#software') {
+        errors.push(`/: unexpected SoftwareApplication @id ${sw['@id']}`);
+      }
+      if (sw.softwareVersion !== '0.1.0') {
+        errors.push(`/: unexpected SoftwareApplication softwareVersion ${sw.softwareVersion}`);
+      }
+      if (sw.operatingSystem !== 'macOS, Linux, Windows') {
+        errors.push(`/: unexpected SoftwareApplication operatingSystem ${sw.operatingSystem}`);
+      }
+      if (sw.codeRepository !== 'https://github.com/Ordinality-Labs/ordinality') {
+        errors.push(`/: unexpected SoftwareApplication codeRepository ${sw.codeRepository}`);
+      }
+      if (!String(sw.license || '').includes('LICENSE')) {
+        errors.push(`/: SoftwareApplication missing license URL`);
+      }
+    }
+  }
+  if (route === '/status/') {
+    const faq = doc['@graph'].find(node => node && node['@type'] === 'FAQPage');
+    if (faq && Array.isArray(faq.mainEntity)) {
+      statusFaq = faq.mainEntity.map(item => [
+        String(item?.name || ''),
+        String(item?.acceptedAnswer?.text || '')
+      ]);
+    } else {
+      errors.push('/status/: FAQPage missing mainEntity array');
+    }
+  }
+}
+
 for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   const r = await check(route, 'GET');
   if (r.status !== 200) errors.push(`${route}: expected 200, got ${r.status}`);
@@ -1028,6 +1128,7 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   if (r.text.includes('/404.html')) errors.push(`${route}: nav or page references /404.html`);
   if (r.text.toLowerCase().includes('ordinality-labs.github.io')) errors.push(`${route}: references disabled GitHub Pages host`);
   if (!r.text.includes('href="/workbench/"')) errors.push(`${route}: missing Workbench nav link`);
+  validateRouteJsonLd(route, r.text);
   if (!r.text.includes(`<meta property="og:url" content="https://ordinality.dev${route}">`)) {
     errors.push(`${route}: missing og:url meta tag`);
   }
@@ -1042,6 +1143,7 @@ if (wbRoot.ct !== 'text/html; charset=utf-8') errors.push(`GET /workbench/: unex
 checkSecurityHeaders(wbRoot, 'GET /workbench/', true);
 if (!wbRoot.text.includes('href="/how-it-works/"')) errors.push('GET /workbench/: missing rewritten /how-it-works/ link');
 if (!wbRoot.text.includes('href="/try/"')) errors.push('GET /workbench/: missing rewritten /try/ link');
+validateRouteJsonLd('/workbench/', wbRoot.text);
 if (/<title>[^<]*\\(1280px\\)[^<]*<\\/title>/i.test(wbRoot.text)) {
   errors.push('GET /workbench/: title still includes (1280px)');
 }
@@ -1157,6 +1259,8 @@ if (nfGet.text.includes('og:')) errors.push('GET 404: must not emit og: tags');
 if (nfGet.text.includes('twitter:')) errors.push('GET 404: must not emit twitter: tags');
 if (!nfGet.text.includes('href="/"')) errors.push('GET 404: missing link back to /');
 if (!nfGet.text.includes('href="/docs/"')) errors.push('GET 404: missing link to /docs/');
+if (/\\{\\{\\w+\\}\\}/.test(nfGet.text)) errors.push('GET 404: unexpanded template placeholder');
+if (extractJsonLd(nfGet.text).length !== 0) errors.push('GET 404: must not include JSON-LD script tags');
 
 const nfHead = await check('/definitely-not-a-route', 'HEAD');
 if (nfHead.status !== 404) errors.push(`HEAD 404: expected 404, got ${nfHead.status}`);
@@ -1173,6 +1277,8 @@ if (!direct404.text.includes('<meta name="robots" content="noindex">')) errors.p
 if (direct404.text.includes('rel="canonical"')) errors.push('GET /404.html: must not emit rel="canonical"');
 if (direct404.text.includes('og:')) errors.push('GET /404.html: must not emit og: tags');
 if (direct404.text.includes('twitter:')) errors.push('GET /404.html: must not emit twitter: tags');
+if (/\\{\\{\\w+\\}\\}/.test(direct404.text)) errors.push('GET /404.html: unexpanded template placeholder');
+if (extractJsonLd(direct404.text).length !== 0) errors.push('GET /404.html: must not include JSON-LD script tags');
 
 const sitemap = await check('/sitemap.xml', 'GET');
 if (sitemap.status !== 200) errors.push(`GET /sitemap.xml: expected 200, got ${sitemap.status}`);
@@ -1194,7 +1300,7 @@ const method405 = await check('/', 'POST');
 if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);
 checkSecurityHeaders(method405, 'POST /', false);
 
-console.log(JSON.stringify({ errors }));
+console.log(JSON.stringify({ errors, statusFaq }));
 """
     probe_proc = subprocess.run(
         ["node", "--input-type=module", "-e", node_probe, str(worker_path)],
@@ -1214,6 +1320,17 @@ console.log(JSON.stringify({ errors }));
 
     for err in payload.get("errors", []):
         errors.append(f"worker runtime: {err}")
+
+    status_path = site_dir / "status.html"
+    expected_faq = _extract_status_limitations_pairs(status_path) if status_path.is_file() else []
+    actual_faq = [tuple(pair) for pair in (payload.get("statusFaq") or [])]
+    if len(expected_faq) != 5:
+        errors.append(f"site/status.html: expected 5 limitations entries, found {len(expected_faq)}")
+    elif actual_faq != expected_faq:
+        errors.append(
+            "worker runtime: /status/ FAQPage entries do not match visible limitations in site/status.html"
+        )
+
     return errors
 
 
