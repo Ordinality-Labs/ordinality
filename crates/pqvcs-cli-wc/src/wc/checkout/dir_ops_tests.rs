@@ -1,10 +1,12 @@
 #![cfg(unix)]
 
 use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io;
 use std::os::unix::fs::{symlink, PermissionsExt};
 
 use super::dir_cache::{checkout_probe, DirFdCache, DirLookup, DirRead};
-use super::*;
+use super::{CliError, Ctx, NameFolding, ObjectId, TreeCache, WcState};
 use crate::wc::test_support::{current_tree, root, setup};
 
 fn new_ctx<'a>(
