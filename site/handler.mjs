@@ -3,6 +3,7 @@ const redirects = {
   '/Home.html': '/workbench/#working-copy',
   '/HowItWorks.html': '/how-it-works/',
   '/TryIt.html': '/try/',
+  '/workbench/index.html': '/workbench/',
   '/workbench/Home.html': '/workbench/#working-copy',
   '/workbench/HowItWorks.html': '/how-it-works/',
   '/workbench/TryIt.html': '/try/'
@@ -110,7 +111,7 @@ export function createHandler(data) {
         return new Response(null, { status: 308, headers });
       }
       const head = request.method === 'HEAD';
-      const assetKey = pathname === '/workbench/index.html' ? '/workbench/' : pathname;
+      const assetKey = pathname;
       const found = assetKey !== '/404.html' && Object.hasOwn(routes, assetKey);
       if (!found) headers.set('X-Robots-Tag', 'noindex');
       const gzip = acceptsGzip(request.headers.get('Accept-Encoding'));
