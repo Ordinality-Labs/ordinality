@@ -241,6 +241,54 @@ class PrototypeAuditParityTest(unittest.TestCase):
             self.assertEqual(report["aria_error_count"], 1, report["aria_errors"])
             self.assertIn('role="img"', report["aria_errors"][0])  # type: ignore[index]
 
+    def test_html_dag_viewer_rejects_low_opacity_dimming_and_clipped_narrow_reflow(self) -> None:
+        shipped_assets = (
+            PROTOTYPES_DIR.parents[1]
+            / "crates"
+            / "pqvcs-cli-inspect"
+            / "src"
+            / "commands"
+            / "log_export_html"
+            / "assets.rs"
+        )
+        shipped_html = (
+            PROTOTYPES_DIR.parents[1]
+            / "crates"
+            / "pqvcs-cli-inspect"
+            / "src"
+            / "commands"
+            / "log_export_html.rs"
+        )
+        base_assets_text = shipped_assets.read_text(encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            regressed_assets = tmp / "assets.rs"
+            regressed_text = base_assets_text.replace(
+                ".dag-edge.lineage-dimmed { opacity: 0.22; }",
+                ".dag-node.lineage-dimmed, .dag-edge.lineage-dimmed { opacity: 0.22; }",
+            ).replace(
+                ".dag-edge.dimmed, .run-cluster.dimmed { opacity: 0.14; }",
+                ".dag-node.dimmed, .dag-edge.dimmed, .run-cluster.dimmed { opacity: 0.14; }",
+            ).replace(
+                "max-height: calc(100% - 28px); overflow-y: auto;",
+                "",
+            ).replace(
+                "grid-template-rows: minmax(280px, auto) auto; height: auto; min-height: 100%; overflow: visible;",
+                "grid-template-rows: 1fr 260px;",
+            )
+            regressed_assets.write_text(regressed_text, encoding="utf-8")
+            report = audit_html_dag_viewer(
+                SUITE_CLUTTER_PATTERNS, assets_rs=regressed_assets, html_rs=shipped_html
+            )
+            self.assertFalse(report["passed"])
+            joined_a11y = "\n".join(report["a11y_errors"])  # type: ignore[arg-type]
+            self.assertIn("opacity: 0.22", joined_a11y)
+            self.assertIn("opacity: 0.14", joined_a11y)
+            self.assertIn(".shortcut-guide must declare max-height and overflow-y: auto", joined_a11y)
+            self.assertIn("grid-template-rows: 1fr 260px", joined_a11y)
+            self.assertIn("overflow: visible", joined_a11y)
+
     def test_auto_discovery_passive_panel_and_checkbox_target_size_regressions(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
