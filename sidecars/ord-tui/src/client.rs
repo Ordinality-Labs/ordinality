@@ -509,10 +509,11 @@ impl OrdClient {
         &self,
         path: &str,
         side: &str,
+        hunk: Option<usize>,
         dry_run: bool,
         handle: &Arc<ProcessHandle>,
     ) -> Result<ResolveApplyData, ClientError> {
-        let args = build_resolve_take_args(path, side, dry_run);
+        let args = build_resolve_take_args(path, side, hunk, dry_run);
         self.call_json_owned_cancellable(&args, handle)
     }
 
@@ -699,10 +700,9 @@ impl OrdClient {
         side: &str,
         dry_run: bool,
     ) -> Result<ResolveApplyData, ClientError> {
-        let args = build_resolve_take_args(path, side, dry_run);
+        let args = build_resolve_take_args(path, side, None, dry_run);
         self.call_json_owned(&args)
     }
-
     /// Mark a conflicted path resolved using its on-disk state (`ord resolve --mark-resolved [--dry-run] -- <path> --json`).
     pub fn resolve_mark_resolved(
         &self,

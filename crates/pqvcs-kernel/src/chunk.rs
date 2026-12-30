@@ -480,6 +480,9 @@ fn non_file_object_error(kind: ObjectKind) -> KernelError {
         ObjectKind::GitCommit | ObjectKind::GitSync | ObjectKind::GitLink => {
             KernelError::InvalidParams("object is a Git bridge object, not a file")
         }
+        ObjectKind::GitPromisorRef => KernelError::InvalidParams(
+            "object is a deferred Git promisor reference, not a materialized file",
+        ),
         ObjectKind::AgentChangeWarrant => {
             KernelError::InvalidParams("object is a proof object, not a file")
         }
@@ -635,6 +638,9 @@ pub fn read_file(store: &dyn ObjectStore, id: &ObjectId) -> Result<Vec<u8>, Kern
         ObjectKind::GitCommit | ObjectKind::GitSync | ObjectKind::GitLink => Err(
             KernelError::InvalidParams("object is a Git bridge object, not a file"),
         ),
+        ObjectKind::GitPromisorRef => Err(KernelError::InvalidParams(
+            "object is a deferred Git promisor reference, not a materialized file",
+        )),
         ObjectKind::AgentChangeWarrant => Err(KernelError::InvalidParams(
             "object is a proof object, not a file",
         )),

@@ -72,6 +72,38 @@ fn resolve_all_without_mergetool_and_revision_notice_flag_parity() {
     let show_json = text(&show_json_out.stdout);
     assert!(show_json.contains("\"kind\":\"text\""), "{show_json}");
     assert_valid_against_schema("docs/m9/schemas/resolve-v1.schema.json", &show_json);
+
+    let hunk_dry_out = ord.run_in_process([
+        "resolve",
+        "--take",
+        "current",
+        "--hunk",
+        "1",
+        "--dry-run",
+        "--json",
+        "--",
+        "a.txt",
+    ]);
+    assert_eq!(
+        hunk_dry_out.status.code(),
+        Some(0),
+        "{}",
+        text(&hunk_dry_out.stderr)
+    );
+    let hunk_dry_json = text(&hunk_dry_out.stdout);
+    assert_valid_against_schema("docs/m9/schemas/resolve-v1.schema.json", &hunk_dry_json);
+
+    let hunk_apply_out = ord.run_in_process([
+        "resolve", "--take", "current", "--hunk", "1", "--json", "--", "a.txt",
+    ]);
+    assert_eq!(
+        hunk_apply_out.status.code(),
+        Some(0),
+        "{}",
+        text(&hunk_apply_out.stderr)
+    );
+    let hunk_apply_json = text(&hunk_apply_out.stdout);
+    assert_valid_against_schema("docs/m9/schemas/resolve-v1.schema.json", &hunk_apply_json);
 }
 
 #[test]
