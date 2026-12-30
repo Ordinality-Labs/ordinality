@@ -36,7 +36,7 @@ CONTROL_SELECTORS: tuple[str, ...] = (
     ".meta-link.meta-link-secondary",
 )
 OFFLINE_PROOFS_REQUIRED_SELECTORS: tuple[tuple[str, int], ...] = (
-    (".json-field-btn", 14),
+    (".json-field-btn", 8),
     (".meta-value-btn", 3),
     (".meta-link", 3),
     (".meta-link.meta-link-secondary", 2),

@@ -72,8 +72,9 @@ use line_range::{
 use template::LOG_AFTER_HELP;
 
 pub(super) use format::{
-    classify_node, collect_conflicts, empty_format_output, render_export_format,
-    render_git_operation, resolve_render_options, ExportInput, GitOperationInfo,
+    classify_node, collect_conflicts, collect_evolog_html_files, empty_format_output,
+    render_export_format, render_git_operation, resolve_render_options, ExportInput,
+    GitOperationInfo,
 };
 use format::{
     collect_html_export_files, collect_log_ref_maps, normalize_op_type, render_local_operation,
@@ -710,7 +711,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             view,
             !query.no_graph || query.format != LogFormat::Text,
         )?;
-
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
         if query.format != LogFormat::Text {
             let files_by_rev = collect_html_export_files(
@@ -723,6 +723,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             )?;
             let input = ExportInput {
                 format: query.format,
+                mode: super::log_export::ExportMode::Log,
                 ordered,
                 displayed_set: &displayed_set,
                 effective_parents,
@@ -736,7 +737,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             };
             return Ok(render_export_format(&input, self));
         }
-
         let maps = (&branch_map, &tag_map, &conflict_by_rev, working_copy);
         let tpl_state = query
             .template
@@ -876,42 +876,16 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// Matching Operations, newest first (or oldest first with `--reverse`),
     /// at most `query.limit`.
     pub(super) fn operations(&mut self, query: &OpsQuery<'_>) -> Result<String, CliError> {
-        let want_op_type = query.op_type.map(normalize_op_type);
-        let author_needle = query.author.map(str::to_lowercase);
+        let positions = self.matching_op_positions(query);
         let mut tree_cache = TreeCache::new(self.repo.store());
-        let mut matched = Vec::new();
-        for op in self.idx.ops().iter().rev() {
-            if matched.len() >= query.limit {
-                break;
-            }
+        let mut matched = Vec::with_capacity(positions.len());
+        for pos in positions {
+            let Some(op) = self.idx.ops().get(pos) else {
+                continue;
+            };
             let op_type_label = type_name(op.op_type);
-            if let Some(ref want) = want_op_type
-                && normalize_op_type(&op_type_label) != *want
-            {
-                continue;
-            }
             let time = self.time(op);
-            if let Some(since) = query.since_ms
-                && time < since
-            {
-                continue;
-            }
-            if let Some(until) = query.until_ms
-                && time > until
-            {
-                continue;
-            }
             let signer = self.signer(op);
-            if let Some(ref needle) = author_needle {
-                let signer_matches = signer.to_lowercase().contains(needle);
-                let run_matches = op
-                    .run
-                    .as_ref()
-                    .is_some_and(|run| hex::encode(run).contains(needle));
-                if !signer_matches && !run_matches {
-                    continue;
-                }
-            }
             let detail = if matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
                 self.git_operation_info(op)?
                     .map_or_else(String::new, |info| {
@@ -935,9 +909,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             };
             let op_hex = hex::encode(op.op_id.digest());
             matched.push((op_hex, time, op_type_label, signer, detail, op.undone));
-        }
-        if query.reverse {
-            matched.reverse();
         }
         let op_unique =
             shortest_unique_prefixes(matched.iter().map(|m| m.0.as_str()), MIN_UNIQUE_PREFIX);
@@ -1160,7 +1131,7 @@ fn empty_revisions_output(query: &RevisionQuery<'_>) -> String {
     if query.json {
         json_output::empty_revisions_json()
     } else {
-        empty_format_output(query.format)
+        empty_format_output(query.format, super::log_export::ExportMode::Log)
     }
 }
 

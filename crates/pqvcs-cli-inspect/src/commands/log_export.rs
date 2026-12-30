@@ -27,6 +27,16 @@ pub(crate) struct ExportFile {
     pub stat: Option<String>,
 }
 
+/// Rendering mode for DAG exports (`ord log` vs `ord evolog`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ExportMode {
+    /// Standard revision DAG (`ord log`).
+    #[default]
+    Log,
+    /// Predecessor evolution DAG (`ord evolog`).
+    Evolog,
+}
+
 /// One revision node to serialize into DOT, Mermaid, or HTML DAG output.
 #[derive(Debug, Clone)]
 pub(crate) struct ExportNode {
@@ -60,6 +70,10 @@ pub(crate) struct ExportNode {
     pub files: Vec<ExportFile>,
     /// Number of additional changed files omitted by [`MAX_EXPORT_FILES_PER_REV`].
     pub files_overflow: usize,
+    /// Operation type name that created this revision (populated in `Evolog` mode).
+    pub op_type: Option<String>,
+    /// Operation tag label such as `"rescue"` or `"run closed"` (populated in `Evolog` mode).
+    pub op_tag: Option<String>,
 }
 
 /// Deterministic grouping of revisions sharing an agent `run_id`.
@@ -324,16 +338,21 @@ pub(crate) fn render_mermaid(nodes: &[ExportNode]) -> String {
 
 /// Renders `nodes` (in topological order, children before parents) as a
 /// self-contained offline HTML + inline SVG DAG viewer.
+#[cfg(test)]
 pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
-    log_export_html::render_html(nodes)
+    log_export_html::render_html_with_mode(nodes, ExportMode::Log)
+}
+
+/// Renders `nodes` as an offline HTML + inline SVG DAG viewer using the given [`ExportMode`].
+pub(crate) fn render_html_with_mode(nodes: &[ExportNode], mode: ExportMode) -> String {
+    log_export_html::render_html_with_mode(nodes, mode)
 }
 
 #[cfg(test)]
 mod tests {
-    use pqvcs_kernel::hash::HashAlgorithm;
-
     use super::{render_dot, render_html, render_mermaid, ExportNode, NodeKind, ObjectId};
     use crate::display::escape;
+    use pqvcs_kernel::hash::HashAlgorithm;
 
     fn id(name: &[u8]) -> ObjectId {
         ObjectId::of_encoded(HashAlgorithm::Sha384, name)
@@ -363,6 +382,8 @@ mod tests {
             has_conflict: kind == NodeKind::Conflicted,
             files: Vec::new(),
             files_overflow: 0,
+            op_type: None,
+            op_tag: None,
         }
     }
 
@@ -520,7 +541,6 @@ mod tests {
         assert!(dot.contains("  subgraph cluster_run_cafe1234 {\n"), "{dot}");
         assert!(dot.contains("    label=\"Agent run cafe1234\";\n"), "{dot}");
         assert!(dot.contains("    r_111111111111 ["), "{dot}");
-
         let mermaid = render_mermaid(&nodes);
         assert!(
             mermaid.contains("  subgraph run_cafe1234 [\"Agent run cafe1234\"]\n"),
