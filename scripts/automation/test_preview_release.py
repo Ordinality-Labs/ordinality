@@ -766,16 +766,16 @@ class PreviewReleaseContractTests(unittest.TestCase):
 
     def test_starter_workflows_and_docs_have_no_placeholder_shas(self) -> None:
         targets = (
-            ROOT / "examples" / "ci" / "sign-release.yml",
-            ROOT / "examples" / "ci" / "verify-proofs.yml",
-            ROOT / "actions" / "sign" / "README.md",
-            ROOT / "actions" / "verify-proof" / "README.md",
-            ROOT / "docs" / "onramp" / "README.md",
+            "examples/ci/sign-release.yml", "examples/ci/verify-proofs.yml", "examples/ci/verify-provenance.yml",
+            "actions/sign/README.md", "actions/verify-proof/README.md", "actions/verify-provenance/README.md", "docs/onramp/README.md",
         )
-        for path in targets:
-            content = path.read_text(encoding="utf-8")
-            self.assertNotIn("<full commit SHA>", content, str(path))
-            self.assertIn("# v0.1.0-preview.1", content, str(path))
+        pin_re = re.compile(r"Ordinality-Labs/ordinality/actions/(?:sign|verify-proof|verify-provenance)@[0-9a-f]{40}\b")
+        for rel in targets:
+            content = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn("<full commit SHA>", content, rel)
+            self.assertRegex(content, pin_re, rel)
+        notes = PREVIEW_WORKFLOW.read_text(encoding="utf-8")
+        for action in (r"\`actions/sign\`", r"\`actions/verify-proof\`", r"\`actions/verify-provenance\`"): self.assertIn(action, notes)
 
     def test_cargo_toml_preserves_publish_false(self) -> None:
         cargo_toml = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
