@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
+import { runSandboxSmoke } from './sandbox_smoke.mjs';
 
 const workerUrl = new URL('./dist/worker.mjs', import.meta.url);
 assert.ok(
@@ -551,6 +552,8 @@ for (const localUrl of localDevUrls) {
   assert.equal(res.headers.get('Location'), null, `GET ${localUrl}: expected no redirect`);
 }
 
+await runSandboxSmoke(worker, origin);
+
 console.log(
-  `Verified ${expectedRoutes.length} routes (with SEO/JSON-LD), ${fingerprintedRefs.size} fingerprinted immutable assets, ETag/304, gzip passthrough, isolate caching, ${expectedRedirects.length} path redirects, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, and security headers.`
+  `Verified ${expectedRoutes.length} routes (with SEO/JSON-LD), ${fingerprintedRefs.size} fingerprinted immutable assets, ETag/304, gzip passthrough, isolate caching, ${expectedRedirects.length} path redirects, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, security headers, and interactive sandbox state machines.`
 );
