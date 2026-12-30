@@ -560,6 +560,8 @@ class PreviewReleaseContractTests(unittest.TestCase):
         assert_release_preview_tag_disjointness(self, release_text, text)
         assert_preview_workflow_publish_isolation(self, text)
         assert_release_contract_guards_catch_regressions(self, release_text, text)
+        self.assertNotIn("outputs.digest != ''", text)
+        self.assertEqual(text.count("uses: ./actions/push-and-attest-ghcr"), 2)
         self.assertIn("v0.1.0-preview.*", text)
         self.assertIn("workflow_dispatch:", text)
         self.assertIn("--profile release-dist", text)
@@ -576,10 +578,8 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("build_macos:", text)
         self.assertIn("build_windows_arm64:", text)
         for target in (
-            "x86_64-unknown-linux-gnu",
-            "aarch64-unknown-linux-gnu",
-            "x86_64-apple-darwin",
-            "aarch64-apple-darwin",
+            "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
+            "x86_64-apple-darwin", "aarch64-apple-darwin",
             "x86_64-pc-windows-msvc",
             "aarch64-pc-windows-msvc",
         ):

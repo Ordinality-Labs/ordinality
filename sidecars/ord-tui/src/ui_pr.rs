@@ -10,7 +10,7 @@ use ratatui::Frame;
 use crate::app::{App, PaneFocus, Tab};
 use crate::sanitize::sanitize_display;
 use crate::ui::{
-    format_list_title, pane_block, record_split_panes, render_scrollable_paragraph, render_tab_list,
+    format_list_title, pane_block, record_split_panes, render_detail_paragraph, render_tab_list,
 };
 
 pub(crate) fn render_pull_requests(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -362,13 +362,12 @@ fn render_pr_detail_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
         )));
     }
 
-    render_scrollable_paragraph(
+    render_detail_paragraph(
         frame,
         area,
         " PR Details / Stack / Checks / Comments ",
         lines,
         app.pr_scroll,
         app.focused_pane == PaneFocus::Right,
-        true,
     );
 }

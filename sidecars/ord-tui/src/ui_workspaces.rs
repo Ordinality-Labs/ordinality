@@ -10,7 +10,7 @@ use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::short_id;
 use crate::sanitize::sanitize_display;
 use crate::ui::{
-    format_list_title, pane_block, record_split_panes, render_scrollable_paragraph, render_tab_list,
+    format_list_title, pane_block, record_split_panes, render_detail_paragraph, render_tab_list,
 };
 
 pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -250,13 +250,12 @@ pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
         }
     }
 
-    render_scrollable_paragraph(
+    render_detail_paragraph(
         frame,
         panes[1],
         right_title,
         lines,
         app.watch_scroll,
         app.focused_pane == PaneFocus::Right,
-        true,
     );
 }

@@ -507,7 +507,7 @@ impl App {
     pub(crate) fn max_pane_scroll(&self, pane: PaneFocus) -> u16 {
         let total = self.detail_content_lines(pane);
         let viewport = usize::from(self.viewport_height.get().max(1));
-        total.saturating_sub(viewport).min(usize::from(u16::MAX)) as u16
+        u16::try_from(total.saturating_sub(viewport)).unwrap_or(u16::MAX)
     }
 
     fn half_page_step(&self) -> usize {
@@ -665,7 +665,7 @@ impl App {
     pub(crate) fn half_page_down(&mut self) {
         let step = self.half_page_step();
         if self.is_focused_on_detail() {
-            let delta = step.min(usize::from(u16::MAX)) as u16;
+            let delta = u16::try_from(step).unwrap_or(u16::MAX);
             let max_scroll = self.max_detail_scroll();
             if let Some(scroll) = self.focused_scroll_mut() {
                 *scroll = scroll.saturating_add(delta).min(max_scroll);

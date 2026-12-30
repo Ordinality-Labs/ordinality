@@ -81,14 +81,16 @@ pub(crate) fn record_split_panes(app: &App, left: Rect, right: Option<Rect>) {
     layout.right_pane = right;
 }
 
-pub(crate) fn split_detail_panes(app: &App, area: Rect, left_width: u16) -> [Rect; 2] {
-    let panes = Layout::horizontal([
-        Constraint::Percentage(left_width),
-        Constraint::Percentage(100 - left_width),
-    ])
-    .areas(area);
+pub(crate) fn split_horizontal(app: &App, area: Rect, left_pct: u16, right_pct: u16) -> [Rect; 2] {
+    let panes = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(left_pct),
+            Constraint::Percentage(right_pct),
+        ])
+        .split(area);
     record_split_panes(app, panes[0], Some(panes[1]));
-    panes
+    [panes[0], panes[1]]
 }
 
 pub(crate) fn render_tab_list<'a>(
@@ -130,11 +132,9 @@ pub(crate) fn pane_block<'a>(title: impl Into<Line<'a>>, focused: bool) -> Block
         .title(title)
 }
 
-pub(crate) fn clamp_scroll_for_area(scroll: u16, content_len: usize, area: Rect) -> u16 {
+pub(crate) fn clamp_scroll_offset(scroll: u16, content_len: usize, area: Rect) -> u16 {
     let viewport = usize::from(area.height.saturating_sub(2).max(1));
-    let max_scroll = content_len
-        .saturating_sub(viewport)
-        .min(usize::from(u16::MAX)) as u16;
+    let max_scroll = u16::try_from(content_len.saturating_sub(viewport)).unwrap_or(u16::MAX);
     scroll.min(max_scroll)
 }
 
@@ -145,7 +145,7 @@ pub(crate) fn render_vertical_scrollbar(
     scroll: u16,
     focused: bool,
 ) {
-    if area.height < 3 || area.width == 0 {
+    if area.height < 3 {
         return;
     }
     let viewport = usize::from(area.height.saturating_sub(2).max(1));
@@ -153,16 +153,15 @@ pub(crate) fn render_vertical_scrollbar(
         return;
     }
     let max_scroll = content_len.saturating_sub(viewport);
-    let position = usize::from(scroll).min(max_scroll);
-    let color = if focused {
-        Color::Cyan
+    let clamped = usize::from(scroll).min(max_scroll);
+    let style = if focused {
+        Style::default().fg(Color::Cyan)
     } else {
-        Color::DarkGray
+        Style::default().fg(Color::DarkGray)
     };
-    let scrollbar =
-        Scrollbar::new(ScrollbarOrientation::VerticalRight).style(Style::default().fg(color));
+    let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight).style(style);
     let mut state = ScrollbarState::new(max_scroll.saturating_add(1))
-        .position(position)
+        .position(clamped)
         .viewport_content_length(viewport);
     frame.render_stateful_widget(
         scrollbar,
@@ -174,46 +173,21 @@ pub(crate) fn render_vertical_scrollbar(
     );
 }
 
-pub(crate) fn render_scrollable_paragraph<'a>(
+pub(crate) fn render_detail_paragraph<'a>(
     frame: &mut Frame<'_>,
     area: Rect,
     title: impl Into<Line<'a>>,
     lines: Vec<Line<'a>>,
     scroll: u16,
     focused: bool,
-    wrap: bool,
 ) {
     let content_len = lines.len();
-    let clamped = clamp_scroll_for_area(scroll, content_len, area);
-    let mut paragraph = Paragraph::new(lines)
+    let clamped = clamp_scroll_offset(scroll, content_len, area);
+    let widget = Paragraph::new(lines)
         .block(pane_block(title, focused))
+        .wrap(Wrap { trim: false })
         .scroll((clamped, 0));
-    if wrap {
-        paragraph = paragraph.wrap(Wrap { trim: false });
-    }
-    frame.render_widget(paragraph, area);
-    render_vertical_scrollbar(frame, area, content_len, clamped, focused);
-}
-
-pub(crate) fn render_scrollable_code_paragraph<'a>(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: impl Into<Line<'a>>,
-    lines: Vec<Line<'a>>,
-    scroll: (u16, u16),
-    focused: bool,
-    wrap_code: bool,
-) {
-    let content_len = lines.len();
-    let clamped = clamp_scroll_for_area(scroll.0, content_len, area);
-    let paragraph = crate::ui_diff::build_code_paragraph(
-        lines,
-        pane_block(title, focused),
-        clamped,
-        scroll.1,
-        wrap_code,
-    );
-    frame.render_widget(paragraph, area);
+    frame.render_widget(widget, area);
     render_vertical_scrollbar(frame, area, content_len, clamped, focused);
 }
 
@@ -250,9 +224,9 @@ fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
         sanitize_display(&repo_dir),
         change
     ))];
-    if app.is_git_remote_loading() {
+    if app.has_in_flight_remote() {
         header_spans.push(Span::styled(
-            "[Git... Ctrl+x] ",
+            "[Remote... Esc] ",
             Style::default()
                 .fg(Color::Magenta)
                 .add_modifier(Modifier::BOLD),
@@ -377,14 +351,40 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
             vec![Line::from(first_line)]
         }
         None => {
+            let inner_width = area.width.saturating_sub(2);
             let mut first_line = prefix_spans;
-            first_line.push(Span::raw(
-                "1-9,0,-/[/]: Tabs | F/p/P/Y/y: Remote/Git | z/M/L/v/X: Ops | r: Refresh | ?: Help | q: Quit",
-            ));
+            first_line.push(Span::raw(footer_hints(app.active_tab, inner_width)));
             vec![Line::from(first_line)]
         }
     };
 
     let footer = Paragraph::new(lines).block(block);
     frame.render_widget(footer, area);
+}
+
+fn footer_hints(tab: Tab, inner_width: u16) -> &'static str {
+    match tab {
+        Tab::PullRequests => {
+            if inner_width >= 97 {
+                "1-9,0,-/[/]: Tabs | PR: K:Check y:Sync o:Checkout N:Create M:Ready | r: Forge | ?: Help | q: Quit"
+            } else {
+                "1-9,0,-:Tabs | PR K:Chk y:Sync o:Out N:New M:Rdy | r:Forge | ?:Help | q:Quit"
+            }
+        }
+        Tab::Status => {
+            if inner_width >= 91 {
+                "1-9,0,-/[/]: Tabs | F/p/P/Y/y: Remote/Git | z/M/L/v/X: Ops | r: Refresh | ?: Help | q: Quit"
+            } else {
+                "1-9,0,-:Tabs | F/p/P/Y/y:Git | z/M/L/v/X:Ops | r:Refresh | ?:Help | q:Quit"
+            }
+        }
+        Tab::Log => {
+            if inner_width >= 89 {
+                "1-9,0,-/[/]: Tabs | F/p/P/Y/y: Remote/Git | z/M/L/v: Ops | r: Refresh | ?: Help | q: Quit"
+            } else {
+                "1-9,0,-:Tabs | F/p/P/Y/y:Git | z/M/L/v:Ops | r:Refresh | ?:Help | q:Quit"
+            }
+        }
+        _ => "1-9,0,-/[/]: Tabs | F/p/P/Y/y: Remote/Git | r: Refresh | ?: Help | q: Quit",
+    }
 }

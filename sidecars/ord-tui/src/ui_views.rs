@@ -1,6 +1,9 @@
 //! Per-tab pane renderers for `ord-tui`.
+//!
+//! Each split-pane renderer clamps its detail scroll offset against the active
+//! viewport and draws a vertical scrollbar whenever pane content overflows.
 
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::ListItem;
@@ -10,14 +13,14 @@ use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::short_id;
 use crate::sanitize::sanitize_display;
 use crate::ui::{
-    format_list_title, pane_block, record_split_panes, render_scrollable_code_paragraph,
-    render_scrollable_paragraph, render_tab_list, split_detail_panes,
+    format_list_title, pane_block, record_split_panes, render_detail_paragraph, render_tab_list,
+    split_horizontal,
 };
-use crate::ui_diff::{code_view_mode_indicator, style_patch_lines};
+use crate::ui_diff::{code_view_mode_indicator, render_code_pane, style_patch_lines};
 pub(crate) use crate::ui_oplog::render_oplog;
 
 pub(crate) fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let panes = split_detail_panes(app, area, 45);
+    let panes = split_horizontal(app, area, 45, 55);
 
     let filtered = app.filtered_status_indices();
     let filter = app.filter_for(Tab::Status);
@@ -139,19 +142,18 @@ pub(crate) fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
         }
     }
 
-    render_scrollable_paragraph(
+    render_detail_paragraph(
         frame,
         panes[1],
         " Repository Summary ",
         lines,
         app.status_scroll,
         app.focused_pane == PaneFocus::Right,
-        true,
     );
 }
 
 pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let panes = split_detail_panes(app, area, 60);
+    let panes = split_horizontal(app, area, 60, 40);
 
     let filtered = app.filtered_log_indices();
     let filter = app.filter_for(Tab::Log);
@@ -267,19 +269,22 @@ pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
         detail_lines.push(Line::from("No revisions found."));
     }
 
-    render_scrollable_paragraph(
+    render_detail_paragraph(
         frame,
         panes[1],
         " Revision Details ",
         detail_lines,
         app.log_scroll,
         app.focused_pane == PaneFocus::Right,
-        true,
     );
 }
 
 pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let panes = split_detail_panes(app, area, 30);
+    let panes = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(30), Constraint::Percentage(70)])
+        .split(area);
+    record_split_panes(app, panes[0], Some(panes[1]));
 
     let filtered = app.filtered_diff_indices();
     let filter = app.filter_for(Tab::Diff);
@@ -346,19 +351,23 @@ pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
     let mode = code_view_mode_indicator(app.wrap_code, app.diff_hscroll);
     let patch_title = format!(" Unified Patch{mode} (Tab: focus, {{/}}: hunk, h/l: pan, W: wrap) ");
-    render_scrollable_code_paragraph(
+    render_code_pane(
         frame,
         panes[1],
         patch_title,
         patch_lines,
         (app.diff_scroll, app.diff_hscroll),
-        app.focused_pane == PaneFocus::Right,
         app.wrap_code,
+        app.focused_pane == PaneFocus::Right,
     );
 }
 
 pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let panes = split_detail_panes(app, area, 28);
+    let panes = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(28), Constraint::Percentage(72)])
+        .split(area);
+    record_split_panes(app, panes[0], Some(panes[1]));
 
     let filtered = app.filtered_blame_file_indices();
     let filter = app.filter_for(Tab::Blame);
@@ -429,14 +438,14 @@ pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
             sanitize_display(&app.blame.path)
         }
     );
-    render_scrollable_code_paragraph(
+    render_code_pane(
         frame,
         panes[1],
         blame_title,
         blame_lines,
         (app.blame_scroll, app.blame_hscroll),
-        app.focused_pane == PaneFocus::Right,
         app.wrap_code,
+        app.focused_pane == PaneFocus::Right,
     );
 }
 
@@ -512,7 +521,11 @@ pub(crate) fn render_evolog(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 pub(crate) fn render_agents(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let panes = split_detail_panes(app, area, 48);
+    let panes = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
+        .split(area);
+    record_split_panes(app, panes[0], Some(panes[1]));
 
     let filtered = app.filtered_agent_indices();
     let filter = app.filter_for(Tab::Agents);
@@ -623,19 +636,22 @@ pub(crate) fn render_agents(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         " Agent Run Details "
     };
-    render_scrollable_paragraph(
+    render_detail_paragraph(
         frame,
         panes[1],
         detail_title,
         detail_lines,
         app.agent_scroll,
         app.focused_pane == PaneFocus::Right,
-        true,
     );
 }
 
 pub(crate) fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let panes = split_detail_panes(app, area, 50);
+    let panes = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(area);
+    record_split_panes(app, panes[0], Some(panes[1]));
 
     let mut verify_lines = Vec::new();
     if let Some(v) = &app.verify {
@@ -707,14 +723,13 @@ pub(crate) fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rec
         verify_lines.push(Line::from("Inspecting proof bundle..."));
     }
 
-    render_scrollable_paragraph(
+    render_detail_paragraph(
         frame,
         panes[0],
         " Proof & Offline Verification ",
         verify_lines,
         app.proof_scroll,
         app.focused_pane == PaneFocus::Left,
-        true,
     );
 
     let mut wave_lines = Vec::new();
@@ -797,13 +812,12 @@ pub(crate) fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rec
         wave_lines.push(Line::from("No M9a rehearsal waves loaded."));
     }
 
-    render_scrollable_paragraph(
+    render_detail_paragraph(
         frame,
         panes[1],
         " M9a Rehearsal Waves ",
         wave_lines,
         app.waves_scroll,
         app.focused_pane == PaneFocus::Right,
-        true,
     );
 }

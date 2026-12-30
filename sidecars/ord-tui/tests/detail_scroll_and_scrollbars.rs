@@ -1,9 +1,11 @@
-//! Tests for detail-pane scroll clamping, `Tab::PullRequests` `G` jump, and vertical scrollbars.
+//! Tests for detail-pane scroll clamping, `Tab::PullRequests` bottom jump,
+//! and vertical Ratatui scrollbars across overflowing and short panes.
 
 use std::path::PathBuf;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
 use ratatui::style::Color;
 use ratatui::Terminal;
 
@@ -18,8 +20,8 @@ use ord_tui::ui;
 
 fn dummy_client() -> OrdClient {
     OrdClient::new(
-        PathBuf::from("ord-nonexistent-for-unit-test"),
-        PathBuf::from("/tmp/ord-tui-unit"),
+        PathBuf::from("ord-nonexistent-for-scroll-test"),
+        PathBuf::from("/tmp/ord-tui-scroll"),
         "5s".to_owned(),
     )
 }
@@ -32,7 +34,7 @@ fn ctrl(c: char) -> KeyEvent {
     KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
 }
 
-fn draw_buffer(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer {
+fn draw_buffer(app: &App, width: u16, height: u16) -> Buffer {
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("create test terminal");
     terminal
@@ -41,12 +43,11 @@ fn draw_buffer(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer {
     terminal.backend().buffer().clone()
 }
 
-fn render_to_string(app: &App, width: u16, height: u16) -> String {
-    let buffer = draw_buffer(app, width, height);
+fn buffer_to_string(buf: &Buffer) -> String {
     let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
+    for y in 0..buf.area.height {
+        for x in 0..buf.area.width {
+            out.push_str(buf[(x, y)].symbol());
         }
         out.push('\n');
     }
@@ -54,13 +55,13 @@ fn render_to_string(app: &App, width: u16, height: u16) -> String {
 }
 
 #[test]
-fn detail_scrolling_clamps_to_content_end_for_j_ctrl_d_and_page_down() {
+fn detail_downward_scroll_is_clamped_across_move_half_page_and_page_down() {
     let mut app = App::new_offline(dummy_client(), None);
     app.viewport_height.set(10);
     app.active_tab = Tab::Status;
     app.focused_pane = PaneFocus::Right;
 
-    // Short pane (4 lines < viewport 10): max_scroll == 0.
+    // Short pane (4 lines < viewport 10): all downward scroll actions stay at 0.
     app.handle_key(key(KeyCode::Char('j')));
     assert_eq!(app.status_scroll, 0);
     app.handle_key(ctrl('d'));
@@ -70,26 +71,34 @@ fn detail_scrolling_clamps_to_content_end_for_j_ctrl_d_and_page_down() {
     app.handle_key(key(KeyCode::Char('G')));
     assert_eq!(app.status_scroll, 0);
 
-    // Overflowing pane: 4 base lines + 2 warning header lines + 8 warnings = 14 lines.
-    // With viewport 10, max_scroll = 4.
-    app.status.warnings = (0..8).map(|i| format!("warning {i}")).collect();
-    for _ in 0..20 {
-        app.handle_key(key(KeyCode::Char('j')));
-    }
-    assert_eq!(app.status_scroll, 4);
+    // Overflowing pane: 4 header lines + 2 warning header lines + 20 warnings = 26 lines.
+    // With viewport 10, max_scroll = 16.
+    app.status.warnings = (0..20).map(|i| format!("warning {i}")).collect();
+    let expected_max = 16u16;
 
+    // PageDown (scroll_detail_down(10)) twice clamps at 16 rather than 20.
+    app.handle_key(key(KeyCode::PageDown));
+    assert_eq!(app.status_scroll, 10);
+    app.handle_key(key(KeyCode::PageDown));
+    assert_eq!(app.status_scroll, expected_max);
+
+    // Further j and Ctrl+d remain clamped at expected_max.
+    app.handle_key(key(KeyCode::Char('j')));
+    assert_eq!(app.status_scroll, expected_max);
+    app.handle_key(ctrl('d'));
+    assert_eq!(app.status_scroll, expected_max);
+
+    // Upward scrolling and jump_top continue to work normally.
+    app.handle_key(key(KeyCode::Char('k')));
+    assert_eq!(app.status_scroll, expected_max - 1);
+    app.handle_key(ctrl('u'));
+    assert_eq!(app.status_scroll, expected_max - 6);
     app.handle_key(key(KeyCode::Char('g')));
     assert_eq!(app.status_scroll, 0);
-    app.handle_key(ctrl('d'));
-    assert_eq!(app.status_scroll, 4);
-
-    app.handle_key(key(KeyCode::Char('g')));
-    app.handle_key(key(KeyCode::PageDown));
-    assert_eq!(app.status_scroll, 4);
 }
 
 #[test]
-fn pull_requests_jump_bottom_and_downward_scroll_clamp_to_rendered_lines() {
+fn pull_requests_detail_supports_jump_bottom_and_clamped_scrolling() {
     let mut app = App::new_offline(dummy_client(), None);
     app.viewport_height.set(10);
     app.active_tab = Tab::PullRequests;
@@ -103,44 +112,57 @@ fn pull_requests_jump_bottom_and_downward_scroll_clamp_to_rendered_lines() {
     });
     app.pr_stack = Some(PrStackStatusData {
         trunk: "main".to_owned(),
-        entries: (1..=3)
-            .map(|position| PrStackEntry {
-                position,
-                head_ref: format!("feat/part-{position}"),
+        entries: vec![
+            PrStackEntry {
+                position: 1,
+                head_ref: "feat/a".to_owned(),
                 base_ref: "main".to_owned(),
                 ..PrStackEntry::default()
-            })
-            .collect(),
+            },
+            PrStackEntry {
+                position: 2,
+                head_ref: "feat/b".to_owned(),
+                base_ref: "feat/a".to_owned(),
+                ..PrStackEntry::default()
+            },
+        ],
         ..PrStackStatusData::default()
     });
     app.pr_detail = Some(PrViewData {
         number: 42,
-        title: "Clamp detail scrolling".to_owned(),
+        title: "Clamp scrolling".to_owned(),
         state: "OPEN".to_owned(),
         author: "alice".to_owned(),
-        head_ref: "feat/scroll".to_owned(),
+        head_ref: "feat/a".to_owned(),
         base_ref: "main".to_owned(),
-        url: "https://github.com/Ordinality-Labs/ordinality/pull/42".to_owned(),
+        url: "https://example.invalid/pr/42".to_owned(),
         body: (0..15)
-            .map(|i| format!("Body line {i}"))
+            .map(|i| format!("body line {i}"))
             .collect::<Vec<_>>()
             .join("\n"),
         ..PrViewData::default()
     });
     app.pr_checks = Some(PrChecksData {
         number: 42,
-        checks: (0..4)
-            .map(|i| PrCheckItem {
-                name: format!("ci-{i}"),
+        checks: vec![
+            PrCheckItem {
+                name: "ci/test".to_owned(),
                 state: "SUCCESS".to_owned(),
                 bucket: "pass".to_owned(),
                 ..PrCheckItem::default()
-            })
-            .collect(),
+            },
+            PrCheckItem {
+                name: "ci/lint".to_owned(),
+                state: "SUCCESS".to_owned(),
+                bucket: "pass".to_owned(),
+                ..PrCheckItem::default()
+            },
+        ],
         ..PrChecksData::default()
     });
     app.pr_comments = Some(PrCommentsData {
         number: 42,
+        review_decision: Some("APPROVED".to_owned()),
         reviews: vec![PrReviewEntry {
             author: "bob".to_owned(),
             state: "APPROVED".to_owned(),
@@ -149,16 +171,16 @@ fn pull_requests_jump_bottom_and_downward_scroll_clamp_to_rendered_lines() {
         }],
         comments: vec![PrTopLevelComment {
             author: "carol".to_owned(),
-            body: "Nice fix".to_owned(),
+            body: "Nice".to_owned(),
             ..PrTopLevelComment::default()
         }],
         threads: vec![PrInlineThread {
             path: "src/app_nav.rs".to_owned(),
-            line: Some(455),
+            line: Some(42),
             resolved: false,
             comments: vec![PrInlineComment {
                 author: "dave".to_owned(),
-                body: "Check PR arm".to_owned(),
+                body: "Check clamping".to_owned(),
                 ..PrInlineComment::default()
             }],
         }],
@@ -167,9 +189,9 @@ fn pull_requests_jump_bottom_and_downward_scroll_clamp_to_rendered_lines() {
     app.pr_check_report = Some(PrReadinessData {
         status: "ready".to_owned(),
         ready: true,
-        reasons: vec!["clean".to_owned()],
+        reasons: vec!["all checks green".to_owned()],
         branches: vec![PrReadinessBranch {
-            head_ref: "feat/scroll".to_owned(),
+            head_ref: "feat/a".to_owned(),
             base_ref: "main".to_owned(),
             status: "ready".to_owned(),
             ..PrReadinessBranch::default()
@@ -177,79 +199,68 @@ fn pull_requests_jump_bottom_and_downward_scroll_clamp_to_rendered_lines() {
         ..PrReadinessData::default()
     });
 
-    // Expected rendered lines:
-    // status: 1
-    // stack: 2 + 3 = 5
-    // detail: 3 + 1 (url) + 1 (blank) + 12 (body.take(12)) = 17
-    // checks: 2 + 4 = 6
-    // comments: 2 + 1 (review) + 1 (comment) + (1 + 1) (thread) = 6
-    // report: 2 + 1 (reason) + 1 (branch) = 4
-    // total = 39; viewport = 10 => max_scroll = 29.
+    // Total lines = 1 + 4 + 17 + 4 + 6 + 4 = 36; viewport = 10 => max_scroll = 26.
     app.handle_key(key(KeyCode::Char('G')));
-    assert_eq!(app.pr_scroll, 29);
-
-    // Downward scrolling stays clamped at 29.
+    assert_eq!(app.pr_scroll, 26);
     app.handle_key(key(KeyCode::Char('j')));
-    assert_eq!(app.pr_scroll, 29);
     app.handle_key(ctrl('d'));
-    assert_eq!(app.pr_scroll, 29);
     app.handle_key(key(KeyCode::PageDown));
-    assert_eq!(app.pr_scroll, 29);
-
+    assert_eq!(app.pr_scroll, 26);
     app.handle_key(key(KeyCode::Char('g')));
     assert_eq!(app.pr_scroll, 0);
 }
 
 #[test]
-fn detail_panes_render_scrollbar_when_overflowing_and_omit_when_short() {
-    let scrollbar_symbols = ["█", "▲", "▼", "║"];
-    let right_col_has_scrollbar = |buf: &ratatui::buffer::Buffer, right_x: u16| -> bool {
-        (4..buf.area.height.saturating_sub(4))
-            .any(|y| scrollbar_symbols.contains(&buf[(right_x, y)].symbol()))
-    };
+fn vertical_scrollbar_renders_on_overflow_hides_on_short_panes_and_clamps_render_scroll() {
+    let mut app = App::new_offline(dummy_client(), None);
+    app.active_tab = Tab::Status;
+    app.focused_pane = PaneFocus::Right;
 
-    // Short pane (4 lines) on a 20-row terminal: no scrollbar rendered.
-    let mut short_app = App::new_offline(dummy_client(), None);
-    short_app.active_tab = Tab::Status;
-    short_app.focused_pane = PaneFocus::Right;
-    let short_buf = draw_buffer(&short_app, 100, 20);
+    // Short pane (4 lines in 16-row detail viewport): no scrollbar thumb on right border (x = 99).
+    let short_buf = draw_buffer(&app, 100, 24);
+    let short_border: Vec<&str> = (4..20).map(|y| short_buf[(99, y)].symbol()).collect();
     assert!(
-        !right_col_has_scrollbar(&short_buf, 99),
-        "short detail pane must not render a scrollbar"
+        short_border.iter().all(|&s| s == "│"),
+        "expected clean border without scrollbar on short pane, got {short_border:?}"
     );
 
-    // Overflowing pane (40 warnings) on a 20-row terminal: scrollbar rendered in Cyan when focused.
-    let mut long_app = App::new_offline(dummy_client(), None);
-    long_app.active_tab = Tab::Status;
-    long_app.focused_pane = PaneFocus::Right;
-    long_app.status.warnings = (0..40).map(|i| format!("warning line {i:02}")).collect();
-    let focused_buf = draw_buffer(&long_app, 100, 20);
+    // Overflowing pane: 40 warnings => renders scrollbar thumb styled Cyan when focused.
+    app.status.warnings = (0..40).map(|i| format!("warning-item-{i:02}")).collect();
+    let focused_buf = draw_buffer(&app, 100, 24);
+    let focused_thumbs: Vec<_> = (4..20)
+        .filter(|&y| focused_buf[(99, y)].symbol() == "█")
+        .collect();
     assert!(
-        right_col_has_scrollbar(&focused_buf, 99),
-        "overflowing detail pane must render a vertical scrollbar"
+        !focused_thumbs.is_empty(),
+        "expected scrollbar thumb on overflowing detail pane"
     );
-    let focused_thumb_fg = (4..focused_buf.area.height.saturating_sub(4))
-        .find(|&y| scrollbar_symbols.contains(&focused_buf[(99, y)].symbol()))
-        .map(|y| focused_buf[(99, y)].fg);
-    assert_eq!(focused_thumb_fg, Some(Color::Cyan));
-
-    // Unfocused overflowing pane uses DarkGray scrollbar styling.
-    long_app.focused_pane = PaneFocus::Left;
-    let unfocused_buf = draw_buffer(&long_app, 100, 20);
-    let unfocused_thumb_fg = (4..unfocused_buf.area.height.saturating_sub(4))
-        .find(|&y| scrollbar_symbols.contains(&unfocused_buf[(99, y)].symbol()))
-        .map(|y| unfocused_buf[(99, y)].fg);
-    assert_eq!(unfocused_thumb_fg, Some(Color::DarkGray));
-
-    // Oversized scroll offset (e.g. after terminal resize) is clamped during rendering so
-    // the final warning line stays visible instead of blank space.
-    long_app.status_scroll = 500;
-    let resized_screen = render_to_string(&long_app, 120, 32);
-    assert!(
-        resized_screen.contains("warning line 39"),
-        "render-time scroll clamping should keep final content visible:\n{resized_screen}"
+    assert_eq!(
+        focused_buf[(99, focused_thumbs[0])].fg,
+        Color::Cyan,
+        "focused detail scrollbar should use Color::Cyan"
     );
 
-    // Tiny terminal height must not panic.
-    let _tiny_buf = draw_buffer(&long_app, 40, 8);
+    // Unfocused detail pane uses Color::DarkGray for the scrollbar.
+    app.focused_pane = PaneFocus::Left;
+    let unfocused_buf = draw_buffer(&app, 100, 24);
+    let unfocused_thumbs: Vec<_> = (4..20)
+        .filter(|&y| unfocused_buf[(99, y)].symbol() == "█")
+        .collect();
+    assert!(!unfocused_thumbs.is_empty());
+    assert_eq!(
+        unfocused_buf[(99, unfocused_thumbs[0])].fg,
+        Color::DarkGray,
+        "unfocused detail scrollbar should use Color::DarkGray"
+    );
+
+    // Render-time clamping: stale oversized scroll still shows final content line, not blank space.
+    app.status_scroll = 500;
+    let screen = buffer_to_string(&draw_buffer(&app, 120, 32));
+    assert!(
+        screen.contains("warning-item-39"),
+        "oversized scroll must be clamped during render so last line remains visible"
+    );
+
+    // Tiny terminal height must render safely without panicking.
+    let _ = draw_buffer(&app, 40, 8);
 }

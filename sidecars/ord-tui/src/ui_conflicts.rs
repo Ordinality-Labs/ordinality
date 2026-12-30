@@ -10,7 +10,7 @@ use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::ResolveShowEntry;
 use crate::sanitize::{sanitize_code_line, sanitize_display};
 use crate::ui::{
-    format_list_title, pane_block, record_split_panes, render_scrollable_paragraph, render_tab_list,
+    format_list_title, pane_block, record_split_panes, render_detail_paragraph, render_tab_list,
 };
 
 /// Number of metadata header lines rendered above `entry.preview` in
@@ -263,13 +263,12 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         " Conflict Preview "
     };
-    render_scrollable_paragraph(
+    render_detail_paragraph(
         frame,
         panes[1],
         preview_title,
         preview_lines,
         app.conflict_scroll,
         app.focused_pane == PaneFocus::Right,
-        true,
     );
 }
