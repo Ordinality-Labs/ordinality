@@ -114,6 +114,88 @@
         }
       ]
     },
+    "viewsWelcome": [
+      {
+        "view": "ordinality.status",
+        "contents": "Ordinality is disabled in Restricted Mode because it executes the `ord` CLI.\n[Manage Workspace Trust](command:workbench.action.manageTrust)",
+        "when": "!isWorkspaceTrusted"
+      },
+      {
+        "view": "ordinality.status",
+        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nOpen a folder containing an `.ord` repository to inspect working copy status.",
+        "when": "isWorkspaceTrusted && !ordinality.hasRepo"
+      },
+      {
+        "view": "ordinality.log",
+        "contents": "Ordinality is disabled in Restricted Mode because it executes the `ord` CLI.\n[Manage Workspace Trust](command:workbench.action.manageTrust)",
+        "when": "!isWorkspaceTrusted"
+      },
+      {
+        "view": "ordinality.log",
+        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nOpen a folder containing an `.ord` repository to browse the revision log.",
+        "when": "isWorkspaceTrusted && !ordinality.hasRepo"
+      },
+      {
+        "view": "ordinality.evolog",
+        "contents": "Ordinality is disabled in Restricted Mode because it executes the `ord` CLI.\n[Manage Workspace Trust](command:workbench.action.manageTrust)",
+        "when": "!isWorkspaceTrusted"
+      },
+      {
+        "view": "ordinality.evolog",
+        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nOpen a folder containing an `.ord` repository to inspect revision evolution.",
+        "when": "isWorkspaceTrusted && !ordinality.hasRepo"
+      },
+      {
+        "view": "ordinality.oplog",
+        "contents": "Ordinality is disabled in Restricted Mode because it executes the `ord` CLI.\n[Manage Workspace Trust](command:workbench.action.manageTrust)",
+        "when": "!isWorkspaceTrusted"
+      },
+      {
+        "view": "ordinality.oplog",
+        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nOpen a folder containing an `.ord` repository to view the operation log.",
+        "when": "isWorkspaceTrusted && !ordinality.hasRepo"
+      },
+      {
+        "view": "ordinality.conflicts",
+        "contents": "Ordinality is disabled in Restricted Mode because it executes the `ord` CLI.\n[Manage Workspace Trust](command:workbench.action.manageTrust)",
+        "when": "!isWorkspaceTrusted"
+      },
+      {
+        "view": "ordinality.conflicts",
+        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nOpen a folder containing an `.ord` repository to resolve conflicts.",
+        "when": "isWorkspaceTrusted && !ordinality.hasRepo"
+      },
+      {
+        "view": "ordinality.agents",
+        "contents": "Ordinality is disabled in Restricted Mode because it executes the `ord` CLI.\n[Manage Workspace Trust](command:workbench.action.manageTrust)",
+        "when": "!isWorkspaceTrusted"
+      },
+      {
+        "view": "ordinality.agents",
+        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nOpen a folder containing an `.ord` repository to inspect agent runs.",
+        "when": "isWorkspaceTrusted && !ordinality.hasRepo"
+      },
+      {
+        "view": "ordinality.proof",
+        "contents": "Ordinality is disabled in Restricted Mode because it executes the `ord` CLI.\n[Manage Workspace Trust](command:workbench.action.manageTrust)",
+        "when": "!isWorkspaceTrusted"
+      },
+      {
+        "view": "ordinality.proof",
+        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nOpen a folder containing an `.ord` repository to verify proofs offline.",
+        "when": "isWorkspaceTrusted && !ordinality.hasRepo"
+      },
+      {
+        "view": "ordinality.prs",
+        "contents": "Ordinality is disabled in Restricted Mode because it executes the `ord` CLI.\n[Manage Workspace Trust](command:workbench.action.manageTrust)",
+        "when": "!isWorkspaceTrusted"
+      },
+      {
+        "view": "ordinality.prs",
+        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nOpen a folder containing an `.ord` repository to view pull requests and stacks.",
+        "when": "isWorkspaceTrusted && !ordinality.hasRepo"
+      }
+    ],
     "commands": [
       {
         "command": "ordinality.refresh",
@@ -393,6 +475,16 @@
           "group": "navigation@3"
         },
         {
+          "command": "ordinality.undo",
+          "when": "scmProvider == ordinality",
+          "group": "navigation@4"
+        },
+        {
+          "command": "ordinality.redo",
+          "when": "scmProvider == ordinality",
+          "group": "navigation@5"
+        },
+        {
           "command": "ordinality.branch",
           "when": "scmProvider == ordinality",
           "group": "1_branches@1"
@@ -411,16 +503,6 @@
           "command": "ordinality.rebase",
           "when": "scmProvider == ordinality",
           "group": "2_history@2"
-        },
-        {
-          "command": "ordinality.undo",
-          "when": "scmProvider == ordinality",
-          "group": "2_history@3"
-        },
-        {
-          "command": "ordinality.redo",
-          "when": "scmProvider == ordinality",
-          "group": "2_history@4"
         },
         {
           "command": "ordinality.stash",
@@ -682,7 +764,7 @@
     "compile": "tsc -p ./",
     "compile:test": "tsc -p tsconfig.test.json",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile:test && node --test out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/scmWorkflows.test.js out-test/test/inlineBlameProvenance.test.js out-test/test/inlineBlameHover.test.js out-test/test/revisionCommands.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/gitAndWorkflowParity.test.js out-test/test/remoteAndPr.test.js out-test/test/conflictCodeLens.test.js out-test/test/fileDecorationProvider.test.js out-test/test/logMenusAndPickers.test.js",
+    "test": "npm run compile:test && node --test out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/scmWorkflows.test.js out-test/test/scmToastActions.test.js out-test/test/inlineBlameProvenance.test.js out-test/test/inlineBlameHover.test.js out-test/test/revisionCommands.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/gitAndWorkflowParity.test.js out-test/test/remoteAndPr.test.js out-test/test/conflictCodeLens.test.js out-test/test/fileDecorationProvider.test.js out-test/test/logMenusAndPickers.test.js out-test/test/repoOwnershipEvologSwitch.test.js out-test/test/preconditionsAndWelcomeViews.test.js",
     "package": "npm run compile && npx --no-install vsce package"
   },
   "devDependencies": {

@@ -290,10 +290,12 @@ impl TreeCache<'_> {
                             )?;
                             return Ok(());
                         }
-                        self.stats
-                            .insert(entry.target.clone(), Some(TreeStats::default()));
+                        self.record_computed_stats(
+                            entry.target.clone(),
+                            Some(TreeStats::default()),
+                        );
                     } else {
-                        self.stats.insert(entry.target.clone(), None);
+                        self.record_computed_stats(entry.target.clone(), None);
                     }
                 }
                 if matches!(entry.kind, EntryKind::Directory | EntryKind::Submodule)
