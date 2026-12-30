@@ -3746,19 +3746,11 @@
       var savedMsg = 'Saved ' + file.path + ' via ord save (' + opId + ').';
       feedback.textContent = savedMsg;
       announceStatus(savedMsg);
-      var resolvedDiffLines = [];
-      var lineCursor = 1;
+      var resolvedDiffLines = [], lineCursor = 1;
       (file.hunks || []).forEach(function (h) {
-        String(h.resolvedText || '')
-          .split('\n')
-          .forEach(function (ln) {
-            resolvedDiffLines.push({
-              kind: 'add',
-              oldNo: '',
-              newNo: String(lineCursor++),
-              code: '+ ' + ln
-            });
-          });
+        String(h.resolvedText || '').split('\n').forEach(function (ln) {
+          resolvedDiffLines.push({ kind: 'add', oldNo: '', newNo: String(lineCursor++), code: '+ ' + ln });
+        });
       });
       recordActionLogEntry({
         opId: opId,
@@ -3767,25 +3759,33 @@
         node: 'human:dan',
         changeId: 'ord-change-4093',
         conflictId: file.id,
-        proofId: file.proof.bundleId,
-        paths: [file.path],
-        summaryHtml:
-          '<span class="actor-human">dan</span> resolved and saved <span class="summary-mono-ink">' +
-          escapeHtml(file.path) +
-          '</span>',
+        proofId: file.proof.bundleId, paths: [file.path],
+        summaryHtml: '<span class="actor-human">dan</span> resolved and saved <span class="summary-mono-ink">' + escapeHtml(file.path) + '</span>',
         summary: 'Resolved all hunks in ' + file.path + ' and saved signed snapshot to .ord/objects.',
-        files: [
-          {
-            path: file.path,
-            stats: '+' + resolvedDiffLines.length + ' -0',
-            lines: resolvedDiffLines
-          }
-        ]
+        files: [{ path: file.path, stats: '+' + resolvedDiffLines.length + ' -0', lines: resolvedDiffLines }]
       });
-      appendCliLog(
-        '$ ord resolve --mark-resolved ' + file.path + ' && ord save',
-        'Marked ' + file.path + ' resolved and recorded signed operation ' + opId
-      );
+      var clearedPairs = [];
+      var pairMatrix = state.data && state.data.rehearsal && state.data.rehearsal.pairMatrix;
+      if (pairMatrix) {
+        Object.keys(pairMatrix).forEach(function (pk) {
+          var entry = pairMatrix[pk];
+          if (!entry || !Array.isArray(entry.conflicts)) return;
+          var beforeLen = entry.conflicts.length;
+          entry.conflicts = entry.conflicts.filter(function (c) { return c.path !== file.path; });
+          if (entry.conflicts.length !== beforeLen) {
+            if (entry.conflicts.length === 0 && entry.class === 'conflict') {
+              entry.class = entry.shared_paths && entry.shared_paths.length > 0 ? 'clean_overlap' : 'clean_disjoint';
+            }
+            clearedPairs.push(pk);
+          }
+        });
+        if (clearedPairs.length > 0) renderRehearsalMatrix();
+      }
+      if (shellBus.store) {
+        if (clearedPairs.length > 0) shellBus.store.markViewImpact('rehearsal-matrix', 'info');
+        shellBus.store.emit('conflict:resolved', { fileId: file.id, path: file.path, opId: opId, clearedPairs: clearedPairs });
+      }
+      appendCliLog('$ ord resolve --mark-resolved ' + file.path + ' && ord save', 'Marked ' + file.path + ' resolved and recorded signed operation ' + opId);
       renderConflictResolver();
     });
 
@@ -4826,7 +4826,7 @@
   }
 
   function renderViewByName(viewName) {
-    var map = { 'conflict-resolver': renderConflictResolver, 'git-bridge': renderGitBridge, 'offline-proofs': renderOfflineProofs, 'action-log': renderActionLog, 'rehearsal-matrix': renderRehearsalMatrix, 'agent-guardrails': renderAgentGuardrails, 'op-diff-evolog': renderOpDiffEvolog, 'key-trust-blame': renderKeyTrustBlame, 'hosted-policy-gates': renderHostedPolicy };
+    var map = { 'conflict-resolver': renderConflictResolver, 'git-bridge': renderGitBridge, 'offline-proofs': renderOfflineProofs, 'action-log': renderActionLog, 'pr-workbench': function () { if (window.OrdPrWorkbench && window.OrdPrWorkbench.render) window.OrdPrWorkbench.render(); }, 'rehearsal-matrix': renderRehearsalMatrix, 'agent-guardrails': renderAgentGuardrails, 'op-diff-evolog': renderOpDiffEvolog, 'key-trust-blame': renderKeyTrustBlame, 'hosted-policy-gates': renderHostedPolicy };
     if (map[viewName]) map[viewName]();
   }
   function renderAll() {
