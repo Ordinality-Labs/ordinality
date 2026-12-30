@@ -1,5 +1,11 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
+import {
+  notifyCommandPreconditionFailure,
+  resolveCommandPrecondition,
+  resolveExecutablePath,
+  type RepoClientResolver,
+} from "./commandPreconditions";
 import { ConflictCodeLensProvider } from "./conflictCodeLens";
 import {
   formatDescribeAppliedMessage,
@@ -39,31 +45,9 @@ import {
   createInspectRevisionHandler,
 } from "./revisionCommands";
 import { registerScmCommands } from "./scmCommands";
-import { RepoTargetHint, WorkspaceManager } from "./workspaceManager";
+import { WorkspaceManager } from "./workspaceManager";
 
-export const DEFAULT_EXECUTABLE_PATH = "ord";
-
-export interface ExecutablePathResolution {
-  executablePath: string;
-  ignoredWorkspaceOverride: boolean;
-}
-
-export function resolveExecutablePath(
-  config: Pick<vscode.WorkspaceConfiguration, "inspect">
-): ExecutablePathResolution {
-  const inspected = config.inspect<string>("executablePath");
-  const ignoredWorkspaceOverride =
-    inspected?.workspaceValue !== undefined ||
-    inspected?.workspaceFolderValue !== undefined ||
-    inspected?.workspaceLanguageValue !== undefined ||
-    inspected?.workspaceFolderLanguageValue !== undefined;
-  const candidate = inspected?.globalValue ?? inspected?.defaultValue;
-  const executablePath =
-    typeof candidate === "string" && candidate.trim().length > 0
-      ? candidate
-      : DEFAULT_EXECUTABLE_PATH;
-  return { executablePath, ignoredWorkspaceOverride };
-}
+export { DEFAULT_EXECUTABLE_PATH, MANAGE_WORKSPACE_TRUST_ACTION, notifyCommandPreconditionFailure, resolveCommandPrecondition, resolveExecutablePath, type CommandPreconditionResult, type CommandTargetHint, type ExecutablePathResolution, type RepoClientResolver } from "./commandPreconditions";
 
 let warnedWorkspaceExecutablePath = false;
 
@@ -163,15 +147,13 @@ export function activate(context: vscode.ExtensionContext): void {
     workspaceManager.createClient(repoRoot);
   const getActiveRoot = (): string | undefined =>
     workspaceManager.getActiveRepoRoot();
-  const resolveRepoClient = async (
-    target?: RepoTargetHint
-  ): Promise<{ repoRoot: string; client: OrdClient } | undefined> => {
-    const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
-    if (!repoRoot) {
+  const resolveRepoClient: RepoClientResolver = async (target) => {
+    const result = await resolveCommandPrecondition(workspaceManager, getClient, target);
+    if (result.status !== "ready") {
+      notifyCommandPreconditionFailure(result);
       return undefined;
     }
-    const client = getClient(repoRoot);
-    return client ? { repoRoot, client } : undefined;
+    return { repoRoot: result.repoRoot, client: result.client };
   };
 
   const contentProvider = new OrdinalityContentProvider(getClient);
@@ -303,12 +285,14 @@ export function activate(context: vscode.ExtensionContext): void {
       workspaceManager,
       getClient,
       getActiveRoot,
+      resolveRepoClient,
       refreshAll: refreshRepositoryMutation,
       inlineBlame,
     }),
     ...registerRemoteCommands({
       workspaceManager,
       getClient,
+      resolveRepoClient,
       refreshAll: refreshRepositoryMutation,
       prProvider,
     }),
@@ -428,6 +412,10 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
 
     vscode.commands.registerCommand("ordinality.blameActiveFile", async () => {
+      if (!vscode.workspace.isTrusted) {
+        notifyCommandPreconditionFailure({ status: "untrusted" });
+        return;
+      }
       const editor = vscode.window.activeTextEditor;
       if (
         !editor ||
@@ -805,10 +793,8 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     ),
 
-    ...registerRecoveryCommands({
-      workspaceManager, getClient, getActiveRoot, refreshAll: refreshRepositoryMutation, showError,
-    }),
-    ...registerWorkflowParityCommands({ workspaceManager, getClient, refreshAll: refreshRepositoryMutation, showError }),
+    ...registerRecoveryCommands({ workspaceManager, getClient, getActiveRoot, resolveRepoClient, refreshAll: refreshRepositoryMutation, showError }),
+    ...registerWorkflowParityCommands({ workspaceManager, getClient, resolveRepoClient, refreshAll: refreshRepositoryMutation, showError }),
 
     vscode.commands.registerCommand(
       "ordinality.undoAgentRun",
@@ -903,6 +889,7 @@ export function activate(context: vscode.ExtensionContext): void {
       vscode.workspace.onDidGrantWorkspaceTrust(() => {
         refreshManual();
         proofProvider.refresh();
+        prProvider.resetToOffline();
       })
     );
   }
