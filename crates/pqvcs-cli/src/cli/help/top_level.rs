@@ -1,6 +1,5 @@
 //! Pre-rendered top-level help fast path for `ord`, `ord -h`, `ord --help`, `ord help`, and `ord help --all`.
-//! Serves static plain or ANSI-styled help text in a single buffered write before alias expansion and `clap`
-//! construction; automated parity tests verify byte-for-byte equality with `build_cli_command()`.
+//! Serves static plain/ANSI help text before alias expansion and `clap` construction (parity-tested with `build_cli_command()`).
 
 use crate::cli::{color, parse_lock_timeout};
 use crate::term::ColorChoice;
@@ -378,7 +377,7 @@ pub(in crate::cli) fn resolve_top_level_help(
 macro_rules! short_after_help {
     () => {
         "\
-Run `ord --help` for all 57 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 58 commands, or `ord help --all` for hidden commands and additional help topics.
 Companion binaries: run `ord-tui` (interactive terminal UI) or `ord-mcp` (MCP stdio server)."
     };
 }
@@ -386,7 +385,7 @@ Companion binaries: run `ord-tui` (interactive terminal UI) or `ord-mcp` (MCP st
 macro_rules! short_after_help {
     () => {
         "\
-Run `ord --help` for all 58 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 59 commands, or `ord help --all` for hidden commands and additional help topics.
 Companion binaries: run `ord-tui` (interactive terminal UI) or `ord-mcp` (MCP stdio server)."
     };
 }
@@ -495,6 +494,7 @@ History editing and conflict resolution:
   cherry-pick  Replay revisions linearly onto the active branch or working copy [aliases: pick]
   revert       Create inverse commits that undo the changes of one or more revisions [aliases: backout]
   resolve      Inspect and resolve working-copy conflicts
+  edit         Position the working copy directly on a revision for in-place editing
   next         Step the working-copy parent forward to a child revision
   prev         Step the working-copy parent backward to a parent revision
 
@@ -688,6 +688,7 @@ macro_rules! long_categories_body_ansi {
   \x1b[1mcherry-pick\x1b[0m  Replay revisions linearly onto the active branch or working copy [aliases: pick]
   \x1b[1mrevert\x1b[0m       Create inverse commits that undo the changes of one or more revisions [aliases: backout]
   \x1b[1mresolve\x1b[0m      Inspect and resolve working-copy conflicts
+  \x1b[1medit\x1b[0m         Position the working copy directly on a revision for in-place editing
   \x1b[1mnext\x1b[0m         Step the working-copy parent forward to a child revision
   \x1b[1mprev\x1b[0m         Step the working-copy parent backward to a parent revision
 

@@ -626,7 +626,7 @@ where
         pending_ops.push(PendingOp {
             op_type: op_type::SNAPSHOT,
             view: snap_view,
-            created: std::slice::from_ref(snap_rev),
+            created: scan.created_or_single(snap_rev),
             second_input: None,
         });
     }
