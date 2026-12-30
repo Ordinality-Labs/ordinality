@@ -116,7 +116,7 @@
     </div>
     <noscript>
       <div class="sandbox-noscript">
-        <p>JavaScript is disabled. Workflow summary: 1) Save dashboard (bar chart), 2) Agent run <code>8f2a</code> edits <code>charts/Sales.tsx</code> to a line chart, 3) You add <code>toolbar/Export.tsx</code>, 4) <code>ord undo --run 8f2a --dry-run</code> reverts only <code>charts/Sales.tsx</code> while preserving <code>toolbar/Export.tsx</code>.</p>
+        <p>JavaScript is disabled. Workflow summary: 1) Save dashboard (bar chart), 2) Scoped agent run <code>8f2a</code> (<code>--scope &quot;charts/**&quot;</code>) edits <code>charts/Sales.tsx</code> to a line chart and pairs <code>allowed.acw</code> with <code>change.ocp</code> via <code>ord proof warrant</code> and <code>ord proof create</code>, 3) You add <code>toolbar/Export.tsx</code>, 4) <code>ord undo --run 8f2a --dry-run</code> previews reverting only <code>charts/Sales.tsx</code> while preserving <code>toolbar/Export.tsx</code> (apply with <code>ord undo --run 8f2a --yes</code> or after interactive confirmation).</p>
       </div>
     </noscript>
   </div>
@@ -131,7 +131,7 @@
   <figure class="proof-file panel" id="wf-proof-card">
     <figcaption class="row"><span>Offline proof check</span><code>change.ocp</code></figcaption>
     <dl>
-      <div><dt>Allowed file</dt><dd id="wf-proof-allowed">charts/Sales.tsx</dd></div>
+      <div><dt>Allowed scope</dt><dd id="wf-proof-allowed">charts/** (allowed.acw)</dd></div>
       <div><dt>Changed file</dt><dd id="wf-proof-changed">charts/Sales.tsx</dd></div>
       <div><dt>Signature profile</dt><dd id="wf-proof-sig">ML-DSA-87 + ECDSA P-384</dd></div>
       <div><dt>Signed record</dt><dd id="wf-proof-intact">&#10003; Intact (SHA-384 PASS)</dd></div>
