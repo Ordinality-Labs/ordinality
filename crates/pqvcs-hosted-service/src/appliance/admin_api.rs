@@ -20,6 +20,7 @@ use super::iam::{
     primary_scope_digest, register_repository_with_actor, resolve_audit_log_path,
     revoke_user_credential_with_actor, shared_audit_exporter, RegisterRepoOptions,
 };
+use super::iam_types::ApplianceIamState;
 use super::oidc::OidcConfig;
 use super::saml::SamlConfig;
 
@@ -232,76 +233,27 @@ fn verify_operator_mtls(appliance_dir: &Path, leaf_der: &[u8]) -> Result<Option<
     Ok(None)
 }
 
-/// HTTP response tuple `(status_code, reason_phrase, content_type, extra_headers, body_bytes)`.
-pub(super) struct HttpResponse {
-    pub(super) status: u16,
-    pub(super) reason: &'static str,
-    pub(super) content_type: &'static str,
-    pub(super) extra_headers: Vec<(String, String)>,
-    pub(super) body: Vec<u8>,
-}
-
-impl HttpResponse {
-    pub(super) fn json(status: u16, reason: &'static str, payload: &Value) -> Self {
-        let body = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
-        Self {
-            status,
-            reason,
-            content_type: "application/json",
-            extra_headers: Vec::new(),
-            body,
-        }
-    }
-
-    pub(super) fn scim_json(status: u16, reason: &'static str, payload: &Value) -> Self {
-        let body = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
-        Self {
-            status,
-            reason,
-            content_type: "application/scim+json",
-            extra_headers: Vec::new(),
-            body,
-        }
-    }
-
-    pub(super) fn xml(content_type: &'static str, xml: String) -> Self {
-        Self {
-            status: 200,
-            reason: "OK",
-            content_type,
-            extra_headers: Vec::new(),
-            body: xml.into_bytes(),
-        }
-    }
-
-    pub(super) fn redirect(location: String, extra_headers: Vec<(String, String)>) -> Self {
-        let mut headers = vec![("Location".to_owned(), location)];
-        headers.extend(extra_headers);
-        Self {
-            status: 302,
-            reason: "Found",
-            content_type: "text/plain; charset=utf-8",
-            extra_headers: headers,
-            body: Vec::new(),
-        }
-    }
-
-    pub(super) fn no_content() -> Self {
-        Self {
-            status: 204,
-            reason: "No Content",
-            content_type: "application/scim+json",
-            extra_headers: Vec::new(),
-            body: Vec::new(),
-        }
-    }
-}
+pub(super) use super::http_safety::HttpResponse;
 
 pub(super) fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+pub(super) fn append_appliance_governance_event_with_state(
+    appliance_dir: &Path,
+    state: &ApplianceIamState,
+    now_ms: u64,
+    principal_identity: &str,
+    action: &str,
+    outcome: &str,
+) -> Result<(), String> {
+    let scope_digest = primary_scope_digest(state)?;
+    let exporter = shared_audit_exporter(appliance_dir, &state.audit_jsonl_file)?;
+    exporter.append_governance_event(now_ms, principal_identity, &scope_digest, action, outcome)?;
+    Ok(())
 }
 
 pub(super) fn append_appliance_governance_event(
@@ -312,10 +264,14 @@ pub(super) fn append_appliance_governance_event(
     outcome: &str,
 ) -> Result<(), String> {
     let state = load_iam_state(appliance_dir)?;
-    let scope_digest = primary_scope_digest(&state)?;
-    let exporter = shared_audit_exporter(appliance_dir, &state.audit_jsonl_file)?;
-    exporter.append_governance_event(now_ms, principal_identity, &scope_digest, action, outcome)?;
-    Ok(())
+    append_appliance_governance_event_with_state(
+        appliance_dir,
+        &state,
+        now_ms,
+        principal_identity,
+        action,
+        outcome,
+    )
 }
 
 /// Parsed incoming HTTPS request context passed to admin and SCIM handlers.
@@ -369,8 +325,9 @@ fn handle_list_repos(appliance_dir: &Path, caller: &AuthenticatedCaller) -> Http
         }
     };
     let repos: Vec<Value> = state.repositories.iter().map(|r| r.to_json()).collect();
-    let _ = append_appliance_governance_event(
+    let _ = append_appliance_governance_event_with_state(
         appliance_dir,
+        &state,
         now_unix_ms(),
         &caller.identity,
         "repo-list",
