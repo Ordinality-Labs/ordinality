@@ -619,9 +619,8 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
     page.goto(f"http://127.0.0.1:{port}/index.html#offline-proofs", wait_until="load")
     assert_focus_manager_loaded(page, "index.html#offline-proofs (more-views)")
 
-    menu = page.locator("#more-views-menu")
-    summary = page.locator("#more-views-menu > summary")
-    # With .view-context-bar, button#proof-meta-file-btn sits under #more-views-menu (SC 2.4.11 Note 2).
+    menu, summary = page.locator("#more-views-menu"), page.locator("#more-views-menu > summary")
+    # button#proof-meta-file-btn sits under the open #more-views-menu popover (SC 2.4.11 Note 2).
     proof_target = page.locator("button#proof-meta-file-btn")
     assert proof_target.count() == 1, "Expected button#proof-meta-file-btn on #offline-proofs"
 
@@ -847,7 +846,9 @@ def verify_list_renderer_focus(browser, port: int, screenshots_dir: Path | None)
     )
     info = activate_with_keyboard(page, drop_btn, "Enter")
     assert not info["isBody"], f"Patch Shelf Drop (empty) dropped focus to BODY: {info}"
-    assert info["id"] == "patch-shelf-toggle", f"Expected empty Patch Shelf Drop to move focus to #patch-shelf-toggle, got {info}"
+    assert info["id"] == "patch-shelf-toggle", (
+        f"Expected empty Patch Shelf Drop to move focus to #patch-shelf-toggle, got {info}"
+    )
     assert info["hasIndicator"], f"Missing visible focus indicator on #patch-shelf-toggle: {info}"
 
     # Flow 21: Workspace Popover (.workspace-switch-btn) switch + Rename/Remove/Forget fallbacks
