@@ -228,6 +228,23 @@ impl NameFolding {
         let folded = fold(&decomposed);
         self.normalization.decompose(&folded).into_bytes()
     }
+
+    /// The comparison key of a `/`-separated `path`: folds each component with
+    /// [`Self::key`] and joins the folded components with `/`.
+    ///
+    /// Empty input returns an empty `Vec<u8>`, and leading, trailing, or
+    /// repeated `/` separators are preserved at the same positions as
+    /// `path.split(|&b| b == b'/')`.
+    pub fn path_key(self, path: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(path.len());
+        for (i, comp) in path.split(|&b| b == b'/').enumerate() {
+            if i > 0 {
+                out.push(b'/');
+            }
+            out.extend_from_slice(&self.key(comp));
+        }
+        out
+    }
 }
 
 /// The indices, in ascending order, of the names that lose a case clash:
