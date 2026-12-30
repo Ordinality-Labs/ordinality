@@ -14,24 +14,41 @@ const navItems = [
   ['/workbench/', 'Workbench']
 ];
 const pages = [
-  ['/', 'home', "Ordinality | Verifiable version control for humans and coding agents",
-    "See what you and your coding agent changed, undo a single task and share a signed record of the work with a reviewer."],
+  ['/', 'home', "Ordinality | Verifiable VCS for humans and coding agents",
+    "See what you and your coding agent changed, undo a single task cleanly, and share a signed verifiable record of the work with any reviewer.",
+    'website',
+    "Ordinality social card: verifiable version control for humans and coding agents."],
   ['/how-it-works/', 'workflow', "How Ordinality works | From snapshot to signed history",
-    "Follow a dashboard update through signed saves, an agent run and a selective undo. See how a reviewer checks a change from a single file."],
-  ['/try/', 'try', "Try Ordinality | Prebuilt binaries, Homebrew, container and source build",
-    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, or Windows via prebuilt binaries, Homebrew, installer scripts, the GHCR container, or a source build with Git-colocated ord init."],
-  ['/docs/', 'docs', "Ordinality documentation | Guides, Git colocation, proofs and tools",
-    "Browse the hosted searchable docs and interactive browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft file format specifications."],
+    "Follow a dashboard update through signed saves, an agent run and a selective undo. See how a reviewer checks a change from a single file.",
+    'article',
+    "How Ordinality works: trace signed snapshots, coding agent runs, selective undo, and proof verification."],
+  ['/try/', 'try', "Try Ordinality | Prebuilt binaries, Homebrew, and GHCR",
+    "Install Ordinality 0.1.0 preview on macOS, Linux, or Windows via prebuilt binaries, Homebrew, installer scripts, GHCR container, or source.",
+    'article',
+    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, and Windows."],
+  ['/docs/', 'docs', "Ordinality docs | Guides, Git colocation, and proof tools",
+    "Browse hosted Ordinality docs, interactive walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft format specs.",
+    'article',
+    "Ordinality documentation covering guides, Git colocation, verifiable proofs, and developer tools."],
   ['/status/', 'status', "Project status | Ordinality",
-    "Ordinality 0.1.0 early developer preview status on macOS, Linux, and Windows, covering Git colocation, ord-tui, editors/vscode, docs/prototypes/, and draft format and compliance limitations."]
+    "Ordinality 0.1.0 early developer preview status for macOS, Linux, and Windows: Git colocation, ord-tui, VS Code, and draft format limits.",
+    'article',
+    "Ordinality 0.1.0 project status for macOS, Linux, Windows, and draft format preview boundaries."]
 ];
 const layout = read('layout.html');
 const assets = {};
+function escapeHtml(value) {
+  return String(value)
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
 function add(path, type, content) {
   const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
   assets[path] = [mime, gzipSync(content, { level: 9 }).toString('base64')];
 }
-function renderPage(path, id, title, description) {
+function renderPage(path, id, title, description, ogType, ogImageAlt) {
   const nav = navItems.map(([href, label]) =>
     `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
   const bodyClass = id === '404' ? 'not-found' : id;
@@ -39,18 +56,32 @@ function renderPage(path, id, title, description) {
     .replaceAll('{{repo}}', repo)
     .replaceAll('{{docs}}', docs)
     .replaceAll('{{walkthrough}}', walkthrough);
-  const parts = { id: bodyClass, nav, title, description, path, origin, repo, docs, walkthrough,
-    main: mainHtml };
+  const parts = {
+    id: bodyClass,
+    nav,
+    title: escapeHtml(title),
+    description: escapeHtml(description),
+    ogType: escapeHtml(ogType),
+    ogImageAlt: escapeHtml(ogImageAlt),
+    path,
+    origin,
+    repo,
+    docs,
+    walkthrough,
+    main: mainHtml
+  };
   return layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]);
 }
-for (const [path, id, title, description] of pages) {
-  add(path, 'text/html', renderPage(path, id, title, description));
+for (const [path, id, title, description, ogType, ogImageAlt] of pages) {
+  add(path, 'text/html', renderPage(path, id, title, description, ogType, ogImageAlt));
 }
 add('/404.html', 'text/html', renderPage(
   '/404.html',
   '404',
   'Page not found | Ordinality',
-  'The requested page could not be found on ordinality.dev.'
+  'The requested page could not be found on ordinality.dev.',
+  'website',
+  'Ordinality social card: page not found on ordinality.dev.'
 ));
 add('/robots.txt', 'text/plain', `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
 add('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
