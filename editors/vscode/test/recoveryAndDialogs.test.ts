@@ -416,6 +416,7 @@ test("switch, squash, and rebase dialogs display conflict counts and affected pa
         throw new Error("simulated undo failure");
       };
       try {
+        harness.queueQuickPicks((items) => items.find((i) => i.custom === true));
         harness.queueInputs("@", "");
         harness.queueWarnings("Execute Squash");
         harness.queueInfoResponses("Undo");

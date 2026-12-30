@@ -555,6 +555,10 @@ test("multi-root recovery commands (discardFile, undo, redo, restoreOperation, r
 
       const rebaseCmd = harness.registeredCommands.get("ordinality.rebase");
       assert.ok(rebaseCmd);
+      harness.queueQuickPicks(
+        (items) => items.find((i) => i.custom === true),
+        (items) => items.find((i) => i.custom === true)
+      );
       harness.queueInputs("conflict-right", "conflict-left");
       harness.setNextWarningResponse("Execute Rebase");
       harness.queueInfoResponses("Show Conflicts");

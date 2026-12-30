@@ -638,7 +638,7 @@ export function activate(context: vscode.ExtensionContext): void {
           if (target instanceof LogTreeItem) {
             const branch = target.revision.branches[0];
             const switchTarget = branch || target.revision.revision;
-            const switched = await performGuardedSwitch(client, switchTarget, {
+            const switched = await performGuardedSwitch(client, repoRoot, switchTarget, {
               detach: !branch,
             });
             if (switched) {
