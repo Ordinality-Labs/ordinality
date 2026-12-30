@@ -5,8 +5,8 @@ const file = name => new URL(name, import.meta.url);
 const read = name => readFileSync(file(name), 'utf8');
 const origin = 'https://ordinality.dev';
 const repo = 'https://github.com/Ordinality-Labs/ordinality';
-const docs = 'https://ordinality-labs.github.io/ordinality';
-const walkthrough = 'https://ordinality-labs.github.io/ordinality/prototypes/';
+const docs = 'https://github.com/Ordinality-Labs/ordinality/blob/main/docs';
+const walkthrough = '/workbench/';
 const navItems = [
   ['/how-it-works/', 'How it works'],
   ['/try/', 'Try it'],
@@ -27,7 +27,7 @@ const pages = [
     'article',
     "Try Ordinality 0.1.0 early developer preview on macOS, Linux, and Windows."],
   ['/docs/', 'docs', "Ordinality docs | Guides, Git colocation, and proof tools",
-    "Browse hosted Ordinality docs, interactive walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft format specs.",
+    "Browse repository docs, built-in browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft format specs.",
     'article',
     "Ordinality documentation covering guides, Git colocation, verifiable proofs, and developer tools."],
   ['/status/', 'status', "Project status | Ordinality",
@@ -48,10 +48,35 @@ function add(path, type, content) {
   const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
   assets[path] = [mime, gzipSync(content, { level: 9 }).toString('base64')];
 }
-function renderPage(path, id, title, description, ogType, ogImageAlt) {
+function renderPage(path, id, title, description, ogType = '', ogImageAlt = '') {
   const nav = navItems.map(([href, label]) =>
     `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
   const bodyClass = id === '404' ? 'not-found' : id;
+  const escapedTitle = escapeHtml(title);
+  const escapedDescription = escapeHtml(description);
+  const escapedOgType = escapeHtml(ogType);
+  const escapedOgImageAlt = escapeHtml(ogImageAlt);
+  const seoHead = id === '404'
+    ? '<meta name="robots" content="noindex">'
+    : [
+        `<link rel="canonical" href="${origin}${path}">`,
+        `<meta property="og:type" content="${escapedOgType}">`,
+        '<meta property="og:locale" content="en_US">',
+        '<meta property="og:site_name" content="Ordinality">',
+        `<meta property="og:url" content="${origin}${path}">`,
+        `<meta property="og:title" content="${escapedTitle}">`,
+        `<meta property="og:description" content="${escapedDescription}">`,
+        `<meta property="og:image" content="${origin}/assets/social.jpg">`,
+        '<meta property="og:image:type" content="image/jpeg">',
+        '<meta property="og:image:width" content="1200">',
+        '<meta property="og:image:height" content="630">',
+        `<meta property="og:image:alt" content="${escapedOgImageAlt}">`,
+        '<meta name="twitter:card" content="summary_large_image">',
+        `<meta name="twitter:title" content="${escapedTitle}">`,
+        `<meta name="twitter:description" content="${escapedDescription}">`,
+        `<meta name="twitter:image" content="${origin}/assets/social.jpg">`,
+        `<meta name="twitter:image:alt" content="${escapedOgImageAlt}">`
+      ].join('\n  ');
   const mainHtml = read(`${id}.html`)
     .replaceAll('{{repo}}', repo)
     .replaceAll('{{docs}}', docs)
@@ -59,15 +84,14 @@ function renderPage(path, id, title, description, ogType, ogImageAlt) {
   const parts = {
     id: bodyClass,
     nav,
-    title: escapeHtml(title),
-    description: escapeHtml(description),
-    ogType: escapeHtml(ogType),
-    ogImageAlt: escapeHtml(ogImageAlt),
+    title: escapedTitle,
+    description: escapedDescription,
     path,
     origin,
     repo,
     docs,
     walkthrough,
+    seoHead,
     main: mainHtml
   };
   return layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]);
@@ -79,9 +103,7 @@ add('/404.html', 'text/html', renderPage(
   '/404.html',
   '404',
   'Page not found | Ordinality',
-  'The requested page could not be found on ordinality.dev.',
-  'website',
-  'Ordinality social card: page not found on ordinality.dev.'
+  'The requested page could not be found on ordinality.dev.'
 ));
 add('/robots.txt', 'text/plain', `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
 add('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
@@ -94,7 +116,7 @@ add('/assets/site.js', 'text/javascript', read('site.js'));
 add('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'));
 add('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')));
 
-// Package runtime workbench HTML, CSS, and JS assets under /workbench/, excluding Python scripts and docs.
+// Package runtime workbench index.html, CSS, and JS assets under /workbench/, excluding legacy HTML stubs, Python scripts, and docs.
 const protoDir = new URL('../docs/prototypes/', import.meta.url);
 const mimeByExt = {
   '.html': 'text/html',
@@ -103,7 +125,7 @@ const mimeByExt = {
 };
 const protoFiles = existsSync(protoDir)
   ? readdirSync(protoDir)
-      .filter(name => /\.(html|css|js)$/.test(name))
+      .filter(name => name === 'index.html' || /\.(css|js)$/.test(name))
       .sort()
   : [];
 for (const name of protoFiles) {
