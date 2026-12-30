@@ -314,23 +314,28 @@ def partition_tests_lpt(
     shard_count: int,
     weights: ShardWeights,
     shard_overhead_ms: Mapping[int, int] | None = None,
+    *,
+    ignore_manifest_shard_overheads: bool = False,
 ) -> PartitionPlan:
     """Partition ``tests`` across ``shard_count`` shards via deterministic LPT.
 
     Shard loads are initialized with any configured per-shard overhead offsets
-    (from ``weights.shard_overhead_ms`` merged with optional ``shard_overhead_ms``
-    overrides). Executable tests are assigned in descending weight order (using
-    looked-up duration weights and ``weights.default_weight_ms`` for unseen tests)
-    to the shard with the lowest accumulated load (breaking ties by lowest shard
-    index). Ignored tests are assigned via deterministic FNV-1a hash so they do
-    not skew active load estimates while keeping 100% of listed tests covered.
+    (from ``weights.shard_overhead_ms`` unless ``ignore_manifest_shard_overheads``
+    is ``True``, merged with optional ``shard_overhead_ms`` overrides). Executable
+    tests are assigned in descending weight order (using looked-up duration
+    weights and ``weights.default_weight_ms`` for unseen tests) to the shard with
+    the lowest accumulated load (breaking ties by lowest shard index). Ignored
+    tests are assigned via deterministic FNV-1a hash so they do not skew active
+    load estimates while keeping 100% of listed tests covered.
     """
     if shard_count < 1:
         raise ShardSelectionError(f"shard_count must be >= 1, got {shard_count}")
     if not tests:
         raise ShardSelectionError("cannot partition an empty test list")
 
-    effective_overheads: dict[int, int] = dict(weights.shard_overhead_ms)
+    effective_overheads: dict[int, int] = (
+        {} if ignore_manifest_shard_overheads else dict(weights.shard_overhead_ms)
+    )
     if shard_overhead_ms is not None:
         effective_overheads.update(shard_overhead_ms)
 
@@ -533,6 +538,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "(repeatable; e.g. --shard-overhead-secs 4=12.0)."
         ),
     )
+    parser.add_argument(
+        "--ignore-manifest-shard-overheads",
+        action="store_true",
+        help=(
+            "Ignore shard_overhead_secs entries from the weights manifest "
+            "(e.g. when reusing a 4-shard manifest for a 2-shard run; "
+            "explicit --shard-overhead-secs overrides still apply)."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -558,6 +572,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.shard_count,
             weights,
             shard_overhead_ms=cli_overheads or None,
+            ignore_manifest_shard_overheads=args.ignore_manifest_shard_overheads,
         )
         assigned = plan.buckets[args.shard - 1]
         write_weighted_nextest_config(
