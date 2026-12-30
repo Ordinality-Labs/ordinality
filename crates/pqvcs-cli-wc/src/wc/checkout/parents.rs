@@ -1,5 +1,6 @@
 //! Ancestor directory creation and name-folding alias clearing for [`Ctx`].
 
+#[cfg(any(not(unix), not(target_os = "linux")))]
 use std::fs;
 use std::io;
 
@@ -100,15 +101,16 @@ impl<'a> Ctx<'a> {
         let mut waits = BACKOFF_MS.iter();
         loop {
             self.persist_dirty_parent(path)?;
-            self.invalidate_dir_cache(path);
-            match fs::remove_dir(&abs) {
+            match self.rmdir_entry(path, &abs) {
                 Ok(()) => {
+                    self.invalidate_dir_cache(path);
                     self.note_dirty_parent(&abs);
                     self.note_listing(path, false);
                     self.listings.remove(path);
                     return Ok(true);
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    self.invalidate_dir_cache(path);
                     self.note_listing(path, false);
                     self.listings.remove(path);
                     return Ok(true);

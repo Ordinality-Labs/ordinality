@@ -1053,7 +1053,7 @@ pub(crate) fn is_dir_link(m: &Metadata) -> bool {
     m.file_type().is_symlink_dir()
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "linux")))]
 pub(crate) fn is_dir_link(_m: &Metadata) -> bool {
     false
 }
@@ -1337,108 +1337,6 @@ impl<'a> Ctx<'a> {
             }
         }
         Ok(())
-    }
-
-    /// Notes `rel` (`b""` for the working-copy root) if it and every ancestor
-    /// along it are still real directories on disk (never following a symlink).
-    fn note_surviving_dir(&mut self, rel: &[u8]) -> Result<(), CliError> {
-        let mut cur = self.root().to_path_buf();
-        if rel.is_empty() {
-            self.dirty_dirs.insert(cur);
-            return Ok(());
-        }
-        for comp in rel.split(|&b| b == b'/') {
-            let Some(os) = os_name(comp) else {
-                return Ok(());
-            };
-            cur.push(os);
-            match fs::symlink_metadata(&cur) {
-                Ok(metadata) if is_real_dir(&metadata) => {}
-                Ok(_) => return Ok(()),
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                    ) =>
-                {
-                    return Ok(());
-                }
-                Err(e) => return Err(CliError::io(cur.as_path(), e)),
-            }
-        }
-        self.dirty_dirs.insert(cur);
-        Ok(())
-    }
-
-    /// Notes the working-copy root and every surviving real ancestor directory
-    /// of `rel`. Legacy fallback on resume when a marker predates persisted
-    /// planned dirty directories.
-    fn note_surviving_ancestors(&mut self, rel: &[u8]) -> Result<(), CliError> {
-        let (parent, _) = split_last(rel);
-        let mut cur = self.root().to_path_buf();
-        self.dirty_dirs.insert(cur.clone());
-        if parent.is_empty() {
-            return Ok(());
-        }
-        for comp in parent.split(|&b| b == b'/') {
-            let Some(os) = os_name(comp) else {
-                break;
-            };
-            cur.push(os);
-            match fs::symlink_metadata(&cur) {
-                Ok(metadata) if is_real_dir(&metadata) => {
-                    self.dirty_dirs.insert(cur.clone());
-                }
-                Ok(_) => break,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                    ) =>
-                {
-                    break;
-                }
-                Err(e) => return Err(CliError::io(cur.as_path(), e)),
-            }
-        }
-        Ok(())
-    }
-
-    /// Returns the cached directory listing for `parent`, reading it from disk
-    /// at most once and keeping it indexed by `self.folding.key` (`Ok(None)`
-    /// when `parent` is unreadable, e.g. a search-only `0o100`/`0o300` dir).
-    fn ensure_listing(&mut self, parent: &[u8]) -> Result<Option<&Listing>, CliError> {
-        if !self.listings.contains_key(parent) {
-            let root = self.root();
-            let abs = if parent.is_empty() {
-                Some(root.to_path_buf())
-            } else {
-                abs_path(root, parent)
-            };
-            let (mut names, mut readable) = (Listing::new(), true);
-            if let Some(abs) = abs {
-                #[cfg(test)]
-                {
-                    self.listing_reads += 1;
-                }
-                match fs::read_dir(&abs) {
-                    Ok(rd) => {
-                        for e in rd {
-                            let e = e.map_err(|e| CliError::io(abs.as_path(), e))?;
-                            if let Some(n) = os_bytes(&e.file_name()) {
-                                names.entry(self.folding.key(&n)).or_default().push(n);
-                            }
-                        }
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => readable = false,
-                    Err(e) => return Err(CliError::io(abs.as_path(), e)),
-                }
-            }
-            self.listings
-                .insert(parent.to_vec(), readable.then_some(names));
-        }
-        Ok(self.listings.get(parent).and_then(Option::as_ref))
     }
 
     /// The name the disk lists for `path` on a disk that folds names, when it
@@ -2308,91 +2206,6 @@ impl<'a> Ctx<'a> {
         Ok((temp, false, pending_sync))
     }
 
-    /// Removes abandoned temporary files/links owned by this checkout's
-    /// marker nonce before recovery runs. `staging` holds the parents of the
-    /// write plan's paths, the only directories a write stages into: a
-    /// directory there that can't be read fails recovery. The root and the
-    /// other target directories are cleaned as far as they can be read.
-    fn cleanup_abandoned_temps(
-        &mut self,
-        nonce: &str,
-        staging: &BTreeSet<Vec<u8>>,
-    ) -> Result<(), CliError> {
-        let tag = format!(".ord-tmp-{nonce}-");
-        let root = self.root().to_path_buf();
-        let to_dirs =
-            self.cache
-                .collect_dirs_not_under(&self.to_root, EmptyDirs::Omit, &self.to_unmat)?;
-        let dirs: BTreeSet<Vec<u8>> = std::iter::once(Vec::new())
-            .chain(to_dirs)
-            .chain(staging.iter().cloned())
-            .collect();
-        'dirs: for dir in dirs {
-            let strict = staging.contains(&dir);
-            let mut cur = root.to_path_buf();
-            if !dir.is_empty() {
-                for comp in dir.split(|&b| b == b'/') {
-                    let Some(os) = os_name(comp) else {
-                        continue 'dirs;
-                    };
-                    cur.push(os);
-                    match fs::symlink_metadata(&cur) {
-                        Ok(m) if is_real_dir(&m) => {}
-                        Ok(_) => continue 'dirs,
-                        Err(e)
-                            if matches!(
-                                e.kind(),
-                                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                            ) =>
-                        {
-                            continue 'dirs;
-                        }
-                        Err(e) if strict => return Err(CliError::io(cur.as_path(), e)),
-                        Err(_) => continue 'dirs,
-                    }
-                }
-            }
-            let rd = match fs::read_dir(&cur) {
-                Ok(rd) => rd,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                    ) =>
-                {
-                    continue;
-                }
-                Err(e) if strict => return Err(CliError::io(cur.as_path(), e)),
-                Err(_) => continue,
-            };
-            for entry in rd {
-                let entry = match entry {
-                    Ok(entry) => entry,
-                    Err(e) if strict => return Err(CliError::io(cur.as_path(), e)),
-                    Err(_) => continue 'dirs,
-                };
-                let name = entry.file_name();
-                let lossy = name.to_string_lossy();
-                let Some((prefix, seq)) = lossy.rsplit_once(&tag) else {
-                    continue;
-                };
-                if !prefix.starts_with('.')
-                    || seq.is_empty()
-                    || !seq.bytes().all(|b| b.is_ascii_digit())
-                {
-                    continue;
-                }
-                let entry_path = entry.path();
-                if let Ok(m) = fs::symlink_metadata(&entry_path)
-                    && !is_real_dir(&m)
-                {
-                    let _ = remove_entry(&entry_path, is_dir_link(&m));
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Stages a regular file, retrying once after invalidating cached ancestors
     /// and recreating missing parents if an external process removed an empty
     /// parent directory after planning.
@@ -3173,6 +2986,7 @@ fn run_with_coalesced(
 }
 
 pub(crate) mod dir_cache;
+mod dir_ops;
 mod fs_ops;
 mod parents;
 pub(crate) mod plan;
@@ -3191,6 +3005,9 @@ pub use self::transaction::{
 };
 #[cfg(test)]
 mod dir_cache_tests;
+#[cfg(all(test, unix))]
+#[path = "checkout/tests/dir_ops_tests.rs"]
+mod dir_ops_tests;
 #[cfg(test)]
 mod journal_tests;
 #[cfg(test)]

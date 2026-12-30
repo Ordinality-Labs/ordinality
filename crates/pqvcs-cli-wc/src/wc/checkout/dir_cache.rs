@@ -13,7 +13,7 @@ use std::io;
 #[cfg(unix)]
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 #[cfg(unix)]
-use std::path::{Path, PathBuf};
+use std::path::Path;
 #[cfg(any(unix, windows))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -61,6 +61,10 @@ pub(super) const DIR_FD_HEADROOM: u64 = 128;
 pub(super) const TARGET_NOFILE_SOFT_LIMIT: u64 = (MAX_DIR_FD_CACHE_CAP as u64) + DIR_FD_HEADROOM;
 
 mod probe;
+#[cfg(unix)]
+mod read;
+#[cfg(unix)]
+pub(crate) use self::read::{abs_path_or_root, DirRead};
 
 #[cfg(unix)]
 pub(in crate::wc::checkout) use self::probe::note_dir_fd_eviction;
@@ -275,15 +279,6 @@ pub(super) fn is_non_dir_errno(e: Errno) -> bool {
         return true;
     }
     matches!(e, Errno::NOTDIR | Errno::LOOP)
-}
-
-#[cfg(unix)]
-pub(crate) fn abs_path_or_root(root: &Path, rel: &[u8]) -> PathBuf {
-    if rel.is_empty() {
-        root.to_path_buf()
-    } else {
-        abs_path(root, rel).unwrap_or_else(|| root.to_path_buf())
-    }
 }
 
 #[cfg(unix)]

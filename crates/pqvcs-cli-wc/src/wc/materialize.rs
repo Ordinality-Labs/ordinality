@@ -35,7 +35,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 #[cfg(unix)]
 use rustix::fs::{
-    mkdirat, openat, statat, symlinkat, unlinkat, AtFlags, Dir, FileType, Mode as FsMode, OFlags,
+    mkdirat, openat, statat, symlinkat, unlinkat, AtFlags, FileType, Mode as FsMode, OFlags,
 };
 #[cfg(unix)]
 use rustix::io::Errno;
@@ -55,7 +55,7 @@ use crate::wc::checkout::abs_path;
 use crate::wc::checkout::dir_cache::DirCache;
 #[cfg(unix)]
 use crate::wc::checkout::dir_cache::{
-    abs_path_or_root, configured_dir_fd_cache_cap, DirFdCache, DirLookup,
+    abs_path_or_root, configured_dir_fd_cache_cap, DirFdCache, DirLookup, DirRead,
 };
 #[cfg(unix)]
 use crate::wc::checkout::os_name;
@@ -318,22 +318,8 @@ impl<'a> Materializer<'a> {
     fn ensure_listing(&mut self, parent: &[u8]) -> Result<Option<&BTreeSet<Vec<u8>>>, CliError> {
         if !self.listings.contains_key(parent) {
             #[cfg(unix)]
-            let listed = match self.dir_cache.resolve(self.root, parent)? {
-                DirLookup::Dir(parent_fd) => {
-                    // Re-open `.` relative to the verified directory FD so we
-                    // never follow symlinks or disturb cached FD offsets.
-                    let dir_fd = openat(
-                        parent_fd,
-                        ".",
-                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-                        FsMode::empty(),
-                    )
-                    .map_err(|e| {
-                        CliError::io(abs_path_or_root(self.root, parent), io::Error::from(e))
-                    })?;
-                    let dir = Dir::read_from(&dir_fd).map_err(|e| {
-                        CliError::io(abs_path_or_root(self.root, parent), io::Error::from(e))
-                    })?;
+            let listed = match self.dir_cache.read_dir(self.root, parent)? {
+                DirRead::Open { dir, .. } => {
                     let mut names = BTreeSet::new();
                     for entry_res in dir {
                         let entry = entry_res.map_err(|e| {
@@ -346,11 +332,22 @@ impl<'a> Materializer<'a> {
                     }
                     Some(names)
                 }
-                DirLookup::Absent => Some(BTreeSet::new()),
-                DirLookup::Blocked(blocker) => return Err(ancestor_blocked_error(&blocker)),
-                DirLookup::Unnameable => return Err(unnameable_error(parent)),
-                #[cfg(not(target_os = "linux"))]
-                DirLookup::SearchOnly => None,
+                DirRead::Absent => Some(BTreeSet::new()),
+                DirRead::Blocked(blocker) => return Err(ancestor_blocked_error(&blocker)),
+                DirRead::Unnameable => return Err(unnameable_error(parent)),
+                DirRead::Unreadable => {
+                    #[cfg(target_os = "linux")]
+                    {
+                        return Err(CliError::io(
+                            abs_path_or_root(self.root, parent),
+                            io::Error::from(Errno::ACCESS),
+                        ));
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        None
+                    }
+                }
             };
             #[cfg(not(unix))]
             let listed = if !self.verify_non_unix_dir(parent)? {
