@@ -559,7 +559,7 @@
   display: none;
 }
 
-/* View Context Sub-Bar (moved from workbench-controls.css) */
+/* View Context Sub-Bar */
 .view-context-bar {
   display: flex;
   align-items: center;
