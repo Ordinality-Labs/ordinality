@@ -2360,7 +2360,7 @@
     });
 
     document.getElementById('proof-detail-title').textContent = selected.bundleId;
-    document.getElementById('proof-detail-cmd').textContent = window.OrdCliBuilders ? window.OrdCliBuilders.buildProofVerifyCommand({ bundle: selected, json: true }) : 'ord proof verify --trust-anchors .ord/signers ' + selected.filePath + ' --json';
+    var proofDetailCmdEl = document.getElementById('proof-detail-cmd'); proofDetailCmdEl.textContent = proofDetailCmdEl.title = window.OrdCliBuilders ? window.OrdCliBuilders.buildProofVerifyCommand({ bundle: selected, json: true }) : 'ord proof verify --trust-anchors .ord/signers ' + selected.filePath + ' --json';
     var verdictEl = document.getElementById('proof-detail-verdict');
     if (isDirty) {
       verdictEl.textContent = 'RE-VERIFY REQUIRED';

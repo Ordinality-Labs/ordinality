@@ -246,13 +246,13 @@ pre,
 .code-chip {
   display: inline-block;
   font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: 11px; line-height: 16px;
   padding: 1px 6px;
   background: var(--surface-low);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   color: var(--ink-muted);
+  max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
 .badge {
