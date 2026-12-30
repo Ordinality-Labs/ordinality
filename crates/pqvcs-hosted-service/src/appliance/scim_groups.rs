@@ -5,7 +5,8 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use super::admin_api::{
-    append_appliance_governance_event, now_unix_ms, AuthenticatedCaller, HttpResponse,
+    append_appliance_governance_event, append_appliance_governance_event_with_state, now_unix_ms,
+    AuthenticatedCaller, HttpResponse,
 };
 use super::iam::{load_iam_state, save_iam_state, with_iam_state_lock};
 use super::iam_types::ScimGroupRecord;
@@ -117,8 +118,9 @@ pub(super) fn handle_list_groups(
     let (total_results, start_index, page) =
         paginate_resources(filtered, parsed_q.start_index, parsed_q.count);
 
-    let _ = append_appliance_governance_event(
+    let _ = append_appliance_governance_event_with_state(
         appliance_dir,
+        &state,
         now_ms,
         &caller.identity,
         "scim-group-list",
@@ -154,8 +156,9 @@ pub(super) fn handle_get_group(
     }) else {
         return scim_error(404, "Not Found", "group not found");
     };
-    let _ = append_appliance_governance_event(
+    let _ = append_appliance_governance_event_with_state(
         appliance_dir,
+        &state,
         now_ms,
         &caller.identity,
         "scim-group-get",
