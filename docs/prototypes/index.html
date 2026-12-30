@@ -175,7 +175,7 @@
                   <button type="button" class="btn-patch-cmd" data-patch-cmd="ord save -p">ord save -p</button>
                   <button type="button" class="btn-patch-cmd" data-patch-cmd="ord split -p">ord split -p</button>
                   <button type="button" class="btn-patch-cmd" data-patch-cmd="ord squash -p">ord squash -p</button><button type="button" class="btn-patch-cmd btn-patch-cmd-primary" id="btn-absorb-dry-run" data-patch-cmd="ord absorb --dry-run" aria-label="Preview ord absorb --dry-run target routing for selected hunks">ord absorb --dry-run</button><button type="button" class="btn-patch-cmd" data-patch-cmd="ord stash push">ord stash push</button><button type="button" class="btn-patch-cmd" data-patch-cmd="ord shelve push wip-hunks">ord shelve push</button>
-                </div>
+                </div><button type="button" class="btn-patch-cmd btn-patch-undo" id="btn-undo-patch" data-patch-cmd="ord undo" hidden>Undo patch</button>
               </div>
               <!-- Inline Unified Diff View -->
               <div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" tabindex="0" role="region" aria-label="File diff code"></div>
@@ -1282,7 +1282,7 @@
           <section class="card hosted-lower-bar" id="hosted-sync-bar" aria-label="Hosted Enrollment and Opt-in TLS Sync"></section>
         </div>
       </section>
-      <!-- VIEW 11: Dedicated Pull Requests Workbench (ord pr / ord rehearse pr) -->
+      <!-- VIEW 11: Dedicated Pull Requests Workbench (ord pr / ord pr view) -->
       <section class="view-panel" id="view-pr-workbench" data-view-panel="pr-workbench" aria-label="Pull Requests Workbench">
         <h1 class="sr-only">Pull Requests Workbench</h1>
         <div class="workbench-container" id="pr-workbench-root"></div>
@@ -1310,7 +1310,7 @@
   <script src="./live-announcer.js"></script><script src="./focus-manager.js"></script><script src="./aria-state.js"></script>
   <script src="./keyboard-widgets.js"></script>
   <script src="./home-fixtures.js"></script>
-  <script src="./hunk-selection.js"></script><script src="./repo-doctor.js"></script><script src="./workbench-branches-history.js"></script><script src="./workbench-controls-cmds.js"></script><script src="./workbench-controls.js"></script>
+  <script src="./hunk-patch-engine.js"></script><script src="./hunk-selection.js"></script><script src="./repo-doctor.js"></script><script src="./workbench-branches-history.js"></script><script src="./workbench-controls-cmds.js"></script><script src="./workbench-controls.js"></script>
   <script src="./home-workbench.js"></script>
   <script src="./pr-fixtures.js"></script>
   <script src="./fixtures.js"></script>
