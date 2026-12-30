@@ -3,7 +3,7 @@
   <h1>Try <em>Ordinality.</em></h1>
   <p>Install the <code>0.1.0</code> early developer preview locally, record a signed save in a Git-colocated repo, and verify proofs offline.</p>
   <div class="actions">
-    <a class="btn" href="#build">Install via Homebrew <span aria-hidden="true">&#8595;</span></a>
+    <a class="btn" href="#build">Install Preview <span aria-hidden="true">&#8595;</span></a>
     <a class="btn outline" href="/workbench/#working-copy">Open Workbench <span aria-hidden="true">&#8599;</span></a>
   </div>
 </section>
@@ -12,38 +12,31 @@
   <h2>Choose <em>your install path.</em></h2>
   <p>Default <code>ord</code> is local-first <code>0.1.0</code> early developer preview software with zero hosted network calls and no background daemon. Want a zero-install tour first? Launch the <a href="{{walkthrough}}">built-in browser walkthrough</a> or browse the <a href="{{docs}}/index.md">repository documentation</a>.</p>
   <div class="setup-tabs switch" role="tablist" aria-label="Setup path" hidden>
-    <button type="button" role="tab" id="tab-prebuilt" aria-selected="true" aria-controls="panel-prebuilt" tabindex="0">Prebuilt &amp; Homebrew</button>
+    <button type="button" role="tab" id="tab-prebuilt" aria-selected="true" aria-controls="panel-prebuilt" tabindex="0">Prebuilt &amp; installers</button>
     <button type="button" role="tab" id="tab-container" aria-selected="false" aria-controls="panel-container" tabindex="-1">Container / 5-minute demo</button>
     <button type="button" role="tab" id="tab-source" aria-selected="false" aria-controls="panel-source" tabindex="-1">Build from source</button>
   </div>
   <div class="setup-panel" role="tabpanel" id="panel-prebuilt" aria-labelledby="tab-prebuilt">
-    <div class="snippet">
-      <div class="row"><span class="micro">Homebrew &middot; macOS &amp; Linux</span><button class="copy" aria-label="Copy Homebrew install commands" hidden>Copy</button></div>
-      <pre><code>brew tap Ordinality-Labs/tap
-brew install ordinality
-ordinality version --json</code></pre>
-      <p role="status"></p>
-    </div>
-    <h3>Prebuilt <code>v0.1.0-preview.N</code> archives (6 targets)</h3>
-    <p>Tagged <a href="{{repo}}/releases">GitHub Releases</a> and <code>v0.1.0-preview.N</code> prereleases publish <code>ord</code>, <code>pqvcs-sign</code>, and <code>ord-tui</code> archives for all 6 targets alongside the <code>ordinality-vscode</code> <code>.vsix</code> package, covered by <code>SHA256SUMS</code> and GitHub build provenance attestations:</p>
-    <ul class="prereq-list">
-      <li><strong>Linux:</strong> <code>x86_64-unknown-linux-gnu</code>, <code>aarch64-unknown-linux-gnu</code> (<code>.tar.gz</code>).</li>
-      <li><strong>macOS:</strong> Apple Silicon <code>aarch64-apple-darwin</code> and Intel <code>x86_64-apple-darwin</code> (<code>.tar.gz</code>; ad-hoc signed / unsigned and not Apple Developer notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy &amp; Security).</li>
-      <li><strong>Windows:</strong> <code>x86_64-pc-windows-msvc</code>, <code>aarch64-pc-windows-msvc</code> (<code>.zip</code>).</li>
-    </ul>
-    <p>Or use the collision-aware installer scripts from a repository checkout to install the explicit <code>ordinality</code> alias without shadowing an unrelated <code>ord</code> on <code>PATH</code> (verifies <code>SHA256SUMS</code> and <code>ord version --json</code>):</p>
     <div class="snippet">
       <div class="row"><span class="micro">Collision-aware installer scripts &middot; Linux, macOS &amp; Windows</span><button class="copy" aria-label="Copy installer script commands" hidden>Copy</button></div>
       <pre><code>scripts/install-ord.sh --alias-only       # Linux / macOS
 pwsh scripts/install-ord.ps1 -AliasOnly   # Windows (PowerShell 7)</code></pre>
       <p role="status"></p>
     </div>
+    <h3>Prebuilt <code>v0.1.0-preview.N</code> archives (6 targets)</h3>
+    <p>Tagged <a href="{{repo}}/releases">GitHub Releases</a> and <code>v0.1.0-preview.N</code> prereleases publish <code>ord</code>, <code>pqvcs-sign</code>, and <code>ord-tui</code> archives for all 6 targets alongside the <code>ordinality-vscode</code> <code>.vsix</code> package, covered by <code>SHA256SUMS</code> and GitHub build provenance attestations. Or run the collision-aware installer scripts above from a repository checkout to install the explicit <code>ordinality</code> alias without shadowing an unrelated <code>ord</code> on <code>PATH</code> (verifies <code>SHA256SUMS</code> and <code>ord version --json</code>):</p>
+    <ul class="prereq-list">
+      <li><strong>Linux:</strong> <code>x86_64-unknown-linux-gnu</code>, <code>aarch64-unknown-linux-gnu</code> (<code>.tar.gz</code>).</li>
+      <li><strong>macOS:</strong> Apple Silicon <code>aarch64-apple-darwin</code> and Intel <code>x86_64-apple-darwin</code> (<code>.tar.gz</code>; ad-hoc signed / unsigned and not Apple Developer notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy &amp; Security).</li>
+      <li><strong>Windows:</strong> <code>x86_64-pc-windows-msvc</code>, <code>aarch64-pc-windows-msvc</code> (<code>.zip</code>).</li>
+    </ul>
     <div class="snippet">
       <div class="row"><span class="micro">Verify downloaded archive checksum &amp; provenance</span><button class="copy" aria-label="Copy archive verification commands" hidden>Copy</button></div>
       <pre><code>sha256sum -c --ignore-missing SHA256SUMS
 gh attestation verify ord-&lt;tag&gt;-&lt;target&gt;.tar.gz --repo Ordinality-Labs/ordinality</code></pre>
       <p role="status"></p>
     </div>
+    <p><strong>Homebrew note:</strong> <code>brew tap Ordinality-Labs/tap</code> applies only to numbered stable releases published via <code>.github/workflows/release.yml</code> and is not populated for <code>v0.1.0-preview.N</code> prereleases.</p>
   </div>
   <div class="setup-panel" role="tabpanel" id="panel-container" aria-labelledby="tab-container">
     <h3>GHCR evaluation container &amp; 5-minute demo</h3>
@@ -85,7 +78,7 @@ rustup toolchain install
 cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
       <p role="status" id="copy-note"></p>
     </div>
-    <p>Start each example below from the repository root (or set <code>ORD=ordinality</code> if installed via Homebrew or prebuilt archive). You can also run <code>bash scripts/m5-demo-contract.sh</code> (Linux / macOS) or <code>pwsh scripts/m5-demo-contract.ps1</code> (Windows) from the repository root.</p>
+    <p>Start each example below from the repository root (or set <code>ORD=ordinality</code> if installed via the collision-aware installer scripts or a prebuilt archive). You can also run <code>bash scripts/m5-demo-contract.sh</code> (Linux / macOS) or <code>pwsh scripts/m5-demo-contract.ps1</code> (Windows) from the repository root.</p>
   </div>
 </section>
 <section class="paper" id="quickstart">
