@@ -352,13 +352,13 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert page.locator("#scrubber-readout").text_content() == "Rev 3 / 4 (#4091)"
             assert page.locator("#timeline-scrubber").get_attribute("aria-valuetext") == "Rev 3 of 4, #4091 Agent Run #8f2a"
             initial_json = json.loads(page.locator("#command-output-pre").text_content() or "{}")
-            assert initial_json["head"] == "#4091"
-            assert initial_json["changes"] == [
-                {"path": "src/auth/token.rs", "kind": "modified"},
-                {"path": "src/auth/session.rs", "kind": "modified"},
+            assert (initial_json["schema"], initial_json["command"], initial_json["ok"]) == ("ordinality.cli.v1", "status", True)
+            initial_data = initial_json["data"]
+            assert initial_data["working_copy"] == "ord-change-4091" and initial_data["conflicts"] == [] and "staged" not in initial_data
+            assert initial_data["changes"] == [
+                {"path": "src/auth/token.rs", "kind": "modified", "line_endings": "none"},
+                {"path": "src/auth/session.rs", "kind": "modified", "line_endings": "none"},
             ]
-            assert initial_json["conflicts"] == []
-            assert "staged" not in initial_json
 
             if screenshots_dir is not None:
                 screenshots_dir.mkdir(parents=True, exist_ok=True)
@@ -461,18 +461,18 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert page.locator("#hunk-status-badge").text_content() == "MODIFIED"
             assert page.locator("#wc-change-counter").text_content() == "2 modified"
 
-            # 3b. Interactive hunk selection checkboxes and partial patch commands (-p)
+            # 3b. Interactive hunk selection checkboxes and live partial patch commands (-p) with undo
             assert "2/2 hunks selected for -p" in (page.locator("#hunk-selection-summary").text_content() or "")
+            assert page.locator("#btn-undo-patch").is_hidden()
             page.locator(".hunk-select-checkbox").first.uncheck()
             assert "1/2 hunks selected for -p" in (page.locator("#hunk-selection-summary").text_content() or "")
             page.locator(".btn-patch-cmd[data-patch-cmd='ord save -p']").click()
-            patch_out = page.locator("#command-output-pre").text_content() or ""
-            assert "Saved 1 selected hunk via ord save -p (1 unselected hunk remains modified)" in patch_out or "Saved 1 selected hunk via ord save -p (1 unselected hunk remain modified)" in patch_out
-            assert "src/auth/token.rs" in patch_out
-            page.locator(".btn-patch-cmd[data-patch-cmd='ord split -p']").click()
-            assert "ord split -p" in (page.locator("#command-output-pre").text_content() or "")
-            page.locator(".btn-patch-cmd[data-patch-cmd='ord squash -p']").click()
-            assert "ord squash -p" in (page.locator("#command-output-pre").text_content() or "")
+            assert "Saved 1 selected hunk into #4093 Partial Save (-p)" in (page.locator("#command-output-pre").text_content() or "")
+            assert page.locator(".dag-node").count() == 5 and page.locator("#wc-change-counter").text_content() == "1 modified"
+            assert "1/1 hunk selected for -p" in (page.locator("#hunk-selection-summary").text_content() or "")
+            assert page.locator("#btn-undo-patch").is_visible()
+            page.locator("#btn-undo-patch").click()
+            assert page.locator(".dag-node").count() == 4 and page.locator("#btn-undo-patch").is_hidden()
             page.locator(".hunk-select-checkbox").first.check()
             assert "2/2 hunks selected for -p" in (page.locator("#hunk-selection-summary").text_content() or "")
 
@@ -559,13 +559,13 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert page.locator("#timeline-scrubber").get_attribute("max") == "2"
             assert page.locator("#scrubber-readout").text_content() == "Rev 3 / 3 (#2203)"
             sdk_json = json.loads(page.locator("#command-output-pre").text_content() or "{}")
-            assert sdk_json["repo"] == "my-team/core-sdk"
-            assert sdk_json["branch"] == "main"
-            assert sdk_json["head"] == "#2203"
-            assert "staged" not in sdk_json
-            assert sdk_json["changes"] == [
-                {"path": "crates/sdk/src/signer.rs", "kind": "modified"},
-                {"path": "crates/sdk/src/verify.rs", "kind": "modified"},
+            assert (sdk_json["schema"], sdk_json["command"], sdk_json["ok"]) == ("ordinality.cli.v1", "status", True)
+            sdk_data = sdk_json["data"]
+            assert sdk_data["git"]["head"]["branch"] == "main" and sdk_data["working_copy"] == "ord-change-2203"
+            assert "staged" not in sdk_data
+            assert sdk_data["changes"] == [
+                {"path": "crates/sdk/src/signer.rs", "kind": "modified", "line_endings": "none"},
+                {"path": "crates/sdk/src/verify.rs", "kind": "modified", "line_endings": "none"},
             ]
 
             if screenshots_dir is not None:
