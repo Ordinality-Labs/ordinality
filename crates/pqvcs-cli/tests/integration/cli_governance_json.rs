@@ -70,7 +70,7 @@ fn enrollment_args_for(verb: &str, team_byte: u8, publisher: [u8; 48]) -> Vec<St
 
 #[test]
 fn key_export_and_export_manifest_json_succeed_with_and_without_output() {
-    let ord = OrdHarness::new("gov-json-key-export");
+    let ord = OrdHarness::shared("gov-json-key-export");
     ok(ord.run_in_process(["init", "--no-git"]));
 
     // `ord key export --json` without `--output` embeds hex public key inside JSON data.
@@ -158,7 +158,7 @@ fn key_export_and_export_manifest_json_succeed_with_and_without_output() {
 
 #[test]
 fn key_import_json_dry_run_requires_yes_and_applies_cleanly() {
-    let source = OrdHarness::new("gov-json-import-src");
+    let source = OrdHarness::shared("gov-json-import-src");
     ok(source.run_in_process(["init", "--no-git"]));
     let manifest_path = source.dir().join("team.manifest");
     ok(source.run_in_process([
@@ -407,7 +407,7 @@ fn key_rotate_revoke_label_trust_untrust_emit_json_and_error_envelopes() {
 
 #[test]
 fn hosted_mutating_commands_emit_json_and_error_envelopes() {
-    let ord = OrdHarness::new("gov-json-hosted");
+    let ord = OrdHarness::shared("gov-json-hosted");
     ok(ord.run_in_process(["init", "--no-git"]));
 
     // Prepare publisher key and install via `ord hosted trust-publisher --json`.
