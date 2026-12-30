@@ -49,6 +49,7 @@ fn cached_bare_fixture_repo() -> &'static Path {
 
             run_git(&seed, &["init", "--quiet", "--template=", "-b", "main"]);
             disable_git_maintenance_at(&seed);
+            run_git(&seed, &["config", "core.autocrlf", "false"]);
             run_git(&seed, &["config", "user.name", "Test"]);
             run_git(&seed, &["config", "user.email", "test@example.com"]);
 
@@ -80,7 +81,7 @@ fn clone_partial_sparse_single_branch_and_sparse_commands() {
     let ord = OrdHarness::shared("clone-partial-sparse");
     fs::write(
         ord.dir().join(".gitconfig"),
-        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
+        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
     )
     .unwrap();
     let scratch = ord.work().parent().unwrap().to_path_buf();
@@ -301,7 +302,7 @@ fn deferred_promisor_clone_zero_out_of_cone_fetch_and_export_preserves_oids() {
     let ord = OrdHarness::shared("deferred-promisor-e2e");
     fs::write(
         ord.dir().join(".gitconfig"),
-        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
+        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
     )
     .unwrap();
     let scratch = ord.work().parent().unwrap().to_path_buf();
@@ -432,7 +433,7 @@ fn deferred_promisor_offline_import_and_fail_fast_on_content_inspection() {
     let ord = OrdHarness::shared("deferred-promisor-offline");
     fs::write(
         ord.dir().join(".gitconfig"),
-        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
+        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
     )
     .unwrap();
     let scratch = ord.work().parent().unwrap().to_path_buf();
@@ -444,6 +445,8 @@ fn deferred_promisor_offline_import_and_fail_fast_on_content_inspection() {
     run_git(
         &scratch,
         &[
+            "-c",
+            "core.autocrlf=false",
             "clone",
             "--quiet",
             "--filter=blob:none",
@@ -454,6 +457,7 @@ fn deferred_promisor_offline_import_and_fail_fast_on_content_inspection() {
         ],
     );
     disable_git_maintenance_at(&dest);
+    run_git(&dest, &["config", "core.autocrlf", "false"]);
     run_git(
         &dest,
         &[
