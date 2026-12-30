@@ -68,7 +68,7 @@
       '<div class="pr-workbench-grid wb-grid">' +
         '<aside class="card" aria-label="Pull requests list">' +
           '<div class="card-header">' +
-            '<div><h2 class="panel-heading">Pull Requests</h2><span class="pr-repo-subtitle" id="pr-repo-subtitle">my-team/app-repo</span></div>' +
+            '<div><h2 class="panel-heading" id="pr-list-heading">Pull Requests</h2><span class="pr-repo-subtitle" id="pr-repo-subtitle">my-team/app-repo</span></div>' +
             '<span class="mono text-muted" style="font-size: 11px;">ord pr list</span>' +
           '</div>' +
           '<div class="card-section"><div class="pr-forge-toggle" role="group" aria-label="Forge selector">' +
@@ -84,9 +84,10 @@
               '<span class="code-chip" id="pr-view-cmd-chip">ord pr view 1786</span>' +
             '</div>' +
             '<div class="pr-rehearsal-strip" id="pr-rehearsal-strip">' +
-              '<span id="pr-rehearsal-text">ord rehearse pr 1786: Clean merge into main (0 conflicts, 0 objects written)</span>' +
+              '<span id="pr-rehearsal-text">ord pr view 1786: Clean merge into main (0 conflicts, 0 objects written)</span>' +
               '<button type="button" class="btn btn-xs" id="pr-rehearse-btn">Rehearse</button>' +
             '</div>' +
+            '<div class="pr-proof-refusal-bar is-hidden" id="pr-proof-refusal-bar" role="alert"><span id="pr-proof-refusal-text"></span><button type="button" class="btn btn-xs" id="pr-view-proof-btn">View Proof</button></div>' +
             '<div class="pr-checks-strip" id="pr-checks-strip">' +
               '<button type="button" class="pr-checks-summary-btn" id="pr-checks-btn">Checks: 3/3 passed (cargo test, clippy, ocp-verify)</button>' +
               '<button type="button" class="btn btn-xs" id="pr-check-stack-btn">Run Check</button>' +
@@ -120,8 +121,8 @@
           '</section>' +
         '</div>' +
         '<aside class="card" aria-label="PR actions and stack inspector">' +
-          '<div class="card-header"><h2 class="panel-heading">PR Actions &amp; Stack</h2><span class="mono text-muted" style="font-size: 11px;">ord pr create</span></div>' +
-          '<div class="card-section"><h3 class="section-label">CREATE STACKED PR</h3><div class="pr-option-list">' +
+          '<div class="card-header"><h2 class="panel-heading" id="pr-actions-heading">PR Actions &amp; Stack</h2><span class="mono text-muted" style="font-size: 11px;">ord pr create</span></div>' +
+          '<div class="card-section"><h3 class="section-label" id="pr-create-stack-heading">CREATE STACKED PR</h3><div class="pr-option-list">' +
             '<label class="pr-option-label"><input type="checkbox" id="pr-opt-stack" checked><span>--stack</span></label>' +
             '<label class="pr-option-label"><input type="checkbox" id="pr-opt-attach-proof" checked><span id="pr-attach-proof-label">--attach-proof (pcc_8f2a9c41.ocp)</span></label>' +
             '<label class="pr-option-label"><input type="checkbox" id="pr-opt-draft"><span>--draft</span></label>' +
@@ -130,7 +131,7 @@
             '<button type="button" class="btn btn-primary btn-full" id="pr-approve-btn">Approve (ord pr review 1786 --approve)</button>' +
             '<div class="pr-review-grid">' +
               '<button type="button" class="btn btn-sm" id="pr-request-changes-btn">Request Changes</button>' +
-              '<button type="button" class="btn btn-sm" id="pr-merge-btn">Merge PR</button>' +
+              '<div class="pr-merge-cell"><button type="button" class="btn btn-sm" id="pr-merge-btn">Merge PR</button><span class="pr-merge-refusal-note is-hidden" id="pr-merge-refusal-note"></span></div>' +
             '</div>' +
             '<button type="button" class="btn btn-sm btn-full mt-2" id="pr-comment-btn">Leave Review Comment</button>' +
           '</div></div>' +
@@ -278,13 +279,22 @@
       );
     }
 
+    function setText(id, text) {
+      var el = document.getElementById(id);
+      if (el) el.textContent = text;
+    }
+
     function renderForgeToggle() {
+      var forge = getForge();
       var ghBtn = document.getElementById('pr-forge-github-btn');
       var glBtn = document.getElementById('pr-forge-gitlab-btn');
-      var subEl = document.getElementById('pr-repo-subtitle');
       if (ghBtn) ghBtn.setAttribute('aria-pressed', state.forge === 'github' ? 'true' : 'false');
       if (glBtn) glBtn.setAttribute('aria-pressed', state.forge === 'gitlab' ? 'true' : 'false');
-      if (subEl) subEl.textContent = getRepoData().repoName;
+      setText('pr-repo-subtitle', getRepoData().repoName);
+      setText('pr-list-heading', forge.itemTerm === 'MR' ? 'Merge Requests' : 'Pull Requests');
+      setText('pr-actions-heading', forge.itemTerm + ' Actions & Stack');
+      setText('pr-create-stack-heading', 'CREATE STACKED ' + forge.itemTerm);
+      setText('pr-merge-btn', 'Merge ' + forge.itemTerm);
     }
 
     function renderPrList() {
@@ -295,8 +305,9 @@
         listEl.innerHTML = forge.items.map(function (item) {
           var isSelected = item.number === state.selectedNumber;
           var pillClass = item.stackKind === 'primary' ? 'pr-stack-pill is-primary' : item.stackKind === 'draft' ? 'pr-stack-pill is-draft' : 'pr-stack-pill';
-          var proofClass = item.proofVerified ? 'pr-proof-tag is-verified' : 'pr-proof-tag';
-          var proofText = item.proofVerified ? '.ocp verified' : 'No proof';
+          var trust = global.OrdPrWorkbenchCli && global.OrdPrWorkbenchCli.evaluatePrProofTrust ? global.OrdPrWorkbenchCli.evaluatePrProofTrust(item) : { refused: false, verified: Boolean(item.proofVerified) };
+          var proofClass = trust.refused ? 'pr-proof-tag is-refused' : trust.verified ? 'pr-proof-tag is-verified' : 'pr-proof-tag';
+          var proofText = trust.refused ? 'REFUSED' : trust.verified ? '.ocp verified' : 'No proof';
           var statusSuffix = item.state === 'merged' ? ' · merged' : item.state === 'closed' ? ' · closed' : item.reviewState === 'approved' ? ' · approved' : item.reviewState === 'changes_requested' ? ' · changes' : '';
           return (
             '<button type="button" class="pr-list-item" data-pr-number="' + item.number + '" aria-pressed="' + (isSelected ? 'true' : 'false') + '">' +
@@ -372,12 +383,9 @@
       var cmd =
         'ord pr review ' +
         pr.number +
-        ' --comment --path ' +
-        filePath +
-        ' --line ' +
-        line.num +
-        ' --body ' +
-        quoteArg(body) +
+        ' --comment --path ' + filePath +
+        ' --line ' + line.num +
+        ' --body ' + quoteArg(body) +
         forgeSuffix();
       setOutput(cmd, {
         forge: forge.id,
@@ -395,26 +403,24 @@
       var diffLinesEl = document.getElementById('pr-diff-lines');
       if (!diffLinesEl) return;
       var comments = pr.inlineComments || [];
-      diffLinesEl.innerHTML = pr.diffLines
-        .map(function (line, idx) {
+      preserveFocus(diffLinesEl, function () {
+        diffLinesEl.innerHTML = pr.diffLines.map(function (line, idx) {
           var cls =
             line.type === 'add'
               ? 'pr-diff-line is-add'
               : line.type === 'del'
                 ? 'pr-diff-line is-del'
                 : 'pr-diff-line';
-          var statusLabel =
-            window.OrdAriaState && typeof window.OrdAriaState.diffLineStatusLabel === 'function'
-              ? window.OrdAriaState.diffLineStatusLabel(line.type)
-              : (line.type === 'add' ? 'Added line ' : line.type === 'del' ? 'Removed line ' : '');
+          var statusLabel = window.OrdAriaState && typeof window.OrdAriaState.diffLineStatusLabel === 'function'
+            ? window.OrdAriaState.diffLineStatusLabel(line.type)
+            : (line.type === 'add' ? 'Added line ' : line.type === 'del' ? 'Removed line ' : '');
           var srLabelHtml = statusLabel ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>' : '';
           var isComposerOpen = state.openComposerIdx === idx;
           var lineComments = comments.filter(function (c) { return c.lineIdx === idx; });
           var html =
             '<div class="' + cls + '" data-line-idx="' + idx + '" data-line-num="' + line.num + '">' +
               '<div class="pr-diff-line-main">' +
-                '<span class="pr-diff-num">' + line.num + '</span>' +
-                srLabelHtml +
+                '<span class="pr-diff-num">' + line.num + '</span>' + srLabelHtml +
                 '<span class="pr-diff-sign" aria-hidden="true">' + escapeHtml(line.sign) + '</span>' +
                 '<span class="pr-diff-code">' + escapeHtml(line.text) + '</span>' +
               '</div>' +
@@ -425,115 +431,104 @@
           if (lineComments.length > 0) {
             html +=
               '<div class="pr-inline-thread" data-thread-idx="' + idx + '">' +
-              lineComments
-                .map(function (c) {
-                  return (
-                    '<div class="pr-inline-comment-item">' +
-                      '<div class="pr-inline-comment-meta"><span>' +
-                      escapeHtml(c.author + ' · ' + c.path + ':' + c.line) +
-                      '</span><span>' + escapeHtml(c.timestamp) + '</span></div>' +
-                      '<div>' + escapeHtml(c.body) + '</div>' +
-                    '</div>'
-                  );
-                })
-                .join('') +
+              lineComments.map(function (c) {
+                return (
+                  '<div class="pr-inline-comment-item">' +
+                    '<div class="pr-inline-comment-meta"><span>' +
+                    escapeHtml(c.author + ' · ' + c.path + ':' + c.line) + '</span><span>' + escapeHtml(c.timestamp) +
+                    '</span></div><div>' + escapeHtml(c.body) + '</div>' +
+                  '</div>'
+                );
+              }).join('') +
               '</div>';
           }
           if (isComposerOpen) {
             html +=
-              '<form class="pr-inline-composer" data-composer-idx="' + idx + '" autocomplete="off">' +
-                '<div class="pr-inline-composer-card">' +
-                  '<label class="sr-only" for="pr-inline-input-' + idx + '">Inline review comment for line ' + line.num + '</label>' +
-                  '<input type="text" class="pr-inline-comment-input" id="pr-inline-input-' + idx + '" placeholder="Add an inline review comment on line ' + line.num + '...">' +
-                  '<div class="pr-inline-composer-actions">' +
-                    '<button type="button" class="btn btn-xs pr-inline-cancel-btn">Cancel</button>' +
-                    '<button type="submit" class="btn btn-xs btn-primary pr-inline-submit-btn">Post Comment</button>' +
-                  '</div>' +
-                '</div>' +
-              '</form>';
+              '<form class="pr-inline-composer" data-composer-idx="' + idx + '" autocomplete="off"><div class="pr-inline-composer-card">' +
+                '<label class="sr-only" for="pr-inline-input-' + idx + '">Inline review comment for line ' + line.num + '</label>' +
+                '<input type="text" class="pr-inline-comment-input" id="pr-inline-input-' + idx + '" placeholder="Add an inline review comment on line ' + line.num + '...">' +
+                '<div class="pr-inline-composer-actions">' +
+                  '<button type="button" class="btn btn-xs pr-inline-cancel-btn">Cancel</button>' +
+                  '<button type="submit" class="btn btn-xs btn-primary pr-inline-submit-btn">Post Comment</button>' +
+                '</div></div></form>';
           }
           return html;
-        })
-        .join('');
+        }).join('');
 
-      diffLinesEl.querySelectorAll('.pr-line-comment-btn').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var idx = parseInt(btn.getAttribute('data-comment-idx'), 10);
-          state.openComposerIdx = state.openComposerIdx === idx ? null : idx;
-          renderDiffLines(getSelectedPr());
-          if (state.openComposerIdx !== null) {
-            var inp = document.getElementById('pr-inline-input-' + state.openComposerIdx);
-            if (inp) inp.focus();
-          }
-        });
-      });
-
-      var composerForm = diffLinesEl.querySelector('.pr-inline-composer');
-      if (composerForm) {
-        var cIdx = parseInt(composerForm.getAttribute('data-composer-idx'), 10);
-        var cancelBtn = composerForm.querySelector('.pr-inline-cancel-btn');
-        if (cancelBtn) {
-          cancelBtn.addEventListener('click', function () {
-            state.openComposerIdx = null;
+        diffLinesEl.querySelectorAll('.pr-line-comment-btn').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var idx = parseInt(btn.getAttribute('data-comment-idx'), 10);
+            state.openComposerIdx = state.openComposerIdx === idx ? null : idx;
             renderDiffLines(getSelectedPr());
+            if (state.openComposerIdx !== null) {
+              var inp = document.getElementById('pr-inline-input-' + state.openComposerIdx);
+              if (inp) inp.focus();
+            }
+          });
+        });
+
+        var composerForm = diffLinesEl.querySelector('.pr-inline-composer');
+        if (composerForm) {
+          var cIdx = parseInt(composerForm.getAttribute('data-composer-idx'), 10);
+          var cancelBtn = composerForm.querySelector('.pr-inline-cancel-btn');
+          if (cancelBtn) {
+            cancelBtn.addEventListener('click', function () {
+              state.openComposerIdx = null;
+              renderDiffLines(getSelectedPr());
+            });
+          }
+          composerForm.addEventListener('submit', function (e) {
+            e.preventDefault();
+            var inp = composerForm.querySelector('.pr-inline-comment-input');
+            submitInlineComment(cIdx, inp ? inp.value : '');
           });
         }
-        composerForm.addEventListener('submit', function (e) {
-          e.preventDefault();
-          var inp = composerForm.querySelector('.pr-inline-comment-input');
-          submitInlineComment(cIdx, inp ? inp.value : '');
-        });
-      }
+      }, {
+        getKey: function (el) {
+          if (!el || !el.getAttribute) return null;
+          var commentIdx = el.getAttribute('data-comment-idx');
+          if (commentIdx !== null) return 'comment:' + commentIdx;
+          var composer = typeof el.closest === 'function' ? el.closest('.pr-inline-composer[data-composer-idx]') : null;
+          if (!composer) return null;
+          var cIdx = composer.getAttribute('data-composer-idx');
+          var role = el.classList && el.classList.contains('pr-inline-comment-input') ? ':input'
+            : el.classList && el.classList.contains('pr-inline-cancel-btn') ? ':cancel'
+              : el.classList && el.classList.contains('pr-inline-submit-btn') ? ':submit' : '';
+          return 'composer:' + cIdx + role;
+        },
+        resolveFallback: function (container, snapshot) {
+          var parts = snapshot && typeof snapshot.key === 'string' ? snapshot.key.split(':') : [];
+          var idx = (parts[0] === 'composer' || parts[0] === 'comment') && parts[1] !== undefined ? parts[1] : null;
+          return [
+            idx !== null ? container.querySelector('.pr-line-comment-btn[data-comment-idx="' + idx + '"]') : null,
+            container.querySelector('.pr-line-comment-btn'),
+            container
+          ];
+        }
+      });
     }
 
     function renderDetailPane() {
       var forge = getForge();
       var pr = getSelectedPr();
       if (!pr) return;
-
-      var titleEl = document.getElementById('pr-detail-title');
-      var viewCmdEl = document.getElementById('pr-view-cmd-chip');
       var rehearsalStrip = document.getElementById('pr-rehearsal-strip');
-      var rehearsalText = document.getElementById('pr-rehearsal-text');
-      var diffFileEl = document.getElementById('pr-diff-file');
-      var diffStatEl = document.getElementById('pr-diff-stat');
-      var diffHunkEl = document.getElementById('pr-diff-hunk');
       var proofRowEl = document.getElementById('pr-proof-summary');
-      var attachProofText = document.getElementById('pr-attach-proof-label');
-
       var viewCmd = 'ord pr view ' + pr.number + forgeSuffix();
-      var rehearseCmd = 'ord rehearse pr ' + pr.number + forgeSuffix();
-
-      if (titleEl) {
-        titleEl.textContent = forge.itemTerm + ' ' + forge.itemPrefix + pr.number + ' · ' + pr.title;
-      }
-      if (viewCmdEl) viewCmdEl.textContent = viewCmd;
+      setText('pr-detail-title', forge.itemTerm + ' ' + forge.itemPrefix + pr.number + ' · ' + pr.title);
+      setText('pr-view-cmd-chip', viewCmd);
       if (rehearsalStrip) rehearsalStrip.classList.toggle('is-warn', !pr.rehearsal.clean);
-      if (rehearsalText) rehearsalText.textContent = rehearseCmd + ': ' + pr.rehearsal.summary;
+      setText('pr-rehearsal-text', viewCmd + ': ' + pr.rehearsal.summary);
       renderChecksBar(pr);
       renderLifecycleBar(pr);
-      if (diffFileEl) diffFileEl.textContent = pr.diffFile;
-      if (diffStatEl) diffStatEl.textContent = pr.diffStat;
-      if (diffHunkEl) diffHunkEl.textContent = pr.hunkHeader;
+      setText('pr-diff-file', pr.diffFile);
+      setText('pr-diff-stat', pr.diffStat);
+      setText('pr-diff-hunk', pr.hunkHeader);
       renderDiffLines(pr);
-
-      if (proofRowEl) {
-        if (pr.proofFile) {
-          proofRowEl.innerHTML =
-            'Proof bundle: <strong>' +
-            escapeHtml(pr.proofFile) +
-            '</strong> (' +
-            escapeHtml(pr.proofSummary) +
-            ')';
-        } else {
-          proofRowEl.textContent = 'Proof bundle: none attached (' + pr.proofSummary + ')';
-        }
-      }
-      if (attachProofText) {
-        attachProofText.textContent = '--attach-proof (' + (pr.proofFile || getDefaultProof(forge).file) + ')';
-      }
-      var approveBtnEl = document.getElementById('pr-approve-btn');
-      if (approveBtnEl) approveBtnEl.textContent = 'Approve (ord pr review ' + pr.number + ' --approve)';
+      var trust = global.OrdPrWorkbenchCli && global.OrdPrWorkbenchCli.evaluatePrProofTrust ? global.OrdPrWorkbenchCli.evaluatePrProofTrust(pr) : { refused: false, verified: Boolean(pr.proofVerified) };
+      if (global.OrdPrWorkbenchCli && global.OrdPrWorkbenchCli.syncPrProofTrustUi) global.OrdPrWorkbenchCli.syncPrProofTrustUi(pr, trust, escapeHtml);
+      setText('pr-attach-proof-label', '--attach-proof (' + (pr.proofFile || getDefaultProof(forge).file) + ')');
+      setText('pr-approve-btn', 'Approve (' + buildReviewCommand('--approve') + ')');
       if (commentsCtrl) commentsCtrl.render();
     }
 
@@ -661,15 +656,14 @@
         });
         announce('Posted review comment on ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
       } else if (state.previewMode === 'merge') {
-        setOutput(cmd, {
-          forge: forge.id,
-          action: 'merge_dry_run',
-          number: pr.number,
-          target_base: pr.base,
-          rehearsal_clean: pr.rehearsal.clean,
-          objects_written: 0
-        });
-        announce('Previewed merge for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
+        var mergeTrust = global.OrdPrWorkbenchCli && global.OrdPrWorkbenchCli.evaluatePrProofTrust ? global.OrdPrWorkbenchCli.evaluatePrProofTrust(pr) : { refused: false };
+        if (mergeTrust.refused) {
+          setOutput(cmd, { forge: forge.id, action: 'merge_refused', number: pr.number, status: 'refused', reason: 'proof signer ' + mergeTrust.signerLabel + ' ' + mergeTrust.stateWord, objects_written: 0 });
+          announce('Merge blocked for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + ': proof signer ' + mergeTrust.stateWord + '.');
+        } else {
+          setOutput(cmd, { forge: forge.id, action: 'merge_dry_run', number: pr.number, target_base: pr.base, rehearsal_clean: pr.rehearsal.clean, objects_written: 0 });
+          announce('Previewed merge for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
+        }
       } else {
         setOutput(cmd, {
           forge: forge.id,
@@ -723,7 +717,7 @@
     bindClick('pr-rehearse-btn', function () {
       var forge = getForge();
       var pr = getSelectedPr();
-      var cmd = 'ord rehearse pr ' + pr.number + forgeSuffix();
+      var cmd = 'ord pr view ' + pr.number + forgeSuffix();
       setOutput(cmd, {
         forge: forge.id,
         number: pr.number,
@@ -810,6 +804,8 @@
     bindClick('pr-edit-cancel-btn', function () {
       state.editOpen = false;
       renderLifecycleBar(getSelectedPr());
+      var editBtn = document.getElementById('pr-edit-btn');
+      if (editBtn) editBtn.focus();
     });
 
     var editForm = document.getElementById('pr-edit-form');
@@ -831,6 +827,8 @@
           dry_run: true
         });
         renderAllPr();
+        var editBtn = document.getElementById('pr-edit-btn');
+        if (editBtn) editBtn.focus();
         announce('Updated title for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
       });
     }
@@ -921,15 +919,16 @@
     commentsCtrl = global.OrdPrWorkbenchComments ? global.OrdPrWorkbenchComments.create({ getForge: getForge, getSelectedPr: getSelectedPr, forgeSuffix: forgeSuffix, setOutput: setOutput, preserveFocus: preserveFocus, announce: announce }) : null;
     if (global.OrdShellBus && global.OrdShellBus.store) {
       var onSyncGate = function () { renderLifecycleBar(getSelectedPr()); };
+      var onTrustOrReset = function () { renderAllPr(); };
       global.OrdShellBus.store.subscribe('pr-workbench', 'hosted-policy:sync-changed', onSyncGate);
-      global.OrdShellBus.store.subscribe('pr-workbench', 'store:reset', onSyncGate);
+      global.OrdShellBus.store.subscribe('pr-workbench', 'signer-trust:changed', onTrustOrReset);
+      global.OrdShellBus.store.subscribe('pr-workbench', 'store:reset', onTrustOrReset);
     }
     renderAllPr(); renderInitialOutput();
     var cliRunner = global.OrdPrWorkbenchCli ? global.OrdPrWorkbenchCli.create({ getRepoData: getRepoData, getForge: getForge, getSelectedPr: getSelectedPr, getDefaultProof: getDefaultProof, relDiffPath: relDiffPath, setOutput: setOutput, renderAllPr: renderAllPr, announce: announce }) : null;
     global.OrdPrWorkbench = {
-      setRepo: setRepository, setRepository: setRepository, getRepository: function () { return state.repoId; },
-      executeCommand: function (rawCmd) { if (cliRunner) cliRunner.executeCommand(rawCmd); },
-      resetRepo: resetRepo,
+      setRepo: setRepository, setRepository: setRepository, getRepository: function () { return state.repoId; }, render: renderAllPr,
+      executeCommand: function (rawCmd) { if (cliRunner) cliRunner.executeCommand(rawCmd); }, resetRepo: resetRepo,
       reset: function () { state = createState(global.ORD_PR_FIXTURES.defaultRepo, 'default'); renderAllPr(); renderInitialOutput(); }
     };
   }

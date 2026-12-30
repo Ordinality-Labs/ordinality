@@ -173,7 +173,8 @@ pub(crate) fn hydrate_in_cone_promisor_tree(
         return Ok(tree_id.clone());
     }
     let matcher = SparseCheckoutMatcher::load(&git, &cfg)?;
-    let entries = collect_promisor_entries_in_tree(store, tree_id, |path| matcher.matches(path))?;
+    let entries =
+        collect_promisor_entries_in_tree(store, tree_id, |path| matcher.matches(path), |_| true)?;
     if entries.is_empty() {
         return Ok(tree_id.clone());
     }
