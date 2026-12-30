@@ -316,7 +316,7 @@
     "editors/vscode/src/extension.ts": 913,
     "editors/vscode/src/ordClient.ts": 845,
     "scripts/artifact_schema_fixtures.py": 849,
-    "scripts/automation/ci_scope_test_support.py": 921,
+    "scripts/automation/ci_scope_test_support.py": 915,
     "scripts/automation/githooks_test_support.py": 808,
     "scripts/automation/release_workflow_test_support.py": 992,
     "scripts/automation/storefront_audit.py": 985,

@@ -15,9 +15,10 @@ per-platform.
 from __future__ import annotations
 
 import argparse
+import difflib
 import re
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -461,6 +462,106 @@ def classify_workflow_diff_texts(
     )
 
 
+def _read_git_blobs_batch(
+    repo_root: Path, specs: Sequence[str]
+) -> tuple[str, ...] | None:
+    """Read multiple git blob specs in a single `git cat-file --batch` call.
+
+    Returns decoded UTF-8 strings in the same order as `specs`, or `None` on any
+    missing/ambiguous/non-blob object, binary NUL byte, or decoding/git error.
+    """
+    if not specs:
+        return ()
+    stdin_payload = ("\n".join(specs) + "\n").encode("utf-8")
+    proc = subprocess.run(
+        ["git", "cat-file", "--batch"],
+        cwd=repo_root,
+        input=stdin_payload,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    buf = proc.stdout
+    pos = 0
+    total = len(buf)
+    texts: list[str] = []
+    for _ in specs:
+        nl = buf.find(b"\n", pos)
+        if nl == -1:
+            return None
+        header_parts = buf[pos:nl].split(b" ")
+        pos = nl + 1
+        if len(header_parts) != 3 or header_parts[1] != b"blob":
+            return None
+        try:
+            size = int(header_parts[2])
+        except ValueError:
+            return None
+        if size < 0 or pos + size >= total:
+            return None
+        blob_bytes = buf[pos : pos + size]
+        if buf[pos + size : pos + size + 1] != b"\n":
+            return None
+        pos += size + 1
+        if b"\x00" in blob_bytes:
+            return None
+        texts.append(blob_bytes.decode("utf-8", errors="strict"))
+    return tuple(texts)
+
+
+def _compute_unified0_diff(
+    base_text: str, head_text: str, workflow_path: str
+) -> str:
+    """Compute a unified-0 diff in-process with git-compatible hunk sliding."""
+    if base_text == head_text:
+        return ""
+    a = base_text.splitlines(keepends=True)
+    b = head_text.splitlines(keepends=True)
+    na, nb = len(a), len(b)
+    lo, limit = 0, min(na, nb)
+    while lo < limit and a[lo] == b[lo]:
+        lo += 1
+    hi = 0
+    while hi < (limit - lo) and a[na - 1 - hi] == b[nb - 1 - hi]:
+        hi += 1
+    opcodes = [
+        [tag, i1 + lo, i2 + lo, j1 + lo, j2 + lo]
+        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
+            None, a[lo : na - hi], b[lo : nb - hi], autojunk=False
+        ).get_opcodes()
+        if tag != "equal"
+    ]
+    if not opcodes:
+        return ""
+    for idx, op in enumerate(opcodes):
+        tag, i1, i2, j1, j2 = op
+        next_i1 = opcodes[idx + 1][1] if idx + 1 < len(opcodes) else na
+        next_j1 = opcodes[idx + 1][3] if idx + 1 < len(opcodes) else nb
+        if tag == "insert":
+            while j2 < next_j1 and i2 < next_i1 and b[j1] == b[j2]:
+                i1, i2, j1, j2 = i1 + 1, i2 + 1, j1 + 1, j2 + 1
+        elif tag == "delete":
+            while i2 < next_i1 and j2 < next_j1 and a[i1] == a[i2]:
+                i1, i2, j1, j2 = i1 + 1, i2 + 1, j1 + 1, j2 + 1
+        op[1], op[2], op[3], op[4] = i1, i2, j1, j2
+
+    def _fmt(start: int, stop: int) -> str:
+        length = stop - start
+        if length == 1:
+            return str(start + 1)
+        return f"{start if not length else start + 1},{length}"
+
+    lines = [f"--- a/{workflow_path}", f"+++ b/{workflow_path}"]
+    for tag, i1, i2, j1, j2 in opcodes:
+        lines.append(f"@@ -{_fmt(i1, i2)} +{_fmt(j1, j2)} @@")
+        if tag in ("replace", "delete"):
+            lines.extend("-" + ln.rstrip("\r\n") for ln in a[i1:i2])
+        if tag in ("replace", "insert"):
+            lines.extend("+" + ln.rstrip("\r\n") for ln in b[j1:j2])
+    return "\n".join(lines) + "\n"
+
+
 def _run_git(repo_root: Path, args: Iterable[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *args],
@@ -600,20 +701,9 @@ def classify_git_workflow_diff(
         )
 
     try:
-        base_blob = _run_git(repo_root, ["show", f"{effective_base}:{workflow_path}"])
-        head_blob = _run_git(repo_root, ["show", f"{head_sha}:{workflow_path}"])
-        diff_proc = _run_git(
+        blobs = _read_git_blobs_batch(
             repo_root,
-            [
-                "diff",
-                "--unified=0",
-                "--no-renames",
-                "--no-ext-diff",
-                effective_base,
-                head_sha,
-                "--",
-                workflow_path,
-            ],
+            (f"{effective_base}:{workflow_path}", f"{head_sha}:{workflow_path}"),
         )
     except (OSError, UnicodeDecodeError) as exc:
         return WorkflowDiffResult(
@@ -623,18 +713,20 @@ def classify_git_workflow_diff(
             reason=f"Git read error: {exc}",
         )
 
-    if base_blob.returncode != 0 or head_blob.returncode != 0 or diff_proc.returncode != 0:
+    if blobs is None:
         return WorkflowDiffResult(
             fail_closed=True,
             touched_jobs=(),
             flags=frozenset(),
-            reason="Git show or diff failed",
+            reason="Git cat-file --batch failed or returned non-blob object",
         )
 
+    base_text, head_text = blobs
+    diff_text = _compute_unified0_diff(base_text, head_text, workflow_path)
     return classify_workflow_diff_texts(
-        base_blob.stdout,
-        head_blob.stdout,
-        diff_proc.stdout,
+        base_text,
+        head_text,
+        diff_text,
         job_scope_map=job_scope_map,
     )
 
