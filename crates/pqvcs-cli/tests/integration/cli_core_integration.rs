@@ -2,6 +2,7 @@
 
 mod cli_auto_pack_counter;
 mod cli_bundle;
+mod cli_bundle_v2;
 mod cli_case_insensitive_read;
 mod cli_clean;
 mod cli_clean_guards;
