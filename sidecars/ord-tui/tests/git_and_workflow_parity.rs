@@ -13,7 +13,7 @@ use ratatui::Terminal;
 
 use ord_tui::app::{App, Tab};
 use ord_tui::client::OrdClient;
-use ord_tui::client_ext::{GitPullOptions, GitPushOptions, SplitOptions};
+use ord_tui::client_ext::SplitOptions;
 use ord_tui::modal::{ActiveModal, ConfirmAction, PickerAction};
 use ord_tui::ui;
 
@@ -509,12 +509,56 @@ fn git_remote_commands_dispatch_on_worker_pool_and_support_cancellation() {
     let mut app = App::new(client, None);
     assert!(app.wait_for_idle(Duration::from_secs(10)));
 
-    // Colocate via background worker
-    app.dispatch_git_colocate();
+    // Open `y` Git menu: verify Git Colocate entry does not advertise `--dry-run`,
+    // confirm modal explains idempotent colocate without `--dry-run`, and confirms on worker.
+    app.handle_key(key(KeyCode::Char('y')));
+    match &app.modal {
+        Some(ActiveModal::Picker(picker)) => {
+            assert_eq!(picker.action, PickerAction::GitMenu);
+            let colocate = picker
+                .items
+                .iter()
+                .find(|item| item.value == "colocate")
+                .expect("expected colocate item in Git menu");
+            assert!(
+                !colocate.label.contains("--dry-run") && !colocate.label.contains("dry-run"),
+                "colocate menu label must not mention dry-run: {}",
+                colocate.label
+            );
+            assert!(
+                !colocate.detail.contains("--dry-run") && !colocate.detail.contains("dry-run"),
+                "colocate menu detail must not mention dry-run: {}",
+                colocate.detail
+            );
+        }
+        other => panic!("expected Git menu picker, got {other:?}"),
+    }
+    // Navigate to "colocate" (index 4) and open confirmation modal
+    for _ in 0..4 {
+        app.handle_key(key(KeyCode::Down));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    match &app.modal {
+        Some(ActiveModal::Confirm(confirm)) => {
+            assert!(matches!(confirm.action, ConfirmAction::GitColocate));
+            assert!(!confirm.title.contains("dry-run"));
+            assert!(!confirm.header.contains("dry-run"));
+            assert!(confirm.lines.iter().all(|l| !l.contains("dry-run")));
+        }
+        other => panic!("expected GitColocate confirm modal, got {other:?}"),
+    }
+    app.handle_key(key(KeyCode::Char('y')));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     assert!(repo.join(".git").exists());
+    assert!(
+        app.banner
+            .as_ref()
+            .is_some_and(|b| !b.is_error && b.message.contains("git colocate complete")),
+        "unexpected banner: {:?}",
+        app.banner
+    );
 
-    // Configure origin remote
+    // Configure origin remote and set upstream tracking via git push -u
     let add_remote = Command::new("git")
         .current_dir(&repo)
         .args(["remote", "add", "origin"])
@@ -523,8 +567,8 @@ fn git_remote_commands_dispatch_on_worker_pool_and_support_cancellation() {
         .expect("git remote add");
     assert!(add_remote.status.success());
 
-    // Sync via background worker
-    app.dispatch_git_sync();
+    // Sync via background worker (`y` -> Git Sync -> canonical request_git_sync)
+    app.request_git_sync();
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     assert!(
         app.banner
@@ -534,13 +578,13 @@ fn git_remote_commands_dispatch_on_worker_pool_and_support_cancellation() {
         app.banner
     );
 
-    // Push dry-run via background worker -> confirm modal -> apply via background worker
-    app.dispatch_git_push(GitPushOptions {
-        remote: Some("origin".to_owned()),
-        set_upstream: true,
-        dry_run: true,
-        ..GitPushOptions::default()
-    });
+    // Push dry-run via unified push picker -> confirm modal -> apply via background worker
+    app.open_push_picker();
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::Picker(ref p)) if p.action == PickerAction::PushMode
+    ));
+    app.handle_key(key(KeyCode::Enter));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     assert!(
         matches!(app.modal, Some(ActiveModal::Confirm(_))),
@@ -550,43 +594,61 @@ fn git_remote_commands_dispatch_on_worker_pool_and_support_cancellation() {
     app.handle_key(key(KeyCode::Char('y')));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     assert!(
-        app.banner
-            .as_ref()
-            .is_some_and(|b| !b.is_error && b.message.contains("git push to origin complete")),
+        app.banner.as_ref().is_some_and(|b| !b.is_error
+            && (b.message.contains("pushed to 'origin'")
+                || b.message.contains("already up to date"))),
         "unexpected banner: {:?}",
         app.banner
     );
 
-    // Fetch via background worker
-    app.dispatch_git_fetch(Some("origin".to_owned()), false);
+    // Fetch via unified background worker (`ord git fetch --prune`)
+    app.request_remote_fetch();
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     assert!(
         app.banner
             .as_ref()
-            .is_some_and(|b| !b.is_error && b.message.contains("git fetch complete")),
+            .is_some_and(|b| !b.is_error && b.message.contains("fetched")),
         "unexpected banner: {:?}",
         app.banner
     );
 
-    // Pull dry-run via background worker -> confirm modal -> cancel via Esc
-    app.dispatch_git_pull(GitPullOptions {
-        remote: Some("origin".to_owned()),
-        dry_run: true,
-        ..GitPullOptions::default()
-    });
+    // Pull dry-run via unified pull picker -> confirm modal -> cancel via Esc
+    app.open_pull_picker();
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::Picker(ref p)) if p.action == PickerAction::PullMode
+    ));
+    app.handle_key(key(KeyCode::Enter));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
-    assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
+    assert!(
+        matches!(app.modal, Some(ActiveModal::Confirm(_))),
+        "expected pull confirm modal, banner={:?}",
+        app.banner
+    );
     app.handle_key(key(KeyCode::Esc));
     assert!(app.modal.is_none());
 
-    // Ctrl+x cancellation feedback when a Git request is dispatched
-    app.dispatch_git_sync();
+    // Ctrl+x cancellation feedback when a Git request is dispatched via unified remote slot
+    app.request_git_sync();
     app.handle_key(ctrl_key('x'));
-    assert!(!app.is_git_remote_loading());
+    assert!(!app.has_in_flight_remote());
     assert!(
-        app.banner.as_ref().is_some_and(|b| b
-            .message
-            .contains("canceled in-flight Git remote operation")),
+        app.banner
+            .as_ref()
+            .is_some_and(|b| b.message.contains("cancelled in-flight remote request")),
+        "expected cancellation banner, got: {:?}",
+        app.banner
+    );
+
+    // Esc cancellation also cancels GitColocate dispatched on CancelSlot::RemoteSync
+    app.dispatch_git_colocate();
+    assert!(app.has_in_flight_remote());
+    app.handle_key(key(KeyCode::Esc));
+    assert!(!app.has_in_flight_remote());
+    assert!(
+        app.banner
+            .as_ref()
+            .is_some_and(|b| b.message.contains("cancelled in-flight remote request")),
         "expected cancellation banner, got: {:?}",
         app.banner
     );

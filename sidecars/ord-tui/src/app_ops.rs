@@ -4,77 +4,42 @@
 use crossterm::event::KeyCode;
 
 use crate::app::{App, Tab};
-use crate::client_ext::{GitPullOptions, GitPushOptions, SplitOptions};
+use crate::client::ClientError;
+use crate::client_ext::SplitOptions;
 use crate::modal::{
     ActiveModal, ConfirmAction, ConfirmModal, PickerAction, PickerItem, PickerModal, PromptAction,
     TextPromptModal,
 };
 use crate::model::short_id;
-use crate::worker::{CancelSlot, RequestId, RequestKind, WorkerPayload};
+use crate::model_ext::GitColocateData;
+use crate::worker::{RequestId, RequestKind};
 
 impl App {
-    /// Returns `true` while a Git remote background request is in flight.
-    pub fn is_git_remote_loading(&self) -> bool {
-        self.latest_git_remote_req
-            .is_some_and(|id| self.in_flight.contains(&id))
-    }
-
-    /// Cancels any in-flight `ord git` background worker request with immediate user feedback.
-    pub fn cancel_git_remote(&mut self) {
-        if let Some(id) = self.latest_git_remote_req.take() {
-            self.in_flight.remove(&id);
-            self.worker.cancel_slot(CancelSlot::GitRemote);
-            self.set_info("canceled in-flight Git remote operation");
-        } else {
-            self.set_info("no Git remote operation in flight");
-        }
-    }
-
-    /// Dispatches `ord git colocate --json` on the background worker pool.
+    /// Dispatches `ord git colocate --json` on the unified remote worker slot.
     pub fn dispatch_git_colocate(&mut self) {
         let id = self.dispatch(RequestKind::GitColocate);
-        self.latest_git_remote_req = Some(id);
-        self.set_info("running `ord git colocate` in background (Ctrl+x to cancel)...");
+        self.latest_remote_req = Some(id);
+        self.set_info("running `ord git colocate` in background (Esc to cancel)...");
     }
 
-    /// Dispatches `ord git sync --json` on the background worker pool.
-    pub fn dispatch_git_sync(&mut self) {
-        let id = self.dispatch(RequestKind::GitSyncExt);
-        self.latest_git_remote_req = Some(id);
-        self.set_info("running `ord git sync` in background (Ctrl+x to cancel)...");
-    }
-
-    /// Dispatches `ord git fetch --json` on the background worker pool.
-    pub fn dispatch_git_fetch(&mut self, remote: Option<String>, prune: bool) {
-        let id = self.dispatch(RequestKind::GitFetchExt { remote, prune });
-        self.latest_git_remote_req = Some(id);
-        self.set_info("running `ord git fetch` in background (Ctrl+x to cancel)...");
-    }
-
-    /// Dispatches `ord git pull [--dry-run] --json` on the background worker pool.
-    pub fn dispatch_git_pull(&mut self, options: GitPullOptions) {
-        let dry_run = options.dry_run;
-        let id = self.dispatch(RequestKind::GitPull { options });
-        self.latest_git_remote_req = Some(id);
-        let label = if dry_run {
-            "previewing `ord git pull --dry-run` in background (Ctrl+x to cancel)..."
-        } else {
-            "running `ord git pull` in background (Ctrl+x to cancel)..."
-        };
-        self.set_info(label);
-    }
-
-    /// Dispatches `ord git push [--dry-run] --json` on the background worker pool.
-    pub fn dispatch_git_push(&mut self, options: GitPushOptions) {
-        let dry_run = options.dry_run;
-        let id = self.dispatch(RequestKind::GitPushOpts { options });
-        self.latest_git_remote_req = Some(id);
-        let label = if dry_run {
-            "previewing `ord git push --dry-run` in background (Ctrl+x to cancel)..."
-        } else {
-            "running `ord git push` in background (Ctrl+x to cancel)..."
-        };
-        self.set_info(label);
+    pub(crate) fn apply_git_colocate_payload(
+        &mut self,
+        id: RequestId,
+        result: Result<GitColocateData, ClientError>,
+    ) {
+        if self.latest_remote_req != Some(id) {
+            return;
+        }
+        match result {
+            Ok(data) => {
+                self.refresh_local_tabs_after_remote_mutation();
+                self.set_info(format!(
+                    "git colocate complete (colocated={}, already_colocated={})",
+                    data.colocated, data.already_colocated
+                ));
+            }
+            Err(err) => self.set_active_error(&err),
+        }
     }
 
     /// Opens the Git Sync action picker modal.
@@ -86,29 +51,29 @@ impl App {
                 value: "sync".to_owned(),
             },
             PickerItem {
-                label: "Git Fetch (`ord git fetch`)".to_owned(),
-                detail: "Fetch remote Git refs in background".to_owned(),
+                label: "Git Fetch (`ord git fetch --prune`)".to_owned(),
+                detail: "Fetch and prune remote Git refs in background".to_owned(),
                 value: "fetch".to_owned(),
             },
             PickerItem {
-                label: "Git Pull (dry-run preview)".to_owned(),
-                detail: "Preview `ord git pull --dry-run` before applying".to_owned(),
+                label: "Git Pull (mode picker + dry-run)".to_owned(),
+                detail: "Choose branch or stack (`ord pull --dry-run`)".to_owned(),
                 value: "pull".to_owned(),
             },
             PickerItem {
-                label: "Git Push (dry-run preview)".to_owned(),
-                detail: "Preview `ord git push --dry-run` before pushing".to_owned(),
+                label: "Git Push (mode picker + dry-run)".to_owned(),
+                detail: "Choose push mode (`ord git push --dry-run`)".to_owned(),
                 value: "push".to_owned(),
             },
             PickerItem {
-                label: "Git Colocate (dry-run preview)".to_owned(),
-                detail: "Preview `ord git colocate --dry-run`".to_owned(),
+                label: "Git Colocate (`ord git colocate`)".to_owned(),
+                detail: "Confirm before linking `.git` alongside `.ord`".to_owned(),
                 value: "colocate".to_owned(),
             },
         ];
         self.modal = Some(ActiveModal::Picker(PickerModal {
             title: " Git Sync & Remote Operations ".to_owned(),
-            subtitle: "All Git commands run off the UI thread (Ctrl+x cancels in-flight calls):"
+            subtitle: "All Git commands run off the UI thread (Esc / Ctrl+x cancels in-flight):"
                 .to_owned(),
             items,
             selected: 0,
@@ -342,16 +307,10 @@ impl App {
     pub(crate) fn submit_ops_picker(&mut self, action: PickerAction, item: PickerItem) {
         match action {
             PickerAction::GitMenu => match item.value.as_str() {
-                "sync" => self.dispatch_git_sync(),
-                "fetch" => self.dispatch_git_fetch(None, false),
-                "pull" => self.dispatch_git_pull(GitPullOptions {
-                    dry_run: true,
-                    ..GitPullOptions::default()
-                }),
-                "push" => self.dispatch_git_push(GitPushOptions {
-                    dry_run: true,
-                    ..GitPushOptions::default()
-                }),
+                "sync" => self.request_git_sync(),
+                "fetch" => self.request_remote_fetch(),
+                "pull" => self.open_pull_picker(),
+                "push" => self.open_push_picker(),
                 "colocate" => {
                     self.modal = Some(ActiveModal::Confirm(ConfirmModal {
                         title: " Confirm Git Colocate ".to_owned(),
@@ -423,14 +382,6 @@ impl App {
     pub(crate) fn execute_ops_confirm(&mut self, action: ConfirmAction) {
         match action {
             ConfirmAction::GitColocate => self.dispatch_git_colocate(),
-            ConfirmAction::GitPull { mut options } => {
-                options.dry_run = false;
-                self.dispatch_git_pull(options);
-            }
-            ConfirmAction::GitPushOpts { mut options } => {
-                options.dry_run = false;
-                self.dispatch_git_push(options);
-            }
             ConfirmAction::Merge { revsets } => {
                 let message = format!("Running `ord merge {}`...", revsets.join(" "));
                 self.dispatch_write_mutation(
@@ -522,125 +473,6 @@ impl App {
             KeyCode::Char('X') if self.active_tab == Tab::Status => {
                 self.open_clean_mode_picker();
             }
-            _ => {}
-        }
-    }
-
-    pub(crate) fn handle_git_remote_payload(&mut self, id: RequestId, payload: WorkerPayload) {
-        if self.latest_git_remote_req != Some(id) {
-            return;
-        }
-        self.latest_git_remote_req = None;
-        match payload {
-            WorkerPayload::GitColocate(Ok(data)) => {
-                self.invalidate_and_refresh_active();
-                self.set_info(format!(
-                    "git colocate complete (colocated={}, already_colocated={})",
-                    data.colocated, data.already_colocated
-                ));
-            }
-            WorkerPayload::GitSyncExt(Ok(data)) => {
-                self.invalidate_and_refresh_active();
-                self.set_info(format!(
-                    "git sync complete: imported {}, exported {}, updated {} ref(s)",
-                    data.imported_commits,
-                    data.exported_commits,
-                    data.updated_refs.len()
-                ));
-            }
-            WorkerPayload::GitFetchExt(Ok(data)) => {
-                self.invalidate_and_refresh_active();
-                self.set_info(format!(
-                    "git fetch complete: imported {} commit(s), {} parked ref(s)",
-                    data.imported_commits,
-                    data.parked_refs.len()
-                ));
-            }
-            WorkerPayload::GitPull {
-                options,
-                result: Ok(plan),
-            } if options.dry_run => {
-                let mut lines = vec![
-                    format!("Action:   {}", plan.action),
-                    format!("Remote:   {}", plan.remote),
-                    format!("Upstream: {}", plan.upstream),
-                ];
-                if let Some(branch) = plan.branch.as_deref() {
-                    lines.push(format!("Branch:   {branch}"));
-                }
-                if plan.rebased_count > 0 {
-                    lines.push(format!("Would rebase {} revision(s).", plan.rebased_count));
-                }
-                if !plan.pruned_branches.is_empty() {
-                    lines.push(format!(
-                        "Would prune branches: {}",
-                        plan.pruned_branches.join(", ")
-                    ));
-                }
-                self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                    title: " Confirm Git Pull ".to_owned(),
-                    header: format!("Dry-Run Preview: ord git pull ({})", plan.upstream),
-                    lines,
-                    confirm_prompt:
-                        "Press [y] to execute `ord git pull --json`, or [n]/[Esc] to cancel."
-                            .to_owned(),
-                    scroll: 0,
-                    action: ConfirmAction::GitPull { options },
-                }));
-            }
-            WorkerPayload::GitPull {
-                result: Ok(res), ..
-            } => {
-                self.invalidate_and_refresh_active();
-                self.set_info(format!(
-                    "git pull ({}) complete: {}",
-                    res.upstream, res.action
-                ));
-            }
-            WorkerPayload::GitPushOpts {
-                options,
-                result: Ok(plan),
-            } if options.dry_run => {
-                if plan.up_to_date {
-                    self.set_info(format!("git push: already up to date with {}", plan.remote));
-                    return;
-                }
-                let mut lines = vec![
-                    format!("Remote: {}", plan.remote),
-                    format!("Exported commits: {}", plan.exported_commits),
-                ];
-                if !plan.refspecs.is_empty() {
-                    lines.push(format!("Refspecs: {}", plan.refspecs.join(", ")));
-                }
-                self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                    title: " Confirm Git Push ".to_owned(),
-                    header: format!("Dry-Run Preview: ord git push ({})", plan.remote),
-                    lines,
-                    confirm_prompt:
-                        "Press [y] to execute `ord git push --json`, or [n]/[Esc] to cancel."
-                            .to_owned(),
-                    scroll: 0,
-                    action: ConfirmAction::GitPushOpts { options },
-                }));
-            }
-            WorkerPayload::GitPushOpts {
-                result: Ok(res), ..
-            } => {
-                self.invalidate_and_refresh_active();
-                self.set_info(format!(
-                    "git push to {} complete ({} commit(s) exported)",
-                    res.remote, res.exported_commits
-                ));
-            }
-            WorkerPayload::GitColocate(Err(err))
-            | WorkerPayload::GitSyncExt(Err(err))
-            | WorkerPayload::GitFetchExt(Err(err))
-            | WorkerPayload::GitPull {
-                result: Err(err), ..
-            }
-            | WorkerPayload::GitPushOpts {
-                result: Err(err), ..
-            } => self.set_active_error(&err),
             _ => {}
         }
     }

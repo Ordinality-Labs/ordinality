@@ -10,14 +10,21 @@ import re
 import subprocess
 import sys
 import tempfile
-import threading
 from typing import Any
 
 try:
     from scripts.automation import ruleset_sync
-    from scripts.automation.harness_helpers import extract_indented_block, strip_yaml_scalar
+    from scripts.automation.harness_helpers import (
+        extract_indented_block,
+        serve_http_server,
+        strip_yaml_scalar,
+    )
 except ModuleNotFoundError:
-    from harness_helpers import extract_indented_block, strip_yaml_scalar
+    from harness_helpers import (
+        extract_indented_block,
+        serve_http_server,
+        strip_yaml_scalar,
+    )
     import ruleset_sync
 
 
@@ -297,37 +304,32 @@ def run_bash_script_with_mock_api(
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             return
 
-    server = HTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            summary_file = Path(tmpdir) / "step-summary.md"
-            env = {
-                **os.environ,
-                "GITHUB_API_URL": f"http://127.0.0.1:{server.server_port}",
-                "GITHUB_REPOSITORY": ruleset_sync.DEFAULT_REPO,
-                "GITHUB_STEP_SUMMARY": str(summary_file),
-                "PYTHON": sys.executable,
-                **env_overrides,
-            }
-            proc = subprocess.run(
-                ["bash", "-c", script],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            summary_text = (
-                summary_file.read_text(encoding="utf-8")
-                if summary_file.exists()
-                else ""
-            )
-            return proc, summary_text, requests_seen
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+    with (
+        serve_http_server(HTTPServer(("127.0.0.1", 0), Handler)) as server,
+        tempfile.TemporaryDirectory() as tmpdir,
+    ):
+        summary_file = Path(tmpdir) / "step-summary.md"
+        env = {
+            **os.environ,
+            "GITHUB_API_URL": f"http://127.0.0.1:{server.server_port}",
+            "GITHUB_REPOSITORY": ruleset_sync.DEFAULT_REPO,
+            "GITHUB_STEP_SUMMARY": str(summary_file),
+            "PYTHON": sys.executable,
+            **env_overrides,
+        }
+        proc = subprocess.run(
+            ["bash", "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        summary_text = (
+            summary_file.read_text(encoding="utf-8")
+            if summary_file.exists()
+            else ""
+        )
+        return proc, summary_text, requests_seen
 
 
 def assert_ruleset_plan_preflight_behavior(test_case: Any, script: str) -> None:
