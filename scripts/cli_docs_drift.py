@@ -884,7 +884,7 @@ def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScop
             matched_any = True
             load_ord_top_level = True
             check_readme = True
-        elif p == "docs/README.md":
+        elif p in ("docs/README.md", "docs/index.md"):
             matched_any = True
             load_ord_top_level = True
             check_docs_readme = True
@@ -922,7 +922,7 @@ def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScop
 ACTION_TABLE_ROW_RE = re.compile(r"^\|\s*`([a-z][a-z0-9-]*)`\s*\|", re.MULTILINE)
 YAML_SECTION_RE = re.compile(r"^([A-Za-z0-9_-]+):\s*(?:#.*)?$")
 YAML_ITEM_RE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$")
-ACTION_PARITY_NAMES: tuple[str, ...] = ("sign", "verify-proof")
+ACTION_PARITY_NAMES: tuple[str, ...] = ("sign", "verify-proof", "verify-provenance")
 
 
 def extract_markdown_section_by_heading(

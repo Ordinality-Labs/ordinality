@@ -108,6 +108,50 @@ class CliDocsDriftTests(unittest.TestCase):
                 f"expected stale docs/README.md count error, got: {result.errors}",
             )
 
+    def test_fails_when_docs_index_has_stale_command_count(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli_rs, guide, cmd_ref, docs_readme, readme = _write_minimal_fixture(
+                root,
+                docs_readme_text=(
+                    "# Docs\n\n"
+                    "- [CLI command reference](reference/cli-commands.md) — "
+                    "complete index of all 2 visible `ord` commands.\n"
+                ),
+                readme_text=(
+                    "# Repo\n\n"
+                    "## Command overview\n\n"
+                    "The `ord` CLI ships 2 visible commands.\n\n"
+                    "- [Ref](docs/reference/cli-commands.md)\n"
+                    "- [Guide](docs/m2/README.md)\n"
+                ),
+            )
+            docs_index = root / "docs" / "index.md"
+            docs_index.write_text(
+                "# Docs\n\n"
+                "- [CLI command reference](reference/cli-commands.md) — "
+                "complete index of all 52\n  visible `ord` commands.\n",
+                encoding="utf-8",
+            )
+            result = coverage.check_coverage_details(
+                main_rs=cli_rs,
+                guides=(guide,),
+                readme=readme,
+                root=root,
+                action_readmes=(),
+                command_reference=cmd_ref,
+                docs_readme=docs_readme,
+                docs_index=docs_index,
+                changed_files=["docs/index.md"],
+            )
+            self.assertTrue(
+                any("docs/index.md states 52 visible `ord` commands" in e for e in result.errors),
+                f"expected stale docs/index.md count error, got: {result.errors}",
+            )
+            scope = drift.plan_cli_docs_scope(["docs/index.md"])
+            self.assertTrue(scope.load_ord_top_level)
+            self.assertTrue(scope.check_docs_readme)
+
     def test_fails_when_readme_labels_visible_command_as_hidden(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
