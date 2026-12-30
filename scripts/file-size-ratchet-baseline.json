@@ -672,7 +672,6 @@
     "crates/pqvcs-cli-core/src/display.rs": 121,
     "crates/pqvcs-cli-core/src/env.rs": 33,
     "crates/pqvcs-cli-core/src/head.rs": 172,
-    "crates/pqvcs-cli-core/src/ops_rebase.rs": 101,
     "crates/pqvcs-cli-core/src/repo/config.rs": 27,
     "crates/pqvcs-cli-core/src/repo/lock.rs": 31,
     "crates/pqvcs-cli-core/src/temp_name.rs": 89,
