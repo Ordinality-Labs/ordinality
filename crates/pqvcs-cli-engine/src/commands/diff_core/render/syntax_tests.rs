@@ -217,6 +217,7 @@ fn syntax_handles_multiple_languages_unknown_extensions_and_untrusted_bytes() {
         raw_before,
         raw_after,
         crate::commands::file_diff::DEFAULT_CONTEXT_LINES,
+        crate::commands::file_diff::WhitespaceOptions::default(),
     );
     let patch = format!(
         "diff --ord a/evil.rs b/evil.rs\n--- a/evil.rs\n+++ b/evil.rs\n{}",
