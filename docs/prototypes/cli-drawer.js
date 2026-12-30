@@ -222,6 +222,9 @@
 
       if (cmdHead === 'undo') {
         var undoCfg = getActionLogUndo();
+        var cliBuilders = window.OrdCliBuilders;
+        var isRunUndo = args.indexOf('--run') !== -1 || args.some(function (a) { return a.indexOf('--run=') === 0; });
+        var undoCheck = isRunUndo && cliBuilders ? cliBuilders.evaluateUndoRunInvocation(trimmed) : null;
         var isDryRun = args.indexOf('--dry-run') !== -1 || args.indexOf('-n') !== -1;
         var targetToken = extractUndoTargetToken(args);
         var targetOp = findActionLogOpByTarget(targetToken);
@@ -229,6 +232,12 @@
           var notFoundMsg = 'error: no action log operation matched target "' + targetToken + '".';
           appendCliLog(displayCmd, notFoundMsg);
           announceAlert(notFoundMsg);
+          return;
+        }
+        if (undoCheck && !undoCheck.ok) {
+          var needsYesMsg = 'REFUSED (EXIT 1): ' + undoCheck.code + ' — ' + undoCheck.message;
+          appendCliLog(displayCmd, needsYesMsg);
+          announceAlert(needsYesMsg);
           return;
         }
         syncSharedRevisionContext(targetOp.id, {});
@@ -258,6 +267,17 @@
             ' preserved.';
           appendCliLog(displayCmd, dryMsg);
           announceStatus(dryMsg);
+        } else if (undoCheck && undoCheck.requiresConfirmation) {
+          renderActionLog();
+          var confirmPromptMsg =
+            'Confirmation required for #' +
+            targetOp.id +
+            ' (' +
+            targetOp.opId +
+            '): ' +
+            undoCheck.message;
+          appendCliLog(displayCmd, confirmPromptMsg);
+          announceStatus(confirmPromptMsg);
         } else {
           targetOp.reverted = true;
           if (isUndoTarget) {
@@ -305,7 +325,23 @@
             return b.bundleId === bundleId;
           }) ||
           state.data.proofBundles[0];
+        var proofBuilders = window.OrdCliBuilders;
+        var precondition = proofBuilders ? proofBuilders.validateProofVerifyInvocation(trimmed, bundle) : null;
         var proofOut = 'repo: ' + repoLabel + ' | ACCEPTED (EXIT 0) | 0 network calls';
+        if (precondition && !precondition.ok) {
+          var prePrefix = bundle ? 'repo: ' + repoLabel + ' | ' + bundle.bundleId + ' (' + bundle.changeId + '): ' : 'repo: ' + repoLabel + ' | ';
+          proofOut =
+            prePrefix +
+            'REFUSED (EXIT 1) | ' +
+            precondition.code +
+            ' (' +
+            precondition.field +
+            ') | ' +
+            precondition.hint;
+          appendCliLog(displayCmd, proofOut);
+          announceAlert(proofOut);
+          return;
+        }
         if (bundle) {
           var verification = evaluateProofBundle(bundle);
           state.proofVerifications[bundle.bundleId] = verification;
@@ -430,9 +466,12 @@
           state.data.proofBundles[0].filePath) ||
         '.ord/proofs/pcc_8f2a9c41.ocp';
       var activeRepoName = (state.data.repo && state.data.repo.name) || 'my-team/app-repo';
+      var sampleProofCmd = window.OrdCliBuilders
+        ? window.OrdCliBuilders.buildProofVerifyCommand({ bundle: state.data.proofBundles && state.data.proofBundles[0], path: activeProofPath })
+        : 'ord proof verify --trust-anchors .ord/signers --evaluation-time 1766332330 ' + activeProofPath;
       var helpOut =
-        'Local prototype commands: ord status | ord log [--author all|human|agent|bridge] | ord undo [--dry-run] [--op <op_id>|--run <run_id>] | ord proof verify ' +
-        activeProofPath +
+        'Local prototype commands: ord status | ord log [--author all|human|agent|bridge] | ord undo [--dry-run] [--yes] [--op <op_id>|--run <run_id>] | ' +
+        sampleProofCmd +
         ' | ord stash list | ord shelve show | ord git sparse list | ord bisect status | ord workspace list | ord pr list | ord pr view 1786 | ord clone https://github.com/' +
         activeRepoName +
         '.git | ord pull --dry-run';

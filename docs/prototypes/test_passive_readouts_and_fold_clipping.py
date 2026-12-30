@@ -153,6 +153,9 @@ def run_suite() -> None:
             assert page.locator("#hiw-dry-run-4091-btn").get_attribute("aria-expanded") == "true"
             assert page.locator("#hiw-dry-run-4091").is_visible()
             page.click("#hiw-apply-undo-4091-btn")
+            assert page.locator("#hiw-apply-undo-4091-btn").get_attribute("aria-pressed") == "false"
+            assert "Confirm ord undo --run 8f2a --yes" in (page.locator("#hiw-apply-undo-4091-btn").text_content() or "")
+            page.click("#hiw-apply-undo-4091-btn")
             assert page.locator("#hiw-apply-undo-4091-btn").get_attribute("aria-pressed") == "true"
             assert "Reverted (Simulated)" in (page.locator("#hiw-4091-status-label").text_content() or "")
 
