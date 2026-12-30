@@ -21,9 +21,9 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 use std::any::Any;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use pqvcs_cli_core::error::CliError;
@@ -33,12 +33,10 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::state::WcState;
 use pqvcs_cli_core::wc::tree::{CachedTrees, SnapshotTreeState};
 use pqvcs_cli_core::wc::GitWcRules;
-use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord, HeadState};
+use pqvcs_kernel::git::HeadState;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
 
 /// Explicit `HEAD` attachment preference for a colocated Git export (e.g. from
 /// `ord switch` or `ord undo` reversing a switch).
@@ -50,6 +48,15 @@ pub enum DesiredHead {
     /// Detach `HEAD` at the exported working-copy parent commit.
     Detached,
 }
+
+mod remote_branches;
+mod worktree;
+
+pub use remote_branches::current_remote_branches;
+pub use worktree::{
+    is_linked_git_worktree_of, prepare_linked_git_worktree, prune_linked_git_worktrees,
+    remove_linked_git_worktree, GitWorktreeSetup,
+};
 
 /// How colocated Git import, export, and recovery handle a missing/unsupported
 /// Git binary or a `safe.directory` ownership refusal.
@@ -504,6 +511,31 @@ pub trait BridgeProvider: Debug + Send + Sync {
         store: &dyn ObjectStore,
         idx: &OpIndex,
     ) -> Result<BTreeMap<Vec<u8>, ObjectId>, CliError>;
+
+    /// Attaches an existing linked Git worktree or creates a new detached
+    /// linked Git worktree at `ws_root` for a colocated secondary workspace,
+    /// adding `.ord` to its Git exclude file.
+    fn prepare_linked_git_worktree(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        ws_root: &Path,
+        base_rev: Option<&ObjectId>,
+    ) -> Result<GitWorktreeSetup, CliError>;
+
+    /// Returns whether `ws_root` is a linked Git worktree belonging to the
+    /// primary Git repository at `primary_root`.
+    fn is_linked_git_worktree_of(&self, primary_root: &Path, ws_root: &Path) -> bool;
+
+    /// Force-removes the linked Git worktree at `ws_root` from `primary_root`.
+    fn remove_linked_git_worktree(
+        &self,
+        primary_root: &Path,
+        ws_root: &Path,
+    ) -> Result<(), CliError>;
+
+    /// Prunes stale linked Git worktree metadata under `primary_root`.
+    fn prune_linked_git_worktrees(&self, primary_root: &Path) -> Result<(), CliError>;
 }
 
 static BRIDGE_PROVIDER: OnceLock<&'static dyn BridgeProvider> = OnceLock::new();
@@ -744,50 +776,4 @@ pub fn read_colocated_git_commit_template(repo: &Repo) -> Option<PathBuf> {
 /// Reads the colocated Git `user.name` and `user.email` identity, if available (read-only).
 pub fn read_colocated_git_identity(repo: &Repo) -> Option<(Option<String>, Option<String>)> {
     provider().and_then(|p| p.read_colocated_git_identity(repo))
-}
-
-/// Returns remote-tracking branches from the latest `GitSyncRecord`, mapped to
-/// Revisions. Uses the registered bridge provider (and its incremental cache)
-/// when available, or falls back to scanning `GitSyncRecord` objects directly
-/// from `store`.
-pub fn current_remote_branches(
-    repo: &Repo,
-    store: &dyn ObjectStore,
-    idx: &OpIndex,
-) -> Result<BTreeMap<Vec<u8>, ObjectId>, CliError> {
-    if let Some(p) = provider() {
-        return p.current_remote_branches(repo, store, idx);
-    }
-    let Some(latest_sync_id) = idx.last_git_sync() else {
-        return Ok(BTreeMap::new());
-    };
-    let latest_sync =
-        GitSyncRecord::decode(&store.get(latest_sync_id)?).map_err(KernelError::from)?;
-    let has_remote_ref = latest_sync.refs().iter().any(|(name, _)| {
-        name.strip_prefix(b"refs/remotes/")
-            .is_some_and(|rest| !rest.is_empty() && !rest.ends_with(b"/HEAD"))
-    });
-    if !has_remote_ref {
-        return Ok(BTreeMap::new());
-    }
-    let mut git_to_revision = HashMap::new();
-    for sync_id in idx.git_syncs() {
-        let sync = GitSyncRecord::decode(&store.get(sync_id)?).map_err(KernelError::from)?;
-        for commit_id in &sync.commits {
-            let commit =
-                GitCommitRecord::decode(&store.get(commit_id)?).map_err(KernelError::from)?;
-            git_to_revision.insert(commit.id, commit.revision);
-        }
-    }
-    let mut out = BTreeMap::new();
-    for (name, git_id) in latest_sync.refs() {
-        if let Some(short) = name
-            .strip_prefix(b"refs/remotes/")
-            .filter(|rest| !rest.is_empty() && !rest.ends_with(b"/HEAD"))
-            && let Some(revision) = git_to_revision.get(git_id)
-        {
-            out.insert(short.to_vec(), revision.clone());
-        }
-    }
-    Ok(out)
 }
