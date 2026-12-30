@@ -239,3 +239,46 @@ fn read_framed_admin_response_handles_content_length_chunked_and_connection_clos
     );
     assert!(matches!(err, Err(AdminExchangeError::StalePooled(_))));
 }
+
+#[test]
+fn read_framed_admin_response_treats_connection_aborted_as_stale_pooled() {
+    struct FailingReader(std::io::ErrorKind);
+    impl std::io::Read for FailingReader {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(self.0, "simulated peer close"))
+        }
+    }
+
+    for kind in [
+        std::io::ErrorKind::ConnectionAborted,
+        std::io::ErrorKind::ConnectionReset,
+        std::io::ErrorKind::BrokenPipe,
+        std::io::ErrorKind::UnexpectedEof,
+    ] {
+        let mut reader = FailingReader(kind);
+        let err = read_framed_admin_response(
+            &mut reader,
+            "GET",
+            Instant::now(),
+            Duration::from_secs(5),
+            1024,
+        );
+        assert!(
+            matches!(err, Err(AdminExchangeError::StalePooled(_))),
+            "expected {kind:?} before response bytes to classify as StalePooled, got {err:?}"
+        );
+    }
+
+    let mut fatal_reader = FailingReader(std::io::ErrorKind::PermissionDenied);
+    let err = read_framed_admin_response(
+        &mut fatal_reader,
+        "GET",
+        Instant::now(),
+        Duration::from_secs(5),
+        1024,
+    );
+    assert!(
+        matches!(err, Err(AdminExchangeError::Fatal(_))),
+        "expected PermissionDenied to classify as Fatal, got {err:?}"
+    );
+}
