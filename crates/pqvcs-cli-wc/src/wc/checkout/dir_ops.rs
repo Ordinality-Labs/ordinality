@@ -12,8 +12,10 @@ use rustix::fs::{statat, unlinkat, AtFlags, FileType};
 use rustix::io::Errno;
 
 #[cfg(unix)]
+use super::ancestors;
+#[cfg(unix)]
 use super::dir_cache::{abs_path_or_root, DirLookup, DirRead};
-use super::{abs_path, ancestors, os_name, split_last, CliError, Ctx, EmptyDirs, Listing};
+use super::{abs_path, os_name, split_last, CliError, Ctx, EmptyDirs, Listing};
 #[cfg(not(unix))]
 use super::{is_dir_link, is_real_dir, os_bytes, remove_entry};
 
