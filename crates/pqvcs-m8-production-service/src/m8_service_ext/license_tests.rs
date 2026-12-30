@@ -196,6 +196,7 @@ fn self_hosted_production_admission_rejects_self_signed_non_pinned_issuer_key() 
         expires_at_ms: 1_780_000_000_000,
         grace_window_ms: 7 * 24 * 60 * 60 * 1000,
         entitlements: EnterpriseEntitlement::all_set(),
+        extra_quotas: std::collections::BTreeMap::new(),
     };
     let signed =
         SignedApplianceLicense::sign(payload, &self_signed_issuer).expect("sign self-signed");
@@ -225,7 +226,7 @@ fn self_hosted_production_admission_rejects_self_signed_non_pinned_issuer_key() 
 
     let admission = super::admit(&inputs, domain, &dir, &config).expect("admit builds gate");
     assert_eq!(
-        admission.license_gate(),
+        admission.license_gate().as_deref(),
         Some(&LicenseGate::Invalid(LicenseError::IssuerKeyMismatch)),
         "production self-hosted-single-tenant admission must reject issuer keys outside the compiled-in vendor root set"
     );
@@ -294,6 +295,7 @@ fn self_hosted_local_evaluation_mode_unlocks_enterprise_writes_with_local_issuer
         expires_at_ms: 1_780_000_000_000,
         grace_window_ms: 7 * 24 * 60 * 60 * 1000,
         entitlements: EnterpriseEntitlement::all_set(),
+        extra_quotas: std::collections::BTreeMap::new(),
     };
     let signed = SignedApplianceLicense::sign(payload, &local_issuer).expect("sign local pilot");
     fs::write(
@@ -328,7 +330,10 @@ fn self_hosted_local_evaluation_mode_unlocks_enterprise_writes_with_local_issuer
 
     let admission = super::admit(&inputs, domain, &dir, &config).expect("admit builds gate");
     assert!(
-        matches!(admission.license_gate(), Some(LicenseGate::Verified(_))),
+        matches!(
+            admission.license_gate().as_deref(),
+            Some(LicenseGate::Verified(_))
+        ),
         "self-hosted-local-evaluation must accept local issuer key"
     );
 

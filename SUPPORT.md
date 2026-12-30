@@ -36,10 +36,10 @@ after commercial license expiration.
 
 | Tier | Licensing / List Price | Seat Limit (`max_seats`) | Repository Limit (`max_repos`) | Included Entitlements & Support |
 | --- | --- | --- | --- | --- |
-| **Community** | Free (`Apache-2.0`) | Unlimited local users | Unlimited local repositories | Local `ord` CLI, `pqvcs-sign`, `pqvcs-kernel`, offline `.ocp` proof verification (`ord proof verify`), public GitHub Issues |
-| **Pilot** | 30-day offline evaluation ($0) | Up to 25 active OIDC seats | Up to 25 repositories | Self-hosted single-tenant appliance evaluation with all enterprise entitlements (`multi-witness-orchestration`, `backup-custody-daemons`, `compliance-audit-bundles`, `policy-publishing`, `enterprise-sla-support` preview) |
-| **Team** | $49 / seat / month (billed annually, `LICENSE-COMMERCIAL`) | Up to 50 active OIDC seats | Up to 50 repositories | `multi-witness-orchestration`, `backup-custody-daemons`, `compliance-audit-bundles`, `policy-publishing`; business-hours email support |
-| **Enterprise** | $99 / seat / month or custom volume (billed annually, `LICENSE-COMMERCIAL`) | 50+ / custom seats | Custom / unlimited repositories | All Team entitlements plus `enterprise-sla-support` (contractual SLA, air-gapped key ceremonies, custom retention & onboarding assistance) |
+| **Community** (`community`) | Free (`Apache-2.0`) | Unlimited local users | Unlimited local repositories | Local `ord` CLI, `pqvcs-sign`, `pqvcs-kernel`, offline `.ocp` proof verification (`ord proof verify`), public GitHub Issues |
+| **Pilot** (`enterprise-pilot`) | 30-day offline evaluation ($0) | Up to 25 active OIDC seats | Up to 25 repositories | Self-hosted single-tenant appliance evaluation with all enterprise entitlements (`multi-witness-orchestration`, `backup-custody-daemons`, `compliance-audit-bundles`, `policy-publishing`, `enterprise-sla-support` preview) |
+| **Team** (`team`) | $49 / seat / month (billed annually, `LICENSE-COMMERCIAL`) | Up to 50 active OIDC seats | Up to 50 repositories | `multi-witness-orchestration`, `backup-custody-daemons`, `compliance-audit-bundles`, `policy-publishing` (excludes `enterprise-sla-support`); business-hours email support |
+| **Enterprise** (`enterprise`) | $99 / seat / month or custom volume (billed annually, `LICENSE-COMMERCIAL`) | 50+ / custom seats | Custom / unlimited repositories | All Team entitlements plus `enterprise-sla-support` (contractual SLA, air-gapped key ceremonies, custom retention & onboarding assistance) |
 
 ### Local Evaluation vs. Offline Trial Request Checklist
 
@@ -62,12 +62,17 @@ after commercial license expiration.
    - [ ] **Target tenant ID (32-char lowercase hex):** From `iam-state.json` (`team_id_hex`) or your planned `--team-id`
    - [ ] **Estimated active OIDC seats (`max_seats`) and repositories (`max_repos`)**
    - [ ] **Contractual SLA / procurement requirements** (for Enterprise tier)
-3. **Activate and inspect offline:**
+3. **Activate, hot-reload with zero downtime, and inspect offline:**
    Mount the signed `license.txt` into your appliance, bootstrap with
    `pqvcs-appliance bootstrap --license-file /path/to/license.txt`, and verify
-   active seat/repository usage, expiry, and entitlements offline at any time
-   with `pqvcs-appliance license-status --appliance-dir /var/lib/ordinality`
-   (see [deploy/appliance/README.md](deploy/appliance/README.md)).
+   active seat/repository usage, expiry, and entitlements offline via
+   `pqvcs-appliance license-status --appliance-dir /var/lib/ordinality` or
+   remotely via the authenticated `GET /v1/admin/license-status` HTTPS endpoint.
+   To renew or expand quotas on a running appliance, replace
+   `/var/lib/ordinality/license.txt` on disk (or send `SIGHUP`)—`pqvcs-m8-production-service`
+   and all three enterprise daemons (`witness-operator`, `backup-custody`, and
+   `telemetry`) validate the ML-DSA-87 signature and atomically swap the active
+   license with zero service restarts (see [deploy/appliance/README.md](deploy/appliance/README.md)).
 
 ## Filing a safe bug report
 

@@ -50,20 +50,20 @@ operations CLI.
 
 | Tier | Licensing / List Price | Seat Limit (`max_seats`) | Repository Limit (`max_repos`) | Included Entitlements |
 | --- | --- | --- | --- | --- |
-| **Community** | Free (`Apache-2.0`) | Unlimited local users | Unlimited local repositories | `ord`, `pqvcs-sign`, `pqvcs-kernel`, offline `ord proof verify` (zero-network) |
-| **Pilot** | 30-day offline evaluation ($0) | Up to 25 active OIDC seats | Up to 25 repositories | All 5 enterprise entitlements (`multi-witness-orchestration`, `backup-custody-daemons`, `compliance-audit-bundles`, `policy-publishing`, `enterprise-sla-support` preview) |
-| **Team** | $49 / seat / month (billed annually, `LICENSE-COMMERCIAL`) | Up to 50 active OIDC seats | Up to 50 repositories | `multi-witness-orchestration`, `backup-custody-daemons`, `compliance-audit-bundles`, `policy-publishing` |
-| **Enterprise** | $99 / seat / month or custom volume (billed annually, `LICENSE-COMMERCIAL`) | 50+ / custom seats | Custom / unlimited repositories | All Team entitlements + `enterprise-sla-support` (contractual SLA & air-gapped onboarding) |
+| **Community** (`community`) | Free (`Apache-2.0`) | Unlimited local users | Unlimited local repositories | `ord`, `pqvcs-sign`, `pqvcs-kernel`, offline `ord proof verify` (zero-network) |
+| **Pilot** (`enterprise-pilot`) | 30-day offline evaluation ($0) | Up to 25 active OIDC seats | Up to 25 repositories | All 5 enterprise entitlements (`multi-witness-orchestration`, `backup-custody-daemons`, `compliance-audit-bundles`, `policy-publishing`, `enterprise-sla-support` preview) |
+| **Team** (`team`) | $49 / seat / month (billed annually, `LICENSE-COMMERCIAL`) | Up to 50 active OIDC seats | Up to 50 repositories | `multi-witness-orchestration`, `backup-custody-daemons`, `compliance-audit-bundles`, `policy-publishing` (excludes `enterprise-sla-support`) |
+| **Enterprise** (`enterprise`) | $99 / seat / month or custom volume (billed annually, `LICENSE-COMMERCIAL`) | 50+ / custom seats | Custom / unlimited repositories | All Team entitlements + `enterprise-sla-support` (contractual SLA & air-gapped onboarding) |
 
 | Component | Tier | Behavior Without Active License or When Quota Reached |
 | --- | --- | --- |
 | `ord`, `pqvcs-sign`, `pqvcs-kernel`, `ord proof verify` | Community (`Apache-2.0`) | Always free and zero-network |
 | Read-only audit inspection & `pqvcs-appliance export` | Permanently unlocked | Always unlocked, including after license expiration or quota exhaustion |
-| `witness-operator`, `backup-custody`, `telemetry-server` daemons | Enterprise (`LICENSE-COMMERCIAL`) | Fail closed on startup if license is missing, tampered, or expired past grace |
+| `witness-operator`, `backup-custody`, `telemetry-server` daemons | Enterprise (`LICENSE-COMMERCIAL`) | Fail closed on startup if license is missing, tampered, or expired past grace; hot-reload renewed `license.txt` automatically without daemon restart |
 | Enterprise governance writes (`policy-publish`, `witness-submit`, `archive`, retention mutations) | Enterprise (`LICENSE-COMMERCIAL`) | Fail closed at `ScopedServiceAdmission` against compiled-in Ordinality Labs ML-DSA-87 vendor root keys (`ERR_LICENSE_*`) |
 | `pqvcs-appliance repo-add` & OIDC seat issuance (`exchange_oidc_token`) | Enterprise (`LICENSE-COMMERCIAL`) | Fail closed with `ERR_LICENSE_QUOTA_EXCEEDED` once active repositories reach `max_repos` or active non-revoked OIDC subjects reach `max_seats`; existing active seats may still refresh short-lived certs and `user-revoke` frees seats immediately |
 
-### Activating and Inspecting an Offline License
+### Activating, Inspecting, and Hot-Reloading an Offline License
 
 Production `self-hosted-single-tenant` deployments verify `license.txt` against
 the compiled-in Ordinality Labs ML-DSA-87 issuer root key set with zero network
@@ -92,25 +92,44 @@ pqvcs-appliance bootstrap \
 
 Inspect license status, deployment mode, active seat and repository usage (`activeSeats` /
 `maxSeats`, `activeRepos` / `maxRepos`), expiry date, grace window, active
-entitlements, and renewal instructions completely offline at any time:
+entitlements, and renewal instructions completely offline at any time via the
+CLI or the authenticated read-only HTTPS endpoint (`GET /v1/admin/license-status`):
 
 ```sh
+# Local CLI inspection (add --json for machine-readable output):
 docker compose -f deploy/appliance/docker-compose.yml exec hosted-service \
   pqvcs-appliance license-status \
     --appliance-dir /var/lib/ordinality
+
+# Remote operator HTTPS inspection (Bearer token = hex of secrets/operator.secret):
+OPERATOR_TOKEN="$(xxd -p -c 256 /var/lib/ordinality/secrets/operator.secret)"
+curl -sS --cacert /var/lib/ordinality/tls/ca.pem \
+  -H "Authorization: Bearer ${OPERATOR_TOKEN}" \
+  https://127.0.0.1:8448/v1/admin/license-status
 ```
 
-Add `--json` for machine-readable output. To request an offline Pilot trial or
-Team/Enterprise license, email `enterprise@ordinality.dev` with the
-structured checklist in [SUPPORT.md](../../SUPPORT.md) (organization name,
-target tier, air-gap environment details, 32-char hex tenant ID from
-`iam-state.json`, and seat/repository counts). To upgrade a local evaluation
-instance to a commercial license without rebuilding images, replace
+Add `--json` for machine-readable CLI output. To request an offline Pilot
+trial or Team/Enterprise license, email
+`enterprise@ordinality.dev` with the structured checklist in
+[SUPPORT.md](../../SUPPORT.md) (organization name, target tier, air-gap
+environment details, 32-char hex tenant ID from `iam-state.json`, and
+seat/repository counts). To upgrade a local evaluation instance to a commercial
+license without rebuilding images, replace
 `/var/lib/ordinality/license.txt` with your vendor-signed license, remove
 `issuerPublicKeyFile` (or replace `/var/lib/ordinality/keys/license-issuer.pub`
-with the vendor root key), switch `deploymentMode` / `deployment_mode` from
+with the vendor root key), and switch `deploymentMode` / `deployment_mode` from
 `self-hosted-local-evaluation` to `self-hosted-single-tenant` in
-`service-config.json` and `daemons/*.conf`, and restart the appliance services.
+`service-config.json` and `daemons/*.conf` when restarting the appliance
+services.
+
+To renew or expand quotas with **zero downtime**, replace
+`/var/lib/ordinality/license.txt` atomically on disk (or send `SIGHUP` to
+`pqvcs-m8-production-service`). `pqvcs-m8-production-service` and all three
+enterprise daemons (`witness-operator`, `backup-custody`, `telemetry`) validate
+the candidate ML-DSA-87 signature and tenant binding and atomically swap the
+active license in memory without restarting any process. If a candidate file is
+corrupted, tampered, or bound to the wrong tenant, the reloader logs the exact
+`ERR_LICENSE_*` diagnostic and preserves the last valid license in memory.
 
 ### Expiration and Portable Evidence Retention
 

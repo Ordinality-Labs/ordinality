@@ -12,7 +12,9 @@ use pqvcs_hosted_service::daemon_backup::{
     BackupCustodyDaemon, BackupCustodyService, BACKUP_DAEMON_KIND,
 };
 use pqvcs_hosted_service::daemon_config::{
-    load_text_config, read_private_bounded, resolve_config_path, DaemonConfig, DaemonError,
+    load_text_config, read_private_bounded, resolve_config_path, spawn_daemon_license_watcher,
+    DaemonConfig, DaemonError, DaemonLicenseWatcherHandle, LicensedDaemonService,
+    SharedDaemonLicense, DEFAULT_DAEMON_LICENSE_POLL_INTERVAL,
 };
 use pqvcs_hosted_service::daemon_telemetry::{
     TelemetryDaemon, TelemetryService, TELEMETRY_DAEMON_KIND,
@@ -86,6 +88,30 @@ fn daemon_config_path(subcommand: &str, args: &[String]) -> Result<PathBuf, Daem
     Ok(PathBuf::from(&args[1]))
 }
 
+fn start_daemon_license_reloader(
+    config: &DaemonConfig,
+) -> Result<
+    (
+        Option<SharedDaemonLicense>,
+        Option<DaemonLicenseWatcherHandle>,
+    ),
+    DaemonError,
+> {
+    let (Some(initial), Some(spec)) = (config.license.clone(), config.license_spec.clone()) else {
+        return Ok((None, None));
+    };
+    let shared = SharedDaemonLicense::new(config.daemon.clone(), initial, spec.check_time_ms);
+    let watcher =
+        spawn_daemon_license_watcher(spec, shared.clone(), DEFAULT_DAEMON_LICENSE_POLL_INTERVAL)
+            .map_err(|err| {
+                DaemonError::new(
+                    "ERR_M8_DAEMON_RUNTIME",
+                    format!("failed to spawn daemon license watcher: {err}"),
+                )
+            })?;
+    Ok((Some(shared), Some(watcher)))
+}
+
 fn log_daemon_startup(daemon_name: &str, config: &DaemonConfig, addr: SocketAddr) {
     if config.deployment_mode.is_local_evaluation() {
         eprintln!(
@@ -104,6 +130,7 @@ fn log_daemon_startup(daemon_name: &str, config: &DaemonConfig, addr: SocketAddr
 fn run_backup_custody(args: &[String]) -> Result<(), DaemonError> {
     let path = daemon_config_path("backup-custody", args)?;
     let config = DaemonConfig::load(&path, BACKUP_DAEMON_KIND)?;
+    let (shared_license, _license_watcher) = start_daemon_license_reloader(&config)?;
     let (text, root) = load_text_config(&path)?;
     let receipt_text = text.one("backup.receipt_secret_file").map_err(|_| {
         DaemonError::new(
@@ -115,7 +142,11 @@ fn run_backup_custody(args: &[String]) -> Result<(), DaemonError> {
     let receipt_secret = read_private_bounded(&receipt_path, 256)?;
     let daemon = BackupCustodyDaemon::new(config.storage_dir.clone(), &receipt_secret)
         .map_err(DaemonError::from)?;
-    let service = BackupCustodyService::new(daemon);
+    let service = LicensedDaemonService::new(
+        BackupCustodyService::new(daemon),
+        BACKUP_DAEMON_KIND,
+        shared_license,
+    );
     let listener = TlsServiceListener::bind(config.tls.listener_config(), service)?;
     log_daemon_startup("backup_custody", &config, listener.local_addr()?);
     listener.serve_until(&CancellationToken::new())?;
@@ -125,8 +156,13 @@ fn run_backup_custody(args: &[String]) -> Result<(), DaemonError> {
 fn run_telemetry_server(args: &[String]) -> Result<(), DaemonError> {
     let path = daemon_config_path("telemetry-server", args)?;
     let config = DaemonConfig::load(&path, TELEMETRY_DAEMON_KIND)?;
+    let (shared_license, _license_watcher) = start_daemon_license_reloader(&config)?;
     let daemon = TelemetryDaemon::new(config.storage_dir.clone()).map_err(DaemonError::from)?;
-    let service = TelemetryService::new(daemon);
+    let service = LicensedDaemonService::new(
+        TelemetryService::new(daemon),
+        TELEMETRY_DAEMON_KIND,
+        shared_license,
+    );
     let listener = TlsServiceListener::bind(config.tls.listener_config(), service)?;
     log_daemon_startup("telemetry_server", &config, listener.local_addr()?);
     listener.serve_until(&CancellationToken::new())?;
@@ -136,6 +172,7 @@ fn run_telemetry_server(args: &[String]) -> Result<(), DaemonError> {
 fn run_witness_operator(args: &[String]) -> Result<(), DaemonError> {
     let path = daemon_config_path("witness-operator", args)?;
     let config = DaemonConfig::load(&path, WITNESS_DAEMON_KIND)?;
+    let (shared_license, _license_watcher) = start_daemon_license_reloader(&config)?;
     let daemon = WitnessOperatorDaemon::load(
         &path,
         config.independence.logical_id.clone(),
@@ -143,7 +180,11 @@ fn run_witness_operator(args: &[String]) -> Result<(), DaemonError> {
         config.independence.failure_domain.clone(),
         config.storage_dir.clone(),
     )?;
-    let service = WitnessOperatorService::new(daemon);
+    let service = LicensedDaemonService::new(
+        WitnessOperatorService::new(daemon),
+        WITNESS_DAEMON_KIND,
+        shared_license,
+    );
     let listener = TlsServiceListener::bind(config.tls.listener_config(), service)?;
     log_daemon_startup("witness_operator", &config, listener.local_addr()?);
     listener.serve_until(&CancellationToken::new())?;

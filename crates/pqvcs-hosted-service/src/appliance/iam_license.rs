@@ -328,7 +328,7 @@ pub(super) fn load_and_authorize_appliance_license(
     }
 }
 
-fn resolve_appliance_license_config(
+pub(super) fn resolve_appliance_license_config(
     appliance_dir: &Path,
 ) -> Result<(DeploymentMode, PathBuf, PathBuf), LicenseError> {
     let default_license = appliance_dir.join("license.txt");

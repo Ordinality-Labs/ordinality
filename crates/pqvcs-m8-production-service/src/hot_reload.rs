@@ -26,6 +26,9 @@ use pqvcs_server_proofs::change_proof::sha384;
 use pqvcs_wire::hosted_enrollment::{EnrollmentPreview, HostedScope as CoreScope};
 use serde_json::Value;
 
+mod license_reload;
+pub(crate) use self::license_reload::{ConfigWatcherHandle, LicenseReloadConfig};
+
 use crate::{
     array, fail, fixed_hex_array, hex_bytes, parse_scope_pair, parse_tls_scope, read_file,
     resolve_path, string, CONFIG_SCHEMA,
@@ -544,7 +547,8 @@ pub(crate) fn validate_reload_candidate(
     })
 }
 
-/// Coordinates atomic hot reloads of TLS peers, revocations, and configured scopes.
+/// Coordinates atomic hot reloads of TLS peers, revocations, configured scopes,
+/// and offline `license.txt` files.
 pub(crate) struct ConfigReloader<S> {
     config_path: PathBuf,
     required_service_leaf_digest: [u8; 48],
@@ -556,6 +560,7 @@ pub(crate) struct ConfigReloader<S> {
     enrolled_scopes: BTreeSet<WireScope>,
     last_loaded_stamp: Option<FileStamp>,
     last_loaded_digest: Option<[u8; 48]>,
+    license_reload: Option<LicenseReloadConfig>,
     secret_cache: PeerSecretCache,
     config_read_count: u64,
 }
@@ -604,8 +609,28 @@ impl<S: HostedStateStore + Send + 'static> ConfigReloader<S> {
             enrolled_scopes: initial_enrolled_scopes,
             last_loaded_stamp: initial_stamp,
             last_loaded_digest: initial_digest,
+            license_reload: None,
             secret_cache: initial_secret_cache,
             config_read_count: 0,
+        }
+    }
+
+    /// Attaches zero-downtime `license.txt` hot-reload configuration.
+    pub(crate) fn with_license_reload(
+        mut self,
+        license_reload: Option<LicenseReloadConfig>,
+    ) -> Self {
+        self.license_reload = license_reload;
+        self
+    }
+
+    /// Validates and atomically applies a candidate `license.txt` without
+    /// replacing an active valid license on failure.
+    #[cfg(test)]
+    pub(crate) fn reload_license_now(&mut self) -> Result<bool, String> {
+        match &mut self.license_reload {
+            Some(lic) => lic.reload_if_changed(true),
+            None => Ok(false),
         }
     }
 
@@ -699,42 +724,36 @@ impl<S: HostedStateStore + Send + 'static> ConfigReloader<S> {
         Ok(true)
     }
 
-    /// Checks whether `service-config.json` has changed (or `force` is true)
-    /// and applies a validated reload if so.
+    /// Checks whether `service-config.json` or `license.txt` has changed (or
+    /// `force` is true) and applies validated reloads.
     pub(crate) fn poll_once(&mut self, force: bool) -> Result<bool, String> {
-        if force {
-            return self.reload_now();
+        let config_changed = if force {
+            self.reload_now()?
+        } else {
+            let meta = fs::metadata(&self.config_path)
+                .map_err(|_| "ERR_M8_SERVICE_CONFIG: cannot read config file".to_owned())?;
+            let current_stamp = FileStamp::from_metadata(&meta);
+            if current_stamp.is_some() && self.last_loaded_stamp == current_stamp {
+                // Unchanged config: skip the read but still poll the license.
+                false
+            } else {
+                let (bytes, stamp) = read_file_with_stamp(&self.config_path)
+                    .map_err(|_| "ERR_M8_SERVICE_CONFIG: cannot read config file".to_owned())?;
+                self.config_read_count += 1;
+                let digest = sha384(&bytes);
+                if self.last_loaded_digest == Some(digest) {
+                    self.last_loaded_stamp = stamp;
+                    false
+                } else {
+                    self.apply_config_bytes(&bytes, stamp, digest, false)?
+                }
+            }
+        };
+        let mut reloaded = config_changed;
+        if let Some(lic) = &mut self.license_reload {
+            reloaded |= lic.reload_if_changed(force)?;
         }
-        let meta = fs::metadata(&self.config_path)
-            .map_err(|_| "ERR_M8_SERVICE_CONFIG: cannot read config file".to_owned())?;
-        let current_stamp = FileStamp::from_metadata(&meta);
-        if current_stamp.is_some() && self.last_loaded_stamp == current_stamp {
-            return Ok(false);
-        }
-        let (bytes, stamp) = read_file_with_stamp(&self.config_path)
-            .map_err(|_| "ERR_M8_SERVICE_CONFIG: cannot read config file".to_owned())?;
-        self.config_read_count += 1;
-        let digest = sha384(&bytes);
-        if self.last_loaded_digest == Some(digest) {
-            self.last_loaded_stamp = stamp;
-            return Ok(false);
-        }
-        self.apply_config_bytes(&bytes, stamp, digest, false)
-    }
-}
-
-/// Handle to the background config-watcher thread. Cancels and joins on drop.
-pub(crate) struct ConfigWatcherHandle {
-    cancel: CancellationToken,
-    join: Option<thread::JoinHandle<()>>,
-}
-
-impl Drop for ConfigWatcherHandle {
-    fn drop(&mut self) {
-        self.cancel.cancel();
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
-        }
+        Ok(reloaded)
     }
 }
 
@@ -765,8 +784,5 @@ pub(crate) fn spawn_config_watcher<S: HostedStateStore + Send + 'static>(
             }
         })
         .map_err(|_| "ERR_M8_SERVICE_RUNTIME: failed to spawn config watcher".to_owned())?;
-    Ok(ConfigWatcherHandle {
-        cancel,
-        join: Some(join),
-    })
+    Ok(ConfigWatcherHandle::new(cancel, join))
 }

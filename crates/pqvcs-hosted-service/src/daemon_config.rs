@@ -19,11 +19,12 @@ use pqvcs_hosted_net::tls::{cert_digest, TlsIdentityMaterial, TlsServiceConfig, 
 use pqvcs_hosted_net::{HostedScope, PeerCredential, PeerRole, ServiceConfig, TransportError};
 use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 
-use crate::license::{
-    current_time_ms, daemon_required_entitlement, load_and_verify_license,
-    load_and_verify_pinned_license, pinned_vendor_issuer_keys, DeploymentMode, LicenseError,
-    VerifiedApplianceLicense,
+use crate::daemon_license::{load_and_verify_daemon_license, DaemonLicenseSpec};
+pub use crate::daemon_license::{
+    spawn_daemon_license_watcher, DaemonLicenseReloader, DaemonLicenseWatcherHandle,
+    LicensedDaemonService, SharedDaemonLicense, DEFAULT_DAEMON_LICENSE_POLL_INTERVAL,
 };
+use crate::license::{DeploymentMode, LicenseError, VerifiedApplianceLicense};
 
 /// Exact configuration schema accepted by the three daemon binaries.
 pub const DAEMON_CONFIG_SCHEMA: &str = "pqvcs/m8-daemon-config/v1";
@@ -668,6 +669,8 @@ pub struct DaemonConfig {
     /// Verified offline enterprise license when operating in self-hosted
     /// appliance mode or when explicitly configured.
     pub license: Option<VerifiedApplianceLicense>,
+    /// Reload specification for periodic `license.txt` hot reload.
+    pub license_spec: Option<DaemonLicenseSpec>,
 }
 
 /// Loads a bounded text configuration and returns it with the directory used
@@ -688,46 +691,34 @@ fn load_daemon_license(
     root: &Path,
     daemon: &str,
     deployment_mode: DeploymentMode,
-) -> Result<Option<VerifiedApplianceLicense>, DaemonError> {
+) -> Result<(Option<VerifiedApplianceLicense>, Option<DaemonLicenseSpec>), DaemonError> {
     let license_file = parsed.optional_one("license.file")?;
     let issuer_key_file = parsed.optional_one("license.issuer_public_key_file")?;
     if !deployment_mode.is_self_hosted() && license_file.is_none() && issuer_key_file.is_none() {
-        return Ok(None);
+        return Ok((None, None));
     }
     let Some(license_rel) = license_file else {
         let err = LicenseError::Missing;
         return Err(DaemonError::new(err.code(), err.to_string()));
     };
     let license_path = resolve(root, license_rel)?;
-    let verified = if deployment_mode.requires_pinned_vendor_root() {
-        let issuer_path = issuer_key_file.map(|rel| resolve(root, rel)).transpose()?;
-        load_and_verify_pinned_license(
-            &license_path,
-            issuer_path.as_deref(),
-            &pinned_vendor_issuer_keys(),
-        )
-        .map_err(|err| DaemonError::new(err.code(), err.to_string()))?
-    } else {
-        let Some(issuer_rel) = issuer_key_file else {
-            let err = LicenseError::Missing;
-            return Err(DaemonError::new(err.code(), err.to_string()));
-        };
-        let issuer_path = resolve(root, issuer_rel)?;
-        load_and_verify_license(&license_path, &issuer_path)
-            .map_err(|err| DaemonError::new(err.code(), err.to_string()))?
-    };
-    let check_time_ms = match parsed.optional_one("license.check_time_ms")? {
-        Some(raw) => raw
-            .parse::<u64>()
-            .map_err(|_| config_error("license.check_time_ms"))?,
-        None => current_time_ms(),
-    };
-    if let Some(entitlement) = daemon_required_entitlement(daemon) {
-        verified
-            .authorize_entitlement_at(None, entitlement, check_time_ms)
-            .map_err(|err| DaemonError::new(err.code(), err.to_string()))?;
-    }
-    Ok(Some(verified))
+    let issuer_path = issuer_key_file.map(|rel| resolve(root, rel)).transpose()?;
+    let check_time_ms = parsed
+        .optional_one("license.check_time_ms")?
+        .map(|raw| {
+            raw.parse::<u64>()
+                .map_err(|_| config_error("license.check_time_ms"))
+        })
+        .transpose()?;
+    let (verified, spec) = load_and_verify_daemon_license(
+        license_path,
+        issuer_path,
+        daemon,
+        check_time_ms,
+        deployment_mode,
+    )
+    .map_err(|err| DaemonError::new(err.code(), err.to_string()))?;
+    Ok((Some(verified), Some(spec)))
 }
 
 impl DaemonConfig {
@@ -742,7 +733,7 @@ impl DaemonConfig {
             return Err(config_error("daemon"));
         }
         let deployment_mode = parse_daemon_deployment_mode(&parsed)?;
-        let license = load_daemon_license(&parsed, &root, daemon, deployment_mode)?;
+        let (license, license_spec) = load_daemon_license(&parsed, &root, daemon, deployment_mode)?;
         let independence = DaemonIndependence::parse(&parsed)?;
         let storage_dir = resolve(&root, parsed.one("storage_dir")?)?;
         let tls = load_tls(&parsed, &root)?;
@@ -753,6 +744,7 @@ impl DaemonConfig {
             storage_dir,
             tls,
             license,
+            license_spec,
         })
     }
 }

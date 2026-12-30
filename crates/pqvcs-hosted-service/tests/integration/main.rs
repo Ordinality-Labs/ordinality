@@ -14,6 +14,7 @@ mod m8_functional_acceptance;
 mod m8_ingress;
 mod m8_ingress_nonce;
 mod m8_license;
+mod m8_license_hot_reload;
 mod m8_lifecycle;
 mod m8_local_evaluation;
 mod m8_operations;

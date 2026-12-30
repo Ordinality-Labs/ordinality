@@ -131,3 +131,46 @@ pub(crate) fn admit(
     }
     Ok(admission)
 }
+
+pub(crate) fn admit_for_run(
+    inputs: &SignedRevisionInputs,
+    domain: FixtureControlDomain,
+    base: &Path,
+    config: &Value,
+    expected_tenant_id: [u8; 16],
+) -> Result<
+    (
+        ScopedServiceAdmission,
+        Option<crate::hot_reload::LicenseReloadConfig>,
+    ),
+    String,
+> {
+    let admission = admit(inputs, domain, base, config)?;
+    let license_reload = license_reload_config(&admission, base, config, Some(expected_tenant_id));
+    Ok((admission, license_reload))
+}
+
+pub(crate) fn license_reload_config(
+    admission: &ScopedServiceAdmission,
+    base: &Path,
+    config: &Value,
+    expected_tenant_id: Option<[u8; 16]>,
+) -> Option<crate::hot_reload::LicenseReloadConfig> {
+    let shared_gate = admission.shared_license_gate()?;
+    let self_hosted_appliance =
+        config.get("deploymentMode").and_then(Value::as_str) == Some("self-hosted-single-tenant");
+    let license_cfg = config.get("license").and_then(Value::as_object)?;
+    let license_rel = license_cfg.get("file").and_then(Value::as_str)?;
+    let license_path = crate::resolve_path(base, license_rel).ok()?;
+    let issuer_key_path = license_cfg
+        .get("issuerPublicKeyFile")
+        .and_then(Value::as_str)
+        .and_then(|rel| crate::resolve_path(base, rel).ok());
+    Some(crate::hot_reload::LicenseReloadConfig::new(
+        shared_gate,
+        license_path,
+        issuer_key_path,
+        self_hosted_appliance,
+        expected_tenant_id,
+    ))
+}

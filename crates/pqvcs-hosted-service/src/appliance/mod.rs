@@ -16,6 +16,7 @@ mod iam_license;
 mod iam_license_tests;
 mod iam_types;
 mod jwks_cache;
+mod license_status_api;
 mod observability;
 mod oidc;
 mod oidc_server;
