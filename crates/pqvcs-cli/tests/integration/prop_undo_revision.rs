@@ -20,7 +20,18 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use pqvcs_cli_test_support::fixture::ord_store_snapshot;
-use pqvcs_cli_test_support::{inspect, load_change, load_view, OrdHarness, Rng};
+use pqvcs_cli_test_support::git::RepoTemplate;
+use pqvcs_cli_test_support::{inspect, load_change, load_view, shard_indices, OrdHarness, Rng};
+
+const TOTAL_CASES: u32 = 12;
+const SHARDS: usize = 4;
+
+#[derive(Clone, Copy)]
+struct CaseFlags {
+    rev1_added_extra: bool,
+    rev1_touched_beta: bool,
+    alpha_overlaps: bool,
+}
 
 fn run_stdout(ord: &OrdHarness, args: &[&str]) -> String {
     let out = ord.run_in_process(args);
@@ -38,38 +49,58 @@ fn short_hex(id: &ObjectId) -> String {
     hex::encode(id.digest()).chars().take(12).collect()
 }
 
-#[test]
-fn prop_undo_revision_preserves_independent_edits_and_matches_dry_run() {
+fn base_files() -> BTreeMap<String, Vec<String>> {
+    let mut files = BTreeMap::new();
+    for name in ["alpha.txt", "beta.txt", "gamma.txt"] {
+        let lines = vec![
+            format!("{name}-l0"),
+            format!("{name}-l1"),
+            format!("{name}-l2"),
+            format!("{name}-l3"),
+            format!("{name}-l4"),
+        ];
+        files.insert(name.to_owned(), lines);
+    }
+    files
+}
+
+fn case_flags() -> Vec<CaseFlags> {
     let mut rng = Rng::new(0x5EED_0352_u64);
+    (0..TOTAL_CASES)
+        .map(|_| CaseFlags {
+            rev1_added_extra: rng.below(2) == 1,
+            rev1_touched_beta: rng.below(2) == 1,
+            alpha_overlaps: rng.below(2) == 1,
+        })
+        .collect()
+}
 
-    for case in 0..12 {
-        let ord = OrdHarness::shared(&format!("prop-undo-rev-{case}"));
-        run_stdout(&ord, &["init", "--no-git"]);
-
-        // Seed 3 base files.
-        let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for name in ["alpha.txt", "beta.txt", "gamma.txt"] {
-            let lines = vec![
-                format!("{name}-l0"),
-                format!("{name}-l1"),
-                format!("{name}-l2"),
-                format!("{name}-l3"),
-                format!("{name}-l4"),
-            ];
+fn base_template() -> RepoTemplate {
+    RepoTemplate::cached("prop-undo-revision-base", |ord| {
+        run_stdout(ord, &["init", "--no-git"]);
+        for (name, lines) in base_files() {
             fs::write(ord.work().join(name), lines.join("\n") + "\n").unwrap();
-            files.insert(name.to_owned(), lines);
         }
-        run_stdout(&ord, &["save", "-m", "base"]);
+        run_stdout(ord, &["save", "-m", "base"]);
+    })
+}
+
+fn run_shard(shard: usize) {
+    let template = base_template();
+    let files = base_files();
+    let all_flags = case_flags();
+
+    for case in shard_indices(TOTAL_CASES, shard, SHARDS) {
+        let flags = all_flags[usize::try_from(case).unwrap()];
+        let ord = template.instantiate(&format!("prop-undo-rev-{case}"));
 
         // Revision 1 (target to undo): touches alpha.txt (line 0) and optionally adds/edits beta.txt.
         let mut rev1_files = files.clone();
         rev1_files.get_mut("alpha.txt").unwrap()[0] = format!("rev1-alpha-{case}");
-        let rev1_added_extra = rng.below(2) == 1;
-        if rev1_added_extra {
+        if flags.rev1_added_extra {
             rev1_files.insert("extra.txt".to_owned(), vec![format!("extra-{case}")]);
         }
-        let rev1_touched_beta = rng.below(2) == 1;
-        if rev1_touched_beta {
+        if flags.rev1_touched_beta {
             rev1_files.get_mut("beta.txt").unwrap()[2] = format!("rev1-beta-{case}");
         }
         for (name, lines) in &rev1_files {
@@ -92,8 +123,7 @@ fn prop_undo_revision_preserves_independent_edits_and_matches_dry_run() {
         let mut rev2_files = rev1_files.clone();
         rev2_files.get_mut("gamma.txt").unwrap()[1] = format!("rev2-gamma-{case}");
         rev2_files.insert("later.txt".to_owned(), vec![format!("later-{case}")]);
-        let alpha_overlaps = rng.below(2) == 1;
-        if alpha_overlaps {
+        if flags.alpha_overlaps {
             rev2_files.get_mut("alpha.txt").unwrap()[0] = format!("rev2-overlap-{case}");
         } else {
             rev2_files.get_mut("alpha.txt").unwrap()[4] = format!("rev2-alpha-tail-{case}");
@@ -125,10 +155,10 @@ fn prop_undo_revision_preserves_independent_edits_and_matches_dry_run() {
             format!("later-{case}\n"),
             "case {case}"
         );
-        if rev1_added_extra {
+        if flags.rev1_added_extra {
             assert!(!ord.work().join("extra.txt").exists(), "case {case}");
         }
-        if rev1_touched_beta {
+        if flags.rev1_touched_beta {
             assert_eq!(
                 fs::read_to_string(ord.work().join("beta.txt")).unwrap(),
                 files["beta.txt"].join("\n") + "\n",
@@ -137,7 +167,7 @@ fn prop_undo_revision_preserves_independent_edits_and_matches_dry_run() {
         }
 
         // Check alpha.txt: clean merge if non-overlapping, Conflict object if overlapping.
-        if alpha_overlaps {
+        if flags.alpha_overlaps {
             inspect(&ord, |repo, idx| {
                 let view = load_view(repo, idx.current_view().unwrap());
                 let change = load_change(repo, &view.working_copy);
@@ -162,4 +192,24 @@ fn prop_undo_revision_preserves_independent_edits_and_matches_dry_run() {
         });
         run_stdout(&ord, &["verify"]);
     }
+}
+
+#[test]
+fn prop_undo_revision_preserves_independent_edits_and_matches_dry_run_shard_0() {
+    run_shard(0);
+}
+
+#[test]
+fn prop_undo_revision_preserves_independent_edits_and_matches_dry_run_shard_1() {
+    run_shard(1);
+}
+
+#[test]
+fn prop_undo_revision_preserves_independent_edits_and_matches_dry_run_shard_2() {
+    run_shard(2);
+}
+
+#[test]
+fn prop_undo_revision_preserves_independent_edits_and_matches_dry_run_shard_3() {
+    run_shard(3);
 }
