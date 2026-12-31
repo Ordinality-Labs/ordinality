@@ -170,7 +170,7 @@ pub(super) fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectI
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{fs, resolve_include_path, shown_path, NameFolding};
     use pqvcs_cli_core::wc::portable::Normalization;
 
     const STRICT: NameFolding = NameFolding {
