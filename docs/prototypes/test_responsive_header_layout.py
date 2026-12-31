@@ -3,12 +3,52 @@
 
 from __future__ import annotations
 
-from playwright.sync_api import Page, sync_playwright
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+import subprocess
+
+from playwright.sync_api import Browser, Page, sync_playwright
 
 try:
     from docs.prototypes.browser_test_harness import serve_prototypes
 except ModuleNotFoundError:
     from browser_test_harness import serve_prototypes
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+LAZY_GRID_SELECTORS: dict[str, str] = {
+    "git-bridge": ".bridge-grid",
+    "offline-proofs": ".proofs-grid",
+    "rehearsal-matrix": ".rehearsal-grid",
+    "agent-guardrails": ".agent-grid",
+    "op-diff-evolog": ".opdiff-grid",
+    "key-trust-blame": ".keytrust-grid",
+    "hosted-policy-gates": ".hosted-grid",
+}
+
+WORKER_HTTP_BRIDGE_JS = """
+import http from 'node:http';
+import worker from './site/dist/worker.mjs';
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const port = server.address().port;
+    const url = `http://127.0.0.1:${port}${req.url || '/'}`;
+    const wReq = new Request(url, { method: req.method, headers: req.headers });
+    const wRes = await worker.fetch(wReq);
+    res.writeHead(wRes.status, Object.fromEntries(wRes.headers.entries()));
+    const buf = Buffer.from(await wRes.arrayBuffer());
+    res.end(buf);
+  } catch (err) {
+    res.writeHead(500);
+    res.end(String(err));
+  }
+});
+server.listen(0, '127.0.0.1', () => {
+  console.log(`PORT=${server.address().port}`);
+});
+"""
 
 ALL_VIEWS: tuple[str, ...] = (
     "working-copy",
@@ -89,6 +129,93 @@ def _assert_no_header_overlaps(page: Page, context: str) -> dict[str, object]:
     assert result["controlCount"] >= 4, f"{context}: unexpectedly few visible header controls: {result}"
     assert not result["overlaps"], f"{context}: header control overlap(s) detected: {result['overlaps']}"
     return result
+
+
+@contextmanager
+def _serve_worker_bundle() -> Iterator[int]:
+    """Build site/dist/worker.mjs and serve it over an ephemeral localhost HTTP port."""
+    subprocess.run(
+        ["node", "site/build.mjs"],
+        cwd=REPO_ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    proc = subprocess.Popen(
+        ["node", "--input-type=module", "-e", WORKER_HTTP_BRIDGE_JS],
+        cwd=REPO_ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        line = proc.stdout.readline().strip()
+        if not line.startswith("PORT="):
+            stderr_out = proc.stderr.read() if proc.stderr is not None else ""
+            raise RuntimeError(f"Worker HTTP bridge failed to start: {line!r} stderr={stderr_out!r}")
+        yield int(line.split("=", 1)[1])
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5.0)
+
+
+def _wait_for_view_ready(page: Page, view: str) -> None:
+    """Wait until the target view panel is active and all lazy CSS links have loaded."""
+    page.wait_for_function(
+        """(viewId) => {
+            const panel = document.getElementById(`view-${viewId}`);
+            if (!panel || !panel.classList.contains('is-active')) return false;
+            const links = Array.from(document.querySelectorAll('link[rel="stylesheet"]'));
+            return links.every((link) => Boolean(link.sheet));
+        }""",
+        arg=view,
+        timeout=10000,
+    )
+    page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+
+def _assert_zero_overflow_across_views(
+    browser: Browser,
+    base_url: str,
+    label_prefix: str,
+    viewports: tuple[tuple[int, int], ...],
+) -> None:
+    """Assert zero horizontal overflow and responsive grid column counts across all 11 views."""
+    for width, height in viewports:
+        page = browser.new_page(viewport={"width": width, "height": height})
+        for view in ALL_VIEWS:
+            page.goto(f"{base_url}#{view}", wait_until="networkidle")
+            _wait_for_view_ready(page, view)
+            metrics = page.evaluate(
+                """(gridSelector) => {
+                    const doc = document.documentElement;
+                    const grid = gridSelector ? document.querySelector(`.view-panel.is-active ${gridSelector}`) : null;
+                    const cols = grid ? window.getComputedStyle(grid).gridTemplateColumns.trim() : null;
+                    return {
+                        scrollWidth: doc.scrollWidth,
+                        innerWidth: window.innerWidth,
+                        overflow: doc.scrollWidth - window.innerWidth,
+                        gridColumns: cols,
+                        gridTrackCount: cols && cols !== 'none' ? cols.split(/\\s+/).length : 0,
+                    };
+                }""",
+                LAZY_GRID_SELECTORS.get(view),
+            )
+            assert metrics["scrollWidth"] <= metrics["innerWidth"] + 1, (
+                f"{label_prefix} {width}x{height} #{view}: horizontal overflow detected: {metrics}"
+            )
+            if view in LAZY_GRID_SELECTORS:
+                expected_tracks = 1 if width <= 960 else 3
+                assert metrics["gridTrackCount"] == expected_tracks, (
+                    f"{label_prefix} {width}x{height} #{view}: expected {expected_tracks} grid track(s) "
+                    f"for {LAZY_GRID_SELECTORS[view]}, got {metrics['gridColumns']!r}"
+                )
+        page.close()
 
 
 def run_suite() -> None:
@@ -351,6 +478,15 @@ def run_suite() -> None:
                 f"1440x900 #conflict-resolver: expected single-row .file-header, got {metrics_1440}"
             )
             resolver_page.close()
+
+            # 6. Standalone and Worker-bundled /workbench/ zero-overflow & lazy CSS grid collapse parity.
+            responsive_viewports = ((320, 640), (375, 812), (768, 1024), (960, 800), (961, 800))
+            _assert_zero_overflow_across_views(browser, base_url, "standalone", responsive_viewports)
+            with _serve_worker_bundle() as worker_port:
+                worker_workbench_url = f"http://127.0.0.1:{worker_port}/workbench/"
+                _assert_zero_overflow_across_views(
+                    browser, worker_workbench_url, "worker-bundle", responsive_viewports
+                )
 
             browser.close()
 
