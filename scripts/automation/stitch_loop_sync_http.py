@@ -12,6 +12,103 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from typing import Any
 
+DEFAULT_TIMEOUT_SECONDS = 30.0
+DEFAULT_MAX_RETRIES = 3
+DEFAULT_RETRY_BASE_DELAY_S = 0.5
+DEFAULT_RETRY_MAX_DELAY_S = 15.0
+RETRYABLE_HTTP_STATUSES = frozenset({429})
+PLACEHOLDER_URL_HOSTS = frozenset({"example", "example.com", "example.net", "example.org"})
+PLACEHOLDER_URL_HOST_SUFFIXES = (".example", ".example.com", ".example.net", ".example.org")
+
+
+def is_placeholder_url(
+    url: str,
+    *,
+    hosts: frozenset[str] = PLACEHOLDER_URL_HOSTS,
+    suffixes: tuple[str, ...] = PLACEHOLDER_URL_HOST_SUFFIXES,
+) -> bool:
+    from urllib.parse import urlparse
+
+    host = (urlparse(url).hostname or "").rstrip(".").lower()
+    if not host:
+        return False
+    return host in hosts or any(host.endswith(suffix) for suffix in suffixes)
+
+
+def has_live_spannercg_auth(env: Mapping[str, str]) -> bool:
+    """Return True when bearer token or full GitHub OIDC credentials are present."""
+    if env.get("SPANNERCG_ACCESS_TOKEN", "").strip() or env.get("GOOGLE_OAUTH_ACCESS_TOKEN", "").strip():
+        return True
+    return all(
+        env.get(key, "").strip()
+        for key in (
+            "GCP_WIF_PROVIDER",
+            "GCP_WIF_SERVICE_ACCOUNT",
+            "ACTIONS_ID_TOKEN_REQUEST_URL",
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+        )
+    )
+
+
+def validate_live_spannercg_env(
+    env: Mapping[str, str],
+    spannercg_url: str,
+    *,
+    hosts: frozenset[str] = PLACEHOLDER_URL_HOSTS,
+    suffixes: tuple[str, ...] = PLACEHOLDER_URL_HOST_SUFFIXES,
+    error_cls: type[Exception],
+) -> None:
+    """Validate live SpannerCG endpoint URL and authentication credentials."""
+    if not spannercg_url:
+        raise error_cls(
+            "missing SPANNERCG_API_URL for live SpannerCG status query. "
+            "Set SPANNERCG_API_URL or pass --spannercg-json <path> for offline verification."
+        )
+    if is_placeholder_url(spannercg_url, hosts=hosts, suffixes=suffixes):
+        raise error_cls(
+            f"SPANNERCG_API_URL is still set to a placeholder host ({spannercg_url}); "
+            "configure a real endpoint in Pulumi ESC (infra/pulumi/esc/ordinality-dev.yaml) "
+            "or GitHub Actions secrets/variables, or pass --spannercg-json <path> for offline verification."
+        )
+    if not has_live_spannercg_auth(env):
+        raise error_cls(
+            "missing live SpannerCG authentication credentials for SPANNERCG_API_URL: "
+            "set SPANNERCG_ACCESS_TOKEN, GOOGLE_OAUTH_ACCESS_TOKEN, or full GitHub OIDC "
+            "credentials (GCP_WIF_PROVIDER, GCP_WIF_SERVICE_ACCOUNT, "
+            "ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN), "
+            "or pass --spannercg-json <path> for offline verification."
+        )
+
+
+def validate_stitch_api_url(
+    stitch_url: str,
+    *,
+    hosts: frozenset[str] = PLACEHOLDER_URL_HOSTS,
+    suffixes: tuple[str, ...] = PLACEHOLDER_URL_HOST_SUFFIXES,
+    error_cls: type[Exception],
+) -> None:
+    """Validate that STITCH_API_URL is a non-empty, non-placeholder https:// endpoint."""
+    from urllib.parse import urlparse
+
+    cleaned = stitch_url.strip()
+    try:
+        parsed = urlparse(cleaned)
+    except ValueError:
+        parsed = None
+    if not cleaned:
+        reason = "missing STITCH_API_URL for --update publishing"
+    elif parsed is None or parsed.scheme.lower() != "https" or not parsed.hostname:
+        reason = "STITCH_API_URL must be a valid https:// URL with a hostname"
+    elif is_placeholder_url(cleaned, hosts=hosts, suffixes=suffixes):
+        reason = "STITCH_API_URL is still set to a placeholder host"
+    else:
+        return
+    raise error_cls(
+        f"{reason}; configure a verified https:// endpoint in Pulumi ESC "
+        "(infra/pulumi/esc/ordinality-dev.yaml) or GitHub Actions secrets/variables "
+        "(see infra/pulumi/README.md)."
+    )
+
 
 def is_retryable_http_status(code: int, *, retryable_statuses: frozenset[int]) -> bool:
     return code in retryable_statuses or 500 <= code < 600
@@ -253,13 +350,13 @@ def http_json_request(
     payload: bytes | None = None,
     headers: Mapping[str, str] | None = None,
     method: str = "POST",
-    timeout: float,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
     secrets: Sequence[str] | None = None,
     secrets_lock: threading.Lock | None = None,
-    max_retries: int,
-    retry_base_delay: float,
-    retry_max_delay: float,
-    retryable_statuses: frozenset[int],
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    retry_base_delay: float = DEFAULT_RETRY_BASE_DELAY_S,
+    retry_max_delay: float = DEFAULT_RETRY_MAX_DELAY_S,
+    retryable_statuses: frozenset[int] = RETRYABLE_HTTP_STATUSES,
     on_retry: Callable[[], None] | None = None,
     sleep_fn: Callable[[float], None] | None = None,
     sync_error_cls: type[RuntimeError],
@@ -406,3 +503,123 @@ def http_json_request(
     if not isinstance(parsed, dict):
         raise sync_error_cls(redact_fn(f"expected JSON object response from {url}", secret_snapshot))
     return parsed
+
+
+def exchange_github_oidc_for_gcp_token(
+    env: Mapping[str, str],
+    *,
+    timeout: float,
+    secrets: list[str],
+    secrets_lock: threading.Lock | None = None,
+    max_retries: int,
+    on_retry: Callable[[], None] | None = None,
+    http_request_fn: Callable[..., dict[str, Any]],
+    add_secret_fn: Callable[[list[str], str, threading.Lock | None], None],
+    sync_error_cls: type[RuntimeError],
+) -> str | None:
+    """Exchange GitHub Actions OIDC JWT for a short-lived GCP access token if configured."""
+    wif_provider = env.get("GCP_WIF_PROVIDER", "").strip()
+    service_account = env.get("GCP_WIF_SERVICE_ACCOUNT", "").strip()
+    req_url = env.get("ACTIONS_ID_TOKEN_REQUEST_URL", "").strip()
+    req_token = env.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "").strip()
+    if not (wif_provider and service_account and req_url and req_token):
+        return None
+
+    import json
+    from urllib.parse import quote
+
+    audience = f"https://iam.googleapis.com/{wif_provider.lstrip('/')}"
+    sep = "&" if "?" in req_url else "?"
+    oidc_resp = http_request_fn(
+        f"{req_url}{sep}audience={quote(audience, safe='')}",
+        payload=None,
+        headers={"Authorization": f"Bearer {req_token}"},
+        method="GET",
+        timeout=timeout,
+        secrets=secrets,
+        secrets_lock=secrets_lock,
+        max_retries=max_retries,
+        on_retry=on_retry,
+    )
+    subject_token = str(oidc_resp.get("value", "")).strip()
+    if not subject_token:
+        raise sync_error_cls("GitHub OIDC endpoint returned an empty token")
+    add_secret_fn(secrets, subject_token, secrets_lock)
+
+    sts_body = json.dumps(
+        {
+            "audience": f"//iam.googleapis.com/{wif_provider.lstrip('/')}",
+            "grantType": "urn:ietf:params:oauth:grant-type:token-exchange",
+            "requestedTokenType": "urn:ietf:params:oauth:token-type:access_token",
+            "scope": "https://www.googleapis.com/auth/cloud-platform",
+            "subjectTokenType": "urn:ietf:params:oauth:token-type:jwt",
+            "subjectToken": subject_token,
+        }
+    ).encode("utf-8")
+    sts_resp = http_request_fn(
+        "https://sts.googleapis.com/v1/token",
+        payload=sts_body,
+        timeout=timeout,
+        secrets=secrets,
+        secrets_lock=secrets_lock,
+        max_retries=max_retries,
+        on_retry=on_retry,
+    )
+    fed_token = str(sts_resp.get("access_token", "")).strip()
+    if not fed_token:
+        raise sync_error_cls("GCP STS token exchange returned no access_token")
+    add_secret_fn(secrets, fed_token, secrets_lock)
+
+    iam_url = (
+        f"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"
+        f"{service_account}:generateAccessToken"
+    )
+    iam_body = json.dumps(
+        {"scope": ["https://www.googleapis.com/auth/cloud-platform"]}
+    ).encode("utf-8")
+    iam_resp = http_request_fn(
+        iam_url,
+        payload=iam_body,
+        headers={"Authorization": f"Bearer {fed_token}"},
+        timeout=timeout,
+        secrets=secrets,
+        secrets_lock=secrets_lock,
+        max_retries=max_retries,
+        on_retry=on_retry,
+    )
+    access_token = str(iam_resp.get("accessToken", "")).strip()
+    if not access_token:
+        raise sync_error_cls("GCP IAM Credentials API returned no accessToken")
+    add_secret_fn(secrets, access_token, secrets_lock)
+    return access_token
+
+
+def publish_snapshot_to_stitch(
+    snapshot_bytes: bytes,
+    *,
+    api_url: str,
+    api_key: str,
+    commit_sha: str,
+    timeout: float,
+    secrets: Sequence[str],
+    secrets_lock: threading.Lock | None = None,
+    max_retries: int,
+    on_retry: Callable[[], None] | None = None,
+    http_request_fn: Callable[..., dict[str, Any]],
+) -> dict[str, Any]:
+    """Upload the validated compact snapshot payload to Stitch."""
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "X-Ordinality-Commit-Sha": commit_sha,
+    }
+    return http_request_fn(
+        api_url,
+        payload=snapshot_bytes,
+        headers=headers,
+        method="POST",
+        timeout=timeout,
+        secrets=secrets,
+        secrets_lock=secrets_lock,
+        max_retries=max_retries,
+        on_retry=on_retry,
+    )
