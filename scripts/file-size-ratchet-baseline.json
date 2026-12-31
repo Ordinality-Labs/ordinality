@@ -19,7 +19,7 @@
     "crates/pqvcs-cli-core/src/wc/state.rs": 927,
     "crates/pqvcs-cli-core/src/wc/state/records.rs": 951,
     "crates/pqvcs-cli-core/src/wc/tree.rs": 1253,
-    "crates/pqvcs-cli-core/src/windows_owner.rs": 879,
+    "crates/pqvcs-cli-core/src/windows_owner.rs": 829,
     "crates/pqvcs-cli-engine/src/commands/apply_core/binary.rs": 809,
     "crates/pqvcs-cli-engine/src/commands/apply_core/parser.rs": 926,
     "crates/pqvcs-cli-engine/src/commands/diff_core/render.rs": 945,

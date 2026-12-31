@@ -39,6 +39,7 @@ libc.workspace = true
 rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+pqvcs-platform-signers = { path = "../pqvcs-platform-signers", default-features = false }
 windows-sys.workspace = true
 
 [dev-dependencies]
