@@ -38,7 +38,7 @@ class StaticClippyScopeGraphTest(unittest.TestCase):
             self.graph, ["crates/pqvcs-cli/src/lib.rs"]
         )
         self.assertFalse(cli_plan.fail_closed)
-        self.assertEqual(cli_plan.packages, ("pqvcs-cli", "pqvcs-cli-test-support"))
+        self.assertEqual(cli_plan.packages, ("pqvcs-cli", "pqvcs-cli-assets", "pqvcs-cli-test-support"))
         self.assertFalse(cli_plan.no_default_clippy)
         self.assertFalse(cli_plan.sign_https_clippy)
         self.assertFalse(cli_plan.firewall_provenance_clippy)
@@ -57,6 +57,7 @@ class StaticClippyScopeGraphTest(unittest.TestCase):
             (
                 "pqvcs-cli",
                 "pqvcs-cli-agent",
+                "pqvcs-cli-assets",
                 "pqvcs-cli-git",
                 "pqvcs-cli-inspect",
                 "pqvcs-cli-mutate",
@@ -130,7 +131,7 @@ class StaticClippyScopeGraphTest(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         parsed = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
-        self.assertEqual(parsed["static_clippy_packages"], "pqvcs-cli,pqvcs-cli-test-support")
+        self.assertEqual(parsed["static_clippy_packages"], "pqvcs-cli,pqvcs-cli-assets,pqvcs-cli-test-support")
         self.assertEqual(parsed["no_default_clippy"], "false")
         self.assertEqual(parsed["sign_https_clippy"], "false")
         self.assertEqual(parsed["firewall_provenance_clippy"], "false")
@@ -161,7 +162,7 @@ class CiScopeStaticClippyIntegrationTest(CiScopeTestBase):
             mode="check",
             include_metadata=True,
         )
-        self.assertEqual(pr_out["static_clippy_packages"], "pqvcs-cli,pqvcs-cli-test-support")
+        self.assertEqual(pr_out["static_clippy_packages"], "pqvcs-cli,pqvcs-cli-assets,pqvcs-cli-test-support")
         self.assertEqual(pr_out["no_default_clippy"], "false")
         self.assertEqual(pr_out["sign_https_clippy"], "false")
         self.assertEqual(pr_out["firewall_provenance_clippy"], "false")
