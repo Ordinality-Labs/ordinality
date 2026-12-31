@@ -39,8 +39,8 @@
         "path": "Cargo.toml",
         "role": "shared-manifest",
         "required": true,
-        "bytes": 17851,
-        "sha384": "sha384:d40f6977d8e0da4fc1c446a16f8838cc9dec954fbb561e1f7c4265ea50267ab1ad01c037e55dc7a3eeb072e7a5b17f0f",
+        "bytes": 17994,
+        "sha384": "sha384:be1218f221e5e5d7dd3b43d68156943a1d95f727757c981b08d3ddc227ad7593125ba8c9ffbe7270e6564a8f5331b817",
         "notes": "workspace dependency pins, feature requests and workspace membership"
       },
       {
@@ -48,8 +48,8 @@
         "path": "Cargo.lock",
         "role": "lockfile",
         "required": true,
-        "bytes": 58625,
-        "sha384": "sha384:15c2afbda14579eeba8eeb5b419fc35e1bdad88edd9ec79843bc558a2d2de54ea7b70a1b8184f838b4d2e223ee55a9a1",
+        "bytes": 58895,
+        "sha384": "sha384:c2688a10d8cea4e8b397bf78fe4f336ac7cb7b86f8fcae36b156f9cd98558a5cf55eff916ad4f8291f3c2b83fcc17656",
         "notes": "locked dependency resolution; any mutation requires integrator review"
       },
       {
@@ -58,7 +58,7 @@
         "role": "security-policy",
         "required": true,
         "bytes": 5181,
-        "sha384": "sha384:4360466068444b5defaef966ad0005f670dd30c9b720f8ef9bfbc9e6c91e7f97b0a7cfa1dfb0ba85ee3ec41025508fbe",
+        "sha384": "sha384:e957a1a7ec47469ff1f8809d179f3162d38ae97f0f345731e7c8c289868728b08a042a8f3d2b5559c8d8c3cf6952a254",
         "notes": "cargo-deny license, source, advisory and secondary-crypto policy"
       },
       {
@@ -66,8 +66,8 @@
         "path": "supply-chain/approved-graph.toml",
         "role": "approved-graph",
         "required": true,
-        "bytes": 50804,
-        "sha384": "sha384:88b53392e6c5efa329a93c1a7c3ab1a3a0819c313e0b788fe76d58f528f13fa59e927d9430932679c3378a7a5ff3af05",
+        "bytes": 50937,
+        "sha384": "sha384:542af11af6e7ee8076fa664c32890c6a62a13a22c8cae5d95d3b8ae05aed187cc5c5513ab17763a1459c1faa577aff33",
         "notes": "approved package/version/checksum/license/feature universe"
       },
       {
@@ -269,8 +269,8 @@
         "path": "crates/pqvcs-hosted-service/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 2020,
-        "sha384": "sha384:3e0874c6c7be6b94d22d80e36f29bc38e4dc4a20544ce0e54d1478ccb915f4957150c3cd390aaa1fc84ca7d63177ca5c",
+        "bytes": 2129,
+        "sha384": "sha384:40e09b9657f71939fcc351afa759712745db14038c1e7af78f49e9f68d08ba055fead82bafa72de9855d5a46171d2f1b",
         "notes": "integrator-owned manifest for pqvcs-hosted-service"
       },
       {
@@ -386,8 +386,8 @@
         "path": "crates/pqvcs-server-admission/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 790,
-        "sha384": "sha384:7059583d221d4d55f8983f30d52fd4485805f3e7a6acd84b57cf95e4ae1d6150c40fe1e5b0f22d1349eb98122d4a4184",
+        "bytes": 844,
+        "sha384": "sha384:d24cc34d5947e6c873a258ece041e6b8114caf1715b7fc5b0274c6f7449b268fa64468f368f8241380505df99ced65c6",
         "notes": "integrator-owned manifest for pqvcs-server-admission"
       },
       {
@@ -416,6 +416,15 @@
         "bytes": 396,
         "sha384": "sha384:5aa2a2537e369040cf7d3eb20a6c1f1ff118879b2d8343426bd95a8926fec59f7aeb8fbb5b0445fd46b017e8f935ddc5",
         "notes": "integrator-owned manifest for pqvcs-server-foundation"
+      },
+      {
+        "id": "manifest/pqvcs-server-foundation-test-support",
+        "path": "crates/pqvcs-server-foundation-test-support/Cargo.toml",
+        "role": "workspace-member-manifest",
+        "required": true,
+        "bytes": 432,
+        "sha384": "sha384:377fd828256e0279b0169f505a781c019f4ed3b8146d0bb3326c2fededcca518d4e7ce5ebfe26e88701f9743035d0c86",
+        "notes": "integrator-owned manifest for pqvcs-server-foundation-test-support"
       },
       {
         "id": "manifest/pqvcs-server-governance",
@@ -500,8 +509,8 @@
       {
         "id": "manifest/pqvcs-server-proofs-aux",
         "path": "crates/pqvcs-server-proofs-aux/Cargo.toml",
-        "bytes": 833,
-        "sha384": "sha384:7adc19046d50a993f9ebe986814462c0613d183b5340ba3349961bb089f3d62864ef727e765c1c9c7455ffb7a64bd85a",
+        "bytes": 887,
+        "sha384": "sha384:272d871f7648de84a9b8e9af55ec365c309e993a143d915782d0a69354bbbfbcd6868865063f2d348f2c30e4e532fa05",
         "notes": "integrator-owned manifest for pqvcs-server-proofs-aux"
       },
       {
@@ -528,8 +537,8 @@
       {
         "id": "manifest/pqvcs-server-proofs-witness",
         "path": "crates/pqvcs-server-proofs-witness/Cargo.toml",
-        "bytes": 997,
-        "sha384": "sha384:8f14e6b415bd22aee96df2b78beb653d6729ef4aca7941ab9412c7bc3e61d3b33581c99d9035c3d305ff1d36ce9ef3d7",
+        "bytes": 1051,
+        "sha384": "sha384:d4390ed8b955acf44371029ff3e8231173456dda605566ea1c69eec7b5d4340da1133a78fddec45bbdc11b8effc73570",
         "notes": "integrator-owned manifest for pqvcs-server-proofs-witness"
       },
       {
@@ -682,30 +691,30 @@
         "MIT",
         "Unicode-3.0"
       ],
-      "packageCount": 253,
+      "packageCount": 254,
       "pin": {
         "path": "supply-chain/approved-graph.toml",
-        "bytes": 50804,
-        "sha384": "sha384:88b53392e6c5efa329a93c1a7c3ab1a3a0819c313e0b788fe76d58f528f13fa59e927d9430932679c3378a7a5ff3af05"
+        "bytes": 50937,
+        "sha384": "sha384:542af11af6e7ee8076fa664c32890c6a62a13a22c8cae5d95d3b8ae05aed187cc5c5513ab17763a1459c1faa577aff33"
       }
     },
     "lockfile": {
       "path": "Cargo.lock",
       "formatVersion": 4,
-      "packageCount": 253,
+      "packageCount": 254,
       "registryPackageCount": 186,
       "pin": {
         "path": "Cargo.lock",
-        "bytes": 58625,
-        "sha384": "sha384:15c2afbda14579eeba8eeb5b419fc35e1bdad88edd9ec79843bc558a2d2de54ea7b70a1b8184f838b4d2e223ee55a9a1"
+        "bytes": 58895,
+        "sha384": "sha384:c2688a10d8cea4e8b397bf78fe4f336ac7cb7b86f8fcae36b156f9cd98558a5cf55eff916ad4f8291f3c2b83fcc17656"
       }
     },
     "workspaceManifest": {
       "path": "Cargo.toml",
       "pin": {
         "path": "Cargo.toml",
-        "bytes": 17851,
-        "sha384": "sha384:d40f6977d8e0da4fc1c446a16f8838cc9dec954fbb561e1f7c4265ea50267ab1ad01c037e55dc7a3eeb072e7a5b17f0f"
+        "bytes": 17994,
+        "sha384": "sha384:be1218f221e5e5d7dd3b43d68156943a1d95f727757c981b08d3ddc227ad7593125ba8c9ffbe7270e6564a8f5331b817"
       }
     },
     "denyPolicy": {
@@ -713,7 +722,7 @@
       "pin": {
         "path": "deny.toml",
         "bytes": 5181,
-        "sha384": "sha384:4360466068444b5defaef966ad0005f670dd30c9b720f8ef9bfbc9e6c91e7f97b0a7cfa1dfb0ba85ee3ec41025508fbe"
+        "sha384": "sha384:e957a1a7ec47469ff1f8809d179f3162d38ae97f0f345731e7c8c289868728b08a042a8f3d2b5559c8d8c3cf6952a254"
       }
     },
     "cryptoProviders": [
@@ -1227,15 +1236,15 @@
       "definitionPins": [
         {
           "path": "crates/pqvcs-server-foundation/src/storage.rs",
-          "bytes": 22751,
-          "sha384": "sha384:c3f7e4254b33839daf9366ec881393bbc0fd0a36d351c7505d7d60792abeac7278e0b7fb05af53f6bc93e03fca3bc68c"
+          "bytes": 23471,
+          "sha384": "sha384:85d93df51c233ed124bdbe0294d0430416bbc9c3064d343d1cf090350cb2e4adf8c8e899bfc7a22485d3934df0c1782f"
         }
       ],
       "implementationPins": [
         {
           "path": "crates/pqvcs-hosted-store/src/lib.rs",
-          "bytes": 72640,
-          "sha384": "sha384:fe173d6a15ce4ff217ac396fc3ba07a28dfccb0a7c4efd30b21b65ebe5332acaf4b3b823e157933bc9c0959e6ee0950a"
+          "bytes": 71099,
+          "sha384": "sha384:01d8bb3927491f93ef7a11e00d08a9b32a5b9dce1135e371bb31238f800f309ef6f49d12228d8b4d3753980cb530655b"
         }
       ],
       "absentSymbols": []
@@ -1264,15 +1273,15 @@
       "definitionPins": [
         {
           "path": "crates/pqvcs-server-foundation/src/storage.rs",
-          "bytes": 22751,
-          "sha384": "sha384:c3f7e4254b33839daf9366ec881393bbc0fd0a36d351c7505d7d60792abeac7278e0b7fb05af53f6bc93e03fca3bc68c"
+          "bytes": 23471,
+          "sha384": "sha384:85d93df51c233ed124bdbe0294d0430416bbc9c3064d343d1cf090350cb2e4adf8c8e899bfc7a22485d3934df0c1782f"
         }
       ],
       "implementationPins": [
         {
           "path": "crates/pqvcs-hosted-store/src/lib.rs",
-          "bytes": 72640,
-          "sha384": "sha384:fe173d6a15ce4ff217ac396fc3ba07a28dfccb0a7c4efd30b21b65ebe5332acaf4b3b823e157933bc9c0959e6ee0950a"
+          "bytes": 71099,
+          "sha384": "sha384:01d8bb3927491f93ef7a11e00d08a9b32a5b9dce1135e371bb31238f800f309ef6f49d12228d8b4d3753980cb530655b"
         }
       ],
       "absentSymbols": []
@@ -1303,15 +1312,15 @@
       "definitionPins": [
         {
           "path": "crates/pqvcs-hosted-store/src/lib.rs",
-          "bytes": 72640,
-          "sha384": "sha384:fe173d6a15ce4ff217ac396fc3ba07a28dfccb0a7c4efd30b21b65ebe5332acaf4b3b823e157933bc9c0959e6ee0950a"
+          "bytes": 71099,
+          "sha384": "sha384:01d8bb3927491f93ef7a11e00d08a9b32a5b9dce1135e371bb31238f800f309ef6f49d12228d8b4d3753980cb530655b"
         }
       ],
       "implementationPins": [
         {
           "path": "crates/pqvcs-hosted-store/src/lib.rs",
-          "bytes": 72640,
-          "sha384": "sha384:fe173d6a15ce4ff217ac396fc3ba07a28dfccb0a7c4efd30b21b65ebe5332acaf4b3b823e157933bc9c0959e6ee0950a"
+          "bytes": 71099,
+          "sha384": "sha384:01d8bb3927491f93ef7a11e00d08a9b32a5b9dce1135e371bb31238f800f309ef6f49d12228d8b4d3753980cb530655b"
         }
       ],
       "absentSymbols": []
