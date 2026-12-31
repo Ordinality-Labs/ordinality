@@ -497,6 +497,25 @@ class SiteAuditTests(unittest.TestCase):
         )
         return site_copy
 
+    def test_build_and_worker_passes_without_git_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertEqual(errors, [])
+
+    def test_rejects_legacy_no_referrer_header(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            handler = site_copy / "handler.mjs"
+            handler.write_text(
+                handler.read_text(encoding="utf-8").replace(
+                    "strict-origin-when-cross-origin", "no-referrer"
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(any("Referrer-Policy" in e for e in errors), errors)
+
     def test_rejects_packaged_html_route_missing_from_sitemap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy = self._copy_site_with_prototypes(tmp)
@@ -1076,7 +1095,9 @@ class SiteAuditTests(unittest.TestCase):
                 shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / name, proto_dst / name)
             build_mjs = site_copy / "build.mjs"
             build_mjs.write_text(
-                build_mjs.read_text(encoding="utf-8").replace(", '/workbench/'", ""),
+                build_mjs.read_text(encoding="utf-8").replace(
+                    "  ['/workbench/', workbenchSourcePaths]", ""
+                ),
                 encoding="utf-8",
             )
             errors = site_audit.audit_build_and_worker(site_copy)

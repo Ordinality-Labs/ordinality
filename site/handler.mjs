@@ -43,7 +43,7 @@ export function createHandler(manifest) {
       const { protocol, hostname, pathname, search } = new URL(request.url);
       const headers = new Headers({
         'X-Content-Type-Options': 'nosniff',
-        'Referrer-Policy': 'no-referrer'
+        'Referrer-Policy': 'strict-origin-when-cross-origin'
       });
       if (protocol === 'https:') {
         headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
