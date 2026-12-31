@@ -1,6 +1,7 @@
 use super::{
     decode_run_metadata, encode_run_metadata, RunMetadata, MAX_METADATA_FILE_BYTES,
     METADATA_MAGIC_V1, METADATA_MAGIC_V2, METADATA_MAGIC_V3, METADATA_MAGIC_V4, METADATA_MAGIC_V5,
+    METADATA_MAGIC_V6,
 };
 
 #[test]
@@ -9,11 +10,7 @@ fn round_trip_v1_v2_v3_v4_v5_and_workspace_name() {
         description: Some("v1".to_owned()),
         command: Some(vec!["echo".to_owned()]),
         exit_code: Some(0),
-        timed_out: false,
-        timeout_ms: None,
-        workspace_name: None,
-        discarded: false,
-        ephemeral_workspace: false,
+        ..RunMetadata::default()
     };
     let enc_v1 = encode_run_metadata(&v1);
     assert!(enc_v1.starts_with(METADATA_MAGIC_V1));
@@ -25,9 +22,7 @@ fn round_trip_v1_v2_v3_v4_v5_and_workspace_name() {
         exit_code: Some(143),
         timed_out: true,
         timeout_ms: Some(2_000),
-        workspace_name: None,
-        discarded: false,
-        ephemeral_workspace: false,
+        ..RunMetadata::default()
     };
     let enc_v2 = encode_run_metadata(&v2);
     assert!(enc_v2.starts_with(METADATA_MAGIC_V2));
@@ -37,11 +32,8 @@ fn round_trip_v1_v2_v3_v4_v5_and_workspace_name() {
         description: Some("v3".to_owned()),
         command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
         exit_code: Some(0),
-        timed_out: false,
-        timeout_ms: None,
         workspace_name: Some("worker-a".to_owned()),
-        discarded: false,
-        ephemeral_workspace: false,
+        ..RunMetadata::default()
     };
     let enc_v3 = encode_run_metadata(&v3);
     assert!(enc_v3.starts_with(METADATA_MAGIC_V3));
@@ -51,11 +43,9 @@ fn round_trip_v1_v2_v3_v4_v5_and_workspace_name() {
         description: Some("v4".to_owned()),
         command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
         exit_code: Some(0),
-        timed_out: false,
-        timeout_ms: None,
         workspace_name: Some("worker-b".to_owned()),
         discarded: true,
-        ephemeral_workspace: false,
+        ..RunMetadata::default()
     };
     let enc_v4 = encode_run_metadata(&v4);
     assert!(enc_v4.starts_with(METADATA_MAGIC_V4));
@@ -67,11 +57,9 @@ fn round_trip_v1_v2_v3_v4_v5_and_workspace_name() {
         description: Some("v5".to_owned()),
         command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
         exit_code: Some(0),
-        timed_out: false,
-        timeout_ms: None,
         workspace_name: Some("agent-deadbeef".to_owned()),
-        discarded: false,
         ephemeral_workspace: true,
+        ..RunMetadata::default()
     };
     let enc_v5 = encode_run_metadata(&v5);
     assert!(enc_v5.starts_with(METADATA_MAGIC_V5));
@@ -80,6 +68,21 @@ fn round_trip_v1_v2_v3_v4_v5_and_workspace_name() {
     let mut invalid_v5 = enc_v5.clone();
     *invalid_v5.last_mut().unwrap() = 2;
     assert_eq!(decode_run_metadata(&invalid_v5), None);
+
+    let v6 = RunMetadata {
+        description: Some("v6".to_owned()),
+        command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
+        exit_code: Some(0),
+        workspace_name: Some("agent-deadbeef".to_owned()),
+        ephemeral_workspace: true,
+        max_files: Some(20),
+        max_lines: Some(500),
+        max_bytes: Some(65_536),
+        ..RunMetadata::default()
+    };
+    let enc_v6 = encode_run_metadata(&v6);
+    assert!(enc_v6.starts_with(METADATA_MAGIC_V6));
+    assert_eq!(decode_run_metadata(&enc_v6), Some(v6));
 }
 
 #[test]
@@ -89,11 +92,8 @@ fn encode_v3_and_v5_bound_oversized_args_and_preserve_trailing_fields() {
         description: Some("big cmd".to_owned()),
         command: Some(vec!["sh".to_owned(), "-c".to_owned(), huge.clone()]),
         exit_code: Some(2),
-        timed_out: false,
-        timeout_ms: None,
         workspace_name: Some("linked-ws".to_owned()),
-        discarded: false,
-        ephemeral_workspace: false,
+        ..RunMetadata::default()
     };
     let encoded = encode_run_metadata(&meta);
     assert!(encoded.starts_with(METADATA_MAGIC_V3));
@@ -107,11 +107,10 @@ fn encode_v3_and_v5_bound_oversized_args_and_preserve_trailing_fields() {
         description: Some("big v5 cmd".to_owned()),
         command: Some(vec!["sh".to_owned(), "-c".to_owned(), huge]),
         exit_code: Some(7),
-        timed_out: false,
-        timeout_ms: None,
         workspace_name: Some("agent-12345678".to_owned()),
         discarded: true,
         ephemeral_workspace: true,
+        ..RunMetadata::default()
     };
     let encoded_v5 = encode_run_metadata(&meta_v5);
     assert!(encoded_v5.starts_with(METADATA_MAGIC_V5));
