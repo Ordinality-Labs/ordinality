@@ -31,6 +31,7 @@ mod cli_integrate;
 mod cli_interactive_workflows;
 mod cli_op_restore_log;
 mod cli_pr;
+mod cli_pr_checkout;
 mod cli_pr_daily_workflows;
 mod cli_pr_doctor_progress;
 mod cli_pr_lifecycle;
