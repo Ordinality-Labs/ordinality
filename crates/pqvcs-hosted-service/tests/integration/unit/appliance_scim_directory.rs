@@ -11,15 +11,16 @@ use pqvcs_hosted_service::appliance::{
 use serde_json::{json, Value};
 
 use super::appliance::{random_bytes, tls13_http_request};
+use super::appliance_scim_directory_perf::{synth_cred, synth_user};
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
 }
 
-fn verify_audit_chain(path: &Path) -> Vec<Value> {
+pub(super) fn verify_audit_chain(path: &Path) -> Vec<Value> {
     let text = fs::read_to_string(path).expect("read audit jsonl");
     let records: Vec<Value> = text
         .lines()
@@ -40,7 +41,7 @@ fn verify_audit_chain(path: &Path) -> Vec<Value> {
     records
 }
 
-fn scim_req(
+pub(super) fn scim_req(
     addr: SocketAddr,
     ca_der: &[u8],
     method: &str,
@@ -587,5 +588,197 @@ fn legacy_iam_state_without_scim_or_saml_fields_loads_cleanly() {
     assert!(loaded.scim_groups.is_empty());
     assert!(loaded.saml.is_none());
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scim_v2_indexed_user_collection_matches_identity_rules_and_ambiguity() {
+    let dir = std::env::temp_dir().join(format!(
+        "pqvcs-scim-index-parity-{}",
+        hex::encode(random_bytes::<8>())
+    ));
+    let out = bootstrap_appliance(&BootstrapOptions {
+        output_dir: dir.clone(),
+        skip_db: true,
+        local_evaluation_pilot: true,
+        ..BootstrapOptions::default()
+    })
+    .expect("bootstrap");
+
+    let (now, future) = (now_ms(), now_ms() + 3_600_000);
+    let state_path = dir.join("iam-state.json");
+    let mut val: Value =
+        serde_json::from_slice(&fs::read(&state_path).expect("read")).expect("json");
+    let obj = val.as_object_mut().expect("object");
+    obj.insert(
+        "scim_users".to_owned(),
+        json!([
+            synth_user(
+                "Usr-Exact-1",
+                Some("Ext-Exact-1"),
+                "Alice.User@Example.COM",
+                Some("Alice.Mail@Example.COM"),
+                now
+            ),
+            synth_user(
+                "usr-shared-a",
+                None,
+                "shared-a@example.com",
+                Some("shared@example.com"),
+                now
+            ),
+            synth_user(
+                "usr-shared-b",
+                None,
+                "shared-b@example.com",
+                Some("shared@example.com"),
+                now
+            ),
+        ]),
+    );
+    obj.insert(
+        "issued_credentials".to_owned(),
+        json!([
+            // Matched by exact id, exact external_id, or case-insensitive user_name/email.
+            synth_cred("Usr-Exact-1", None, 1, future, false, now),
+            synth_cred("Ext-Exact-1", None, 2, future, false, now),
+            synth_cred("alice.user@example.com", None, 3, future, false, now),
+            synth_cred("alice.mail@example.com", None, 4, future, false, now),
+            synth_cred(
+                "sub-via-uname",
+                Some("ALICE.USER@example.com"),
+                5,
+                future,
+                false,
+                now
+            ),
+            synth_cred(
+                "sub-via-email",
+                Some("alice.mail@EXAMPLE.com"),
+                6,
+                future,
+                false,
+                now
+            ),
+            // Unmatched: wrong case for id/external_id, email==id, or standalone legacy creds.
+            synth_cred("usr-exact-1", None, 7, future, false, now),
+            synth_cred("ext-exact-1", None, 8, future, false, now),
+            synth_cred(
+                "legacy-email-eq-id",
+                Some("Usr-Exact-1"),
+                9,
+                future,
+                false,
+                now
+            ),
+            synth_cred(
+                "legacy-active",
+                Some("legacy@example.com"),
+                10,
+                future,
+                false,
+                now
+            ),
+            synth_cred("legacy-revoked", None, 11, future, true, now),
+        ]),
+    );
+    fs::write(&state_path, serde_json::to_vec(&val).expect("ser")).expect("write");
+
+    let auth = AdminAuthConfig::default()
+        .with_scim_token("okta-scim", "tok")
+        .expect("tok");
+    let server = OidcExchangeServer::bind(dir.clone(), SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind")
+        .with_admin_auth(auth)
+        .spawn()
+        .expect("spawn");
+    let ca_der = fs::read(&out.ca_cert_der).expect("ca.der");
+
+    let (st, list) = scim_req(
+        server.addr(),
+        &ca_der,
+        "GET",
+        "/scim/v2/Users?count=100",
+        "tok",
+        None,
+    );
+    assert_eq!(st, 200);
+    assert_eq!(list["totalResults"], json!(8));
+    let mut ids: Vec<&str> = list["Resources"]
+        .as_array()
+        .expect("arr")
+        .iter()
+        .map(|r| r["id"].as_str().expect("id"))
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        vec![
+            "Usr-Exact-1",
+            "ext-exact-1",
+            "legacy-active",
+            "legacy-email-eq-id",
+            "legacy-revoked",
+            "usr-exact-1",
+            "usr-shared-a",
+            "usr-shared-b"
+        ]
+    );
+
+    // Exact ID fast-path, 409 ambiguity on shared email, and legacy credential fallback.
+    let user_path = |id: &str| format!("/scim/v2/Users/{id}");
+    let (st_e, exact) = scim_req(
+        server.addr(),
+        &ca_der,
+        "GET",
+        &user_path("Usr-Exact-1"),
+        "tok",
+        None,
+    );
+    assert_eq!(
+        (st_e, exact["userName"].as_str()),
+        (200, Some("Alice.User@Example.COM"))
+    );
+    let (st_s, shared) = scim_req(
+        server.addr(),
+        &ca_der,
+        "GET",
+        &user_path("usr-shared-a"),
+        "tok",
+        None,
+    );
+    assert_eq!((st_s, shared["id"].as_str()), (200, Some("usr-shared-a")));
+    let (st_a, _) = scim_req(
+        server.addr(),
+        &ca_der,
+        "GET",
+        &user_path("shared%40example.com"),
+        "tok",
+        None,
+    );
+    assert_eq!(st_a, 409);
+    let (st_la, la) = scim_req(
+        server.addr(),
+        &ca_der,
+        "GET",
+        &user_path("legacy-active"),
+        "tok",
+        None,
+    );
+    assert_eq!((st_la, la["active"].as_bool()), (200, Some(true)));
+    let (st_lr, lr) = scim_req(
+        server.addr(),
+        &ca_der,
+        "GET",
+        &user_path("legacy-revoked"),
+        "tok",
+        None,
+    );
+    assert_eq!((st_lr, lr["active"].as_bool()), (200, Some(false)));
+
+    let events = verify_audit_chain(&dir.join("data/audit/events.jsonl"));
+    assert!(events.iter().any(|e| e["action"] == "scim-user-list"));
+    assert!(events.iter().any(|e| e["action"] == "scim-user-get"));
+    server.shutdown();
     let _ = fs::remove_dir_all(&dir);
 }

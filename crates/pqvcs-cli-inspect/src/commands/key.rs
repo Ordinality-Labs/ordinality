@@ -21,6 +21,8 @@ use pqvcs_keystore::{device_entry_name, KeyStore, RotatedKey};
 mod manifest;
 mod manifest_format;
 
+pub use manifest::{KeyExportManifestArgs, KeyImportArgs};
+
 use super::log::{device_algorithm, device_key, prefix, HEX_PREFIX};
 use super::RunContext;
 use crate::display::escape;
@@ -70,48 +72,6 @@ pub struct KeyExportArgs {
     /// Write the public key file to <PATH> instead of standard output.
     #[arg(short = 'o', long = "output", value_name = "PATH")]
     pub output: Option<PathBuf>,
-}
-
-/// Arguments of `ord key export-manifest`.
-#[derive(Debug, Args)]
-pub struct KeyExportManifestArgs {
-    /// Export this repository signer Key_ID (or unique hex prefix) instead of the active device key.
-    #[arg(value_name = "KEY_ID")]
-    pub key_id: Option<String>,
-    /// Export all repository signers (and the active device key if present).
-    #[arg(long, conflicts_with = "key_id")]
-    pub all: bool,
-    /// Human-readable label for the exported signer entry.
-    #[arg(
-        long,
-        value_name = "NAME",
-        allow_hyphen_values = true,
-        conflicts_with = "all"
-    )]
-    pub label: Option<String>,
-    /// Write or update the manifest file at <PATH> instead of standard output.
-    #[arg(short = 'o', long = "output", value_name = "PATH")]
-    pub output: Option<PathBuf>,
-    /// Omit inline pqvcs/publickey/v1 bytes from the exported manifest entries.
-    #[arg(long = "no-public-key")]
-    pub no_public_key: bool,
-}
-
-/// Arguments of `ord key import`.
-#[derive(Debug, Args)]
-pub struct KeyImportArgs {
-    /// Path to a plain-text team signer manifest file.
-    #[arg(value_name = "MANIFEST")]
-    pub path: PathBuf,
-    /// Apply trust entries to the repository-local store instead of the user-global store.
-    #[arg(long)]
-    pub local: bool,
-    /// Preview planned trust and signer changes without modifying the trust store or `.ord/signers/`.
-    #[arg(short = 'n', long)]
-    pub dry_run: bool,
-    /// Apply manifest changes without interactive confirmation.
-    #[arg(long)]
-    pub yes: bool,
 }
 
 /// Arguments of `ord key rotate`.

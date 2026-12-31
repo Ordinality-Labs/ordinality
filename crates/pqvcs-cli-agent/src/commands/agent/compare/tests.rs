@@ -7,11 +7,9 @@ fn metadata_v4_round_trips_discarded_and_workspace() {
         description: Some("attempt B".to_owned()),
         command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
         exit_code: Some(0),
-        timed_out: false,
-        timeout_ms: None,
         workspace_name: Some("agent-b".to_owned()),
         discarded: true,
-        ephemeral_workspace: false,
+        ..RunMetadata::default()
     };
     let encoded = encode_run_metadata(&meta);
     assert!(encoded.starts_with(b"ord/run-meta/v4\0"));
