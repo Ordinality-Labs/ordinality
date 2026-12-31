@@ -287,7 +287,7 @@ An unmaterialized path is still in history. It could not be written on this disk
 
 Pass `--json` to emit the `ordinality.cli.v1` JSON envelope with `"command":"status"`. The `data` object contains `working_copy`, `working_copy_prefix`, `parent`, `parent_prefix`, `changes`, `conflicts`, `unmaterialized_paths`, `pending_paths`, `too_large`, `rescues`, `portability_warnings`, `git` (`null` in standalone repositories, or an object with `status` `"active"`, `"unavailable"`, or `"ownership_refused"`), `bisect` (`null`, or an active bisect session object with `state` `"isolated"`, `"in_progress"`, or `"ambiguous"`, `original_revision`, `original_revision_prefix`, `current`, `current_prefix`, `culprit`, `culprit_prefix`, `bad`, `bad_prefix`, `good_count`, `skipped_count`, and `steps_count`), `rebase` (`null`, or an active paused-rebase object with `state`, `current_head`, `current_head_prefix`, `original_view`, `original_view_prefix`, `remaining_steps`, `continue_command`, and `abort_command`), and `warnings`.
 
-### `ord context [--max-bytes <bytes>] [--log-limit <n>] [--section <section>] [--profile <name>] [--json]`
+### `ord context [--max-bytes <bytes>] [--log-limit <n>] [--section <section>] [--profile <name>] [--path <path>]... [--json]`
 
 Emits a single read-only, budget-capped repository orientation packet under a shared read lock. `ord context` never takes a working-copy snapshot, never writes to `.ord/` or `.git/`, never touches signing keys, and never reads or exposes `ORD_AGENT_KEY`.
 
@@ -297,8 +297,8 @@ Sections included by default:
 - `diffstat`: per-file line insertions/deletions and summary counts against `@-` (without unified patch hunks).
 - `branches`: active branch/HEAD state, linear stack summary, and tracked branch list with upstream status.
 - `log`: recent revision summaries starting from `@` (capped by `--log-limit`, default `10`).
-- `agent`: active `ord agent` run identity (from `ORD_AGENT_RUN`, if set) and resolved guardrail policy (`--profile` selects a named `agent.profile.<name>.*` profile).
-- `workspaces`: sibling workspaces sharing the same `.ord` store and any active agent runs per workspace.
+- `agent`: active `ord agent` run identity (from `ORD_AGENT_RUN`, if set), resolved guardrail policy (`--profile` selects a named `agent.profile.<name>.*` profile), bounded `dead_runs` (open runs without held active locks), and bounded `recent_runs` (recent ended or closed runs).
+- `workspaces`: sibling workspaces sharing the same `.ord` store, active agent runs per workspace, and working-copy staleness.
 
 Flags:
 
@@ -306,6 +306,7 @@ Flags:
 - `--log-limit <n>`: maximum number of recent revisions to include in `log` (default `10`).
 - `--section <section>`: restrict output to specific sections (`status`, `diffstat`, `branches`, `log`, `agent`, `workspaces`; repeatable or comma-separated).
 - `--profile <name>`: resolve agent guardrails with the named `agent.profile.<name>.*` profile active.
+- `--path <path>`: limit `status` and `diffstat` to matching file or directory paths (repeatable).
 - `--json`: emit the `ordinality.cli.v1` JSON envelope with `"command":"context"`.
 
 ### `ord diff [-r <rev> | --from <rev> --to <rev>] [-U <n>] [--stat] [--word-diff] [-M] [-c] [--tool <tool>] [--json] [<path>...]`
@@ -1223,7 +1224,7 @@ Deprecated hidden compatibility shim that forwards to `ord pr view` (emitting a 
 
 Binary-searches revision history across linear and merge-containing DAGs to isolate the first bad revision without recording operations in `.ord/oplog`, writing to `.ord/objects`, or touching `.git/BISECT_LOG`.
 
-- `ord bisect start [--bad <rev>] --good <rev>... [--no-checkout] [--json]`: starts a local bisect session in `.ord/bisect-state.json` (`pqvcs/bisect-state/v1`). Requires a clean working copy with no unresolved conflicts. Resolves all revision arguments through the standard revset resolver (including `@`, branches, `Change_ID` / `Revision` prefixes, parent offsets, `run:<prefix>`, and `run:<prefix>:before`).
+- `ord bisect start [--bad <rev>] --good <rev>... [--no-checkout] [--json] [-- <path>...]`: starts a local bisect session in `.ord/bisect-state.json` (`pqvcs/bisect-state/v1`). Requires a clean working copy with no unresolved conflicts. Resolves all revision arguments through the standard revset resolver (including `@`, branches, `Change_ID` / `Revision` prefixes, parent offsets, `run:<prefix>`, and `run:<prefix>:before`). When one or more trailing `<path>...` filters are provided after `--`, candidate planning prunes revisions that do not modify any listed file or directory relative to their parents.
 - `ord bisect good [<rev>] [--json]` / `ord bisect bad [<rev>] [--json]` / `ord bisect skip [<rev>...] [--json]`: marks the current candidate (or explicit revision(s)) and materializes the next balanced-ancestor midpoint into the working copy.
 - `ord bisect run [--isolated] [--json] -- <command> [args...]`: runs `<command>` automatically on each candidate (exit `0` = good, `125` = skip, `1..=127` = bad, `>= 128` or signal = abort). With `--isolated`, materializes each candidate in a temporary directory without touching the active working copy.
 - `ord bisect status [--json]`: displays the active bisect bounds, remaining candidates, estimated steps, and current tested revision.
