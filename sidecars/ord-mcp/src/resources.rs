@@ -1,6 +1,6 @@
-//! Read-only MCP resources backed by `ord --json` (`ordinality.cli.v1`).
+//! Read-only MCP resources and workspace-scoped resource templates backed by `ord --json` (`ordinality.cli.v1`).
 
-use crate::protocol::ResourceDefinition;
+use crate::protocol::{ResourceDefinition, ResourceTemplate};
 
 /// MIME type for all JSON envelope resources.
 pub const JSON_MIME_TYPE: &str = "application/json";
@@ -17,6 +17,28 @@ pub const URI_CONFLICTS: &str = "ord://conflicts";
 pub const URI_AGENT_POLICY: &str = "ord://agent/policy";
 /// URI for recent revision log entries.
 pub const URI_LOG_RECENT: &str = "ord://log/recent";
+
+/// URI template for workspace-scoped orientation packet.
+pub const TEMPLATE_CONTEXT: &str = "ord://workspace/{workspace}/context";
+/// URI template for workspace-scoped working-copy status.
+pub const TEMPLATE_STATUS: &str = "ord://workspace/{workspace}/status";
+/// URI template for workspace-scoped branch listing.
+pub const TEMPLATE_BRANCHES: &str = "ord://workspace/{workspace}/branches";
+/// URI template for workspace-scoped active conflicts.
+pub const TEMPLATE_CONFLICTS: &str = "ord://workspace/{workspace}/conflicts";
+/// URI template for workspace-scoped effective agent policy.
+pub const TEMPLATE_AGENT_POLICY: &str = "ord://workspace/{workspace}/agent/policy";
+/// URI template for workspace-scoped recent revisions.
+pub const TEMPLATE_LOG_RECENT: &str = "ord://workspace/{workspace}/log/recent";
+
+const WORKSPACE_URI_PREFIX: &str = "ord://workspace/";
+
+/// Parsed target for an MCP `resources/read` URI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedResource {
+    pub workspace: Option<String>,
+    pub ord_args: Vec<String>,
+}
 
 /// Returns the catalog of read-only MCP resources exposed by `ord-mcp`.
 pub fn catalog() -> Vec<ResourceDefinition> {
@@ -60,15 +82,56 @@ pub fn catalog() -> Vec<ResourceDefinition> {
     ]
 }
 
-/// Resolves a resource URI to the read-only `ord` CLI arguments to execute.
-pub fn resolve_uri_args(uri: &str) -> Option<Vec<String>> {
-    match uri {
-        URI_CONTEXT => Some(vec!["context".to_owned()]),
-        URI_STATUS => Some(vec!["status".to_owned(), "--no-snapshot".to_owned()]),
-        URI_BRANCHES => Some(vec!["branch".to_owned(), "list".to_owned()]),
-        URI_CONFLICTS => Some(vec!["resolve".to_owned(), "--list".to_owned()]),
-        URI_AGENT_POLICY => Some(vec!["agent".to_owned(), "policy".to_owned()]),
-        URI_LOG_RECENT => Some(vec![
+/// Returns the catalog of workspace-scoped MCP resource templates exposed by `ord-mcp`.
+pub fn template_catalog() -> Vec<ResourceTemplate> {
+    vec![
+        ResourceTemplate {
+            uri_template: TEMPLATE_CONTEXT.to_owned(),
+            name: "Workspace Context".to_owned(),
+            description: "Read-only, budget-capped orientation packet (`ord context --json`) for a named registered workspace.".to_owned(),
+            mime_type: JSON_MIME_TYPE.to_owned(),
+        },
+        ResourceTemplate {
+            uri_template: TEMPLATE_STATUS.to_owned(),
+            name: "Workspace Status".to_owned(),
+            description: "Read-only working-copy status without taking a snapshot (`ord status --no-snapshot --json`) for a named registered workspace.".to_owned(),
+            mime_type: JSON_MIME_TYPE.to_owned(),
+        },
+        ResourceTemplate {
+            uri_template: TEMPLATE_BRANCHES.to_owned(),
+            name: "Workspace Branches".to_owned(),
+            description: "Local and remote branches and their tips (`ord branch list --json`) for a named registered workspace.".to_owned(),
+            mime_type: JSON_MIME_TYPE.to_owned(),
+        },
+        ResourceTemplate {
+            uri_template: TEMPLATE_CONFLICTS.to_owned(),
+            name: "Workspace Conflicts".to_owned(),
+            description: "Conflicted paths and conflict kinds (`ord resolve --list --json`) in a named registered workspace.".to_owned(),
+            mime_type: JSON_MIME_TYPE.to_owned(),
+        },
+        ResourceTemplate {
+            uri_template: TEMPLATE_AGENT_POLICY.to_owned(),
+            name: "Workspace Agent Policy".to_owned(),
+            description: "Effective layered agent guardrails (`ord agent policy --json`) for a named registered workspace.".to_owned(),
+            mime_type: JSON_MIME_TYPE.to_owned(),
+        },
+        ResourceTemplate {
+            uri_template: TEMPLATE_LOG_RECENT.to_owned(),
+            name: "Workspace Recent Revisions".to_owned(),
+            description: "Recent revision history (`ord log --all -n 20 --json`) for a named registered workspace.".to_owned(),
+            mime_type: JSON_MIME_TYPE.to_owned(),
+        },
+    ]
+}
+
+fn resource_args_for_suffix(suffix: &str) -> Option<Vec<String>> {
+    match suffix {
+        "context" => Some(vec!["context".to_owned()]),
+        "status" => Some(vec!["status".to_owned(), "--no-snapshot".to_owned()]),
+        "branches" => Some(vec!["branch".to_owned(), "list".to_owned()]),
+        "conflicts" => Some(vec!["resolve".to_owned(), "--list".to_owned()]),
+        "agent/policy" => Some(vec!["agent".to_owned(), "policy".to_owned()]),
+        "log/recent" => Some(vec![
             "log".to_owned(),
             "--all".to_owned(),
             "-n".to_owned(),
@@ -76,4 +139,44 @@ pub fn resolve_uri_args(uri: &str) -> Option<Vec<String>> {
         ]),
         _ => None,
     }
+}
+
+/// Resolves a static or workspace-scoped resource URI to its optional workspace name and `ord` CLI arguments.
+pub fn resolve_uri(uri: &str) -> Option<ResolvedResource> {
+    if let Some(static_suffix) = uri.strip_prefix("ord://")
+        && let Some(ord_args) = resource_args_for_suffix(static_suffix)
+    {
+        return Some(ResolvedResource {
+            workspace: None,
+            ord_args,
+        });
+    }
+
+    let rest = uri.strip_prefix(WORKSPACE_URI_PREFIX)?;
+    for suffix in [
+        "agent/policy",
+        "log/recent",
+        "context",
+        "status",
+        "branches",
+        "conflicts",
+    ] {
+        let needle = format!("/{suffix}");
+        if let Some(ws) = rest.strip_suffix(&needle)
+            && let Some(ord_args) = resource_args_for_suffix(suffix)
+        {
+            return Some(ResolvedResource {
+                workspace: Some(ws.to_owned()),
+                ord_args,
+            });
+        }
+    }
+    None
+}
+
+/// Resolves a static resource URI to the read-only `ord` CLI arguments to execute.
+pub fn resolve_uri_args(uri: &str) -> Option<Vec<String>> {
+    resolve_uri(uri)
+        .filter(|r| r.workspace.is_none())
+        .map(|r| r.ord_args)
 }
