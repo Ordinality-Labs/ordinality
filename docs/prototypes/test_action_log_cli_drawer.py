@@ -215,7 +215,11 @@ import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 
 const workerUrl = pathToFileURL(process.argv[1]).href;
+const shimUrl = pathToFileURL(process.argv[2]).href;
+const publicDir = process.argv[3];
 const { default: worker } = await import(workerUrl);
+const { createLocalAssetsEnv } = await import(shimUrl);
+const assetsEnv = createLocalAssetsEnv(publicDir);
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -224,7 +228,7 @@ const server = http.createServer(async (req, res) => {
       method: req.method || 'GET',
       headers: req.headers,
     });
-    const workerRes = await worker.fetch(workerReq);
+    const workerRes = await worker.fetch(workerReq, assetsEnv);
     const headers = {};
     for (const [k, v] of workerRes.headers.entries()) {
       headers[k] = v;
@@ -244,7 +248,15 @@ server.listen(0, '127.0.0.1', () => {
 });
 """
     proc = subprocess.Popen(
-        ["node", "--input-type=module", "-e", server_script, str(WORKER_BUNDLE)],
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            server_script,
+            str(WORKER_BUNDLE),
+            str(REPO_ROOT / "site" / "assets_shim.mjs"),
+            str(REPO_ROOT / "site" / "dist" / "public"),
+        ],
         cwd=REPO_ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
