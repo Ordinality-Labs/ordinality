@@ -286,7 +286,7 @@ fn fast_path_falls_through_on_conflicts_help_duplicates_and_subcommands() {
             "strict",
             "--extra",
         ],
-        &["sign", "file.bin"],
+        &["sign"],
     ] {
         assert_eq!(match_fast_path(&os_args(args)), None, "args={args:?}");
     }
@@ -541,8 +541,8 @@ fn fast_path_matches_verify_variants_and_rejects_invalid_or_unsupported() {
             "verify",
             "--key",
             &key_hex_a,
-            "--revocation-file",
-            "r.json",
+            "--ca-bundle",
+            "ca.pem",
             "a.bin",
         ],
         vec!["verify", "--key", &key_hex_a, "--unknown", "a.bin"],
@@ -668,8 +668,8 @@ fn fast_path_matches_git_signer_variants_and_rejects_invalid_or_unsupported() {
         &["git-signer", "--profile", "invalid"],
         &["git-signer", "--json", "-q", "-bsa"],
         &["git-signer", "--", "sig.asc"],
-        &["git-signer", "--format", "ssh"],
-        &["git-signer", "--pin", &"0".repeat(96)],
+        &["git-signer", "--ssh-key", "id_ed25519"],
+        &["git-signer", "--pqsig-dir", "sigs"],
         &["git-signer", "--unknown"],
         &["git-signer", "-Y", "sign"],
     ] {

@@ -396,3 +396,162 @@ def check_agent_readonly_lock_classification(
                     "but agent/review.rs acquires `LockMode::Write` (only `ord agent review --dry-run` is read-only)."
                 )
     return errors
+
+
+_NEXT_H2_OR_HIGHER_RE = re.compile(r"^#{1,2}\s+", re.MULTILINE)
+_PREF_KEYS_HEADING_RE = re.compile(
+    r"^###\s+Preference\s+keys\s+and\s+resolution\s+order\s*$",
+    re.MULTILINE,
+)
+_MCP_SECTION_HEADING_RE = re.compile(
+    r"^##\s+5\.\s+Connecting\s+MCP\s+clients\b[^\n]*$",
+    re.MULTILINE,
+)
+_EDITOR_README_PATH_RE = re.compile(r"editors/[a-z0-9_-]+/README\.md")
+
+
+def _extract_h2_section(markdown_text: str, heading_re: re.Pattern[str]) -> str | None:
+    match = heading_re.search(markdown_text)
+    if not match:
+        return None
+    after = markdown_text[match.end() :]
+    stop = _NEXT_H2_OR_HIGHER_RE.search(after)
+    return after[: stop.start()] if stop else after
+
+
+def check_agent_workflows_pref_keys(
+    prefs_rs: Path,
+    agent_prefs_rs: Path,
+    agent_workflows_md: Path,
+) -> list[str]:
+    """Verify all base and profile `agent.*` preference keys appear in `docs/guides/agent-workflows.md`."""
+    for label, path in (
+        ("prefs.rs", prefs_rs),
+        ("prefs/agent.rs", agent_prefs_rs),
+        ("docs/guides/agent-workflows.md", agent_workflows_md),
+    ):
+        if not path.is_file():
+            return [f"Expected file not found for agent pref parity check ({label}): {path.as_posix()}"]
+
+    prefs_stripped = _strip_comments(prefs_rs.read_text(encoding="utf-8"))
+    known_m = re.search(r"const\s+KNOWN_KEYS\s*:[^=]*=\s*&\[(.*?)\];", prefs_stripped, re.DOTALL)
+    if not known_m:
+        return [f"Could not locate `PrefKey::KNOWN_KEYS` in {prefs_rs.as_posix()}."]
+    base_keys = re.findall(r'\(\s*"(agent\.[a-z0-9_.-]+)"\s*,', known_m.group(1))
+
+    agent_stripped = _strip_comments(agent_prefs_rs.read_text(encoding="utf-8"))
+    apf_m = re.search(r"impl\s+AgentProfileField\s*\{", agent_stripped)
+    if not apf_m:
+        return [f"Could not locate `impl AgentProfileField` in {agent_prefs_rs.as_posix()}."]
+    apf_body = _extract_balanced(agent_stripped, apf_m.end() - 1)
+    as_str_m = re.search(r"fn\s+as_str\b[^{]*\{", apf_body)
+    if not as_str_m:
+        return [f"Could not locate `AgentProfileField::as_str` in {agent_prefs_rs.as_posix()}."]
+    profile_fields = re.findall(
+        r'Self::[A-Z][A-Za-z0-9_]*\s*=>\s*"([a-z0-9_]+)"',
+        _extract_balanced(apf_body, as_str_m.end() - 1),
+    )
+
+    section = _extract_section(
+        agent_workflows_md.read_text(encoding="utf-8"), _PREF_KEYS_HEADING_RE
+    )
+    if section is None:
+        return [
+            "docs/guides/agent-workflows.md is missing the `### Preference keys and resolution order` section."
+        ]
+
+    errors: list[str] = []
+    for key in base_keys:
+        if not re.search(rf"(?<![a-z0-9_.-]){re.escape(key)}(?![a-z0-9_.-])", section):
+            errors.append(
+                f"docs/guides/agent-workflows.md `### Preference keys and resolution order` omits base preference key `{key}`."
+            )
+    for field in profile_fields:
+        prof_key = f"agent.profile.<name>.{field}"
+        if not re.search(rf"(?<![a-z0-9_.-]){re.escape(prof_key)}(?![a-z0-9_.-])", section):
+            errors.append(
+                f"docs/guides/agent-workflows.md `### Preference keys and resolution order` omits profile preference key `{prof_key}`."
+            )
+    return errors
+
+
+def check_ord_mcp_guide_parity(
+    mcp_main_rs: Path,
+    mcp_resources_rs: Path,
+    agent_workflows_md: Path,
+) -> list[str]:
+    """Verify `ord-mcp` CLI flags and workspace resource templates appear in `docs/guides/agent-workflows.md`."""
+    for label, path in (
+        ("ord-mcp/src/main.rs", mcp_main_rs),
+        ("ord-mcp/src/resources.rs", mcp_resources_rs),
+        ("docs/guides/agent-workflows.md", agent_workflows_md),
+    ):
+        if not path.is_file():
+            return [f"Expected file not found for ord-mcp guide parity check ({label}): {path.as_posix()}"]
+
+    main_stripped = _strip_comments(mcp_main_rs.read_text(encoding="utf-8"))
+    args_m = re.search(r"\bstruct\s+Args\s*\{", main_stripped)
+    if not args_m:
+        return [f"Could not locate `struct Args` in {mcp_main_rs.as_posix()}."]
+    args_body = _extract_balanced(main_stripped, args_m.end() - 1)
+    flags = [f"--{name}" for name in re.findall(r'\blong\s*=\s*"([a-z0-9-]+)"', args_body)]
+
+    res_text = mcp_resources_rs.read_text(encoding="utf-8")
+    templates = re.findall(
+        r'^\s*(?:pub\s+)?const\s+TEMPLATE_[A-Z0-9_]+\s*:\s*&str\s*=\s*"([^"]+)"\s*;',
+        res_text,
+        re.MULTILINE,
+    )
+    if not templates:
+        return [f"Could not locate `const TEMPLATE_*` entries in {mcp_resources_rs.as_posix()}."]
+
+    section = _extract_h2_section(
+        agent_workflows_md.read_text(encoding="utf-8"), _MCP_SECTION_HEADING_RE
+    )
+    if section is None:
+        return [
+            "docs/guides/agent-workflows.md is missing the `## 5. Connecting MCP clients` section."
+        ]
+
+    errors: list[str] = []
+    for flag in flags:
+        if not re.search(rf"(?<![a-z0-9-]){re.escape(flag)}(?![a-z0-9-])", section):
+            errors.append(
+                f"docs/guides/agent-workflows.md `ord-mcp` section omits CLI flag `{flag}`."
+            )
+    for tmpl in templates:
+        if tmpl not in section:
+            errors.append(
+                f"docs/guides/agent-workflows.md `ord-mcp` section omits resource template `{tmpl}`."
+            )
+    return errors
+
+
+def check_docs_editor_links_parity(
+    docs_index_md: Path,
+    docs_readme_md: Path,
+) -> list[str]:
+    """Verify every `editors/*/README.md` link in `docs/index.md` has a repo-relative link in `docs/README.md`."""
+    for label, path in (
+        ("docs/index.md", docs_index_md),
+        ("docs/README.md", docs_readme_md),
+    ):
+        if not path.is_file():
+            return [f"Expected file not found for editor links parity check ({label}): {path.as_posix()}"]
+
+    index_text = docs_index_md.read_text(encoding="utf-8")
+    readme_text = docs_readme_md.read_text(encoding="utf-8")
+
+    editor_paths = sorted(set(_EDITOR_README_PATH_RE.findall(index_text)))
+    errors: list[str] = []
+    for rel in editor_paths:
+        expected_target = f"(../{rel})"
+        if expected_target not in readme_text:
+            errors.append(
+                f"docs/README.md omits repo-relative editor link `{expected_target}` present in docs/index.md."
+            )
+        if f"github.com/Ordinality-Labs/ordinality/blob/main/{rel}" in readme_text:
+            errors.append(
+                f"docs/README.md must use repo-relative link `../{rel}` instead of an absolute GitHub URL."
+            )
+    return errors
