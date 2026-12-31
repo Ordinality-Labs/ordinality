@@ -200,18 +200,18 @@
     return (hex + hex).slice(0, 64);
   }
 
+  var coreHelpers = window.OrdWorkbenchCoreHelpers || {};
   function copyValueText(label, text, feedbackEl, triggerBtn) {
-    var helpers = window.OrdCliDrawer;
-    var write = helpers && helpers.writeClipboardText ? helpers.writeClipboardText(text) : Promise.reject(new Error('Clipboard API unavailable'));
+    var write = coreHelpers.writeClipboardText ? coreHelpers.writeClipboardText(text) : Promise.reject(new Error('Clipboard API unavailable'));
     return write.then(function () {
       var msg = 'Copied ' + label + ': ' + text;
       if (feedbackEl) feedbackEl.textContent = msg;
-      if (triggerBtn && helpers && helpers.flashCopyButton) helpers.flashCopyButton(triggerBtn, 'Copied', 1200);
+      if (triggerBtn && coreHelpers.flashCopyButton) coreHelpers.flashCopyButton(triggerBtn, 'Copied', 1200);
       announceStatus(msg); return true;
     }, function () {
       var errMsg = 'Clipboard unavailable. Unable to copy ' + label + '.';
       if (feedbackEl) feedbackEl.textContent = errMsg;
-      if (triggerBtn && helpers && helpers.flashCopyButton) helpers.flashCopyButton(triggerBtn, 'Copy failed', 2000);
+      if (triggerBtn && coreHelpers.flashCopyButton) coreHelpers.flashCopyButton(triggerBtn, 'Copy failed', 2000);
       announceAlert(errMsg); return false;
     });
   }
@@ -437,9 +437,10 @@
     var opts = options || {}, byRepo = window.ORD_FIXTURES_BY_REPO || {}, fixtureChunk = REPO_FIXTURE_CHUNKS[repoId];
     if (fixtureChunk && !byRepo[repoId] && window.OrdWorkbenchLoader) {
       var token = ++repoSwitchToken;
-      window.OrdWorkbenchLoader.loadChunk(fixtureChunk).then(function () { if (token === repoSwitchToken) applyRepositoryState(repoId, options); });
+      coreHelpers.loadChunkWithRecovery(fixtureChunk, { label: 'repository fixtures for ' + repoId, isStale: function () { return token !== repoSwitchToken; }, onLoaded: function () { if (token === repoSwitchToken) applyRepositoryState(repoId, options); }, onRetry: function () { applyRepositoryState(repoId, options); } });
       return;
     }
+    if (coreHelpers.clearChunkLoadError) { coreHelpers.clearChunkLoadError('repo-fixtures-auth-v2'); coreHelpers.clearChunkLoadError('repo-fixtures-core-sdk'); }
     repoSwitchToken += 1;
     var resolvedRepoId = byRepo[repoId] ? repoId : 'my-team/app-repo@main';
     if (!opts.skipSave && state && state.repoId && shellBus.saveStateSnapshot) {
@@ -507,10 +508,7 @@
     }
     if ((viewName === 'pr-workbench' || viewName === 'git-bridge') && !window.OrdPrWorkbench && window.OrdWorkbenchLoader) {
       var prToken = ++viewSwitchToken;
-      window.OrdWorkbenchLoader.loadChunk('pr-workbench').then(function () {
-        if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.setRepository === 'function') window.OrdPrWorkbench.setRepository(state.repoId, { silent: true, workspaceName: state.activeWorkspaceName || 'default' });
-        if (prToken === viewSwitchToken && state.activeView === 'git-bridge') renderGitBridge();
-      });
+      coreHelpers.loadChunkWithRecovery('pr-workbench', { label: viewName === 'pr-workbench' ? 'Pull Requests workbench' : 'Git Bridge PR tools', isStale: function () { return prToken !== viewSwitchToken; }, container: function () { return viewName === 'pr-workbench' ? document.getElementById('pr-workbench-root') : (document.querySelector('#view-git-bridge .workbench-container') || document.getElementById('view-git-bridge')); }, onLoaded: function () { if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.setRepository === 'function') window.OrdPrWorkbench.setRepository(state.repoId, { silent: true, workspaceName: state.activeWorkspaceName || 'default' }); if (prToken === viewSwitchToken && state.activeView === 'git-bridge') renderGitBridge(); }, onRetry: function () { switchView(viewName, false, { silent: true }); } });
     } else { viewSwitchToken += 1; }
     renderViewByName(viewName);
     if (VIEW_TITLES[viewName]) document.title = VIEW_TITLES[viewName];
@@ -3356,10 +3354,7 @@
     if (mod) return mod[method].apply(null, args);
     if (window.OrdWorkbenchLoader) {
       var token = viewSwitchToken;
-      window.OrdWorkbenchLoader.loadChunk(chunkName).then(function () {
-        var loaded = ensureFn();
-        if (loaded && token === viewSwitchToken && state.activeView === viewName) loaded[method]();
-      });
+      coreHelpers.loadChunkWithRecovery(chunkName, { label: (VIEW_LABELS[viewName] || viewName) + ' view', isStale: function () { return token !== viewSwitchToken || state.activeView !== viewName; }, container: function () { var p = document.getElementById('view-' + viewName); return (p && p.querySelector('.workbench-container')) || p || document.getElementById('main-content'); }, onLoaded: function () { var loaded = ensureFn(); if (loaded && token === viewSwitchToken && state.activeView === viewName) loaded[method](); }, onRetry: function () { runLazyView(chunkName, ensureFn, method, viewName, args); } });
     }
   }
   var agentOpsViews = null;
@@ -3399,15 +3394,15 @@
       getActiveView: function () { return state.activeView; },
       appendCliLog: appendCliLog,
       openDrawer: function () { if (typeof openCliDrawerRef === 'function') openCliDrawerRef(); },
-      execute: function (parsed, opts) { window.OrdWorkbenchLoader.loadChunk('cli-drawer').then(function () { if (ensureCliDrawerModule()) window.OrdCommandRouter.dispatch(parsed.raw, opts); }); return { output: 'Loading CLI drawer...', exitCode: 0, announcement: false, isError: false, skipCliLog: true }; },
-      executeUndo: function (parsed) { window.OrdWorkbenchLoader.loadChunk('cli-drawer').then(function () { if (ensureCliDrawerModule()) window.OrdCommandRouter.dispatch(parsed.raw, { surface: 'cli-drawer', activeView: state.activeView }); }); return { output: 'Loading CLI drawer...', exitCode: 0, announcement: false, isError: false, skipCliLog: true }; }
+      execute: function (parsed, opts) { coreHelpers.loadChunkWithRecovery('cli-drawer', { container: coreHelpers.getCliChunkErrorContainer, label: 'CLI command handler', onLoaded: function () { if (ensureCliDrawerModule()) window.OrdCommandRouter.dispatch(parsed.raw, opts); }, onRetry: function () { window.OrdCommandRouter.dispatch(parsed.raw, opts); } }); return { output: 'Loading CLI drawer...', exitCode: 0, announcement: false, isError: false, skipCliLog: true }; },
+      executeUndo: function (parsed) { coreHelpers.loadChunkWithRecovery('cli-drawer', { container: coreHelpers.getCliChunkErrorContainer, label: 'CLI undo handler', onLoaded: function () { if (ensureCliDrawerModule()) window.OrdCommandRouter.dispatch(parsed.raw, { surface: 'cli-drawer', activeView: state.activeView }); }, onRetry: function () { window.OrdCommandRouter.dispatch(parsed.raw, { surface: 'cli-drawer', activeView: state.activeView }); } }); return { output: 'Loading CLI drawer...', exitCode: 0, announcement: false, isError: false, skipCliLog: true }; }
     });
   }
-  function copyCliText(text, btn) { var mod = ensureCliDrawerModule(); return mod ? mod.copyCliText(text, btn) : copyValueText(text, btn); }
+  function copyCliText(text, btn) { var mod = ensureCliDrawerModule(); return mod ? mod.copyCliText(text, btn) : copyValueText('command', text, null, btn); }
   function executeCliCommand(rawCmd) {
     var mod = ensureCliDrawerModule();
     if (mod) return mod.executeCliCommand(rawCmd);
-    if (window.OrdWorkbenchLoader) window.OrdWorkbenchLoader.loadChunk('cli-drawer').then(function () { var loaded = ensureCliDrawerModule(); if (loaded) loaded.executeCliCommand(rawCmd); });
+    if (window.OrdWorkbenchLoader) coreHelpers.loadChunkWithRecovery('cli-drawer', { container: coreHelpers.getCliChunkErrorContainer, label: 'CLI command runner', onLoaded: function () { var loaded = ensureCliDrawerModule(); if (loaded) loaded.executeCliCommand(rawCmd); }, onRetry: function () { executeCliCommand(rawCmd); } });
   }
   function renderCliDrawer() { var mod = ensureCliDrawerModule(); if (mod) return mod.renderCliDrawer(); }
 
@@ -4606,7 +4601,7 @@
       setOverlayOpen(cliDrawer, toggleCliBtn, true, { rootClass: 'cli-drawer-open', initialFocusEl: closeCliBtn });
       syncSharedOverlay('cli-drawer', true, { panel: cliDrawer, returnFocusEl: toggleCliBtn, isOpen: function () { return cliDrawer.classList.contains('is-open'); }, close: closeCliDrawer });
       if (ensureCliDrawerModule()) renderCliDrawer();
-      else if (window.OrdWorkbenchLoader) window.OrdWorkbenchLoader.loadChunk('cli-drawer').then(renderCliDrawer);
+      else if (window.OrdWorkbenchLoader) coreHelpers.loadChunkWithRecovery('cli-drawer', { container: function () { return document.getElementById('cli-log-entries') || cliDrawer; }, label: 'CLI command log drawer', onLoaded: renderCliDrawer, onRetry: openCliDrawer });
     }
     openCliDrawerRef = function () { if (!cliDrawer.classList.contains('is-open')) openCliDrawer(); };
     function closeCliDrawer() {
@@ -4646,6 +4641,7 @@
       if (cliDrawer.classList.contains('is-open')) closeCliDrawer(); else openCliDrawer();
     });
     closeCliBtn.addEventListener('click', closeCliDrawer);
+    if (coreHelpers.wireDoctorBootstrap) coreHelpers.wireDoctorBootstrap(document.getElementById('toggle-doctor-btn'));
 
     var cliFilterBtn = document.getElementById('cli-filter-btn');
     var cliFilterInput = document.getElementById('cli-filter-input');
@@ -4749,7 +4745,7 @@
   }
   function renderAll() { renderActiveView(); }
   if (shellBus.store) shellBus.store.init(state, { recordActionLogEntry: recordActionLogEntry, renderView: renderViewByName, syncSharedRevisionContext: syncSharedRevisionContext, updateHeaderIndicators: function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } });
-  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, getRepoId: function () { return state.repoId; }, getState: function () { return state; }, cliEnvelope: cliEnvelope, renderRehearsalMatrix: renderRehearsalMatrix, renderOfflineProofs: renderOfflineProofs, renderGitBridge: renderGitBridge, refreshIndicators: function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } };
+  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, showChunkLoadError: coreHelpers.showChunkLoadError, clearChunkLoadError: coreHelpers.clearChunkLoadError, getRepoId: function () { return state.repoId; }, getState: function () { return state; }, cliEnvelope: cliEnvelope, renderRehearsalMatrix: renderRehearsalMatrix, renderOfflineProofs: renderOfflineProofs, renderGitBridge: renderGitBridge, refreshIndicators: function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } };
   var mainEl = document.getElementById('main-content');
   if (mainEl) {
     var syncAfterUi = function () { Promise.resolve().then(function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); }); };
