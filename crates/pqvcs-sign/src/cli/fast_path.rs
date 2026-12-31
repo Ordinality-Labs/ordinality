@@ -1,5 +1,5 @@
 //! Fast-path argument matching for hot `pqvcs-sign` invocations (`--version`,
-//! plain `key`, `inspect`, common `verify`, and standard Git `git-signer`),
+//! plain `key`, `inspect`, common `sign` / `verify`, and standard Git `git-signer`),
 //! bypassing `clap` command construction completely.
 
 use std::ffi::OsString;
@@ -8,16 +8,19 @@ use std::path::PathBuf;
 use pqvcs_kernel::artifact::ArtifactDigest;
 use pqvcs_kernel::crypto::KeyId;
 
+use super::fast_path_sign::match_sign_rest;
 use super::ColorChoice;
 use crate::git_signer::{GitSignFormat, GitSignerArgs};
 use crate::keys::ProfileArg;
 use crate::output::OutputMode;
+use crate::sign::SignArgs;
 use crate::verify::{parse_digest, parse_key_id, InspectArgs, VerifyArgs};
 
 /// Per-command maximum CLI token counts (after `argv[0]`) handled by the fast path.
 const MAX_VERSION_FAST_PATH_ARGS: usize = 5;
 const MAX_KEY_FAST_PATH_ARGS: usize = 8;
 const MAX_INSPECT_FAST_PATH_ARGS: usize = 6;
+pub(super) const MAX_SIGN_FAST_PATH_ARGS: usize = 512;
 const MAX_VERIFY_FAST_PATH_ARGS: usize = 512;
 const MAX_GIT_SIGNER_FAST_PATH_ARGS: usize = 64;
 
@@ -32,6 +35,10 @@ pub(super) enum FastPath {
     Inspect {
         mode: OutputMode,
         args: InspectArgs,
+    },
+    Sign {
+        mode: OutputMode,
+        args: Box<SignArgs>,
     },
     Verify {
         mode: OutputMode,
@@ -52,7 +59,7 @@ pub(super) fn parse_color_arg(val: &str) -> Option<ColorChoice> {
     }
 }
 
-fn parse_profile_arg(val: &str) -> Option<ProfileArg> {
+pub(super) fn parse_profile_arg(val: &str) -> Option<ProfileArg> {
     match val {
         "default" => Some(ProfileArg::Default),
         "strict" => Some(ProfileArg::Strict),
@@ -105,7 +112,7 @@ fn set_once_parsed<T>(
     Some(())
 }
 
-fn non_flag_value(val: &str) -> Option<&str> {
+pub(super) fn non_flag_value(val: &str) -> Option<&str> {
     if val.is_empty() || val.starts_with('-') {
         None
     } else {
@@ -113,7 +120,9 @@ fn non_flag_value(val: &str) -> Option<&str> {
     }
 }
 
-fn next_non_flag_value<'a>(iter: &mut std::slice::Iter<'a, OsString>) -> Option<&'a str> {
+pub(super) fn next_non_flag_value<'a>(
+    iter: &mut std::slice::Iter<'a, OsString>,
+) -> Option<&'a str> {
     let val = iter.next()?.to_str()?;
     non_flag_value(val)
 }
@@ -126,21 +135,21 @@ fn parse_status_fd(val: &str) -> Option<u32> {
 }
 
 #[derive(Debug, Default, Clone, Copy)]
-struct GlobalFlags {
+pub(super) struct GlobalFlags {
     seen_json: bool,
     seen_quiet: bool,
     color: Option<ColorChoice>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GlobalFlagStep {
+pub(super) enum GlobalFlagStep {
     Consumed,
     ConflictOrInvalid,
     NotGlobal,
 }
 
 impl GlobalFlags {
-    fn try_consume(
+    pub(super) fn try_consume(
         &mut self,
         arg: &str,
         iter: &mut std::slice::Iter<'_, OsString>,
@@ -189,7 +198,7 @@ impl GlobalFlags {
         }
     }
 
-    fn output_mode(
+    pub(super) fn output_mode(
         self,
         resolve: impl FnOnce(bool, bool, ColorChoice) -> OutputMode,
     ) -> OutputMode {
@@ -724,6 +733,7 @@ fn match_fast_path_with_resolver(
                 }
                 "key" => return match_key_rest(args.len(), globals, iter, resolve),
                 "inspect" => return match_inspect_rest(args.len(), globals, iter, resolve),
+                "sign" => return match_sign_rest(args.len(), globals, iter, resolve),
                 "verify" => return match_verify_rest(args.len(), globals, iter, resolve),
                 "git-signer" => return match_git_signer_rest(args.len(), globals, iter, resolve),
                 _ => return None,

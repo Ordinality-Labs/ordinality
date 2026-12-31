@@ -75,6 +75,8 @@ impl Pending {
             Self::Pr(ForgeKind::Gitea, _) => Source::GiteaPr,
             Self::Pr(ForgeKind::Forgejo, _) => Source::ForgejoPr,
             Self::Pr(ForgeKind::AzureDevOps, _) => Source::AzureDevOpsPr,
+            Self::Pr(ForgeKind::Bitbucket, _) => Source::BitbucketPr,
+            Self::Pr(ForgeKind::BitbucketDataCenter, _) => Source::BitbucketDataCenterPr,
             Self::Note(source, ..) => *source,
         }
     }
@@ -200,7 +202,15 @@ fn enumerate(
             ),
             ForgeKind::AzureDevOps => (
                 Source::AzureDevOpsPr,
-                "Install az with the azure-devops extension and run `az login`, check the network, then run this command again.",
+                "Set AZURE_DEVOPS_EXT_PAT or install az with the azure-devops extension and run `az login`, check the network, then run this command again.",
+            ),
+            ForgeKind::Bitbucket => (
+                Source::BitbucketPr,
+                "Set BITBUCKET_TOKEN (or configure Git credentials), check the network, then run this command again.",
+            ),
+            ForgeKind::BitbucketDataCenter => (
+                Source::BitbucketDataCenterPr,
+                "Set BITBUCKET_DC_TOKEN (or configure Git credentials), check the network, then run this command again.",
             ),
         };
         match &forge_candidates.result {
@@ -255,6 +265,12 @@ fn probe(item: &Pending, repo: &Repo, idx: &OpIndex, git: &GitAccess) -> Probe {
                     }
                     ForgeKind::AzureDevOps => {
                         format!("git fetch origin refs/pull/{}/merge", pr.number)
+                    }
+                    ForgeKind::Bitbucket => {
+                        format!("git fetch origin {}", pr.branch)
+                    }
+                    ForgeKind::BitbucketDataCenter => {
+                        format!("git fetch origin refs/pull-requests/{}/from", pr.number)
                     }
                 };
                 ctx.probe(&pr.head, &fetch_hint)
