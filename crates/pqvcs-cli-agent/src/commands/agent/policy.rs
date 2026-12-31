@@ -11,8 +11,9 @@ use crate::error::CliError;
 use crate::json;
 use crate::prefs::{
     parse_agent_hours, parse_agent_pattern_list, validate_agent_profile_name, AgentDuration,
-    AgentProfileField, BlastRadiusBudget, LayeredPreferences, PrefKey, RemoteActionsPolicy,
-    ScopeViolationAction, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
+    AgentProfileField, BlastRadiusBudget, LayeredPreferences, NetworkPolicy, PrefKey,
+    RemoteActionsPolicy, SandboxMode, ScopeViolationAction, DEFAULT_AGENT_NAME,
+    DEFAULT_AGENT_SCOPE,
 };
 use crate::repo::Repo;
 
@@ -22,6 +23,7 @@ use super::AgentArgs;
 
 mod active;
 mod budget;
+mod sandbox;
 #[cfg(test)]
 mod tests;
 
@@ -29,6 +31,10 @@ use active::{
     evaluate_static_paths, run_active_agent_policy, write_path_checks_json, write_path_checks_text,
 };
 use budget::{resolve_budget_limit, write_budget_text};
+use sandbox::{
+    resolve_sandbox_policy, validate_sandbox_cli_args, write_sandbox_policy_json,
+    write_sandbox_policy_text, ResolvedSandboxPolicy,
+};
 
 /// Arguments of `ord agent policy`.
 #[derive(Debug, Args)]
@@ -119,6 +125,12 @@ pub(super) fn check_args(args: &AgentArgs) -> Result<(), CliError> {
     for pattern in &args.deny_path {
         normalize_scope_pattern(pattern)?;
     }
+    validate_sandbox_cli_args(
+        &args.allow_host,
+        &args.allow_read,
+        &args.allow_write,
+        &args.allow_env,
+    )?;
     Ok(())
 }
 
@@ -182,6 +194,7 @@ pub(super) struct ResolvedAgentPolicy {
     pub(super) scope: Vec<String>,
     pub(super) scope_source: PolicySource,
     pub(super) deny_rules: Vec<ResolvedDenyRule>,
+    pub(super) sandbox_policy: ResolvedSandboxPolicy,
     pub(super) profiles: Vec<String>,
 }
 
@@ -200,6 +213,12 @@ pub(super) struct CliPolicyOverrides<'a> {
     pub(super) scope: &'a [String],
     pub(super) deny_path: &'a [String],
     pub(super) no_default_deny: bool,
+    pub(super) sandbox: Option<SandboxMode>,
+    pub(super) network: Option<NetworkPolicy>,
+    pub(super) allow_host: &'a [String],
+    pub(super) allow_read: &'a [String],
+    pub(super) allow_write: &'a [String],
+    pub(super) allow_env: &'a [String],
 }
 
 impl<'a> CliPolicyOverrides<'a> {
@@ -217,6 +236,12 @@ impl<'a> CliPolicyOverrides<'a> {
             scope: &args.scope,
             deny_path: &args.deny_path,
             no_default_deny: args.no_default_deny,
+            sandbox: args.sandbox.map(Into::into),
+            network: args.network.map(Into::into),
+            allow_host: &args.allow_host,
+            allow_read: &args.allow_read,
+            allow_write: &args.allow_write,
+            allow_env: &args.allow_env,
         }
     }
 }
@@ -558,6 +583,8 @@ pub(super) fn resolve_agent_policy(
         push_deny(pat, PolicySource::Cli);
     }
 
+    let sandbox_policy = resolve_sandbox_policy(layered, profile.as_deref(), overrides)?;
+
     Ok(ResolvedAgentPolicy {
         profile,
         name,
@@ -581,6 +608,7 @@ pub(super) fn resolve_agent_policy(
         scope,
         scope_source,
         deny_rules,
+        sandbox_policy,
         profiles: layered.agent_profile_names(),
     })
 }
@@ -669,6 +697,7 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
                         arr.str(p);
                     }
                 });
+                write_sandbox_policy_json(obj, &policy.sandbox_policy);
                 write_path_checks_json(obj, &path_checks);
             });
         });
@@ -761,6 +790,7 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
             .join(", ");
         let _ = writeln!(out, "{}       {deny_text}", style.header("deny:"));
     }
+    write_sandbox_policy_text(&mut out, &policy.sandbox_policy, style);
     write_path_checks_text(&mut out, &path_checks, style);
     crate::commands::log::print(&out, ctx)
 }
