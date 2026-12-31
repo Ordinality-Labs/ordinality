@@ -673,18 +673,14 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         )
         assert step_match is not None
         step_lines = [line.strip() for line in step_match.group(1).splitlines()]
-        self.assertIn(
-            "key: codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}",
-            step_lines,
-        )
-        self.assertIn(
-            "codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-",
-            step_lines,
-        )
-        self.assertNotIn(
-            "codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-",
-            step_lines,
-        )
+        tc = "codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}"
+        lock = f"{tc}-${{{{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}}}"
+        prune = f"{lock}-${{{{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}}}"
+        bucket = f"{prune}-${{{{ steps.cache_bucket.outputs.date }}}}"
+        self.assertIn(f"key: {bucket}-r${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}", step_lines)
+        for prefix in (f"{bucket}-", f"{prune}-", f"{lock}-", f"{tc}-"):
+            self.assertIn(prefix, step_lines)
+        self.assertNotIn("codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-", step_lines)
 
     def test_codeql_config_excludes_non_production_ci_adapter_crates(self) -> None:
         config_lines = [
