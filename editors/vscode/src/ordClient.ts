@@ -686,14 +686,14 @@ export class OrdClient {
 
   public show(
     revision: string,
-    options?: { stat?: boolean }
+    options?: { stat?: boolean } & CallJsonOptions,
+    callOptions?: CallJsonOptions
   ): Promise<ShowData> {
-    const args = ["show"];
-    if (options?.stat) {
-      args.push("--stat");
-    }
-    args.push("--", revision);
-    return this.callJson<ShowData>(args);
+    const args = options?.stat ? ["show", "--stat", "--", revision] : ["show", "--", revision];
+    const signal = options?.signal ?? callOptions?.signal;
+    const timeoutMs = options?.timeoutMs ?? callOptions?.timeoutMs;
+    const merged = signal !== undefined || timeoutMs !== undefined ? { signal, timeoutMs } : callOptions;
+    return this.callJson<ShowData>(args, merged);
   }
 
   public opLog(limit = 50): Promise<OpLogData> {

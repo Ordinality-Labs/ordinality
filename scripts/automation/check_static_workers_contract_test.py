@@ -56,7 +56,7 @@ class CheckStaticWorkersContractMixin:
             'export ORD_WILDCARD_REEXPORTS_RC_PATH="$static_tmp/wildcard_reexports.rc"',
             'export ORD_PYTHON_IMPORTS_RECEIPT="$static_python_imports_receipt"',
             'export ORD_PYTHON_IMPORTS_RC_PATH="$static_tmp/python_imports.rc"',
-            'scripts/check-wildcard-reexports.py --check-slack --receipt-path "$static_wildcard_receipt"',
+            'scripts/check-wildcard-reexports.py --receipt-path "$static_wildcard_receipt"',
             'scripts/check-python-imports.py --receipt-path "$static_python_imports_receipt"',
         ):
             self.assertIn(token, ci_static_block)
@@ -297,7 +297,7 @@ class CheckStaticWorkersContractMixin:
 
         for token in (
             'scripts/check-python-imports.py --receipt-path "$local_static_python_imports_receipt"',
-            'scripts/check-wildcard-reexports.py --check-slack --receipt-path "$local_static_wildcard_receipt"',
+            'scripts/check-wildcard-reexports.py --receipt-path "$local_static_wildcard_receipt"',
         ):
             self.assertIn(token, sh_pre_clippy)
 
@@ -327,7 +327,7 @@ class CheckStaticWorkersContractMixin:
             "    function Invoke-BinaryConformanceSuites {",
         )
         for token in (
-            '"scripts/check-wildcard-reexports.py", "--check-slack", "--receipt-path", $localStaticWildcardReceiptPath',
+            '"scripts/check-wildcard-reexports.py", "--receipt-path", $localStaticWildcardReceiptPath',
             '"scripts/check-python-imports.py", "--receipt-path", $localStaticPythonImportsReceiptPath',
             '"scripts/check-feature-parity.py", "--metadata-path", $localStaticMetadataPath',
         ):
@@ -430,7 +430,7 @@ class CheckStaticWorkersContractMixin:
         contributing_checks_block = _extract_block(
             contributing_text,
             "### Individual guardrails",
-            "### Standalone `ord-tui` and VS Code extension checks",
+            "### Standalone `ord-tui`, `ord-mcp`, and VS Code extension checks",
         )
         for guard_script in documented_guards:
             self.assertIn(
