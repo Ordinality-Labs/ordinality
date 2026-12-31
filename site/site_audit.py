@@ -1581,6 +1581,19 @@ const EXPECTED_RP = 'strict-origin-when-cross-origin';
 const ISO_LASTMOD_RE = /^\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2}))?$/;
 let statusFaq = null;
 
+const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
+const EXPECTED_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
+const cspHashes = workerMod.cspHashes || {};
+const defaultScriptSrc = cspHashes.scriptHash ? `'self' ${cspHashes.scriptHash}` : "'self'";
+const defaultStyleSrc = cspHashes.styleHash ? `'self' ${cspHashes.styleHash}` : "'self'";
+const DEFAULT_CSP = `default-src 'self'; script-src ${defaultScriptSrc}; style-src ${defaultStyleSrc}; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
+const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+
+function isWorkbenchPath(path) {
+  const pathname = path.split('?', 1)[0];
+  return pathname === '/workbench' || pathname.startsWith('/workbench/');
+}
+
 async function check(path, method = 'GET') {
   const res = await worker.fetch(new Request('https://ordinality.dev' + path, { method }), assetsEnv);
   const bytes = Buffer.from(await res.arrayBuffer());
@@ -1591,26 +1604,46 @@ async function check(path, method = 'GET') {
     rp: res.headers.get('referrer-policy') || '',
     allow: res.headers.get('allow') || '',
     location: res.headers.get('location') || '',
+    hsts: res.headers.get('strict-transport-security') || '',
+    csp: res.headers.get('content-security-policy') || '',
+    permissionsPolicy: res.headers.get('permissions-policy') || '',
+    xfo: res.headers.get('x-frame-options') || '',
     xcto: res.headers.get('x-content-type-options') || '',
-    rp: res.headers.get('referrer-policy') || '',
+    referrerPolicy: res.headers.get('referrer-policy') || '',
     xRobotsTag: res.headers.get('x-robots-tag') || '',
     bytes,
     text: bytes.toString('utf8')
   };
 }
 
-function checkSecurityHeaders(r, label) {
-  if (r.xcto !== 'nosniff') errors.push(`${label}: expected X-Content-Type-Options nosniff, got ${r.xcto}`);
-  if (r.rp !== EXPECTED_RP) errors.push(`${label}: expected Referrer-Policy ${EXPECTED_RP}, got ${r.rp}`);
+function checkSecurityHeaders(r, label, isWorkbench = false) {
+  if (r.hsts !== EXPECTED_HSTS) {
+    errors.push(`${label}: expected strict-transport-security ${EXPECTED_HSTS}, got ${r.hsts}`);
+  }
+  const expectedCsp = isWorkbench ? WORKBENCH_CSP : DEFAULT_CSP;
+  if (r.csp !== expectedCsp) {
+    errors.push(`${label}: expected content-security-policy ${expectedCsp}, got ${r.csp}`);
+  }
+  if (r.permissionsPolicy !== EXPECTED_PERMISSIONS_POLICY) {
+    errors.push(`${label}: expected permissions-policy ${EXPECTED_PERMISSIONS_POLICY}, got ${r.permissionsPolicy}`);
+  }
+  if (r.xfo !== 'DENY') {
+    errors.push(`${label}: expected x-frame-options DENY, got ${r.xfo}`);
+  }
+  if (r.xcto !== 'nosniff') {
+    errors.push(`${label}: expected X-Content-Type-Options nosniff, got ${r.xcto}`);
+  }
+  if (r.rp !== EXPECTED_RP) {
+    errors.push(`${label}: expected Referrer-Policy ${EXPECTED_RP}, got ${r.rp}`);
+  }
 }
 
 let homeHtml = '';
-
 const social = await check('/assets/social.jpg', 'GET');
 if (social.status !== 200 || social.ct !== 'image/jpeg' || social.xcto !== 'nosniff') {
   errors.push(`GET /assets/social.jpg: unexpected response ${social.status} ${social.ct}`);
 }
-checkSecurityHeaders(social, 'GET /assets/social.jpg');
+checkSecurityHeaders(social, 'GET /assets/social.jpg', false);
 if (!social.bytes.equals(expectedSocialBytes)) {
   errors.push('GET /assets/social.jpg: response bytes do not match site/social.jpg');
 }
@@ -1774,13 +1807,17 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   if (r.status !== 200) errors.push(`${route}: expected 200, got ${r.status}`);
   if (r.ct !== 'text/html; charset=utf-8') errors.push(`${route}: unexpected content-type ${r.ct}`);
   if (r.cc !== NO_CACHE) errors.push(`${route}: expected cache-control ${NO_CACHE}, got ${r.cc}`);
-  checkSecurityHeaders(r, `GET ${route}`);
+  checkSecurityHeaders(r, `GET ${route}`, false);
   if (r.xRobotsTag !== '') errors.push(`${route}: unexpected X-Robots-Tag ${r.xRobotsTag}`);
   if (/\\{\\{\\w+\\}\\}/.test(r.text)) errors.push(`${route}: unexpanded template placeholder`);
   if (!r.text.includes(`<link rel="canonical" href="https://ordinality.dev${route}">`)) errors.push(`${route}: missing canonical link`);
   if (r.text.includes('/404.html')) errors.push(`${route}: nav or page references /404.html`);
   if (r.text.toLowerCase().includes('ordinality-labs.github.io')) errors.push(`${route}: references disabled GitHub Pages host`);
   if (!r.text.includes('href="/workbench/"')) errors.push(`${route}: missing Workbench nav link`);
+  if (!r.text.includes('href="/status/"')) errors.push(`${route}: missing Status nav link`);
+  if (r.text.includes('https://ordinality-labs.github.io/ordinality/prototypes/')) {
+    errors.push(`${route}: contains off-site GitHub Pages walkthrough link`);
+  }
   validateRouteJsonLd(route, r.text);
   if (!r.text.includes(`<meta property="og:url" content="https://ordinality.dev${route}">`)) {
     errors.push(`${route}: missing og:url meta tag`);
@@ -1808,17 +1845,24 @@ const wbRoot = await check('/workbench/', 'GET');
 if (wbRoot.status !== 200) errors.push(`GET /workbench/: expected 200, got ${wbRoot.status}`);
 if (wbRoot.ct !== 'text/html; charset=utf-8') errors.push(`GET /workbench/: unexpected content-type ${wbRoot.ct}`);
 if (wbRoot.cc !== NO_CACHE) errors.push(`GET /workbench/: expected cache-control ${NO_CACHE}, got ${wbRoot.cc}`);
-checkSecurityHeaders(wbRoot, 'GET /workbench/');
+checkSecurityHeaders(wbRoot, 'GET /workbench/', true);
 if (!/href="\\/assets\\/ordinality-icon(?:\\.[0-9a-f]{16})?\\.svg"/.test(wbRoot.text)) errors.push('GET /workbench/: missing /assets/ordinality-icon.svg favicon');
-if (!wbRoot.text.includes('class="wordmark-icon"')) errors.push('GET /workbench/: missing Ordinality SVG brand mark');
+if (!/class="brand"[^>]*><img[^>]+src="\\/assets\\/ordinality-icon(?:\\.[0-9a-f]{16})?\\.svg"/.test(wbRoot.text)) {
+  errors.push('GET /workbench/: missing Ordinality SVG brand mark');
+}
 if (wbRoot.text.includes('<span class="wordmark-mark" aria-hidden="true">Ø</span>')) errors.push('GET /workbench/: still renders raw Ø text glyph instead of SVG mark');
+if (!wbRoot.text.includes('href="/"')) errors.push('GET /workbench/: missing back-to-home / link');
 if (!wbRoot.text.includes('href="/how-it-works/"')) errors.push('GET /workbench/: missing rewritten /how-it-works/ link');
 if (!wbRoot.text.includes('href="/try/"')) errors.push('GET /workbench/: missing rewritten /try/ link');
+if (!wbRoot.text.includes('href="/docs/"')) errors.push('GET /workbench/: missing /docs/ link');
+if (!wbRoot.text.includes('href="/status/"')) errors.push('GET /workbench/: missing /status/ link');
+if (!wbRoot.text.includes('class="masthead sticky"')) errors.push('GET /workbench/: missing canonical site masthead');
 if (wbRoot.text.includes('href="HowItWorks.html"') || wbRoot.text.includes('href="TryIt.html"')) {
   errors.push('GET /workbench/: contains unrewritten HowItWorks.html or TryIt.html link');
 }
-for (const retHref of ['href="/"', 'href="/docs/"', 'href="/status/"']) {
-  if (!wbRoot.text.includes(retHref)) errors.push(`GET /workbench/: missing site return link ${retHref}`);
+if (/href="index\\.html(?:#[^"]*)?"/.test(wbRoot.text)) errors.push('GET /workbench/: contains raw index.html href');
+if (wbRoot.text.includes('https://ordinality-labs.github.io/ordinality/prototypes/')) {
+  errors.push('GET /workbench/: contains off-site GitHub Pages walkthrough link');
 }
 validateRouteJsonLd('/workbench/', wbRoot.text);
 if (/<title>[^<]*\\(1280px\\)[^<]*<\\/title>/i.test(wbRoot.text)) {
@@ -1872,7 +1916,7 @@ const wbHead = await check('/workbench/', 'HEAD');
 if (wbHead.status !== 200) errors.push(`HEAD /workbench/: expected 200, got ${wbHead.status}`);
 if (wbHead.ct !== 'text/html; charset=utf-8') errors.push(`HEAD /workbench/: unexpected content-type ${wbHead.ct}`);
 if (wbHead.text.length !== 0) errors.push(`HEAD /workbench/: expected empty body, got ${wbHead.text.length} bytes`);
-checkSecurityHeaders(wbHead, 'HEAD /workbench/');
+checkSecurityHeaders(wbHead, 'HEAD /workbench/', true);
 
 const expectedRedirects = [
   ['/workbench', '/workbench/'],
@@ -1891,12 +1935,14 @@ const expectedRedirects = [
 ];
 
 for (const [fromPath, expectedLocation] of expectedRedirects) {
+  const redirectPathname = fromPath.split('?')[0];
+  const isWorkbench = redirectPathname === '/workbench' || redirectPathname.startsWith('/workbench/');
   for (const method of ['GET', 'HEAD']) {
     const r = await check(fromPath, method);
     if (r.status !== 308 || r.location !== expectedLocation || r.text.length !== 0) {
       errors.push(`${method} ${fromPath}: expected 308 -> ${expectedLocation} with empty body, got ${r.status} -> ${r.location} (${r.text.length} bytes)`);
     }
-    checkSecurityHeaders(r, `${method} ${fromPath}`);
+    checkSecurityHeaders(r, `${method} ${fromPath}`, isWorkbench);
   }
 }
 
@@ -1904,8 +1950,7 @@ const assetsCss = await check('/assets/tokens.css', 'GET');
 if (assetsCss.status !== 200 || assetsCss.ct !== 'text/css; charset=utf-8' || assetsCss.xcto !== 'nosniff') {
   errors.push(`GET /assets/tokens.css: unexpected response ${assetsCss.status} ${assetsCss.ct}`);
 }
-checkSecurityHeaders(assetsCss, 'GET /assets/tokens.css');
-
+checkSecurityHeaders(assetsCss, 'GET /assets/tokens.css', false);
 const wbStylesheets = wbRoot.text.match(/<link\\b[^>]*rel="stylesheet"[^>]*>/gi) || [];
 if (wbStylesheets.length !== 1 || !/href="\\/workbench\\/workbench-core\\.[0-9a-f]{16}\\.css"/.test(wbStylesheets[0])) {
   errors.push(`GET /workbench/: expected single bundled stylesheet /workbench/workbench-core.<hash>.css, got ${wbStylesheets.length}`);
@@ -1942,7 +1987,7 @@ for (const [assetPath, expectedCt] of unhashedAssets) {
   if (assetRes.cc !== NO_CACHE) {
     errors.push(`GET ${assetPath}: expected cache-control ${NO_CACHE}, got ${assetRes.cc}`);
   }
-  checkSecurityHeaders(assetRes, `GET ${assetPath}`);
+  checkSecurityHeaders(assetRes, `GET ${assetPath}`, isWorkbenchPath(assetPath));
   if (assetPath === '/workbench/workbench-core.js') {
     wbJsText = assetRes.text;
   }
@@ -1964,7 +2009,7 @@ for (const fpPath of fingerprintedRefs) {
   if (fpRes.cc !== IMMUTABLE_CACHE) {
     errors.push(`GET ${fpPath}: expected cache-control ${IMMUTABLE_CACHE}, got ${fpRes.cc}`);
   }
-  checkSecurityHeaders(fpRes, `GET ${fpPath}`);
+  checkSecurityHeaders(fpRes, `GET ${fpPath}`, isWorkbenchPath(fpPath));
 }
 
 for (const excluded of ['/workbench/tokens.css', '/workbench/app.js']) {
@@ -1972,14 +2017,14 @@ for (const excluded of ['/workbench/tokens.css', '/workbench/app.js']) {
   if (ex.status !== 404) {
     errors.push(`GET ${excluded}: expected 404 (excluded raw prototype asset), got ${ex.status}`);
   }
-  checkSecurityHeaders(ex, `GET ${excluded}`);
+  checkSecurityHeaders(ex, `GET ${excluded}`, true);
 }
 
 const nfGet = await check('/definitely-not-a-route', 'GET');
 if (nfGet.status !== 404) errors.push(`GET 404: expected 404, got ${nfGet.status}`);
 if (nfGet.ct !== 'text/html; charset=utf-8') errors.push(`GET 404: expected text/html; charset=utf-8, got ${nfGet.ct}`);
 if (nfGet.cc !== NO_STORE) errors.push(`GET 404: expected cache-control ${NO_STORE}, got ${nfGet.cc}`);
-checkSecurityHeaders(nfGet, 'GET 404');
+checkSecurityHeaders(nfGet, 'GET 404', false);
 if (nfGet.xRobotsTag !== 'noindex') errors.push(`GET 404: expected X-Robots-Tag: noindex, got ${nfGet.xRobotsTag}`);
 if (!nfGet.text.includes('<!doctype html>')) errors.push('GET 404: response does not use site/layout.html');
 if (/\\{\\{\\w+\\}\\}/.test(nfGet.text)) errors.push('GET 404: unexpanded template placeholder');
@@ -1997,14 +2042,14 @@ const nfHead = await check('/definitely-not-a-route', 'HEAD');
 if (nfHead.status !== 404) errors.push(`HEAD 404: expected 404, got ${nfHead.status}`);
 if (nfHead.ct !== 'text/html; charset=utf-8') errors.push(`HEAD 404: expected text/html; charset=utf-8, got ${nfHead.ct}`);
 if (nfHead.cc !== NO_STORE) errors.push(`HEAD 404: expected cache-control ${NO_STORE}, got ${nfHead.cc}`);
-checkSecurityHeaders(nfHead, 'HEAD 404');
+checkSecurityHeaders(nfHead, 'HEAD 404', false);
 if (nfHead.xRobotsTag !== 'noindex') errors.push(`HEAD 404: expected X-Robots-Tag: noindex, got ${nfHead.xRobotsTag}`);
 if (nfHead.bytes.length !== 0) errors.push(`HEAD 404: expected empty body, got ${nfHead.bytes.length} bytes`);
 
 const direct404 = await check('/404.html', 'GET');
 if (direct404.status !== 404) errors.push(`GET /404.html: expected 404, got ${direct404.status}`);
 if (direct404.cc !== NO_STORE) errors.push(`GET /404.html: expected cache-control ${NO_STORE}, got ${direct404.cc}`);
-checkSecurityHeaders(direct404, 'GET /404.html');
+checkSecurityHeaders(direct404, 'GET /404.html', false);
 if (direct404.xRobotsTag !== 'noindex') errors.push(`GET /404.html: expected X-Robots-Tag: noindex, got ${direct404.xRobotsTag}`);
 if (!direct404.text.includes('<meta name="robots" content="noindex">')) errors.push('GET /404.html: missing noindex robots meta tag');
 if (direct404.text.includes('rel="canonical"')) errors.push('GET /404.html: must not emit rel="canonical"');
@@ -2023,7 +2068,7 @@ checkSecurityHeaders(robots, 'GET /robots.txt');
 const sitemap = await check('/sitemap.xml', 'GET');
 if (sitemap.status !== 200) errors.push(`GET /sitemap.xml: expected 200, got ${sitemap.status}`);
 if (sitemap.cc !== NO_CACHE) errors.push(`GET /sitemap.xml: expected cache-control ${NO_CACHE}, got ${sitemap.cc}`);
-checkSecurityHeaders(sitemap, 'GET /sitemap.xml');
+checkSecurityHeaders(sitemap, 'GET /sitemap.xml', false);
 if (sitemap.text.includes('404')) errors.push('GET /sitemap.xml: must not include 404 route');
 for (const route of expectedSitemapRoutes) {
   if (!sitemap.text.includes(`<loc>https://ordinality.dev${route}</loc>`)) {
@@ -2099,7 +2144,7 @@ if (!siteJs.text.includes('"ordinality.cli.v1"')) errors.push('GET /assets/site.
 const method405 = await check('/', 'POST');
 if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);
 if (method405.cc !== NO_STORE) errors.push(`POST /: expected cache-control ${NO_STORE}, got ${method405.cc}`);
-checkSecurityHeaders(method405, 'POST /');
+checkSecurityHeaders(method405, 'POST /', false);
 
 if (decompressCount !== 0) {
   errors.push(`static assets runtime: expected 0 gzip decompressions total, got ${decompressCount}`);
