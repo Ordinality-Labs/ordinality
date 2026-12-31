@@ -530,7 +530,23 @@
         if (rawResult) rawResult.syncWorkingCopy = true;
       } else if (global.OrdWorkbenchLoader) {
         global.OrdWorkbenchLoader.loadChunk('pr-workbench').then(function () {
+          if (global.OrdAppBridge && typeof global.OrdAppBridge.clearChunkLoadError === 'function') {
+            global.OrdAppBridge.clearChunkLoadError('pr-workbench');
+          }
           if (getAdapter('pr-workbench')) dispatch(rawInput, opts);
+        }).catch(function () {
+          if (global.OrdAppBridge && typeof global.OrdAppBridge.showChunkLoadError === 'function') {
+            var prPanel = document.getElementById('view-pr-workbench');
+            var container = (prPanel && prPanel.classList.contains('is-active') && document.getElementById('pr-workbench-root')) || document.getElementById('main-content');
+            global.OrdAppBridge.showChunkLoadError({
+              container: container,
+              chunkName: 'pr-workbench',
+              label: 'Pull Requests command module',
+              onRetry: function () { dispatch(rawInput, opts); }
+            });
+          } else if (global.OrdLiveAnnouncer && typeof global.OrdLiveAnnouncer.announceAlert === 'function') {
+            global.OrdLiveAnnouncer.announceAlert('Failed to load Pull Requests command module (pr-workbench).');
+          }
         });
         var loadingResult = normalizeResult(
           {

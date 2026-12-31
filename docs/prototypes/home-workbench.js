@@ -1064,7 +1064,7 @@
       }
     }
     if (global.OrdWorkbenchLoader && (!global.OrdWorkbenchControlCmds || !global.OrdRepoDoctor)) {
-      global.OrdWorkbenchLoader.loadChunk('workbench-controls-cmds').then(function () { executeCommand(cleaned); });
+      if (global.OrdWorkbenchCoreHelpers) global.OrdWorkbenchCoreHelpers.loadChunkWithRecovery('workbench-controls-cmds', { label: 'command module', onLoaded: function () { executeCommand(cleaned); }, onError: function () { setCommandOutput('Failed to load command module (workbench-controls-cmds). Check your connection and retry.', 1, false); }, onRetry: function () { executeCommand(cleaned); }, announceAlert: announceAlert });
       return { output: 'Loading command module...', exitCode: 0, announcement: false, isError: false, skipCliLog: true };
     }
     return null;
