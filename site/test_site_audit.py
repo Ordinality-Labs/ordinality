@@ -236,6 +236,25 @@ class SiteAuditTests(unittest.TestCase):
             errors = site_audit.audit_install_parity(site_copy)
             self.assertTrue(any("POSIX collision-aware installer script" in e for e in errors), errors)
 
+    def test_rejects_missing_ord_mcp_across_try_docs_and_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, summary_copy = self._copy_site(tmp)
+            for page in ("try.html", "docs.html", "status.html"):
+                path = site_copy / page
+                path.write_text(
+                    path.read_text(encoding="utf-8")
+                    .replace("sidecars/ord-mcp/README.md", "sidecars/removed/README.md")
+                    .replace("ord-mcp", "ord-removed"),
+                    encoding="utf-8",
+                )
+            try_errors = site_audit.audit_install_parity(site_copy)
+            self.assertTrue(any("ord-mcp" in e for e in try_errors), try_errors)
+            docs_errors = site_audit.audit_docs_links(site_copy, summary_copy)
+            self.assertTrue(any("sidecars/ord-mcp/README.md" in e for e in docs_errors), docs_errors)
+            status_errors = site_audit.audit_status_and_honesty(site_copy)
+            self.assertTrue(any("ord-mcp" in e for e in status_errors), status_errors)
+            self.assertTrue(any("sidecars/ord-mcp/readme.md" in e for e in status_errors), status_errors)
+
     def test_rejects_preview_homebrew_snippet_and_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)

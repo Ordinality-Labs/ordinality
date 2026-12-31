@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -17,10 +16,8 @@ use pqvcs_server_concealment::concealment_acl::{
 use pqvcs_server_error::error::{BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::id::Digest48;
-use pqvcs_server_foundation::storage::{
-    CreateExclusiveOutcome, FenceToken, FloorStorageFs, PublishMode, PublishReceipt, StorageFs,
-    StorageObjectMetadata, StoragePath,
-};
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_foundation_test_support::MockFloorFs;
 use pqvcs_server_identity::hard_authorization::AcceptanceWindow;
 use pqvcs_server_identity::http_request::{
     BodyId, Ctx, HashAlgorithm, HttpRequest, Method, SignatureAlgorithm, SignedHeader,
@@ -32,154 +29,6 @@ use pqvcs_server_ops::envelope_v2::NativeHash;
 use pqvcs_server_ops::group_boundary::{crc32c, Descriptor, Hwm, StorageRole, Tuple};
 use pqvcs_server_ops::log_bootstrap::header_bytes;
 use pqvcs_wire::policy::{Policy, Rule, Voter};
-
-struct MockFloorFs {
-    objects: BTreeMap<StoragePath, (Vec<u8>, u64, u64)>,
-    create_single_calls: usize,
-    create_batch_calls: usize,
-    last_batch_len: usize,
-    sync_dirs_calls: Vec<Vec<StoragePath>>,
-    truncate_outcomes: bool,
-    corrupt_path: Option<StoragePath>,
-}
-
-impl MockFloorFs {
-    fn new() -> Self {
-        Self {
-            objects: BTreeMap::new(),
-            create_single_calls: 0,
-            create_batch_calls: 0,
-            last_batch_len: 0,
-            sync_dirs_calls: Vec::new(),
-            truncate_outcomes: false,
-            corrupt_path: None,
-        }
-    }
-}
-
-impl StorageFs for MockFloorFs {
-    fn read_at(
-        &mut self,
-        path: &StoragePath,
-        offset: u64,
-        buf: &mut [u8],
-    ) -> Result<usize, StorageFailure> {
-        let Some((bytes, _, _)) = self.objects.get(path) else {
-            return Err(StorageFailure::NotFound);
-        };
-        let start = usize::try_from(offset).unwrap_or(bytes.len());
-        if start >= bytes.len() {
-            return Ok(0);
-        }
-        let slice = &bytes[start..];
-        let n = slice.len().min(buf.len());
-        buf[..n].copy_from_slice(&slice[..n]);
-        if self.corrupt_path.as_ref() == Some(path) && n > 0 {
-            buf[0] ^= 0xff;
-        }
-        Ok(n)
-    }
-
-    fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
-        let Some((_, generation, fence)) = self.objects.get(path) else {
-            return Err(StorageFailure::NotFound);
-        };
-        Ok(StorageObjectMetadata {
-            generation: *generation,
-            fence: FenceToken::new(*fence),
-        })
-    }
-
-    fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
-        self.create_single_calls += 1;
-        if self.objects.contains_key(path) {
-            return Err(StorageFailure::AlreadyExists);
-        }
-        self.objects.insert(path.clone(), (bytes.to_vec(), 1, 1));
-        Ok(())
-    }
-
-    fn create_exclusive_batch(
-        &mut self,
-        items: &[(&StoragePath, &[u8])],
-    ) -> Result<Vec<CreateExclusiveOutcome>, StorageFailure> {
-        self.create_batch_calls += 1;
-        self.last_batch_len = items.len();
-        let mut outcomes = Vec::with_capacity(items.len());
-        for (path, bytes) in items {
-            if self.objects.contains_key(*path) {
-                outcomes.push(CreateExclusiveOutcome::AlreadyExists);
-            } else {
-                self.objects
-                    .insert((*path).clone(), ((*bytes).to_vec(), 1, 1));
-                outcomes.push(CreateExclusiveOutcome::Created);
-            }
-        }
-        if self.truncate_outcomes {
-            outcomes.pop();
-        }
-        Ok(outcomes)
-    }
-
-    fn publish(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-        mode: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        let (generation, fence) = match mode {
-            PublishMode::NoReplace => {
-                if self.objects.contains_key(path) {
-                    return Err(StorageFailure::AlreadyExists);
-                }
-                (1, 1)
-            }
-            PublishMode::ReplaceExpected { generation, fence } => {
-                let Some((_, g, f)) = self.objects.get(path) else {
-                    return Err(StorageFailure::NotFound);
-                };
-                if *g != generation {
-                    return Err(StorageFailure::GenerationMismatch {
-                        expected: generation,
-                        actual: *g,
-                    });
-                }
-                if *f != fence.get() {
-                    return Err(StorageFailure::FenceMismatch {
-                        expected: fence.get(),
-                        actual: *f,
-                    });
-                }
-                (generation + 1, fence.get() + 1)
-            }
-        };
-        self.objects
-            .insert(path.clone(), (bytes.to_vec(), generation, fence));
-        Ok(PublishReceipt {
-            generation,
-            fence: FenceToken::new(fence),
-        })
-    }
-
-    fn sync_dir(&mut self, _path: &StoragePath) -> Result<(), StorageFailure> {
-        Ok(())
-    }
-
-    fn sync_dirs(&mut self, paths: &[&StoragePath]) -> Result<(), StorageFailure> {
-        self.sync_dirs_calls
-            .push(paths.iter().map(|p| (*p).clone()).collect());
-        Ok(())
-    }
-}
-
-impl FloorStorageFs for MockFloorFs {
-    fn object_metadata(&self, path: &StoragePath) -> Result<(u64, FenceToken), StorageFailure> {
-        let Some((_, generation, fence)) = self.objects.get(path) else {
-            return Err(StorageFailure::NotFound);
-        };
-        Ok((*generation, FenceToken::new(*fence)))
-    }
-}
 
 fn frame(payload: &[u8]) -> Vec<u8> {
     let mut out = u32::try_from(payload.len())
