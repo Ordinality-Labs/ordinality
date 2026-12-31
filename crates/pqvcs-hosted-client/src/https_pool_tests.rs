@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::https_pool::is_stale_io_error;
 use crate::post_https_json;
 
-fn read_http_request<R: Read>(tls: &mut R) -> Vec<u8> {
+fn read_http_request<R: Read>(tls: &mut R) -> String {
     let mut req_bytes = Vec::new();
     let mut req_buf = [0u8; 1024];
     loop {
@@ -28,7 +28,7 @@ fn read_http_request<R: Read>(tls: &mut R) -> Vec<u8> {
                 })
                 .unwrap_or(0);
             if req_bytes.len() >= pos + 4 + cl {
-                return req_bytes;
+                return String::from_utf8(req_bytes).unwrap();
             }
         }
     }
@@ -158,8 +158,7 @@ fn https_client_reuses_pooled_tls13_stream_handles_chunked_and_retries_stale_soc
             let conn = ServerConnection::new(Arc::clone(&server_cfg)).unwrap();
             let mut tls = StreamOwned::new(conn, stream);
             for idx in 0..2 {
-                let req_bytes = read_http_request(&mut tls);
-                let req_str = std::str::from_utf8(&req_bytes).unwrap();
+                let req_str = read_http_request(&mut tls);
                 assert!(
                     req_str
                         .to_ascii_lowercase()
@@ -199,6 +198,8 @@ fn https_client_reuses_pooled_tls13_stream_handles_chunked_and_retries_stale_soc
             tls.write_all(resp.as_bytes()).unwrap();
             tls.write_all(body).unwrap();
             tls.flush().unwrap();
+            tls.conn.send_close_notify();
+            let _ = tls.flush();
         }
     });
 
