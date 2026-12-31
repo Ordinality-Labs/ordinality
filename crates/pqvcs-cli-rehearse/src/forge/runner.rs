@@ -5,11 +5,15 @@
 //! `test` nor `debug_assertions`), the in-process interceptor compiles out with
 //! zero thread-local state or runtime overhead.
 
+use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::display::escape;
 use crate::error::CliError;
-use crate::forge::MAX_FORGE_STDERR_BYTES;
+
+/// Maximum number of raw stderr bytes preserved from a failed forge CLI invocation.
+pub(crate) const MAX_FORGE_STDERR_BYTES: usize = 4096;
 
 /// Static specification of an external forge CLI tool.
 #[derive(Debug, Clone, Copy)]
@@ -24,14 +28,80 @@ pub(crate) struct ForgeCommandSpec<'a> {
     pub(crate) extra_env: &'a [(&'a str, &'a str)],
 }
 
+/// Command specification for GitHub CLI (`gh`).
+pub(crate) const GH_SPEC: ForgeCommandSpec<'static> = ForgeCommandSpec {
+    tool: "gh",
+    env_var: crate::forge::github::GH_ENV,
+    default_exe: "gh",
+    extra_env: &[("GH_PROMPT_DISABLED", "1")],
+};
+
+/// Command specification for GitLab CLI (`glab`).
+pub(crate) const GLAB_SPEC: ForgeCommandSpec<'static> = ForgeCommandSpec {
+    tool: "glab",
+    env_var: crate::forge::gitlab::GLAB_ENV,
+    default_exe: "glab",
+    extra_env: &[("GLAB_NO_PROMPT", "1"), ("NO_PROMPT", "1")],
+};
+
+/// Command specification for Azure DevOps CLI (`az`).
+pub(crate) const AZ_SPEC: ForgeCommandSpec<'static> = ForgeCommandSpec {
+    tool: "az",
+    env_var: crate::forge::azure::AZ_ENV,
+    default_exe: "az",
+    extra_env: &[
+        ("AZURE_CORE_NO_COLOR", "1"),
+        ("AZURE_CORE_ONLY_SHOW_ERRORS", "true"),
+    ],
+};
+
+/// Command specification for Gitea/Forgejo CLI (`tea`).
+pub(crate) const TEA_SPEC: ForgeCommandSpec<'static> = ForgeCommandSpec {
+    tool: "tea",
+    env_var: crate::forge::tea::TEA_ENV,
+    default_exe: "tea",
+    extra_env: &[],
+};
+
 /// Runs a forge CLI command, consulting the thread-local in-process test
 /// interceptor when installed in `test` or `debug_assertions` builds.
 pub(crate) fn run_forge_command(
     spec: &ForgeCommandSpec<'_>,
     args: &[String],
 ) -> Result<String, CliError> {
+    run_forge_command_with_options(spec, args, None, None)
+}
+
+/// Runs a forge CLI command with an optional UTF-8 stdin payload, consulting
+/// the thread-local in-process test interceptor when installed in `test` or
+/// `debug_assertions` builds.
+pub(crate) fn run_forge_command_with_stdin(
+    spec: &ForgeCommandSpec<'_>,
+    args: &[String],
+    stdin_payload: Option<&str>,
+) -> Result<String, CliError> {
+    run_forge_command_with_options(spec, args, stdin_payload, None)
+}
+
+/// Runs a forge CLI command with an optional working directory override,
+/// consulting the thread-local in-process test interceptor when installed in
+/// `test` or `debug_assertions` builds.
+pub(crate) fn run_forge_command_in_dir(
+    spec: &ForgeCommandSpec<'_>,
+    args: &[String],
+    working_dir: Option<&Path>,
+) -> Result<String, CliError> {
+    run_forge_command_with_options(spec, args, None, working_dir)
+}
+
+fn run_forge_command_with_options(
+    spec: &ForgeCommandSpec<'_>,
+    args: &[String],
+    stdin_payload: Option<&str>,
+    working_dir: Option<&Path>,
+) -> Result<String, CliError> {
     #[cfg(any(test, debug_assertions))]
-    if let Some(output) = test_hook::try_intercept(spec.tool, args) {
+    if let Some(output) = test_hook::try_intercept_with_stdin(spec.tool, args, stdin_payload) {
         if output.exit_code != 0 {
             return Err(format_forge_command_failure_code(
                 spec.tool,
@@ -49,18 +119,45 @@ pub(crate) fn run_forge_command(
         command.env(key, value);
     }
     command
-        .stdin(Stdio::null())
+        .stdin(if stdin_payload.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     crate::env::apply_to_command(&mut command);
+    if let Some(dir) = working_dir {
+        command.current_dir(dir);
+    }
 
-    let output = command.output().map_err(|error| {
-        CliError::Forge(format!(
-            "{} could not be started: {}",
-            spec.tool,
-            crate::display::escape(error.to_string().as_bytes())
-        ))
-    })?;
+    let output = if let Some(payload) = stdin_payload {
+        let mut child = command.spawn().map_err(|error| {
+            CliError::Forge(format!(
+                "{} could not be started: {}",
+                spec.tool,
+                crate::display::escape(error.to_string().as_bytes())
+            ))
+        })?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(payload.as_bytes());
+        }
+        child.wait_with_output().map_err(|error| {
+            CliError::Forge(format!(
+                "{} could not be started: {}",
+                spec.tool,
+                crate::display::escape(error.to_string().as_bytes())
+            ))
+        })?
+    } else {
+        command.output().map_err(|error| {
+            CliError::Forge(format!(
+                "{} could not be started: {}",
+                spec.tool,
+                crate::display::escape(error.to_string().as_bytes())
+            ))
+        })?
+    };
     if !output.status.success() {
         return Err(format_forge_command_failure(
             spec.tool,
@@ -151,12 +248,43 @@ pub mod test_hook {
 
     thread_local! {
         static INTERCEPTOR: RefCell<Option<ForgeHandler>> = const { RefCell::new(None) };
+        static CURRENT_STDIN: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    /// Returns the stdin payload passed to the currently executing intercepted
+    /// forge command, if any (for example `az devops invoke --in-file -`).
+    pub fn current_stdin() -> Option<String> {
+        CURRENT_STDIN.with(|cell| cell.borrow().clone())
     }
 
     /// Invokes the calling thread's installed forge interceptor, if any.
+    #[cfg(test)]
     pub(crate) fn try_intercept(tool: &str, args: &[String]) -> Option<ForgeCommandOutput> {
-        let handler = INTERCEPTOR.with(|cell| cell.borrow().clone());
-        handler.map(|f| f(tool, args))
+        try_intercept_with_stdin(tool, args, None)
+    }
+
+    /// Invokes the calling thread's installed forge interceptor with optional
+    /// stdin payload, if any.
+    pub(crate) fn try_intercept_with_stdin(
+        tool: &str,
+        args: &[String],
+        stdin_payload: Option<&str>,
+    ) -> Option<ForgeCommandOutput> {
+        let handler = INTERCEPTOR.with(|cell| cell.borrow().clone())?;
+        struct StdinRestore(Option<String>);
+        impl Drop for StdinRestore {
+            fn drop(&mut self) {
+                let prev = self.0.take();
+                CURRENT_STDIN.with(|cell| {
+                    *cell.borrow_mut() = prev;
+                });
+            }
+        }
+        let previous = CURRENT_STDIN.with(|cell| {
+            std::mem::replace(&mut *cell.borrow_mut(), stdin_payload.map(str::to_owned))
+        });
+        let _restore = StdinRestore(previous);
+        Some(handler(tool, args))
     }
 
     /// Restores the calling thread's previous forge command interceptor on drop.

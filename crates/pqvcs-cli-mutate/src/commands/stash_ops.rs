@@ -25,7 +25,8 @@ use super::shelve_store::{
     ShelfManifest,
 };
 use super::stash::{
-    active_stashes, ActiveStash, StashClearArgs, StashDropArgs, StashListArgs, StashShowArgs,
+    active_stashes, format as stash_format, ActiveStash, StashClearArgs, StashDropArgs,
+    StashListArgs, StashShowArgs,
 };
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
@@ -413,7 +414,7 @@ pub(crate) fn list_stashes(_args: &StashListArgs, ctx: &RunContext) -> Result<()
     ctx.print_paged(&out)
 }
 
-enum DropTarget {
+pub(in crate::commands) enum DropTarget {
     Resolved(Box<ResolvedStash>),
     CorruptLegacyShelf(String),
 }
@@ -478,7 +479,10 @@ pub(crate) fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), C
             }
             return write_stdout(ctx, &json::success("stash drop", Json::Object(fields)));
         }
-        return write_stdout(ctx, &format!("would drop {}\n", target.display_label()));
+        return write_stdout(
+            ctx,
+            &stash_format::format_drop_dry_run(&target, ctx.presentation().style()),
+        );
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -536,9 +540,10 @@ pub(crate) fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), C
                     }
                     json::success("stash drop", Json::Object(fields))
                 } else {
-                    format!(
-                        "dropped stash@{{{index}}} ({})\n",
-                        hex_prefix(entry.revision.digest(), HEX_PREFIX),
+                    stash_format::format_drop_signed(
+                        index,
+                        &hex_prefix(entry.revision.digest(), HEX_PREFIX),
+                        ctx.presentation().style(),
                     )
                 };
                 let write_res = if ctx.is_json() {
@@ -571,7 +576,7 @@ pub(crate) fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), C
                         ]),
                     )
                 } else {
-                    format!("dropped shelf {}\n", escape(manifest.name.as_bytes()))
+                    stash_format::format_drop_legacy(&manifest.name, ctx.presentation().style())
                 };
                 let write_res = if ctx.is_json() {
                     write_stdout(ctx, &text)
@@ -601,7 +606,7 @@ pub(crate) fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), C
                     ]),
                 )
             } else {
-                format!("dropped corrupt legacy shelf {escaped}\n")
+                stash_format::format_drop_corrupt_legacy(&name, ctx.presentation().style())
             };
             let write_res = if ctx.is_json() {
                 write_stdout(ctx, &text)
@@ -635,10 +640,7 @@ pub(crate) fn clear_stashes(args: &StashClearArgs, ctx: &RunContext) -> Result<(
         }
         return write_stdout(
             ctx,
-            &format!(
-                "would clear {count} {}\n",
-                if count == 1 { "stash" } else { "stashes" }
-            ),
+            &stash_format::format_clear_dry_run(count, ctx.presentation().style()),
         );
     }
 
@@ -677,7 +679,7 @@ pub(crate) fn clear_stashes(args: &StashClearArgs, ctx: &RunContext) -> Result<(
                 ]),
             )
         } else {
-            "no stashes to clear\n".to_owned()
+            stash_format::format_clear_empty(ctx.presentation().style())
         };
         let write_res = if ctx.is_json() {
             write_stdout(ctx, &text)
@@ -716,10 +718,7 @@ pub(crate) fn clear_stashes(args: &StashClearArgs, ctx: &RunContext) -> Result<(
             ]),
         )
     } else {
-        format!(
-            "cleared {count} {}\n",
-            if count == 1 { "stash" } else { "stashes" }
-        )
+        stash_format::format_clear_done(count, ctx.presentation().style())
     };
     let write_res = if ctx.is_json() {
         write_stdout(ctx, &text)

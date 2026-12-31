@@ -217,17 +217,25 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             'Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)',
             check_ps1,
         )
+        self.assertIn('$prCoreTargetArgs = @("--tests")', check_ps1)
+        self.assertNotIn("--print-bins", check_ps1)
         self.assertIn(
             'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
             check_ps1,
         )
 
         workflow = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("macos_target_args=(--tests)", workflow)
+        self.assertIn("macos_pr_core_target_args=(--tests)", workflow)
+        self.assertNotIn("--print-bins", workflow)
         self.assertIn(
             'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
             workflow,
         )
-        self.assertIn('scripts/check-archive-bin-allowlist.py --print-bins "${macos_pkgs[@]}"', workflow)
+        self.assertIn(
+            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"',
+            workflow,
+        )
 
     def test_print_crate_deps_and_verify_shard_manifest_fail_closed(self) -> None:
         deps_res = self._run_guard(ROOT, "--print-crate-deps")

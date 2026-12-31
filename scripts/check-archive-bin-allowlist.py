@@ -148,11 +148,6 @@ def discover_workspace_package_bins(repo_root: Path) -> dict[str, set[str]]:
     return package_bins
 
 
-def discover_workspace_bins(repo_root: Path) -> set[str]:
-    """Return all workspace binary target names declared under `crates/*/Cargo.toml`."""
-    return set(discover_workspace_bin_packages(repo_root))
-
-
 def filter_allowlist_for_packages(
     allowlist_bins: list[str],
     package_bins: dict[str, set[str]],

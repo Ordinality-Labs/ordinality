@@ -35,6 +35,7 @@ use super::collect::{
 };
 use crate::commands::log::{prefix, CHANGE_PREFIX, RUN_PREFIX};
 use crate::commands::status::{revision_full, revision_prefix};
+use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::delegation_path;
@@ -78,9 +79,10 @@ pub(super) fn index_branches_by_rev(view: &View) -> HashMap<ObjectId, Vec<String
 pub(super) fn collect_agent_section(
     repo: &Repo,
     idx: &OpIndex,
+    ctx: &RunContext,
     profile_opt: Option<&str>,
 ) -> Result<AgentSection, CliError> {
-    let layered = LayeredPreferences::load(Some(repo.dir()))?;
+    let layered = ctx.layered_preferences(Some(repo.dir()))?;
     let policy = resolve_policy_summary(&layered, profile_opt)?;
     let active_run = collect_active_run(repo, idx);
     let (dead_runs, recent_runs) = collect_run_health(repo, idx);
@@ -463,6 +465,7 @@ fn effective_active_branch(
     store: &dyn ObjectStore,
     idx: &OpIndex,
     view: &View,
+    colocated: bool,
 ) -> Result<Option<Vec<u8>>, CliError> {
     if let Ok(Some(local_head)) = head::read(repo) {
         return Ok(match local_head {
@@ -470,7 +473,7 @@ fn effective_active_branch(
             LocalHead::Attached(_) | LocalHead::Detached => None,
         });
     }
-    if crate::git::colocate::is_colocated(repo)
+    if colocated
         && let Some(sync_id) = idx.last_git_sync()
         && let Ok(bytes) = store.get(sync_id)
         && let Ok(sync) = GitSyncRecord::decode(&bytes)
@@ -492,8 +495,8 @@ fn effective_active_branch(
     Ok(None)
 }
 
-fn load_branch_upstreams(repo: &Repo) -> HashMap<Vec<u8>, BranchUpstream> {
-    if !crate::git::colocate::is_colocated(repo) {
+fn load_branch_upstreams(repo: &Repo, colocated: bool) -> HashMap<Vec<u8>, BranchUpstream> {
+    if !colocated {
         return HashMap::new();
     }
     if let Ok(dirs) = crate::git::colocate::resolve_git_dirs(repo.root())
@@ -514,9 +517,10 @@ pub(super) fn collect_branches_section(
     view: &View,
     parent_rev: Option<&ObjectId>,
     branches_by_rev: &HashMap<ObjectId, Vec<String>>,
+    colocated: bool,
 ) -> Result<BranchesSection, CliError> {
-    let active = effective_active_branch(repo, store, idx, view)?;
-    let upstreams = load_branch_upstreams(repo);
+    let active = effective_active_branch(repo, store, idx, view, colocated)?;
+    let upstreams = load_branch_upstreams(repo, colocated);
     let mut change_cache: HashMap<ObjectId, Change> = HashMap::new();
 
     let mut branches = Vec::with_capacity(view.branches().len());
@@ -630,6 +634,7 @@ pub(super) fn collect_workspaces_section(
     idx: &OpIndex,
     view: &View,
     persisted_wc_rev: &ObjectId,
+    cached_wc_rev: Option<&Option<ObjectId>>,
 ) -> Result<WorkspacesSection, CliError> {
     let current_name = repo.workspace_name().to_owned();
     let active_by_ws = collect_active_runs_by_workspace(repo, idx);
@@ -660,11 +665,15 @@ pub(super) fn collect_workspaces_section(
                 .ok()
                 .flatten()
         };
-        let available = path
-            .as_ref()
-            .is_some_and(|p| p.is_dir() && fs::read_dir(p).is_ok());
+        let available = (current && path.as_deref() == Some(repo.root()))
+            || path
+                .as_ref()
+                .is_some_and(|p| p.is_dir() && fs::read_dir(p).is_ok());
         let stale = if current {
-            repo.read_wc_rev().ok().flatten().as_ref() != Some(persisted_wc_rev)
+            match cached_wc_rev {
+                Some(observed) => observed.as_ref() != Some(persisted_wc_rev),
+                None => repo.read_wc_rev().ok().flatten().as_ref() != Some(persisted_wc_rev),
+            }
         } else if available {
             path.as_deref()
                 .and_then(read_sibling_wc_rev)

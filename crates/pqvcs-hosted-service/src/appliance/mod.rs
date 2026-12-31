@@ -25,6 +25,8 @@ mod oidc_server_tests;
 mod ops;
 mod saml;
 mod saml_cli;
+#[cfg(test)]
+mod saml_cli_tests;
 mod saml_request_id;
 #[cfg(test)]
 mod saml_tests;
@@ -59,6 +61,8 @@ pub use oidc_server::OidcExchangeServer;
 pub use ops::{export_evidence, publish_policy, record_witness};
 pub use saml::{sign_saml_response_ecdsa_p256, SamlConfig};
 pub use saml_cli::run_saml_configure_cli;
+#[doc(hidden)]
+pub use saml_cli::{next_arg, parse_group_binding_spec, RemoteFlags};
 pub use siem_forwarder::{SiemPayloadFormat, SiemPushConfig, SiemPushForwarder};
 
 use std::fs;
