@@ -26,17 +26,6 @@ pub enum InvalidPathReason {
     RepositoryAlias,
 }
 
-impl std::fmt::Display for InvalidPathReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::OutsideRepository => "path is outside the repository",
-            Self::InvalidUnicode => "path is not valid Unicode on this platform",
-            Self::InvalidTreeEntryName => "path contains a name a tree cannot hold",
-            Self::RepositoryAlias => "path contains a repository directory alias",
-        })
-    }
-}
-
 /// What happened (or will happen) on disk to out-of-scope paths rejected during an agent run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScopeViolationDisposition {
@@ -153,6 +142,14 @@ pub enum CliError {
     /// `ord gc` refused to prune because locally-only promised work or active recovery markers exist.
     #[error("{0}")]
     GcBlocked(String),
+    /// `ord op abandon` or `ord op abandon --force` was invoked inside an `ord agent` session.
+    #[error(
+        "refusing 'ord op abandon' inside an agent run; checkpoints require a device key and cannot be signed by an agent key; re-run outside the agent run"
+    )]
+    AgentOpAbandon,
+    /// `ord op abandon` refused to prune because open agent runs, active stashes, or blocking orphans exist.
+    #[error("{0}")]
+    OpAbandonBlocked(String),
     /// A lifecycle hook could not be validated, started, timed out, or exited non-zero.
     #[error(
         "{} hook '{}' failed: {}",
@@ -702,6 +699,8 @@ impl CliError {
             Self::AgentGcForce => "agent_gc_force",
             Self::AgentCleanForce => "agent_clean_force",
             Self::GcBlocked(_) => "gc_blocked_by_orphans",
+            Self::AgentOpAbandon => "agent_op_abandon",
+            Self::OpAbandonBlocked(_) => "op_abandon_blocked",
             Self::HookFailed { .. } => "hook_failed",
             Self::Proof(_) => "proof_error",
             Self::WitnessTrustAnchors(_) => "witness_trust_anchors_error",
