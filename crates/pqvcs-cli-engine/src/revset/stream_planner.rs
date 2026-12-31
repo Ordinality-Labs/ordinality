@@ -65,26 +65,27 @@ pub(super) struct PlannedExpr {
     pub(super) is_all_universe: bool,
 }
 
-pub(super) struct StreamPlanner<'a> {
+pub(super) struct StreamPlanner<'a, 'r, 'b> {
     pub(super) store: &'a dyn ObjectStore,
     pub(super) hash: pqvcs_kernel::hash::HashAlgorithm,
     pub(super) workspace_name: &'a [u8],
     pub(super) idx: &'a OpIndex,
     pub(super) view: Option<&'a View>,
-    pub(super) remotes: &'a BTreeMap<Vec<u8>, ObjectId>,
+    pub(super) remotes: &'r mut alias_source::RemoteBranchSource<'b>,
     pub(super) aliases: &'a BTreeMap<String, String>,
     pub(super) revset_prefs: &'a RevsetPrefs,
     pub(super) now_ms: u64,
 }
 
-impl StreamPlanner<'_> {
-    fn all_roots(&self) -> Vec<ObjectId> {
-        self.view
-            .map_or_else(Vec::new, |v| collect_all_roots(v, self.remotes))
+impl StreamPlanner<'_, '_, '_> {
+    fn all_roots(&mut self) -> Result<Vec<ObjectId>, CliError> {
+        self.view.map_or(Ok(Vec::new()), |v| {
+            Ok(collect_all_roots(v, self.remotes.get_or_load()?))
+        })
     }
 
     fn resolve_symbol(
-        &self,
+        &mut self,
         sym: &str,
         changes: &mut HashMap<ObjectId, Change>,
     ) -> Result<ObjectId, CliError> {
@@ -107,7 +108,7 @@ impl StreamPlanner<'_> {
     }
 
     pub(super) fn try_plan(
-        &self,
+        &mut self,
         expr: &RevsetExpr,
         changes: &mut HashMap<ObjectId, Change>,
     ) -> Result<Option<PlannedExpr>, CliError> {
@@ -115,7 +116,7 @@ impl StreamPlanner<'_> {
     }
 
     fn try_plan_inner(
-        &self,
+        &mut self,
         expr: &RevsetExpr,
         config_depth: usize,
         changes: &mut HashMap<ObjectId, Change>,
@@ -132,7 +133,7 @@ impl StreamPlanner<'_> {
                 }))
             }
             RevsetExpr::All => Ok(Some(PlannedExpr {
-                roots: self.all_roots(),
+                roots: self.all_roots()?,
                 excluded: Vec::new(),
                 walk_ancestors: true,
                 pred: StreamPredicate::Always,
@@ -162,7 +163,7 @@ impl StreamPlanner<'_> {
                 };
                 if imm.walk_ancestors && imm.excluded.is_empty() && imm.pred.is_always() {
                     Ok(Some(PlannedExpr {
-                        roots: self.all_roots(),
+                        roots: self.all_roots()?,
                         excluded: imm.roots,
                         walk_ancestors: true,
                         pred: StreamPredicate::Always,
@@ -213,7 +214,7 @@ impl StreamPlanner<'_> {
             }
             RevsetExpr::Range { from, to } => {
                 let (upper_roots, upper_is_all) = match to {
-                    None => (self.all_roots(), true),
+                    None => (self.all_roots()?, true),
                     Some(sub) => {
                         let Some(planned) = self.try_plan_inner(sub, config_depth, changes)? else {
                             return Ok(None);
@@ -248,36 +249,36 @@ impl StreamPlanner<'_> {
                 }))
             }
             RevsetExpr::Description(q) => Ok(Some(
-                self.all_with(StreamPredicate::Description(q.to_lowercase())),
+                self.all_with(StreamPredicate::Description(q.to_lowercase()))?,
             )),
             RevsetExpr::Author(q) => Ok(Some(
-                self.all_with(StreamPredicate::Author(q.to_lowercase())),
+                self.all_with(StreamPredicate::Author(q.to_lowercase()))?,
             )),
             RevsetExpr::Files(path) => {
-                Ok(Some(self.all_with(StreamPredicate::Files(path.clone()))))
+                Ok(Some(self.all_with(StreamPredicate::Files(path.clone()))?))
             }
             RevsetExpr::DiffContains { pattern, path } => {
                 let filter = DiffFilter::from_regex(pattern)?;
                 Ok(Some(self.all_with(StreamPredicate::DiffContains {
                     filter,
                     path: path.clone(),
-                })))
+                })?))
             }
             RevsetExpr::After(spec) => {
                 let threshold = spec.to_millis(self.now_ms, DateBound::Start);
-                Ok(Some(self.all_with(StreamPredicate::After(threshold))))
+                Ok(Some(self.all_with(StreamPredicate::After(threshold))?))
             }
             RevsetExpr::Before(spec) => {
                 let threshold = spec.to_millis(self.now_ms, DateBound::Start);
-                Ok(Some(self.all_with(StreamPredicate::Before(threshold))))
+                Ok(Some(self.all_with(StreamPredicate::Before(threshold))?))
             }
-            RevsetExpr::Merges => Ok(Some(self.all_with(StreamPredicate::Merges))),
-            RevsetExpr::Empty => Ok(Some(self.all_with(StreamPredicate::Empty))),
-            RevsetExpr::Conflicts => Ok(Some(self.all_with(StreamPredicate::Conflicts))),
+            RevsetExpr::Merges => Ok(Some(self.all_with(StreamPredicate::Merges)?)),
+            RevsetExpr::Empty => Ok(Some(self.all_with(StreamPredicate::Empty)?)),
+            RevsetExpr::Conflicts => Ok(Some(self.all_with(StreamPredicate::Conflicts)?)),
             RevsetExpr::Agent(q) => Ok(Some(
-                self.all_with(StreamPredicate::Agent(q.as_ref().map(|s| s.to_lowercase()))),
+                self.all_with(StreamPredicate::Agent(q.as_ref().map(|s| s.to_lowercase())))?,
             )),
-            RevsetExpr::Mine => Ok(Some(self.all_with(StreamPredicate::Mine))),
+            RevsetExpr::Mine => Ok(Some(self.all_with(StreamPredicate::Mine)?)),
             RevsetExpr::Union(lhs, rhs) => {
                 let (Some(mut left), Some(right)) = (
                     self.try_plan_inner(lhs, config_depth, changes)?,
@@ -359,13 +360,14 @@ impl StreamPlanner<'_> {
     }
 
     fn plan_trunk(
-        &self,
+        &mut self,
         config_depth: usize,
         changes: &mut HashMap<ObjectId, Change>,
     ) -> Result<Option<PlannedExpr>, CliError> {
         let Some(raw) = self.revset_prefs.trunk.as_deref() else {
+            let remotes = self.remotes.get_or_load()?;
             return Ok(Some(PlannedExpr {
-                roots: default_trunk(self.view, self.remotes).into_iter().collect(),
+                roots: default_trunk(self.view, remotes).into_iter().collect(),
                 excluded: Vec::new(),
                 walk_ancestors: false,
                 pred: StreamPredicate::Always,
@@ -384,7 +386,7 @@ impl StreamPlanner<'_> {
     }
 
     fn plan_immutable(
-        &self,
+        &mut self,
         config_depth: usize,
         changes: &mut HashMap<ObjectId, Change>,
     ) -> Result<Option<PlannedExpr>, CliError> {
@@ -432,7 +434,7 @@ impl StreamPlanner<'_> {
                 roots.push(rev.clone());
             }
         }
-        for rev in self.remotes.values() {
+        for rev in self.remotes.get_or_load()?.values() {
             roots.push(rev.clone());
         }
         Ok(Some(PlannedExpr {
@@ -444,13 +446,13 @@ impl StreamPlanner<'_> {
         }))
     }
 
-    fn all_with(&self, pred: StreamPredicate) -> PlannedExpr {
-        PlannedExpr {
-            roots: self.all_roots(),
+    fn all_with(&mut self, pred: StreamPredicate) -> Result<PlannedExpr, CliError> {
+        Ok(PlannedExpr {
+            roots: self.all_roots()?,
             excluded: Vec::new(),
             walk_ancestors: true,
             pred,
             is_all_universe: true,
-        }
+        })
     }
 }

@@ -13,8 +13,8 @@ use pqvcs_kernel::store::ObjectStore;
 
 use super::stream::collect_all_roots;
 use super::{
-    ancestors_of_cached, current_remote_branches, load_change_cached, parse_revset_with_aliases,
-    Evaluator, RevsetContext, RevsetExpr,
+    alias_source, ancestors_of_cached, load_change_cached, parse_revset_with_aliases, Evaluator,
+    RevsetContext, RevsetExpr,
 };
 use crate::display::utf8_or_escape;
 use crate::error::CliError;
@@ -221,10 +221,11 @@ pub(super) fn default_trunk(
 }
 
 pub(super) fn eval_trunk<C: RevsetContext>(
-    eval: &mut Evaluator<'_, C>,
+    eval: &mut Evaluator<'_, '_, '_, C>,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let Some(raw) = eval.revset_prefs.trunk.clone() else {
-        return Ok(default_trunk(eval.view, eval.remotes));
+        let remotes = eval.remotes.get_or_load()?;
+        return Ok(default_trunk(eval.view, remotes));
     };
     if eval.config_depth >= MAX_REVSET_ALIAS_DEPTH {
         return Err(CliError::InvalidRevset(
@@ -240,7 +241,7 @@ pub(super) fn eval_trunk<C: RevsetContext>(
 }
 
 pub(super) fn eval_immutable_heads<C: RevsetContext>(
-    eval: &mut Evaluator<'_, C>,
+    eval: &mut Evaluator<'_, '_, '_, C>,
 ) -> Result<HashSet<ObjectId>, CliError> {
     if let Some(raw) = eval.revset_prefs.immutable_heads.clone() {
         if eval.config_depth >= MAX_REVSET_ALIAS_DEPTH {
@@ -263,35 +264,35 @@ pub(super) fn eval_immutable_heads<C: RevsetContext>(
             heads.insert(rev.clone());
         }
     }
-    for rev in eval.remotes.values() {
+    for rev in eval.remotes.get_or_load()?.values() {
         heads.insert(rev.clone());
     }
     Ok(heads)
 }
 
 pub(super) fn eval_immutable<C: RevsetContext>(
-    eval: &mut Evaluator<'_, C>,
+    eval: &mut Evaluator<'_, '_, '_, C>,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let heads = eval_immutable_heads(eval)?;
     ancestors_of_cached(eval.store, heads, eval.changes)
 }
 
 pub(super) fn eval_mutable<C: RevsetContext>(
-    eval: &mut Evaluator<'_, C>,
+    eval: &mut Evaluator<'_, '_, '_, C>,
 ) -> Result<HashSet<ObjectId>, CliError> {
-    let upper_roots = eval.all_roots();
+    let upper_roots = eval.all_roots()?;
     let excluded_roots: Vec<ObjectId> = eval_immutable_heads(eval)?.into_iter().collect();
     eval.ancestors_excluding(&upper_roots, &excluded_roots)
 }
 
-impl<'a, C: RevsetContext> Evaluator<'a, C> {
+impl<'a, 'r, 'b, C: RevsetContext> Evaluator<'a, 'r, 'b, C> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         repo: &'a Repo,
         store: &'a dyn ObjectStore,
         idx: &'a OpIndex,
         view: Option<&'a View>,
-        remotes: &'a BTreeMap<Vec<u8>, ObjectId>,
+        remotes: &'r mut alias_source::RemoteBranchSource<'b>,
         ctx: &'a mut C,
         aliases: &'a BTreeMap<String, String>,
         revset_prefs: RevsetPrefs,
@@ -319,9 +320,10 @@ impl<'a, C: RevsetContext> Evaluator<'a, C> {
         }
     }
 
-    pub(super) fn all_roots(&self) -> Vec<ObjectId> {
-        self.view
-            .map_or_else(Vec::new, |v| collect_all_roots(v, self.remotes))
+    pub(super) fn all_roots(&mut self) -> Result<Vec<ObjectId>, CliError> {
+        self.view.map_or(Ok(Vec::new()), |v| {
+            Ok(collect_all_roots(v, self.remotes.get_or_load()?))
+        })
     }
 
     pub(super) fn ancestors_excluding(
@@ -348,7 +350,7 @@ pub fn resolve_immutable_heads_with_cached(
     ctx: &mut impl RevsetContext,
     cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<HashSet<ObjectId>, CliError> {
-    let remotes = current_remote_branches(repo, store, idx)?;
+    let mut remotes = alias_source::RemoteBranchSource::lazy(repo, store, idx);
     let prefs = LayeredPreferences::load(Some(repo.dir()))?;
     let revset_prefs = RevsetPrefs::from_prefs(&prefs);
     let aliases = if revset_prefs.trunk.is_some() || revset_prefs.immutable_heads.is_some() {
@@ -361,7 +363,7 @@ pub fn resolve_immutable_heads_with_cached(
         store,
         idx,
         view,
-        &remotes,
+        &mut remotes,
         ctx,
         &aliases,
         revset_prefs,
@@ -372,7 +374,7 @@ pub fn resolve_immutable_heads_with_cached(
 }
 
 pub(super) fn eval_range<C: RevsetContext>(
-    eval: &mut Evaluator<'_, C>,
+    eval: &mut Evaluator<'_, '_, '_, C>,
     from: Option<&RevsetExpr>,
     to: Option<&RevsetExpr>,
 ) -> Result<HashSet<ObjectId>, CliError> {
@@ -380,7 +382,7 @@ pub(super) fn eval_range<C: RevsetContext>(
         Some(from_expr) => {
             let upper_roots: Vec<ObjectId> = match to {
                 Some(sub) => eval.eval(sub)?.into_iter().collect(),
-                None => eval.all_roots(),
+                None => eval.all_roots()?,
             };
             let lower_roots: Vec<ObjectId> = eval.eval(from_expr)?.into_iter().collect();
             eval.ancestors_excluding(&upper_roots, &lower_roots)
@@ -396,7 +398,7 @@ pub(super) fn eval_range<C: RevsetContext>(
 }
 
 pub(super) fn eval_dag_range<C: RevsetContext>(
-    eval: &mut Evaluator<'_, C>,
+    eval: &mut Evaluator<'_, '_, '_, C>,
     from: Option<&RevsetExpr>,
     to: Option<&RevsetExpr>,
 ) -> Result<HashSet<ObjectId>, CliError> {

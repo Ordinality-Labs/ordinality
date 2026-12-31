@@ -29,8 +29,8 @@ use crate::wc::tree::TreeCache;
 
 use super::stream_planner::{PlannedExpr, StreamPlanner, StreamPredicate};
 use super::{
-    current_remote_branches, current_view_from, load_change_cached, parse_revset_with_aliases,
-    Evaluator, RevsetContext, RevsetExpr,
+    alias_source, current_remote_branches, current_view_from, load_change_cached,
+    parse_revset_with_aliases, Evaluator, RevsetContext, RevsetExpr,
 };
 
 /// Deterministic tie-breaking key for topological ordering of revisions.
@@ -579,16 +579,15 @@ pub fn plan_log_stream<'a>(
     }
 
     let raw_expr = expr.unwrap_or_default();
-    let owned_view;
-    let effective_view = if let Some(v) = view {
-        Some(v)
+    let owned_view = if view.is_none() {
+        current_view_from(store, idx)?
     } else {
-        owned_view = current_view_from(store, idx)?;
-        owned_view.as_ref()
+        None
     };
-    let remotes = current_remote_branches(repo, store, idx)?;
+    let view = view.or(owned_view.as_ref());
+    let mut remotes = alias_source::RemoteBranchSource::lazy(repo, store, idx);
     let mut seen = BTreeSet::new();
-    let ast = parse_revset_with_aliases(raw_expr, effective_view, &remotes, aliases, &mut seen, 0)?;
+    let ast = parse_revset_with_aliases(raw_expr, view, &mut remotes, aliases, &mut seen, 0)?;
     let log_ast = match ast {
         RevsetExpr::Symbol(sym) => RevsetExpr::Ancestors(Box::new(RevsetExpr::Symbol(sym))),
         other => other,
@@ -601,13 +600,13 @@ pub fn plan_log_stream<'a>(
 
     let now_ms = SystemClock.now();
     let revset_prefs = super::RevsetPrefs::load_if_needed(repo.dir(), &combined)?;
-    let planner = StreamPlanner {
+    let mut planner = StreamPlanner {
         store,
         hash: repo.config().hash,
         workspace_name: repo.workspace_name().as_bytes(),
         idx,
-        view: effective_view,
-        remotes: &remotes,
+        view,
+        remotes: &mut remotes,
         aliases,
         revset_prefs: &revset_prefs,
         now_ms,
@@ -632,8 +631,8 @@ pub fn plan_log_stream<'a>(
         folding: repo.config().name_folding(),
         workspace_name: repo.workspace_name().as_bytes(),
         idx,
-        view: effective_view,
-        remotes: &remotes,
+        view,
+        remotes: &mut remotes,
         ctx,
         aliases,
         revset_prefs,

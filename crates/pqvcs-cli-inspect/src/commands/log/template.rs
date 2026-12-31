@@ -210,12 +210,10 @@ impl<S: ObjectStore> Listing<'_, S> {
             change_unique_len,
             rev_unique_len,
         };
-        let (time, signer, raw_tag) = self.revision_origin(row.id, row.change);
         let style = self.presentation.style();
         let meta = RowMeta {
-            time,
-            signer,
-            raw_tag: raw_tag.to_owned(),
+            time: row.change.time,
+            raw_tag: self.revision_tag(row.id),
             change_full: row.change.id.render(),
             rev_full: hex::encode(row.id.digest()),
         };
@@ -346,7 +344,8 @@ impl<S: ObjectStore> Listing<'_, S> {
                 style.timestamp(&formatted)
             }
             LogPlaceholder::Signer => {
-                let escaped = escape(meta.signer.as_bytes());
+                let signer = self.revision_signer(row.id);
+                let escaped = escape(signer.as_bytes());
                 style.signer(&escaped)
             }
             LogPlaceholder::Description => escape(&row.change.description),
@@ -452,8 +451,7 @@ impl<S: ObjectStore> Listing<'_, S> {
 
 struct RowMeta {
     time: u64,
-    signer: String,
-    raw_tag: String,
+    raw_tag: &'static str,
     change_full: String,
     rev_full: String,
 }
