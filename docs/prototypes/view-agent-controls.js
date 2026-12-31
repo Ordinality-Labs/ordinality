@@ -311,7 +311,7 @@
     var losers = compared.filter(function (r) { return r.prefix !== winner.prefix; });
     var msgText = (st.agentPromoteMessage || '').trim();
     var keepWs = Boolean(st.agentPromoteKeepWorkspaces);
-    var parts = ['$ ord agent promote', winner.prefix];
+    var parts = ['$ ord agent promote ' + winner.prefix];
     if (msgText) {
       parts.push('--save', '-m', '"' + msgText.replace(/"/g, '\\"') + '"');
     }
@@ -576,7 +576,7 @@
       var prefixes = compared.map(function (r) { return r.prefix; });
       if (headingEl) headingEl.textContent = 'Compare ' + prefixes.join(' vs ');
       if (labelEl) labelEl.textContent = 'COMPARE RUNS';
-      if (cmdEl) cmdEl.textContent = ['ord agent compare'].concat(prefixes, ['--stat', '--patch', '--json']).join(' ');
+      if (cmdEl) cmdEl.textContent = 'ord agent compare ' + prefixes.join(' ') + ' --stat --patch --json';
 
       var analysis = buildCompareAnalysis(compared);
       var baseRun = compared[0];

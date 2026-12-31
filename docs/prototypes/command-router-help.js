@@ -17,7 +17,7 @@
     help: [
       'ord status | ord status --json | ord diff',
       'ord save | ord save -p | ord split -p | ord squash -p | ord absorb --dry-run',
-      'ord rebase | ord range-diff | ord describe | ord restore | ord revert | ord cherry-pick | ord abandon',
+      'ord rebase | ord range-diff | ord describe | ord restore | ord revert <rev> | ord cherry-pick <rev> | ord abandon',
       'ord stash list | ord shelve show wip-hunks | ord git sparse list | ord bisect status | ord workspace list',
       'ord branch list | ord switch | ord tag list | ord verify | ord doctor | ord init | ord who | ord version'
     ],
