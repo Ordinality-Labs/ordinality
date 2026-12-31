@@ -176,6 +176,30 @@ pub(crate) fn parse_strict_json(bytes: &[u8], max_depth: usize) -> Result<Value,
     Ok(value)
 }
 
+const fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
+}
+
+/// Decodes one non-empty, even-length lowercase hexadecimal string in a single pass.
+pub(crate) fn decode_lowercase_hex(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    let (pairs, remainder) = bytes.as_chunks::<2>();
+    if pairs.is_empty() || !remainder.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(pairs.len());
+    for &[hi_byte, lo_byte] in pairs {
+        let hi = hex_nibble(hi_byte)?;
+        let lo = hex_nibble(lo_byte)?;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
 /// Decodes one lowercase, non-empty, even-length hexadecimal JSON string.
 pub(crate) fn lowercase_hex_field(
     value: &Value,
@@ -186,18 +210,8 @@ pub(crate) fn lowercase_hex_field(
         .get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| shape(path, format!("missing string field {key}")))?;
-    if text.is_empty()
-        || text.len() % 2 != 0
-        || !text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err(shape(
-            path,
-            format!("field {key} is not lowercase even hex"),
-        ));
-    }
-    hex::decode(text).map_err(|error| shape(path, format!("invalid hex field {key}: {error}")))
+    decode_lowercase_hex(text)
+        .ok_or_else(|| shape(path, format!("field {key} is not lowercase even hex")))
 }
 
 #[cfg(test)]
