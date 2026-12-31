@@ -52,17 +52,17 @@ use crate::error::KernelError;
 /// `ctx` remains valid for any worker that increments `in_flight` before
 /// observing `closed == true`, because [`BatchGuard::drop`] sets `closed = true`
 /// and blocks until `in_flight == 0`.
-struct RawBatch {
-    ctx: *const (),
-    exec_fn: unsafe fn(&RawBatch, *const (), usize),
-    len: usize,
-    next_idx: AtomicUsize,
-    first_err_idx: AtomicUsize,
-    panicked: AtomicBool,
-    closed: AtomicBool,
-    in_flight: AtomicUsize,
-    done_lock: Mutex<()>,
-    done_cv: Condvar,
+pub(super) struct RawBatch {
+    pub(super) ctx: *const (),
+    pub(super) exec_fn: unsafe fn(&RawBatch, *const (), usize),
+    pub(super) len: usize,
+    pub(super) next_idx: AtomicUsize,
+    pub(super) first_err_idx: AtomicUsize,
+    pub(super) panicked: AtomicBool,
+    pub(super) closed: AtomicBool,
+    pub(super) in_flight: AtomicUsize,
+    pub(super) done_lock: Mutex<()>,
+    pub(super) done_cv: Condvar,
 }
 
 // SAFETY: `RawBatch` dispatches `exec_fn(self, ctx, idx)` where
@@ -85,7 +85,7 @@ impl RawBatch {
         next >= self.len || next >= limit
     }
 
-    fn claim(&self) -> Option<usize> {
+    pub(super) fn claim(&self) -> Option<usize> {
         if self.closed.load(Ordering::Acquire) || self.panicked.load(Ordering::Acquire) {
             return None;
         }
@@ -124,7 +124,7 @@ impl RawBatch {
         }
     }
 
-    fn close_and_wait(&self) {
+    pub(super) fn close_and_wait(&self) {
         self.closed.store(true, Ordering::SeqCst);
         if self.in_flight.load(Ordering::SeqCst) == 0 {
             return;
@@ -169,14 +169,14 @@ impl Drop for BatchGuard<'_> {
 /// Owns the pre-allocated per-index `MaybeUninit<U>` result buffer and tracks
 /// which indices were initialized so partial results are dropped cleanly on
 /// error, panic, or unwind.
-struct SlotsGuard<U> {
+pub(super) struct SlotsGuard<U> {
     slots: ManuallyDrop<Vec<MaybeUninit<U>>>,
     written: Vec<AtomicBool>,
     committed: bool,
 }
 
 impl<U> SlotsGuard<U> {
-    fn new(len: usize) -> Self {
+    pub(super) fn new(len: usize) -> Self {
         let mut slots: Vec<MaybeUninit<U>> = Vec::with_capacity(len);
         // SAFETY: `MaybeUninit<U>` does not require initialization; all `len`
         // elements are within the allocated capacity.
@@ -194,17 +194,17 @@ impl<U> SlotsGuard<U> {
         }
     }
 
-    fn as_mut_ptr(&mut self) -> *mut MaybeUninit<U> {
+    pub(super) fn as_mut_ptr(&mut self) -> *mut MaybeUninit<U> {
         self.slots.as_mut_ptr()
     }
 
-    fn written_slice(&self) -> &[AtomicBool] {
+    pub(super) fn written_slice(&self) -> &[AtomicBool] {
         &self.written
     }
 
     /// Consumes the guard and transfers the `Vec<MaybeUninit<U>>` allocation
     /// directly into `Vec<U>` if every slot `0..len` was initialized.
-    fn into_vec(mut self) -> Result<Vec<U>, KernelError> {
+    pub(super) fn into_vec(mut self) -> Result<Vec<U>, KernelError> {
         for flag in &mut self.written {
             if !*flag.get_mut() {
                 return Err(KernelError::Io(io::Error::other(
@@ -475,7 +475,7 @@ fn run_inline_mut<T, U>(
     }
 }
 
-fn worker_panicked_error() -> KernelError {
+pub(super) fn worker_panicked_error() -> KernelError {
     KernelError::Io(io::Error::other("parallel worker thread panicked"))
 }
 
@@ -550,7 +550,7 @@ impl StoreBatchPool {
         self.spawned_count.load(Ordering::Acquire)
     }
 
-    fn ensure_workers(&self, needed_bg: usize) -> usize {
+    pub(super) fn ensure_workers(&self, needed_bg: usize) -> usize {
         let max_bg = self.max_workers.saturating_sub(1);
         let target = needed_bg.min(max_bg);
         if target == 0 {
@@ -585,6 +585,23 @@ impl StoreBatchPool {
             }
         }
         handles.len()
+    }
+
+    pub(super) fn enqueue_raw(&self, raw: Arc<RawBatch>, len: usize) {
+        let mut state = self
+            .shared
+            .queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !state.shutdown {
+            state.batches.push_back(raw);
+            drop(state);
+            if len <= 2 {
+                self.shared.cv.notify_one();
+            } else {
+                self.shared.cv.notify_all();
+            }
+        }
     }
 
     /// Applies `f` to every item in `items` across the pool when
@@ -692,22 +709,7 @@ impl StoreBatchPool {
             _lifetime: PhantomData,
         };
 
-        {
-            let mut state = self
-                .shared
-                .queue
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if !state.shutdown {
-                state.batches.push_back(Arc::clone(&raw));
-                drop(state);
-                if len == 2 {
-                    self.shared.cv.notify_one();
-                } else {
-                    self.shared.cv.notify_all();
-                }
-            }
-        }
+        self.enqueue_raw(Arc::clone(&raw), len);
 
         while let Some(idx) = raw.claim() {
             typed.execute_index(&raw, idx);
@@ -784,22 +786,7 @@ impl StoreBatchPool {
             _lifetime: PhantomData,
         };
 
-        {
-            let mut state = self
-                .shared
-                .queue
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if !state.shutdown {
-                state.batches.push_back(Arc::clone(&raw));
-                drop(state);
-                if len == 2 {
-                    self.shared.cv.notify_one();
-                } else {
-                    self.shared.cv.notify_all();
-                }
-            }
-        }
+        self.enqueue_raw(Arc::clone(&raw), len);
 
         // Calling thread participates in draining its own batch so there is
         // zero wakeup latency for the first item and deadlock is impossible
