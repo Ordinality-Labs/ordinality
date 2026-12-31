@@ -169,6 +169,7 @@ class CheckPs1WorkerModeMixin:
             "no_path_attrs",
             "firewall",
             "feature_parity",
+            "third_party_notice",
         }
         self.assertEqual(set(weights), expected_keys, weights)
         self.assertGreater(weights["deny"], weights["fmt"])
