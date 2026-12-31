@@ -216,6 +216,7 @@ class CiScopeMacosContractsMixin:
         self.assertNotIn("MACOS_TESTED_PACKAGES:", macos_build_body)
         self.assertIn('"$MACOS_TESTED_PACKAGES"', macos_build_body)
         self.assertNotIn("cargo build", macos_build_body)
+        self.assertNotIn("Build tested crates on Apple Silicon macOS", macos_build_body)
         self.assertNotIn("scripts/check-archive-bin-allowlist.py", macos_build_body)
         self.assertNotIn("--print-bins", macos_build_body)
 
@@ -262,6 +263,7 @@ class CiScopeMacosContractsMixin:
         ):
             self.assertIn(token, macos_pr_core_build_body)
         self.assertNotIn("cargo build", macos_pr_core_build_body)
+        self.assertNotIn("Build macOS PR core crates on Apple Silicon", macos_pr_core_build_body)
         self.assertNotIn("scripts/check-archive-bin-allowlist.py", macos_pr_core_build_body)
         self.assertNotIn("--print-bins", macos_pr_core_build_body)
         self.assertNotIn("- name: Save target cache", macos_pr_core_build_body)

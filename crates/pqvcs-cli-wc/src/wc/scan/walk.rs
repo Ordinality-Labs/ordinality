@@ -13,18 +13,20 @@ use pqvcs_kernel::chunk::{
     read_blob_from_reader, read_small_file_blob, SmallFileBlob, CHUNK_THRESHOLD,
 };
 use pqvcs_kernel::history::{check_entry_name, EntryKind};
-use pqvcs_kernel::regular_file::open_read_only;
 use pqvcs_kernel::KernelError;
 
+use crate::wc::file_kind;
 use crate::wc::portable::is_hfs_repository_alias;
-use crate::wc::state::{reason, Entry, PathState, WcFingerprint, WcRecord};
+use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord};
 use crate::wc::tree::join;
 
 use super::batch::{FileOutcome, Read};
+use super::dir_fd::DirAnchor;
 use super::helpers::{has_nested_repository, nested_repository, symlink_metadata, Warning};
 use super::input::EntryLookup;
 use super::meta::{
-    list_dir_with_handle, probe_entry_meta, DirEntryKind, DirListing, EntryMeta, LazyPath,
+    list_dir_with_handle, open_regular_file_with_metadata, post_read_file_fingerprint,
+    probe_entry_meta, read_symlink_target, DirEntryKind, DirListing, EntryMeta, LazyPath,
 };
 use super::paths::{ancestors, store_blob, under};
 use super::{Scan, ScopeMatch};
@@ -36,6 +38,7 @@ impl<'a> Scan<'a> {
     pub(super) fn walk(
         &mut self,
         abs: &Path,
+        anchor: DirAnchor<'_>,
         rel: &[u8],
         ignored: bool,
         in_scope: bool,
@@ -44,7 +47,7 @@ impl<'a> Scan<'a> {
             entries: names,
             #[cfg(unix)]
             dir_fd,
-        } = match list_dir_with_handle(abs) {
+        } = match list_dir_with_handle(abs, anchor) {
             Ok(listing) => listing,
             Err(e) if !rel.is_empty() && e.kind() == io::ErrorKind::NotFound => {
                 self.unmark_seen(rel);
@@ -128,7 +131,7 @@ impl<'a> Scan<'a> {
         }
         let prefix_len = path_buf.len();
         #[cfg(unix)]
-        let borrowed_fd = dir_fd.as_deref().map(AsFd::as_fd);
+        let borrowed_fd = dir_fd.as_ref().map(AsFd::as_fd);
         for mut dir_entry in names {
             let Some(name) = dir_entry.name.as_deref() else {
                 if in_scope {
@@ -229,7 +232,8 @@ impl<'a> Scan<'a> {
             if ft == DirEntryKind::Dir {
                 self.mark_seen(path);
                 let child_abs = dir_abs.join(name_os);
-                return self.entry_dir(&child_abs, path, basename_start, ignored, false);
+                let anchor = DirAnchor::new(dir_fd, name_os);
+                return self.entry_dir(&child_abs, anchor, path, basename_start, ignored, false);
             }
             return Ok(());
         }
@@ -255,7 +259,11 @@ impl<'a> Scan<'a> {
         if meta.classify_without_path() == FsEntryKind::RealDir {
             self.mark_seen(path);
             let child_abs = dir_abs.join(name_os);
-            return self.entry_dir(&child_abs, path, basename_start, ignored, false);
+            #[cfg(unix)]
+            let anchor = DirAnchor::new(dir_fd, name_os);
+            #[cfg(not(unix))]
+            let anchor = DirAnchor::none();
+            return self.entry_dir(&child_abs, anchor, path, basename_start, ignored, false);
         }
         Ok(())
     }
@@ -271,6 +279,7 @@ impl<'a> Scan<'a> {
     fn entry_dir(
         &mut self,
         abs: &Path,
+        anchor: DirAnchor<'_>,
         path: &[u8],
         basename_start: usize,
         ignored: bool,
@@ -308,7 +317,7 @@ impl<'a> Scan<'a> {
         if ignored && !self.tracked_under(path) {
             return Ok(());
         }
-        self.walk(abs, path, ignored, in_scope)
+        self.walk(abs, anchor, path, ignored, in_scope)
     }
 
     /// Step 3 for one directory entry.
@@ -335,7 +344,8 @@ impl<'a> Scan<'a> {
             if ft == DirEntryKind::Dir {
                 self.mark_seen(path);
                 let child_abs = dir_abs.join(name_os);
-                return self.entry_dir(&child_abs, path, basename_start, ignored, true);
+                let anchor = DirAnchor::new(dir_fd, name_os);
+                return self.entry_dir(&child_abs, anchor, path, basename_start, ignored, true);
             }
             if matches!(ft, DirEntryKind::File | DirEntryKind::Symlink) {
                 // A file or link has nothing below it, so only an entry or a
@@ -395,9 +405,13 @@ impl<'a> Scan<'a> {
             name: name_os,
         };
         let kind = meta.classify_at(&lazy_abs);
+        #[cfg(unix)]
+        let anchor = DirAnchor::new(dir_fd, name_os);
+        #[cfg(not(unix))]
+        let anchor = DirAnchor::none();
         if kind == FsEntryKind::RealDir {
             let child_abs = dir_abs.join(name_os);
-            return self.entry_dir(&child_abs, path, basename_start, ignored, true);
+            return self.entry_dir(&child_abs, anchor, path, basename_start, ignored, true);
         }
         let lookup = match prechecked {
             Some(l) => l,
@@ -436,8 +450,8 @@ impl<'a> Scan<'a> {
             return Ok(());
         }
         match kind {
-            FsEntryKind::Symlink => self.symlink(lazy_abs, path, &meta, lookup),
-            FsEntryKind::RealFile => self.file(lazy_abs, path, &meta, lookup),
+            FsEntryKind::Symlink => self.symlink(lazy_abs, anchor, path, &meta, lookup),
+            FsEntryKind::RealFile => self.file(lazy_abs, anchor, path, &meta, lookup),
             FsEntryKind::RealDir | FsEntryKind::ReparsePoint | FsEntryKind::Other => {
                 // A socket, device, FIFO, or Windows reparse point (such as an
                 // NTFS junction): nothing to read, so the previous entry stays
@@ -453,6 +467,7 @@ impl<'a> Scan<'a> {
     pub(super) fn symlink(
         &mut self,
         abs: LazyPath<'_>,
+        anchor: DirAnchor<'_>,
         path: &[u8],
         meta: &EntryMeta,
         lookup: EntryLookup<'a>,
@@ -491,8 +506,7 @@ impl<'a> Scan<'a> {
             );
             return Ok(());
         }
-        let abs_path = abs.to_cow();
-        let target = match fs::read_link(abs_path.as_ref()) {
+        let target = match read_symlink_target(&abs, anchor) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 self.unmark_seen(path);
@@ -547,6 +561,7 @@ impl<'a> Scan<'a> {
     pub(super) fn file(
         &mut self,
         abs: LazyPath<'_>,
+        anchor: DirAnchor<'_>,
         path: &[u8],
         meta: &EntryMeta,
         lookup: EntryLookup<'a>,
@@ -630,10 +645,8 @@ impl<'a> Scan<'a> {
         }
         #[cfg(any(test, debug_assertions))]
         super::helpers::note_file_open();
-        let abs_path = abs.to_cow();
-        let abs_full = LazyPath::Full(abs_path.as_ref());
-        let mut file = match open_read_only(abs_path.as_ref()) {
-            Ok(f) => f,
+        let (mut file, open_meta) = match open_regular_file_with_metadata(&abs, anchor) {
+            Ok(pair) => pair,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 self.unmark_seen(path);
                 return Ok(());
@@ -643,10 +656,23 @@ impl<'a> Scan<'a> {
                 return Ok(());
             }
         };
+        let open_len = open_meta.len();
+        let open_mtime = mtime_ns(&open_meta);
+        let open_kind =
+            file_kind::classify_regular_file(&open_meta, lookup.old_entry.map(|(k, _)| k));
+        let make_outcome = |size, fp| FileOutcome {
+            path: path.to_vec(),
+            size,
+            mtime: open_mtime,
+            fingerprint: fp,
+            kind: open_kind,
+            git_link_target,
+            old_state: state,
+        };
         // A link target is always one blob, whatever its size (Requirement 8.4).
         let link = matches!(state, Some(PathState::SymlinkAsFile { .. }));
         if link {
-            let (encoded, size) = match read_blob_from_reader(&mut file, meta.len()) {
+            let (encoded, size) = match read_blob_from_reader(&mut file, open_len) {
                 Ok(pair) => pair,
                 Err(KernelError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
                     self.unmark_seen(path);
@@ -658,56 +684,23 @@ impl<'a> Scan<'a> {
                 }
                 Err(err) => return Err(err.into()),
             };
-            let fp = meta.file_fingerprint(&abs_full, size, mtime);
-            return self.enqueue_small_file(
-                encoded,
-                FileOutcome {
-                    path: path.to_vec(),
-                    size,
-                    mtime,
-                    fingerprint: fp,
-                    kind,
-                    git_link_target,
-                    old_state: state,
-                },
-            );
+            let fp = post_read_file_fingerprint(&file, &open_meta, &abs, size, open_mtime);
+            return self.enqueue_small_file(encoded, make_outcome(size, fp));
         }
-        if meta.len() < CHUNK_THRESHOLD {
-            match read_small_file_blob(&mut file, meta.len()) {
+        if open_len < CHUNK_THRESHOLD {
+            match read_small_file_blob(&mut file, open_len) {
                 Ok(SmallFileBlob::Blob { encoded, len: size }) => {
-                    let fp = meta.file_fingerprint(&abs_full, size, mtime);
-                    return self.enqueue_small_file(
-                        encoded,
-                        FileOutcome {
-                            path: path.to_vec(),
-                            size,
-                            mtime,
-                            fingerprint: fp,
-                            kind,
-                            git_link_target,
-                            old_state: state,
-                        },
-                    );
+                    let fp = post_read_file_fingerprint(&file, &open_meta, &abs, size, open_mtime);
+                    return self.enqueue_small_file(encoded, make_outcome(size, fp));
                 }
                 Ok(SmallFileBlob::ReachedThreshold { prefix }) => {
-                    let (id, size) = match self.store_streamed_file(path, Some(prefix), file)? {
-                        Read::Stored(id, size) => (id, size),
-                        Read::Gone | Read::Failed => return Ok(()),
-                    };
-                    let fp = meta.file_fingerprint(&abs_full, size, mtime);
-                    self.apply_file_outcome(
-                        FileOutcome {
-                            path: path.to_vec(),
-                            size,
-                            mtime,
-                            fingerprint: fp,
-                            kind,
-                            git_link_target,
-                            old_state: state,
-                        },
-                        id,
-                    )?;
-                    return Ok(());
+                    let (id, size) =
+                        match self.store_streamed_file(path, Some(prefix), &mut file)? {
+                            Read::Stored(id, size) => (id, size),
+                            Read::Gone | Read::Failed => return Ok(()),
+                        };
+                    let fp = post_read_file_fingerprint(&file, &open_meta, &abs, size, open_mtime);
+                    return self.apply_file_outcome(make_outcome(size, fp), id);
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     self.unmark_seen(path);
@@ -719,24 +712,12 @@ impl<'a> Scan<'a> {
                 }
             }
         }
-        let (id, size) = match self.store_streamed_file(path, None, file)? {
+        let (id, size) = match self.store_streamed_file(path, None, &mut file)? {
             Read::Stored(id, size) => (id, size),
             Read::Gone | Read::Failed => return Ok(()),
         };
-        let fp = meta.file_fingerprint(&abs_full, size, mtime);
-        self.apply_file_outcome(
-            FileOutcome {
-                path: path.to_vec(),
-                size,
-                mtime,
-                fingerprint: fp,
-                kind,
-                git_link_target,
-                old_state: state,
-            },
-            id,
-        )?;
-        Ok(())
+        let fp = post_read_file_fingerprint(&file, &open_meta, &abs, size, open_mtime);
+        self.apply_file_outcome(make_outcome(size, fp), id)
     }
 
     /// Whether scanning or another keep rule already put a structurally
