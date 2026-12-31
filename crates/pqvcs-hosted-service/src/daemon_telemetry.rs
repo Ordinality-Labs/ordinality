@@ -21,6 +21,9 @@ use pqvcs_wire::sha384;
 use crate::daemon_config::{
     create_private_dir_all, hex_encode, read_bounded, write_immutable, write_private_atomic,
 };
+#[doc(hidden)]
+pub use crate::daemon_wire::rejected;
+use crate::daemon_wire::{finish, malformed, pb, rb, rd, rk, ru};
 use crate::ingress::canonical_scope_digest;
 use crate::operations::FileOperationsSink;
 
@@ -41,35 +44,6 @@ pub const ACTION_APPEND_AUDIT: u64 = 2;
 pub const ACTION_CHECKPOINT_AUDIT: u64 = 3;
 pub const ACTION_READ_STATUS: u64 = 4;
 
-fn malformed(field: &'static str) -> TransportError {
-    TransportError::MalformedFrame(field)
-}
-#[doc(hidden)]
-pub fn rejected(code: &'static str) -> TransportError {
-    TransportError::Rejected(code.to_owned())
-}
-fn pb(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), TransportError> {
-    put_b(out, bytes).map_err(|_| malformed("bytes"))
-}
-fn rb(reader: &mut Reader<'_>, field: &'static str) -> Result<Vec<u8>, TransportError> {
-    Ok(reader.b().map_err(|_| malformed(field))?.bytes.to_vec())
-}
-fn ru(reader: &mut Reader<'_>, field: &'static str) -> Result<u64, TransportError> {
-    reader.u64().map_err(|_| malformed(field))
-}
-fn rk(reader: &mut Reader<'_>, field: &'static str) -> Result<[u8; 48], TransportError> {
-    reader.k().map_err(|_| malformed(field))
-}
-fn rd(reader: &mut Reader<'_>, field: &'static str) -> Result<[u8; 16], TransportError> {
-    reader.d().map_err(|_| malformed(field))
-}
-fn finish(reader: &Reader<'_>, len: usize) -> Result<(), TransportError> {
-    if reader.pos() == len {
-        Ok(())
-    } else {
-        Err(malformed("trailing"))
-    }
-}
 fn op_error(error: HostedOperationsError) -> TransportError {
     TransportError::Rejected(error.code().to_owned())
 }
