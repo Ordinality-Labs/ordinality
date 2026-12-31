@@ -16,6 +16,7 @@ impl NestedChild {
             Self::OpShow => "show",
             Self::OpDiff => "diff",
             Self::OpRestore => "restore",
+            Self::OpAbandon => "abandon",
             Self::ConfigList => "list",
             Self::ConfigGet => "get",
             Self::ConfigSet => "set",
@@ -170,7 +171,13 @@ impl NestedChild {
 
     pub(in crate::cli) const fn children_for_group(top: TopCommand) -> &'static [Self] {
         match top {
-            TopCommand::Op => &[Self::OpLog, Self::OpShow, Self::OpDiff, Self::OpRestore],
+            TopCommand::Op => &[
+                Self::OpLog,
+                Self::OpShow,
+                Self::OpDiff,
+                Self::OpRestore,
+                Self::OpAbandon,
+            ],
             TopCommand::Shelve => &[
                 Self::ShelvePush,
                 Self::ShelveList,

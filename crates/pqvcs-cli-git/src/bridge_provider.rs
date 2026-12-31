@@ -119,7 +119,7 @@ fn sync_op_covers_current_view(idx: &OpIndex, current_id: &ObjectId) -> bool {
             return false;
         }
         match prev.op_type {
-            op_type::GIT_EXPORT | op_type::INIT => return true,
+            op_type::GIT_EXPORT | op_type::INIT | op_type::CHECKPOINT => return true,
             op_type::SNAPSHOT | op_type::GIT_IMPORT => continue,
             _ => return false,
         }

@@ -208,34 +208,8 @@ pub fn stash_push_with_terminal_and_input_for_test<R: BufRead>(
     push_with_terminal_and_input(args, ctx, is_terminal, input)
 }
 
-/// Replays active stashes from the signed operation log, returned newest-first
-/// (index 0 = most recently pushed active stash).
-pub(crate) fn active_stashes(idx: &OpIndex) -> Vec<ActiveStash> {
-    let mut stack: Vec<ActiveStash> = Vec::new();
-    for op in idx.ops() {
-        if op.undone {
-            continue;
-        }
-        match op.op_type {
-            op_type::STASH_PUSH => {
-                if let Some(stashed_rev) = op.created.first() {
-                    stack.push(ActiveStash {
-                        op_id: op.op_id.clone(),
-                        revision: stashed_rev.clone(),
-                    });
-                }
-            }
-            op_type::STASH_POP | op_type::STASH_DROP => {
-                if let Some(target_op) = &op.second_input {
-                    stack.retain(|entry| &entry.op_id != target_op);
-                }
-            }
-            _ => {}
-        }
-    }
-    stack.reverse();
-    stack
-}
+mod state;
+pub(crate) use state::active_stashes;
 
 fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
     let stdin = io::stdin();

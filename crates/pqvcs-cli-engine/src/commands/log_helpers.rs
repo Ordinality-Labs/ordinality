@@ -62,6 +62,7 @@ pub const KNOWN_OP_TYPES: &[u64] = &[
     op_type::STASH_PUSH,
     op_type::STASH_POP,
     op_type::STASH_DROP,
+    op_type::CHECKPOINT,
 ];
 
 /// What an Operation type is called in listings.
@@ -91,6 +92,7 @@ pub fn type_name(t: u64) -> String {
         op_type::STASH_PUSH => "stash push",
         op_type::STASH_POP => "stash pop",
         op_type::STASH_DROP => "stash drop",
+        op_type::CHECKPOINT => "checkpoint",
         other => return format!("type {other}"),
     }
     .to_owned()
