@@ -3,15 +3,15 @@
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 1.5rem;
-  padding-block: 1rem .95rem;
+  gap: var(--space-6);
+  padding-block: var(--space-4) var(--space-4);
 }
 .workflow-intro-copy { min-width: 0 }
-.workflow-intro .micro { margin-bottom: .25rem }
-.workflow-intro h1 { font-size: clamp(1.75rem, 2.6vw, 2.125rem); line-height: 1.15; margin-bottom: .25rem }
-.workflow-intro p { font-size: .9375rem; line-height: 1.45; max-width: 68ch }
+.workflow-intro .micro { margin-bottom: var(--space-1) }
+.workflow-intro h1 { font-size: var(--text-heading-lg); line-height: 1.15; margin-bottom: var(--space-1) }
+.workflow-intro p { font-size: var(--text-base); line-height: 1.45; max-width: 68ch }
 .workflow-intro .actions { margin-top: 0; flex: none }
-.workflow-sandbox-wrap { padding-top: 0; padding-bottom: 1rem }
+.workflow-sandbox-wrap { padding-top: 0; padding-bottom: var(--space-4) }
 .workflow-sandbox {
   border-radius: var(--radius-md);
   overflow: hidden;
@@ -23,16 +23,16 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
-  padding: .35rem 1.25rem;
+  gap: var(--space-4);
+  padding: var(--space-1-5) var(--space-5);
   background: var(--surface);
   border-bottom: 1px solid var(--hairline);
 }
-.sandbox-tabs { display: flex; align-items: center; gap: 1.5rem; flex-wrap: wrap }
+.sandbox-tabs { display: flex; align-items: center; gap: var(--space-6); flex-wrap: wrap }
 .sandbox-tabs [role="tab"] {
   min-height: 2.35rem;
-  padding: .25rem .1rem;
-  font-size: .875rem;
+  padding: var(--space-1) var(--space-0-5);
+  font-size: var(--text-base);
   font-weight: 500;
   color: var(--ink-muted);
   border-bottom: 2px solid transparent;
@@ -46,9 +46,9 @@
 .sandbox-open-link {
   display: inline-flex;
   align-items: center;
-  gap: .35rem;
+  gap: var(--space-1-5);
   min-height: 2.35rem;
-  font-size: .8125rem;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--cobalt);
 }
@@ -58,7 +58,7 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 1rem 1.15rem;
+  padding: var(--space-4) var(--space-4);
   background: var(--surface);
   border-right: 1px solid var(--hairline);
 }
@@ -67,20 +67,20 @@
   letter-spacing: .1em;
   text-transform: uppercase;
   color: var(--ink-subtle);
-  margin-bottom: .6rem;
-  padding-inline: .2rem;
+  margin-bottom: var(--space-2-5);
+  padding-inline: var(--space-1);
 }
-.history-list { list-style: none; display: grid; gap: .45rem }
+.history-list { list-style: none; display: grid; gap: var(--space-2) }
 .history-item {
   width: 100%;
   text-align: left;
-  padding: .6rem .85rem;
+  padding: var(--space-2-5) var(--space-3-5);
   border-radius: var(--radius-md);
   border: 1px solid var(--hairline);
   border-left: 3px solid transparent;
   background: var(--panel);
   display: grid;
-  gap: .15rem;
+  gap: var(--space-0-5);
 }
 .history-item:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--control-hover-bg); border-color: var(--control-border) }
 .history-item.is-selected, .history-item[aria-pressed="true"] {
@@ -88,12 +88,12 @@
   border-color: var(--cobalt-border);
   border-left-color: var(--cobalt);
 }
-.history-head { display: flex; align-items: center; justify-content: space-between; gap: .75rem }
-.history-title { font-size: .875rem; font-weight: 600; color: var(--ink) }
+.history-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3) }
+.history-title { font-size: var(--text-base); font-weight: 600; color: var(--ink) }
 .history-badge {
-  font-size: .72rem;
+  font-size: var(--text-sm);
   font-weight: 600;
-  padding: .14rem .48rem;
+  padding: var(--space-0-5) var(--space-2);
   border-radius: var(--radius-sm);
   background: var(--surface-low);
   color: var(--ink-secondary);
@@ -105,9 +105,9 @@
 .sandbox-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: .65rem;
-  padding-top: .85rem;
-  margin-top: .85rem;
+  gap: var(--space-2-5);
+  padding-top: var(--space-3-5);
+  margin-top: var(--space-3-5);
   border-top: 1px solid var(--hairline);
 }
 .sandbox-btn {
@@ -115,9 +115,9 @@
   align-items: center;
   justify-content: center;
   min-height: 2.5rem;
-  padding: .45rem .95rem;
+  padding: var(--space-2) var(--space-4);
   border-radius: var(--radius-md);
-  font-size: .84rem;
+  font-size: var(--text-md);
   font-weight: 600;
 }
 .sandbox-actions .sandbox-btn { flex: 1 1 9.5rem }
@@ -130,35 +130,35 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: .75rem;
-  padding: 1rem 1.15rem;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-4);
   background: var(--panel);
 }
 .sales-card {
   border-radius: var(--radius-md);
   border: 1px solid var(--hairline);
   background: var(--canvas);
-  padding: .9rem 1.1rem;
+  padding: var(--space-3-5) var(--space-4);
 }
 .sales-card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: var(--space-4);
   min-height: 2rem;
-  margin-bottom: .5rem;
+  margin-bottom: var(--space-2);
 }
 .sales-title { font: 600 .95rem/1.2 var(--font-sans); letter-spacing: -.01em; color: var(--ink) }
 .export-csv-btn {
   display: inline-flex;
   align-items: center;
-  gap: .4rem;
+  gap: var(--space-1-5);
   min-height: 2rem;
-  padding: .25rem .7rem;
+  padding: var(--space-1) var(--space-3);
   border-radius: var(--radius-md);
   border: 1px solid var(--control-border);
   background: var(--panel);
-  font-size: .78rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--ink);
 }
@@ -166,22 +166,22 @@
 .sales-svg { width: 100%; max-height: 195px; height: auto; color: var(--cobalt) }
 .sales-grid line { stroke: var(--hairline); stroke-width: 1 }
 .sales-months text { font: 13px var(--font-sans); fill: var(--ink-muted) }
-.sales-note { margin-top: .5rem; font-size: .8rem; font-weight: 500; color: var(--ok); max-width: none }
+.sales-note { margin-top: var(--space-2); font-size: var(--text-md); font-weight: 500; color: var(--ok); max-width: none }
 .sandbox-lens-panel {
   border-radius: var(--radius-md);
   border: 1px solid var(--hairline);
   background: var(--surface);
-  padding: .75rem .95rem;
+  padding: var(--space-3) var(--space-4);
   font: .78rem/1.55 var(--font-mono);
   color: var(--ink-secondary);
 }
 .sandbox-lens-panel .lens-head {
-  font-size: .72rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   letter-spacing: .1em;
   text-transform: uppercase;
   color: var(--cobalt);
-  margin-bottom: .4rem;
+  margin-bottom: var(--space-1-5);
 }
 .sandbox-lens-panel .diff-del { color: var(--del-fg) }
 .sandbox-lens-panel .diff-add { color: var(--add-fg) }
@@ -191,7 +191,7 @@
   border-radius: var(--radius-md);
   border: 1px solid var(--hairline);
   background: var(--surface-low);
-  padding: .75rem .95rem;
+  padding: var(--space-3) var(--space-4);
   font: .8rem/1.55 var(--font-mono);
   color: var(--ink-muted);
 }
@@ -199,8 +199,8 @@
 .sandbox-cli .cli-val { color: var(--ink) }
 .sandbox-cli .cli-ok { color: var(--ok); font-weight: 600 }
 .sandbox-cli .cli-pending { color: var(--ink-muted); font-weight: 600 }
-.sandbox-noscript { padding: 1rem 1.35rem; border-top: 1px solid var(--hairline); background: var(--surface) }
-.sandbox-noscript p { max-width: none; font-size: .92rem }
+.sandbox-noscript { padding: var(--space-4) var(--space-6); border-top: 1px solid var(--hairline); background: var(--surface) }
+.sandbox-noscript p { max-width: none; font-size: var(--text-base) }
 
 /* Upgraded /try/ interactive CLI sandbox */
 .example-bar {
@@ -208,21 +208,21 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: .75rem 1rem;
+  gap: var(--space-3) var(--space-4);
 }
-.example-bar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1rem }
-.run-cmd-btn { min-height: 2.35rem; padding: .4rem .9rem; font-size: .84rem }
+.example-bar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-4) }
+.run-cmd-btn { min-height: 2.35rem; padding: var(--space-1-5) var(--space-3-5); font-size: var(--text-md) }
 .try-sandbox-output {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1rem;
-  margin-top: 1.25rem;
+  gap: var(--space-4);
+  margin-top: var(--space-5);
 }
 .try-output-pane {
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
   background: var(--panel);
-  padding: .9rem 1rem;
+  padding: var(--space-3-5) var(--space-4);
   min-width: 0;
 }
 .try-output-head {
@@ -230,14 +230,14 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: .4rem .75rem;
-  padding-bottom: .6rem;
-  margin-bottom: .65rem;
+  gap: var(--space-1-5) var(--space-3);
+  padding-bottom: var(--space-2-5);
+  margin-bottom: var(--space-2-5);
   border-bottom: 1px solid var(--hairline);
 }
 .try-status-pill {
   font: 500 .75rem/1.2 var(--font-mono);
-  padding: .18rem .5rem;
+  padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-sm);
   background: var(--surface-low);
   color: var(--ink-secondary);
@@ -247,7 +247,7 @@
   flex-shrink: 1;
 }
 .try-status-pill.is-ok { background: var(--ok-tint); border: 1px solid var(--ok-border); color: var(--ok) }
-.try-output-pane pre { font-size: .8rem; line-height: 1.58; color: var(--ink) }
+.try-output-pane pre { font-size: var(--text-md); line-height: 1.58; color: var(--ink) }
 .try-sandbox-output.is-ready .try-output-pane pre { color: var(--ink-muted) }
 .try-output-pane code { font-size: inherit; color: inherit; background: none; padding: 0 }
 .try-output-pane code::before { content: none }
@@ -256,11 +256,11 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: .5rem 1rem;
-  margin-top: 1rem;
-  padding-top: .85rem;
+  gap: var(--space-2) var(--space-4);
+  margin-top: var(--space-4);
+  padding-top: var(--space-3-5);
   border-top: 1px solid var(--hairline);
-  font-size: .84rem;
+  font-size: var(--text-md);
   color: var(--ink-muted);
 }
 
@@ -271,5 +271,5 @@
 }
 
 @media (max-width: 54rem) {
-  .workflow-intro { flex-direction: column; align-items: flex-start; gap: .75rem }
+  .workflow-intro { flex-direction: column; align-items: flex-start; gap: var(--space-3) }
 }
