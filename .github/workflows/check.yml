@@ -101,7 +101,10 @@ jobs:
       linux_rust_static: ${{ steps.scope.outputs.linux_rust_static }}
       cli_smoke: ${{ steps.scope.outputs.cli_smoke }}
       windows_rust: ${{ steps.scope.outputs.windows_rust }}
+      windows_pr_core: ${{ steps.scope.outputs.windows_pr_core }}
       macos_rust: ${{ steps.scope.outputs.macos_rust }}
+      macos_pr_core: ${{ steps.scope.outputs.macos_pr_core }}
+      macos_clippy: ${{ steps.scope.outputs.macos_clippy }}
       macos_specific: ${{ steps.scope.outputs.macos_specific }}
       static_scripts: ${{ steps.scope.outputs.static_scripts }}
       conformance_static: ${{ steps.scope.outputs.conformance_static }}
@@ -173,6 +176,7 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           EVENT_FORCED: ${{ github.event.forced }}
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
@@ -1334,7 +1338,7 @@ jobs:
   linux_cli_smoke:
     name: check (linux cli smoke)
     needs: [scope, linux_build]
-    if: "!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') || (needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true'))"
+    if: "!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && needs.scope.outputs.cli_smoke == 'true' && ((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') || needs.scope.outputs.linux_rust != 'true')"
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
@@ -3024,7 +3028,9 @@ jobs:
             [[ "$SCOPE_LINUX_RUST" == "true" ]] && SCOPE_LINUX_NO_DEFAULT="$SCOPE_NO_DEFAULT" || SCOPE_LINUX_NO_DEFAULT="false"
           fi
           SCOPE_LINUX_RUST_STATIC="${SCOPE_LINUX_RUST_STATIC:-false}"
-          SCOPE_CLI_SMOKE="${SCOPE_CLI_SMOKE:-false}"
+          if [[ -z "${SCOPE_CLI_SMOKE+x}" ]]; then
+            SCOPE_CLI_SMOKE="$SCOPE_LINUX_RUST"
+          fi
           SCOPE_ACTION_COLD="${SCOPE_ACTION_COLD:-false}"
           SCOPE_ORD_TUI="${SCOPE_ORD_TUI:-false}"
           SCOPE_ORD_MCP="${SCOPE_ORD_MCP:-false}"
@@ -3410,6 +3416,7 @@ jobs:
             "no_default:$SCOPE_NO_DEFAULT" \
             "linux_fault:$SCOPE_LINUX_FAULT" \
             "linux_no_default:$SCOPE_LINUX_NO_DEFAULT" \
+            "cli_smoke:$SCOPE_CLI_SMOKE" \
             "e5:$SCOPE_E5" \
             "doctest:$SCOPE_DOCTEST"; do
             flag_name="${flag_pair%%:*}"
@@ -3427,8 +3434,7 @@ jobs:
           for pair in \
             "linux_build:$LINUX_BUILD_RESULT" \
             "linux_static:$LINUX_STATIC_RESULT" \
-            "linux_shard:$LINUX_SHARD_RESULT" \
-            "linux_cli_smoke:$LINUX_CLI_SMOKE_RESULT"; do
+            "linux_shard:$LINUX_SHARD_RESULT"; do
             job="${pair%%:*}"
             result="${pair#*:}"
             if [[ "$result" != "success" ]]; then
@@ -3436,6 +3442,17 @@ jobs:
               failed=1
             fi
           done
+          if [[ "$SCOPE_CLI_SMOKE" == "true" || "$EVENT_NAME" != "pull_request" || "$FULL_CI" == "true" ]]; then
+            if [[ "$LINUX_CLI_SMOKE_RESULT" != "success" ]]; then
+              echo "linux_cli_smoke failed, was cancelled, or did not complete (result=$LINUX_CLI_SMOKE_RESULT)."
+              failed=1
+            fi
+          else
+            if [[ "$LINUX_CLI_SMOKE_RESULT" != "skipped" && "$LINUX_CLI_SMOKE_RESULT" != "success" ]]; then
+              echo "linux_cli_smoke failed or was cancelled (result=$LINUX_CLI_SMOKE_RESULT)."
+              failed=1
+            fi
+          fi
           if [[ "$LINUX_CONFORMANCE_STATIC_RESULT" != "skipped" && "$LINUX_CONFORMANCE_STATIC_RESULT" != "success" ]]; then
             echo "linux_conformance_static failed or was cancelled (result=$LINUX_CONFORMANCE_STATIC_RESULT)."
             failed=1
@@ -4920,7 +4937,7 @@ jobs:
   windows_pr_core_build:
     name: check (windows pr core build)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.windows_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -5067,7 +5084,7 @@ jobs:
   windows_pr_core_shard:
     name: check (windows pr core shard ${{ matrix.shard }}/6)
     needs: [scope, windows_pr_core_build]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.windows_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -5427,6 +5444,7 @@ jobs:
           SCOPE_RESULT: ${{ needs.scope.result }}
           SCOPE_SKIP: ${{ needs.scope.outputs.skip }}
           SCOPE_WINDOWS_RUST: ${{ needs.scope.outputs.windows_rust }}
+          SCOPE_WINDOWS_PR_CORE: ${{ needs.scope.outputs.windows_pr_core }}
           SCOPE_BINARY_REPLAY: ${{ needs.scope.outputs.binary_replay }}
           SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}
           SCOPE_SENTRY_SIDECAR: ${{ needs.scope.outputs.sentry_sidecar }}
@@ -5463,7 +5481,10 @@ jobs:
           if [[ -z "${SCOPE_WINDOWS_NO_DEFAULT+x}" ]]; then
             [[ "$SCOPE_WINDOWS_RUST" == "true" ]] && SCOPE_WINDOWS_NO_DEFAULT="$SCOPE_NO_DEFAULT" || SCOPE_WINDOWS_NO_DEFAULT="false"
           fi
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, binary_replay=$SCOPE_BINARY_REPLAY, static_scripts=$SCOPE_STATIC_SCRIPTS, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, windows_fault=$SCOPE_WINDOWS_FAULT, windows_no_default=$SCOPE_WINDOWS_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$WINDOWS_SECONDARY_LANES)"
+          if [[ -z "${SCOPE_WINDOWS_PR_CORE+x}" ]]; then
+            SCOPE_WINDOWS_PR_CORE="$SCOPE_WINDOWS_RUST"
+          fi
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, windows_pr_core=$SCOPE_WINDOWS_PR_CORE, binary_replay=$SCOPE_BINARY_REPLAY, static_scripts=$SCOPE_STATIC_SCRIPTS, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, windows_fault=$SCOPE_WINDOWS_FAULT, windows_no_default=$SCOPE_WINDOWS_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$WINDOWS_SECONDARY_LANES)"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
           echo "windows_static result: $WINDOWS_STATIC_RESULT"
           echo "windows_e5 result: $WINDOWS_E5_RESULT"
@@ -5619,6 +5640,7 @@ jobs:
             "no_default:$SCOPE_NO_DEFAULT" \
             "windows_fault:$SCOPE_WINDOWS_FAULT" \
             "windows_no_default:$SCOPE_WINDOWS_NO_DEFAULT" \
+            "windows_pr_core:$SCOPE_WINDOWS_PR_CORE" \
             "e5:$SCOPE_E5" \
             "doctest:$SCOPE_DOCTEST"; do
             flag_name="${flag_pair%%:*}"
@@ -5716,16 +5738,29 @@ jobs:
             failed=1
           fi
           if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
-            for pair in \
-              "windows_pr_core_build:$WINDOWS_PR_CORE_BUILD_RESULT" \
-              "windows_pr_core_shard:$WINDOWS_PR_CORE_SHARD_RESULT"; do
-              job="${pair%%:*}"
-              result="${pair#*:}"
-              if [[ "$result" != "success" ]]; then
-                echo "$job failed, was cancelled, or was unexpectedly skipped (result=$result)."
-                failed=1
-              fi
-            done
+            if [[ "$SCOPE_WINDOWS_PR_CORE" == "true" ]]; then
+              for pair in \
+                "windows_pr_core_build:$WINDOWS_PR_CORE_BUILD_RESULT" \
+                "windows_pr_core_shard:$WINDOWS_PR_CORE_SHARD_RESULT"; do
+                job="${pair%%:*}"
+                result="${pair#*:}"
+                if [[ "$result" != "success" ]]; then
+                  echo "$job failed, was cancelled, or was unexpectedly skipped (result=$result)."
+                  failed=1
+                fi
+              done
+            else
+              for pair in \
+                "windows_pr_core_build:$WINDOWS_PR_CORE_BUILD_RESULT" \
+                "windows_pr_core_shard:$WINDOWS_PR_CORE_SHARD_RESULT"; do
+                job="${pair%%:*}"
+                result="${pair#*:}"
+                if [[ "$result" != "skipped" && "$result" != "success" ]]; then
+                  echo "$job failed or was cancelled (result=$result)."
+                  failed=1
+                fi
+              done
+            fi
             if [[ "$WINDOWS_SHARD_RESULT" != "skipped" && "$WINDOWS_SHARD_RESULT" != "success" ]]; then
               echo "windows_shard failed, was cancelled, or did not complete (result=$WINDOWS_SHARD_RESULT)."
               failed=1
@@ -5934,7 +5969,7 @@ jobs:
   macos_clippy:
     name: check (macos clippy)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true'
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && needs.scope.outputs.macos_clippy == 'true'
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -6047,7 +6082,7 @@ jobs:
   macos_pr_core_build:
     name: check (macos pr core build)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.macos_specific != 'true'
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && needs.scope.outputs.macos_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.macos_specific != 'true'
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -6167,7 +6202,7 @@ jobs:
   macos_pr_core_shard:
     name: check (macos pr core shard ${{ matrix.shard }}/2)
     needs: [scope, macos_pr_core_build]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.macos_specific != 'true'
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && needs.scope.outputs.macos_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.macos_specific != 'true'
     runs-on: macos-15
     timeout-minutes: 60
     strategy:
@@ -6943,6 +6978,8 @@ jobs:
           SCOPE_RESULT: ${{ needs.scope.result }}
           SCOPE_SKIP: ${{ needs.scope.outputs.skip }}
           SCOPE_MACOS_RUST: ${{ needs.scope.outputs.macos_rust }}
+          SCOPE_MACOS_PR_CORE: ${{ needs.scope.outputs.macos_pr_core }}
+          SCOPE_MACOS_CLIPPY: ${{ needs.scope.outputs.macos_clippy }}
           SCOPE_MACOS_SPECIFIC: ${{ needs.scope.outputs.macos_specific }}
           SCOPE_ORD_TUI: ${{ needs.scope.outputs.ord_tui }}
           SCOPE_VSCODE_EXTENSION: ${{ needs.scope.outputs.vscode_extension }}
@@ -6969,7 +7006,13 @@ jobs:
           if [[ -z "${SCOPE_MACOS_NO_DEFAULT+x}" ]]; then
             [[ "$SCOPE_MACOS_RUST" == "true" ]] && SCOPE_MACOS_NO_DEFAULT="$SCOPE_NO_DEFAULT" || SCOPE_MACOS_NO_DEFAULT="false"
           fi
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, macos_rust=$SCOPE_MACOS_RUST, macos_specific=$SCOPE_MACOS_SPECIFIC, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, macos_fault=$SCOPE_MACOS_FAULT, macos_no_default=$SCOPE_MACOS_NO_DEFAULT, lanes=$MACOS_SECONDARY_LANES, event=$EVENT_NAME, full_ci=$FULL_CI)"
+          if [[ -z "${SCOPE_MACOS_PR_CORE+x}" ]]; then
+            SCOPE_MACOS_PR_CORE="$SCOPE_MACOS_RUST"
+          fi
+          if [[ -z "${SCOPE_MACOS_CLIPPY+x}" ]]; then
+            SCOPE_MACOS_CLIPPY="$SCOPE_MACOS_RUST"
+          fi
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, macos_rust=$SCOPE_MACOS_RUST, macos_pr_core=$SCOPE_MACOS_PR_CORE, macos_clippy=$SCOPE_MACOS_CLIPPY, macos_specific=$SCOPE_MACOS_SPECIFIC, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, macos_fault=$SCOPE_MACOS_FAULT, macos_no_default=$SCOPE_MACOS_NO_DEFAULT, lanes=$MACOS_SECONDARY_LANES, event=$EVENT_NAME, full_ci=$FULL_CI)"
           echo "macos_build result: $MACOS_BUILD_RESULT"
           echo "macos_clippy result: $MACOS_CLIPPY_RESULT"
           echo "macos_pr_core_build result: $MACOS_PR_CORE_BUILD_RESULT"
@@ -7060,25 +7103,49 @@ jobs:
             exit 1
           fi
           if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_MACOS_SPECIFIC" != "true" ]]; then
+            for flag_pair in \
+              "macos_pr_core:$SCOPE_MACOS_PR_CORE" \
+              "macos_clippy:$SCOPE_MACOS_CLIPPY"; do
+              flag_name="${flag_pair%%:*}"
+              flag_val="${flag_pair#*:}"
+              if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
+                echo "Invalid macOS scope flag $flag_name='$flag_val'."
+                exit 1
+              fi
+            done
+            macos_clippy_ok=false
+            if [[ "$SCOPE_MACOS_CLIPPY" == "true" ]]; then
+              [[ "$MACOS_CLIPPY_RESULT" == "success" ]] && macos_clippy_ok=true
+            else
+              [[ "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ]] && macos_clippy_ok=true
+            fi
+            macos_pr_core_ok=false
+            if [[ "$SCOPE_MACOS_PR_CORE" == "true" ]]; then
+              [[ "$MACOS_PR_CORE_BUILD_RESULT" == "success" && "$MACOS_PR_CORE_SHARD_RESULT" == "success" ]] && macos_pr_core_ok=true
+            else
+              [[ ( "$MACOS_PR_CORE_BUILD_RESULT" == "skipped" || "$MACOS_PR_CORE_BUILD_RESULT" == "success" ) &&
+                 ( "$MACOS_PR_CORE_SHARD_RESULT" == "skipped" || "$MACOS_PR_CORE_SHARD_RESULT" == "success" ) ]] && macos_pr_core_ok=true
+            fi
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
-                  "$MACOS_CLIPPY_RESULT" == "success" &&
-                  "$MACOS_PR_CORE_BUILD_RESULT" == "success" &&
-                  "$MACOS_PR_CORE_SHARD_RESULT" == "success" &&
+                  "$macos_clippy_ok" == "true" &&
+                  "$macos_pr_core_ok" == "true" &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
                   ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) &&
                   "$ord_tui_ok" == "true" &&
                   "$vscode_extension_ok" == "true" ]]; then
-              echo "macOS clippy and PR core build/shards passed; full build, shard, and secondary lanes skipped on standard pull request."
+              echo "macOS scoped PR checks passed; unaffected or full-suite lanes skipped on standard pull request."
               exit 0
             fi
-            echo "Standard pull request had unexpected macOS job result (clippy=$MACOS_CLIPPY_RESULT, pr_core_build=$MACOS_PR_CORE_BUILD_RESULT, pr_core_shard=$MACOS_PR_CORE_SHARD_RESULT, build=$MACOS_BUILD_RESULT, shard=$MACOS_SHARD_RESULT, secondary=$MACOS_SECONDARY_RESULT, ord_tui=$MACOS_ORD_TUI_RESULT, vscode_extension=$MACOS_VSCODE_EXTENSION_RESULT)."
+            echo "Standard pull request had unexpected macOS job result (clippy=$MACOS_CLIPPY_RESULT [req=$SCOPE_MACOS_CLIPPY], pr_core_build=$MACOS_PR_CORE_BUILD_RESULT, pr_core_shard=$MACOS_PR_CORE_SHARD_RESULT [req=$SCOPE_MACOS_PR_CORE], build=$MACOS_BUILD_RESULT, shard=$MACOS_SHARD_RESULT, secondary=$MACOS_SECONDARY_RESULT, ord_tui=$MACOS_ORD_TUI_RESULT, vscode_extension=$MACOS_VSCODE_EXTENSION_RESULT)."
             exit 1
           fi
           for flag_pair in \
             "fault:$SCOPE_FAULT" \
             "no_default:$SCOPE_NO_DEFAULT" \
             "macos_fault:$SCOPE_MACOS_FAULT" \
-            "macos_no_default:$SCOPE_MACOS_NO_DEFAULT"; do
+            "macos_no_default:$SCOPE_MACOS_NO_DEFAULT" \
+            "macos_pr_core:$SCOPE_MACOS_PR_CORE" \
+            "macos_clippy:$SCOPE_MACOS_CLIPPY"; do
             flag_name="${flag_pair%%:*}"
             flag_val="${flag_pair#*:}"
             if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
