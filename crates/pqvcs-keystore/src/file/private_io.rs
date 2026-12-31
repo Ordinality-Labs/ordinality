@@ -8,8 +8,12 @@ use std::path::Path;
 
 use zeroize::Zeroizing;
 
+#[cfg(not(unix))]
+use super::check_private;
+#[cfg(unix)]
+use super::check_private_unix;
 use super::platform::check_private_file_handle;
-use super::{check_private, io_error, unreadable, MAX_KEY_FILE_LEN};
+use super::{io_error, unreadable, MAX_KEY_FILE_LEN};
 use crate::error::KeyStoreError;
 
 /// Opens a regular file without following symlinks and returns both the open
@@ -71,17 +75,21 @@ pub(super) fn require_regular_file(
 
 /// Checks `fstat` permissions and ownership on an already-open directory handle.
 #[cfg(unix)]
-fn check_private_dir_handle(dir: &Path, dir_file: &File) -> Result<(), KeyStoreError> {
+fn check_private_dir_handle(
+    dir: &Path,
+    dir_file: &File,
+    expected_uid: u32,
+) -> Result<(), KeyStoreError> {
     let meta = dir_file
         .metadata()
         .map_err(|source| io_error(dir, source))?;
-    check_private(dir, &meta)
+    check_private_unix(dir, &meta, expected_uid)
 }
 
 /// Opens a key directory without following symlinks on Unix, checks its
 /// `fstat` permissions and ownership, and returns the open directory handle.
 #[cfg(unix)]
-pub(super) fn open_private_dir(dir: &Path) -> Result<File, KeyStoreError> {
+pub(super) fn open_private_dir(dir: &Path, expected_uid: u32) -> Result<File, KeyStoreError> {
     use rustix::fs::{open, Mode, OFlags};
 
     let dir_file = File::from(
@@ -92,7 +100,7 @@ pub(super) fn open_private_dir(dir: &Path) -> Result<File, KeyStoreError> {
         )
         .map_err(|source| io_error(dir, source.into()))?,
     );
-    check_private_dir_handle(dir, &dir_file)?;
+    check_private_dir_handle(dir, &dir_file, expected_uid)?;
     Ok(dir_file)
 }
 
@@ -100,7 +108,8 @@ pub(super) fn open_private_dir(dir: &Path) -> Result<File, KeyStoreError> {
 /// user on Unix.
 #[cfg(unix)]
 pub(super) fn check_private_dir(dir: &Path) -> Result<(), KeyStoreError> {
-    open_private_dir(dir).map(|_| ())
+    let expected_uid = rustix::process::geteuid().as_raw();
+    open_private_dir(dir, expected_uid).map(|_| ())
 }
 
 #[cfg(windows)]
@@ -131,29 +140,30 @@ pub(super) fn check_private_dir(dir: &Path) -> Result<(), KeyStoreError> {
 }
 
 #[cfg(unix)]
-type OpenedPrivateEntry = (File, Option<Zeroizing<Vec<u8>>>);
+type OpenedPrivateEntry = (File, u32, Option<Zeroizing<Vec<u8>>>);
 
 #[cfg(unix)]
 fn read_entry_from_open_file(
     entry: &str,
     path: &Path,
     file: File,
+    expected_uid: u32,
 ) -> Result<Option<Zeroizing<Vec<u8>>>, KeyStoreError> {
     let metadata = file
         .metadata()
         .map_err(|source| unreadable(entry, source))?;
     let (mut file, meta) =
         require_regular_file(file, metadata).map_err(|source| unreadable(entry, source))?;
-    check_private(path, &meta)?;
+    check_private_unix(path, &meta, expected_uid)?;
     read_key_from_file(&mut file).map_err(|source| unreadable(entry, source))
 }
 
 /// Opens `dir` and `entry` without following symlinks and without a separate
 /// pre-open `stat` check. Returns `Ok(None)` when either `dir` or `entry` does
 /// not exist, even if `dir` has loose permissions, by opening `entry` with
-/// `openat` before checking directory privacy. On success, returns both the
-/// verified directory handle and the entry bytes so callers can reuse the
-/// directory handle for durability confirmation.
+/// `openat` before checking directory privacy. On success, returns the
+/// verified directory handle, the queried effective UID, and the entry bytes
+/// so callers can reuse both for durability confirmation.
 #[cfg(unix)]
 pub(super) fn read_optional_private_entry_with_dir(
     dir: &Path,
@@ -188,18 +198,20 @@ pub(super) fn read_optional_private_entry_with_dir(
             if source.kind() == io::ErrorKind::NotFound {
                 return Ok(None);
             }
-            check_private_dir_handle(dir, &dir_file)?;
+            let expected_uid = rustix::process::geteuid().as_raw();
+            check_private_dir_handle(dir, &dir_file, expected_uid)?;
             return Err(unreadable(entry, source));
         }
     };
-    check_private_dir_handle(dir, &dir_file)?;
-    let bytes = read_entry_from_open_file(entry, path, file)?;
-    Ok(Some((dir_file, bytes)))
+    let expected_uid = rustix::process::geteuid().as_raw();
+    check_private_dir_handle(dir, &dir_file, expected_uid)?;
+    let bytes = read_entry_from_open_file(entry, path, file, expected_uid)?;
+    Ok(Some((dir_file, expected_uid, bytes)))
 }
 
 /// Opens `dir` and `entry` without following symlinks, checks `fstat`
-/// permissions and ownership on both descriptors, and returns both the open
-/// directory handle and the entry bytes.
+/// permissions and ownership on both descriptors, and returns the open
+/// directory handle, the queried effective UID, and the entry bytes.
 #[cfg(unix)]
 pub(super) fn read_private_entry_with_dir(
     dir: &Path,
@@ -208,7 +220,8 @@ pub(super) fn read_private_entry_with_dir(
 ) -> Result<OpenedPrivateEntry, KeyStoreError> {
     use rustix::fs::{openat, Mode, OFlags};
 
-    let dir_file = open_private_dir(dir)?;
+    let expected_uid = rustix::process::geteuid().as_raw();
+    let dir_file = open_private_dir(dir, expected_uid)?;
     let file = File::from(
         openat(
             &dir_file,
@@ -218,8 +231,8 @@ pub(super) fn read_private_entry_with_dir(
         )
         .map_err(|source| unreadable(entry, source.into()))?,
     );
-    let bytes = read_entry_from_open_file(entry, path, file)?;
-    Ok((dir_file, bytes))
+    let bytes = read_entry_from_open_file(entry, path, file, expected_uid)?;
+    Ok((dir_file, expected_uid, bytes))
 }
 
 #[cfg(not(unix))]
