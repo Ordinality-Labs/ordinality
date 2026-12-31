@@ -16,12 +16,15 @@ class CiScopeWorkflowDiffGateMixin:
         base_sha = shas["pre_site_base"]
         head_sha = shas["pre_site_head"]
 
-        site_res = wf_diff.classify_git_workflow_diff(
-            repo, base_sha, head_sha, diff_mode="two-dot"
+        diff_res = wf_diff.classify_git_workflow_diff(
+            repo,
+            base_sha,
+            head_sha,
+            diff_mode="two-dot",
         )
-        self.assertFalse(site_res.fail_closed, site_res.reason)
+        self.assertFalse(diff_res.fail_closed, diff_res.reason)
         self.assertEqual(
-            site_res.flags,
+            diff_res.flags,
             frozenset({"actions", "action_pins", "automation", "site"}),
         )
 

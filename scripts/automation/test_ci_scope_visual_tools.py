@@ -13,29 +13,27 @@ from scripts import ci_scope_graph
 
 try:
     from scripts.automation.ci_scope_test_support import (
-        CHECK_WORKFLOW,
-        GRAPH_HELPER,
-        ROOT,
+        CHECK_WORKFLOW as CHECK_YML,
         CiScopeTestBase,
-        git,
+        GRAPH_HELPER as CI_SCOPE_GRAPH,
+        ROOT,
+        git as _git,
         parse_kv,
     )
 except ModuleNotFoundError:
     from ci_scope_test_support import (
-        CHECK_WORKFLOW,
-        GRAPH_HELPER,
-        ROOT,
+        CHECK_WORKFLOW as CHECK_YML,
         CiScopeTestBase,
-        git,
+        GRAPH_HELPER as CI_SCOPE_GRAPH,
+        ROOT,
+        git as _git,
         parse_kv,
     )
-
-CHECK_YML = CHECK_WORKFLOW
 
 
 def classify_graph_cli(paths: list[str]) -> dict[str, str]:
     proc = subprocess.run(
-        [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT)],
+        [sys.executable, str(CI_SCOPE_GRAPH), "--repo-root", str(ROOT)],
         input="\n".join(paths) + ("\n" if paths else ""),
         capture_output=True,
         text=True,
@@ -46,14 +44,14 @@ def classify_graph_cli(paths: list[str]) -> dict[str, str]:
 
 
 def _commit_paths(repo: Path, base_sha: str, paths: list[str], msg: str) -> str:
-    git(repo, "checkout", "-q", base_sha)
+    _git(repo, "checkout", "-q", base_sha)
     for rel in paths:
         target = repo / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(f"// {msg}\n", encoding="utf-8")
-    git(repo, "add", ".")
-    git(repo, "commit", "-m", msg)
-    return git(repo, "rev-parse", "HEAD")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", msg)
+    return _git(repo, "rev-parse", "HEAD")
 
 
 def extract_job_body(workflow_text: str, job_name: str) -> str:
@@ -68,9 +66,7 @@ def extract_job_body(workflow_text: str, job_name: str) -> str:
 
 class VisualToolsCiScopeTests(CiScopeTestBase):
     def _classify_paths(self, paths: list[str]) -> dict[str, str]:
-        return self.run_classify_stdin(
-            "\n".join(paths) + "\n", mode="check", include_metadata=True
-        )
+        return self.run_classify_stdin("\n".join(paths) + "\n", mode="check", include_metadata=True)
 
     def test_sidecars_ord_tui_triggers_ord_tui_scope_only(self) -> None:
         flags = self._classify_paths(["sidecars/ord-tui/src/main.rs"])
@@ -181,12 +177,12 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
             "crates/pqvcs-proof-verifier/src/lib.rs",
         ):
             with self.subTest(cli_graph_path=path):
-                lanes_out = self.classify_visual_tool_graph_in_process([path])
-                self.assertEqual(lanes_out["ord_tui"], "true")
-                self.assertEqual(lanes_out["ord_mcp"], "true")
-                self.assertEqual(lanes_out["vscode_extension"], "true")
+                in_proc = self.classify_visual_tool_graph_in_process([path])
+                self.assertEqual(in_proc["ord_tui"], "true")
+                self.assertEqual(in_proc["ord_mcp"], "true")
+                self.assertEqual(in_proc["vscode_extension"], "true")
 
-        # Direct CLI smoke test for scripts/ci-scope-graph.py visual tool outputs.
+        # Direct CLI smoke check for ci-scope-graph.py argument parsing and stdout formatting.
         cli_out = classify_graph_cli(["crates/pqvcs-cli-runtime/src/json.rs"])
         self.assertEqual(cli_out["ord_tui"], "true")
         self.assertEqual(cli_out["ord_mcp"], "true")
@@ -292,29 +288,21 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                 head_sha = _commit_paths(repo, base_sha, changed_paths, label)
                 out = self.run_gha_mode(
                     repo,
-                    {
-                        "EVENT_NAME": "pull_request",
-                        "BASE_SHA": base_sha,
-                        "HEAD_SHA": head_sha,
-                    },
+                    {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": head_sha},
                     mode="check",
                     extra_keys=("ord_tui", "vscode_extension"),
                 )
                 self.assertEqual(out["ord_tui"], exp_tui)
                 self.assertEqual(out["vscode_extension"], exp_vscode)
 
-        # Fail closed when ci-scope-graph.py errors (malformed Cargo.toml) via real subprocess.
+        # Fail closed when ci-scope-graph.py errors (malformed Cargo.toml) via real subprocess fallback.
         bench_sha = _commit_paths(
             repo, base_sha, ["crates/pqvcs-bench/src/lib.rs"], "bench_for_fc"
         )
         (repo / "Cargo.toml").write_text("[workspace\nbroken\n", encoding="utf-8")
         fc = self.run_gha_mode(
             repo,
-            {
-                "EVENT_NAME": "pull_request",
-                "BASE_SHA": base_sha,
-                "HEAD_SHA": bench_sha,
-            },
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": bench_sha},
             mode="check",
             use_persistent_helper=False,
             extra_keys=("ord_tui", "vscode_extension"),
@@ -437,7 +425,17 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
     def test_linux_gate_enforces_visual_tool_results_across_scenarios(self) -> None:
         text = CHECK_YML.read_text(encoding="utf-8")
         linux_body = extract_job_body(text, "linux")
-        gate_script = self.extract_linux_gate_script(linux_body)
+        gate_match = re.search(
+            r"^      - name: Require Linux checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
+            linux_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(gate_match)
+        assert gate_match is not None
+        gate_script = "\n".join(
+            line[10:] if line.startswith(" " * 10) else line
+            for line in gate_match.group(1).splitlines()
+        )
         base_env = {
             "EVENT_NAME": "pull_request",
             "SCOPE_RESULT": "success",

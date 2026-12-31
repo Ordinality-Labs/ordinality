@@ -469,14 +469,7 @@ def _run_git(
     repo_root: Path, args: Iterable[str], *, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["git", *args],
-        cwd=repo_root,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="strict",
-        check=False,
+        ["git", *args], cwd=repo_root, env=env, capture_output=True, text=True, encoding="utf-8", errors="strict", check=False,
     )
 
 
@@ -588,7 +581,11 @@ def classify_staged_workflow_diff(
     partial commits (`git commit <path>`, `git add -p`) classify the exact
     staged index blob rather than the working tree.
     """
-    git_env = dict(os.environ, GIT_INDEX_FILE=git_index_file) if git_index_file else None
+    git_env: dict[str, str] | None = None
+    if git_index_file is not None:
+        git_env = {k: v for k, v in os.environ.items() if k != "GIT_INDEX_FILE"}
+        if git_index_file:
+            git_env["GIT_INDEX_FILE"] = git_index_file
     try:
         head_check = _run_git(repo_root, ["rev-parse", "--verify", "-q", "HEAD"], env=git_env)
         if head_check.returncode != 0:
@@ -602,7 +599,15 @@ def classify_staged_workflow_diff(
         head_blob = _run_git(repo_root, ["show", f":{workflow_path}"], env=git_env)
         diff_proc = _run_git(
             repo_root,
-            ["diff", "--cached", "--unified=0", "--no-renames", "--no-ext-diff", "--", workflow_path],
+            [
+                "diff",
+                "--cached",
+                "--unified=0",
+                "--no-renames",
+                "--no-ext-diff",
+                "--",
+                workflow_path,
+            ],
             env=git_env,
         )
     except (OSError, UnicodeDecodeError) as exc:
