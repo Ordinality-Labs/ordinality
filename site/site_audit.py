@@ -65,6 +65,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from html.parser import HTMLParser
@@ -84,6 +85,8 @@ HTML_SOURCE_FILES = (
     "home.html",
     "workflow.html",
     "try.html",
+    "pricing.html",
+    "portal.html",
     "docs.html",
     "status.html",
     "404.html",
@@ -107,12 +110,96 @@ FORBIDDEN_TRY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+def _expand_docs_links(text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        rel_path = match.group(1)
+        path_match = re.match(r"^([^#?]*)(.*)$", rel_path)
+        assert path_match is not None
+        path_part, suffix = path_match.group(1), path_match.group(2)
+        if not path_part or path_part == "index.md":
+            return f"{DOCS_URL}/README.md{suffix}"
+        return f"{DOCS_URL}/{rel_path}"
+
+    return re.sub(r"\{\{docs\}\}/([^\s\"'<>]*)", _replace, text).replace("{{docs}}", DOCS_URL)
+
+
 def _expand_templates(text: str) -> str:
     return (
-        text.replace("{{repo}}", REPO_URL)
-        .replace("{{docs}}", DOCS_URL)
+        _expand_docs_links(text)
+        .replace("{{repo}}", REPO_URL)
         .replace("{{walkthrough}}", WALKTHROUGH_URL)
     )
+
+
+def _strip_markdown_code(content: str) -> str:
+    """Remove fenced code blocks and inline code spans before scanning Markdown links."""
+    cleaned = re.sub(r"```.*?```", "", content, flags=re.DOTALL)
+    cleaned = re.sub(r"~~~.*?~~~", "", cleaned, flags=re.DOTALL)
+    cleaned = re.sub(r"``[^`]*``|`[^`\n]*`", "", cleaned)
+    return cleaned
+
+
+def _extract_markdown_link_targets(content: str) -> list[str]:
+    """Return raw link targets from Markdown inline links/images and reference definitions."""
+    cleaned = _strip_markdown_code(content)
+    targets: list[str] = []
+    for match in re.finditer(r"!?\[[^\]]*\]\(([^)\n]+)\)", cleaned):
+        raw = match.group(1).strip()
+        if not raw:
+            continue
+        if raw.startswith("<") and ">" in raw:
+            target = raw[1 : raw.index(">")].strip()
+        else:
+            target = raw.split()[0].strip()
+        if target:
+            targets.append(target)
+    for match in re.finditer(r"^\s*\[[^\]]+\]:\s*(\S+)", cleaned, flags=re.MULTILINE):
+        raw = match.group(1).strip()
+        if raw.startswith("<") and raw.endswith(">"):
+            raw = raw[1:-1].strip()
+        if raw:
+            targets.append(raw)
+    return targets
+
+
+def _audit_markdown_relative_links(docs_dir: Path, rel_doc: str) -> list[str]:
+    """Verify every relative link inside docs/<rel_doc> targets an existing path on disk."""
+    errors: list[str] = []
+    docs_root = docs_dir.resolve()
+    repo_root = docs_root.parent
+    repo_tree_present = (repo_root / "Cargo.toml").is_file() or (repo_root / "README.md").is_file()
+    md_path = docs_root / rel_doc
+    if not md_path.is_file():
+        return errors
+
+    content = md_path.read_text(encoding="utf-8")
+    for raw_target in _extract_markdown_link_targets(content):
+        if raw_target.startswith("#") or raw_target.startswith("//"):
+            continue
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", raw_target):
+            continue
+        target_path = urllib.parse.unquote(raw_target.split("#", 1)[0].split("?", 1)[0]).strip()
+        if not target_path or target_path.startswith("/"):
+            continue
+
+        resolved = (md_path.parent / target_path).resolve()
+        if resolved.is_relative_to(docs_root):
+            if not resolved.exists():
+                missing_rel = resolved.relative_to(repo_root).as_posix()
+                errors.append(
+                    f"docs/{rel_doc}: broken relative link {raw_target!r} (missing {missing_rel})"
+                )
+        elif resolved.is_relative_to(repo_root):
+            if repo_tree_present and not resolved.exists():
+                missing_rel = resolved.relative_to(repo_root).as_posix()
+                errors.append(
+                    f"docs/{rel_doc}: broken relative link {raw_target!r} (missing {missing_rel})"
+                )
+        else:
+            errors.append(
+                f"docs/{rel_doc}: relative link {raw_target!r} escapes repository root"
+            )
+    return errors
 
 
 def parse_summary_docs_paths(summary_md: Path) -> set[str]:
@@ -155,6 +242,8 @@ def audit_status_and_honesty(site_dir: Path) -> list[str]:
         ("linux", "Linux platform mention"),
         ("macos", "macOS platform mention"),
         ("windows", "Windows platform mention"),
+        ("ord-mcp", "ord-mcp capability mention"),
+        ("sidecars/ord-mcp/readme.md", "ord-mcp sidecar link"),
     )
     for needle, label in required_status_markers:
         if needle not in status_text:
@@ -185,6 +274,7 @@ def audit_install_parity(site_dir: Path) -> list[str]:
         ("macos", "macOS platform coverage"),
         ("windows", "Windows platform coverage"),
         ("v0.1.0-preview.n", "prebuilt v0.1.0-preview.N archive mention"),
+        ("ord-mcp", "ord-mcp prebuilt archive mention"),
         ("aarch64-apple-darwin", "Apple Silicon macOS target"),
         ("x86_64-apple-darwin", "Intel macOS target"),
         ("ad-hoc signed", "macOS ad-hoc signing disclaimer"),
@@ -231,7 +321,11 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
                 )
 
     summary_docs = parse_summary_docs_paths(summary_md)
-    docs_tree_present = (summary_md.parent / "index.md").is_file()
+    allowed_docs = summary_docs | {"README.md"} if summary_docs else set()
+    docs_tree_present = (summary_md.parent / "README.md").is_file() or (
+        summary_md.parent / "index.md"
+    ).is_file()
+    linked_docs_files: set[str] = set()
 
     for page_name in ("docs.html", "status.html", "try.html"):
         page_path = site_dir / page_name
@@ -260,7 +354,7 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
                     f"site/{page_name}: links to disabled GitHub Pages URL {expanded_href}"
                 )
             elif expanded_href.startswith(DOCS_URL + "/"):
-                rel_path = expanded_href[len(DOCS_URL) + 1 :].split("#", 1)[0]
+                rel_path = expanded_href[len(DOCS_URL) + 1 :].split("#", 1)[0].split("?", 1)[0]
                 if not rel_path:
                     errors.append(
                         f"site/{page_name}: docs link {raw_href} must target a Markdown file in docs/SUMMARY.md"
@@ -268,22 +362,30 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
                     continue
                 if (
                     (raw_href.startswith("{{docs}}/") or raw_href.startswith(DOCS_URL + "/"))
-                    and summary_docs
-                    and rel_path not in summary_docs
+                    and allowed_docs
+                    and rel_path not in allowed_docs
                 ):
                     errors.append(
                         f"site/{page_name}: repository docs link {expanded_href} not found in docs/SUMMARY.md"
                     )
-                if docs_tree_present and not (summary_md.parent / rel_path).is_file():
-                    errors.append(
-                        f"site/{page_name}: repository docs link {expanded_href} targets missing file docs/{rel_path}"
-                    )
+                if docs_tree_present:
+                    doc_file = summary_md.parent / rel_path
+                    if not doc_file.is_file():
+                        errors.append(
+                            f"site/{page_name}: repository docs link {expanded_href} targets missing file docs/{rel_path}"
+                        )
+                    elif doc_file.suffix.lower() == ".md":
+                        linked_docs_files.add(rel_path)
+
+    if docs_tree_present:
+        for rel_doc in sorted(linked_docs_files):
+            errors.extend(_audit_markdown_relative_links(summary_md.parent, rel_doc))
 
     docs_expanded = _expand_templates(docs_path.read_text(encoding="utf-8"))
     docs_href_set = set(re.findall(r'href="([^"]+)"', docs_expanded))
 
     required_hrefs = (
-        (f"{DOCS_URL}/index.md", "documentation index"),
+        (f"{DOCS_URL}/README.md", "documentation index"),
         (f"{DOCS_URL}/guides/tutorial.md", "onboarding tutorial"),
         (f"{DOCS_URL}/guides/five-minute-demo.md", "five-minute proof demo"),
         (f"{DOCS_URL}/reference/cli-commands.md", "CLI command reference"),
@@ -291,6 +393,7 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
         (f"{DOCS_URL}/m3/README.md", "Git colocation guide"),
         (f"{DOCS_URL}/format-spec/README.md", "Core format specification"),
         (f"{REPO_URL}/blob/main/sidecars/ord-tui/README.md", "ord-tui sidecar"),
+        (f"{REPO_URL}/blob/main/sidecars/ord-mcp/README.md", "ord-mcp sidecar"),
         (f"{REPO_URL}/blob/main/editors/vscode/README.md", "ordinality-vscode extension"),
         (WALKTHROUGH_URL, "built-in browser walkthrough"),
     )
@@ -388,15 +491,76 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
         if not re.search(r"\bmax-width\s*:\s*100%(?:\s*;|\s*$)", pill_decls):
             errors.append("site/site.css: .try-status-pill must set max-width: 100%")
 
+    switch_match = re.search(r"(?:^|[\s}])\.switch\s*\{([^}]*)\}", cleaned)
+    if not switch_match:
+        errors.append("site/site.css: missing .switch rule")
+    else:
+        switch_decls = re.sub(r"\s+", " ", switch_match.group(1)).strip()
+        if not re.search(r"\bflex-wrap\s*:\s*wrap\b", switch_decls):
+            errors.append("site/site.css: .switch must set flex-wrap: wrap to prevent mobile overflow")
+        if not re.search(r"\bmax-width\s*:\s*100%(?:\s*;|\s*$)", switch_decls):
+            errors.append("site/site.css: .switch must set max-width: 100%")
+
     avail_cell_match = re.search(r"\.availability\s+:is\(th,\s*td\)\s*\{([^}]*)\}", cleaned)
     if avail_cell_match:
         avail_decls = re.sub(r"\s+", " ", avail_cell_match.group(1)).strip()
         if re.search(r"\boverflow-wrap\s*:\s*anywhere\b", avail_decls):
             errors.append("site/site.css: .availability :is(th, td) must use overflow-wrap: break-word instead of anywhere")
 
+    avail_link_match = re.search(r"\.availability\s+td\s+a\s*\{([^}]*)\}", cleaned)
+    if not avail_link_match:
+        errors.append("site/site.css: missing .availability td a rule")
+    else:
+        avail_link_decls = re.sub(r"\s+", " ", avail_link_match.group(1)).strip()
+        if not re.search(r"\bcolor\s*:\s*var\(--cobalt\)", avail_link_decls):
+            errors.append("site/site.css: .availability td a must set color: var(--cobalt)")
+        if not re.search(r"\btext-decoration\s*:\s*underline\b", avail_link_decls):
+            errors.append("site/site.css: .availability td a must set text-decoration: underline")
+
+    avail_link_hover_match = re.search(r"\.availability\s+td\s+a:hover\s*\{([^}]*)\}", cleaned)
+    if not avail_link_hover_match:
+        errors.append("site/site.css: missing .availability td a:hover rule")
+    else:
+        avail_hover_decls = re.sub(r"\s+", " ", avail_link_hover_match.group(1)).strip()
+        if not re.search(r"\bcolor\s*:\s*var\(--cobalt-hover\)", avail_hover_decls):
+            errors.append("site/site.css: .availability td a:hover must set color: var(--cobalt-hover)")
+
+    avail_link_code_match = re.search(r"\.availability\s+td\s+a\s+code\s*\{([^}]*)\}", cleaned)
+    if not avail_link_code_match:
+        errors.append("site/site.css: missing .availability td a code rule")
+    else:
+        avail_code_decls = re.sub(r"\s+", " ", avail_link_code_match.group(1)).strip()
+        if not re.search(r"\bcolor\s*:\s*inherit\b", avail_code_decls):
+            errors.append("site/site.css: .availability td a code must set color: inherit")
+
     if mobile_38rem_body is None:
         errors.append("site/site.css: missing @media (max-width: 38rem) block")
     else:
+        picker_match = re.search(r"(?:^|[\s}])\.system-picker\s*\{([^}]*)\}", mobile_38rem_body)
+        if not picker_match:
+            errors.append("site/site.css: @media (max-width: 38rem) missing .system-picker responsive rule")
+        else:
+            picker_decls = re.sub(r"\s+", " ", picker_match.group(1)).strip()
+            if not (
+                re.search(r"\bdisplay\s*:\s*flex\b", picker_decls)
+                and re.search(r"\bwidth\s*:\s*100%(?:\s*;|\s*$)", picker_decls)
+            ):
+                errors.append(
+                    "site/site.css: @media (max-width: 38rem) .system-picker must set display: flex and width: 100%"
+                )
+        picker_btn_match = re.search(r"(?:^|[\s}])\.system-picker\s+button\s*\{([^}]*)\}", mobile_38rem_body)
+        if not picker_btn_match:
+            errors.append("site/site.css: @media (max-width: 38rem) missing .system-picker button responsive rule")
+        else:
+            picker_btn_decls = re.sub(r"\s+", " ", picker_btn_match.group(1)).strip()
+            if not re.search(r"\bflex\s*:\s*1\s+1\s+auto\b", picker_btn_decls):
+                errors.append(
+                    "site/site.css: @media (max-width: 38rem) .system-picker button must set flex: 1 1 auto"
+                )
+            if not re.search(r"\bmin-height\s*:\s*2\.75rem\b", picker_btn_decls):
+                errors.append(
+                    "site/site.css: @media (max-width: 38rem) .system-picker button must preserve min-height: 2.75rem"
+                )
         if re.search(r"\.availability\s+th:first-child\s*\{[^}]*width\s*:\s*\d+%", mobile_38rem_body):
             errors.append(
                 "site/site.css: @media (max-width: 38rem) must stack .availability rows instead of setting a narrow th:first-child percentage width"
@@ -1261,6 +1425,7 @@ async function check(path, method = 'GET') {
     allow: res.headers.get('allow') || '',
     location: res.headers.get('location') || '',
     xcto: res.headers.get('x-content-type-options') || '',
+    rp: res.headers.get('referrer-policy') || '',
     xRobotsTag: res.headers.get('x-robots-tag') || '',
     bytes,
     text: bytes.toString('utf8')
@@ -1373,6 +1538,20 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   if (r.text.includes('name="robots" content="noindex"')) {
     errors.push(`${route}: indexable route must not emit noindex`);
   }
+  const hashedCsLinks = r.text.match(/href="\\/assets\\/control-states\\.[0-9a-f]{16}\\.css"/g) || [];
+  if (hashedCsLinks.length !== 1) {
+    errors.push(`${route}: expected exactly 1 hashed /assets/control-states.<hash>.css link, got ${hashedCsLinks.length}`);
+  }
+  if (r.text.includes('href="/assets/control-states.css"')) {
+    errors.push(`${route}: must not reference unhashed /assets/control-states.css`);
+  }
+}
+
+const siteCssRes = await check('/assets/site.css', 'GET');
+if (siteCssRes.status !== 200) {
+  errors.push(`GET /assets/site.css: expected 200, got ${siteCssRes.status}`);
+} else if (/@import\\s+(?:url\\()?["'][^"']*control-states\\.css["']\\)?/.test(siteCssRes.text)) {
+  errors.push('GET /assets/site.css: must not @import control-states.css');
 }
 
 const wbRoot = await check('/workbench/', 'GET');
@@ -1426,56 +1605,42 @@ if (/href=["']index\\.html(?:#[^"']*)?["']/.test(wbRoot.text)) {
   errors.push('GET /workbench/: contains non-canonical index.html link');
 }
 
-const wbSlash = await check('/workbench', 'GET');
-if (wbSlash.status !== 308 || wbSlash.location !== '/workbench/') {
-  errors.push(`GET /workbench: expected 308 -> /workbench/, got ${wbSlash.status} -> ${wbSlash.location}`);
-}
+const wbHead = await check('/workbench/', 'HEAD');
+if (wbHead.status !== 200) errors.push(`HEAD /workbench/: expected 200, got ${wbHead.status}`);
+if (wbHead.ct !== 'text/html; charset=utf-8') errors.push(`HEAD /workbench/: unexpected content-type ${wbHead.ct}`);
+if (wbHead.text.length !== 0) errors.push(`HEAD /workbench/: expected empty body, got ${wbHead.text.length} bytes`);
 
-const wbIndex = await check('/workbench/index.html', 'GET');
-if (wbIndex.status !== 308 || wbIndex.location !== '/workbench/') {
-  errors.push(`GET /workbench/index.html: expected 308 -> /workbench/, got ${wbIndex.status} -> ${wbIndex.location}`);
-}
-
-const wbIndexQuery = await check('/workbench/index.html?foo=bar', 'GET');
-if (wbIndexQuery.status !== 308 || wbIndexQuery.location !== '/workbench/?foo=bar') {
-  errors.push(`GET /workbench/index.html?foo=bar: expected 308 -> /workbench/?foo=bar, got ${wbIndexQuery.status} -> ${wbIndexQuery.location}`);
-}
-
-const wbIndexHead = await check('/workbench/index.html', 'HEAD');
-if (wbIndexHead.status !== 308 || wbIndexHead.location !== '/workbench/' || wbIndexHead.text.length !== 0) {
-  errors.push(`HEAD /workbench/index.html: expected 308 -> /workbench/ with empty body, got ${wbIndexHead.status} -> ${wbIndexHead.location} (${wbIndexHead.text.length} bytes)`);
-}
-
-for (const [legacyRoute, expectedLoc] of [
+const expectedRedirects = [
+  ['/workbench', '/workbench/'],
   ['/Home.html', '/workbench/#working-copy'],
   ['/HowItWorks.html', '/how-it-works/'],
   ['/TryIt.html', '/try/'],
-]) {
-  const redir = await check(legacyRoute, 'GET');
-  if (redir.status !== 308 || redir.location !== expectedLoc) {
-    errors.push(`GET ${legacyRoute}: expected 308 -> ${expectedLoc}, got ${redir.status} -> ${redir.location}`);
+  ['/workbench/index.html', '/workbench/'],
+  ['/workbench/index.html?ref=audit', '/workbench/?ref=audit'],
+  ['/workbench/index.html?foo=bar', '/workbench/?foo=bar'],
+  ['/workbench/Home.html', '/workbench/#working-copy'],
+  ['/workbench/Home.html?ref=audit', '/workbench/?ref=audit#working-copy'],
+  ['/workbench/HowItWorks.html', '/how-it-works/'],
+  ['/workbench/HowItWorks.html?ref=audit', '/how-it-works/?ref=audit'],
+  ['/workbench/TryIt.html', '/try/'],
+  ['/workbench/TryIt.html?ref=audit', '/try/?ref=audit']
+];
+
+for (const [fromPath, expectedLocation] of expectedRedirects) {
+  for (const method of ['GET', 'HEAD']) {
+    const r = await check(fromPath, method);
+    if (r.status !== 308 || r.location !== expectedLocation || r.text.length !== 0) {
+      errors.push(`${method} ${fromPath}: expected 308 -> ${expectedLocation} with empty body, got ${r.status} -> ${r.location} (${r.text.length} bytes)`);
+    }
+    if (r.xcto !== 'nosniff' || r.rp !== 'no-referrer') {
+      errors.push(`${method} ${fromPath}: missing security headers (xcto=${r.xcto}, rp=${r.rp})`);
+    }
   }
 }
 
 const assetsCss = await check('/assets/tokens.css', 'GET');
 if (assetsCss.status !== 200 || assetsCss.ct !== 'text/css; charset=utf-8' || assetsCss.xcto !== 'nosniff') {
   errors.push(`GET /assets/tokens.css: unexpected response ${assetsCss.status} ${assetsCss.ct}`);
-}
-
-for (const [fromPath, expectedLocation] of [
-  ['/workbench/Home.html', '/workbench/#working-copy'],
-  ['/workbench/Home.html?ref=audit', '/workbench/?ref=audit#working-copy'],
-  ['/workbench/HowItWorks.html', '/how-it-works/'],
-  ['/workbench/TryIt.html', '/try/'],
-]) {
-  const getRedir = await check(fromPath, 'GET');
-  if (getRedir.status !== 308 || getRedir.location !== expectedLocation || getRedir.xcto !== 'nosniff') {
-    errors.push(`GET ${fromPath}: expected 308 -> ${expectedLocation}, got ${getRedir.status} -> ${getRedir.location}`);
-  }
-  const headRedir = await check(fromPath, 'HEAD');
-  if (headRedir.status !== 308 || headRedir.location !== expectedLocation || headRedir.xcto !== 'nosniff' || headRedir.text.length !== 0) {
-    errors.push(`HEAD ${fromPath}: expected 308 -> ${expectedLocation} with empty body, got ${headRedir.status} -> ${headRedir.location} (${headRedir.text.length} bytes)`);
-  }
 }
 
 const wbStylesheets = wbRoot.text.match(/<link\\b[^>]*rel="stylesheet"[^>]*>/gi) || [];
@@ -1560,6 +1725,30 @@ if (sitemap.text.includes('404')) errors.push('GET /sitemap.xml: must not includ
 for (const route of expectedSitemapRoutes) {
   if (!sitemap.text.includes(`<loc>https://ordinality.dev${route}</loc>`)) {
     errors.push(`GET /sitemap.xml: missing expected route https://ordinality.dev${route}`);
+  }
+}
+
+if (!workerMod.routes || typeof workerMod.routes !== 'object') {
+  errors.push('missing packaged routes manifest in site/dist/worker.mjs');
+} else {
+  const sitemapRoutes = new Set(
+    [...sitemap.text.matchAll(/<loc>https:\\/\\/ordinality\\.dev([^<]+)<\\/loc>/g)].map(m => m[1])
+  );
+  const packagedHtmlRoutes = new Set();
+  for (const [route, mime] of Object.entries(workerMod.routes)) {
+    if (!mime.startsWith('text/html')) continue;
+    const r = await check(route, 'GET');
+    if (r.status === 200) {
+      packagedHtmlRoutes.add(route);
+      if (!sitemapRoutes.has(route)) {
+        errors.push(`packaged HTTP 200 HTML route missing from /sitemap.xml: ${route}`);
+      }
+    }
+  }
+  for (const route of sitemapRoutes) {
+    if (!packagedHtmlRoutes.has(route)) {
+      errors.push(`/sitemap.xml route is not a packaged HTTP 200 HTML route: ${route}`);
+    }
   }
 }
 
@@ -1700,6 +1889,25 @@ def audit_control_states_completeness(site_dir: Path) -> list[str]:
 
     report = audit_control_states(prototype_dir=prototype_dir, site_dir=site_dir)
     return list(report["errors"])
+
+
+def audit_control_border_contrast_check(site_dir: Path) -> list[str]:
+    prototype_dir = site_dir.parent / "docs" / "prototypes"
+    tokens_path = prototype_dir / "tokens.css"
+    site_css_path = site_dir / "site.css"
+    if not tokens_path.exists():
+        return [f"control border contrast check: missing {tokens_path}"]
+    if not site_css_path.exists():
+        return [f"control border contrast check: missing {site_css_path}"]
+    if str(prototype_dir) not in sys.path:
+        sys.path.insert(0, str(prototype_dir))
+    from prototype_border_contrast_audit import audit_control_border_contrast  # type: ignore[import-not-found]
+
+    return audit_control_border_contrast(
+        tokens_path.read_text(encoding="utf-8"),
+        {"site/site.css": site_css_path.read_text(encoding="utf-8")},
+        required_selectors=(".history-item",),
+    )
 
 
 def _glob_matches(path: str, pattern: str) -> bool:
@@ -2175,8 +2383,6 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             supports_body = _extract_rust_brace_block(meta_text, supports_match.end() - 1) or ""
             if re.search(r"Command::Agent\([^)]*\)\s+if\s+[^=]*subcommand\.is_none\(\)\s*=>\s*false", supports_body):
                 non_json_cmds.add("agent")
-            if re.search(r"Command::Proof\(ProofCommand::Protect\(_\)\)\s*=>\s*false", supports_body):
-                non_json_cmds.add("proof-protect")
             if not non_json_cmds:
                 errors.append(
                     f"{metadata_rs}: could not detect non-JSON commands in `supports_json`"
@@ -2212,23 +2418,45 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
         else:
             restore_default = default_match.group(1)
 
-    config_storage_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs"
-    config_rs = config_storage_rs if config_storage_rs.is_file() else (
-        repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
-    )
+    config_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+    config_dir = repo_root / "crates/pqvcs-cli-inspect/src/commands/config"
+    config_sources: list[Path] = []
+    if config_rs.is_file():
+        config_sources.append(config_rs)
+    if config_dir.is_dir():
+        config_sources.extend(sorted(p for p in config_dir.rglob("*.rs") if p.is_file()))
     valid_config_keys: set[str] = set()
-    if not config_rs.is_file():
+    if not config_sources:
         errors.append(f"{config_rs}: missing Rust CLI config source for fixture 'config'")
     else:
-        config_text = config_rs.read_text(encoding="utf-8")
-        as_str_match = re.search(r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{", config_text)
-        if not as_str_match:
+        as_str_source: Path | None = None
+        as_str_body: str | None = None
+        as_str_re = re.compile(r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{")
+        for src_path in config_sources:
+            src_text = src_path.read_text(encoding="utf-8")
+            for impl_match in re.finditer(r"impl\s+ConfigKey\s*\{", src_text):
+                impl_body = _extract_rust_brace_block(src_text, impl_match.end() - 1) or ""
+                as_str_match = as_str_re.search(impl_body)
+                if as_str_match:
+                    as_str_source = src_path
+                    as_str_body = _extract_rust_brace_block(impl_body, as_str_match.end() - 1) or ""
+                    break
+            if as_str_body is not None:
+                break
+        if as_str_body is None:
+            for src_path in config_sources:
+                src_text = src_path.read_text(encoding="utf-8")
+                as_str_match = as_str_re.search(src_text)
+                if as_str_match:
+                    as_str_source = src_path
+                    as_str_body = _extract_rust_brace_block(src_text, as_str_match.end() - 1) or ""
+                    break
+        if as_str_body is None:
             errors.append(f"{config_rs}: could not parse `ConfigKey::as_str` for fixture 'config'")
         else:
-            as_str_body = _extract_rust_brace_block(config_text, as_str_match.end() - 1) or ""
             valid_config_keys = set(re.findall(r'Self::\w+\s*=>\s*"([^"]+)"', as_str_body))
             if not valid_config_keys:
-                errors.append(f"{config_rs}: extracted zero config keys from `ConfigKey::as_str`")
+                errors.append(f"{as_str_source}: extracted zero config keys from `ConfigKey::as_str`")
 
     version_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/version.rs"
     expected_version_fields: set[str] = set()
@@ -2587,6 +2815,7 @@ def run_audit(
         "tablist_aria": audit_tablist_aria(site_dir),
         "copy_and_snippets": audit_copy_and_snippets(site_dir),
         "control_states": audit_control_states_completeness(site_dir),
+        "control_border_contrast": audit_control_border_contrast_check(site_dir),
         "try_cli_sandbox": audit_try_cli_sandbox(site_dir, repo_root),
         "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
         "cli_fixtures_and_scopes": audit_cli_fixtures_and_scopes(site_dir),

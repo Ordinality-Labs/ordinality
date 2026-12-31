@@ -685,7 +685,7 @@ def _is_public_entry_or_guide(rel_path: str) -> bool:
 
 
 def _is_public_user_guide_or_onramp(rel_path: str) -> bool:
-    return rel_path in ("README.md", "docs/m2/README.md", "docs/m3/README.md") or rel_path.startswith(("docs/guides/", "docs/onramp/"))
+    return rel_path in ("README.md", "SUPPORT.md", "docs/prototypes/README.md", "docs/m2/README.md", "docs/m3/README.md") or rel_path.startswith(("docs/guides/", "docs/onramp/"))
 
 
 def scan_hygiene_lines(rel_path: str, text: str) -> list[str]:
@@ -707,7 +707,7 @@ def scan_hygiene_lines(rel_path: str, text: str) -> list[str]:
         if check_user_guide and INTERNAL_PLANNING_NOTE_RE.search(line):
             violations.append(f"{rel_path}:{lineno}: internal planning note or internal `docs/m9/` tooling/schema reference in public user guide")
 
-    return violations
+    return violations + _appliance.scan_onboarding_hygiene(rel_path, text)
 
 
 def scan_markdown_text(
