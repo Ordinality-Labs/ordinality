@@ -78,6 +78,37 @@ export interface LogData {
   revisions: LogRevision[];
 }
 
+export type BlameSignerKind = "human" | "agent" | "working_copy" | "unknown";
+
+export type BlameTrustStatus = "trusted" | "untrusted" | "revoked" | "unsaved";
+
+export interface BlameDelegator {
+  key_id: string | null;
+  key_id_prefix: string | null;
+  label: string | null;
+  trusted: boolean;
+  revoked: boolean;
+  revocation_reason: string | null;
+  trust_status: "trusted" | "untrusted" | "revoked";
+}
+
+export interface BlameProvenance {
+  signer_kind: BlameSignerKind;
+  key_id: string | null;
+  key_id_prefix: string | null;
+  is_local_device: boolean;
+  label: string | null;
+  trusted: boolean;
+  revoked: boolean;
+  revocation_reason: string | null;
+  trust_status: BlameTrustStatus;
+  operation_tag: string | null;
+  run_id: string | null;
+  run_id_prefix: string | null;
+  workload: string | null;
+  delegator: BlameDelegator | null;
+}
+
 export interface BlameLine {
   line_number: number;
   change_id: string;
@@ -85,6 +116,8 @@ export interface BlameLine {
   time: number;
   timestamp: string;
   signer: string;
+  provenance?: BlameProvenance;
+  origin_path?: string;
   content: string;
 }
 
@@ -120,6 +153,14 @@ export interface ResolveSideSummary {
   detail?: string | null;
 }
 
+export interface ResolveHunkInfo {
+  index: number;
+  kind: string;
+  start_line: number;
+  end_line: number;
+  available_sides: string[];
+}
+
 export interface ResolveConflict {
   path: string;
   kind: string;
@@ -128,6 +169,7 @@ export interface ResolveConflict {
   modified_on_disk?: boolean;
   multi_sided?: boolean;
   hunk_count?: number | null;
+  hunks?: ResolveHunkInfo[];
   sides?: ResolveSideSummary[];
   current?: string | null;
   base?: string | null;
@@ -156,6 +198,7 @@ export interface ResolveExtractData {
 export interface ResolveActionDetail {
   path: string;
   action: string;
+  hunk?: number | null;
 }
 
 export type ResolveAppliedEntry = ResolveActionDetail;
@@ -194,6 +237,10 @@ export interface ResolveApplyData {
   op_id?: string | null;
   resolved_revision: string;
   created_revisions: string[];
+  hunk?: number | null;
+  remaining_hunks?: number | null;
+  conflict_open?: boolean;
+  ready_to_mark_resolved?: boolean;
   resolved: ResolveAppliedEntry[];
   replayed_descendants?: number;
   replay_conflicts?: ResolveReplayConflict[];
@@ -573,3 +620,112 @@ export interface OpRestoreData {
 }
 
 export * from "./remoteTypes";
+import type { PullData } from "./remoteTypes";
+
+export type GitPullData = PullData;
+
+export interface GitColocateData {
+  schema: string;
+  already_colocated: boolean;
+  colocated: boolean;
+}
+
+export interface MergeData {
+  schema: string;
+  dry_run: boolean;
+  up_to_date: boolean;
+  op_id?: string | null;
+  working_copy?: string | null;
+  summary?: string | null;
+  created_revisions?: string[];
+  conflicts: RevisionConflict[];
+  working_copy_changes?: DryRunWcChange[];
+  working_copy_summary?: DryRunWcSummary;
+}
+
+export interface SplitData {
+  schema: string;
+  dry_run: boolean;
+  op_id?: string | null;
+  target_change_prefix: string;
+  first_change_prefix: string;
+  first_revision_prefix: string;
+  second_change_prefix: string;
+  second_revision_prefix: string;
+  conflicts: RevisionConflict[];
+}
+
+export interface RevertData {
+  schema: string;
+  dry_run: boolean;
+  no_commit: boolean;
+  op_id?: string | null;
+  working_copy?: string | null;
+  advanced_branch?: string | null;
+  created_revisions?: string[];
+  summary: string[];
+  conflicts: RevisionConflict[];
+  working_copy_changes?: DryRunWcChange[];
+  working_copy_summary?: DryRunWcSummary;
+}
+
+export interface CleanCandidate {
+  path: string;
+  kind: string;
+  reason: string;
+  bytes: number;
+}
+
+export interface CleanData {
+  dry_run: boolean;
+  removed: number;
+  paths: CleanCandidate[];
+}
+
+export interface AgentReviewFile {
+  path: string;
+  kind: string;
+  hunks: number;
+  summary?: string | null;
+}
+
+export interface AgentReviewDryRunData {
+  dry_run: boolean;
+  run_id: string;
+  start_op: string;
+  noop: boolean;
+  file_count: number;
+  change_count: number;
+  files: AgentReviewFile[];
+}
+
+export interface AgentCheckpointEntry {
+  name: string;
+  message?: string | null;
+  created_at: string;
+  op_id: string;
+  view_id: string;
+}
+
+export interface AgentCheckpointCreateData extends AgentCheckpointEntry {
+  run_id: string;
+  snapshot_recorded: boolean;
+}
+
+export interface AgentCheckpointListData {
+  run_id: string;
+  checkpoints: AgentCheckpointEntry[];
+}
+
+export interface AgentRollbackData {
+  dry_run: boolean;
+  run_id: string;
+  to_start: boolean;
+  checkpoint?: string | null;
+  op_id?: string | null;
+  target_op_id: string;
+  view_id: string;
+  working_copy_changes?: DryRunWcChange[];
+  working_copy_summary?: DryRunWcSummary;
+  checkout?: CheckoutSummary;
+}

@@ -5,7 +5,10 @@ mod admin_api;
 mod admin_client;
 #[cfg(test)]
 mod admin_client_tests;
+mod admin_pool;
 mod bootstrap;
+mod http_keepalive;
+mod http_safety;
 mod iam;
 mod iam_helpers;
 mod iam_license;
@@ -13,6 +16,7 @@ mod iam_license;
 mod iam_license_tests;
 mod iam_types;
 mod jwks_cache;
+mod license_status_api;
 mod observability;
 mod oidc;
 mod oidc_server;
@@ -21,6 +25,9 @@ mod oidc_server_tests;
 mod ops;
 mod saml;
 mod saml_cli;
+mod saml_request_id;
+#[cfg(test)]
+mod saml_tests;
 mod saml_xml;
 mod scim_api;
 mod scim_discovery;

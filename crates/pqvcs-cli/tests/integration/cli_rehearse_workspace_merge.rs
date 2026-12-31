@@ -752,6 +752,7 @@ fn merge_from_rehearsal_interactive_editor_and_non_interactive_guards() {
         no_ff: false,
         force: false,
         dry_run,
+        no_reuse_resolutions: false,
     };
     let helper_dir = pqvcs_cli_test_support::TestDir::new("m9-ws-editor-helpers");
     let ord_bin = pqvcs_cli_test_support::binary();
@@ -761,7 +762,6 @@ fn merge_from_rehearsal_interactive_editor_and_non_interactive_guards() {
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         p
     };
-
     let (fx, plan_path, ctx, ks) = setup_plan("m9-ws-editor");
     let mut env = EnvGuard::new();
     env.remove("VISUAL");

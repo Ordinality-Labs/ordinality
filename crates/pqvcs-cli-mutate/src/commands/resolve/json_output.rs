@@ -8,6 +8,7 @@ use pqvcs_kernel::history::{ConflictOrigin, EntryKind};
 use crate::json::{self, JsonObject};
 use crate::wc::checkout::CheckoutReport;
 use crate::wc::conflict;
+use pqvcs_cli_core::wc::conflict::hunks::ParsedConflictHunk;
 
 use super::super::dry_run::{write_wc_diff_fields, DryRunWcDiff};
 use super::{ResolutionMode, RESOLVE_JSON_SCHEMA};
@@ -29,7 +30,9 @@ pub(super) fn format_list_json(
                 obj.field_array("conflicts", |arr| {
                     for (path, summary, modified) in items {
                         arr.object(|item| {
-                            write_conflict_summary_fields(item, path, summary, *modified, None);
+                            write_conflict_summary_fields(
+                                item, path, summary, *modified, None, None,
+                            );
                         });
                     }
                 });
@@ -69,6 +72,7 @@ pub(super) fn format_apply_json(
     resolved_id: &ObjectId,
     created: &[ObjectId],
     resolved_details: &[(Vec<u8>, String)],
+    auto_resolved: &[Vec<u8>],
     checkout_report: Option<&CheckoutReport>,
 ) -> String {
     let mode_str = match mode {
@@ -100,6 +104,11 @@ pub(super) fn format_apply_json(
                         });
                     }
                 });
+                obj.field_array("auto_resolved", |arr| {
+                    for path in auto_resolved {
+                        arr.str(&String::from_utf8_lossy(path));
+                    }
+                });
                 match checkout_report {
                     Some(report) => obj.field_object("checkout", |co| {
                         co.field_u64("written", report.written.len() as u64);
@@ -125,6 +134,7 @@ pub(super) fn format_apply_dry_run_json(
     replayed_descendants: usize,
     replay_conflicts: &[(ObjectId, Vec<Vec<u8>>)],
     resolved_details: &[(Vec<u8>, String)],
+    auto_resolved: &[Vec<u8>],
     wc_diff: &DryRunWcDiff,
 ) -> String {
     let mode_str = match mode {
@@ -169,10 +179,54 @@ pub(super) fn format_apply_dry_run_json(
                         });
                     }
                 });
+                obj.field_array("auto_resolved", |arr| {
+                    for path in auto_resolved {
+                        arr.str(&String::from_utf8_lossy(path));
+                    }
+                });
                 write_wc_diff_fields(obj, wc_diff);
             });
         },
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn format_hunk_apply_json(
+    dry_run: bool,
+    rev_id: &ObjectId,
+    path: &[u8],
+    action: &str,
+    hunk_index: usize,
+    remaining_hunks: usize,
+    ready_to_mark_resolved: bool,
+) -> String {
+    json::success_stream("resolve", 384, |w| {
+        w.object(|obj| {
+            obj.field_str("schema", RESOLVE_JSON_SCHEMA);
+            obj.field_str("mode", "take");
+            obj.field_bool("dry_run", dry_run);
+            obj.field_str("revision", &rev_id.render());
+            obj.field_bool("is_working_copy", true);
+            obj.field_null("op_id");
+            obj.field_str("resolved_revision", &rev_id.render());
+            obj.field_array("created_revisions", |_| {});
+            obj.field_u64("hunk", hunk_index as u64);
+            obj.field_u64("remaining_hunks", remaining_hunks as u64);
+            obj.field_bool("conflict_open", true);
+            obj.field_bool("ready_to_mark_resolved", ready_to_mark_resolved);
+            obj.field_u64("replayed_descendants", 0);
+            obj.field_array("replay_conflicts", |_| {});
+            obj.field_array("resolved", |arr| {
+                arr.object(|item| {
+                    item.field_str("path", &String::from_utf8_lossy(path));
+                    item.field_str("action", action);
+                    item.field_u64("hunk", hunk_index as u64);
+                    item.field_u64("remaining_hunks", remaining_hunks as u64);
+                });
+            });
+            obj.field_null("checkout");
+        });
+    })
 }
 
 pub(super) fn conflict_origin_str(origin: ConflictOrigin) -> &'static str {
@@ -183,19 +237,65 @@ pub(super) fn conflict_origin_str(origin: ConflictOrigin) -> &'static str {
     }
 }
 
+pub(super) type ShowConflictJsonItem = (
+    Vec<u8>,
+    conflict::ConflictSummary,
+    bool,
+    String,
+    Vec<ParsedConflictHunk>,
+);
+
+pub(super) fn format_show_json(
+    rev_id: &ObjectId,
+    is_wc: bool,
+    items: &[ShowConflictJsonItem],
+) -> String {
+    json::success_stream(
+        "resolve",
+        256usize.saturating_add(items.len().saturating_mul(512)),
+        |w| {
+            w.object(|obj| {
+                obj.field_str("schema", RESOLVE_JSON_SCHEMA);
+                obj.field_str("mode", "show");
+                obj.field_str("revision", &rev_id.render());
+                obj.field_bool("is_working_copy", is_wc);
+                obj.field_array("conflicts", |arr| {
+                    for (path, summary, modified, preview, hunks) in items {
+                        arr.object(|item| {
+                            write_conflict_summary_fields(
+                                item,
+                                path,
+                                summary,
+                                *modified,
+                                Some(preview),
+                                Some(hunks),
+                            );
+                        });
+                    }
+                });
+            });
+        },
+    )
+}
+
 pub(super) fn write_conflict_summary_fields(
     obj: &mut JsonObject<'_>,
     path: &[u8],
     summary: &conflict::ConflictSummary,
     modified: bool,
     preview: Option<&str>,
+    hunks: Option<&[ParsedConflictHunk]>,
 ) {
     obj.field_str("path", &String::from_utf8_lossy(path));
     obj.field_str("kind", summary.kind.as_str());
     obj.field_str("origin", conflict_origin_str(summary.origin));
     obj.field_bool("multi_sided", summary.is_multi_sided());
     obj.field_bool("modified_on_disk", modified);
-    match summary.hunk_count {
+    let effective_hunk_count = match (hunks, modified) {
+        (Some(parsed), true) if summary.kind.is_text() => Some(parsed.len()),
+        _ => summary.hunk_count,
+    };
+    match effective_hunk_count {
         Some(n) => obj.field_u64("hunk_count", n as u64),
         None => obj.field_null("hunk_count"),
     }
@@ -216,6 +316,23 @@ pub(super) fn write_conflict_summary_fields(
             arr.object(|s| write_side_summary_fields(s, "add", oth_label, &summary.before));
         }
     });
+    if let Some(parsed_hunks) = hunks {
+        obj.field_array("hunks", |arr| {
+            for h in parsed_hunks {
+                arr.object(|ho| {
+                    ho.field_u64("index", h.index as u64);
+                    ho.field_str("kind", h.kind.as_str());
+                    ho.field_u64("start_line", h.start_line as u64);
+                    ho.field_u64("end_line", h.end_line as u64);
+                    ho.field_array("available_sides", |s_arr| {
+                        for side in &h.available_sides {
+                            s_arr.str(side);
+                        }
+                    });
+                });
+            }
+        });
+    }
     if let Some(preview_text) = preview {
         obj.field_str("preview", preview_text);
     }

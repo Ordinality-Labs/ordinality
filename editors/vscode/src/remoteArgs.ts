@@ -22,6 +22,10 @@ export interface GitPushOptions {
   refspecs?: string[];
   dryRun?: boolean;
   forceWithLease?: boolean;
+  stack?: boolean;
+  tags?: boolean;
+  force?: boolean;
+  setUpstream?: boolean;
 }
 
 export interface PrViewOptions {
@@ -91,6 +95,18 @@ export function buildPullArgs(options?: PullOptions): string[] {
 
 export function buildGitPushArgs(options?: GitPushOptions): string[] {
   const args = ["git", "push"];
+  if (options?.stack) {
+    args.push("--stack");
+  }
+  if (options?.tags) {
+    args.push("--tags");
+  }
+  if (options?.force) {
+    args.push("--force");
+  }
+  if (options?.setUpstream) {
+    args.push("--set-upstream");
+  }
   if (options?.dryRun) {
     args.push("--dry-run");
   }

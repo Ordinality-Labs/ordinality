@@ -55,13 +55,26 @@ On Windows, extract `ord-tui-<tag>-<target>.zip` and run `.\ord-tui.exe -C C:\pa
 ```bash
 cargo build --manifest-path sidecars/ord-tui/Cargo.toml
 cargo run --manifest-path sidecars/ord-tui/Cargo.toml -- -C /path/to/repo --ord-bin /path/to/ord
+# Disable mouse capture on startup for immediate native terminal text selection:
+cargo run --manifest-path sidecars/ord-tui/Cargo.toml -- --no-mouse -C /path/to/repo
 ```
+
+## Mouse Controls & Capture Toggle
+
+Mouse capture is enabled by default in interactive terminals (and disabled cleanly on normal exit, `Ctrl+c`, or panic):
+
+- **Wheel / Trackpad scroll**: Scrolls the hovered list pane, detail pane, `Proof/Waves` pane, `ConfirmModal` dry-run preview, or `PickerModal` list without changing keyboard focus.
+- **Left-click**: Switches tabs in the header bar (on both wide and 80-column compact layouts), focuses split panes, and selects exact rows in scrolled or filtered lists and pickers.
+- **Double-click**: Activates the selected list row or picker entry (equivalent to pressing `Enter`; destructive actions still open their dry-run confirmation modal first).
+- **Modal trapping**: Clicks and wheel events while the help overlay or any modal is open never modify underlying tabs or panes.
+- **Native text selection**: Launch with `ord-tui --no-mouse`, or press `Alt+m` / `F2` at runtime to toggle terminal mouse capture off and back on (feedback is shown in the footer banner).
 
 ## Keybindings
 
 | Key | Action |
 | --- | --- |
-| `1`–`8`, `[`, `]` | Switch views (Status, Log, Diff, Blame, Evolog, Conflicts, Agents, Proof/Waves); tabs load lazily on first visit |
+| `1`–`9`, `0`, `-`, `[`, `]` | Switch views (Status, Log, Diff, Blame, Evolog, Conflicts, Agents, Proof/Waves, PRs, Workspaces, Oplog); tabs load lazily on first visit |
+| `Alt+m` / `F2` | Toggle terminal mouse capture on/off (allows native terminal text selection) |
 | `Tab` / `Shift+Tab` | Toggle focus between left and right panes in split views |
 | `j` / `k` / `Up` / `Down` | Move selection or scroll the focused detail pane |
 | `g` / `G` | Jump to top / bottom of the focused list or detail pane |

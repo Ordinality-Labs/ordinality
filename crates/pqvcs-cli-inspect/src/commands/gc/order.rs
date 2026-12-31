@@ -17,7 +17,8 @@ const KIND_CONFLICT: u8 = 6;
 const KIND_GIT_COMMIT: u8 = 7;
 const KIND_GIT_SYNC: u8 = 8;
 const KIND_GIT_LINK: u8 = 9;
-const KIND_AGENT_WARRANT: u8 = 10;
+const KIND_GIT_PROMISOR: u8 = 10;
+const KIND_AGENT_WARRANT: u8 = 11;
 const KIND_UNKNOWN: u8 = u8::MAX;
 
 /// Monotonic revision recency rank `(op_rank, sub_rank)`.
@@ -111,6 +112,7 @@ fn kind_rank(kind: ObjectKind) -> u8 {
         ObjectKind::GitCommit => KIND_GIT_COMMIT,
         ObjectKind::GitSync => KIND_GIT_SYNC,
         ObjectKind::GitLink => KIND_GIT_LINK,
+        ObjectKind::GitPromisorRef => KIND_GIT_PROMISOR,
         ObjectKind::AgentChangeWarrant => KIND_AGENT_WARRANT,
     }
 }
@@ -252,6 +254,7 @@ pub(super) fn extract_children_with_context(
         InspectedObject::Blob { .. }
         | InspectedObject::Chunk { .. }
         | InspectedObject::GitLink(_)
+        | InspectedObject::GitPromisorRef(_)
         | InspectedObject::AgentChangeWarrant(_) => (Vec::new(), Vec::new()),
     }
 }

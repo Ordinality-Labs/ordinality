@@ -494,6 +494,23 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format_agent_scope_summary(paths, allow_patterns, deny_patterns),
             format_agent_scope_hint(paths, *disposition),
         ),
+        CliError::AgentBlastRadiusViolation {
+            changed_files,
+            max_files,
+            changed_lines,
+            max_lines,
+            diff_bytes,
+            max_bytes,
+            disposition,
+        } => helpers::agent_blast_radius_diagnostic(
+            *changed_files,
+            *max_files,
+            *changed_lines,
+            *max_lines,
+            *diff_bytes,
+            *max_bytes,
+            *disposition,
+        ),
         CliError::BadAgentArgs(msg) => CliDiagnostic::with_hint(
             format!("invalid agent arguments: {msg}"),
             "run 'ord agent --help' to see valid options",
@@ -903,7 +920,7 @@ mod artifact;
 #[cfg(test)]
 mod extra_tests;
 mod forge;
-mod helpers;
+pub(crate) mod helpers;
 mod metadata_hint;
 #[cfg(test)]
 mod tests;

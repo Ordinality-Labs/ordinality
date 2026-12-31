@@ -29,6 +29,7 @@ pub mod crypto;
 pub mod encoding;
 pub mod error;
 pub mod git;
+mod git_promisor;
 pub mod hash;
 pub mod history;
 mod history_workspace;

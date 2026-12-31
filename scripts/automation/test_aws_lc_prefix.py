@@ -788,7 +788,7 @@ class AwsLcPrefixTest(unittest.TestCase):
             "windows_secondary_no_default_build",
             "windows_pr_core_build",
             "macos_build",
-            "macos_clippy",
+            "macos_clippy", "macos_pr_core_build",
             "macos_secondary",
         )
         main_retry = "retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"

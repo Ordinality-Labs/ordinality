@@ -15,8 +15,10 @@ pub mod lfs;
 pub mod mapping;
 pub(crate) mod mapping_cache;
 pub mod objects;
+pub mod promisor;
 pub mod refs;
 pub mod remotes;
+pub mod sparse_match;
 pub mod submodule;
 pub mod sync;
 pub mod tag;
@@ -54,3 +56,5 @@ pub const MAX_EXPORT_MARKER_BYTES: u64 = 4 * 1024 * 1024;
 /// Maximum size for `.ord/git/mapping-cache`.
 #[doc(hidden)]
 pub const MAX_MAPPING_CACHE_BYTES: u64 = 16 * 1024 * 1024;
+/// Maximum size for `.ord/git/promisor-hydration`.
+pub(crate) const MAX_PROMISOR_HYDRATION_CACHE_BYTES: u64 = 16 * 1024 * 1024;

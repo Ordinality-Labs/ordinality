@@ -50,6 +50,24 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         self.assertIn("if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.linux_fault == 'true' || needs.scope.outputs.linux_no_default == 'true')", linux_secondary)
         self.assertIn("lane: ${{ fromJSON(needs.scope.outputs.linux_secondary_lanes || '[]') }}", linux_secondary)
 
+        linux_build = self._extract_check_workflow_job_body(workflow_text, "linux_build")
+        self.assertIn(
+            "SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}",
+            linux_build,
+        )
+        self.assertIn('scripts/check.sh --ci-build --scope-e5 "${SCOPE_E5}"', linux_build)
+        upload_linux_e5_match = re.search(
+            r"^      - name: Upload Linux E5 test adapter\n(.*?)(?=^      - |\Z)",
+            linux_build,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(upload_linux_e5_match, "missing Upload Linux E5 test adapter step in linux_build")
+        assert upload_linux_e5_match is not None
+        self.assertIn(
+            "if: needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true'",
+            upload_linux_e5_match.group(1),
+        )
+
         linux_e5 = self._extract_check_workflow_job_body(workflow_text, "linux_e5")
         for expected in (
             "needs: [scope, linux_build]",
@@ -77,7 +95,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             'ORD_M8_REPLAY_BIN="${PWD}/target/debug/ord" python3 -m unittest docs/m8/test_qualification_cases.py',
         ):
             self.assertIn(expected, linux_e5)
-        self.assertNotIn("rust-target-", linux_e5)
+        self.assertNotIn("- name: Save target cache", linux_e5)
 
         linux_conformance_static = self._extract_check_workflow_job_body(workflow_text, "linux_conformance_static")
         for expected in (
@@ -169,11 +187,24 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             workflow_text, "windows_build"
         )
         for expected in (
+            "SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}",
+            './scripts/check.ps1 -CiBuild -ScopeE5 "$env:SCOPE_E5"',
             "- name: Upload Windows E5 test adapter",
             "name: windows-e5-test-adapter",
             "path: target/debug/pqvcs-e5-test-adapter.exe",
         ):
             self.assertIn(expected, windows_build)
+        upload_windows_e5_match = re.search(
+            r"^      - name: Upload Windows E5 test adapter\n(.*?)(?=^      - |\Z)",
+            windows_build,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(upload_windows_e5_match, "missing Upload Windows E5 test adapter step in windows_build")
+        assert upload_windows_e5_match is not None
+        self.assertIn(
+            "if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && (needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true')",
+            upload_windows_e5_match.group(1),
+        )
         windows_e5 = self._extract_check_workflow_job_body(
             workflow_text, "windows_e5"
         )
@@ -186,13 +217,24 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "if: needs.windows_build.result == 'success' || needs.windows_pr_core_build.result == 'success'",
             "name: windows-e5-test-adapter",
             "name: windows-pr-core-e5-test-adapter",
+            "- name: Download Windows ord binary",
+            "name: windows-ord-binary",
+            "path: ${{ runner.temp }}/ord-bin",
+            "- name: Verify downloaded ord binary",
             "PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\\adapter\\pqvcs-e5-test-adapter.exe",
-            'run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\\windows-nextest-archive.tar.zst"',
+            "      - name: Run Windows E5 checks (archive)\n"
+            "        if: needs.windows_build.result == 'success'\n"
+            "        shell: pwsh\n"
+            "        env:\n"
+            "          PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\\adapter\\pqvcs-e5-test-adapter.exe\n"
+            "          ORD_M8_REPLAY_BIN: ${{ runner.temp }}\\ord-bin\\ord.exe\n"
+            '        run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\\windows-nextest-archive.tar.zst"',
             "      - name: Run Windows E5 checks (PR core archive)\n"
             "        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result == 'success'\n"
             "        shell: pwsh\n"
             "        env:\n"
             "          PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\\adapter\\pqvcs-e5-test-adapter.exe\n"
+            "          ORD_M8_REPLAY_BIN: ${{ runner.temp }}\\ord-bin\\ord.exe\n"
             '        run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-e5-archive.tar.zst"',
             "key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-",
             "      - name: Run Windows E5 checks (standalone)\n"
@@ -241,7 +283,6 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "LINUX_STATIC_RESULT": "success",
             "LINUX_SECONDARY_RESULT": "skipped",
             "LINUX_SHARD_RESULT": "success",
-            "LINUX_REFUSALS_RESULT": "success",
             "LINUX_CLI_SMOKE_RESULT": "success",
             "LINUX_SIGN_ACTION_RESULT": "skipped",
             "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
@@ -295,7 +336,6 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
-                    "LINUX_REFUSALS_RESULT": "success",
                     "LINUX_CLI_SMOKE_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
@@ -321,7 +361,6 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -346,7 +385,6 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -371,7 +409,6 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_STATIC_RESULT": "failure",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -398,7 +435,6 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -425,7 +461,6 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -452,7 +487,6 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -480,7 +514,6 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_E5_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
@@ -509,7 +542,6 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_E5_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
@@ -538,7 +570,6 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_E5_RESULT": "failure",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
@@ -568,7 +599,6 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "success",
                     "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_E5_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
@@ -598,7 +628,6 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_E5_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
@@ -695,6 +724,10 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                 "WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT": "skipped",
                 "SCOPE_SENTRY_SIDECAR": "false",
                 "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped",
+                "SCOPE_ORD_TUI": "false",
+                "WINDOWS_ORD_TUI_RESULT": "skipped",
+                "SCOPE_VSCODE_EXTENSION": "false",
+                "WINDOWS_VSCODE_EXTENSION_RESULT": "skipped",
             },
             use_github_output=False,
             subtest_key="windows_gate_case",

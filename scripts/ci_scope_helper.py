@@ -21,11 +21,13 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 
 try:
     from scripts import ci_scope_graph as _graph_mod
+    from scripts import ci_scope_graph_cache as _graph_cache_mod
     from scripts import ci_scope_workflow_diff as _wf_diff_mod
     from scripts.automation import run_tests as _run_tests_mod
 except ModuleNotFoundError:
     site.addsitedir(str(_REPO_ROOT))
     from scripts import ci_scope_graph as _graph_mod
+    from scripts import ci_scope_graph_cache as _graph_cache_mod
     from scripts import ci_scope_workflow_diff as _wf_diff_mod
     from scripts.automation import run_tests as _run_tests_mod
 
@@ -72,21 +74,29 @@ class HelperDispatcher:
                     return cached_graph
 
         graph: _WorkspaceGraph | None = None
+        fp: str | None = None
         cache_path_str = graph_cache_file.strip() or os.environ.get(
             _graph_mod.CI_SCOPE_GRAPH_CACHE_ENV, ""
         ).strip()
         if cache_path_str:
-            graph = _graph_mod.load_workspace_graph_from_cache(
+            loaded = _graph_cache_mod.load_workspace_graph_from_cache_with_fingerprint(
                 resolved, Path(cache_path_str)
             )
+            if loaded is not None:
+                graph, fp = loaded
         if graph is None:
-            member_dir_to_pkg, closures = _graph_mod.load_workspace_closures(resolved)
+            member_dir_to_pkg, closures, reverse_deps_with_dev = (
+                _graph_mod._load_workspace_graph_data(resolved)
+            )
             graph = _WorkspaceGraph(
-                member_dir_to_pkg=member_dir_to_pkg, closures=closures
+                member_dir_to_pkg=member_dir_to_pkg,
+                closures=closures,
+                reverse_deps_with_dev=reverse_deps_with_dev,
             )
 
         member_dirs = tuple(sorted(graph.member_dir_to_pkg))
-        fp = _graph_mod.compute_workspace_manifest_fingerprint(resolved, member_dirs)
+        if fp is None:
+            fp = _graph_mod.compute_workspace_manifest_fingerprint(resolved, member_dirs)
         self._graph_cache[(root_key, fp)] = graph
         self._root_manifest_index[root_key] = (member_dirs, fp)
         return graph
@@ -105,21 +115,46 @@ class HelperDispatcher:
 
     def _handle_workflow_diff(self, req: dict[str, Any]) -> dict[str, Any]:
         repo_root = req.get("repo_root")
-        base_sha = req.get("base_sha")
-        head_sha = req.get("head_sha")
-        event_name = req.get("event_name")
-        if not all(isinstance(x, str) for x in (repo_root, base_sha, head_sha, event_name)):
-            return {"ok": False, "error": "invalid workflow_diff arguments"}
         workflow_path = req.get("workflow_path", _wf_diff_mod.DEFAULT_WORKFLOW_PATH)
-        if not isinstance(workflow_path, str):
-            return {"ok": False, "error": "invalid workflow_path"}
-        result = _wf_diff_mod.classify_git_workflow_diff(
-            Path(repo_root),
-            base_sha,
-            head_sha,
-            event_name,
-            workflow_path=workflow_path,
-        )
+        if not isinstance(repo_root, str) or not isinstance(workflow_path, str):
+            return {"ok": False, "error": "invalid workflow_diff arguments"}
+        if req.get("staged") is True:
+            git_index_file = req.get("git_index_file", "")
+            if not isinstance(git_index_file, str):
+                return {"ok": False, "error": "invalid git_index_file"}
+            result = _wf_diff_mod.classify_staged_workflow_diff(
+                Path(repo_root),
+                workflow_path=workflow_path,
+                git_index_file=git_index_file,
+            )
+        else:
+            base_sha = req.get("base_sha")
+            head_sha = req.get("head_sha")
+            event_name = req.get("event_name")
+            diff_mode = req.get("diff_mode")
+            if not isinstance(base_sha, str) or not isinstance(head_sha, str):
+                return {"ok": False, "error": "invalid workflow_diff arguments"}
+            if diff_mode is not None:
+                if not isinstance(diff_mode, str):
+                    return {"ok": False, "error": "invalid diff_mode"}
+                result = _wf_diff_mod.classify_git_workflow_diff(
+                    Path(repo_root),
+                    base_sha,
+                    head_sha,
+                    None,
+                    diff_mode=diff_mode,
+                    workflow_path=workflow_path,
+                )
+            elif isinstance(event_name, str):
+                result = _wf_diff_mod.classify_git_workflow_diff(
+                    Path(repo_root),
+                    base_sha,
+                    head_sha,
+                    event_name,
+                    workflow_path=workflow_path,
+                )
+            else:
+                return {"ok": False, "error": "invalid workflow_diff arguments"}
         if result.fail_closed:
             return {"ok": True, "fail_closed": True}
         resp: dict[str, Any] = {"ok": True, "fail_closed": False}
@@ -160,6 +195,14 @@ class HelperDispatcher:
         appliance_container = _graph_mod.classify_appliance_container_for_graph(
             graph, paths, check_workflow_scoped=scoped
         )
+        static_clippy = _graph_mod.compute_static_clippy_plan_for_graph(
+            graph, paths, check_workflow_scoped=scoped
+        )
+        static_pkgs = (
+            "workspace"
+            if (static_clippy.fail_closed or not static_clippy.packages)
+            else ",".join(static_clippy.packages)
+        )
         return {
             "ok": True,
             "fault": bool(lanes["fault"]),
@@ -169,8 +212,15 @@ class HelperDispatcher:
             "sign_action": bool(action_lanes["sign_action"]),
             "verify_proof_action": bool(action_lanes["verify_proof_action"]),
             "ord_tui": bool(visual_tool_lanes["ord_tui"]),
+            "ord_mcp": bool(visual_tool_lanes["ord_mcp"]),
             "vscode_extension": bool(visual_tool_lanes["vscode_extension"]),
             "appliance_container": bool(appliance_container),
+            "static_clippy_packages": static_pkgs,
+            "no_default_clippy": bool(static_clippy.no_default_clippy),
+            "sign_https_clippy": bool(static_clippy.sign_https_clippy),
+            "firewall_provenance_clippy": bool(
+                static_clippy.firewall_provenance_clippy
+            ),
         }
 
     @staticmethod

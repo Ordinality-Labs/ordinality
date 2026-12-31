@@ -23,6 +23,7 @@ try:
     )
     from scripts.automation.ci_scope_pulumi_test import LINUX_GATE_BASE_ENV, PulumiCiScopeMixin
     from scripts.automation.ci_scope_worker_plan_test import CiScopeWorkerPlanMixin
+    from scripts.automation.ci_scope_workflow_fixtures import build_check_workflow_pr_shas
     from scripts.automation.harness_helpers import (
         extract_workflow_job_body,
         git as _harness_git,
@@ -38,6 +39,7 @@ except ModuleNotFoundError:
     )
     from ci_scope_pulumi_test import LINUX_GATE_BASE_ENV, PulumiCiScopeMixin
     from ci_scope_worker_plan_test import CiScopeWorkerPlanMixin
+    from ci_scope_workflow_fixtures import build_check_workflow_pr_shas
     from harness_helpers import (
         extract_workflow_job_body,
         git as _harness_git,
@@ -84,8 +86,8 @@ _CLASSIFY_WORKER_FIELDS: tuple[str, ...] = (
     "local_rust", "local_rust_workspace", "static_scripts", "conformance_static",
     "docs_static", "prototype_browser", "binary_replay", "deps", "actions",
     "action_pins", "automation", "m8_lab", "cache_pruning", "sign_action",
-    "verify_proof_action", "action_cold", "sentry_sidecar", "ord_tui",
-    "vscode_extension", "pulumi", "appliance_container", "tier", "affected_crates",
+    "verify_proof_action", "action_cold", "sentry_sidecar", "ord_tui", "ord_mcp",
+    "vscode_extension", "pulumi", "site", "appliance_container", "tier", "affected_crates",
 )
 _CLASSIFY_FILTER_KEYS = frozenset({
     "rust", "linux_rust", "windows_rust", "deps", "actions",
@@ -182,7 +184,7 @@ def expected_check_outputs(
 
 _WORKSPACE_PR_FIXTURES: tuple[tuple[str, dict[str, str]], ...] = (
     ("sim_tests_only", {"crates/pqvcs-server-sim/tests/pr545.rs": "// change sim_tests_only\n"}),
-    ("sim_tests_plus_ci_scope_fails_closed", {"crates/pqvcs-server-sim/tests/pr545.rs": "// fc\n", "scripts/ci-scope.sh": "# fc\n"}),
+    ("sim_tests_plus_ci_scope_fails_closed", {"crates/pqvcs-server-sim/tests/pr545.rs": "// fc\n", "scripts/ci_scope_graph.py": "# fc\n"}),
     ("root_cargo_toml", {}),  # populated dynamically with root_cargo + "\n# touch\n"
     ("static_only", {"scripts/file-size-ratchet-baseline.json": "{}\n"}),
     ("static_plus_crate", {"scripts/file-size-ratchet-baseline.json": "{}\n", "crates/pqvcs-bench/src/lib.rs": "// bench\n"}),
@@ -200,9 +202,12 @@ class _SharedCiScopeFixtures:
 
     def __init__(self) -> None:
         self._owner_pid: int = os.getpid()
-        self._tmp: tempfile.TemporaryDirectory[str] | None = None
         self._workspace_graph: Any = None
         self._root_cargo_bytes: bytes | None = None
+        self._reset_process_local()
+
+    def _reset_process_local(self) -> None:
+        self._tmp: tempfile.TemporaryDirectory[str] | None = None
         self._graph_cache_path: Path | None = None
         self._classify_worker: subprocess.Popen[bytes] | None = None
         self._helper_worker: subprocess.Popen[bytes] | None = None
@@ -218,6 +223,7 @@ class _SharedCiScopeFixtures:
         self._check_workflow_template_repo: Path | None = None
         self._check_workflow_base_sha: str | None = None
         self._check_workflow_text: str | None = None
+        self._check_workflow_pr_shas: dict[str, str] | None = None
         self._workspace_docs_template_repo: Path | None = None
         self._workspace_docs_failed_sha: str | None = None
         self._workspace_docs_head_sha: str | None = None
@@ -227,25 +233,7 @@ class _SharedCiScopeFixtures:
         if pid != self._owner_pid:
             # Forked child process: never reuse or clean up parent's temp dir or pipes.
             self._owner_pid = pid
-            self._tmp = None
-            self._graph_cache_path = None
-            self._classify_worker = None
-            self._helper_worker = None
-            self._helper_addr = None
-            self._helper_token = None
-            self._tracked_non_crate_check_scopes = None
-            self._referenced_repo_paths_cache = {}
-            self._template_repo = None
-            self._template_head_sha = None
-            self._workspace_template_repo = None
-            self._workspace_base_sha = None
-            self._workspace_pr_shas = None
-            self._check_workflow_template_repo = None
-            self._check_workflow_base_sha = None
-            self._check_workflow_text = None
-            self._workspace_docs_template_repo = None
-            self._workspace_docs_failed_sha = None
-            self._workspace_docs_head_sha = None
+            self._reset_process_local()
 
     def _ensure_tmp_dir(self) -> Path:
         self._ensure_pid()
@@ -278,11 +266,14 @@ class _SharedCiScopeFixtures:
     def get_classify_worker(self) -> subprocess.Popen[bytes]:
         self._ensure_pid()
         if self._classify_worker is None or self._classify_worker.poll() is not None:
+            env = os.environ.copy()
+            env["CI_SCOPE_PYTHON"] = sys.executable
             self._classify_worker = subprocess.Popen(
                 [BASH, "-euo", "pipefail", "-c", _CLASSIFY_WORKER_SCRIPT, "--", SCRIPT.as_posix()],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                env=env,
             )
         return self._classify_worker
 
@@ -430,11 +421,7 @@ class _SharedCiScopeFixtures:
 
     def get_check_workflow_template_repo(self) -> tuple[Path, str, str]:
         self._ensure_pid()
-        if (
-            self._check_workflow_template_repo is None
-            or self._check_workflow_base_sha is None
-            or self._check_workflow_text is None
-        ):
+        if self._check_workflow_template_repo is None or self._check_workflow_base_sha is None or self._check_workflow_text is None:
             ws_repo, _ = self.get_workspace_template_repo()
             wf_repo = self._ensure_tmp_dir() / "check_workflow_repo"
             shutil.copytree(ws_repo, wf_repo, ignore=shutil.ignore_patterns("*.lock"))
@@ -448,6 +435,13 @@ class _SharedCiScopeFixtures:
             self._check_workflow_base_sha = git(wf_repo, "rev-parse", "HEAD")
             self._check_workflow_text = workflow_text
         return self._check_workflow_template_repo, self._check_workflow_base_sha, self._check_workflow_text
+
+    def get_check_workflow_pr_shas(self) -> dict[str, str]:
+        self._ensure_pid()
+        if self._check_workflow_pr_shas is None:
+            wf_repo, base_sha, workflow_text = self.get_check_workflow_template_repo()
+            self._check_workflow_pr_shas = build_check_workflow_pr_shas(wf_repo, base_sha, workflow_text, git)
+        return self._check_workflow_pr_shas
 
     def get_workspace_docs_template_repo(self) -> tuple[Path, str, str]:
         self._ensure_pid()
@@ -584,7 +578,7 @@ class CiScopeTestBase(unittest.TestCase):
 
     def classify_visual_tool_graph_in_process(self, paths: list[str]) -> dict[str, str]:
         lanes = self._ci_scope_graph.classify_visual_tool_lanes_for_graph(self._workspace_graph, paths)
-        return {k: ("true" if lanes[k] else "false") for k in ("ord_tui", "vscode_extension")}
+        return {k: ("true" if lanes[k] else "false") for k in ("ord_tui", "ord_mcp", "vscode_extension")}
 
     def classify_appliance_container_in_process(self, paths: list[str]) -> dict[str, str]:
         enabled = self._ci_scope_graph.classify_appliance_container_for_graph(self._workspace_graph, paths)
@@ -604,6 +598,63 @@ class CiScopeTestBase(unittest.TestCase):
             sign_action=(s["sign_action"] == "true") or action_lanes["sign_action"],
             fault=lanes["fault"], no_default=lanes["no_default"], e5=lanes["e5"], doctest=lanes["doctest"],
         )
+
+    def extract_linux_gate_script(self, linux_body: str) -> str:
+        gate_run_match = re.search(
+            r"^      - name: Require Linux checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
+            linux_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(gate_run_match, "missing Require Linux checks to pass run script")
+        assert gate_run_match is not None
+        return "\n".join(
+            line[10:] if line.startswith(" " * 10) else line
+            for line in gate_run_match.group(1).splitlines()
+        )
+
+    def linux_gate_non_rust_env(self, **overrides: str) -> dict[str, str]:
+        env = {
+            "EVENT_NAME": "pull_request",
+            "SCOPE_RESULT": "success",
+            "SCOPE_SKIP": "false",
+            "SCOPE_LINUX_RUST": "false",
+            "SCOPE_ACTIONS": "false",
+            "SCOPE_AUTOMATION": "false",
+            "SCOPE_M8_LAB": "false",
+            "SCOPE_SIGN_ACTION": "false",
+            "SCOPE_VERIFY_PROOF_ACTION": "false",
+            "SCOPE_SENTRY_SIDECAR": "false",
+            "LINUX_AUTOMATION_RESULT": "skipped",
+            "LINUX_BUILD_RESULT": "skipped",
+            "LINUX_STATIC_RESULT": "skipped",
+            "LINUX_SECONDARY_RESULT": "skipped",
+            "LINUX_SHARD_RESULT": "skipped",
+            "LINUX_E5_RESULT": "skipped",
+            "LINUX_CLI_SMOKE_RESULT": "skipped",
+            "LINUX_SIGN_ACTION_RESULT": "skipped",
+            "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+            "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
+        }
+        env.update(overrides)
+        return env
+
+    def linux_gate_rust_env(self, **overrides: str) -> dict[str, str]:
+        env = self.linux_gate_non_rust_env(
+            SCOPE_LINUX_RUST="true",
+            SCOPE_FAULT="true",
+            SCOPE_NO_DEFAULT="true",
+            SCOPE_E5="true",
+            LINUX_SECONDARY_LANES='["NoDefaultBackend","FaultInjection"]',
+            LINUX_AUTOMATION_RESULT="success",
+            LINUX_BUILD_RESULT="success",
+            LINUX_STATIC_RESULT="success",
+            LINUX_SECONDARY_RESULT="success",
+            LINUX_SHARD_RESULT="success",
+            LINUX_E5_RESULT="success",
+            LINUX_CLI_SMOKE_RESULT="success",
+        )
+        env.update(overrides)
+        return env
 
     def run_gate_script_cases(
         self, gate_script: str, cases: list[tuple[str, dict[str, str], int, str | None]],
@@ -647,6 +698,10 @@ class CiScopeTestBase(unittest.TestCase):
     def get_tracked_non_crate_check_scopes(self) -> dict[str, dict[str, str]]:
         return _SHARED_FIXTURES.get_tracked_non_crate_check_scopes()
 
+    def get_check_workflow_shared_repo(self) -> tuple[Path, str, dict[str, str]]:
+        repo, base_sha, _ = _SHARED_FIXTURES.get_check_workflow_template_repo()
+        return repo, base_sha, _SHARED_FIXTURES.get_check_workflow_pr_shas()
+
     def init_check_workflow_workspace_repo(self) -> tuple[Path, str, str]:
         template_repo, base_sha, workflow_text = _SHARED_FIXTURES.get_check_workflow_template_repo()
         repo = self.tmp_root / f"check_workflow_repo_{len(list(self.tmp_root.iterdir()))}"
@@ -657,82 +712,60 @@ class CiScopeTestBase(unittest.TestCase):
         return _SHARED_FIXTURES.get_workspace_docs_template_repo()
 
     def run_classify_stdin(
-        self, paths: str, mode: str | None = None, include_metadata: bool = False, *, use_subprocess: bool = False,
+        self, paths: str, mode: str | None = None, include_metadata: bool = False, *,
+        use_subprocess: bool = False, cwd: Path | None = None, extra_args: Sequence[str] = (),
+        env_overrides: dict[str, str] | None = None, use_persistent_helper: bool = True,
     ) -> dict[str, str]:
-        if use_subprocess:
-            cmd = [BASH, SCRIPT.as_posix(), *(["--mode", mode] if mode is not None else []), "--classify-stdin"]
-            parsed = parse_kv(subprocess.run(cmd, input=paths, capture_output=True, text=True, check=True).stdout)
-            if include_metadata:
-                return parsed
-            return {k: v for k, v in parsed.items() if k in _CLASSIFY_FILTER_KEYS}
+        if use_subprocess or extra_args:
+            cmd = [BASH, SCRIPT.as_posix(), *(["--mode", mode] if mode is not None else []), "--classify-stdin", *extra_args]
+            env, overrides = os.environ.copy(), (env_overrides or {})
+            if "CI_SCOPE_PYTHON" not in overrides:
+                env["CI_SCOPE_PYTHON"] = sys.executable
+            if use_persistent_helper and extra_args and mode in (None, "check") and "CI_SCOPE_HELPER_ADDR" not in overrides:
+                env["CI_SCOPE_HELPER_ADDR"], env["CI_SCOPE_HELPER_TOKEN"] = _SHARED_FIXTURES.get_helper_worker()
+            elif not use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in overrides:
+                env.pop("CI_SCOPE_HELPER_ADDR", None); env.pop("CI_SCOPE_HELPER_TOKEN", None)
+            env.update(overrides)
+            parsed = parse_kv(subprocess.run(cmd, cwd=cwd, env=env, input=paths, capture_output=True, text=True, check=True).stdout)
+            return parsed if include_metadata else {k: v for k, v in parsed.items() if k in _CLASSIFY_FILTER_KEYS}
         return self.run_classify_stdin_batch([paths], mode=mode, include_metadata=include_metadata)[0]
 
     def run_gha_mode(
-        self,
-        cwd: Path,
-        env_overrides: dict[str, str],
-        mode: str = "codeql",
-        include_metadata: bool = False,
-        *,
-        use_persistent_helper: bool = True,
+        self, cwd: Path, env_overrides: dict[str, str], mode: str = "codeql",
+        include_metadata: bool = False, *, use_persistent_helper: bool = True, extra_keys: Sequence[str] = (),
     ) -> dict[str, str]:
         output_file = self.tmp_root / f"github_output_{len(list(self.tmp_root.iterdir()))}.txt"
         output_file.write_text("", encoding="utf-8")
         env = os.environ.copy()
         env["GITHUB_OUTPUT"] = str(output_file)
+        if "CI_SCOPE_PYTHON" not in env_overrides:
+            env["CI_SCOPE_PYTHON"] = sys.executable
         if mode == "check" and use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in env_overrides:
-            helper_addr, helper_token = _SHARED_FIXTURES.get_helper_worker()
-            env["CI_SCOPE_HELPER_ADDR"] = helper_addr
-            env["CI_SCOPE_HELPER_TOKEN"] = helper_token
+            env["CI_SCOPE_HELPER_ADDR"], env["CI_SCOPE_HELPER_TOKEN"] = _SHARED_FIXTURES.get_helper_worker()
         elif not use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in env_overrides:
-            env.pop("CI_SCOPE_HELPER_ADDR", None)
-            env.pop("CI_SCOPE_HELPER_TOKEN", None)
+            env.pop("CI_SCOPE_HELPER_ADDR", None); env.pop("CI_SCOPE_HELPER_TOKEN", None)
         cache_env_key = self._ci_scope_graph.CI_SCOPE_GRAPH_CACHE_ENV
         if cache_env_key not in env_overrides:
             cargo_toml = cwd / "Cargo.toml"
-            if cargo_toml.is_file():
-                try:
-                    if cargo_toml.read_bytes() == _SHARED_FIXTURES.get_root_cargo_bytes():
-                        env[cache_env_key] = str(_SHARED_FIXTURES.get_graph_cache_path())
-                    else:
-                        env.pop(cache_env_key, None)
-                except OSError:
+            try:
+                if cargo_toml.is_file() and cargo_toml.read_bytes() == _SHARED_FIXTURES.get_root_cargo_bytes():
+                    env[cache_env_key] = str(_SHARED_FIXTURES.get_graph_cache_path())
+                else:
                     env.pop(cache_env_key, None)
-            else:
+            except OSError:
                 env.pop(cache_env_key, None)
         env.update(env_overrides)
-        result = subprocess.run(
-            [BASH, SCRIPT.as_posix(), "--mode", mode],
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-        )
+        result = subprocess.run([BASH, SCRIPT.as_posix(), "--mode", mode], cwd=cwd, env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         parsed = parse_kv(output_file.read_text(encoding="utf-8"))
         if include_metadata:
             return parsed
-        return {
-            key: value
-            for key, value in parsed.items()
-            if key
-            in {
-                "rust",
-                "linux_rust",
-                "windows_rust",
-                "deps",
-                "actions",
-                "action_pins",
-                "cache_pruning",
-                "sign_action",
-                "fault",
-                "no_default",
-                "e5",
-                "doctest",
-                "linux_secondary_lanes",
-                "windows_secondary_lanes",
-            }
+        allowed_keys = {
+            "rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "cache_pruning",
+            "sign_action", "fault", "no_default", "e5", "doctest", "linux_secondary_lanes", "windows_secondary_lanes",
+            *extra_keys,
         }
+        return {key: value for key, value in parsed.items() if key in allowed_keys}
 
     def init_repo(self) -> tuple[Path, str]:
         repo = self.tmp_root / "repo"
@@ -843,14 +876,14 @@ elif "jobs" in payload:
     for job in jobs:
         if (job.get("status") or "") != "completed" or job.get("conclusion") not in ("success", "skipped", "neutral"):
             sys.stdout.write(f"{job.get('name') or ''}\\n")
-elif "files" in payload:
-    if endpoint.startswith("repos/") and "/compare/" in endpoint:
-        if os.environ.get("EVENT_NAME") == "push" and payload.get("status") != "ahead":
-            sys.exit(0)
-        for item in payload.get("files") or []:
-            sys.stdout.write(
-                f"{item.get('filename') or ''}\\t{item.get('previous_filename') or ''}\\n"
-            )
+elif endpoint.startswith("repos/") and "/compare/" in endpoint:
+    status, files, commits = payload.get("status") or "", payload.get("files") or [], payload.get("commits") or []
+    bkey = "base_commit" if os.environ.get("EVENT_NAME") == "push" else "merge_base_commit"
+    btree = (((payload.get(bkey) or {}).get("commit") or {}).get("tree") or {}).get("sha") or ""
+    htree = (((commits[-1] if commits else {}).get("commit") or {}).get("tree") or {}).get("sha") or ""
+    sys.stdout.write(f"__META__|{status}|{len(files)}|{btree}|{htree}\\n")
+    if os.environ.get("EVENT_NAME") != "push" or status == "ahead":
+        sys.stdout.writelines(f"{i.get('filename') or ''}\\t{i.get('previous_filename') or ''}\\n" for i in files)
 """,
             encoding="utf-8",
         )
@@ -867,59 +900,14 @@ elif "files" in payload:
 
 
 def static_scripts_windows_gate_cases() -> tuple[tuple[str, dict[str, str], int], ...]:
+    base = {
+        "SCOPE_RESULT": "success", "SCOPE_SKIP": "false", "SCOPE_WINDOWS_RUST": "false",
+        "SCOPE_STATIC_SCRIPTS": "true", "SCOPE_FAULT": "false", "SCOPE_NO_DEFAULT": "false",
+        "SCOPE_E5": "false", "WINDOWS_SECONDARY_LANES": "[]", "WINDOWS_BUILD_RESULT": "skipped",
+        "WINDOWS_SECONDARY_RESULT": "skipped", "WINDOWS_SHARD_RESULT": "skipped",
+    }
     return (
-        (
-            "static_scripts_only_with_windows_static_success_passes",
-            {
-                "SCOPE_RESULT": "success",
-                "SCOPE_SKIP": "false",
-                "SCOPE_WINDOWS_RUST": "false",
-                "SCOPE_STATIC_SCRIPTS": "true",
-                "SCOPE_FAULT": "false",
-                "SCOPE_NO_DEFAULT": "false",
-                "SCOPE_E5": "false",
-                "WINDOWS_SECONDARY_LANES": "[]",
-                "WINDOWS_BUILD_RESULT": "skipped",
-                "WINDOWS_STATIC_RESULT": "success",
-                "WINDOWS_SECONDARY_RESULT": "skipped",
-                "WINDOWS_SHARD_RESULT": "skipped",
-            },
-            0,
-        ),
-        (
-            "static_scripts_only_with_windows_static_skipped_passes",
-            {
-                "SCOPE_RESULT": "success",
-                "SCOPE_SKIP": "false",
-                "SCOPE_WINDOWS_RUST": "false",
-                "SCOPE_STATIC_SCRIPTS": "true",
-                "SCOPE_FAULT": "false",
-                "SCOPE_NO_DEFAULT": "false",
-                "SCOPE_E5": "false",
-                "WINDOWS_SECONDARY_LANES": "[]",
-                "WINDOWS_BUILD_RESULT": "skipped",
-                "WINDOWS_STATIC_RESULT": "skipped",
-                "WINDOWS_SECONDARY_RESULT": "skipped",
-                "WINDOWS_SHARD_RESULT": "skipped",
-            },
-            0,
-        ),
-        (
-            "static_scripts_only_with_windows_static_failure_fails",
-            {
-                "SCOPE_RESULT": "success",
-                "SCOPE_SKIP": "false",
-                "SCOPE_WINDOWS_RUST": "false",
-                "SCOPE_STATIC_SCRIPTS": "true",
-                "SCOPE_FAULT": "false",
-                "SCOPE_NO_DEFAULT": "false",
-                "SCOPE_E5": "false",
-                "WINDOWS_SECONDARY_LANES": "[]",
-                "WINDOWS_BUILD_RESULT": "skipped",
-                "WINDOWS_STATIC_RESULT": "failure",
-                "WINDOWS_SECONDARY_RESULT": "skipped",
-                "WINDOWS_SHARD_RESULT": "skipped",
-            },
-            1,
-        ),
+        ("static_scripts_only_with_windows_static_success_passes", {**base, "WINDOWS_STATIC_RESULT": "success"}, 0),
+        ("static_scripts_only_with_windows_static_skipped_passes", {**base, "WINDOWS_STATIC_RESULT": "skipped"}, 0),
+        ("static_scripts_only_with_windows_static_failure_fails", {**base, "WINDOWS_STATIC_RESULT": "failure"}, 1),
     )

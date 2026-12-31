@@ -27,8 +27,8 @@ use super::{
     byte_lines, files_name_folding, fold_ref_key, loose_ref_path, parse_git_id,
     valid_head_ref_name, HeadLink, HeadUpdate, RefError, RefUpdate, MAX_REF_FILE_BYTES,
 };
-use pqvcs_cli_core::wc::portable::NameFolding;
-use pqvcs_cli_core::CliError;
+use pqvcs_cli_core::helpers::{os_bytes, os_str_from_bytes};
+use pqvcs_cli_core::{wc::portable::NameFolding, CliError};
 
 mod packed;
 mod reflog;
@@ -255,7 +255,7 @@ fn has_loose_df_conflict(common_dir: &Path, name: &[u8]) -> Result<bool, CliErro
     let mut cur = common_dir.to_path_buf();
     let components: Vec<&[u8]> = name.split(|&b| b == b'/').collect();
     for (i, comp) in components.iter().enumerate() {
-        let Some(os) = super::os_name(comp) else {
+        let Some(os) = os_str_from_bytes(comp) else {
             return Err(CliError::GitData("Git ref name is not representable"));
         };
         cur.push(os);
@@ -313,7 +313,7 @@ impl DirListingCache {
                 Ok(read_dir) => {
                     for entry in read_dir {
                         let entry = entry.map_err(|e| CliError::io(dir, e))?;
-                        let Some(entry_bytes) = super::os_bytes(&entry.file_name()) else {
+                        let Some(entry_bytes) = os_bytes(&entry.file_name()) else {
                             continue;
                         };
                         let folded = fold_ref_key(self.folding, &entry_bytes);
@@ -368,7 +368,7 @@ fn inspect_loose_ref_spelling(
         if !exact_exists {
             return Ok(LooseRefSpelling::NoCollisionMissing);
         }
-        let Some(os) = super::os_name(component) else {
+        let Some(os) = os_str_from_bytes(component) else {
             return Err(CliError::GitData("Git ref name is not representable"));
         };
         dir.push(os);
@@ -404,7 +404,7 @@ fn exact_loose_ref_spelling_cached(
         if !found {
             return Ok(false);
         }
-        let Some(os) = super::os_name(component) else {
+        let Some(os) = os_str_from_bytes(component) else {
             return Err(CliError::GitData("Git ref name is not representable"));
         };
         dir.push(os);

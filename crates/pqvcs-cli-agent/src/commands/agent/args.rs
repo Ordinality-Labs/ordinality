@@ -7,7 +7,32 @@ use clap::{Args, ValueEnum};
 
 use pqvcs_cli_core::prefs::{AgentDuration, ScopeViolationAction};
 
-use super::{AgentCommand, RunStatus};
+use super::AgentCommand;
+
+/// Lifecycle status of an agent run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RunStatus {
+    /// The run is open in the log and its active lock is currently held.
+    Active,
+    /// The run ended normally with a `run end` operation.
+    Ended,
+    /// The run was closed as dead by a later writing command.
+    Closed,
+    /// The run is open in the log, but its active lock is not held.
+    Dead,
+}
+
+impl RunStatus {
+    /// The stable lowercase status name used in text and JSON output.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Ended => "ended",
+            Self::Closed => "closed",
+            Self::Dead => "dead",
+        }
+    }
+}
 
 /// CLI value for `--on-scope-violation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -63,6 +88,15 @@ pub struct AgentArgs {
     /// Action when the run ends with out-of-scope edits (`revert`, `keep`, or `prompt`; defaults to configured preference or `revert`).
     #[arg(long = "on-scope-violation", value_enum, value_name = "MODE")]
     pub on_scope_violation: Option<OnScopeViolation>,
+    /// Maximum number of changed files permitted in this run (must be >= 1; overrides configured preferences).
+    #[arg(long = "max-files", value_name = "N")]
+    pub max_files: Option<u64>,
+    /// Maximum total added and deleted lines across regular files permitted in this run (must be >= 1; overrides configured preferences).
+    #[arg(long = "max-lines", value_name = "N")]
+    pub max_lines: Option<u64>,
+    /// Maximum total diff byte size permitted in this run (must be >= 1; overrides configured preferences).
+    #[arg(long = "max-bytes", value_name = "N")]
+    pub max_bytes: Option<u64>,
     /// Allowed repository-relative path glob(s) (repeatable; defaults to configured preference or `**`).
     #[arg(long = "scope", value_name = "GLOB")]
     pub scope: Vec<String>,
@@ -78,6 +112,15 @@ pub struct AgentArgs {
     /// Preserve the child process exit status even if the delegation expires before the run closes.
     #[arg(long = "allow-expired-exit")]
     pub allow_expired_exit: bool,
+    /// Provision and run inside an isolated ephemeral secondary workspace (and linked Git worktree when colocated).
+    #[arg(long)]
+    pub isolated: bool,
+    /// Explicit name for the isolated workspace provisioned by `--isolated` (defaults to `agent-<run_prefix>`).
+    #[arg(long = "workspace", value_name = "NAME", requires = "isolated")]
+    pub workspace: Option<String>,
+    /// Base revision for the isolated workspace provisioned by `--isolated` (defaults to `@-`, or the initial root).
+    #[arg(long = "base", value_name = "REV", requires = "isolated")]
+    pub base: Option<String>,
     /// The command to run, after `--`.
     #[arg(last = true, required = true)]
     pub command: Vec<OsString>,
@@ -94,11 +137,17 @@ impl AgentArgs {
             ttl: None,
             timeout: None,
             on_scope_violation: None,
+            max_files: None,
+            max_lines: None,
+            max_bytes: None,
             scope: Vec::new(),
             deny_path: Vec::new(),
             message: None,
             no_default_deny: false,
             allow_expired_exit: false,
+            isolated: false,
+            workspace: None,
+            base: None,
             command,
         }
     }

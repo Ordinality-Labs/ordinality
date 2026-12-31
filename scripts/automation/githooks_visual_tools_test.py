@@ -471,13 +471,14 @@ class PrePushVisualToolsHooksMixin:
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log, HOOK_TEST_NPM_LOG=npm_log, HOOK_TEST_CHECK_LOG=check_log)
         push_stdin = f"refs/heads/main {subcrate_sha} refs/heads/main {base_sha}\n"
 
-        # 1. Missing node_modules on CLI subcrate push logs a skip notice and exits 0 without building ord.
+        # 1. Missing node_modules on CLI subcrate push skips VS Code tests locally while still running ord-tui checks.
         shutil.rmtree(self.repo / "editors" / "vscode" / "node_modules")
         res_missing_nm = self.run_hook(".githooks/pre-push", env, push_stdin, "origin")
         self.assertEqual(res_missing_nm.returncode, 0, res_missing_nm.stdout + res_missing_nm.stderr)
         self.assertIn("skipping VS Code extension tests locally", res_missing_nm.stdout)
         self.assertIn("enforced in CI", res_missing_nm.stdout)
-        self.assertFalse(cargo_log.exists())
+        self.assertTrue(cargo_log.exists())
+        self.assertIn("sidecars/ord-tui/Cargo.toml", cargo_log.read_text(encoding="utf-8"))
         self.assertFalse(npm_log.exists())
         self.assertIn("--package pqvcs-cli-mutate", check_log.read_text(encoding="utf-8"))
 

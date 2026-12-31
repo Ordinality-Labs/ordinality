@@ -55,7 +55,7 @@ class CiScopeTreelessFallbackTest(CiScopeTestBase):
         bin_dir.mkdir()
         stub_output = self.tmp_root / "treeless_gh_stub.txt"
         write_executable(bin_dir / "gh", '#!/bin/sh\ncat "$GH_STUB_OUTPUT"\n')
-        stub_output.write_text("".join(f"docs/trunc-{i}.md\t\n" for i in range(300)), encoding="utf-8")
+        stub_output.write_text("__META__|ahead|300||\n" + "".join(f"docs/trunc-{i}.md\t\n" for i in range(300)), encoding="utf-8")
         remote_url = remote.as_uri()
         common_env = {
             "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
@@ -119,7 +119,7 @@ class CiScopeTreelessFallbackTest(CiScopeTestBase):
         # 4. Under 300 files uses Compare API without fetching additional git history (pull_request and push).
         shallow_fast = self.tmp_root / "shallow_fast"
         shutil.copytree(main_template, shallow_fast)
-        stub_output.write_text("docs/only.md\t\n", encoding="utf-8")
+        stub_output.write_text("__META__|ahead|1||\ndocs/only.md\t\n", encoding="utf-8")
         fast_out = self.run_gha_mode(
             shallow_fast,
             {**common_env, "EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": pr_head},
@@ -175,6 +175,105 @@ class CiScopeTreelessFallbackTest(CiScopeTestBase):
             self.assertEqual(push_api_fail_out["rust"], "false")
             self.assertEqual(push_api_fail_out["actions"], "false")
             self.assertEqual(push_api_fail_out["tier"], "docs")
+
+    def test_shallow_zero_file_merge_compare_api_and_treeless_fallback(self) -> None:
+        import json
+
+        remote, base_sha = self.init_workspace_repo()
+        git(remote, "config", "uploadpack.allowFilter", "true")
+        git(remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+        git(remote, "config", "uploadpack.allowReachableSHA1InWant", "true")
+
+        git(remote, "checkout", "-b", "noop-branch", base_sha)
+        (remote / "temp.txt").write_text("temp\n", encoding="utf-8")
+        git(remote, "add", "temp.txt")
+        git(remote, "commit", "-m", "add temp")
+        git(remote, "rm", "temp.txt")
+        git(remote, "commit", "-m", "remove temp")
+        git(remote, "checkout", "main")
+        git(remote, "merge", "--no-ff", "-m", "zero-file merge", "noop-branch")
+        zero_head = git(remote, "rev-parse", "HEAD")
+        tree_sha = git(remote, "rev-parse", f"{base_sha}^{{tree}}")
+        self.assertEqual(tree_sha, git(remote, "rev-parse", f"{zero_head}^{{tree}}"))
+
+        remote_url = remote.as_uri()
+        shallow_template = self.tmp_root / "shallow_zero_template"
+        git(self.tmp_root, "clone", "--depth=1", "--no-local", remote_url, str(shallow_template))
+
+        bin_dir, config_path, _ = self.install_gh_json_stub()
+        compare_key = f"repos/danielrwhitaker/ordinality/compare/{base_sha}...{zero_head}"
+        base_env = {
+            "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+            "GH_API_CONFIG": str(config_path),
+            "GH_REPO": "danielrwhitaker/ordinality",
+            "BASE_SHA": base_sha,
+            "HEAD_SHA": zero_head,
+        }
+
+        # 1. Shallow push + PR with Compare API reporting zero files and matching trees -> all-false without git fetch.
+        compare_ok_cases = (
+            ("push", "ahead", "check", {"status": "ahead", "files": [], "base_commit": {"commit": {"tree": {"sha": tree_sha}}}, "commits": [{"commit": {"tree": {"sha": tree_sha}}}]}),
+            ("push", "ahead", "codeql", {"status": "ahead", "files": [], "base_commit": {"commit": {"tree": {"sha": tree_sha}}}, "commits": [{"commit": {"tree": {"sha": tree_sha}}}]}),
+            ("pull_request", "ahead", "check", {"status": "ahead", "files": [], "merge_base_commit": {"commit": {"tree": {"sha": tree_sha}}}, "commits": [{"commit": {"tree": {"sha": tree_sha}}}]}),
+            ("pull_request", "diverged", "check", {"status": "diverged", "files": [], "merge_base_commit": {"commit": {"tree": {"sha": tree_sha}}}, "commits": [{"commit": {"tree": {"sha": tree_sha}}}]}),
+        )
+        for event_name, status, mode, payload in compare_ok_cases:
+            with self.subTest(case=f"{event_name}_{status}_{mode}"):
+                repo = self.tmp_root / f"shallow_ok_{event_name}_{status}_{mode}"
+                shutil.copytree(shallow_template, repo)
+                config_path.write_text(json.dumps({compare_key: {"json": payload}}), encoding="utf-8")
+                out = self.run_gha_mode(
+                    repo,
+                    {**base_env, "EVENT_NAME": event_name, "EVENT_FORCED": "false"},
+                    mode=mode,
+                    include_metadata=True,
+                )
+                self.assertEqual(out["tier"], "docs")
+                self.assertEqual(out["rust"], "false")
+                self.assertEqual(out["actions"], "false")
+                self.assertEqual(out["docs_static"], "false")
+                self.assertEqual(git(repo, "rev-list", "--count", "HEAD"), "1")
+
+        # 2. Mismatched tree SHA, missing tree SHA, or invalid status in Compare API -> fail closed.
+        other_tree = "f" * 40
+        fail_cases = (
+            ("push", "mismatched_tree", {"status": "ahead", "files": [], "base_commit": {"commit": {"tree": {"sha": tree_sha}}}, "commits": [{"commit": {"tree": {"sha": other_tree}}}]}),
+            ("push", "missing_tree", {"status": "ahead", "files": []}),
+            ("push", "diverged_status", {"status": "diverged", "files": [], "base_commit": {"commit": {"tree": {"sha": tree_sha}}}, "commits": [{"commit": {"tree": {"sha": tree_sha}}}]}),
+            ("push", "identical_status", {"status": "identical", "files": [], "base_commit": {"commit": {"tree": {"sha": tree_sha}}}, "commits": [{"commit": {"tree": {"sha": tree_sha}}}]}),
+            ("pull_request", "behind_status", {"status": "behind", "files": [], "merge_base_commit": {"commit": {"tree": {"sha": tree_sha}}}, "commits": [{"commit": {"tree": {"sha": tree_sha}}}]}),
+        )
+        for event_name, label, payload in fail_cases:
+            with self.subTest(case=f"fail_{event_name}_{label}"):
+                repo = self.tmp_root / f"shallow_fail_{event_name}_{label}"
+                shutil.copytree(shallow_template, repo)
+                config_path.write_text(json.dumps({compare_key: {"json": payload}}), encoding="utf-8")
+                out = self.run_gha_mode(
+                    repo,
+                    {**base_env, "EVENT_NAME": event_name, "EVENT_FORCED": "false"},
+                    mode="check",
+                    include_metadata=True,
+                )
+                self.assertEqual(out["tier"], "high-risk-core")
+                self.assertEqual(out["rust"], "true")
+                self.assertEqual(out["actions"], "true")
+
+        # 3. Compare API error on shallow repo falls back to fetch_treeless_diff and verifies zero-file merge.
+        for mode in ("check", "codeql"):
+            with self.subTest(case=f"treeless_zero_{mode}"):
+                repo = self.tmp_root / f"shallow_treeless_zero_{mode}"
+                shutil.copytree(shallow_template, repo)
+                config_path.write_text(json.dumps({compare_key: {"exit_code": 1}}), encoding="utf-8")
+                out = self.run_gha_mode(
+                    repo,
+                    {**base_env, "EVENT_NAME": "push", "EVENT_FORCED": "false"},
+                    mode=mode,
+                    include_metadata=True,
+                )
+                self.assertEqual(out["tier"], "docs")
+                self.assertEqual(out["rust"], "false")
+                self.assertEqual(out["actions"], "false")
+                self.assertEqual(out["docs_static"], "false")
 
 
 if __name__ == "__main__":

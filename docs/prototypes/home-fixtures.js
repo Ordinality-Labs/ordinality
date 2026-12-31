@@ -1,5 +1,5 @@
 /* Structured local repository & revision fixtures for the 1280px Ordinality Home Workbench.
- * Draft early-preview fixtures modeled on `ord status`, `ord diff`, `ord log`, and `ord proof verify`.
+ * Draft early-preview fixtures modeled on `ord status`, `ord diff`, `ord log`, and `ord proof verify <bundle>`.
  */
 (function (global) {
   'use strict';
@@ -144,6 +144,7 @@
       index: 2,
       id: '#4091',
       changeId: 'ord-change-4091',
+      runId: '8f2a',
       label: 'Agent Run #8f2a',
       actor: 'agent:refactor-bot',
       parents: ['#4090'],
@@ -310,6 +311,7 @@
       index: 1,
       id: '#5102',
       changeId: 'ord-change-5102',
+      runId: 'b41c',
       label: 'PKCE Verifier',
       actor: 'agent:auth-bot',
       parents: ['#5101'],
@@ -535,6 +537,7 @@
       index: 2,
       id: '#2203',
       changeId: 'ord-change-2203',
+      runId: '2203',
       label: 'ML-DSA-87 Policy',
       actor: 'human:alex',
       parents: ['#2202'],

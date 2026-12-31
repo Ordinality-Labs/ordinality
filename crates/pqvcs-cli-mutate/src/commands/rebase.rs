@@ -3,6 +3,7 @@
 //! rebasing, linear splicing, and atomic interactive plan execution.
 
 pub(in crate::commands) mod interactive;
+mod interactive_replay;
 mod splice;
 mod stack;
 mod todo;
@@ -32,14 +33,13 @@ use crate::revset;
 use crate::term::Style;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
+pub(crate) use pqvcs_cli_engine::commands::integrate::replay_revision_with_cache;
 use pqvcs_cli_engine::commands::integrate::{
-    after_snapshot, dedup_preserving_order, descendants_of, descendants_of_target_cached,
-    ensure_no_existing_conflicts, format_conflict_summary, format_dry_run_conflicts, load_change,
-    load_change_cached, load_current_view, reachable_children_cached, resolve_revisions,
-    resolve_single, rev_prefix, topo_sort_cached,
-};
-pub(crate) use pqvcs_cli_engine::commands::integrate::{
-    replay_revision, replay_revision_with_cache,
+    after_snapshot, dedup_preserving_order, descendants_of,
+    descendants_of_target_in_repo_cached as target_descendants, ensure_no_existing_conflicts,
+    format_conflict_summary, format_dry_run_conflicts, load_change, load_change_cached,
+    load_current_view, reachable_children_cached, resolve_revisions, resolve_single, rev_prefix,
+    topo_sort_cached,
 };
 use pqvcs_cli_wc::wc::resolution_cache::{open_resolution_cache_if_enabled, ResolutionCache};
 
@@ -459,7 +459,7 @@ fn compute_rebase(
         let target_change = load_change_cached(store, &target, &mut changes)?.clone();
         ensure_no_existing_conflicts(&mut cache, &target, &target_change, active_wc, "rebase")?;
 
-        let descendants = descendants_of_target_cached(store, view, &target, &mut changes)?;
+        let descendants = target_descendants(repo, store, view, &target, &mut changes)?;
         let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
         for desc_id in &desc_order {
             let desc_change = load_change_cached(store, desc_id, &mut changes)?;
@@ -519,7 +519,7 @@ fn compute_rebase(
         auto_resolved_paths.extend(auto_resolved);
     } else if let Some(src_expr) = args.source.as_deref() {
         let source = resolve_single(repo, store, idx, view, src_expr)?;
-        let mut to_rebase = descendants_of_target_cached(store, view, &source, &mut changes)?;
+        let mut to_rebase = target_descendants(repo, store, view, &source, &mut changes)?;
         to_rebase.insert(source.clone());
 
         for d in &destinations {
@@ -576,11 +576,10 @@ fn compute_rebase(
                 roots.insert(rev_id.clone());
             }
         }
-        let mut to_rebase = if roots.len() == 1 {
-            match roots.iter().next() {
-                Some(only) => descendants_of_target_cached(store, view, only, &mut changes)?,
-                None => HashSet::new(),
-            }
+        let mut to_rebase = if roots.len() == 1
+            && let Some(only) = roots.iter().next()
+        {
+            target_descendants(repo, store, view, only, &mut changes)?
         } else {
             let children = reachable_children_cached(store, view, &mut changes)?;
             descendants_of(roots.iter().cloned(), &children)
@@ -768,7 +767,9 @@ fn replay_set(
     }
     Ok(())
 }
-fn format_rebase_summary(
+pub(crate) use interactive_replay::format_auto_resolved_summary;
+
+pub(super) fn format_rebase_summary(
     rebased_count: usize,
     auto_resolved_paths: &[Vec<u8>],
     style: Style,
@@ -779,14 +780,11 @@ fn format_rebase_summary(
         "revisions"
     };
     let mut out = format!("{} {rebased_count} {noun}\n", style.ok("rebased"));
-    for path in auto_resolved_paths {
-        out.push_str(&format!(
-            "{} {} {}\n",
-            style.ok("auto-resolved"),
-            style.path(&crate::display::escape(path)),
-            style.dim("from cache"),
-        ));
-    }
+    out.push_str(&format_auto_resolved_summary(
+        auto_resolved_paths,
+        false,
+        style,
+    ));
     out
 }
 
@@ -801,14 +799,11 @@ fn format_rebase_dry_run_summary(
         "revisions"
     };
     let mut out = format!("{} {rebased_count} {noun}\n", style.dim("would rebase"));
-    for path in auto_resolved_paths {
-        out.push_str(&format!(
-            "{} {} {}\n",
-            style.ok("would auto-resolve"),
-            style.path(&crate::display::escape(path)),
-            style.dim("from cache"),
-        ));
-    }
+    out.push_str(&format_auto_resolved_summary(
+        auto_resolved_paths,
+        true,
+        style,
+    ));
     out
 }
 

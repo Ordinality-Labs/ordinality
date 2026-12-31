@@ -11,8 +11,8 @@ use crate::error::CliError;
 use crate::json;
 use crate::prefs::{
     parse_agent_hours, parse_agent_pattern_list, validate_agent_profile_name, AgentDuration,
-    AgentProfileField, LayeredPreferences, PrefKey, RemoteActionsPolicy, ScopeViolationAction,
-    DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
+    AgentProfileField, BlastRadiusBudget, LayeredPreferences, PrefKey, RemoteActionsPolicy,
+    ScopeViolationAction, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
 };
 use crate::repo::Repo;
 
@@ -20,12 +20,25 @@ use super::metadata::MAX_RUN_MESSAGE_BYTES;
 use super::scope::normalize_scope_pattern;
 use super::AgentArgs;
 
+mod active;
+mod budget;
+#[cfg(test)]
+mod tests;
+
+use active::{
+    evaluate_static_paths, run_active_agent_policy, write_path_checks_json, write_path_checks_text,
+};
+use budget::{resolve_budget_limit, write_budget_text};
+
 /// Arguments of `ord agent policy`.
 #[derive(Debug, Args)]
 pub struct AgentPolicyArgs {
     /// Resolve guardrails with this named profile active.
     #[arg(long = "profile", value_name = "NAME")]
     pub profile: Option<String>,
+    /// Check whether one or more candidate repository-relative paths are permitted by the effective policy (read-only).
+    #[arg(long = "check-path", value_name = "PATH")]
+    pub check_path: Vec<String>,
 }
 
 /// Checks `ord agent`'s arguments before touching the repository
@@ -52,6 +65,21 @@ pub(super) fn check_args(args: &AgentArgs) -> Result<(), CliError> {
     {
         return Err(CliError::BadAgentArgs("--timeout must be from 1s to 168h"));
     }
+    if args.max_files == Some(0) {
+        return Err(CliError::BadAgentArgs(
+            "--max-files must be a positive integer",
+        ));
+    }
+    if args.max_lines == Some(0) {
+        return Err(CliError::BadAgentArgs(
+            "--max-lines must be a positive integer",
+        ));
+    }
+    if args.max_bytes == Some(0) {
+        return Err(CliError::BadAgentArgs(
+            "--max-bytes must be a positive integer",
+        ));
+    }
     if let Some(name) = args.name.as_deref()
         && (name.is_empty() || name.len() > 64 || !name.bytes().all(|b| (0x20..=0x7e).contains(&b)))
     {
@@ -68,6 +96,19 @@ pub(super) fn check_args(args: &AgentArgs) -> Result<(), CliError> {
         return Err(CliError::BadAgentArgs(
             "--message must be 1 to 4096 UTF-8 bytes",
         ));
+    }
+    if !args.isolated && (args.workspace.is_some() || args.base.is_some()) {
+        return Err(CliError::BadAgentArgs(
+            "--workspace and --base require --isolated",
+        ));
+    }
+    if let Some(workspace) = args.workspace.as_deref() {
+        if workspace == "default" {
+            return Err(CliError::BadAgentArgs(
+                "--workspace cannot be the primary workspace 'default'",
+            ));
+        }
+        Repo::validate_workspace_name(workspace)?;
     }
     if args.command.is_empty() {
         return Err(CliError::BadAgentArgs("the command is empty"));
@@ -128,6 +169,12 @@ pub(super) struct ResolvedAgentPolicy {
     pub(super) on_scope_violation_source: PolicySource,
     pub(super) remote_actions: RemoteActionsPolicy,
     pub(super) remote_actions_source: PolicySource,
+    pub(super) max_files: Option<u64>,
+    pub(super) max_files_source: PolicySource,
+    pub(super) max_lines: Option<u64>,
+    pub(super) max_lines_source: PolicySource,
+    pub(super) max_bytes: Option<u64>,
+    pub(super) max_bytes_source: PolicySource,
     pub(super) scope: Vec<String>,
     pub(super) scope_source: PolicySource,
     pub(super) deny_rules: Vec<ResolvedDenyRule>,
@@ -143,6 +190,9 @@ pub(super) struct CliPolicyOverrides<'a> {
     pub(super) ttl: Option<Duration>,
     pub(super) timeout: Option<Duration>,
     pub(super) on_scope_violation: Option<ScopeViolationAction>,
+    pub(super) max_files: Option<u64>,
+    pub(super) max_lines: Option<u64>,
+    pub(super) max_bytes: Option<u64>,
     pub(super) scope: &'a [String],
     pub(super) deny_path: &'a [String],
     pub(super) no_default_deny: bool,
@@ -157,6 +207,9 @@ impl<'a> CliPolicyOverrides<'a> {
             ttl: args.ttl,
             timeout: args.timeout,
             on_scope_violation: args.on_scope_violation.map(Into::into),
+            max_files: args.max_files,
+            max_lines: args.max_lines,
+            max_bytes: args.max_bytes,
             scope: &args.scope,
             deny_path: &args.deny_path,
             no_default_deny: args.no_default_deny,
@@ -167,6 +220,14 @@ impl<'a> CliPolicyOverrides<'a> {
 impl ResolvedAgentPolicy {
     pub(super) fn deny_paths(&self) -> Vec<String> {
         self.deny_rules.iter().map(|r| r.pattern.clone()).collect()
+    }
+
+    pub(super) fn budget(&self) -> BlastRadiusBudget {
+        BlastRadiusBudget {
+            max_files: self.max_files,
+            max_lines: self.max_lines,
+            max_bytes: self.max_bytes,
+        }
     }
 }
 
@@ -367,6 +428,32 @@ pub(super) fn resolve_agent_policy(
         }
     }
 
+    // 4c. Resolve blast-radius budgets: default (unbounded) < global < local < global profile < local profile < CLI.
+    let (max_files, max_files_source) = resolve_budget_limit(
+        layered,
+        profile.as_deref(),
+        &PrefKey::AgentDefaultMaxFiles,
+        AgentProfileField::MaxFiles,
+        "max_files",
+        overrides.max_files,
+    )?;
+    let (max_lines, max_lines_source) = resolve_budget_limit(
+        layered,
+        profile.as_deref(),
+        &PrefKey::AgentDefaultMaxLines,
+        AgentProfileField::MaxLines,
+        "max_lines",
+        overrides.max_lines,
+    )?;
+    let (max_bytes, max_bytes_source) = resolve_budget_limit(
+        layered,
+        profile.as_deref(),
+        &PrefKey::AgentDefaultMaxBytes,
+        AgentProfileField::MaxBytes,
+        "max_bytes",
+        overrides.max_bytes,
+    )?;
+
     // 5. Resolve scope: default < global < local < global profile < local profile < CLI.
     let mut scope = vec![DEFAULT_AGENT_SCOPE.to_owned()];
     let mut scope_source = PolicySource::Default;
@@ -466,6 +553,12 @@ pub(super) fn resolve_agent_policy(
         on_scope_violation_source,
         remote_actions,
         remote_actions_source,
+        max_files,
+        max_files_source,
+        max_lines,
+        max_lines_source,
+        max_bytes,
+        max_bytes_source,
         scope,
         scope_source,
         deny_rules,
@@ -474,8 +567,14 @@ pub(super) fn resolve_agent_policy(
 }
 
 /// Prints the resolved effective agent guardrails and their source layers
-/// without mutating repository state.
+/// without mutating repository state. Inside an active delegated run (when
+/// `--profile` is omitted), reports the live signed `DelegationRecord`
+/// guardrails instead of static preferences.
 pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.profile.is_none() && ctx.in_agent_run() {
+        return run_active_agent_policy(&args.check_path, ctx);
+    }
+
     let repo_dir = Repo::discover_dir(ctx.repo_dir())?;
     let layered = LayeredPreferences::load(repo_dir.as_deref())?;
     let policy = resolve_agent_policy(
@@ -485,6 +584,7 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
             ..CliPolicyOverrides::default()
         },
     )?;
+    let path_checks = evaluate_static_paths(&policy, &args.check_path)?;
 
     if ctx.is_json() {
         let name = crate::display::escape_cow(policy.name.as_bytes());
@@ -517,6 +617,12 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
                     "remote_actions_source",
                     &policy.remote_actions_source.label(),
                 );
+                obj.field_opt_u64("max_files", policy.max_files);
+                obj.field_str("max_files_source", &policy.max_files_source.label());
+                obj.field_opt_u64("max_lines", policy.max_lines);
+                obj.field_str("max_lines_source", &policy.max_lines_source.label());
+                obj.field_opt_u64("max_bytes", policy.max_bytes);
+                obj.field_str("max_bytes_source", &policy.max_bytes_source.label());
                 obj.field_array("scope", |arr| {
                     for p in &policy.scope {
                         let p_esc = crate::display::escape_cow(p.as_bytes());
@@ -544,6 +650,7 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
                         arr.str(p);
                     }
                 });
+                write_path_checks_json(obj, &path_checks);
             });
         });
     }
@@ -599,6 +706,7 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
         policy.remote_actions.as_str(),
         style.dim(&format!("({})", policy.remote_actions_source.label())),
     );
+    write_budget_text(&mut out, &policy, style);
     let scope_text = policy
         .scope
         .iter()
@@ -634,5 +742,6 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
             .join(", ");
         let _ = writeln!(out, "{}       {deny_text}", style.header("deny:"));
     }
+    write_path_checks_text(&mut out, &path_checks, style);
     crate::commands::log::print(&out, ctx)
 }

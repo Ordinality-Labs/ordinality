@@ -12,8 +12,10 @@ body:
         compliance, hardware-backed keys, or cryptographic certification is
         claimed.
 
-        For general questions or open-ended preview feedback, please use
-        [GitHub Discussions](https://github.com/Ordinality-Labs/ordinality/discussions).
+        For general questions or open-ended preview feedback, please see
+        [SUPPORT.md](https://github.com/Ordinality-Labs/ordinality/blob/main/SUPPORT.md)
+        or choose a template in
+        [GitHub Issues](https://github.com/Ordinality-Labs/ordinality/issues/new/choose).
   - type: textarea
     id: problem
     attributes:

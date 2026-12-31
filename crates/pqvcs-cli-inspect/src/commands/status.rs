@@ -32,7 +32,7 @@ use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::term::{Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::state::{Entry, FlatEntries, WcState};
+use crate::wc::state::{Entry, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
 /// Arguments of `ord status`.
@@ -168,7 +168,7 @@ fn status_read_only_with_repo(
     emit(&status_report)
 }
 
-fn emit_scan_warnings(
+pub(crate) fn emit_scan_warnings(
     report: &scan::SnapshotReport,
     json: bool,
     ctx: &RunContext,
@@ -186,72 +186,72 @@ fn emit_scan_warnings(
     }
 }
 
-struct ConflictItem {
-    path: Vec<u8>,
-    kind: &'static str,
-    origin: Option<&'static str>,
-    is_multi_sided: bool,
-    sides_count: usize,
-    bases_count: usize,
-    current_label: &'static str,
-    base_label: &'static str,
-    other_label: &'static str,
-    current_kind: &'static str,
-    base_kind: &'static str,
-    other_kind: &'static str,
+pub(crate) struct ConflictItem {
+    pub(crate) path: Vec<u8>,
+    pub(crate) kind: &'static str,
+    pub(crate) origin: Option<&'static str>,
+    pub(crate) is_multi_sided: bool,
+    pub(crate) sides_count: usize,
+    pub(crate) bases_count: usize,
+    pub(crate) current_label: &'static str,
+    pub(crate) base_label: &'static str,
+    pub(crate) other_label: &'static str,
+    pub(crate) current_kind: &'static str,
+    pub(crate) base_kind: &'static str,
+    pub(crate) other_kind: &'static str,
 }
 
-struct PathReason {
-    path: Vec<u8>,
-    reason: Vec<u8>,
+pub(crate) struct PathReason {
+    pub(crate) path: Vec<u8>,
+    pub(crate) reason: Vec<u8>,
 }
 
-struct TooLargeItem {
-    path: Vec<u8>,
-    bytes: u64,
+pub(crate) struct TooLargeItem {
+    pub(crate) path: Vec<u8>,
+    pub(crate) bytes: u64,
 }
 
-struct RescueItem {
-    change_id: String,
-    change_id_prefix: String,
-    files_count: u64,
-    summary: String,
+pub(crate) struct RescueItem {
+    pub(crate) change_id: String,
+    pub(crate) change_id_prefix: String,
+    pub(crate) files_count: u64,
+    pub(crate) summary: String,
 }
 
-struct PortabilityItem {
-    path: Vec<u8>,
-    reason: &'static str,
+pub(crate) struct PortabilityItem {
+    pub(crate) path: Vec<u8>,
+    pub(crate) reason: &'static str,
 }
 
-struct SubmoduleItem {
-    path: Vec<u8>,
-    description: String,
+pub(crate) struct SubmoduleItem {
+    pub(crate) path: Vec<u8>,
+    pub(crate) description: String,
 }
 
-struct LfsMissingItem {
-    path: Vec<u8>,
-    oid_prefix: String,
-    size: u64,
+pub(crate) struct LfsMissingItem {
+    pub(crate) path: Vec<u8>,
+    pub(crate) oid_prefix: String,
+    pub(crate) size: u64,
 }
 
-struct StatusReport {
-    working_copy: String,
-    working_copy_prefix: String,
-    parent: Option<String>,
-    parent_prefix: Option<String>,
-    git: Option<(GitObservation, View)>,
-    bisect: Option<bisect::BisectStatus>,
-    rebase: Option<rebase::RebaseStatus>,
-    changes: Vec<PathChange>,
-    conflicts: Vec<ConflictItem>,
-    unmaterialized: Vec<PathReason>,
-    pending: Vec<PathReason>,
-    too_large: Vec<TooLargeItem>,
-    submodules: Vec<SubmoduleItem>,
-    lfs_missing: Vec<LfsMissingItem>,
-    rescues: Vec<RescueItem>,
-    portability: Vec<PortabilityItem>,
-    warnings: Vec<String>,
+pub(crate) struct StatusReport {
+    pub(crate) working_copy: String,
+    pub(crate) working_copy_prefix: String,
+    pub(crate) parent: Option<String>,
+    pub(crate) parent_prefix: Option<String>,
+    pub(crate) git: Option<(GitObservation, View)>,
+    pub(crate) bisect: Option<bisect::BisectStatus>,
+    pub(crate) rebase: Option<rebase::RebaseStatus>,
+    pub(crate) changes: Vec<PathChange>,
+    pub(crate) conflicts: Vec<ConflictItem>,
+    pub(crate) unmaterialized: Vec<PathReason>,
+    pub(crate) pending: Vec<PathReason>,
+    pub(crate) too_large: Vec<TooLargeItem>,
+    pub(crate) submodules: Vec<SubmoduleItem>,
+    pub(crate) lfs_missing: Vec<LfsMissingItem>,
+    pub(crate) rescues: Vec<RescueItem>,
+    pub(crate) portability: Vec<PortabilityItem>,
+    pub(crate) warnings: Vec<String>,
 }
 
 #[cfg(test)]
@@ -288,7 +288,7 @@ fn collect_status_with_store(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn collect_status_with_store_and_view(
+pub(crate) fn collect_status_with_store_and_view(
     repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,
@@ -337,7 +337,8 @@ fn collect_status_with_store_and_view(
     let (changes, lfs_missing) = if let Some(GitObservation::Active { config, .. }) = &git {
         let entries = current_entries.get(&mut cache, state)?;
         let mut lazy_attrs = LazyStatusAttributes::new(repo, entries, config);
-        let changes = collect_changes(
+        let changes = collect::collect_changes(
+            repo,
             &mut cache,
             bisect.as_ref(),
             bisect_tree_override,
@@ -354,7 +355,8 @@ fn collect_status_with_store_and_view(
         } else {
             None
         };
-        let changes = collect_changes(
+        let changes = collect::collect_changes(
+            repo,
             &mut cache,
             bisect.as_ref(),
             bisect_tree_override,
@@ -445,44 +447,6 @@ fn collect_status_with_store_and_view(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_changes(
-    cache: &mut TreeCache<'_>,
-    bisect: Option<&bisect::BisectStatus>,
-    bisect_tree_override: Option<&ObjectId>,
-    change_tree: &ObjectId,
-    parent_tree_id: Option<&ObjectId>,
-    lazy_attrs: Option<&mut LazyStatusAttributes<'_>>,
-    current_entries: Option<&FlatEntries>,
-) -> Result<Vec<PathChange>, CliError> {
-    if let Some(active) = bisect {
-        let on_disk_tree = bisect_tree_override.unwrap_or(change_tree);
-        if on_disk_tree == &active.checked_out_tree {
-            return Ok(Vec::new());
-        }
-        let diff = cache.diff_trees(&active.checked_out_tree, on_disk_tree)?;
-        return changed_paths_from_diff(cache, diff, lazy_attrs);
-    }
-    match parent_tree_id {
-        Some(parent_id) if parent_id == change_tree => Ok(Vec::new()),
-        Some(parent_id) => {
-            let diff = cache.diff_trees(parent_id, change_tree)?;
-            changed_paths_from_diff(cache, diff, lazy_attrs)
-        }
-        None => Ok(current_entries
-            .map(|entries| {
-                entries
-                    .keys()
-                    .map(|path| PathChange {
-                        path: path.to_vec(),
-                        kind: PathChangeKind::Added,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()),
-    }
-}
-
 mod attributes;
 mod collect;
 #[cfg(test)]
@@ -490,7 +454,7 @@ use self::attributes::status_attributes;
 use self::attributes::LazyStatusAttributes;
 
 /// What `ord status` learned about the colocated Git repository.
-enum GitObservation {
+pub(crate) enum GitObservation {
     /// The Bridge can read Git.
     Active {
         /// Git's effective configuration.
@@ -840,7 +804,7 @@ enum PathChangeKind {
 }
 
 #[derive(Debug)]
-struct PathChange {
+pub(crate) struct PathChange {
     path: Vec<u8>,
     kind: PathChangeKind,
 }
@@ -880,6 +844,7 @@ fn classify_path_change(
     before: Option<&Entry>,
     after: Option<&Entry>,
     git: Option<&mut LazyStatusAttributes<'_>>,
+    equiv: Option<&mut pqvcs_cli_git::git::promisor::PromisorEquivalence<'_>>,
 ) -> Result<Option<PathChangeKind>, CliError> {
     Ok(match (before, after) {
         (None, Some(_)) => Some(PathChangeKind::Added),
@@ -888,9 +853,16 @@ fn classify_path_change(
             from: old.kind,
             to: new.kind,
         }),
-        (Some(old), Some(new)) if old.target != new.target => Some(PathChangeKind::Modified {
-            line_endings: crlf::classify_line_endings(cache, path, old, new, git)?,
-        }),
+        (Some(old), Some(new)) if old.target != new.target => {
+            if let Some(equiv) = equiv
+                && equiv.entries_equivalent(path, old, new)?
+            {
+                return Ok(None);
+            }
+            Some(PathChangeKind::Modified {
+                line_endings: crlf::classify_line_endings(cache, path, old, new, git)?,
+            })
+        }
         _ => None,
     })
 }
@@ -899,6 +871,7 @@ fn changed_paths_from_diff(
     cache: &mut TreeCache<'_>,
     diff: BTreeMap<Vec<u8>, TreeDiffEntry>,
     mut git: Option<&mut LazyStatusAttributes<'_>>,
+    mut equiv: Option<&mut pqvcs_cli_git::git::promisor::PromisorEquivalence<'_>>,
 ) -> Result<Vec<PathChange>, CliError> {
     let mut out = Vec::new();
     for (path, TreeDiffEntry { old, new }) in diff {
@@ -916,6 +889,7 @@ fn changed_paths_from_diff(
             before.as_ref(),
             after.as_ref(),
             git.as_deref_mut(),
+            equiv.as_deref_mut(),
         )? {
             out.push(PathChange { path, kind });
         }
@@ -940,6 +914,7 @@ fn changed_paths(
             parent.get(&path),
             current.get(&path),
             git.as_deref_mut(),
+            None,
         )? {
             out.push(PathChange { path, kind });
         }
@@ -958,11 +933,11 @@ fn kind_name(kind: EntryKind) -> &'static str {
     }
 }
 
-fn revision_full(id: &ObjectId) -> String {
+pub(crate) fn revision_full(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
 }
 
-fn revision_prefix(id: &ObjectId) -> String {
+pub(crate) fn revision_prefix(id: &ObjectId) -> String {
     let hex = hex::encode(id.digest());
     let p = prefix(&hex, HEX_PREFIX);
     format!("{}:{p}", id.alg().name())
@@ -973,17 +948,17 @@ fn line(out: &mut String, text: &str) {
     out.push('\n');
 }
 
-mod bisect;
+pub(crate) mod bisect;
 mod crlf;
 #[cfg(test)]
 mod lfs_tests;
-mod rebase;
+pub(crate) mod rebase;
 #[cfg(test)]
 mod rebase_tests;
-mod snapshot;
+pub(crate) mod snapshot;
 #[cfg(test)]
 mod snapshot_reuse_tests;
-mod status_json;
+pub(crate) mod status_json;
 mod status_render;
 #[cfg(test)]
 mod tests;

@@ -14,8 +14,7 @@
 //! 5. Explicit CLI flags
 //!
 //! File formats in Ordinality are early preview drafts.
-
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::error::CliError;
@@ -26,6 +25,7 @@ mod alias;
 mod diff;
 mod fix;
 mod io;
+mod layered;
 mod template;
 mod template_preset;
 use agent::{
@@ -33,18 +33,20 @@ use agent::{
     DEFAULT_AGENT_TTL_STR,
 };
 pub use agent::{
-    normalize_scope_pattern, parse_agent_hours, parse_agent_pattern_list, validate_agent_name,
-    validate_agent_pref_value, validate_agent_profile_name, AgentDuration, AgentProfileField,
-    RemoteActionsPolicy, ScopeViolationAction, AGENT_FINALIZATION_RESERVE_ENV,
+    normalize_scope_pattern, parse_agent_budget_limit, parse_agent_hours, parse_agent_pattern_list,
+    validate_agent_name, validate_agent_pref_value, validate_agent_profile_name, AgentDuration,
+    AgentProfileField, BlastRadiusBudget, RemoteActionsPolicy, ScopeViolationAction,
+    AGENT_FINALIZATION_RESERVE_ENV, AGENT_MAX_BYTES_VAR, AGENT_MAX_FILES_VAR, AGENT_MAX_LINES_VAR,
     AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
 };
 pub use diff::{
-    parse_diff_layout, parse_diff_side_by_side_overflow, parse_diff_syntax, resolve_diff_layout,
-    resolve_diff_side_by_side_overflow, resolve_diff_syntax, DiffLayoutMode,
-    DiffSideBySideOverflowMode, DiffSyntaxMode,
+    parse_diff_context, parse_diff_layout, parse_diff_side_by_side_overflow, parse_diff_syntax,
+    resolve_diff_context, resolve_diff_layout, resolve_diff_side_by_side_overflow,
+    resolve_diff_syntax, DiffLayoutMode, DiffSideBySideOverflowMode, DiffSyntaxMode,
 };
 use diff::{
-    DEFAULT_DIFF_LAYOUT_STR, DEFAULT_DIFF_SIDE_BY_SIDE_OVERFLOW_STR, DEFAULT_DIFF_SYNTAX_STR,
+    DEFAULT_DIFF_CONTEXT_STR, DEFAULT_DIFF_LAYOUT_STR, DEFAULT_DIFF_SIDE_BY_SIDE_OVERFLOW_STR,
+    DEFAULT_DIFF_SYNTAX_STR,
 };
 use fix::validate_fix_tool_name;
 pub use fix::{validate_fix_pref_value, FixToolConfig, FixToolField};
@@ -57,8 +59,7 @@ pub use template::{
 };
 pub use template_preset::{BuiltinLogTemplate, BUILTIN_LOG_TEMPLATES};
 
-/// Largest preference file read (64 KiB). Files larger than this are refused
-/// unread to keep parsing bounded.
+/// Largest preference file read (64 KiB); larger files are refused unread.
 pub(crate) const MAX_PREFS_LEN: u64 = 64 * 1024;
 
 /// Maximum command alias expansion depth before failing cleanly.
@@ -80,12 +81,6 @@ const DEFAULT_UI_PAGER: &str = "auto";
 /// Built-in default timestamp format mode for `ui.time`.
 const DEFAULT_UI_TIME: &str = "auto";
 
-/// Built-in default unified diff context line count for `diff.context`.
-const DEFAULT_DIFF_CONTEXT: usize = 3;
-
-/// Built-in default unified diff context line count as a string.
-const DEFAULT_DIFF_CONTEXT_STR: &str = "3";
-
 /// Built-in default for `merge.reuse_resolutions`.
 const DEFAULT_MERGE_REUSE_RESOLUTIONS_STR: &str = "true";
 
@@ -103,6 +98,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "pull",
     "push",
     "status",
+    "context",
     "diff",
     "show",
     "range-diff",
@@ -150,6 +146,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "bookmark",
     "switch",
     "checkout",
+    "edit",
     "next",
     "prev",
     "stash",
@@ -237,6 +234,10 @@ pub enum PrefKey {
     MergeToolCmd,
     /// Whether automatic replay of cached conflict resolutions is enabled (`merge.reuse_resolutions`).
     MergeReuseResolutions,
+    /// Opt-in automatic `git lfs pull` after `ord switch` and `ord pull` (`git.auto_sync_lfs`).
+    GitAutoSyncLfs,
+    /// Opt-in automatic `git submodule update --init --recursive` after `ord switch` and `ord pull` (`git.auto_sync_submodules`).
+    GitAutoSyncSubmodules,
     /// Default revset expression for `ord log` (`log.default_revset`).
     LogDefaultRevset,
     /// Default row template for `ord log` (`log.template`).
@@ -263,6 +264,12 @@ pub enum PrefKey {
     AgentDefaultScope,
     /// Baseline denied repository-relative path globs (`agent.deny_paths`).
     AgentDenyPaths,
+    /// Default maximum changed files per agent run (`agent.default_max_files`).
+    AgentDefaultMaxFiles,
+    /// Default maximum added + deleted lines per agent run (`agent.default_max_lines`).
+    AgentDefaultMaxLines,
+    /// Default maximum diff byte size per agent run (`agent.default_max_bytes`).
+    AgentDefaultMaxBytes,
     /// Named agent profile field (`agent.profile.<name>.<field>`).
     AgentProfile {
         /// Validated profile identifier.
@@ -351,6 +358,14 @@ impl PrefKey {
             "preference: automatically reuse cached conflict resolutions",
         ),
         (
+            "git.auto_sync_lfs",
+            "preference: opt-in automatic git lfs pull after switch/pull",
+        ),
+        (
+            "git.auto_sync_submodules",
+            "preference: opt-in automatic git submodule update after switch/pull",
+        ),
+        (
             "log.default_revset",
             "preference: default revset for ord log",
         ),
@@ -400,6 +415,18 @@ impl PrefKey {
             "preference: denied repository-relative path globs",
         ),
         (
+            "agent.default_max_files",
+            "preference: default maximum changed files per agent run",
+        ),
+        (
+            "agent.default_max_lines",
+            "preference: default maximum added and deleted lines per agent run",
+        ),
+        (
+            "agent.default_max_bytes",
+            "preference: default maximum diff byte size per agent run",
+        ),
+        (
             "fix.default_revset",
             "preference: default revset for ord fix",
         ),
@@ -424,6 +451,8 @@ impl PrefKey {
             "merge.tool" => Ok(Self::MergeTool),
             "merge.tool_cmd" => Ok(Self::MergeToolCmd),
             "merge.reuse_resolutions" => Ok(Self::MergeReuseResolutions),
+            "git.auto_sync_lfs" => Ok(Self::GitAutoSyncLfs),
+            "git.auto_sync_submodules" => Ok(Self::GitAutoSyncSubmodules),
             "log.default_revset" => Ok(Self::LogDefaultRevset),
             "log.template" => Ok(Self::LogTemplate),
             "blame.ignoreRevsFile" => Ok(Self::BlameIgnoreRevsFile),
@@ -437,6 +466,9 @@ impl PrefKey {
             "agent.remote_actions" => Ok(Self::AgentRemoteActions),
             "agent.default_scope" => Ok(Self::AgentDefaultScope),
             "agent.deny_paths" => Ok(Self::AgentDenyPaths),
+            "agent.default_max_files" => Ok(Self::AgentDefaultMaxFiles),
+            "agent.default_max_lines" => Ok(Self::AgentDefaultMaxLines),
+            "agent.default_max_bytes" => Ok(Self::AgentDefaultMaxBytes),
             "fix.default_revset" => Ok(Self::FixDefaultRevset),
             _ => {
                 if let Some(rest) = key.strip_prefix("agent.profile.") {
@@ -499,6 +531,8 @@ impl PrefKey {
             Self::MergeTool => "merge.tool".to_owned(),
             Self::MergeToolCmd => "merge.tool_cmd".to_owned(),
             Self::MergeReuseResolutions => "merge.reuse_resolutions".to_owned(),
+            Self::GitAutoSyncLfs => "git.auto_sync_lfs".to_owned(),
+            Self::GitAutoSyncSubmodules => "git.auto_sync_submodules".to_owned(),
             Self::LogDefaultRevset => "log.default_revset".to_owned(),
             Self::LogTemplate => "log.template".to_owned(),
             Self::BlameIgnoreRevsFile => "blame.ignoreRevsFile".to_owned(),
@@ -512,6 +546,9 @@ impl PrefKey {
             Self::AgentRemoteActions => "agent.remote_actions".to_owned(),
             Self::AgentDefaultScope => "agent.default_scope".to_owned(),
             Self::AgentDenyPaths => "agent.deny_paths".to_owned(),
+            Self::AgentDefaultMaxFiles => "agent.default_max_files".to_owned(),
+            Self::AgentDefaultMaxLines => "agent.default_max_lines".to_owned(),
+            Self::AgentDefaultMaxBytes => "agent.default_max_bytes".to_owned(),
             Self::AgentProfile { name, field } => {
                 format!("agent.profile.{name}.{}", field.as_str())
             }
@@ -536,6 +573,7 @@ impl PrefKey {
             Self::DiffSideBySideOverflow => Some(DEFAULT_DIFF_SIDE_BY_SIDE_OVERFLOW_STR),
             Self::DiffSyntax => Some(DEFAULT_DIFF_SYNTAX_STR),
             Self::MergeReuseResolutions => Some(DEFAULT_MERGE_REUSE_RESOLUTIONS_STR),
+            Self::GitAutoSyncLfs | Self::GitAutoSyncSubmodules => Some("false"),
             Self::LogDefaultRevset => Some(DEFAULT_LOG_REVSET),
             Self::AgentDefaultName => Some(DEFAULT_AGENT_NAME),
             Self::AgentDefaultHours => Some(DEFAULT_AGENT_HOURS_STR),
@@ -624,34 +662,6 @@ pub fn validate_raw_value(key: &str, value: &str) -> Result<(), CliError> {
         return Err(bad(key, "value cannot contain newlines or NUL bytes"));
     }
     Ok(())
-}
-
-/// Parses and validates a `diff.context` preference value (non-negative integer).
-pub fn parse_diff_context(value: &str) -> Result<usize, CliError> {
-    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(bad(
-            "diff.context",
-            "expected a non-negative integer context line count",
-        ));
-    }
-    value
-        .parse::<usize>()
-        .map_err(|_| bad("diff.context", "context line count is too large"))
-}
-
-/// Resolves the effective unified diff context line count with precedence:
-/// explicit `-U`/`--context` > local/global `diff.context` > [`DEFAULT_DIFF_CONTEXT`].
-pub fn resolve_diff_context(
-    explicit: Option<usize>,
-    prefs: &LayeredPreferences,
-) -> Result<usize, CliError> {
-    if let Some(lines) = explicit {
-        return Ok(lines);
-    }
-    if let Some((raw, _)) = prefs.configured_get(&PrefKey::DiffContext) {
-        return parse_diff_context(raw);
-    }
-    Ok(DEFAULT_DIFF_CONTEXT)
 }
 
 /// Parsed contents of a single preferences file.
@@ -821,127 +831,6 @@ impl LayeredPreferences {
             return Some((value, PrefScope::Global));
         }
         None
-    }
-
-    /// Returns all configured effective entries in deterministic sorted order
-    /// with their active source scope (`Local` overrides `Global`, except
-    /// additive deny-path keys which combine into `Merged`).
-    pub fn effective_entries(&self) -> Vec<(String, String, PrefScope)> {
-        let mut merged: BTreeMap<String, (String, PrefScope)> = BTreeMap::new();
-        for (key, value) in self.global.iter() {
-            merged.insert(key.as_key_string(), (value.to_owned(), PrefScope::Global));
-        }
-        for (key, value) in self.local.iter() {
-            let key_str = key.as_key_string();
-            if key.is_additive_deny()
-                && let Some((global_val, _)) = merged.get(&key_str)
-            {
-                let combined = merge_additive_deny(key, global_val, value);
-                merged.insert(key_str, (combined, PrefScope::Merged));
-                continue;
-            }
-            merged.insert(key_str, (value.to_owned(), PrefScope::Local));
-        }
-        merged
-            .into_iter()
-            .map(|(k, (v, scope))| (k, v, scope))
-            .collect()
-    }
-
-    /// Returns all configured agent profile names in sorted order across both
-    /// global and local layers.
-    pub fn agent_profile_names(&self) -> Vec<String> {
-        let mut names = BTreeSet::new();
-        for (key, _) in self.global.iter().chain(self.local.iter()) {
-            if let PrefKey::AgentProfile { name, .. } = key {
-                names.insert(name.clone());
-            }
-        }
-        names.into_iter().collect()
-    }
-
-    /// Whether any `agent.profile.<name>.*` key is configured in either layer.
-    pub fn has_agent_profile(&self, target: &str) -> bool {
-        self.global
-            .iter()
-            .chain(self.local.iter())
-            .any(|(key, _)| matches!(key, PrefKey::AgentProfile { name, .. } if name == target))
-    }
-
-    /// Effective command aliases (`name -> value`) with local overriding global.
-    pub fn command_aliases(&self) -> BTreeMap<String, String> {
-        let mut out = BTreeMap::new();
-        for (key, value) in self.global.iter() {
-            if let PrefKey::Alias(name) = key {
-                out.insert(name.clone(), value.to_owned());
-            }
-        }
-        for (key, value) in self.local.iter() {
-            if let PrefKey::Alias(name) = key {
-                out.insert(name.clone(), value.to_owned());
-            }
-        }
-        out
-    }
-
-    /// Effective revset aliases (`name -> value`) with local overriding global.
-    pub fn revset_aliases(&self) -> BTreeMap<String, String> {
-        let mut out = BTreeMap::new();
-        for (key, value) in self.global.iter() {
-            if let PrefKey::RevsetAlias(name) = key {
-                out.insert(name.clone(), value.to_owned());
-            }
-        }
-        for (key, value) in self.local.iter() {
-            if let PrefKey::RevsetAlias(name) = key {
-                out.insert(name.clone(), value.to_owned());
-            }
-        }
-        out
-    }
-
-    /// Configured `revset.trunk` override (Local > Global), if any.
-    pub fn revset_trunk(&self) -> Option<&str> {
-        self.configured_get(&PrefKey::RevsetTrunk).map(|(v, _)| v)
-    }
-
-    /// Configured `revset.immutable_heads` override (Local > Global), if any.
-    pub fn revset_immutable_heads(&self) -> Option<&str> {
-        self.configured_get(&PrefKey::RevsetImmutableHeads)
-            .map(|(v, _)| v)
-    }
-
-    /// Configured `fix.default_revset` override (Local > Global), if any.
-    pub fn fix_default_revset(&self) -> Option<&str> {
-        self.configured_get(&PrefKey::FixDefaultRevset)
-            .map(|(v, _)| v)
-    }
-
-    /// Returns all configured formatter tool names in sorted order across both
-    /// global and local layers.
-    pub fn fix_tool_names(&self) -> Vec<String> {
-        let mut names = BTreeSet::new();
-        for (key, _) in self.global.iter().chain(self.local.iter()) {
-            if let PrefKey::FixTool { name, .. } = key {
-                names.insert(name.clone());
-            }
-        }
-        names.into_iter().collect()
-    }
-
-    /// Resolves all configured formatter tools in deterministic sorted order
-    /// with Local overriding Global per field.
-    pub fn resolve_fix_tools(&self) -> Result<Vec<FixToolConfig>, CliError> {
-        fix::resolve_fix_tools_impl(self)
-    }
-
-    /// Whether automatic conflict resolution replay from `.ord/resolution-cache/`
-    /// is enabled (Local > Global > built-in default `true`).
-    pub fn merge_reuse_resolutions(&self) -> bool {
-        match self.configured_get(&PrefKey::MergeReuseResolutions) {
-            Some((raw, _)) => crate::repo::parse_bool_setting(raw).unwrap_or(true),
-            None => true,
-        }
     }
 }
 

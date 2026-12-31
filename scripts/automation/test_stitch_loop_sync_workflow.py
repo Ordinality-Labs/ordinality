@@ -1,0 +1,345 @@
+"""Contract tests for the Stitch Loop sync workflow."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts import stitch_loop_sync as SYNC
+from scripts.automation import test_workflow_concurrency as wf_concurrency
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT_PATH = ROOT / "scripts" / "stitch_loop_sync.py"
+WORKFLOW_PATH = ROOT / ".github" / "workflows" / "stitch-loop-sync.yml"
+
+
+class StitchLoopSyncWorkflowTest(unittest.TestCase):
+    def test_workflow_triggers_permissions_and_concurrency_contract(self) -> None:
+        self.assertTrue(WORKFLOW_PATH.is_file(), "missing .github/workflows/stitch-loop-sync.yml")
+        text = WORKFLOW_PATH.read_text(encoding="utf-8")
+
+        triggers = wf_concurrency.extract_on_triggers(text)
+        self.assertIn("push", triggers)
+        self.assertTrue(wf_concurrency.trigger_targets_main(triggers["push"]))
+        self.assertIn("schedule", triggers)
+        self.assertIn("workflow_dispatch", triggers)
+        self.assertNotIn("pull_request", triggers)
+
+        # Must pass repository main-push concurrency safety contract.
+        self.assertEqual(
+            wf_concurrency.check_workflow_main_push_safety(WORKFLOW_PATH.name, text),
+            [],
+        )
+
+        # Single consolidated job with one checkout (fetch-depth: 5) and offline preflight before live sync.
+        self.assertEqual(text.count("uses: actions/checkout@"), 1)
+        self.assertIn("fetch-depth: 5", text)
+        self.assertIn("--skip-doc-drift-check", text)
+        self.assertIn("--wait-for-index-seconds", text)
+        self.assertIn("--poll-interval-seconds", text)
+        preflight_pos = text.find("python3 scripts/automation/stitch_snapshot.py check")
+        live_sync_pos = text.find("python3 scripts/stitch_loop_sync.py")
+        self.assertNotEqual(preflight_pos, -1, "expected offline stitch_snapshot.py check step")
+        self.assertNotEqual(live_sync_pos, -1, "expected live stitch_loop_sync.py step")
+        self.assertLess(preflight_pos, live_sync_pos)
+
+        # Job-level concurrency coalesces idempotent main updates with cancel-in-progress: true.
+        configs = wf_concurrency.extract_concurrency_configs(text)
+        job_configs = [c for c in configs if c.scope.startswith("job:")]
+        self.assertEqual(len(job_configs), 1, "expected single job-level concurrency block")
+        self.assertEqual(job_configs[0].cancel_in_progress, "true")
+        self.assertEqual(job_configs[0].group, "stitch-loop-sync-${{ github.ref }}")
+
+        # Top-level least-privilege permission, job-level OIDC permission, and fork gate.
+        self.assertIn("permissions:\n  contents: read\n", text)
+        self.assertIn("id-token: write", text)
+        self.assertIn("github.repository == 'Ordinality-Labs/ordinality'", text)
+        self.assertIn("scripts/stitch_loop_sync.py", text)
+        self.assertEqual(
+            text.count("SPANNERCG_IGNORE_FILE: ${{ vars.SPANNERCG_IGNORE_FILE || '.spannercgignore' }}"),
+            1,
+            "live sync job must forward SPANNERCG_IGNORE_FILE",
+        )
+
+        # Unified SPANNERCG_API_URL & STITCH_API_URL lookup (secrets || vars) and no hardcoded default URL.
+        self.assertIn("secrets.SPANNERCG_API_URL != '' || vars.SPANNERCG_API_URL != ''", text)
+        self.assertIn("secrets.SPANNERCG_API_URL || vars.SPANNERCG_API_URL", text)
+        self.assertIn("secrets.STITCH_API_URL != '' || vars.STITCH_API_URL != ''", text)
+        self.assertIn("secrets.STITCH_API_URL || vars.STITCH_API_URL", text)
+        self.assertNotIn("https://stitch.googleapis.com/v1/snapshots", SCRIPT_PATH.read_text(encoding="utf-8"))
+        self.assertFalse(hasattr(SYNC, "DEFAULT_STITCH_API_URL"))
+        self.assertIn("::warning::", text)
+        self.assertIn("$GITHUB_STEP_SUMMARY", text)
+
+    def test_workflow_supports_keyless_wif_spannercg_cli_fallback(self) -> None:
+        wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertIn("google-github-actions/auth@", wf_text)
+        self.assertIn("actions/cache@", wf_text)
+        self.assertIn("@google-cloud/spannercg@", wf_text)
+        self.assertIn('status_source="cli"', wf_text)
+        self.assertIn("vars.GCP_WIF_INDEX_SERVICE_ACCOUNT", wf_text)
+        self.assertIn("vars.GCP_WIF_SERVICE_ACCOUNT", wf_text)
+        self.assertIn("sync --no-local-state", wf_text)
+        self.assertIn("trap cleanup EXIT", wf_text)
+        self.assertIn("spannercg.json", wf_text)
+        self.assertIn("SPANNER_DISABLE_BUILTIN_METRICS: 'true'", wf_text)
+        self.assertIn("steps.spannercg_cli_cache.outputs.cache-hit != 'true'", wf_text)
+        self.assertIn("~/.cache/spannercg-cli/node_modules/.bin/spannercg", wf_text)
+        self.assertNotIn("npx --yes @google-cloud/spannercg@", wf_text)
+        install_pos = wf_text.find("Install SpannerCG CLI")
+        index_pos = wf_text.find("Incrementally index repository in SpannerCG")
+        status_pos = wf_text.find("Query SpannerCG status via CLI")
+        self.assertNotEqual(install_pos, -1)
+        self.assertNotEqual(index_pos, -1)
+        self.assertNotEqual(status_pos, -1)
+        self.assertLess(install_pos, index_pos)
+        self.assertLess(index_pos, status_pos)
+
+    @staticmethod
+    def _extract_gate_bash_script() -> str:
+        wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        lines = wf_text.splitlines()
+        in_gate = False
+        in_run = False
+        script_lines: list[str] = []
+        run_indent = 0
+        for line in lines:
+            if not in_gate:
+                if line.strip() == "- name: Check live sync credentials":
+                    in_gate = True
+                continue
+            if not in_run:
+                if line.strip() == "run: |":
+                    in_run = True
+                    run_indent = len(line) - len(line.lstrip())
+                continue
+            if line.strip() == "":
+                script_lines.append("")
+                continue
+            indent = len(line) - len(line.lstrip())
+            if indent <= run_indent:
+                break
+            script_lines.append(line[run_indent + 2 :])
+        assert script_lines, "failed to extract Check live sync credentials bash script"
+        return "\n".join(script_lines) + "\n"
+
+    def test_workflow_gate_fails_closed_on_schedule_dispatch_and_enforced_push(self) -> None:
+        if os.name == "nt":
+            self.skipTest("bash workflow gate execution test is POSIX-only")
+        wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertIn("HAS_SPANNERCG_TOKEN: ${{ secrets.SPANNERCG_ACCESS_TOKEN != '' }}", wf_text)
+        self.assertIn("ENFORCE_PUSH: ${{ vars.STITCH_SYNC_ENFORCE_PUSH || '' }}", wf_text)
+        self.assertIn("DISPATCH_MODE: ${{ inputs.mode || '' }}", wf_text)
+        self.assertIn("HAS_STITCH_URL: ${{ secrets.STITCH_API_URL != '' || vars.STITCH_API_URL != '' }}", wf_text)
+        self.assertIn("STITCH_API_URL: ${{ secrets.STITCH_API_URL || vars.STITCH_API_URL }}", wf_text)
+
+        gate_script = self._extract_gate_bash_script()
+        cases = (
+            (
+                "schedule_missing_all_secrets",
+                {
+                    "EVENT_NAME": "schedule",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "false",
+                    "HAS_WIF_SA": "false",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "false",
+                },
+                1,
+                "enabled=false",
+                ("SPANNERCG_API_URL", "SPANNERCG_ACCESS_TOKEN", "STITCH_API_KEY"),
+            ),
+            (
+                "workflow_dispatch_missing_spannercg_token_in_secrets_mode",
+                {
+                    "EVENT_NAME": "workflow_dispatch",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "false",
+                    "HAS_WIF_SA": "false",
+                    "HAS_SPANNERCG_URL": "true",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                },
+                1,
+                "enabled=false",
+                ("SPANNERCG_ACCESS_TOKEN",),
+            ),
+            (
+                "push_enforced_missing_credentials_fails_closed",
+                {
+                    "EVENT_NAME": "push",
+                    "ENFORCE_PUSH": "true",
+                    "HAS_WIF_PROVIDER": "false",
+                    "HAS_WIF_SA": "false",
+                    "HAS_SPANNERCG_URL": "true",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                },
+                1,
+                "enabled=false",
+                ("SPANNERCG_ACCESS_TOKEN",),
+            ),
+            (
+                "push_unenforced_missing_credentials_warns_and_skips",
+                {
+                    "EVENT_NAME": "push",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "false",
+                    "HAS_WIF_SA": "false",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "false",
+                },
+                0,
+                "enabled=false",
+                ("SPANNERCG_API_URL", "SPANNERCG_ACCESS_TOKEN", "STITCH_API_KEY"),
+            ),
+            (
+                "secrets_mode_complete_succeeds",
+                {
+                    "EVENT_NAME": "schedule",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "false",
+                    "HAS_WIF_SA": "false",
+                    "HAS_SPANNERCG_URL": "true",
+                    "HAS_SPANNERCG_TOKEN": "true",
+                    "HAS_STITCH_KEY": "true",
+                },
+                0,
+                "enabled=true",
+                (),
+            ),
+            (
+                "oidc_mode_does_not_require_spannercg_token",
+                {
+                    "EVENT_NAME": "schedule",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_SA": "true",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_URL": "false",
+                },
+                0,
+                "enabled=true",
+                (),
+            ),
+            (
+                "push_unenforced_missing_stitch_url_warns_and_skips",
+                {
+                    "EVENT_NAME": "push",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_SA": "true",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_URL": "false",
+                },
+                0,
+                "enabled=false",
+                ("STITCH_API_URL",),
+            ),
+            (
+                "push_enforced_missing_stitch_url_fails_closed",
+                {
+                    "EVENT_NAME": "push",
+                    "ENFORCE_PUSH": "true",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_SA": "true",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_URL": "false",
+                },
+                1,
+                "enabled=false",
+                ("STITCH_API_URL",),
+            ),
+            (
+                "workflow_dispatch_update_missing_stitch_url_fails_closed",
+                {
+                    "EVENT_NAME": "workflow_dispatch",
+                    "DISPATCH_MODE": "update",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_SA": "true",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_URL": "false",
+                },
+                1,
+                "enabled=false",
+                ("STITCH_API_URL",),
+            ),
+            (
+                "workflow_dispatch_dry_run_without_stitch_url_succeeds",
+                {
+                    "EVENT_NAME": "workflow_dispatch",
+                    "DISPATCH_MODE": "dry-run",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_SA": "true",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_URL": "false",
+                },
+                0,
+                "enabled=true",
+                (),
+            ),
+            (
+                "push_with_stitch_url_succeeds",
+                {
+                    "EVENT_NAME": "push",
+                    "ENFORCE_PUSH": "true",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_SA": "true",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_URL": "true",
+                },
+                0,
+                "enabled=true",
+                (),
+            ),
+        )
+        for label, extra_env, expected_rc, expected_enabled, expected_missing in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                gh_out = Path(tmp) / "github_output.txt"
+                gh_sum = Path(tmp) / "github_summary.md"
+                gh_out.write_text("", encoding="utf-8")
+                gh_sum.write_text("", encoding="utf-8")
+                proc = subprocess.run(
+                    ["bash", "-c", gate_script],
+                    env={
+                        "PATH": os.environ.get("PATH", ""),
+                        "GITHUB_OUTPUT": str(gh_out),
+                        "GITHUB_STEP_SUMMARY": str(gh_sum),
+                        **extra_env,
+                    },
+                    check=False,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, expected_rc, proc.stdout + proc.stderr)
+                out_text = gh_out.read_text(encoding="utf-8")
+                sum_text = gh_sum.read_text(encoding="utf-8")
+                self.assertIn(expected_enabled, out_text)
+                for key in expected_missing:
+                    self.assertIn(key, sum_text)
+                if expected_rc != 0:
+                    self.assertIn("::error::", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

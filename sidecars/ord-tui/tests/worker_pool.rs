@@ -1,3 +1,4 @@
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 //! Integration tests for the `std::thread` worker pool:
 //! non-blocking quit with child cleanup, Blame/Agents debouncing,
 //! concurrent ProofAndWaves execution with incremental rendering,
@@ -8,8 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
+use ratatui::{backend::TestBackend, Terminal};
 
 use ord_tui::app::{App, Tab, TabLoadState, SELECTION_DEBOUNCE};
 use ord_tui::client::OrdClient;

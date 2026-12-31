@@ -1,14 +1,13 @@
 //! `ord resolve` — inspect and resolve conflicts in the working copy or a targeted revision.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ffi::OsStr;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use clap::{ArgGroup, Args};
-use pqvcs_cli_core::helpers::{classify_metadata_at, FsEntryKind};
+use pqvcs_cli_core::helpers::{classify_metadata_at, os_bytes, FsEntryKind};
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -35,13 +34,13 @@ use crate::wc::scan;
 use crate::wc::state::{mtime_ns, Entry, PathState, WcState};
 use crate::wc::tree::{build_tree, flatten, join, EmptyDirs};
 
-use super::integrate::{
-    after_snapshot, dedup_preserving_order, descendants_of_target_cached, load_change_cached,
-    resolve_single, rev_prefix, topo_sort_cached,
-};
-use super::rebase::replay_revision;
+use super::integrate::{after_snapshot, resolve_single, rev_prefix};
+use super::rebase::format_auto_resolved_summary;
 use super::save::{id_prefix, paths_for_repo, print_snapshot_warnings, write_stdout};
 use super::{mergetool, prepare_before_snapshot_allowing_rebase, RunContext};
+
+mod replay;
+use replay::rewrite_and_replay_in;
 
 /// Which side of a conflict to inspect or apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +152,10 @@ pub struct ResolveArgs {
     #[arg(long, value_name = "SIDE", conflicts_with_all = ["list", "show", "extract", "side", "mark_resolved", "tool", "cache_list", "cache_clear"])]
     pub take: Option<ConflictSideArg>,
 
+    /// Resolve only the Nth conflict hunk (1-based) in a working-copy text conflict (requires --take).
+    #[arg(long, value_name = "N", requires = "take", conflicts_with_all = ["list", "show", "extract", "side", "mark_resolved", "tool", "cache_list", "cache_clear"])]
+    pub hunk: Option<usize>,
+
     /// Resolve the given conflicted paths using their current on-disk state.
     #[arg(long, conflicts_with_all = ["list", "show", "extract", "side", "take", "tool", "cache_list", "cache_clear"])]
     pub mark_resolved: bool,
@@ -214,26 +217,7 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
         return extract_side(ctx, rev_expr, dest, side, &args.paths, ctx.is_json());
     }
     if let Some(side) = args.take {
-        if args.dry_run {
-            return dry_run::apply_resolution_dry_run(
-                ctx,
-                rev_expr,
-                args.force,
-                args.all,
-                &args.paths,
-                ResolutionMode::Take(side),
-                ctx.is_json(),
-            );
-        }
-        return apply_resolution(
-            ctx,
-            rev_expr,
-            args.force,
-            args.all,
-            &args.paths,
-            ResolutionMode::Take(side),
-            ctx.is_json(),
-        );
+        return hunk::dispatch_take(args, ctx, rev_expr, side);
     }
     if args.mark_resolved {
         let mode = ResolutionMode::MarkResolved {
@@ -315,16 +299,7 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         drop(repo);
     }
-    if rev_expr.is_some() {
-        let mut out = render_conflict_list(ctx, rev_expr, &args.paths)?;
-        let style = ctx.presentation().style();
-        out.push_str(&format!(
-            "{} interactive resolve targets `@` only; pass --take, --show, or --tool with -r\n",
-            style.warning("note:"),
-        ));
-        return write_stdout(ctx, &out);
-    }
-    resolve_interactive(ctx, args.force, &args.paths)
+    resolve_interactive(ctx, rev_expr, args.force, &args.paths)
 }
 
 /// Disambiguates `ord resolve --tool <path>` from `ord resolve --tool <TOOL> <path>`.
@@ -377,6 +352,7 @@ struct RewritePlan {
     next_view: View,
     created: Vec<ObjectId>,
     conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
+    auto_resolved_paths: Vec<Vec<u8>>,
     old_wc_tree: ObjectId,
     new_wc_tree: ObjectId,
 }
@@ -418,8 +394,6 @@ fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>, as_json: bool) -> Re
     let out = json_output::format_list_json(&target.rev_id, target.is_wc, &items);
     write_stdout(ctx, &out)
 }
-
-use json_output::write_conflict_summary_fields;
 
 fn load_working_copy(repo: &Repo, idx: &OpIndex) -> Result<TargetRevision, CliError> {
     load_target_revision(repo, idx, None)
@@ -776,6 +750,7 @@ fn apply_resolution(
             &rewrite.resolved_id,
             &rewrite.created,
             &resolved_details,
+            &rewrite.auto_resolved_paths,
             checkout_report.as_ref(),
         );
         return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
@@ -786,11 +761,13 @@ fn apply_resolution(
             });
     }
 
-    let text = render_resolved(
-        &resolved_details,
-        checkout_report.as_ref(),
-        ctx.presentation().style(),
-    );
+    let style = ctx.presentation().style();
+    let mut text = render_resolved(&resolved_details, checkout_report.as_ref(), style);
+    text.push_str(&format_auto_resolved_summary(
+        &rewrite.auto_resolved_paths,
+        false,
+        style,
+    ));
     write_stdout(ctx, &text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
@@ -934,7 +911,7 @@ fn apply_tool_workflow(
                 &prepared.initial_output,
             )?;
 
-            let (new_target_rev, checkout_report) = commit_tool_resolution(
+            let (new_target_rev, checkout_report, auto_resolved_paths) = commit_tool_resolution(
                 ctx,
                 force,
                 &verified,
@@ -946,11 +923,16 @@ fn apply_tool_workflow(
                 &merged_bytes,
             )?;
 
-            let text = render_resolved(
+            let mut text = render_resolved(
                 &[(path.clone(), how.clone())],
                 checkout_report.as_ref(),
                 style,
             );
+            text.push_str(&format_auto_resolved_summary(
+                &auto_resolved_paths,
+                false,
+                style,
+            ));
             write_stdout(ctx, &text)?;
             Ok(new_target_rev)
         })();
@@ -1048,7 +1030,7 @@ fn load_tool_initial_output(
     Ok(conflict::render_multi(repo.store(), conflict)?.unwrap_or_default())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn commit_tool_resolution(
     ctx: &RunContext,
     force: bool,
@@ -1059,7 +1041,7 @@ fn commit_tool_resolution(
     expected_conflict_id: &ObjectId,
     resolved_kind: EntryKind,
     merged_bytes: &[u8],
-) -> Result<(ObjectId, Option<CheckoutReport>), CliError> {
+) -> Result<(ObjectId, Option<CheckoutReport>, Vec<Vec<u8>>), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
@@ -1145,7 +1127,11 @@ fn commit_tool_resolution(
             source: Box::new(source),
         }
     })?;
-    Ok((rewrite.resolved_id, checkout_report))
+    Ok((
+        rewrite.resolved_id,
+        checkout_report,
+        rewrite.auto_resolved_paths,
+    ))
 }
 
 fn execute_rewrite_tx(
@@ -1190,78 +1176,6 @@ fn execute_rewrite_tx(
         bridge.set_cached_trees(cached_trees);
     }
     Ok((tx_result.op, needs_checkout.then_some(tx_result.report)))
-}
-
-fn rewrite_and_replay_in(
-    repo: &Repo,
-    store: &dyn ObjectStore,
-    view: &View,
-    target_rev: &ObjectId,
-    target_change: &Change,
-    target_tree: ObjectId,
-) -> Result<RewritePlan, CliError> {
-    let now = SystemClock.now();
-    let mut changes = HashMap::from([(target_rev.clone(), target_change.clone())]);
-    let old_wc = load_change_cached(store, repo.workspace_working_copy(view)?, &mut changes)?;
-    let old_wc_tree = old_wc.tree.clone();
-    let descendants = descendants_of_target_cached(store, view, target_rev, &mut changes)?;
-    let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
-
-    let hash_alg = repo.config().hash;
-    let mut cache = crate::wc::tree::TreeCache::new(store);
-
-    let resolved_change = Change {
-        id: target_change.id,
-        parents: target_change.parents.clone(),
-        predecessors: vec![target_rev.clone()],
-        tree: target_tree,
-        description: target_change.description.clone(),
-        time: now,
-    };
-    let resolved_id = store.put(&resolved_change.encode()?)?;
-
-    let mut rewritten = HashMap::from([(target_rev.clone(), resolved_id.clone())]);
-    let mut created: Vec<ObjectId> = vec![resolved_id.clone()];
-    let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
-
-    for desc_id in desc_order {
-        let desc_change = load_change_cached(store, &desc_id, &mut changes)?;
-        let new_parents = dedup_preserving_order(
-            desc_change
-                .parents
-                .iter()
-                .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
-                .collect(),
-        );
-        let (new_id, conflicts) = replay_revision(
-            &mut cache,
-            hash_alg,
-            &desc_id,
-            desc_change,
-            new_parents,
-            now,
-        )?;
-        rewritten.insert(desc_id, new_id.clone());
-        created.push(new_id.clone());
-        if !conflicts.is_empty() {
-            conflicted_revs.push((new_id, conflicts));
-        }
-    }
-
-    let next_view =
-        view.remap_revisions(|id| rewritten.get(id).cloned().unwrap_or_else(|| id.clone()));
-    store.put(&next_view.encode()?)?;
-    let new_wc_tree =
-        super::integrate::load_change(store, repo.workspace_working_copy(&next_view)?)?.tree;
-
-    Ok(RewritePlan {
-        resolved_id,
-        next_view,
-        created,
-        conflicted_revs,
-        old_wc_tree,
-        new_wc_tree,
-    })
 }
 
 fn load_target_revision(
@@ -1723,17 +1637,6 @@ fn scan_dir_into_flat(
     Ok(())
 }
 
-#[cfg(unix)]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(s.as_bytes().to_vec())
-}
-
-#[cfg(not(unix))]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    s.to_str().map(|s| s.as_bytes().to_vec())
-}
-
 mod cache;
 mod dry_run;
 mod extract;
@@ -1744,12 +1647,15 @@ use extract::{
 #[cfg(test)]
 use extract::{disk_path_for_platform, extract_tree_for_platform, DiskPathPlatform};
 mod format;
+mod hunk;
 mod interactive;
+mod interactive_hunk;
 #[cfg(test)]
 use interactive::resolve_interactive_in;
 use interactive::{resolve_interactive, show_conflicts};
 
 mod json_output;
+mod preview_style;
 mod tool_mode;
 use tool_mode::{resolve_configured_tool, resolve_tool_entry_kind, validate_tool_conflict};
 #[cfg(test)]

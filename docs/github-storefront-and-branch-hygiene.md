@@ -56,14 +56,17 @@ gate, first provision the `storefront-remediation` GitHub Environment once
 with required maintainer reviewers and an environment-scoped
 `STOREFRONT_SYNC_TOKEN` secret (admin/repository-settings + Pages + Discussions
 + branch deletion scope). Then trigger **Actions -> Storefront Sync & Hygiene
-Remediation** (`.github/workflows/storefront-sync.yml`, `workflow_dispatch`-only):
+Remediation** (`.github/workflows/storefront-sync.yml`, which supports both
+daily `schedule` runs with conservative caps and manual `workflow_dispatch`):
 
 1. The `plan` job always runs read-only (`--dry-run`) first and writes the
    preview to the job summary and dry-run artifact.
-2. When `apply: true` is selected, the `apply` job pauses at the
-   `storefront-remediation` GitHub Environment gate until a maintainer
-   approves execution and uses the environment-scoped
-   `STOREFRONT_SYNC_TOKEN` secret.
+2. On `schedule` (with conservative caps of `50` branch deletions and `25` bot
+   PR closures per run) or when `apply: true` is selected on
+   `workflow_dispatch`, the `apply` job uses the `storefront-remediation`
+   GitHub Environment and validates `STOREFRONT_SYNC_TOKEN` before any
+   mutation, then runs `scripts/automation/storefront_audit.py` to verify zero
+   remaining drift.
 
 ---
 
@@ -79,21 +82,44 @@ Remediation** (`.github/workflows/storefront-sync.yml`, `workflow_dispatch`-only
 
 ### GitHub Pages (hosted walkthrough)
 
-`README.md` promotes `https://ordinality-labs.github.io/ordinality/` as the
-zero-install browser walkthrough deployed from `docs/prototypes/` by
+Once enabled, `https://ordinality-labs.github.io/ordinality/` serves the mdBook
+documentation site and `https://ordinality-labs.github.io/ordinality/prototypes/`
+serves the zero-install browser walkthrough deployed from `docs/prototypes/` by
 `.github/workflows/pages.yml`. Enable GitHub Pages in repository settings with
 **GitHub Actions** as the build source (`build_type: "workflow"`), then dispatch
 `.github/workflows/pages.yml` on `main`.
 
+> **Temporary in-repo link fallback (restore after admin remediation):** While
+> GitHub Pages (`has_pages: false`) and GitHub Discussions
+> (`has_discussions: false`) remain disabled, `README.md` and `docs/README.md`
+> point visitors to
+> in-repo documentation (`docs/SUMMARY.md`) and the offline prototype
+> (`docs/prototypes/README.md` and `docs/prototypes/index.html` via
+> `python3 -m http.server 8765 --directory docs/prototypes`), and
+> `CONTRIBUTING.md`, `SUPPORT.md`, `.github/ISSUE_TEMPLATE.md`,
+> `.github/ISSUE_TEMPLATE/config.yml`, `.github/ISSUE_TEMPLATE/documentation.md`,
+> and `.github/ISSUE_TEMPLATE/feature_request.yml` route usage questions and
+> preview feedback to `SUPPORT.md` and GitHub Issues instead of returning HTTP
+> 404. `scripts/automation/storefront_audit.py` continues to probe
+> `https://ordinality-labs.github.io/ordinality/` and check `has_pages` and
+> `has_discussions` so the storefront drift issue stays open until remediation
+> completes. After running `storefront-sync.yml` (`apply: true`) or
+> `storefront_sync.py --apply` and confirming HTTP 200 on both endpoints,
+> restore the hosted Pages links in `README.md` and `docs/README.md` and the
+> GitHub Discussions links in those six files.
+
 > **Workflow least-privilege guardrail:** Once GitHub Pages is enabled with
 > GitHub Actions as the build source in repository settings, do **not** add
 > `pages: write` to the `build` job in `.github/workflows/pages.yml`; keep
-> `pages: write` scoped strictly to the `deploy` job. Before calling
-> `actions/configure-pages`, the read-only `build` job runs
-> `scripts/automation/check_pages_enabled.py` (`GET /repos/{owner}/{repo}`) so
-> `push` and `workflow_dispatch` runs fail loudly with a step-summary
-> remediation notice if GitHub Pages is disabled instead of silently skipping
-> deployment with a green check.
+> `pages: write` scoped strictly to the `deploy` job. The read-only `build` job
+> always runs prototype audits, the mdBook build, and local link checks first,
+> then runs `scripts/automation/check_pages_enabled.py`
+> (`GET /repos/{owner}/{repo}`) before `actions/configure-pages`. When GitHub
+> Pages is disabled (`has_pages: false`), `check_pages_enabled.py` writes
+> `pages_enabled=false`, appends remediation instructions to the step summary,
+> and fails closed (exits non-zero) on both `push` and `workflow_dispatch` runs
+> (as well as on GitHub API errors) so a disabled Pages site never reports
+> green.
 
 ```bash
 # Enable GitHub Pages with GitHub Actions as the build source.
@@ -432,9 +458,15 @@ GitHub Actions (`integration_id: 15368`) with
 - `Gitleaks secret scan`
 - `Privacy & hygiene guard`
 
-`.github/workflows/ruleset-drift.yml` remains strictly read-only
-(`contents: read`, `RULESET_AUDIT_TOKEN`, `--verify` only) and never mutates
-live GitHub settings.
+The `ruleset-drift` verification job in `.github/workflows/ruleset-drift.yml`
+remains strictly read-only (`contents: read`, `RULESET_AUDIT_TOKEN`,
+`--verify --json-report` only) and never mutates live GitHub settings. It
+uploads the structured JSON report artifact (`ruleset-drift-audit-result`) for
+a downstream least-privilege `drift-alert` job (`contents: read`,
+`issues: write`) running `scripts/automation/ruleset_drift_issue.py`, which
+creates or updates one deduplicated tracking issue with the live findings and
+remediation steps when drift is detected and automatically closes it once
+`--verify` reports zero findings.
 
 ### Maintainer-gated remediation workflow (`.github/workflows/ruleset-sync.yml`)
 
@@ -474,6 +506,9 @@ Maintainers with a local admin token (`gh auth login` or `GH_TOKEN` with
 locally:
 
 ```bash
+# 0. Offline unit tests for required checks, JSON drift report, and issue alert logic.
+python3 -m unittest scripts/automation/test_required_checks.py
+
 # 1. Read-only drift check (exits non-zero if live ruleset differs from contract).
 python3 scripts/automation/ruleset_sync.py --verify
 

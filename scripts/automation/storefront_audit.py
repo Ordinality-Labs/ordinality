@@ -29,7 +29,6 @@ import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -41,9 +40,11 @@ from typing import Any
 
 try:
     from scripts.automation import site_audit, storefront_workflow_runs
+    from scripts.automation.github_token import resolve_github_token
 except ModuleNotFoundError:
     import site_audit  # type: ignore[no-redef]
     import storefront_workflow_runs  # type: ignore[no-redef]
+    from github_token import resolve_github_token  # type: ignore[no-redef]
 
 DEFAULT_REPO = "Ordinality-Labs/ordinality"
 DEFAULT_API_URL = "https://api.github.com"
@@ -148,37 +149,15 @@ def resolve_token(
     allow_anonymous: bool = False,
 ) -> str | None:
     """Resolve a read-only GitHub API token from environment or gh CLI."""
-    if token_env:
-        token = os.environ.get(token_env, "").strip()
-        if not token:
-            raise StorefrontAuditError(
-                f"Required environment variable {token_env} is not set or empty."
-            )
-        return token
-
-    for env_name in ("STOREFRONT_AUDIT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"):
-        token = os.environ.get(env_name, "").strip()
-        if token:
-            return token
-
-    try:
-        output = subprocess.check_output(
-            ["gh", "auth", "token"],
-            stderr=subprocess.DEVNULL,
-            timeout=10,
-        )
-        token = output.decode("utf-8", errors="replace").strip()
-        if token:
-            return token
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-    if allow_anonymous:
-        return None
-
-    raise StorefrontAuditError(
-        "No GitHub API token found. Set STOREFRONT_AUDIT_TOKEN, GH_TOKEN, or "
-        "GITHUB_TOKEN (or pass --allow-anonymous for unauthenticated read-only checks)."
+    return resolve_github_token(
+        token_env,
+        fallback_envs=("STOREFRONT_AUDIT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"),
+        allow_anonymous=allow_anonymous,
+        error_cls=StorefrontAuditError,
+        missing_token_message=(
+            "No GitHub API token found. Set STOREFRONT_AUDIT_TOKEN, GH_TOKEN, or "
+            "GITHUB_TOKEN (or pass --allow-anonymous for unauthenticated read-only checks)."
+        ),
     )
 
 
@@ -309,6 +288,12 @@ def extract_readme_walkthrough_url(readme_path: Path = DEFAULT_README_PATH) -> s
     text = readme_path.read_text(encoding="utf-8")
     match = README_WALKTHROUGH_URL_RE.search(text)
     return match.group(1).strip() if match else None
+
+
+def has_offline_walkthrough_fallback(readme_path: Path = DEFAULT_README_PATH) -> bool:
+    """Return True when README.md references the offline prototype fallback."""
+    text = readme_path.read_text(encoding="utf-8") if readme_path.is_file() else ""
+    return "docs/prototypes/index.html" in text
 
 
 def extract_contact_email_domains(
@@ -504,25 +489,21 @@ def find_repo_settings_drift(
 
     if walkthrough_url is None:
         resolved_walkthrough_url = extract_readme_walkthrough_url(readme_path)
+        if not resolved_walkthrough_url and has_offline_walkthrough_fallback(readme_path):
+            resolved_walkthrough_url = DEFAULT_WALKTHROUGH_URL
     else:
         resolved_walkthrough_url = walkthrough_url.strip()
 
     if not resolved_walkthrough_url:
-        drift.append(
-            f"walkthrough_url: hosted walkthrough URL not found in {readme_path.name}"
-        )
+        drift.append(f"walkthrough_url: hosted walkthrough URL not found in {readme_path.name}")
     else:
         ok, detail = resolved_walkthrough_checker(resolved_walkthrough_url)
         if not ok:
-            drift.append(
-                f"walkthrough_url: {resolved_walkthrough_url!r} is unreachable ({detail})"
-            )
+            drift.append(f"walkthrough_url: {resolved_walkthrough_url!r} is unreachable ({detail})")
 
     has_discussions = repo_data.get("has_discussions")
     if has_discussions is not True:
-        drift.append(
-            f"has_discussions: expected True, got {has_discussions!r}"
-        )
+        drift.append(f"has_discussions: expected True, got {has_discussions!r}")
 
     delete_on_merge = repo_data.get("delete_branch_on_merge")
     if delete_on_merge is not True:
@@ -531,9 +512,7 @@ def find_repo_settings_drift(
             if delete_on_merge is None
             else ""
         )
-        drift.append(
-            f"delete_branch_on_merge: expected True, got {delete_on_merge!r}{hint}"
-        )
+        drift.append(f"delete_branch_on_merge: expected True, got {delete_on_merge!r}{hint}")
 
     return drift
 
@@ -902,7 +881,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     drift.extend(find_contact_email_mx_drift())
-    drift.extend(site_audit.find_site_drift())
+    drift.extend(site_audit.find_site_drift(check_live=True))
 
     branch_summary_path: Path | None = None
     if args.branch_report_dir is not None and (

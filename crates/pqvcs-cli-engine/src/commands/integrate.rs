@@ -294,10 +294,9 @@ pub fn format_dry_run_conflicts(
 /// In a content-addressed DAG, if every root equals `target`, `target` can have
 /// no reachable strict descendants, allowing single-target rewrites to skip
 /// full-history traversal in O(1).
+#[cfg(test)]
 fn all_view_roots_equal(view: &View, target: &ObjectId) -> bool {
-    view.all_working_copies().all(|(_, rev)| rev == target)
-        && view.branches().iter().all(|(_, rev)| rev == target)
-        && view.tags().iter().all(|(_, rev)| rev == target)
+    pqvcs_cli_core::commit_graph::all_view_roots_equal(view, target)
 }
 
 /// Builds a deterministic parent -> sorted-children map for all revisions
@@ -347,23 +346,8 @@ pub fn reachable_children_cached(
     Ok(children)
 }
 
-/// Returns all strict descendants of a single `target` revision reachable from
-/// `view`, populating `cache` with any decoded [`Change`] objects.
-///
-/// Uses an O(1) fast path without scanning history when every root in `view`
-/// equals `target`.
-pub fn descendants_of_target_cached(
-    store: &dyn ObjectStore,
-    view: &View,
-    target: &ObjectId,
-    cache: &mut HashMap<ObjectId, Change>,
-) -> Result<HashSet<ObjectId>, CliError> {
-    if all_view_roots_equal(view, target) {
-        return Ok(HashSet::new());
-    }
-    let children = reachable_children_cached(store, view, cache)?;
-    Ok(descendants_of([target.clone()], &children))
-}
+mod descendants;
+pub use self::descendants::{descendants_of_target_cached, descendants_of_target_in_repo_cached};
 
 /// Returns all strict descendants of `seeds` within `children`.
 pub fn descendants_of(
@@ -666,7 +650,7 @@ fn merge_base_tree_depth(
         let sub_base =
             merge_base_tree_depth(cache, hash_alg, &acc_rev, next_lca, depth.saturating_add(1))?;
         let next_tree = load_change(cache.store(), next_lca)?.tree;
-        let merged = tree_merge::merge_trees_with_cache(
+        let merged = tree_merge::merge_trees_deterministic(
             cache,
             hash_alg,
             &sub_base,
@@ -709,7 +693,7 @@ pub fn parents_tree(
             for next in rest {
                 let base = merge_base_tree(cache, hash_alg, &prev_rev, next)?;
                 let next_tree = load_change(cache.store(), next)?.tree;
-                let merged = tree_merge::merge_trees_with_cache(
+                let merged = tree_merge::merge_trees_deterministic(
                     cache, hash_alg, &base, &acc_tree, &next_tree, origin,
                 )?;
                 acc_tree = merged.tree;
@@ -774,20 +758,6 @@ pub fn select_before_tree(
             Ok(load_change(store, parent_id)?.tree)
         }
     }
-}
-
-/// Replays `old_change` onto `new_parents` with conflict preservation.
-pub fn replay_revision(
-    cache: &mut TreeCache<'_>,
-    hash_alg: HashAlgorithm,
-    old_id: &ObjectId,
-    old_change: &Change,
-    new_parents: Vec<ObjectId>,
-    now: u64,
-) -> Result<(ObjectId, Vec<Vec<u8>>), CliError> {
-    let (new_id, conflicts, _) =
-        replay_revision_with_cache(cache, hash_alg, old_id, old_change, new_parents, now, None)?;
-    Ok((new_id, conflicts))
 }
 
 /// Replays `old_change` onto `new_parents` with conflict preservation and an

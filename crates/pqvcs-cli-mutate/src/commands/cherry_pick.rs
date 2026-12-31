@@ -30,6 +30,7 @@ use crate::term::Style;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Stable schema tag for `ord cherry-pick --json` payloads.
 pub(crate) const CHERRY_PICK_JSON_SCHEMA: &str = "pqvcs/cherry-pick/v1";
@@ -49,6 +50,9 @@ pub struct CherryPickArgs {
     /// Show what cherry-pick would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
+    /// Disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/`.
+    #[arg(long = "no-reuse-resolutions")]
+    pub no_reuse_resolutions: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +118,7 @@ struct CherryPickPlan {
     created: Vec<ObjectId>,
     summary_entries: Vec<CherryPickSummaryEntry>,
     conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
+    auto_resolved_paths: Vec<Vec<u8>>,
 }
 
 /// Replays one or more revisions linearly onto the active branch (or directly
@@ -208,6 +213,11 @@ pub fn cherry_pick(args: &CherryPickArgs, ctx: &RunContext) -> Result<(), CliErr
                         });
                     }
                 });
+                obj.field_array("auto_resolved", |arr| {
+                    for p in &plan.auto_resolved_paths {
+                        arr.str(&String::from_utf8_lossy(p));
+                    }
+                });
             });
         });
         return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
@@ -224,6 +234,11 @@ pub fn cherry_pick(args: &CherryPickArgs, ctx: &RunContext) -> Result<(), CliErr
         out.push_str(&entry.render(style));
         out.push('\n');
     }
+    out.push_str(&super::rebase::format_auto_resolved_summary(
+        &plan.auto_resolved_paths,
+        false,
+        style,
+    ));
     if !plan.conflicted_revs.is_empty() {
         out.push_str(&format_conflict_summary(
             &plan.conflicted_revs,
@@ -273,6 +288,11 @@ fn cherry_pick_dry_run(args: &CherryPickArgs, ctx: &RunContext) -> Result<(), Cl
                             });
                         }
                     });
+                    obj.field_array("auto_resolved", |arr| {
+                        for p in &plan.auto_resolved_paths {
+                            arr.str(&String::from_utf8_lossy(p));
+                        }
+                    });
                     write_wc_diff_fields(obj, &wc_diff);
                 });
             });
@@ -285,6 +305,11 @@ fn cherry_pick_dry_run(args: &CherryPickArgs, ctx: &RunContext) -> Result<(), Cl
             out.push_str(&entry.render(style));
             out.push('\n');
         }
+        out.push_str(&super::rebase::format_auto_resolved_summary(
+            &plan.auto_resolved_paths,
+            true,
+            style,
+        ));
         out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs, style));
         out.push_str(&render_wc_diff(
             state.overlay,
@@ -325,6 +350,7 @@ fn compute_cherry_pick(
 
     let now = SystemClock.now();
 
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), args.no_reuse_resolutions);
     if args.no_commit {
         ensure_no_existing_conflicts(
             &mut cache,
@@ -337,6 +363,7 @@ fn compute_cherry_pick(
         let mut current_tree = wc_change.tree.clone();
         let mut summary_entries = Vec::with_capacity(targets.len());
         let mut all_conflicts: Vec<Vec<u8>> = Vec::new();
+        let mut auto_resolved_paths: Vec<Vec<u8>> = Vec::new();
 
         for rev_id in &targets {
             let old_change = load_change(store, rev_id)?;
@@ -350,16 +377,18 @@ fn compute_cherry_pick(
             if old_parent_tree == current_tree {
                 current_tree = old_change.tree.clone();
             } else {
-                let merged = tree_merge::merge_trees_with_cache(
+                let merged = tree_merge::merge_trees_with_resolution_cache(
                     &mut cache,
                     hash_alg,
                     &old_parent_tree,
                     &current_tree,
                     &old_change.tree,
                     ConflictOrigin::Rebase,
+                    res_cache.as_ref(),
                 )?;
                 current_tree = merged.tree;
                 all_conflicts.extend(merged.conflicts);
+                auto_resolved_paths.extend(merged.auto_resolved);
             }
             summary_entries.push(CherryPickSummaryEntry::AppliedToWorkingCopy {
                 dry_run,
@@ -369,6 +398,8 @@ fn compute_cherry_pick(
 
         all_conflicts.sort();
         all_conflicts.dedup();
+        auto_resolved_paths.sort();
+        auto_resolved_paths.dedup();
 
         let updated_wc = Change {
             id: wc_change.id,
@@ -401,6 +432,7 @@ fn compute_cherry_pick(
             created: vec![updated_wc_id],
             summary_entries,
             conflicted_revs,
+            auto_resolved_paths,
         });
     }
 
@@ -420,6 +452,7 @@ fn compute_cherry_pick(
     let mut created: Vec<ObjectId> = Vec::with_capacity(targets.len().saturating_add(1));
     let mut summary_entries: Vec<CherryPickSummaryEntry> = Vec::with_capacity(targets.len());
     let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
+    let mut auto_resolved_paths: Vec<Vec<u8>> = Vec::new();
 
     for rev_id in &targets {
         let old_change = load_change(store, rev_id)?;
@@ -433,14 +466,16 @@ fn compute_cherry_pick(
         let (new_tree, conflicts) = if old_parent_tree == current_base_tree {
             (old_change.tree.clone(), Vec::new())
         } else {
-            let merged = tree_merge::merge_trees_with_cache(
+            let merged = tree_merge::merge_trees_with_resolution_cache(
                 &mut cache,
                 hash_alg,
                 &old_parent_tree,
                 &current_base_tree,
                 &old_change.tree,
                 ConflictOrigin::Rebase,
+                res_cache.as_ref(),
             )?;
+            auto_resolved_paths.extend(merged.auto_resolved);
             (merged.tree, merged.conflicts)
         };
 
@@ -498,6 +533,8 @@ fn compute_cherry_pick(
         cache.persist_local_stats(repo);
     }
 
+    auto_resolved_paths.sort();
+    auto_resolved_paths.dedup();
     Ok(CherryPickPlan {
         old_wc_tree: wc_change.tree,
         new_wc_tree: current_base_tree,
@@ -508,6 +545,7 @@ fn compute_cherry_pick(
         created,
         summary_entries,
         conflicted_revs,
+        auto_resolved_paths,
     })
 }
 

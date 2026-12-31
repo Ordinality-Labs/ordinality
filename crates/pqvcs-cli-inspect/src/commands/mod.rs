@@ -4,6 +4,7 @@ pub mod bisect;
 pub(crate) mod bridge_config;
 pub mod bugreport;
 pub mod config;
+pub mod context;
 pub mod diff;
 pub mod doctor;
 pub mod evolog;
@@ -17,6 +18,7 @@ pub(crate) mod log_export_html;
 pub mod op;
 pub(crate) mod op_restore;
 pub mod orphan;
+pub(crate) mod promisor_hydrate;
 pub mod provenance;
 pub(crate) mod provenance_output;
 pub(crate) mod provenance_trust;
@@ -36,10 +38,11 @@ pub mod who;
 
 pub(crate) use crate::tree_path;
 pub(crate) use pqvcs_cli_engine::commands::{
-    agent_scope as agent, difftool, dry_run, editor, file_diff, file_search, finish_with_context,
-    integrate, log_graph, mergetool, open_index_read_only, open_index_read_only_uncached,
-    open_index_write, prepare, prepare_for_recovery, prepare_for_status, save_helpers as save,
-    shelve_store, undo_helpers as undo, BridgeContext, RunContext,
+    agent_scope as agent, close_dead_runs_via_hook, difftool, dry_run, editor, file_diff,
+    file_search, finish_with_context, integrate, log_graph, mergetool, open_index_read_only,
+    open_index_read_only_uncached, open_index_write, prepare, prepare_for_recovery,
+    prepare_for_status, save_helpers as save, shelve_store, undo_helpers as undo, BridgeContext,
+    RunContext,
 };
 
 /// Whether read-only stale-Git checks should run for `ctx`.

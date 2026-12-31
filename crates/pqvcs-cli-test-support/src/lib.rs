@@ -27,7 +27,7 @@ mod test_dir;
 
 pub use parallel::{panic_text, run_parallel, run_property_shard, workers, workers_from};
 pub use rng::Rng;
-pub use test_dir::TestDir;
+pub use test_dir::{write_backdated, TestDir};
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};

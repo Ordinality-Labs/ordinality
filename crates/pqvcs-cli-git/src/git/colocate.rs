@@ -419,27 +419,32 @@ fn open_exclude_file(dot_git: &Path, exclude_path: &Path) -> Result<File, CliErr
     use std::fs::OpenOptions;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 
+    use pqvcs_cli_core::git_dirs::{check_windows_handle_owner, validate_owned_windows_dir};
+
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    const READ_CONTROL: u32 = 0x0002_0000;
+    const FILE_GENERIC_READ: u32 = 0x0012_0089;
+    const FILE_APPEND_DATA: u32 = 0x0000_0004;
+
+    validate_owned_windows_dir(dot_git)?;
 
     let info = dot_git.join("info");
-    match fs::symlink_metadata(&info) {
-        Ok(meta) => {
-            if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                return Err(CliError::io(
-                    &info,
-                    io::Error::new(io::ErrorKind::InvalidData, "expected a directory"),
-                ));
+    match validate_owned_windows_dir(&info) {
+        Ok(()) => {}
+        Err(CliError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+            match fs::create_dir(&info) {
+                Ok(()) => {}
+                Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(source) => return Err(CliError::io(info.as_path(), source)),
             }
+            validate_owned_windows_dir(&info)?;
         }
-        Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(&info).map_err(|source| CliError::io(info.as_path(), source))?;
-        }
-        Err(source) => return Err(CliError::io(info.as_path(), source)),
+        Err(err) => return Err(err),
     }
+
     let file = OpenOptions::new()
-        .read(true)
-        .append(true)
+        .access_mode(READ_CONTROL | FILE_GENERIC_READ | FILE_APPEND_DATA)
         .create(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(exclude_path)
@@ -453,6 +458,7 @@ fn open_exclude_file(dot_git: &Path, exclude_path: &Path) -> Result<File, CliErr
             io::Error::new(io::ErrorKind::InvalidData, "expected a regular file"),
         ));
     }
+    check_windows_handle_owner(exclude_path, &file)?;
     Ok(file)
 }
 

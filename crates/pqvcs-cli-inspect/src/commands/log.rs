@@ -37,7 +37,7 @@ use pqvcs_kernel::{store::ObjectStore, KernelError};
 use pqvcs_kernel_store::FsStore;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
 
-use super::diff::PatchRenderMode;
+use super::diff::{DiffWhitespaceArgs, PatchRenderMode, WhitespaceOptions};
 #[cfg(test)]
 use super::log_graph::GraphStyle;
 use super::log_graph::{self, GraphNode, RenderOptions};
@@ -45,12 +45,12 @@ use super::sig_verify::{render_trust_and_sig_suffix, OpSigVerifier};
 use super::tree_path;
 use super::RunContext;
 use crate::diff_search::DiffFilter;
-use crate::display::{escape, utf8_or_escape};
+use crate::display::escape;
 use crate::error::CliError;
 use crate::ops::{IndexedOp, OpIndex};
 use crate::prefs::{LogTemplate, PrefKey};
 use crate::repo::{LockMode, Repo};
-use crate::revset::{self, DateBound, RevsetContext};
+use crate::revset::{self, DateBound};
 use crate::term::{
     format_timestamp, format_utc_time, shortest_unique_prefixes, Presentation, Style,
     MIN_UNIQUE_PREFIX,
@@ -61,24 +61,26 @@ use crate::wc::tree::TreeCache;
 mod follow;
 mod format;
 mod git_lookup;
+mod line_range;
 mod stream;
 mod template;
 
-use follow::{
-    follow_rename_details_map, follow_revision_file_details, follow_revision_patch_lines,
-    matches_paths, revision_file_details, FollowRevInfo,
+use follow::{follow_rename_details_map, matches_paths, revision_file_details, FollowRevInfo};
+use line_range::{
+    parse_line_range_spec, validate_line_range_args, LineRangeRevInfo, LineRangeSpec,
 };
 use template::LOG_AFTER_HELP;
 
-pub(crate) use format::read_workload;
 pub(super) use format::{
-    classify_node, collect_conflicts, empty_format_output, render_export_format,
-    render_git_operation, resolve_render_options, ExportInput, GitOperationInfo,
+    classify_node, collect_conflicts, collect_evolog_html_files, empty_format_output,
+    render_export_format, render_git_operation, resolve_render_options, ExportInput,
+    GitOperationInfo,
 };
 use format::{
     collect_html_export_files, collect_log_ref_maps, normalize_op_type, render_local_operation,
-    revision_patch_lines, ChangeStatus, LogRefMaps, ObservedIdentity,
+    ChangeStatus, LogRefMaps, ObservedIdentity,
 };
+pub(crate) use format::{read_delegation, read_workload};
 pub use format::{GraphStyleArg, LogFormat};
 
 pub(crate) use crate::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
@@ -93,7 +95,10 @@ pub struct LogArgs {
     #[arg(short = 'n')]
     pub count: Option<u64>,
     /// List Operations instead of Revisions.
-    #[arg(long)]
+    #[arg(
+        long,
+        conflicts_with_all = ["ignore_all_space", "ignore_space_change", "ignore_blank_lines"]
+    )]
     pub ops: bool,
     /// Revision or revset expression to list (defaults to `@`).
     #[arg(
@@ -163,6 +168,12 @@ pub struct LogArgs {
     /// Show unified diff patches for each listed revision.
     #[arg(short = 'p', long = "patch", conflicts_with = "ops")]
     pub patch: bool,
+    /// Suppress diff patch output (useful with `-L`).
+    #[arg(short = 's', long = "no-patch", conflicts_with_all = ["ops", "patch"])]
+    pub no_patch: bool,
+    /// Trace the evolution of a line range (`START,END:FILE`, `START,+COUNT:FILE`) or function (`:FUNC:FILE`).
+    #[arg(short = 'L', value_name = "RANGE:FILE", conflicts_with = "ops")]
+    pub line_ranges: Vec<String>,
     /// Reverse output order (oldest first).
     #[arg(long)]
     pub reverse: bool,
@@ -183,6 +194,9 @@ pub struct LogArgs {
     /// Cryptographically verify each revision's creator operation signature and agent delegation chain.
     #[arg(long = "show-signature", conflicts_with = "ops")]
     pub show_signature: bool,
+    /// Whitespace-ignoring diff flags.
+    #[command(flatten)]
+    pub(crate) whitespace: DiffWhitespaceArgs,
     /// Show only revisions where at least one of these paths changed.
     #[arg(value_name = "PATH", conflicts_with = "ops")]
     pub paths: Vec<PathBuf>,
@@ -198,6 +212,12 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             "--json cannot be combined with non-text --format".to_owned(),
         ));
     }
+    if args.ops && args.whitespace.is_active() {
+        return Err(CliError::InvalidUsage(
+            "whitespace-ignore flags cannot be combined with --ops".to_owned(),
+        ));
+    }
+    validate_line_range_args(args)?;
     if args.follow {
         if args.ops {
             return Err(CliError::InvalidUsage(
@@ -212,6 +232,11 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
     let repo = ctx.open_repo(LockMode::Read)?;
+    let line_ranges: Vec<LineRangeSpec> = args
+        .line_ranges
+        .iter()
+        .map(|raw| parse_line_range_spec(raw, &repo, ctx.work_dir()))
+        .collect::<Result<_, _>>()?;
     let paths: Vec<Vec<Vec<u8>>> = args
         .paths
         .iter()
@@ -312,13 +337,16 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         stat: args.stat,
         name_status: args.name_status,
         patch: args.patch,
+        no_patch: args.no_patch,
         patch_mode,
+        whitespace: args.whitespace.into_options(),
         reverse: args.reverse,
         follow: args.follow,
         find_renames: args.find_renames,
         show_signature: args.show_signature,
         json: ctx.is_json(),
         paths: &paths,
+        line_ranges: &line_ranges,
     };
     let mut writer: pqvcs_cli_runtime::term::PagedWriter = ctx.paged_writer();
     listing.stream_revisions(&query, &mut |chunk| writer.write_chunk(chunk))?;
@@ -342,13 +370,16 @@ struct RevisionQuery<'a> {
     stat: bool,
     name_status: bool,
     patch: bool,
+    no_patch: bool,
     patch_mode: PatchRenderMode,
+    whitespace: WhitespaceOptions,
     reverse: bool,
     follow: bool,
     find_renames: Option<u8>,
     show_signature: bool,
     json: bool,
     paths: &'a [Vec<Vec<u8>>],
+    line_ranges: &'a [LineRangeSpec],
 }
 
 pub(super) struct OpsQuery<'a> {
@@ -430,8 +461,8 @@ pub(crate) fn print_paged(text: &str, ctx: &RunContext) -> Result<(), CliError> 
     ctx.print_paged(text)
 }
 
-struct OperationDetails {
-    delegation: Option<Vec<u8>>,
+pub(crate) struct OperationDetails {
+    pub(crate) delegation: Option<Vec<u8>>,
     outputs: Vec<ObjectId>,
 }
 
@@ -444,11 +475,11 @@ enum MappingReaderState {
 /// A repository opened for listing: the replayed Operation_Log, plus lazily
 /// loaded per-operation details (Delegation and outputs) fetched on demand.
 pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
-    repo: &'a Repo,
+    pub(crate) repo: &'a Repo,
     pub(crate) store: &'a S,
     pub(crate) idx: &'a OpIndex,
     /// This computer's Device_Key, when it has one.
-    you: Option<KeyId>,
+    pub(crate) you: Option<KeyId>,
     /// Merged user-global and repo-local signer labels and trust state.
     trust: TrustStore,
     /// Lazy per-operation cryptographic verifier used when `--show-signature` is enabled.
@@ -549,26 +580,26 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
     /// Loads and caches the Delegation Entry_ID and outputs for the operation
     /// at `position` on demand.
-    fn operation_details(&mut self, position: usize) -> Result<&OperationDetails, CliError> {
-        if !self.details.contains_key(&position) {
+    pub(crate) fn operation_details(&mut self, pos: usize) -> Result<&OperationDetails, CliError> {
+        if !self.details.contains_key(&pos) {
             let corrupt = || KernelError::Corrupt {
-                index: u64::try_from(position).unwrap_or(u64::MAX),
+                index: u64::try_from(pos).unwrap_or(u64::MAX),
             };
-            let record = self.idx.operation(position).map_err(|err| match err {
+            let record = self.idx.operation(pos).map_err(|err| match err {
                 KernelError::Io(source) => CliError::Kernel(KernelError::Io(source)),
                 _ => corrupt().into(),
             })?;
             self.details.insert(
-                position,
+                pos,
                 OperationDetails {
                     delegation: record.delegation,
                     outputs: record.outputs,
                 },
             );
         }
-        self.details.get(&position).ok_or_else(|| {
+        self.details.get(&pos).ok_or_else(|| {
             KernelError::Corrupt {
-                index: u64::try_from(position).unwrap_or(u64::MAX),
+                index: u64::try_from(pos).unwrap_or(u64::MAX),
             }
             .into()
         })
@@ -604,6 +635,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
     /// Formats `ordered` revisions either as flat `--no-graph` rows or as an
     /// ASCII DAG graph.
+    #[allow(clippy::too_many_arguments)]
     fn render_revisions(
         &mut self,
         ordered: &[ObjectId],
@@ -612,6 +644,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         view: Option<&View>,
         query: &RevisionQuery<'_>,
         follow_info: Option<&HashMap<ObjectId, FollowRevInfo>>,
+        line_range_info: Option<&HashMap<ObjectId, LineRangeRevInfo>>,
     ) -> Result<String, CliError> {
         if query.json {
             return self.render_revisions_json(
@@ -621,14 +654,15 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 view,
                 query,
                 follow_info,
+                line_range_info,
             );
         }
 
-        let want_details = query.stat || query.name_status || query.patch;
+        let want_line_range_patch = line_range_info.is_some() && !query.no_patch;
+        let want_details = query.stat || query.name_status || query.patch || want_line_range_patch;
         let mut tree_cache = TreeCache::new(self.store);
         let style = self.presentation.style();
         let mut details_map = follow_rename_details_map(ordered, follow_info, query, style);
-        let folding = self.repo.config().name_folding();
         if want_details && query.format == LogFormat::Text {
             let patch_filters: Vec<Vec<u8>> =
                 query.paths.iter().map(|comps| comps.join(&b'/')).collect();
@@ -636,60 +670,16 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 let Some(change) = changes.get(id).cloned() else {
                     continue;
                 };
-                let rev_follow = follow_info.and_then(|map| map.get(id));
-                let mut details = if query.stat || query.name_status {
-                    if let Some(info) = rev_follow {
-                        follow_revision_file_details(
-                            self.store,
-                            &change,
-                            changes,
-                            &mut tree_cache,
-                            info,
-                            folding,
-                            query.name_status,
-                            query.stat,
-                            style,
-                        )?
-                    } else {
-                        revision_file_details(
-                            self.repo,
-                            &change,
-                            changes,
-                            &mut tree_cache,
-                            query.name_status,
-                            query.stat,
-                            style,
-                        )?
-                    }
-                } else {
-                    Vec::new()
-                };
-                if query.patch {
-                    let patch_lines = if let Some(info) = rev_follow {
-                        follow_revision_patch_lines(
-                            self.store,
-                            &change,
-                            changes,
-                            &mut tree_cache,
-                            info,
-                            folding,
-                            style,
-                            query.patch_mode,
-                        )?
-                    } else {
-                        revision_patch_lines(
-                            self.repo,
-                            self.store,
-                            &change,
-                            changes,
-                            &patch_filters,
-                            query.find_renames,
-                            style,
-                            query.patch_mode,
-                        )?
-                    };
-                    details.extend(patch_lines);
-                }
+                let details = self.collect_revision_details(
+                    &change,
+                    changes,
+                    &mut tree_cache,
+                    follow_info.and_then(|map| map.get(id)),
+                    line_range_info.and_then(|map| map.get(id)),
+                    &patch_filters,
+                    query,
+                    style,
+                )?;
                 details_map.insert(id.clone(), details);
             }
         }
@@ -721,7 +711,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             view,
             !query.no_graph || query.format != LogFormat::Text,
         )?;
-
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
         if query.format != LogFormat::Text {
             let files_by_rev = collect_html_export_files(
@@ -734,6 +723,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             )?;
             let input = ExportInput {
                 format: query.format,
+                mode: super::log_export::ExportMode::Log,
                 ordered,
                 displayed_set: &displayed_set,
                 effective_parents,
@@ -747,7 +737,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             };
             return Ok(render_export_format(&input, self));
         }
-
         let maps = (&branch_map, &tag_map, &conflict_by_rev, working_copy);
         let tpl_state = query
             .template
@@ -887,42 +876,16 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// Matching Operations, newest first (or oldest first with `--reverse`),
     /// at most `query.limit`.
     pub(super) fn operations(&mut self, query: &OpsQuery<'_>) -> Result<String, CliError> {
-        let want_op_type = query.op_type.map(normalize_op_type);
-        let author_needle = query.author.map(str::to_lowercase);
+        let positions = self.matching_op_positions(query);
         let mut tree_cache = TreeCache::new(self.repo.store());
-        let mut matched = Vec::new();
-        for op in self.idx.ops().iter().rev() {
-            if matched.len() >= query.limit {
-                break;
-            }
+        let mut matched = Vec::with_capacity(positions.len());
+        for pos in positions {
+            let Some(op) = self.idx.ops().get(pos) else {
+                continue;
+            };
             let op_type_label = type_name(op.op_type);
-            if let Some(ref want) = want_op_type
-                && normalize_op_type(&op_type_label) != *want
-            {
-                continue;
-            }
             let time = self.time(op);
-            if let Some(since) = query.since_ms
-                && time < since
-            {
-                continue;
-            }
-            if let Some(until) = query.until_ms
-                && time > until
-            {
-                continue;
-            }
             let signer = self.signer(op);
-            if let Some(ref needle) = author_needle {
-                let signer_matches = signer.to_lowercase().contains(needle);
-                let run_matches = op
-                    .run
-                    .as_ref()
-                    .is_some_and(|run| hex::encode(run).contains(needle));
-                if !signer_matches && !run_matches {
-                    continue;
-                }
-            }
             let detail = if matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
                 self.git_operation_info(op)?
                     .map_or_else(String::new, |info| {
@@ -946,9 +909,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             };
             let op_hex = hex::encode(op.op_id.digest());
             matched.push((op_hex, time, op_type_label, signer, detail, op.undone));
-        }
-        if query.reverse {
-            matched.reverse();
         }
         let op_unique =
             shortest_unique_prefixes(matched.iter().map(|m| m.0.as_str()), MIN_UNIQUE_PREFIX);
@@ -1167,43 +1127,11 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     }
 }
 
-impl<S: ObjectStore> RevsetContext for Listing<'_, S> {
-    fn author_fields(&mut self, id: &ObjectId) -> Result<Vec<String>, CliError> {
-        let signer = self.revision_signer(id);
-        let mut fields = vec![signer];
-        if let Some(identity) = self.observed_identity(id)? {
-            fields.push(utf8_or_escape(&identity.author).into_owned());
-        }
-        Ok(fields)
-    }
-
-    fn is_mine(&mut self, id: &ObjectId) -> Result<bool, CliError> {
-        let Some(op) = self.idx.creator(id) else {
-            return Ok(false);
-        };
-        Ok(op.run.is_none() && self.you.as_ref() == Some(&op.signer))
-    }
-
-    fn agent_fields(&mut self, id: &ObjectId) -> Result<Option<Vec<String>>, CliError> {
-        let Some(op) = self.idx.creator(id) else {
-            return Ok(None);
-        };
-        let Some(run) = op.run.clone() else {
-            return Ok(None);
-        };
-        let mut fields = vec![hex::encode(&run), self.signer(op)];
-        if let Some(workload) = self.workload(op, &run) {
-            fields.push(utf8_or_escape(&workload).into_owned());
-        }
-        Ok(Some(fields))
-    }
-}
-
 fn empty_revisions_output(query: &RevisionQuery<'_>) -> String {
     if query.json {
         json_output::empty_revisions_json()
     } else {
-        empty_format_output(query.format)
+        empty_format_output(query.format, super::log_export::ExportMode::Log)
     }
 }
 

@@ -1,6 +1,8 @@
 //! Tests for remote sync (`git fetch`, `pull`, `git push`, `git sync`) and
 //! pull request (`ord pr`) workflows in `ord-tui`.
 
+#![cfg(unix)]
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -17,6 +19,10 @@ use ord_tui::ui;
 
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn ctrl_key(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
 }
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -408,6 +414,182 @@ esac
     let screen = render_at(&app, 100, 24);
     assert!(screen.contains("forge_auth_required"));
     assert!(screen.contains("gh auth login"));
+
+    app.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn git_menu_routes_to_canonical_remote_workflows_and_cancels_on_esc_and_ctrl_x() {
+    let dir = temp_dir("git-menu-parity");
+    let log_file = dir.join("calls.log");
+    let script = write_fake_ord_script(&dir, &full_mock_ord_body(&log_file));
+    let client = OrdClient::new(script, dir.clone(), "5s".to_owned());
+    let mut app = App::new(client, None);
+    assert!(app.wait_for_idle(Duration::from_secs(5)));
+
+    // `y` -> Fetch (index 1) runs `ord git fetch --prune` via canonical handler.
+    app.handle_key(key(KeyCode::Char('y')));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.wait_for_idle(Duration::from_secs(5)));
+    assert!(app
+        .banner
+        .as_ref()
+        .is_some_and(|b| !b.is_error && b.message.contains("fetched origin")));
+    let log_after_fetch = fs::read_to_string(&log_file).unwrap_or_default();
+    assert!(
+        log_after_fetch.contains("git fetch --prune"),
+        "expected `y` -> Fetch to pass `--prune`, got:\n{log_after_fetch}"
+    );
+
+    // `y` -> Pull (index 2) opens canonical PullMode picker (same as `p`).
+    app.handle_key(key(KeyCode::Char('y')));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::Picker(ref p)) if p.action == PickerAction::PullMode
+    ));
+    app.handle_key(key(KeyCode::Esc));
+
+    // `y` -> Push (index 3) opens canonical PushMode picker (same as `P`).
+    app.handle_key(key(KeyCode::Char('y')));
+    for _ in 0..3 {
+        app.handle_key(key(KeyCode::Down));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::Picker(ref p)) if p.action == PickerAction::PushMode
+    ));
+    app.handle_key(key(KeyCode::Esc));
+
+    // `y` -> Sync (index 0) runs canonical `ord git sync`.
+    app.handle_key(key(KeyCode::Char('y')));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.wait_for_idle(Duration::from_secs(5)));
+    assert!(app
+        .banner
+        .as_ref()
+        .is_some_and(|b| !b.is_error && b.message.contains("git sync complete")));
+
+    app.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+
+    // Verify Ctrl+x cancels `F` (direct shortcut) and Esc cancels `y`-menu fetch.
+    let cancel_dir = temp_dir("git-menu-cancel");
+    let cancel_script = write_fake_ord_script(
+        &cancel_dir,
+        r#"
+case "$*" in
+  *" status"*)
+    echo '{"schema":"ordinality.cli.v1","command":"status","ok":true,"data":{"working_copy":"aaaa","working_copy_prefix":"aaaa","change_id":"cccc","change_prefix":"cccc","branches":["main"],"changes":[],"warnings":[]}}'
+    ;;
+  *"git fetch"*|*"git sync"*)
+    sleep 30
+    ;;
+esac
+"#,
+    );
+    let cancel_client = OrdClient::new(cancel_script, cancel_dir.clone(), "5s".to_owned());
+    let mut cancel_app = App::new(cancel_client, None);
+    assert!(cancel_app.wait_for_idle(Duration::from_secs(5)));
+
+    // Start via direct `F`, cancel via `Ctrl+x`.
+    cancel_app.handle_key(key(KeyCode::Char('F')));
+    assert!(cancel_app.has_in_flight_remote());
+    cancel_app.handle_key(ctrl_key('x'));
+    assert!(!cancel_app.has_in_flight_remote());
+    assert!(cancel_app
+        .banner
+        .as_ref()
+        .is_some_and(|b| !b.is_error && b.message.contains("cancelled")));
+
+    // Start via `y` menu -> Sync, cancel via `Esc`.
+    cancel_app.handle_key(key(KeyCode::Char('y')));
+    cancel_app.handle_key(key(KeyCode::Enter));
+    assert!(cancel_app.has_in_flight_remote());
+    cancel_app.handle_key(key(KeyCode::Esc));
+    assert!(!cancel_app.has_in_flight_remote());
+    assert!(cancel_app
+        .banner
+        .as_ref()
+        .is_some_and(|b| !b.is_error && b.message.contains("cancelled")));
+
+    cancel_app.shutdown();
+    let _ = fs::remove_dir_all(&cancel_dir);
+}
+
+#[test]
+fn pull_requests_footer_is_tab_aware_and_fits_80_columns() {
+    let dir = temp_dir("pr-footer");
+    let log_file = dir.join("calls.log");
+    let script = write_fake_ord_script(&dir, &full_mock_ord_body(&log_file));
+    let client = OrdClient::new(script, dir.clone(), "5s".to_owned());
+    let mut app = App::new(client, None);
+    assert!(app.wait_for_idle(Duration::from_secs(5)));
+    app.banner = None;
+
+    // On Tab::PullRequests, footer shows PR meanings for `y` and `M` and never shows
+    // shadowed global `Remote/Git` or `Ops` labels.
+    app.handle_key(key(KeyCode::Char('9')));
+    assert_eq!(app.active_tab, Tab::PullRequests);
+    app.banner = None;
+
+    let wide = render_at(&app, 120, 24);
+    let wide_footer: String = wide.lines().rev().take(3).collect::<Vec<_>>().join("\n");
+    assert!(
+        wide_footer.contains("y:Sync"),
+        "wide PR footer missing y:Sync:\n{wide_footer}"
+    );
+    assert!(
+        wide_footer.contains("M:Ready"),
+        "wide PR footer missing M:Ready:\n{wide_footer}"
+    );
+    assert!(
+        !wide_footer.contains("Remote/Git") && !wide_footer.contains("Ops"),
+        "PR footer must not advertise shadowed global labels:\n{wide_footer}"
+    );
+
+    let narrow = render_at(&app, 80, 24);
+    let narrow_footer: String = narrow.lines().rev().take(3).collect::<Vec<_>>().join("\n");
+    assert!(
+        narrow_footer.contains("y:Sync"),
+        "80-col PR footer missing y:Sync:\n{narrow_footer}"
+    );
+    assert!(
+        narrow_footer.contains("M:Rdy"),
+        "80-col PR footer missing M:Rdy:\n{narrow_footer}"
+    );
+    assert!(
+        narrow_footer.contains("?:Help"),
+        "80-col PR footer truncated ?:Help:\n{narrow_footer}"
+    );
+    assert!(
+        narrow_footer.contains("q:Quit"),
+        "80-col PR footer truncated q:Quit:\n{narrow_footer}"
+    );
+    assert!(
+        !narrow_footer.contains("Remote/Git") && !narrow_footer.contains("Ops"),
+        "80-col PR footer must not advertise shadowed global labels:\n{narrow_footer}"
+    );
+
+    // Status tab at 80 columns also keeps core navigation keys without truncation.
+    app.handle_key(key(KeyCode::Char('1')));
+    app.banner = None;
+    let status_narrow = render_at(&app, 80, 24);
+    let status_footer: String = status_narrow
+        .lines()
+        .rev()
+        .take(3)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        status_footer.contains("?:Help") && status_footer.contains("q:Quit"),
+        "80-col Status footer truncated core keys:\n{status_footer}"
+    );
 
     app.shutdown();
     let _ = fs::remove_dir_all(&dir);

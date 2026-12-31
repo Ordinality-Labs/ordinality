@@ -250,8 +250,8 @@ fn m3_format_doc_matches_git_vectors() {
     let vectors = load_git_vectors();
 
     let total_cases: usize = vectors.values().map(Vec::len).sum();
-    assert_eq!(vectors.len(), 7, "expected 7 Git vector files");
-    assert_eq!(total_cases, 29, "expected 29 Git vector cases");
+    assert_eq!(vectors.len(), 8, "expected 8 Git vector files");
+    assert_eq!(total_cases, 31, "expected 31 Git vector cases");
 
     verify_m3_format_doc(&doc, &vectors).unwrap_or_else(|err| panic!("{err}"));
 }
@@ -306,12 +306,18 @@ fn every_m3_domain_tag_is_documented() {
     let sec2 = section(&doc, "## 2. Domain tags", "## 3. ");
 
     // Explicit M3 domain tags plus any future version under an M3 tag family.
-    let m3_prefixes = ["pqvcs/gitcommit/", "pqvcs/gitsync/", "pqvcs/gitlink/"];
+    let m3_prefixes = [
+        "pqvcs/gitcommit/",
+        "pqvcs/gitsync/",
+        "pqvcs/gitlink/",
+        "pqvcs/gitpromisor/",
+    ];
     let mut m3_tags: BTreeSet<&'static str> = [
         DomainTag::GIT_COMMIT.name(),
         DomainTag::GIT_SYNC.name(),
         DomainTag::GIT_SYNC_V2.name(),
         DomainTag::GIT_LINK.name(),
+        DomainTag::GIT_PROMISOR.name(),
     ]
     .into_iter()
     .collect();

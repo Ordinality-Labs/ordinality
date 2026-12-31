@@ -4,11 +4,11 @@
 # in step. Usage (from anywhere):
 #   scripts/check.sh [--with-debuginfo] [--compile-only] [features]
 #   scripts/check.sh [--with-debuginfo] --worker <nextest args...>
-#   scripts/check.sh --ci-build --archive-file <path> [--test-list-json <path>] [--firewall-graph-json <path>] [--active-units-file <path>] [features]
+#   scripts/check.sh --ci-build --archive-file <path> [--scope-e5 <true|false>] [--test-list-json <path>] [--firewall-graph-json <path>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-static [--scope-linux-rust <true|false>] [--scope-fault <true|false>] [--scope-no-default <true|false>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-doctests [features]
 #   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|ProductionRefusals|E5> [--archive-file <path>] [--test-list-json <path>] [--evidence-dir <dir>] [--active-units-file <path>] [features]
-#   scripts/check.sh --ci-shard <1-2> [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
+#   scripts/check.sh --ci-shard <1-N> [--ci-shard-count <N>] [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
 #
 #   features         extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   --with-debuginfo opt back into line-tables-only debuginfo (overrides CI default debug=0; local runs inherit Cargo.toml)
@@ -17,11 +17,12 @@
 #   --ci-static      run Linux CI static checks, hosted-client unit tests, experiment-2 selftest, signing action tests, and cargo-deny
 #   --ci-doctests    run workspace doctests (cargo test --doc) for doctest-enabled crates
 #   --ci-lane        run a single Linux CI secondary lane (NoDefaultBackend, FaultInjection, ProductionRefusals, or E5)
-#   --ci-shard       run a Linux CI shard (1-2) of DefaultWorkspace using duration-weighted sharding
+#   --ci-shard       run a Linux CI shard (1-N) of DefaultWorkspace using duration-weighted sharding (--ci-shard-count / ORD_LINUX_SHARD_COUNT, default 4)
 #   --archive-file   path to the nextest .tar.zst archive for --ci-build, --ci-shard, --ci-lane ProductionRefusals, or --ci-lane E5
 #   --test-list-json path to the precomputed nextest list JSON for --ci-build, --ci-shard, or --ci-lane ProductionRefusals
 #   --firewall-graph-json path to the precomputed Cargo.lock-bound firewall graph JSON for --ci-build or --ci-shard
 #   --evidence-dir   directory for serialized qualification lane evidence JSON files
+#   --scope-e5       whether to build pqvcs-e5-test-adapter in --ci-build (default: true; fails closed on omitted/invalid values)
 #   --scope-linux-rust whether to run Rust static checks in --ci-static (default: true; exits non-zero on omitted/invalid values)
 #   --scope-fault    whether to run cargo clippy (fault-injection) in --ci-static (default: true; fails closed on omitted/invalid values)
 #   --scope-no-default whether to run cargo clippy (no default features) in --ci-static (default: true; fails closed on omitted/invalid values)
@@ -45,19 +46,20 @@ ci_build=
 ci_static=
 ci_doctests=
 ci_lane=
-ci_shard=
+ci_shard=; ci_shard_count="${ORD_LINUX_SHARD_COUNT:-4}"; ci_shard_count_set=0
 archive_file=
 test_list_json=
 firewall_graph_json=
 evidence_dir=
 active_units_file=
 active_units_file_set=0
-ci_static_scope_linux_rust="true"
-ci_static_scope_linux_rust_set=0
-ci_static_scope_fault="true"
-ci_static_scope_fault_set=0
-ci_static_scope_no_default="true"
-ci_static_scope_no_default_set=0
+ci_build_scope_e5="true"; ci_build_scope_e5_set=0
+ci_static_scope_linux_rust="true"; ci_static_scope_linux_rust_set=0
+ci_static_scope_fault="true"; ci_static_scope_fault_set=0
+ci_static_scope_no_default="true"; ci_static_scope_no_default_set=0
+ci_static_scope_sign_https="true"; ci_static_scope_sign_https_set=0
+ci_static_scope_firewall_provenance="true"; ci_static_scope_firewall_provenance_set=0
+ci_static_scope_clippy_packages="workspace"; ci_static_scope_clippy_packages_set=0
 positional=()
 
 while [[ "${1:-}" = --with-debuginfo ]]; do
@@ -112,35 +114,17 @@ else
                 ci_lane="${1#--ci-lane=}"
                 shift
                 ;;
-            --ci-shard)
-                if [[ $# -lt 2 || -z "${2:-}" ]]; then
-                    echo "--ci-shard requires a shard index from 1 to 2." >&2
-                    exit 2
-                fi
-                ci_shard="$2"
-                shift 2
-                ;;
-            --ci-shard=*)
-                ci_shard="${1#--ci-shard=}"
-                shift
-                ;;
+            --ci-shard) [[ $# -lt 2 || -z "${2:-}" ]] && { echo "--ci-shard requires a positive shard index." >&2; exit 2; }; ci_shard="$2"; shift 2 ;;
+            --ci-shard=*) ci_shard="${1#--ci-shard=}"; shift ;;
+            --ci-shard-count) [[ $# -lt 2 || -z "${2:-}" ]] && { echo "--ci-shard-count requires a positive integer." >&2; exit 2; }; ci_shard_count="$2"; ci_shard_count_set=1; shift 2 ;;
+            --ci-shard-count=*) ci_shard_count="${1#--ci-shard-count=}"; ci_shard_count_set=1; shift ;;
             --archive-file)
-                if [[ $# -lt 2 || -z "${2:-}" ]]; then
-                    echo "--archive-file requires a path." >&2
-                    exit 2
-                fi
-                archive_file="$(resolve_path "$2")"
-                shift 2
-                ;;
+                if [[ $# -lt 2 || -z "${2:-}" ]]; then echo "--archive-file requires a path." >&2; exit 2; fi
+                archive_file="$(resolve_path "$2")"; shift 2 ;;
             --archive-file=*)
                 val="${1#--archive-file=}"
-                if [[ -z "$val" ]]; then
-                    echo "--archive-file requires a path." >&2
-                    exit 2
-                fi
-                archive_file="$(resolve_path "$val")"
-                shift
-                ;;
+                if [[ -z "$val" ]]; then echo "--archive-file requires a path." >&2; exit 2; fi
+                archive_file="$(resolve_path "$val")"; shift ;;
             --test-list-json)
                 if [[ $# -lt 2 || -z "${2:-}" ]]; then
                     echo "--test-list-json requires a path." >&2
@@ -192,21 +176,20 @@ else
                 evidence_dir="$(resolve_path "$val")"
                 shift
                 ;;
-            --scope-linux-rust)
-                if [[ $# -lt 2 ]]; then echo "--scope-linux-rust requires true or false." >&2; exit 2; fi
-                ci_static_scope_linux_rust_set=1; ci_static_scope_linux_rust="${2:-}"; shift 2 ;;
-            --scope-linux-rust=*)
-                ci_static_scope_linux_rust_set=1; ci_static_scope_linux_rust="${1#--scope-linux-rust=}"; shift ;;
-            --scope-fault)
-                if [[ $# -lt 2 ]]; then echo "--scope-fault requires a value argument." >&2; exit 2; fi
-                ci_static_scope_fault_set=1; ci_static_scope_fault="${2:-}"; shift 2 ;;
-            --scope-fault=*)
-                ci_static_scope_fault_set=1; ci_static_scope_fault="${1#--scope-fault=}"; shift ;;
-            --scope-no-default)
-                if [[ $# -lt 2 ]]; then echo "--scope-no-default requires a value argument." >&2; exit 2; fi
-                ci_static_scope_no_default_set=1; ci_static_scope_no_default="${2:-}"; shift 2 ;;
-            --scope-no-default=*)
-                ci_static_scope_no_default_set=1; ci_static_scope_no_default="${1#--scope-no-default=}"; shift ;;
+            --scope-e5) [[ $# -lt 2 ]] && { echo "--scope-e5 requires a value argument." >&2; exit 2; }; ci_build_scope_e5_set=1; ci_build_scope_e5="${2:-}"; shift 2 ;;
+            --scope-e5=*) ci_build_scope_e5_set=1; ci_build_scope_e5="${1#--scope-e5=}"; shift ;;
+            --scope-linux-rust) [[ $# -lt 2 ]] && { echo "--scope-linux-rust requires true or false." >&2; exit 2; }; ci_static_scope_linux_rust_set=1; ci_static_scope_linux_rust="${2:-}"; shift 2 ;;
+            --scope-linux-rust=*) ci_static_scope_linux_rust_set=1; ci_static_scope_linux_rust="${1#--scope-linux-rust=}"; shift ;;
+            --scope-fault) [[ $# -lt 2 ]] && { echo "--scope-fault requires a value argument." >&2; exit 2; }; ci_static_scope_fault_set=1; ci_static_scope_fault="${2:-}"; shift 2 ;;
+            --scope-fault=*) ci_static_scope_fault_set=1; ci_static_scope_fault="${1#--scope-fault=}"; shift ;;
+            --scope-no-default) [[ $# -lt 2 ]] && { echo "--scope-no-default requires a value argument." >&2; exit 2; }; ci_static_scope_no_default_set=1; ci_static_scope_no_default="${2:-}"; shift 2 ;;
+            --scope-no-default=*) ci_static_scope_no_default_set=1; ci_static_scope_no_default="${1#--scope-no-default=}"; shift ;;
+            --scope-sign-https) [[ $# -lt 2 ]] && { echo "--scope-sign-https requires a value argument." >&2; exit 2; }; ci_static_scope_sign_https_set=1; ci_static_scope_sign_https="${2:-}"; shift 2 ;;
+            --scope-sign-https=*) ci_static_scope_sign_https_set=1; ci_static_scope_sign_https="${1#--scope-sign-https=}"; shift ;;
+            --scope-firewall-provenance) [[ $# -lt 2 ]] && { echo "--scope-firewall-provenance requires a value argument." >&2; exit 2; }; ci_static_scope_firewall_provenance_set=1; ci_static_scope_firewall_provenance="${2:-}"; shift 2 ;;
+            --scope-firewall-provenance=*) ci_static_scope_firewall_provenance_set=1; ci_static_scope_firewall_provenance="${1#--scope-firewall-provenance=}"; shift ;;
+            --scope-clippy-packages) [[ $# -lt 2 ]] && { echo "--scope-clippy-packages requires a value argument." >&2; exit 2; }; ci_static_scope_clippy_packages_set=1; ci_static_scope_clippy_packages="${2:-}"; shift 2 ;;
+            --scope-clippy-packages=*) ci_static_scope_clippy_packages_set=1; ci_static_scope_clippy_packages="${1#--scope-clippy-packages=}"; shift ;;
             --active-units-file)
                 if [[ $# -lt 2 ]]; then
                     echo "--active-units-file requires a path argument." >&2
@@ -265,33 +248,34 @@ if [[ -n "$ci_lane" ]]; then
             ;;
     esac
 fi
+if [[ "$ci_shard_count_set" -eq 1 && -z "$ci_shard" ]]; then
+    echo "--ci-shard-count requires --ci-shard." >&2; exit 2
+fi
 if [[ -n "$ci_shard" ]]; then
-    case "$ci_shard" in
-        1|2) ;;
-        *)
-            echo "Invalid --ci-shard value '$ci_shard'; expected 1 or 2." >&2
-            exit 2
-            ;;
-    esac
+    if [[ ! "$ci_shard_count" =~ ^[1-9][0-9]*$ ]]; then echo "Invalid --ci-shard-count / ORD_LINUX_SHARD_COUNT value '$ci_shard_count'; expected positive integer." >&2; exit 2; fi
+    if [[ ! "$ci_shard" =~ ^[1-9][0-9]*$ ]] || (( ci_shard < 1 || ci_shard > ci_shard_count )); then
+        echo "Invalid --ci-shard value '$ci_shard'; expected integer between 1 and ${ci_shard_count}." >&2; exit 2
+    fi
 fi
 if [[ -n "$archive_file" && -z "$ci_build" && -z "$ci_shard" && "$ci_lane" != "E5" && "$ci_lane" != "ProductionRefusals" ]]; then
-    echo "--archive-file requires --ci-build, --ci-shard <1-2>, --ci-lane ProductionRefusals, or --ci-lane E5." >&2
+    echo "--archive-file requires --ci-build, --ci-shard <1-N>, --ci-lane ProductionRefusals, or --ci-lane E5." >&2
     exit 2
 fi
 if [[ -n "$test_list_json" && -z "$ci_build" && -z "$ci_shard" && "$ci_lane" != "ProductionRefusals" ]]; then
-    echo "--test-list-json requires --ci-build, --ci-shard <1-2>, or --ci-lane ProductionRefusals." >&2
+    echo "--test-list-json requires --ci-build, --ci-shard <1-N>, or --ci-lane ProductionRefusals." >&2
     exit 2
 fi
 if [[ -n "$firewall_graph_json" && -z "$ci_build" && -z "$ci_shard" ]]; then
-    echo "--firewall-graph-json requires --ci-build or --ci-shard <1-2>." >&2
+    echo "--firewall-graph-json requires --ci-build or --ci-shard <1-N>." >&2
     exit 2
 fi
 if [[ -n "$ci_build" && -z "$archive_file" ]]; then
     echo "--ci-build requires --archive-file <path>." >&2
     exit 2
 fi
-if [[ ( "$ci_static_scope_linux_rust_set" -eq 1 || "$ci_static_scope_fault_set" -eq 1 || "$ci_static_scope_no_default_set" -eq 1 ) && -z "$ci_static" ]]; then
-    echo "--scope-linux-rust, --scope-fault, and --scope-no-default require --ci-static." >&2
+if [[ "$ci_build_scope_e5_set" -eq 1 && -z "$ci_build" ]]; then echo "--scope-e5 requires --ci-build." >&2; exit 2; fi
+if [[ ( "$ci_static_scope_linux_rust_set" -eq 1 || "$ci_static_scope_fault_set" -eq 1 || "$ci_static_scope_no_default_set" -eq 1 || "$ci_static_scope_sign_https_set" -eq 1 || "$ci_static_scope_firewall_provenance_set" -eq 1 || "$ci_static_scope_clippy_packages_set" -eq 1 ) && -z "$ci_static" ]]; then
+    echo "--scope-linux-rust, --scope-fault, --scope-no-default, --scope-sign-https, --scope-firewall-provenance, and --scope-clippy-packages require --ci-static." >&2
     exit 2
 fi
 if [[ "$ci_static_scope_linux_rust_set" -eq 1 && "$ci_static_scope_linux_rust" != "true" && "$ci_static_scope_linux_rust" != "false" ]]; then
@@ -299,7 +283,7 @@ if [[ "$ci_static_scope_linux_rust_set" -eq 1 && "$ci_static_scope_linux_rust" !
     exit 2
 fi
 if [[ -n "$evidence_dir" && -z "$ci_shard" && "$ci_lane" != "NoDefaultBackend" && "$ci_lane" != "FaultInjection" && "$ci_lane" != "ProductionRefusals" ]]; then
-    echo "--evidence-dir requires --ci-shard <1-2> or --ci-lane <NoDefaultBackend|FaultInjection|ProductionRefusals>." >&2
+    echo "--evidence-dir requires --ci-shard <1-N> or --ci-lane <NoDefaultBackend|FaultInjection|ProductionRefusals>." >&2
     exit 2
 fi
 
@@ -426,7 +410,7 @@ for r in open(sys.argv[1],encoding="utf-8",errors="replace"):
         (( test_rc == 0 )) || return "$test_rc"
     done
 }
-run_adapter_lib_tests_rc() { run_recorded_cargo_tests_rc "adapter crates" 2 -p pqvcs-e5-test-adapter -p pqvcs-feature-qualification-adapter --lib ::; }
+run_adapter_lib_tests_rc() { local -a p=("$@"); (( ${#p[@]} > 0 )) || p=(pqvcs-e5-test-adapter pqvcs-feature-qualification-adapter); local -a a=(); local c; for c in "${p[@]}"; do a+=(-p "$c"); done; run_recorded_cargo_tests_rc "adapter crates" "${#p[@]}" "${a[@]}" --lib ::; }
 run_firewall_provenance_tests_rc() { run_recorded_cargo_tests_rc "pqvcs-build-firewall provenance" 1 -p pqvcs-build-firewall --features provenance --test integration :: -- at_c20_provenance provenance_bounded_reads; }
 
 # Swatinem/rust-cache removes config.json from sparse registry indices.
@@ -889,10 +873,16 @@ if [[ -n "$ci_build" ]]; then
     if [[ -n "$test_list_json" ]]; then
         step "cargo nextest list (precomputed default-workspace)" generate_precomputed_test_list "$test_list_json"
     fi
+    adapter_build_args=(-p pqvcs-feature-qualification-adapter)
+    adapter_build_label="pqvcs-feature-qualification-adapter"
+    if [[ "$ci_build_scope_e5" != "false" ]]; then
+        adapter_build_args+=(-p pqvcs-e5-test-adapter)
+        adapter_build_label+=", pqvcs-e5-test-adapter"
+    fi
     if [[ -n "$active_units_file" ]]; then
-        record_cargo_json_units "cargo build (pqvcs-feature-qualification-adapter, pqvcs-e5-test-adapter)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-feature-qualification-adapter -p pqvcs-e5-test-adapter
+        record_cargo_json_units "cargo build ($adapter_build_label)" cargo build --locked --message-format=json-render-diagnostics "${adapter_build_args[@]}"
     else
-        step "cargo build (pqvcs-feature-qualification-adapter, pqvcs-e5-test-adapter)" cargo build --locked -p pqvcs-feature-qualification-adapter -p pqvcs-e5-test-adapter
+        step "cargo build ($adapter_build_label)" cargo build --locked "${adapter_build_args[@]}"
     fi
     if [[ -n "$firewall_graph_json" ]]; then
         step "generate precomputed firewall graph" "$python" scripts/generate-firewall-graph.py --output "$firewall_graph_json"
@@ -1004,20 +994,17 @@ if [[ -n "$ci_static" ]]; then
 
     fg_rc=0
     if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
-        record_cargo_json_units_rc "cargo clippy" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked --workspace --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
-        # The default pass above already lints every workspace target (including
-        # pqvcs-hosted-client). Secondary feature passes only lint targets affected
-        # by each feature configuration:
-        # - fault-injection: additive optional feature on pqvcs-cli-core and
-        #   pqvcs-cli (lib hooks and fault_integration).
-        # - --no-default-features: the three mldsa-context-gated crates
-        #   (pqvcs-kernel, pqvcs-sign, pqvcs-keystore), the pqvcs-sign binary, and
-        #   their integration tests (kept in one Cargo invocation so dependency
-        #   features remain unified). The four CLI crates have no mldsa-context cfg
-        #   gates (enforced by scripts/check-cli-mldsa-cfg.py) and are still built
-        #   and tested with --no-default-features in NoDefaultBackend.
-        # Extend these target lists if new fault-injection or mldsa-context-gated
-        # binaries, crates, or integration tests are added.
+        ci_static_clippy_pkg_args=(--workspace)
+        if [[ "$ci_static_scope_clippy_packages" != "workspace" && "$ci_static_scope_clippy_packages" =~ ^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$ ]]; then
+            IFS=',' read -r -a _raw_clippy_pkgs <<< "$ci_static_scope_clippy_packages"
+            ci_static_clippy_pkg_args=()
+            for _pkg in "${_raw_clippy_pkgs[@]}"; do ci_static_clippy_pkg_args+=(-p "$_pkg"); done
+        fi
+
+        record_cargo_json_units_rc "cargo clippy" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked "${ci_static_clippy_pkg_args[@]}" --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
+        # Secondary feature passes lint targets affected by each feature config (fault-injection,
+        # --no-default-features on mldsa-context-gated crates, pqvcs-sign https-transport, and
+        # pqvcs-build-firewall provenance); omitted or invalid scope flags fail closed to enabled.
         if [[ "$fg_rc" -eq 0 ]]; then
             if [[ "$ci_static_scope_fault" != "false" ]]; then
                 record_cargo_json_units_rc "cargo clippy (fault-injection)" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
@@ -1028,15 +1015,21 @@ if [[ -n "$ci_static" ]]; then
         if [[ "$fg_rc" -eq 0 ]]; then
             if [[ "$ci_static_scope_no_default" != "false" ]]; then
                 record_cargo_json_units_rc "cargo clippy (no default features)" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
-                [[ "$fg_rc" -eq 0 ]] && { record_cargo_json_units_rc "cargo clippy (pqvcs-sign https-transport)" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?; }
             else
                 printf '\033[36m==> cargo clippy (no default features) (skipped; outside no_default closure)\033[0m\n'
             fi
         fi
-        if [[ "$fg_rc" -eq 0 ]]; then record_cargo_json_units_rc "cargo clippy (pqvcs-build-firewall provenance)" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-build-firewall --all-targets --features provenance ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?; fi
+        if [[ "$fg_rc" -eq 0 ]]; then
+            if [[ "$ci_static_scope_sign_https" != "false" ]]; then record_cargo_json_units_rc "cargo clippy (pqvcs-sign https-transport)" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
+            else printf '\033[36m==> cargo clippy (pqvcs-sign https-transport) (skipped; outside sign_https closure)\033[0m\n'; fi
+        fi
+        if [[ "$fg_rc" -eq 0 ]]; then
+            if [[ "$ci_static_scope_firewall_provenance" != "false" ]]; then record_cargo_json_units_rc "cargo clippy (pqvcs-build-firewall provenance)" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-build-firewall --all-targets --features provenance ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
+            else printf '\033[36m==> cargo clippy (pqvcs-build-firewall provenance) (skipped; outside firewall_provenance closure)\033[0m\n'; fi
+        fi
 
-        if [[ "$fg_rc" -eq 0 ]]; then run_adapter_lib_tests_rc || fg_rc=$?; fi
-        if [[ "$fg_rc" -eq 0 ]]; then run_firewall_provenance_tests_rc || fg_rc=$?; fi
+        if [[ "$fg_rc" -eq 0 ]]; then if [[ "${ci_static_clippy_pkg_args[0]}" == "--workspace" ]]; then run_adapter_lib_tests_rc || fg_rc=$?; else _adapter_pkgs=(); for _pkg in pqvcs-e5-test-adapter pqvcs-feature-qualification-adapter; do [[ ",${ci_static_scope_clippy_packages}," == *",${_pkg},"* ]] && _adapter_pkgs+=("$_pkg"); done; if (( ${#_adapter_pkgs[@]} > 0 )); then run_adapter_lib_tests_rc "${_adapter_pkgs[@]}" || fg_rc=$?; else printf '\033[36m==> cargo test (adapter crates) (skipped; outside clippy closure)\033[0m\n'; fi; fi; fi
+        if [[ "$fg_rc" -eq 0 ]]; then if [[ "$ci_static_scope_firewall_provenance" != "false" ]]; then run_firewall_provenance_tests_rc || fg_rc=$?; else printf '\033[36m==> cargo test (pqvcs-build-firewall provenance) (skipped; outside firewall_provenance closure)\033[0m\n'; fi; fi
     fi
 
     if [[ -n "$pid_metadata" ]]; then wait "$pid_metadata" || true; pid_metadata=""; fi
@@ -1135,33 +1128,22 @@ if [[ -n "$ci_lane" ]]; then
         fi
     elif [[ "$ci_lane" == "ProductionRefusals" ]]; then
         target_evidence_dir="${evidence_dir:-${PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR:-}}"
-        if [[ -z "$target_evidence_dir" ]]; then
-            echo "--ci-lane ProductionRefusals requires --evidence-dir <dir> or PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR." >&2
-            exit 2
-        fi
+        if [[ -z "$target_evidence_dir" ]]; then echo "--ci-lane ProductionRefusals requires --evidence-dir <dir> or PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR." >&2; exit 2; fi
         test_list_args=()
         if [[ -n "$test_list_json" ]]; then
-            if [[ ! -f "$test_list_json" ]]; then
-                echo "Precomputed nextest list not found: $test_list_json" >&2
-                exit 1
-            fi
+            [[ -f "$test_list_json" ]] || { echo "Precomputed nextest list not found: $test_list_json" >&2; exit 1; }
             test_list_args=(--test-list-json "$test_list_json")
         fi
+        archive_args=()
         if [[ -n "$archive_file" ]]; then
-            if [[ ! -f "$archive_file" ]]; then
-                echo "Nextest archive not found: $archive_file" >&2
-                exit 1
-            fi
+            [[ -f "$archive_file" ]] || { echo "Nextest archive not found: $archive_file" >&2; exit 1; }
             extract_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
             extract_dir="$(mktemp -d "${extract_base%/}/nextest-extract-XXXXXX")"
             trap 'rm -rf "$extract_dir"' EXIT
-            step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals --archive-file "$archive_file" --extract-to "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --write-evidence "$target_evidence_dir"
-        else
-            step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals ${test_list_args[@]+"${test_list_args[@]}"} --write-evidence "$target_evidence_dir"
+            archive_args=(--archive-file "$archive_file" --extract-to "$extract_dir")
         fi
-        if [[ -n "${EVIDENCE_GATE_ARTIFACTS:-}" ]]; then
-            step "evidence-only gate artifact validation" bash scripts/evidence-gate.sh "$EVIDENCE_GATE_ARTIFACTS"
-        fi
+        step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals ${archive_args[@]+"${archive_args[@]}"} ${test_list_args[@]+"${test_list_args[@]}"} --write-evidence "$target_evidence_dir"
+        if [[ -n "${EVIDENCE_GATE_ARTIFACTS:-}" ]]; then step "evidence-only gate artifact validation" bash scripts/evidence-gate.sh "$EVIDENCE_GATE_ARTIFACTS"; fi
     else
         target_evidence_dir="${evidence_dir:-${PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR:-}}"
         if [[ -z "$target_evidence_dir" ]]; then
@@ -1239,11 +1221,17 @@ if [[ -n "$ci_shard" ]]; then
     shard_weights_file="${ORD_LINUX_SHARD_WEIGHTS_FILE:-.config/linux-shard-weights.json}"
     shard_weights_args=(--shard-weights "$shard_weights_file")
     if [[ -n "$archive_file" ]]; then
-        step "feature qualification lane (DefaultWorkspace shard $ci_shard/2)" run_qualification_adapter --lane DefaultWorkspace --archive-file "$archive_file" --extract-to "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "weighted:${ci_shard}/2" "${shard_weights_args[@]}" --write-evidence "$target_evidence_dir"
+        step "feature qualification lane (DefaultWorkspace shard ${ci_shard}/${ci_shard_count})" run_qualification_adapter --lane DefaultWorkspace --archive-file "$archive_file" --extract-to "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "weighted:${ci_shard}/${ci_shard_count}" "${shard_weights_args[@]}" --write-evidence "$target_evidence_dir"
     else
-        step "feature qualification lane (DefaultWorkspace shard $ci_shard/2)" run_qualification_adapter --lane DefaultWorkspace ${test_list_args[@]+"${test_list_args[@]}"} --partition "weighted:${ci_shard}/2" "${shard_weights_args[@]}" --write-evidence "$target_evidence_dir"
+        step "feature qualification lane (DefaultWorkspace shard ${ci_shard}/${ci_shard_count})" run_qualification_adapter --lane DefaultWorkspace ${test_list_args[@]+"${test_list_args[@]}"} --partition "weighted:${ci_shard}/${ci_shard_count}" "${shard_weights_args[@]}" --write-evidence "$target_evidence_dir"
     fi
-    printf '\033[32mLinux CI shard %s/2 checks passed.\033[0m\n' "$ci_shard"
+    if [[ "$ci_shard" == "1" ]]; then
+        refusal_archive_args=()
+        if [[ -n "$archive_file" ]]; then refusal_archive_args=(--extracted-archive-dir "$extract_dir"); fi
+        step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals ${refusal_archive_args[@]+"${refusal_archive_args[@]}"} ${test_list_args[@]+"${test_list_args[@]}"} --write-evidence "$target_evidence_dir"
+        if [[ -n "${EVIDENCE_GATE_ARTIFACTS:-}" ]]; then step "evidence-only gate artifact validation" bash scripts/evidence-gate.sh "$EVIDENCE_GATE_ARTIFACTS"; fi
+    fi
+    printf '\033[32mLinux CI shard %s/%s checks passed.\033[0m\n' "$ci_shard" "$ci_shard_count"
     exit 0
 fi
 

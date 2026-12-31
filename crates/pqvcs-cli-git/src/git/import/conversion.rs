@@ -8,7 +8,7 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::tree::TreeBudget;
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
-use pqvcs_kernel::git::{ForeignEntry, GitId, GitLink, GitObjectType};
+use pqvcs_kernel::git::{ForeignEntry, GitId, GitLink, GitObjectType, GitPromisorRef};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::store::ObjectStore;
@@ -136,6 +136,7 @@ impl Conversion<'_> {
         path: &[u8],
         entry: &GitTreeEntry,
     ) -> Result<DeferredImportEntry, CliError> {
+        let partial_clone = self.cfg.is_partial_clone();
         match entry.mode {
             0o100644 | 0o100664 | 0o100755 => {
                 let kind = if entry.mode == 0o100755 {
@@ -145,6 +146,23 @@ impl Conversion<'_> {
                 };
                 let attrs_for_path = self.attrs.for_path(path)?;
                 if convert::asks_git(&attrs_for_path) {
+                    if partial_clone
+                        && self.reader.check_in_process(&entry.id).is_none()
+                        && self
+                            .reader
+                            .try_read_local(&entry.id, GitObjectType::Blob)?
+                            .is_none()
+                    {
+                        let promisor = GitPromisorRef {
+                            id: entry.id.clone(),
+                            filter: self.cfg.partial_clone_filter.clone(),
+                        };
+                        return Ok(DeferredImportEntry::Ready(TreeEntry {
+                            name: entry.name.clone(),
+                            kind,
+                            target: store(self.store, &promisor)?,
+                        }));
+                    }
                     let smudge_index = self.pending_smudge.len();
                     self.pending_smudge.push(PendingSmudge {
                         path: path.to_vec(),
@@ -156,7 +174,24 @@ impl Conversion<'_> {
                         smudge_index,
                     });
                 }
-                let blob = object(self.reader, &entry.id, GitObjectType::Blob)?;
+                let blob = if partial_clone {
+                    match self.reader.try_read_local(&entry.id, GitObjectType::Blob)? {
+                        Some(blob) => blob,
+                        None => {
+                            let promisor = GitPromisorRef {
+                                id: entry.id.clone(),
+                                filter: self.cfg.partial_clone_filter.clone(),
+                            };
+                            return Ok(DeferredImportEntry::Ready(TreeEntry {
+                                name: entry.name.clone(),
+                                kind,
+                                target: store(self.store, &promisor)?,
+                            }));
+                        }
+                    }
+                } else {
+                    object(self.reader, &entry.id, GitObjectType::Blob)?
+                };
                 match convert::smudge(&attrs_for_path, self.cfg, &blob)? {
                     Smudged::Bytes(bytes) => {
                         let target = store_file(
@@ -186,7 +221,24 @@ impl Conversion<'_> {
                 }
             }
             0o120000 => {
-                let blob = object(self.reader, &entry.id, GitObjectType::Blob)?;
+                let blob = if partial_clone {
+                    match self.reader.try_read_local(&entry.id, GitObjectType::Blob)? {
+                        Some(blob) => blob,
+                        None => {
+                            let promisor = GitPromisorRef {
+                                id: entry.id.clone(),
+                                filter: self.cfg.partial_clone_filter.clone(),
+                            };
+                            return Ok(DeferredImportEntry::Ready(TreeEntry {
+                                name: entry.name.clone(),
+                                kind: EntryKind::Symlink,
+                                target: store(self.store, &promisor)?,
+                            }));
+                        }
+                    }
+                } else {
+                    object(self.reader, &entry.id, GitObjectType::Blob)?
+                };
                 Ok(DeferredImportEntry::Ready(TreeEntry {
                     name: entry.name.clone(),
                     kind: EntryKind::Symlink,

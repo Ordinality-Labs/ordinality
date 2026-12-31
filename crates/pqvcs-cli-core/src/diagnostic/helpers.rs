@@ -133,6 +133,109 @@ pub(super) fn format_agent_scope_hint(
     }
 }
 
+pub(crate) fn format_agent_blast_radius_summary(
+    changed_files: u64,
+    max_files: Option<u64>,
+    changed_lines: u64,
+    max_lines: Option<u64>,
+    diff_bytes: u64,
+    max_bytes: Option<u64>,
+) -> String {
+    let mut breached = Vec::new();
+    if let Some(limit) = max_files
+        && changed_files > limit
+    {
+        breached.push(format!("files {changed_files} > max_files {limit}"));
+    }
+    if let Some(limit) = max_lines
+        && changed_lines > limit
+    {
+        breached.push(format!("lines {changed_lines} > max_lines {limit}"));
+    }
+    if let Some(limit) = max_bytes
+        && diff_bytes > limit
+    {
+        breached.push(format!("bytes {diff_bytes} > max_bytes {limit}"));
+    }
+    let detail = if breached.is_empty() {
+        format!("files {changed_files}, lines {changed_lines}, bytes {diff_bytes}")
+    } else {
+        breached.join(", ")
+    };
+    format!("agent run exceeded blast-radius budget: {detail}")
+}
+
+pub(crate) fn format_agent_blast_radius_hint(disposition: ScopeViolationDisposition) -> String {
+    match disposition {
+        ScopeViolationDisposition::Reverted => {
+            "all run changes were automatically reverted on disk to their pre-run state; narrow the task, raise '--max-files'/'--max-lines'/'--max-bytes', or pass '--on-scope-violation keep' to inspect changes".to_owned()
+        }
+        ScopeViolationDisposition::PendingRevert => {
+            "ord agent will automatically revert run changes on disk when this run closes; pass '--on-scope-violation keep' to preserve them for inspection".to_owned()
+        }
+        ScopeViolationDisposition::Kept => {
+            "run changes were kept unrecorded on disk; inspect with 'ord diff', save manually, or run 'ord restore .' to revert".to_owned()
+        }
+    }
+}
+
+pub(crate) fn format_agent_scope_violation(
+    paths: &[String],
+    allow_patterns: &[String],
+    deny_patterns: &[String],
+    disposition: ScopeViolationDisposition,
+) -> String {
+    let summary = format_agent_scope_summary(paths, allow_patterns, deny_patterns);
+    let hint = format_agent_scope_hint(paths, disposition);
+    summary
+        .strip_suffix(')')
+        .map(|s| format!("{s}; hint: {hint})"))
+        .unwrap_or_else(|| format!("{summary} (hint: {hint})"))
+}
+
+pub(crate) fn format_agent_blast_radius_violation(
+    changed_files: u64,
+    max_files: Option<u64>,
+    changed_lines: u64,
+    max_lines: Option<u64>,
+    diff_bytes: u64,
+    max_bytes: Option<u64>,
+    disposition: ScopeViolationDisposition,
+) -> String {
+    let summary = format_agent_blast_radius_summary(
+        changed_files,
+        max_files,
+        changed_lines,
+        max_lines,
+        diff_bytes,
+        max_bytes,
+    );
+    let hint = format_agent_blast_radius_hint(disposition);
+    format!("{summary} (hint: {hint})")
+}
+
+pub(super) fn agent_blast_radius_diagnostic(
+    changed_files: u64,
+    max_files: Option<u64>,
+    changed_lines: u64,
+    max_lines: Option<u64>,
+    diff_bytes: u64,
+    max_bytes: Option<u64>,
+    disposition: ScopeViolationDisposition,
+) -> super::CliDiagnostic {
+    super::CliDiagnostic::with_hint(
+        format_agent_blast_radius_summary(
+            changed_files,
+            max_files,
+            changed_lines,
+            max_lines,
+            diff_bytes,
+            max_bytes,
+        ),
+        format_agent_blast_radius_hint(disposition),
+    )
+}
+
 pub(super) fn format_io_summary(source: &std::io::Error) -> String {
     escape_controls(&source.to_string())
 }

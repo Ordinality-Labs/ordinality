@@ -208,6 +208,24 @@ runs:
         action_repo="$(cd "$GITHUB_ACTION_PATH/../.." && pwd)"
         toolchain_hash="$(sha256sum "$action_repo/rust-toolchain.toml" | awk '{print $1}')"
         cargo_lock_hash="$(sha256sum "$action_repo/Cargo.lock" | awk '{print $1}')"
+        cargo_toml_hash="$(sha256sum "$action_repo/Cargo.toml" | awk '{print $1}')"
+        cargo_config_hash=""
+        if [[ -f "$action_repo/.cargo/config.toml" ]]; then
+          cargo_config_hash="$(sha256sum "$action_repo/.cargo/config.toml" | awk '{print $1}')"
+        fi
+        deps_env_hash="$(
+          {
+            printf 'RUSTFLAGS=%s\n' "${RUSTFLAGS-}"
+            printf 'CARGO_ENCODED_RUSTFLAGS=%s\n' "${CARGO_ENCODED_RUSTFLAGS-}"
+            printf 'RUSTC_WRAPPER=%s\n' "${RUSTC_WRAPPER-}"
+            printf 'CARGO_BUILD_RUSTC_WRAPPER=%s\n' "${CARGO_BUILD_RUSTC_WRAPPER-}"
+            while IFS= read -r var_name; do
+              printf '%s=%s\n' "$var_name" "${!var_name-}"
+            done < <((compgen -e || true) | LC_ALL=C grep -E '^(CARGO_TARGET_.*_RUSTFLAGS|AWS_LC_SYS_.*)$' | LC_ALL=C sort || true)
+            printf 'Cargo.toml=%s\n' "$cargo_toml_hash"
+            printf '.cargo/config.toml=%s\n' "$cargo_config_hash"
+          } | sha256sum | awk '{print $1}'
+        )"
         source_hash="$(
           cd "$action_repo"
           LC_ALL=C find Cargo.toml \
@@ -242,6 +260,7 @@ runs:
           echo "bin-name=$bin_name"
           echo "build-profile=$build_profile"
           echo "toolchain-hash=$toolchain_hash"
+          echo "deps-env-hash=$deps_env_hash"
           echo "cargo-lock-hash=$cargo_lock_hash"
           echo "source-hash=$source_hash"
           echo "build-stamp=$build_stamp"
@@ -271,10 +290,9 @@ runs:
           ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/deps
           ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/build
           ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/.fingerprint
-        key: pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}
+        key: pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.deps-env-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}
         restore-keys: |
-          pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}
-          pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-
+          pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.deps-env-hash }}-
 
     - name: Build pqvcs-sign (from source)
       id: build

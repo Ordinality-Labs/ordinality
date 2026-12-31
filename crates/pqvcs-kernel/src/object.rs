@@ -19,7 +19,7 @@ use std::io;
 use crate::chunk::ChunkerParams;
 use crate::encoding::{Canonical, Decoder, DomainTag, Encoder};
 use crate::error::{DecodeError, KernelError};
-use crate::git::{GitCommitRecord, GitLink, GitSyncRecord};
+use crate::git::{GitCommitRecord, GitLink, GitPromisorRef, GitSyncRecord};
 use crate::hash::ObjectId;
 use crate::history::{Change, Conflict, MultiConflict, Tree, View};
 use crate::record::{AgentChangeWarrant, Payload, Signable};
@@ -269,8 +269,37 @@ pub enum ObjectKind {
     GitSync,
     /// An M3 [`GitLink`].
     GitLink,
+    /// A deferred Git partial-clone promisor blob reference ([`GitPromisorRef`]).
+    GitPromisorRef,
     /// An M5 device-signed agent change warrant.
     AgentChangeWarrant,
+}
+
+impl ObjectKind {
+    /// Returns a lowercase human-readable label for this object kind.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Blob => "blob",
+            Self::Chunk => "chunk",
+            Self::FileManifest => "file manifest",
+            Self::Tree => "tree",
+            Self::Change => "change",
+            Self::View => "view",
+            Self::Tag => "tag",
+            Self::Conflict => "conflict",
+            Self::GitCommit => "git commit",
+            Self::GitSync => "git sync",
+            Self::GitLink => "git link",
+            Self::GitPromisorRef => "git promisor ref",
+            Self::AgentChangeWarrant => "agent change warrant",
+        }
+    }
+}
+
+impl std::fmt::Display for ObjectKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// The result of validating and inspecting a canonical stored object in one pass.
@@ -309,6 +338,8 @@ pub enum InspectedObject {
     GitSync(GitSyncRecord),
     /// A decoded [`GitLink`].
     GitLink(GitLink),
+    /// A decoded [`GitPromisorRef`].
+    GitPromisorRef(GitPromisorRef),
     /// A decoded [`AgentChangeWarrant`] payload.
     AgentChangeWarrant(Box<Payload<AgentChangeWarrant>>),
 }
@@ -357,6 +388,7 @@ impl InspectedObject {
             Self::GitCommit(_) => ObjectKind::GitCommit,
             Self::GitSync(_) => ObjectKind::GitSync,
             Self::GitLink(_) => ObjectKind::GitLink,
+            Self::GitPromisorRef(_) => ObjectKind::GitPromisorRef,
             Self::AgentChangeWarrant(_) => ObjectKind::AgentChangeWarrant,
         }
     }
@@ -492,6 +524,7 @@ impl InspectedObject {
             Self::Blob { .. }
             | Self::Chunk { .. }
             | Self::GitLink(_)
+            | Self::GitPromisorRef(_)
             | Self::AgentChangeWarrant(_) => Vec::new(),
         }
     }
@@ -532,6 +565,8 @@ pub fn inspect_object(encoded: &[u8]) -> Result<InspectedObject, DecodeError> {
         GitSyncRecord::decode(encoded).map(InspectedObject::GitSync)
     } else if has_tag(GitLink::TAG) {
         GitLink::decode(encoded).map(InspectedObject::GitLink)
+    } else if has_tag(GitPromisorRef::TAG) {
+        GitPromisorRef::decode(encoded).map(InspectedObject::GitPromisorRef)
     } else if has_tag(AgentChangeWarrant::TAG) {
         Payload::<AgentChangeWarrant>::decode(encoded)
             .map(|p| InspectedObject::AgentChangeWarrant(Box::new(p)))

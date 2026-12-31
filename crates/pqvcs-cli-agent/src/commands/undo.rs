@@ -1,7 +1,6 @@
 //! `ord undo [--op X] [--force]` (Requirement 12). `ord undo --run` is in
 //! [`undo_run`](super::undo_run).
 
-use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use clap::Args;
@@ -21,8 +20,13 @@ use crate::commands::dry_run::{
     write_wc_diff_fields,
 };
 use crate::commands::{prepare_before_snapshot, prepare_before_snapshot_for_recovery, RunContext};
-use crate::display::escape;
 use crate::error::CliError;
+use crate::git::colocate as git_colocate;
+use crate::git::config::{self as git_config, FoundGitConfig};
+use crate::git::remotes::{
+    lookup_tracking_transitions, read_branch_tracking_config, record_tracking_transitions,
+    restore_branch_tracking_config, BranchTrackingTransition,
+};
 use crate::head::HeadTransition;
 use crate::helpers::load_view;
 use crate::json;
@@ -34,7 +38,8 @@ use crate::term::Style;
 use crate::wc::checkout::{self, CheckoutTx};
 use crate::wc::scan::{record_scan_returning_state, scan_revision_with_store_and_context};
 
-use pqvcs_cli_engine::commands::undo_helpers::{diff_branches, write_branch_deltas, BranchDelta};
+pub(crate) use pqvcs_cli_engine::commands::undo_helpers::write_checkout_notices;
+use pqvcs_cli_engine::commands::undo_helpers::{diff_branches, render_recovery_done, BranchDelta};
 pub use pqvcs_cli_engine::commands::undo_helpers::{
     refuse_git_in_progress, warn_dry_run_preflight, working_copy_tree, REDO_JSON_SCHEMA,
     UNDO_JSON_SCHEMA,
@@ -303,6 +308,7 @@ pub fn apply_undo_operation(
 
     if as_json {
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| reconcile_git_tracking_after_undo(&repo, &target.op_id, &op))
             .and_then(|()| {
                 let (cmd, schema) = if is_redo {
                     ("redo", REDO_JSON_SCHEMA)
@@ -371,11 +377,50 @@ pub fn apply_undo_operation(
         }
         ctx.print_human(&text)
             .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
+            .and_then(|()| reconcile_git_tracking_after_undo(&repo, &target.op_id, &op))
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
                 source: Box::new(source),
             })
     }
+}
+
+/// Restores colocated `.git/config` branch tracking keys recorded for
+/// `target_op_id` and records the reverse transition under `undo_op_id` so
+/// `ord redo` replays the tracking change.
+///
+/// Skips gracefully when the repository is not colocated, when
+/// `.ord/git/tracking-history` is absent/truncated/lacks `target_op_id`, or
+/// when Git is unavailable.
+fn reconcile_git_tracking_after_undo(
+    repo: &Repo,
+    target_op_id: &ObjectId,
+    undo_op_id: &ObjectId,
+) -> Result<(), CliError> {
+    if !git_colocate::is_colocated(repo) {
+        return Ok(());
+    }
+    let Ok(Some(transitions)) = lookup_tracking_transitions(repo, target_op_id) else {
+        return Ok(());
+    };
+    let git = match git_config::find_and_read(repo) {
+        Ok(FoundGitConfig::Ready(git, _)) => git,
+        Ok(FoundGitConfig::Unavailable(_)) | Err(_) => return Ok(()),
+    };
+    let mut reverse = Vec::with_capacity(transitions.len());
+    for transition in transitions {
+        let current = read_branch_tracking_config(&git, &transition.branch)?;
+        restore_branch_tracking_config(&git, &transition.branch, &transition.before)?;
+        reverse.push(BranchTrackingTransition {
+            branch: transition.branch,
+            before: current,
+            after: transition.before,
+        });
+    }
+    if !reverse.is_empty() {
+        record_tracking_transitions(repo, undo_op_id, &reverse)?;
+    }
+    Ok(())
 }
 
 fn plan_head_after_undo(
@@ -410,38 +455,6 @@ fn plan_head_after_undo(
     Ok(None)
 }
 
-/// Appends recovery and working-copy notices from a [`checkout::CheckoutReport`]
-/// (`rescues`, `unmaterialized`, `pending`, and `left`) to `out`, escaping all
-/// paths before applying `style`.
-pub(crate) fn write_checkout_notices(
-    out: &mut String,
-    report: &checkout::CheckoutReport,
-    style: Style,
-) {
-    for rescue in &report.rescues {
-        let change: String = rescue.change.render().chars().take(8).collect();
-        let _ = writeln!(
-            out,
-            "{} {} files into {}",
-            style.warning("rescued"),
-            rescue.paths.len(),
-            style.change_id_unique(&change),
-        );
-    }
-    for path in &report.unmaterialized {
-        let escaped = escape(path);
-        let _ = writeln!(out, "{} {escaped}", style.warning("unmaterialized"));
-    }
-    for path in &report.pending {
-        let escaped = escape(path);
-        let _ = writeln!(out, "{} {escaped}", style.warning("pending"));
-    }
-    for path in &report.left {
-        let escaped = escape(path);
-        let _ = writeln!(out, "{} {escaped}", style.warning("left"));
-    }
-}
-
 /// Renders the completion summary, changed paths, branch pointer deltas, and
 /// checkout notices for live `ord undo` and `ord redo`.
 fn render_undo_done(
@@ -452,39 +465,15 @@ fn render_undo_done(
     branches: &[BranchDelta],
     style: Style,
 ) -> String {
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "{} {} {}",
-        style.ok(action),
-        style.revision_id_unique(target_id),
-        style.dim(&format!("({target_type})")),
-    );
-    let written = report.written.len();
-    let removed = report.removed.len();
-    let total = written.saturating_add(removed);
-    if total == 0 {
-        let _ = writeln!(out, "{}", style.dim("no working-copy path changes"));
-    } else {
-        for path in &report.written {
-            let escaped = escape(path);
-            let _ = writeln!(out, "{} {escaped}", style.modified("written"));
-        }
-        for path in &report.removed {
-            let escaped = escape(path);
-            let _ = writeln!(out, "{} {escaped}", style.deleted("removed"));
-        }
-        let _ = writeln!(
-            out,
-            "{total} {} changed: {written} written, {removed} removed",
-            if total == 1 { "path" } else { "paths" },
-        );
-    }
-    if !branches.is_empty() {
-        write_branch_deltas(&mut out, branches, style);
-    }
-    write_checkout_notices(&mut out, report, style);
-    out
+    render_recovery_done(
+        action,
+        target_id,
+        target_type,
+        None,
+        report,
+        branches,
+        style,
+    )
 }
 
 /// Resolves the 16-byte active agent `Run_ID` from [`RunContext`] credentials

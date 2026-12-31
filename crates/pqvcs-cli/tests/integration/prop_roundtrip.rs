@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{OpIndex, PendingOp};
-use pqvcs_cli::repo::Repo;
+use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::checkout::{execute_transaction, marker_path, CheckoutReport, CheckoutTx};
 use pqvcs_cli::wc::portable::windows_name_problem;
 use pqvcs_cli::wc::scan::snapshot_with;
@@ -28,7 +28,7 @@ use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::RngSeed;
 
-use pqvcs_cli_test_support::TestDir;
+use pqvcs_cli_test_support::{fixture::copy_dir_linking_objects, git::RepoTemplate, TestDir};
 
 /// A file entry without directories: its kind and bytes (a symlink's bytes are
 /// its target). Paths are `/`-separated bytes, as in the Tree format.
@@ -386,11 +386,10 @@ fn clear_working_copy(root: &Path) {
 }
 
 struct Fixture<'a> {
-    _dir: TestDir,
+    _dir: Option<TestDir>,
     repo: Repo,
     idx: OpIndex,
     device: &'a Signer,
-    empty_tree: ObjectId,
 }
 
 fn commit_tx(
@@ -440,21 +439,21 @@ fn commit_tx(
         .report
 }
 
-fn fixture<'a>(name: &str, device: &'a Signer) -> Fixture<'a> {
-    let dir = TestDir::new(name);
-    let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+fn open_fixture<'a>(_dir: Option<TestDir>, repo: Repo, device: &'a Signer) -> Fixture<'a> {
     let (idx, _) = OpIndex::open(&repo).unwrap();
-    let empty_bytes = Tree::empty().encode().unwrap();
-    let empty_tree = ObjectId::of_encoded(HashAlgorithm::Sha384, &empty_bytes);
-    let mut f = Fixture {
-        _dir: dir,
+    Fixture {
+        _dir,
         repo,
         idx,
         device,
-        empty_tree: empty_tree.clone(),
-    };
-    commit_tx(&mut f, (&empty_tree, &empty_tree), Some(&empty_bytes), true);
-    f
+    }
+}
+
+fn fixture<'a>(name: &str, template: &RepoTemplate, device: &'a Signer) -> Fixture<'a> {
+    let dir = TestDir::new(name);
+    copy_dir_linking_objects(&template.work().join(".ord"), &dir.path().join(".ord"));
+    let repo = Repo::open(dir.path(), LockMode::Write).unwrap();
+    open_fixture(Some(dir), repo, device)
 }
 
 fn current_tree(f: &Fixture<'_>) -> ObjectId {
@@ -749,19 +748,14 @@ impl Coverage {
                 c.set(c.get() + 1);
             }
         };
+        let has_kind = |kind| expected.values().any(|(k, _)| *k == kind);
         bump(&self.large, large_count > 0);
         bump(
             &self.empty_file,
             expected.values().any(|(_, b)| b.is_empty()),
         );
-        bump(
-            &self.executable,
-            expected.values().any(|(k, _)| *k == EntryKind::Executable),
-        );
-        bump(
-            &self.symlink,
-            expected.values().any(|(k, _)| *k == EntryKind::Symlink),
-        );
+        bump(&self.executable, has_kind(EntryKind::Executable));
+        bump(&self.symlink, has_kind(EntryKind::Symlink));
         bump(&self.nested, expected.keys().any(|p| p.contains(&b'/')));
     }
 
@@ -809,8 +803,8 @@ fn roundtrip_config(shard: usize) -> ProptestConfig {
     config
 }
 
-fn run_roundtrip_case(case: RoundtripCase, device: &Signer, coverage: &Coverage) {
-    let mut f = fixture(&format!("roundtrip-{:x}", case.seed), device);
+fn run_roundtrip_case(case: RoundtripCase, tpl: &RepoTemplate, device: &Signer, cov: &Coverage) {
+    let mut f = fixture(&format!("roundtrip-{:x}", case.seed), tpl, device);
     let root = f.repo.root().to_path_buf();
     let mut expected = write_working_copy(&root, &case);
     let empty_dirs: Vec<Vec<u8>> = case
@@ -850,7 +844,7 @@ fn run_roundtrip_case(case: RoundtripCase, device: &Signer, coverage: &Coverage)
     let initial_observed = flatten_tree(f.repo.store(), &target_tree);
     assert_tree_matches(&initial_observed, &expected, &empty_dirs);
     let large_count = assert_large_files_read_back(f.repo.store(), &initial_observed);
-    coverage.note(&expected, large_count);
+    cov.note(&expected, large_count);
 
     // Make the working copy and WC_State fresh, while keeping the immutable
     // objects. The Operation history is put back at the empty Tree first so
@@ -861,7 +855,7 @@ fn run_roundtrip_case(case: RoundtripCase, device: &Signer, coverage: &Coverage)
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => panic!("remove wc-state: {e}"),
     }
-    let empty_tree = f.empty_tree.clone();
+    let empty_tree = ObjectId::of_encoded(HashAlgorithm::Sha384, &Tree::empty().encode().unwrap());
     commit_tx(&mut f, (&target_tree, &empty_tree), None, true);
 
     let report = restore_and_checkout(&mut f, &empty_tree, &target_tree);
@@ -958,11 +952,17 @@ fn snapshot_and_checkout_round_trip_shard(shard: usize) {
         return;
     }
     let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    let template = RepoTemplate::new("roundtrip-template", |ord| {
+        let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let empty_bytes = Tree::empty().encode().unwrap();
+        let empty = ObjectId::of_encoded(HashAlgorithm::Sha384, &empty_bytes);
+        let mut f = open_fixture(None, repo, &device);
+        commit_tx(&mut f, (&empty, &empty), Some(&empty_bytes), true);
+    });
     let coverage = Coverage::default();
-    let mut runner = prop::test_runner::TestRunner::new(roundtrip_config(shard));
-    runner
+    prop::test_runner::TestRunner::new(roundtrip_config(shard))
         .run(&roundtrip_case(), |case| {
-            run_roundtrip_case(case, &device, &coverage);
+            run_roundtrip_case(case, &template, &device, &coverage);
             Ok(())
         })
         .unwrap();

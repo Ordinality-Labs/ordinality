@@ -1,5 +1,6 @@
 //! Git loose object writes, batch reads and object body formats.
 
+mod blob;
 #[doc(hidden)]
 pub mod loose;
 #[doc(hidden)]
@@ -24,6 +25,7 @@ use super::config::GitConfig;
 use super::index::{replacement_refs_may_apply, replacement_refs_may_apply_without_config};
 use pqvcs_cli_core::CliError;
 
+pub(crate) use blob::{read_blob_source_from_encoded, write_blob_from_encoded};
 pub use loose::LooseWriter;
 use pack::PackStore;
 pub(crate) use zlib::inflate_zlib_prefix;
@@ -319,6 +321,50 @@ impl CatFile {
         }
         self.read_via_batch(&hex)
     }
+
+    /// Returns `true` when this reader guards against unguarded promisor lazy
+    /// fetches via `GIT_NO_LAZY_FETCH=1`.
+    pub(crate) fn is_no_lazy_fetch(&self) -> bool {
+        self.no_lazy_fetch
+    }
+
+    /// Attempts to read an object of `expected` type from local Git storage
+    /// without triggering any network lazy fetch.
+    ///
+    /// Returns `Ok(None)` when the object is absent locally under
+    /// `GIT_NO_LAZY_FETCH=1` (allowing callers to record a `GitPromisorRef`),
+    /// or `Ok(Some(bytes))` when present locally.
+    pub(crate) fn try_read_local(
+        &mut self,
+        id: &GitId,
+        expected: GitObjectType,
+    ) -> Result<Option<Vec<u8>>, CliError> {
+        if let Some((kind, body)) = self.read_in_process(id) {
+            return if kind == expected {
+                Ok(Some(body))
+            } else {
+                Err(CliError::GitData("Git object has an unexpected type"))
+            };
+        }
+        let hex = hex::encode(id.bytes());
+        let batch = self.ensure_batch()?;
+        writeln!(batch, "{hex}")
+            .and_then(|()| batch.flush())
+            .map_err(|_| CliError::GitData("could not send cat-file request"))?;
+        let response = read_cat_file_response(batch, hex.as_bytes())?;
+        match response {
+            None => Ok(None),
+            Some((kind, body)) => {
+                #[cfg(debug_assertions)]
+                record_cat_file_read(kind);
+                if kind == expected {
+                    Ok(Some(body))
+                } else {
+                    Err(CliError::GitData("Git object has an unexpected type"))
+                }
+            }
+        }
+    }
 }
 
 /// Whether `id` is present as a loose object file, without starting `git cat-file`.
@@ -339,6 +385,7 @@ pub fn loose_object_exists(git: &Git, id: &GitId) -> bool {
 pub struct CatFileCheck {
     git: Git,
     allow_in_process: bool,
+    no_lazy_fetch: bool,
     batch: Option<Batch>,
 }
 
@@ -348,13 +395,22 @@ impl CatFileCheck {
     /// lazily started `git cat-file --batch-check` child process.
     pub fn start(git: &Git) -> Result<Self, CliError> {
         let allow_in_process = !replacement_refs_may_apply_without_config(git);
-        Ok(Self::start_with_allow_in_process(git, allow_in_process))
+        Ok(Self::start_with_allow_in_process(
+            git,
+            allow_in_process,
+            false,
+        ))
     }
 
-    pub(crate) fn start_with_allow_in_process(git: &Git, allow_in_process: bool) -> Self {
+    pub(crate) fn start_with_allow_in_process(
+        git: &Git,
+        allow_in_process: bool,
+        no_lazy_fetch: bool,
+    ) -> Self {
         Self {
             git: git.clone(),
             allow_in_process,
+            no_lazy_fetch,
             batch: None,
         }
     }
@@ -363,9 +419,12 @@ impl CatFileCheck {
         if self.batch.is_none() {
             #[cfg(debug_assertions)]
             record_cat_file_check_start();
-            let batch = self
-                .git
-                .batch(&[OsStr::new("cat-file"), OsStr::new("--batch-check")])?;
+            let args = &[OsStr::new("cat-file"), OsStr::new("--batch-check")];
+            let batch = if self.no_lazy_fetch {
+                self.git.batch_no_lazy_fetch(args)?
+            } else {
+                self.git.batch(args)?
+            };
             self.batch = Some(batch);
         }
         self.batch
@@ -420,6 +479,7 @@ pub(crate) fn check_object_type(
         slot => slot.insert(CatFileCheck::start_with_allow_in_process(
             git,
             allow_in_process,
+            cfg.is_partial_clone(),
         )),
     };
     checker.check(id)
@@ -455,6 +515,7 @@ pub(crate) fn check_object_type_or_loose(
         slot => slot.insert(CatFileCheck::start_with_allow_in_process(
             git,
             allow_in_process,
+            cfg.is_partial_clone(),
         )),
     };
     checker.check(id)

@@ -659,7 +659,8 @@ fn render_text_styled(report: &ProvenanceReport, style: Style) -> String {
     out
 }
 
-fn render_markdown(report: &ProvenanceReport) -> String {
+/// Renders a [`ProvenanceReport`] into PR-ready Markdown.
+pub fn render_markdown(report: &ProvenanceReport) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -796,7 +797,6 @@ fn render_markdown(report: &ProvenanceReport) -> String {
             }
         }
     }
-
     out
 }
 

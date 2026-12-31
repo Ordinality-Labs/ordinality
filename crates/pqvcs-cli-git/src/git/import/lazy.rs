@@ -54,40 +54,35 @@ impl<'a> LazyCatFile<'a> {
     }
 }
 
-/// Checks whether any objects reachable from `commits` are missing locally in
-/// a partial-clone promisor repository and, if so, attempts a single batched
-/// `git fetch` from the configured promisor remote rather than allowing
-/// per-blob lazy fetches. Fails fast with clear recovery guidance when offline.
-pub(super) fn ensure_promisor_objects_batched(
+/// Batch-fetches specific missing promisor Git object IDs from the configured
+/// promisor remote in chunks of 200 via `git fetch --no-tags --no-write-fetch-head`.
+///
+/// Fails fast with actionable recovery guidance naming the remote and missing
+/// object count when offline or when the fetch fails.
+pub(crate) fn fetch_promisor_objects_batched(
     git: &Git,
     cfg: &GitConfig,
-    commits: &[pqvcs_kernel::git::GitId],
+    oids: &[pqvcs_kernel::git::GitId],
 ) -> Result<(), CliError> {
-    if !cfg.is_partial_clone() || commits.is_empty() {
+    if oids.is_empty() {
         return Ok(());
     }
-    let commit_hexes: Vec<String> = commits.iter().map(|id| hex::encode(id.bytes())).collect();
-    let mut rev_list_args: Vec<&std::ffi::OsStr> = vec![
-        std::ffi::OsStr::new("rev-list"),
-        std::ffi::OsStr::new("--objects"),
-        std::ffi::OsStr::new("--missing=print"),
-        std::ffi::OsStr::new("--no-walk"),
-    ];
-    for hex_id in &commit_hexes {
-        rev_list_args.push(std::ffi::OsStr::new(hex_id.as_str()));
-    }
-    let output = git.run_no_lazy_fetch(&rev_list_args, b"")?;
-    let mut missing: Vec<String> = Vec::new();
-    for line in output.split(|&b| b == b'\n') {
-        if let Some(rest) = line.strip_prefix(b"?")
-            && let Ok(oid_str) = std::str::from_utf8(rest)
-        {
-            let trimmed = oid_str.trim();
-            if !trimmed.is_empty() {
-                missing.push(trimmed.to_owned());
-            }
+    let mut seen: HashSet<String> = HashSet::with_capacity(oids.len());
+    let mut missing: Vec<String> = Vec::with_capacity(oids.len());
+    for id in oids {
+        let hex_id = hex::encode(id.bytes());
+        if seen.insert(hex_id.clone()) {
+            missing.push(hex_id);
         }
     }
+    fetch_promisor_hexes_batched(git, cfg, &missing)
+}
+
+fn fetch_promisor_hexes_batched(
+    git: &Git,
+    cfg: &GitConfig,
+    missing: &[String],
+) -> Result<(), CliError> {
     if missing.is_empty() {
         return Ok(());
     }
@@ -120,6 +115,47 @@ pub(super) fn ensure_promisor_objects_batched(
         }
     }
     Ok(())
+}
+
+/// Checks whether any non-blob objects (commits/trees) reachable from `commits`
+/// are missing locally in a partial-clone promisor repository and, if so,
+/// batch-fetches only those non-blob objects.
+///
+/// Missing blobs are intentionally NOT fetched here so partial/sparse clones
+/// and offline imports can record canonical `GitPromisorRef` targets instead
+/// of downloading omitted blobs.
+pub(super) fn ensure_promisor_objects_batched(
+    git: &Git,
+    cfg: &GitConfig,
+    commits: &[pqvcs_kernel::git::GitId],
+) -> Result<(), CliError> {
+    if !cfg.is_partial_clone() || commits.is_empty() {
+        return Ok(());
+    }
+    let commit_hexes: Vec<String> = commits.iter().map(|id| hex::encode(id.bytes())).collect();
+    let mut rev_list_args: Vec<&std::ffi::OsStr> = vec![
+        std::ffi::OsStr::new("rev-list"),
+        std::ffi::OsStr::new("--objects"),
+        std::ffi::OsStr::new("--filter=blob:none"),
+        std::ffi::OsStr::new("--missing=print"),
+        std::ffi::OsStr::new("--no-walk"),
+    ];
+    for hex_id in &commit_hexes {
+        rev_list_args.push(std::ffi::OsStr::new(hex_id.as_str()));
+    }
+    let output = git.run_no_lazy_fetch(&rev_list_args, b"")?;
+    let mut missing: Vec<String> = Vec::new();
+    for line in output.split(|&b| b == b'\n') {
+        if let Some(rest) = line.strip_prefix(b"?")
+            && let Ok(oid_str) = std::str::from_utf8(rest)
+        {
+            let trimmed = oid_str.trim();
+            if !trimmed.is_empty() {
+                missing.push(trimmed.to_owned());
+            }
+        }
+    }
+    fetch_promisor_hexes_batched(git, cfg, &missing)
 }
 
 /// Commit-import and working-copy checkout caches, initialized on demand only

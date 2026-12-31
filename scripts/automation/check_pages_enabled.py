@@ -4,10 +4,11 @@
 Queries ``GET /repos/{owner}/{repo}`` using read-only permissions
 (``contents: read`` or anonymous public GET) and reports whether
 ``has_pages`` is ``true``. When GitHub Pages is disabled, this script writes
-``pages_enabled=false`` to ``$GITHUB_OUTPUT``, appends a remediation notice to
-``$GITHUB_STEP_SUMMARY``, and exits non-zero so ``pages.yml`` fails closed on
-``push`` and ``workflow_dispatch`` instead of silently skipping deployment with
-a green check.
+``pages_enabled=false`` to ``$GITHUB_OUTPUT``, appends a remediation notice
+to ``$GITHUB_STEP_SUMMARY``, prints an error with remediation steps to
+``stderr``, and exits non-zero on all events (including ``push`` and
+``workflow_dispatch``) as well as on GitHub API errors so disabled Pages
+deployments never report green.
 """
 
 from __future__ import annotations
@@ -32,16 +33,20 @@ def is_pages_enabled(repo_data: dict[str, Any]) -> bool:
     return repo_data.get("has_pages") is True
 
 
-def format_disabled_summary(repo: str) -> str:
+def format_disabled_summary(repo: str, event_name: str = "workflow_dispatch") -> str:
     """Build a GitHub step summary notice when Pages is disabled."""
+    heading = f"### GitHub Pages deployment blocked ({repo})"
+    detail = [
+        "GitHub Pages is currently disabled for this repository (`has_pages: false`).",
+        "Documentation validation (prototype audit, mdBook build, and local link checks)",
+        f"completed before this check, and `pages.yml` fails closed on `{event_name}` so",
+        "a disabled Pages site never reports green when nothing was published.",
+    ]
     return "\n".join(
         [
-            f"### GitHub Pages deployment blocked ({repo})",
+            heading,
             "",
-            "GitHub Pages is currently disabled for this repository (`has_pages: false`).",
-            "`pages.yml` checks Pages availability before running prototype audits or building",
-            "docs and fails closed on `push` and `workflow_dispatch` instead of silently",
-            "skipping deployment with a green check.",
+            *detail,
             "",
             "To enable GitHub Pages with GitHub Actions (`build_type: workflow`), run",
             "`.github/workflows/storefront-sync.yml` (`apply: true`), run",
@@ -135,13 +140,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"GitHub Pages is enabled for {args.repo} (has_pages=true).")
         return 0
 
-    notice = format_disabled_summary(args.repo)
+    event_name = (args.event_name or "").strip() or "unknown"
+    notice = format_disabled_summary(args.repo, event_name=event_name)
     if args.step_summary is not None:
         args.step_summary.parent.mkdir(parents=True, exist_ok=True)
         with args.step_summary.open("a", encoding="utf-8") as fh:
             fh.write(notice + "\n")
 
-    event_name = (args.event_name or "").strip() or "push"
     print(
         f"ERROR: GitHub Pages is disabled for {args.repo} (has_pages=false) on {event_name}. "
         "Enable GitHub Pages via `.github/workflows/storefront-sync.yml` (`apply: true`) "

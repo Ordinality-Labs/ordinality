@@ -28,6 +28,7 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Stable schema tag for `ord duplicate --json` payloads.
 pub(crate) const DUPLICATE_JSON_SCHEMA: &str = "pqvcs/duplicate/v1";
@@ -304,6 +305,7 @@ fn compute_duplicate(
     }
 
     let now = SystemClock.now();
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), false);
     let mut duplicated: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
     let mut summary_lines: Vec<String> = Vec::new();
@@ -345,13 +347,14 @@ fn compute_duplicate(
         let (new_tree, conflicts) = if old_parent_tree == new_parent_res.tree {
             (old_change.tree.clone(), new_parent_res.conflicts)
         } else {
-            let merged = tree_merge::merge_trees_with_cache(
+            let merged = tree_merge::merge_trees_with_resolution_cache(
                 &mut cache,
                 hash_alg,
                 &old_parent_tree,
                 &new_parent_res.tree,
                 &old_change.tree,
                 ConflictOrigin::Rebase,
+                res_cache.as_ref(),
             )?;
             (merged.tree, merged.conflicts)
         };

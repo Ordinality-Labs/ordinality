@@ -290,6 +290,32 @@ def validate_live_spannercg_env(
         )
 
 
+def validate_stitch_api_url(
+    stitch_url: str, *, hosts: frozenset[str], suffixes: tuple[str, ...], error_cls: type[Exception]
+) -> None:
+    """Validate that STITCH_API_URL is a non-empty, non-placeholder https:// endpoint."""
+    from urllib.parse import urlparse
+
+    cleaned = stitch_url.strip()
+    try:
+        parsed = urlparse(cleaned)
+    except ValueError:
+        parsed = None
+    if not cleaned:
+        reason = "missing STITCH_API_URL for --update publishing"
+    elif parsed is None or parsed.scheme.lower() != "https" or not parsed.hostname:
+        reason = "STITCH_API_URL must be a valid https:// URL with a hostname"
+    elif is_placeholder_url(cleaned, hosts=hosts, suffixes=suffixes):
+        reason = "STITCH_API_URL is still set to a placeholder host"
+    else:
+        return
+    raise error_cls(
+        f"{reason}; configure a verified https:// endpoint in Pulumi ESC "
+        "(infra/pulumi/esc/ordinality-dev.yaml) or GitHub Actions secrets/variables "
+        "(see infra/pulumi/README.md)."
+    )
+
+
 def is_pollable_spannercg_errors(errors: Sequence[str], spannercg: Any) -> bool:
     """Return True only when SpannerCG is non-ready/stale with no fatal validation errors."""
     if not errors or not isinstance(spannercg, dict) or not spannercg:

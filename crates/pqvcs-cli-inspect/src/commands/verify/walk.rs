@@ -775,6 +775,7 @@ fn extract_inspected(inspected: InspectedObject) -> InspectedEntry {
             }
         }
         InspectedObject::Blob { .. }
+        | InspectedObject::GitPromisorRef(_)
         | InspectedObject::AgentChangeWarrant(_)
         | InspectedObject::Tree(_)
         | InspectedObject::Conflict(_)

@@ -1,7 +1,6 @@
-//! Integration tests for `ord workspace` (`add`, `list`, `forget`,
-//! `update-stale`), `pqvcs/view/v3` encoding, concurrent `ord agent` runs
-//! across workspaces, stale workspace recovery, and colocated linked Git
-//! worktrees.
+//! Integration tests for `ord workspace` (`add`, `list`, `forget`, `update-stale`),
+//! `pqvcs/view/v3` encoding, concurrent `ord agent` runs across workspaces, stale
+//! workspace recovery, and colocated linked Git worktrees.
 
 #[cfg(unix)]
 use std::ffi::OsStr;

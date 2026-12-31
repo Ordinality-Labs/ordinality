@@ -10,7 +10,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use pqvcs_cli_core::helpers::{classify_metadata, FsEntryKind};
+use pqvcs_cli_core::helpers::{classify_metadata, os_bytes, FsEntryKind};
 use pqvcs_kernel::chunk::{
     read_blob_from_reader, read_small_file_blob, SmallFileBlob, CHUNK_THRESHOLD,
 };
@@ -33,7 +33,7 @@ use super::meta::{
 use super::parallel::{
     DirResult, WalkEvent, WorkItem, WorkQueue, FILE_CHUNK_MIN_ENTRIES, FILE_CHUNK_SIZE,
 };
-use super::paths::{os_bytes, under};
+use super::paths::under;
 use super::{ScanInput, ScopeMatch};
 
 /// Conservative upper bound on canonical `Blob` header framing overhead when

@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from scripts.ci_scope_graph import load_workspace_closures
+from scripts.automation.workflow_linker_hash_support import STATIC_DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause
 
 ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_ACTIONS_CACHE_SHA = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
@@ -20,20 +21,10 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
         "windows_secondary_fault_build", "windows_secondary_no_default_build",
     }
     target_cache_jobs = (
-        "linux_build",
-        "linux_static",
-        "linux_secondary",
-        "linux_ord_tui",
-        "linux_vscode_extension",
-        "windows_build",
-        "windows_static",
-        "windows_e5",
-        "windows_pr_core_build",
-        "windows_secondary_fault_build",
-        "windows_secondary_no_default_build",
-        "macos_build",
-        "macos_clippy",
-        "macos_secondary",
+        "linux_build", "linux_static", "linux_e5", "linux_cli_smoke", "linux_secondary", "linux_ord_tui", "linux_ord_mcp",
+        "linux_vscode_extension", "windows_build", "windows_static", "windows_e5",
+        "windows_pr_core_build", "windows_secondary_fault_build", "windows_secondary_no_default_build",
+        "macos_build", "macos_clippy", "macos_pr_core_build", "macos_secondary",
     )
     for job_name in target_cache_jobs:
         with test_case.subTest(workflow="check.yml", job=job_name):
@@ -63,23 +54,20 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
                 expected_mtime_if = (
                     "if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
                 )
-            elif job_name in ("linux_ord_tui", "linux_vscode_extension"):
+            elif job_name in ("linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension", "linux_e5", "linux_cli_smoke"):
+                scope_clause = {"linux_e5": " && needs.scope.outputs.binary_replay == 'true'", "linux_cli_smoke": " && needs.scope.outputs.cli_smoke == 'true'"}.get(job_name, "")
                 expected_mtime_if = (
-                    "if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
-                )
+                    f"if: needs.scope.outputs.linux_rust != 'true'{scope_clause} && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''")
             test_case.assertIn(expected_mtime_if, step_body)
+            refresh_suffix = " --refresh-threshold 40" if job_name in STATIC_DRIFT_REFRESH_JOBS else ""
+            if job_name in STATIC_DRIFT_REFRESH_JOBS:
+                test_case.assertIn("id: restore_mtimes", step_body)
             if job_name in windows_jobs:
                 test_case.assertIn("shell: cmd", step_body)
                 test_case.assertNotIn("shell: pwsh", step_body)
-                test_case.assertIn(
-                    "run: python scripts/prune-target-cache.py --restore-mtimes --target target",
-                    step_body,
-                )
+                test_case.assertIn(f"run: python scripts/prune-target-cache.py --restore-mtimes --target target{refresh_suffix}", step_body)
             else:
-                test_case.assertIn(
-                    "run: python3 scripts/prune-target-cache.py --restore-mtimes --target target",
-                    step_body,
-                )
+                test_case.assertIn(f"run: python3 scripts/prune-target-cache.py --restore-mtimes --target target{refresh_suffix}", step_body)
 
     bencher_text = (ROOT / ".github" / "workflows" / "bencher.yml").read_text(encoding="utf-8")
     bencher_step = re.search(
@@ -191,31 +179,20 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         + r"-"
     )
 
+    visual_tools_jobs = {
+        f"{os_}_{tool}" for os_ in ("linux", "windows", "macos") for tool in ("ord_tui", "vscode_extension")
+    }
     expected_restore_jobs = {
-        "linux_build",
-        "linux_static",
-        "linux_secondary",
-        "linux_ord_tui",
-        "linux_vscode_extension",
-        "windows_build",
-        "windows_static",
-        "windows_e5",
-        "windows_secondary_fault_build",
-        "windows_secondary_no_default_build",
-        "windows_pr_core_build",
-        "macos_build",
-        "macos_clippy",
-        "macos_secondary",
-    }
-    expected_save_jobs = expected_restore_jobs - {
-        "windows_pr_core_build",
-        "windows_e5",
-        "linux_ord_tui",
-        "linux_vscode_extension",
-    }
+        "linux_build", "linux_static", "linux_e5", "linux_cli_smoke", "linux_secondary", "linux_ord_mcp", "windows_build",
+        "windows_static", "windows_e5", "windows_secondary_fault_build",
+        "windows_secondary_no_default_build", "windows_pr_core_build",
+        "macos_build", "macos_clippy", "macos_pr_core_build", "macos_secondary",
+    } | visual_tools_jobs
+    expected_save_jobs = expected_restore_jobs - (
+        {"linux_e5", "linux_cli_smoke", "windows_pr_core_build", "windows_e5", "macos_pr_core_build", "linux_ord_mcp"} | visual_tools_jobs
+    )
     expected_cache_key_prefix_jobs = {
-        "linux_build",
-        "windows_build",
+        "linux_build", "windows_build",
         "windows_secondary_fault_build",
         "windows_secondary_no_default_build",
     }
@@ -329,10 +306,8 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                         f"{job_id} Save target cache must gate on {static_full_scope_guard}: {save_if}",
                     )
 
-                main_prune_clause = (
-                    f"github.event_name == 'push' && github.ref == 'refs/heads/main' && "
-                    f"{AWS_LC_PREFIX_VALID_GUARD} && steps.target_cache.outputs.cache-hit != 'true'"
-                )
+                cache_gate = static_drift_refresh_cache_clause(job_id) if job_id in STATIC_DRIFT_REFRESH_JOBS else "steps.target_cache.outputs.cache-hit != 'true'"
+                main_prune_clause = f"github.event_name == 'push' && github.ref == 'refs/heads/main' && {AWS_LC_PREFIX_VALID_GUARD} && {cache_gate}"
                 if job_id in ("linux_static", "windows_static"):
                     main_prune_clause += f" && {static_full_scope_guard}"
                 pr_prune_clause = (
@@ -458,8 +433,8 @@ def assert_release_and_nightly_restore_shared_rust_caches_readonly(
         for s in release_steps
         if s.uses_raw and strip_yaml_scalar(s.uses_raw) == cargo_registry_cache_action
     ]
-    test_case.assertEqual(len(reg_steps), 1, "release.yml must call ./actions/cargo-registry-cache once")
-    test_case.assertEqual(reg_steps[0].with_inputs.get("save"), "false")
+    test_case.assertEqual(len(reg_steps), 2, "release.yml must call ./actions/cargo-registry-cache twice")
+    test_case.assertEqual([s.with_inputs.get("save") for s in reg_steps], ["false", "false"])
     test_case.assertLess(
         release_text.index("uses: ./actions/setup-rust-toolchain"),
         release_text.index(f"uses: {cargo_registry_cache_action}"),
@@ -534,27 +509,24 @@ def assert_action_deps_cache_contract(
     target_dir: str,
     key_prefix: str,
     check_no_secrets: bool = False,
+    include_deps_env_hash: bool = False,
 ) -> None:
     """Verify Cargo target dependency restore/save steps in composite actions."""
-    deps_restore = re.search(
-        rf"    - name: {re.escape(restore_name)}\n(.*?)(?=    - name:|\Z)",
-        text,
-        flags=re.DOTALL,
-    )
+    deps_restore = re.search(rf"    - name: {re.escape(restore_name)}\n(.*?)(?=    - name:|\Z)", text, flags=re.DOTALL)
     test_case.assertIsNotNone(deps_restore, f"missing {restore_name!r}")
     assert deps_restore is not None
     restore_body = deps_restore.group(1)
     for subdir in ("deps", "build", ".fingerprint"):
         test_case.assertIn(
-            f"${{{{ runner.temp }}}}/{target_dir}/${{{{ steps.cache_keys.outputs.build-profile }}}}/{subdir}",
-            restore_body,
-        )
-    for token in (
-        f"key: {key_prefix}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-${{{{ steps.cache_keys.outputs.build-profile }}}}-${{{{ steps.cache_keys.outputs.toolchain-hash }}}}-${{{{ steps.cache_keys.outputs.cargo-lock-hash }}}}",
-        "restore-keys:",
-        f"{key_prefix}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-${{{{ steps.cache_keys.outputs.build-profile }}}}-${{{{ steps.cache_keys.outputs.toolchain-hash }}}}-",
-    ):
+            f"${{{{ runner.temp }}}}/{target_dir}/${{{{ steps.cache_keys.outputs.build-profile }}}}/{subdir}", restore_body)
+    env_seg = "-${{ steps.cache_keys.outputs.deps-env-hash }}" if include_deps_env_hash else ""
+    primary_key = f"{key_prefix}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-${{{{ steps.cache_keys.outputs.build-profile }}}}-${{{{ steps.cache_keys.outputs.toolchain-hash }}}}{env_seg}-${{{{ steps.cache_keys.outputs.cargo-lock-hash }}}}"
+    restore_prefix = f"{key_prefix}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-${{{{ steps.cache_keys.outputs.build-profile }}}}-${{{{ steps.cache_keys.outputs.toolchain-hash }}}}{env_seg}-"
+    for token in (f"key: {primary_key}", "restore-keys:", restore_prefix):
         test_case.assertIn(token, restore_body)
+    if include_deps_env_hash:
+        rk_block = restore_body.split("restore-keys:", 1)[1]
+        test_case.assertNotIn(primary_key, rk_block)
     if check_no_secrets:
         test_case.assertNotIn("INPUT_KEY", restore_body)
         test_case.assertNotIn("PQVCS_SIGNING_KEY", restore_body)
@@ -619,6 +591,8 @@ def assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp(
         test_case.assertIn(f"crates/{crate_name}", text)
     for token in (
         "local-bin-hit=", "steps.cache_keys.outputs.local-bin-hit != 'true'", "pqvcs-sign.cache-stamp",
+        "deps-env-hash=", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER",
+        "CARGO_TARGET_.*_RUSTFLAGS", "AWS_LC_SYS_", ".cargo/config.toml",
         "-path 'crates/*/tests'", "-path 'crates/*/benches'", "-path 'crates/*/examples'", "-prune -o",
         "key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-",
         "key: pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-",
@@ -640,6 +614,7 @@ def assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp(
         target_dir="pqvcs-sign-target",
         key_prefix="pqvcs-sign-deps",
         check_no_secrets=True,
+        include_deps_env_hash=True,
     )
 
 
@@ -760,7 +735,7 @@ def assert_visual_tools_cache_and_ci_tools_contract(
 
     fallback_guard = "needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'"
 
-    for job_name in ("linux_ord_tui", "linux_vscode_extension"):
+    for job_name in ("linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension"):
         with test_case.subTest(job=job_name):
             body = _job_body(job_name)
             for token in ("uses: ./actions/setup-ci-tools", "run: scripts/sccache-probe.sh", "- name: Restore target cache", "- name: Restore source mtimes from target cache"):
@@ -834,6 +809,7 @@ def assert_visual_tools_cache_and_ci_tools_contract(
 
     prune_body = _job_body("prune_target_caches")
     test_case.assertIn("linux_ord_tui", prune_body)
+    test_case.assertIn("linux_ord_mcp", prune_body)
 
 
 def validate_download_artifact_steps(

@@ -451,7 +451,7 @@ does not count as evidence.
 | `SPEC` | `git diff --check`, then read back changed docs for links, anchors and IDs. |
 | `RUST-WORKER` | `bash scripts/check.sh --worker -p pqvcs-cli -E 'test(m9_)'` (Linux) or `pwsh scripts/check.ps1 -Quick` (Windows), plus the task's named tests with `cargo test --locked -p pqvcs-cli <filter>`. |
 | `READONLY` | `cargo test --locked -p pqvcs-cli --test cli_integration m9_readonly` |
-| `SCHEMAS` | `python -m unittest docs/m9/test_m9_schemas.py scripts/test_artifact_schemas.py` |
+| `SCHEMAS` | `python -m unittest docs/m9/test_m9_schemas.py docs/m9/test_log_schema.py scripts/test_artifact_schemas.py` |
 | `CORPUS` | `python -m unittest docs/m9/test_corpus_manifest.py` then `cargo test --locked -p pqvcs-cli --test cli_integration m9_corpus` |
 | `HOOKS` | `cargo test --locked -p pqvcs-cli --test cli_integration cli_hooks` |
 | `CRASH` | `cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration m9_workspace_crash -- --test-threads=1` |

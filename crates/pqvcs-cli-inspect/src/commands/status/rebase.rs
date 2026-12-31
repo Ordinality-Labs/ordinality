@@ -7,7 +7,7 @@ use crate::json::{JsonObject, JsonSink};
 use crate::term::Style;
 
 /// Active paused interactive rebase metadata included in [`super::StatusReport`].
-pub(super) struct RebaseStatus {
+pub(crate) struct RebaseStatus {
     pub(super) state: &'static str,
     pub(super) current_head: String,
     pub(super) current_head_prefix: String,
@@ -51,7 +51,7 @@ pub(super) fn render_rebase_banner(out: &mut String, rebase: &RebaseStatus, styl
     );
 }
 
-pub(super) fn write_rebase_json<S: JsonSink>(obj: &mut JsonObject<'_, S>, rebase: &RebaseStatus) {
+pub(crate) fn write_rebase_json<S: JsonSink>(obj: &mut JsonObject<'_, S>, rebase: &RebaseStatus) {
     obj.field_str("state", rebase.state);
     obj.field_str("current_head", &rebase.current_head);
     obj.field_str("current_head_prefix", &rebase.current_head_prefix);

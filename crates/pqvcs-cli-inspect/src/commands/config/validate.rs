@@ -60,7 +60,9 @@ pub(super) fn validate_pref_value(
         PrefKey::DiffToolCmd => difftool::validate_tool_cmd(value),
         PrefKey::MergeTool => mergetool::validate_tool(value, existing_tool_cmd),
         PrefKey::MergeToolCmd => mergetool::validate_tool_cmd(value),
-        PrefKey::MergeReuseResolutions => {
+        PrefKey::MergeReuseResolutions
+        | PrefKey::GitAutoSyncLfs
+        | PrefKey::GitAutoSyncSubmodules => {
             if pqvcs_cli_core::repo::parse_bool_setting(value).is_none() {
                 return Err(bad(&key_str, "expected true or false"));
             }
@@ -90,6 +92,9 @@ pub(super) fn validate_pref_value(
         | PrefKey::AgentRemoteActions
         | PrefKey::AgentDefaultScope
         | PrefKey::AgentDenyPaths
+        | PrefKey::AgentDefaultMaxFiles
+        | PrefKey::AgentDefaultMaxLines
+        | PrefKey::AgentDefaultMaxBytes
         | PrefKey::AgentProfile { .. } => validate_agent_pref_value(key, value),
         PrefKey::FixDefaultRevset | PrefKey::FixTool { .. } => validate_fix_pref_value(key, value),
         PrefKey::Alias(_) => {

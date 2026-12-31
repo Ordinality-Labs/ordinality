@@ -15,11 +15,10 @@ use pqvcs_keystore::KeyStore;
 
 use super::editor;
 use super::integrate::{
-    dedup_preserving_order, descendants_of_target_cached, load_change, load_change_cached,
-    load_current_view, resolve_single, rev_prefix, topo_sort_cached,
+    dedup_preserving_order, descendants_of_target_in_repo_cached, load_change, load_change_cached,
+    load_current_view, replay_revision_with_cache, resolve_single, rev_prefix, topo_sort_cached,
 };
 use super::message::{self, MessageArgs};
-use super::rebase::replay_revision;
 use super::reshape::{
     change_prefix, run_reshape_allowing_rebase, run_reshape_dry_run, ReshapePlan, ReshapeSummary,
 };
@@ -31,6 +30,7 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::TreeCache;
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Arguments of `ord describe`.
 #[derive(Debug, Args)]
@@ -182,7 +182,8 @@ fn compute_describe(
     let target_id = resolve_single(repo, store, idx, view, rev_expr)?;
     let target_change = load_change_cached(store, &target_id, &mut changes)?.clone();
 
-    let descendants = descendants_of_target_cached(store, view, &target_id, &mut changes)?;
+    let descendants =
+        descendants_of_target_in_repo_cached(repo, store, view, &target_id, &mut changes)?;
     let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
 
     let trailers = message::resolve_trailers(&args.message, repo)?;
@@ -207,6 +208,7 @@ fn compute_describe(
     created.push(new_target_id.clone());
 
     let mut cache = TreeCache::new(store);
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), false);
     for desc_id in &desc_order {
         let desc_change = load_change_cached(store, desc_id, &mut changes)?;
         let new_parents = dedup_preserving_order(
@@ -216,8 +218,15 @@ fn compute_describe(
                 .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
                 .collect(),
         );
-        let (new_id, conflicts) =
-            replay_revision(&mut cache, hash_alg, desc_id, desc_change, new_parents, now)?;
+        let (new_id, conflicts, _) = replay_revision_with_cache(
+            &mut cache,
+            hash_alg,
+            desc_id,
+            desc_change,
+            new_parents,
+            now,
+            res_cache.as_ref(),
+        )?;
         rewritten.insert(desc_id.clone(), new_id.clone());
         created.push(new_id.clone());
         if !conflicts.is_empty() {

@@ -20,11 +20,10 @@ use super::file_diff::hunk_select::{
     build_candidates, materialize_selected_tree, prompt_select_hunks, HunkSelection,
 };
 use super::integrate::{
-    dedup_preserving_order, descendants_of_target_cached, ensure_no_existing_conflicts,
-    load_change, load_change_cached, load_current_view, parents_tree, resolve_single, rev_prefix,
-    topo_sort_cached,
+    dedup_preserving_order, descendants_of_target_in_repo_cached, ensure_no_existing_conflicts,
+    load_change, load_change_cached, load_current_view, parents_tree, replay_revision_with_cache,
+    resolve_single, rev_prefix, topo_sort_cached,
 };
-use super::rebase::replay_revision;
 use super::reshape::{
     change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan, ReshapeSummary,
 };
@@ -38,6 +37,7 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::TreeCache;
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Arguments of `ord split`.
 #[derive(Debug, Args)]
@@ -241,7 +241,8 @@ fn compute_split(
     cache.load_local_stats(repo);
     ensure_no_existing_conflicts(&mut cache, &target_id, &target_change, active_wc, "split")?;
 
-    let descendants = descendants_of_target_cached(store, view, &target_id, &mut changes)?;
+    let descendants =
+        descendants_of_target_in_repo_cached(repo, store, view, &target_id, &mut changes)?;
     let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
     for desc_id in &desc_order {
         let desc_change = load_change_cached(store, desc_id, &mut changes)?;
@@ -332,6 +333,7 @@ fn compute_split(
     let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
     rewritten.insert(target_id, second_id.clone());
 
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), false);
     for desc_id in &desc_order {
         let desc_change = load_change_cached(store, desc_id, &mut changes)?;
         let new_parents = dedup_preserving_order(
@@ -341,8 +343,15 @@ fn compute_split(
                 .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
                 .collect(),
         );
-        let (new_id, conflicts) =
-            replay_revision(&mut cache, hash_alg, desc_id, desc_change, new_parents, now)?;
+        let (new_id, conflicts, _) = replay_revision_with_cache(
+            &mut cache,
+            hash_alg,
+            desc_id,
+            desc_change,
+            new_parents,
+            now,
+            res_cache.as_ref(),
+        )?;
         rewritten.insert(desc_id.clone(), new_id.clone());
         created.push(new_id.clone());
         if !conflicts.is_empty() {

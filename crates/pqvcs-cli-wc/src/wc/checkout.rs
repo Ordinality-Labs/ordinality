@@ -69,7 +69,7 @@ use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
 use crate::wc::tree::{build_tree, flatten};
 use crate::wc::tree::{join, CachedTrees, EmptyDirs, TreeCache, TreePatch};
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::helpers::FsEntryKind;
+use pqvcs_cli_core::helpers::{os_bytes, FsEntryKind};
 use pqvcs_cli_core::keys::{Signer, SignerProvider};
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::{flush_dir, Repo};
@@ -913,18 +913,6 @@ pub(crate) fn abs_path(root: &Path, rel: &[u8]) -> Option<PathBuf> {
     Some(p)
 }
 
-/// A name as Tree bytes, or `None` where the platform's name isn't Unicode.
-#[cfg(unix)]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(s.as_bytes().to_vec())
-}
-
-#[cfg(not(unix))]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    s.to_str().map(|s| s.as_bytes().to_vec())
-}
-
 /// Indices of names that lose a case or Unicode-normalization clash in a
 /// single directory: each group of names with one [`NameFolding::key`]
 /// keeps its first name in byte order, and the others are returned.
@@ -955,18 +943,17 @@ fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
 }
 
 /// Whether `a` and `b` are one directory entry reached by two spellings.
-/// std has no stable file ID on Windows, so this compares what each reports.
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
-    let (a, b) = match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
-        (Ok(a), Ok(b)) => (a, b),
-        (Err(e), _) | (_, Err(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        (Err(e), _) | (_, Err(e)) => return Err(e),
-    };
-    Ok(a.file_type() == b.file_type()
-        && a.len() == b.len()
-        && a.modified().ok() == b.modified().ok()
-        && a.created().ok() == b.created().ok())
+    pqvcs_cli_core::windows_file_info::same_entry_no_follow(a, b)
+}
+
+/// Whether `a` and `b` are one directory entry reached by two spellings.
+/// Non-Unix, non-Windows targets lack a portable file-ID API, so return
+/// `false` conservatively to avoid deleting distinct sibling entries.
+#[cfg(not(any(unix, windows)))]
+fn same_entry(_a: &Path, _b: &Path) -> io::Result<bool> {
+    Ok(false)
 }
 
 /// A real directory: not a symlink, junction or other link std reports as one.

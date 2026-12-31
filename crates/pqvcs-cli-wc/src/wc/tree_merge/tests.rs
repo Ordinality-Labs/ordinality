@@ -567,7 +567,7 @@ fn skips_untouched_subtrees_without_reading_child_trees() {
     // First cold merge verifies untouched subtrees once and warms Clean(TreeStats).
     store.reset();
     let mut cache = TreeCache::new(&store);
-    let res = merge_trees_with_cache(
+    let res = merge_trees_deterministic(
         &mut cache,
         HashAlgorithm::Sha384,
         &base,
@@ -581,7 +581,7 @@ fn skips_untouched_subtrees_without_reading_child_trees() {
 
     // Subsequent merge with warm TreeCache skips untouched subtrees with zero reads.
     store.reset();
-    let res2 = merge_trees_with_cache(
+    let res2 = merge_trees_deterministic(
         &mut cache,
         HashAlgorithm::Sha384,
         &base,
