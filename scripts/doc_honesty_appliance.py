@@ -627,7 +627,97 @@ def make_appliance_honesty_test_case(scan_repository):
                 self.assertEqual(check_helm_upgrade_commands(root), [])
                 self.assertEqual(scan_repository(root), [])
 
+        def test_rejects_missing_sidecar_readme_or_release_archive_prefix_in_docs(self) -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for rel in (".github/workflows", "docs", "sidecars/ord-mcp", "sidecars/ord-tui"):
+                    (root / rel).mkdir(parents=True)
+                (root / "sidecars/ord-mcp/README.md").write_text("# ord-mcp\n", encoding="utf-8")
+                (root / "sidecars/ord-tui/README.md").write_text("# ord-tui\n", encoding="utf-8")
+                wf_body = (
+                    'tar -czf "dist/ord-${TAG}-${TARGET}.tar.gz" ord\n'
+                    'tar -czf "dist/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign\n'
+                    'tar -czf "dist/ord-tui-${TAG}-${TARGET}.tar.gz" ord-tui\n'
+                    'tar -czf "dist/ord-mcp-${TAG}-${TARGET}.tar.gz" ord-mcp\n'
+                )
+                (root / ".github/workflows/release.yml").write_text(wf_body, encoding="utf-8")
+                (root / ".github/workflows/preview-release.yml").write_text(wf_body, encoding="utf-8")
+                (root / "README.md").write_text(
+                    "Ships `ord-<tag>-<target>`, `pqvcs-sign-<tag>-<target>`, `ord-tui-<tag>-<target>`.\n"
+                    "- [TUI](sidecars/ord-tui/README.md)\n",
+                    encoding="utf-8",
+                )
+                (root / "docs/README.md").write_text("- [TUI](../sidecars/ord-tui/README.md)\n", encoding="utf-8")
+                (root / "docs/index.md").write_text("- [TUI](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/ord-tui/README.md)\n", encoding="utf-8")
+                violations = check_release_and_sidecar_doc_parity(root)
+                self.assertTrue(any("ord-mcp-<tag>-<target>" in v for v in violations), violations)
+                self.assertTrue(any("sidecars/ord-mcp/README.md" in v and "README.md" in v for v in violations), violations)
+                self.assertTrue(any("sidecars/ord-mcp/README.md" in v and "docs/README.md" in v for v in violations), violations)
+                self.assertTrue(any("sidecars/ord-mcp/README.md" in v and "docs/index.md" in v for v in violations), violations)
+
+                (root / "README.md").write_text(
+                    "Ships `ord-<tag>-<target>`, `pqvcs-sign-<tag>-<target>`, `ord-tui-<tag>-<target>`, `ord-mcp-<tag>-<target>`.\n"
+                    "- [TUI](sidecars/ord-tui/README.md)\n- [MCP](sidecars/ord-mcp/README.md)\n",
+                    encoding="utf-8",
+                )
+                (root / "docs/README.md").write_text("- [TUI](../sidecars/ord-tui/README.md)\n- [MCP](../sidecars/ord-mcp/README.md)\n", encoding="utf-8")
+                (root / "docs/index.md").write_text(
+                    "- [TUI](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/ord-tui/README.md)\n"
+                    "- [MCP](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/ord-mcp/README.md)\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(check_release_and_sidecar_doc_parity(root), [])
+
     return ApplianceAndHostedHonestyTests
+
+
+_WORKFLOW_ARCHIVE_PREFIX_RE = re.compile(
+    r"(?<![a-z0-9-])([a-z][a-z0-9-]*)-"
+    r"(?:\$\{?TAG\}?|\$\(\$env:TAG\)|\$Tag)-"
+    r"(?:\$\{?TARGET\}?|\$Target|(?:x86_64|aarch64)-[a-z0-9-]+|<target>)\.(?:tar\.gz|zip)"
+)
+
+
+def extract_workflow_archive_prefixes(workflow_text: str) -> set[str]:
+    """Extract shipped cross-platform binary archive prefixes from a release workflow."""
+    prefixes: set[str] = set()
+    for line in workflow_text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        for match in _WORKFLOW_ARCHIVE_PREFIX_RE.finditer(line):
+            prefix = match.group(1)
+            if not prefix.endswith("-offline"):
+                prefixes.add(prefix)
+    return prefixes
+
+
+def check_release_and_sidecar_doc_parity(repo_root: Path) -> list[str]:
+    """Verify shipped release archive prefixes and sidecars/*/README.md are documented."""
+    violations: list[str] = []
+    prefixes: set[str] = set()
+    for wf_rel in (".github/workflows/release.yml", ".github/workflows/preview-release.yml"):
+        wf_path = repo_root / wf_rel
+        if wf_path.is_file():
+            prefixes.update(extract_workflow_archive_prefixes(wf_path.read_text(encoding="utf-8")))
+    readme_path = repo_root / "README.md"
+    if prefixes and readme_path.is_file():
+        readme_text = readme_path.read_text(encoding="utf-8")
+        for prefix in sorted(prefixes):
+            expected = f"{prefix}-<tag>-<target>"
+            if expected not in readme_text:
+                violations.append(f"README.md must document shipped release archive `{expected}`")
+    sidecars_dir = repo_root / "sidecars"
+    if sidecars_dir.is_dir():
+        sidecar_rels = [p.relative_to(repo_root).as_posix() for p in sorted(sidecars_dir.glob("*/README.md"))]
+        for doc_rel in ("README.md", "docs/README.md", "docs/index.md"):
+            doc_path = repo_root / doc_rel
+            if not doc_path.is_file():
+                continue
+            doc_text = doc_path.read_text(encoding="utf-8")
+            for sc_rel in sidecar_rels:
+                if sc_rel not in doc_text:
+                    violations.append(f"{doc_rel} must link sidecar README `{sc_rel}`")
+    return violations
 
 
 def main() -> int:
