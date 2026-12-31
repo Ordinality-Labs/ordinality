@@ -3,6 +3,19 @@
 use std::path::Path;
 use std::time::Duration;
 
+use super::InvalidPathReason;
+
+impl std::fmt::Display for InvalidPathReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::OutsideRepository => "path is outside the repository",
+            Self::InvalidUnicode => "path is not valid Unicode on this platform",
+            Self::InvalidTreeEntryName => "path contains a name a tree cannot hold",
+            Self::RepositoryAlias => "path contains a repository directory alias",
+        })
+    }
+}
+
 /// The directory that holds `path` (the path itself if it has no parent).
 pub(super) fn containing_dir(path: &Path) -> &Path {
     path.parent().unwrap_or(path)
