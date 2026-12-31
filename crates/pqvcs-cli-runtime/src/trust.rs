@@ -13,7 +13,7 @@
 //! compatibility. All writes are atomic (sibling temp file, `sync_all`,
 //! `rename`, and parent directory flush) and all reads are bounded.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -387,6 +387,7 @@ impl ScopeStore {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrustStore {
     entries: BTreeMap<KeyId, ResolvedTrust>,
+    explicitly_untrusted: BTreeSet<KeyId>,
 }
 
 impl TrustStore {
@@ -456,7 +457,11 @@ impl TrustStore {
     /// fields for the same `Key_ID`.
     pub fn merge(global: &ScopeStore, local: &ScopeStore) -> Self {
         let mut entries = BTreeMap::new();
+        let mut explicitly_untrusted = BTreeSet::new();
         for (id, g) in global.entries() {
+            if !g.revoked && g.trusted == Some(false) {
+                explicitly_untrusted.insert(*id);
+            }
             entries.insert(
                 *id,
                 ResolvedTrust {
@@ -479,6 +484,7 @@ impl TrustStore {
                 .clone()
                 .or_else(|| base.as_ref().and_then(|b| b.label.clone()));
             let (trusted, revoked, revocation_reason) = if l.revoked {
+                explicitly_untrusted.remove(id);
                 (
                     false,
                     true,
@@ -487,6 +493,11 @@ impl TrustStore {
                         .or_else(|| base.as_ref().and_then(|b| b.revocation_reason.clone())),
                 )
             } else if let Some(local_trusted) = l.trusted {
+                if local_trusted {
+                    explicitly_untrusted.remove(id);
+                } else {
+                    explicitly_untrusted.insert(*id);
+                }
                 (local_trusted, false, None)
             } else if let Some(b) = &base {
                 (b.trusted, b.revoked, b.revocation_reason.clone())
@@ -504,7 +515,10 @@ impl TrustStore {
                 },
             );
         }
-        Self { entries }
+        Self {
+            entries,
+            explicitly_untrusted,
+        }
     }
 
     /// Returns the resolved trust entry for `id`, if present in either store.
@@ -528,6 +542,12 @@ impl TrustStore {
     /// Returns whether `id` is explicitly revoked.
     pub fn is_revoked(&self, id: &KeyId) -> bool {
         self.entries.get(id).is_some_and(|e| e.revoked)
+    }
+
+    /// Returns whether `id` must be excluded as a repository signer trust anchor
+    /// (revoked or explicitly marked untrusted in the winning scope).
+    pub fn is_excluded_signer(&self, id: &KeyId) -> bool {
+        self.is_revoked(id) || self.explicitly_untrusted.contains(id)
     }
 
     /// Returns the revocation reason for `id`, if revoked with a reason.

@@ -1,7 +1,8 @@
 use super::{
-    local_store_path, parse_key_id, validate_label, KeyId, Path, Repo, ResolvedTrust, ScopeStore,
+    local_store_path, parse_key_id, validate_label, KeyId, Repo, ResolvedTrust, ScopeStore,
     TrustScope, TrustStore, MAX_LABEL_LEN,
 };
+use std::path::Path;
 
 fn key_id(byte: u8) -> KeyId {
     KeyId([byte; 48])

@@ -50,7 +50,7 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-rehearse": {
-      "unreferenced_pub": 13,
+      "unreferenced_pub": 12,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-runtime": {
