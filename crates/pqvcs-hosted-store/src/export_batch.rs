@@ -6,8 +6,7 @@ use pqvcs_server_foundation::storage::StoragePath;
 
 use crate::pool::{DurableTx, PooledClient};
 use crate::{
-    decode_digest, export_part_path, fresh_fence, sha384, ChunkedExportManifest, CORRUPT,
-    MAX_EXPORT_BLOB_BYTES,
+    decode_digest, fresh_fence, sha384, CORRUPT, MAX_EXPORT_BLOB_BYTES, PG_CHUNKED_EXPORT_TAG,
 };
 
 /// Maximum aggregate chunk payload bytes per batched `chunks` INSERT statement.
@@ -447,6 +446,129 @@ pub(crate) fn read_chunked_export_parts<R: ChunkedExportReadClient>(
         return Err(CORRUPT);
     }
     Ok(out)
+}
+
+/// Fetches multiple published proof packages in one batched PostgreSQL query,
+/// validating every row's stored digest against `sha384(&body)` and returning
+/// package bytes in exact caller `paths` order.
+///
+/// Empty `paths` returns `Ok(Vec::new())` without querying the database.
+/// Duplicate `paths` are deduplicated before querying while returning one entry
+/// per requested path. Missing paths return `StorageFailure::NotFound`;
+/// duplicate, extra, or digest-mismatched rows fail closed with `CORRUPT`.
+pub(crate) fn read_published_packages_batch<R: ChunkedExportReadClient>(
+    reader: &mut R,
+    scope_key: &[u8; 48],
+    paths: &[Vec<u8>],
+) -> Result<Vec<Vec<u8>>, StorageFailure> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut requested = BTreeSet::new();
+    let mut unique_paths = Vec::with_capacity(paths.len());
+    for path in paths {
+        if requested.insert(path.as_slice()) {
+            unique_paths.push(path.clone());
+        }
+    }
+    let rows = reader.select_export_parts_batch(scope_key, &unique_paths)?;
+    let mut by_path: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+    for (path, stored_digest, body) in rows {
+        if !requested.contains(path.as_slice()) {
+            return Err(CORRUPT);
+        }
+        if stored_digest.as_slice() != sha384(&body) {
+            return Err(CORRUPT);
+        }
+        if by_path.insert(path, body).is_some() {
+            return Err(CORRUPT);
+        }
+    }
+    let mut out = Vec::with_capacity(paths.len());
+    if unique_paths.len() == paths.len() {
+        for path in paths {
+            let Some(body) = by_path.remove(path) else {
+                return Err(StorageFailure::NotFound);
+            };
+            out.push(body);
+        }
+        if !by_path.is_empty() {
+            return Err(CORRUPT);
+        }
+    } else {
+        for path in paths {
+            let Some(body) = by_path.get(path) else {
+                return Err(StorageFailure::NotFound);
+            };
+            out.push(body.clone());
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn export_part_path(
+    export_digest: &[u8; 48],
+    part_index: u32,
+) -> Result<StoragePath, StorageFailure> {
+    let p = format!(
+        "archive/export/{}/part/{part_index:08}",
+        hex::encode(export_digest)
+    );
+    StoragePath::parse(p.as_bytes()).map_err(|_| StorageFailure::InvalidPath)
+}
+
+pub(crate) fn encode_chunked_export_manifest(
+    total_len: u64,
+    whole_digest: [u8; 48],
+    chunk_digests: &[[u8; 48]],
+) -> Result<Vec<u8>, StorageFailure> {
+    let count = u32::try_from(chunk_digests.len()).map_err(|_| StorageFailure::BoundsExceeded)?;
+    if count == 0 {
+        return Err(StorageFailure::BoundsExceeded);
+    }
+    let mut out = Vec::with_capacity(
+        PG_CHUNKED_EXPORT_TAG.len() + 8 + 48 + 4 + chunk_digests.len().saturating_mul(48),
+    );
+    out.extend_from_slice(PG_CHUNKED_EXPORT_TAG);
+    out.extend_from_slice(&total_len.to_be_bytes());
+    out.extend_from_slice(&whole_digest);
+    out.extend_from_slice(&count.to_be_bytes());
+    for digest in chunk_digests {
+        out.extend_from_slice(digest);
+    }
+    Ok(out)
+}
+
+pub(crate) struct ChunkedExportManifest {
+    pub(crate) total_len: u64,
+    pub(crate) whole_digest: [u8; 48],
+    pub(crate) chunk_digests: Vec<[u8; 48]>,
+}
+
+pub(crate) fn decode_chunked_export_manifest(
+    bytes: &[u8],
+) -> Result<ChunkedExportManifest, StorageFailure> {
+    let rest = bytes.strip_prefix(PG_CHUNKED_EXPORT_TAG).ok_or(CORRUPT)?;
+    if rest.len() < 8 + 48 + 4 {
+        return Err(CORRUPT);
+    }
+    let total_len = u64::from_be_bytes(rest[0..8].try_into().map_err(|_| CORRUPT)?);
+    let whole_digest: [u8; 48] = rest[8..56].try_into().map_err(|_| CORRUPT)?;
+    let count = u32::from_be_bytes(rest[56..60].try_into().map_err(|_| CORRUPT)?) as usize;
+    if count == 0 || rest.len() != 60usize.saturating_add(count.saturating_mul(48)) {
+        return Err(CORRUPT);
+    }
+    let mut chunk_digests = Vec::with_capacity(count);
+    for idx in 0..count {
+        let start = 60 + idx * 48;
+        let digest: [u8; 48] = rest[start..start + 48].try_into().map_err(|_| CORRUPT)?;
+        chunk_digests.push(digest);
+    }
+    Ok(ChunkedExportManifest {
+        total_len,
+        whole_digest,
+        chunk_digests,
+    })
 }
 
 #[cfg(test)]
