@@ -311,13 +311,6 @@ def load_workspace_metadata(repo_root: Path, metadata_path: Path | None) -> dict
     return loaded
 
 
-def load_workspace_members(repo_root: Path, metadata_path: Path | None) -> list[str]:
-    """Load sorted workspace member names from precomputed metadata or `cargo metadata`."""
-    return extract_workspace_members_from_metadata(
-        load_workspace_metadata(repo_root, metadata_path)
-    )
-
-
 def resolve_tree_features(
     repo_root: Path,
     selection_args: list[str],
