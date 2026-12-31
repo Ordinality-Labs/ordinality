@@ -317,7 +317,7 @@
   }
 
   function syncDrawerTopOffset() {
-    var header = document.querySelector('header.topbar');
+    var header = document.querySelector('header.topbar, .workbench-subbar.unified-header');
     if (header) {
       var rect = header.getBoundingClientRect();
       if (rect.height > 0) {
