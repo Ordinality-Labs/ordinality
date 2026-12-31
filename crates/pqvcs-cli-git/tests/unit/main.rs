@@ -13,6 +13,7 @@ mod git_import;
 mod git_index;
 mod git_index_refresh;
 mod git_index_refresh_hints;
+mod git_index_refresh_ignorecase;
 mod git_index_refresh_safety;
 mod git_lfs;
 mod git_mapping;
