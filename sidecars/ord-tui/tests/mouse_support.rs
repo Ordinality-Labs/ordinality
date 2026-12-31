@@ -1,17 +1,18 @@
 //! Tests for mouse scrolling, click navigation, hit-testing, modal trapping,
 //! runtime capture toggle, and `--no-mouse` CLI argument parsing in `ord-tui`.
 
+mod common;
+
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use clap::Parser;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
 
+use common::process::dummy_client;
+use common::render::render_at as draw_screen;
 use ord_tui::app::{App, PaneFocus, Tab};
 use ord_tui::cli::Args;
-use ord_tui::client::OrdClient;
 use ord_tui::modal::{
     ActiveModal, ConfirmAction, ConfirmModal, LoadingModal, PickerAction, PickerItem, PickerModal,
     PromptAction, TextPromptModal,
@@ -20,32 +21,6 @@ use ord_tui::model::{
     FileListData, OpEntry, OpLogData, RehearseExcluded, RehearsePlanData, RehearseWavePlan,
     ResolveConflict, ResolveListData, StatusChange, VerifyData,
 };
-use ord_tui::ui;
-
-fn dummy_client() -> OrdClient {
-    OrdClient::new(
-        PathBuf::from("ord-nonexistent-for-mouse-test"),
-        PathBuf::from("/tmp/ord-tui-mouse-test"),
-        "5s".to_owned(),
-    )
-}
-
-fn draw_screen(app: &App, width: u16, height: u16) -> String {
-    let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    terminal
-        .draw(|frame| ui::draw(frame, app))
-        .expect("draw frame");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
 
 fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
     MouseEvent {
