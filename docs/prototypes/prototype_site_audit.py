@@ -132,6 +132,10 @@ def audit_site_assets(
             errors.append(
                 "site/build.mjs: must bundle ../docs/prototypes/tokens.css as /assets/tokens.css"
             )
+        if "../docs/prototypes/control-states.css" not in build_text or "/assets/control-states.css" not in build_text:
+            errors.append(
+                "site/build.mjs: must bundle ../docs/prototypes/control-states.css as /assets/control-states.css"
+            )
 
     layout_html = site_dir / "layout.html"
     if not layout_html.is_file():
@@ -139,13 +143,18 @@ def audit_site_assets(
     else:
         layout_text = layout_html.read_text(encoding="utf-8")
         tokens_pos = layout_text.find('href="/assets/tokens.css"')
+        controls_pos = layout_text.find('href="/assets/control-states.css"')
         site_pos = layout_text.find('href="/assets/site.css"')
         if tokens_pos == -1:
             errors.append('site/layout.html: missing <link rel="stylesheet" href="/assets/tokens.css">')
+        elif controls_pos == -1:
+            errors.append('site/layout.html: missing <link rel="stylesheet" href="/assets/control-states.css">')
         elif site_pos == -1:
             errors.append('site/layout.html: missing <link rel="stylesheet" href="/assets/site.css">')
-        elif tokens_pos > site_pos:
-            errors.append("site/layout.html: /assets/tokens.css must be loaded before /assets/site.css")
+        elif tokens_pos > controls_pos or controls_pos > site_pos:
+            errors.append(
+                "site/layout.html: /assets/tokens.css must load before /assets/control-states.css and /assets/site.css"
+            )
 
     site_css = site_dir / "site.css"
     if site_css.is_file() and tokens_path.is_file():

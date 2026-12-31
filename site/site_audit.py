@@ -1085,6 +1085,7 @@ function validateRouteJsonLd(route, html) {
   }
 }
 
+const expectedSitemapRoutes = Object.keys(expectedJsonLdTypes);
 for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   const r = await check(route, 'GET');
   if (r.status !== 200) errors.push(`${route}: expected 200, got ${r.status}`);
@@ -1274,6 +1275,11 @@ if (extractJsonLd(direct404.text).length !== 0) errors.push('GET /404.html: must
 const sitemap = await check('/sitemap.xml', 'GET');
 if (sitemap.status !== 200) errors.push(`GET /sitemap.xml: expected 200, got ${sitemap.status}`);
 if (sitemap.text.includes('404')) errors.push('GET /sitemap.xml: must not include 404 route');
+for (const route of expectedSitemapRoutes) {
+  if (!sitemap.text.includes(`<loc>https://ordinality.dev${route}</loc>`)) {
+    errors.push(`GET /sitemap.xml: missing expected route https://ordinality.dev${route}`);
+  }
+}
 
 const tryPage = await check('/try/', 'GET');
 if (tryPage.text.includes('schema_version')) errors.push('GET /try/: contains legacy schema_version');
@@ -1321,6 +1327,16 @@ console.log(JSON.stringify({ errors, statusFaq }));
         )
 
     return errors
+
+
+def audit_control_states_completeness(site_dir: Path) -> list[str]:
+    prototype_dir = site_dir.parent / "docs" / "prototypes"
+    if str(prototype_dir) not in sys.path:
+        sys.path.insert(0, str(prototype_dir))
+    from prototype_control_states_audit import audit_control_states  # type: ignore[import-not-found]
+
+    report = audit_control_states(prototype_dir=prototype_dir, site_dir=site_dir)
+    return list(report["errors"])
 
 
 def _glob_matches(path: str, pattern: str) -> bool:
@@ -2203,6 +2219,7 @@ def run_audit(
         "docs_links": audit_docs_links(site_dir, summary_md),
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
+        "control_states": audit_control_states_completeness(site_dir),
         "try_cli_sandbox": audit_try_cli_sandbox(site_dir, repo_root),
         "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
         "cli_fixtures_and_scopes": audit_cli_fixtures_and_scopes(site_dir),
