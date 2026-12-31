@@ -453,6 +453,7 @@ const readProto = name => readFileSync(new URL(name, protoDir), 'utf8');
 
 const workbenchCoreCssFiles = [
   'tokens.css',
+  'control-states.css',
   'styles.css',
   'workbench-views.css',
   'workbench-layout.css',
@@ -519,7 +520,11 @@ const workbenchLazyChunks = {
 };
 if (existsSync(protoDir)) {
   const coreCssRaw = workbenchCoreCssFiles
-    .map(name => readProto(name).replaceAll('@import "./tokens.css";', ''))
+    .map(name =>
+      readProto(name)
+        .replaceAll('@import "./tokens.css";', '')
+        .replaceAll('@import "./control-states.css";', '')
+    )
     .join('\n');
   const coreCssUrl = addStatic(
     '/workbench/workbench-core.css',
