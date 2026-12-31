@@ -279,7 +279,7 @@
       "ok": true,
       "data": {
         "output_path": "protected.ocp",
-        "bytes_written": 2480,
+        "bytes_written": 4096,
         "evaluation_time": 1735689600000,
         "strict_witness": true
       }
