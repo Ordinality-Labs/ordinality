@@ -6,7 +6,9 @@ use pqvcs_server_admission::group_install::{
     GroupInstallError, GroupInstallInput, GroupInstallOutcome, GroupInstaller, JournalRootVerifier,
     MerkleFrontier, Rfc9162FrontierVerifier,
 };
-use pqvcs_server_foundation::storage::{BoundedStorageFs, PublishMode, StorageBounds, StorageFs};
+use pqvcs_server_foundation::storage::{
+    BoundedStorageFs, PublishMode, StorageBounds, StorageFs, StoragePath,
+};
 use pqvcs_server_governance::earliest_error::MAX_NATIVE_FRAME_BODY_BYTES;
 use pqvcs_server_ops::envelope_v2::NativeHash;
 use pqvcs_server_ops::group_boundary::{Descriptor, StorageRole, Tuple};
@@ -164,8 +166,11 @@ impl<V: JournalRootVerifier> JournalRootVerifier for CountingVerifier<V> {
     }
 }
 
-/// Builds an exact 8 MiB sealed group (8 frames of 1 MiB each) using `tracker`.
-fn make_8mib_group_input_with<V: JournalRootVerifier>(mut tracker: V) -> (GroupInstallInput, u64) {
+/// Builds an exact 8 MiB sealed group (8 frames of 1 MiB each) using `tracker` and returns its
+/// final Merkle frontier checkpoint alongside the input and frame count.
+fn make_8mib_group_input_and_frontier_with<V: JournalRootVerifier>(
+    mut tracker: V,
+) -> (GroupInstallInput, u64, MerkleFrontier) {
     let frame_count = 8u64;
     let mut frame_bytes = Vec::with_capacity(8 * 1024 * 1024);
     for idx in 0..frame_count {
@@ -185,6 +190,7 @@ fn make_8mib_group_input_with<V: JournalRootVerifier>(mut tracker: V) -> (GroupI
         end: old.end + frame_bytes.len() as u64,
         root: tracker.root().expect("merkle root"),
     };
+    let frontier = tracker.snapshot_frontier().expect("merkle frontier");
     let input = GroupInstallInput::new(
         Descriptor {
             old,
@@ -194,20 +200,76 @@ fn make_8mib_group_input_with<V: JournalRootVerifier>(mut tracker: V) -> (GroupI
         frame_bytes,
         1,
     );
+    (input, frame_count, frontier)
+}
+
+/// Builds an exact 8 MiB sealed group (8 frames of 1 MiB each) using `tracker`.
+fn make_8mib_group_input_with<V: JournalRootVerifier>(tracker: V) -> (GroupInstallInput, u64) {
+    let (input, frame_count, _) = make_8mib_group_input_and_frontier_with(tracker);
     (input, frame_count)
 }
 
-fn shared_fast_8mib_group_input() -> &'static (GroupInstallInput, u64) {
-    static FIXTURE: OnceLock<(GroupInstallInput, u64)> = OnceLock::new();
+const NO_INSTALL_BINDING: &[u8] = b"pqvcs/group-install/no-binding/v1\0";
+
+fn install_binding_path_from_descriptor_path(desc_path: &StoragePath) -> StoragePath {
+    let mut segments: Vec<&[u8]> = desc_path.segments().collect();
+    let root = segments
+        .pop()
+        .expect("descriptor path has final root segment");
+    segments.push(b"install-binding");
+    segments.push(root);
+    let joined = segments.join(&b'/');
+    StoragePath::parse(&joined).expect("valid install-binding path")
+}
+
+struct SharedFast8MibFixture {
+    input: GroupInstallInput,
+    frame_count: u64,
+    segment_path: StoragePath,
+    metadata_objects: [(StoragePath, Vec<u8>); 3],
+}
+
+fn shared_fast_8mib_group_input() -> &'static SharedFast8MibFixture {
+    static FIXTURE: OnceLock<SharedFast8MibFixture> = OnceLock::new();
     FIXTURE.get_or_init(|| {
-        make_8mib_group_input_with(FastCrc32cFrontierVerifier::new(NativeHash::Sha384))
+        let (input, frame_count, frontier) = make_8mib_group_input_and_frontier_with(
+            FastCrc32cFrontierVerifier::new(NativeHash::Sha384),
+        );
+        let group_paths = paths();
+        let descriptor = input.descriptor();
+        let segment_path = group_paths.segment_path(descriptor).expect("segment path");
+        let frontier_path = group_paths
+            .frontier_path(&descriptor.new)
+            .expect("frontier path");
+        let frontier_bytes = frontier
+            .encode(NativeHash::Sha384)
+            .expect("encode frontier");
+        let desc_path = group_paths
+            .descriptor_path(descriptor)
+            .expect("descriptor path");
+        let desc_bytes = descriptor
+            .encode(StorageRole::A, NativeHash::Sha384)
+            .expect("encode descriptor");
+        let binding_path = install_binding_path_from_descriptor_path(&desc_path);
+        let binding_bytes = NO_INSTALL_BINDING.to_vec();
+        SharedFast8MibFixture {
+            input,
+            frame_count,
+            segment_path,
+            metadata_objects: [
+                (frontier_path, frontier_bytes),
+                (binding_path, binding_bytes),
+                (desc_path, desc_bytes),
+            ],
+        }
     })
 }
 
 #[test]
 fn at09_8mib_fresh_install_single_scan_single_readback_and_adapter_sized_chunks() {
-    let (input, frame_count) = shared_fast_8mib_group_input();
-    let frame_count = *frame_count;
+    let fixture = shared_fast_8mib_group_input();
+    let input = &fixture.input;
+    let frame_count = fixture.frame_count;
     let segment_len = input.frame_bytes().len() as u64;
     let frames_hashed = Arc::new(AtomicU64::new(0));
     let mut installer = GroupInstaller::new(
@@ -257,49 +319,18 @@ fn at09_8mib_fresh_install_single_scan_single_readback_and_adapter_sized_chunks(
 
 #[test]
 fn at09_8mib_already_exists_replay_single_scan_single_readback_and_adapter_sized_chunks() {
-    let (input, frame_count) = shared_fast_8mib_group_input();
-    let frame_count = *frame_count;
+    let fixture = shared_fast_8mib_group_input();
+    let input = &fixture.input;
+    let frame_count = fixture.frame_count;
     let segment_len = input.frame_bytes().len() as u64;
-    let group_paths = paths();
 
     // Seed an already-written segment, frontier, binding, and descriptor (crash before HWM
     // publication) so every install_* helper hits StorageFailure::AlreadyExists on replay.
     let mut fs = bootstrap_fs(StorageRole::A);
-    let mut pre_installer = GroupInstaller::new(
-        bootstrap_fs(StorageRole::A),
-        paths(),
-        StorageRole::A,
-        NativeHash::Sha384,
-        FastCrc32cFrontierVerifier::new(NativeHash::Sha384),
-    );
-    assert!(matches!(
-        pre_installer.install(input).expect("reference install"),
-        GroupInstallOutcome::Installed(_)
-    ));
-    let seg_path = group_paths
-        .segment_path(input.descriptor())
-        .expect("segment path");
-    let frontier_path = group_paths
-        .frontier_path(&input.descriptor().new)
-        .expect("frontier path");
-    let desc_path = group_paths
-        .descriptor_path(input.descriptor())
-        .expect("descriptor path");
-    let binding_path = pre_installer
-        .storage()
-        .volatile_snapshot()
-        .keys()
-        .find(|p| p.segments().any(|s| s == b"install-binding"))
-        .expect("binding path")
-        .clone();
-
-    for object_path in [&seg_path, &frontier_path, &binding_path, &desc_path] {
-        let bytes = pre_installer
-            .storage()
-            .volatile_bytes(object_path)
-            .expect("pre-installed object")
-            .to_vec();
-        fs.create_exclusive(object_path, &bytes)
+    fs.create_exclusive(&fixture.segment_path, input.frame_bytes())
+        .expect("seed pre-existing segment");
+    for (object_path, bytes) in &fixture.metadata_objects {
+        fs.create_exclusive(object_path, bytes)
             .expect("seed pre-existing object");
     }
 
@@ -351,8 +382,9 @@ fn at09_8mib_already_exists_replay_single_scan_single_readback_and_adapter_sized
 
 #[test]
 fn at09_8mib_bounded_storage_respects_max_read_bytes_cap() {
-    let (input, frame_count) = shared_fast_8mib_group_input();
-    let frame_count = *frame_count;
+    let fixture = shared_fast_8mib_group_input();
+    let input = &fixture.input;
+    let frame_count = fixture.frame_count;
     let segment_len = input.frame_bytes().len();
     let chunk_cap = 1024 * 1024usize; // 1 MiB read cap on an 8 MiB segment => 8 segment reads.
     let expected_segment_reads = segment_len.div_ceil(chunk_cap) as u64;
