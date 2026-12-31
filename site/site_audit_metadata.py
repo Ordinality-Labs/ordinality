@@ -125,17 +125,27 @@ def audit_metadata_and_social(site_dir: Path) -> list[str]:
     fetch_script = """
 import { pathToFileURL } from 'node:url';
 const workerMod = await import(pathToFileURL(process.argv[1]).href);
+const { createLocalAssetsEnv } = await import(pathToFileURL(process.argv[2]).href);
+const assetsEnv = createLocalAssetsEnv(process.argv[3]);
 const worker = workerMod.default;
 const routes = ['/', '/how-it-works/', '/try/', '/docs/', '/status/', '/definitely-not-a-route'];
 const pages = {};
 for (const route of routes) {
-  const res = await worker.fetch(new Request('https://ordinality.dev' + route, { method: 'GET' }));
+  const res = await worker.fetch(new Request('https://ordinality.dev' + route, { method: 'GET' }), assetsEnv);
   pages[route] = { status: res.status, html: await res.text() };
 }
 console.log(JSON.stringify(pages));
 """
     proc = subprocess.run(
-        ["node", "--input-type=module", "-e", fetch_script, str(worker_path)],
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            fetch_script,
+            str(worker_path),
+            str(site_dir / "assets_shim.mjs"),
+            str(site_dir / "dist" / "public"),
+        ],
         cwd=str(site_dir.parent),
         capture_output=True,
         text=True,
