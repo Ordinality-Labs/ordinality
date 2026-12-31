@@ -150,15 +150,12 @@ fn squash_with_terminal_and_input(
             refuse_git_in_progress(&repo, args.force)?;
             let idx = super::open_index_read_only(&repo)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-            let simulated_view = if idx.current_view().is_some() {
-                let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
-                scan.changed.map(|(view, _)| view)
+            let view = if idx.current_view().is_some()
+                && let Some((v, _)) = scan_revision_with_store(&repo, &idx, &[], &overlay)?.changed
+            {
+                v
             } else {
-                None
-            };
-            let view = match simulated_view {
-                Some(view) => view,
-                None => load_current_view(&overlay, &idx)?,
+                load_current_view(&overlay, &idx)?
             };
             let active_wc = repo.workspace_working_copy(&view)?;
             let (source_id, _dest_id) =
@@ -192,7 +189,13 @@ fn squash_with_terminal_and_input(
                     "no changes to squash in the source revision".to_owned(),
                 ));
             }
-            let editor = editor::resolve_editor_for_repo(&repo);
+            let editor = editor::resolve_interactive_editor_for_repo(
+                &repo,
+                ctx,
+                is_terminal,
+                "ord squash -p/--patch",
+                "omit '-p'/'--patch' or pass explicit file paths to squash non-interactively",
+            );
             (candidates, source_change.tree, editor)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
@@ -245,15 +248,12 @@ fn squash_with_terminal_and_input(
             let _ = message::resolve_trailers(&args.message, &repo)?;
             let idx = super::open_index_read_only(&repo)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-            let simulated_view = if idx.current_view().is_some() {
-                let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
-                scan.changed.map(|(view, _)| view)
+            let view = if idx.current_view().is_some()
+                && let Some((v, _)) = scan_revision_with_store(&repo, &idx, &[], &overlay)?.changed
+            {
+                v
             } else {
-                None
-            };
-            let view = match simulated_view {
-                Some(view) => view,
-                None => load_current_view(&overlay, &idx)?,
+                load_current_view(&overlay, &idx)?
             };
             let (source_id, dest_id) = resolve_source_and_dest(&repo, &overlay, &idx, &view, args)?;
             let source_change = load_change(&overlay, &source_id)?;
@@ -262,7 +262,16 @@ fn squash_with_terminal_and_input(
                 let combined =
                     combine_descriptions(&dest_change.description, &source_change.description);
                 let template = squash_editor_template(&combined, &source_id, &dest_id);
-                Some((editor::resolve_editor_for_repo(&repo)?, template))
+                Some((
+                    editor::resolve_interactive_editor_for_repo(
+                        &repo,
+                        ctx,
+                        is_terminal,
+                        "ord squash",
+                        "pass '-m <MESSAGE>' or '-F <PATH>' to provide a description without launching an editor",
+                    )?,
+                    template,
+                ))
             } else {
                 None
             }
