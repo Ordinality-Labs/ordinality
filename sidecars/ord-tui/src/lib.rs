@@ -20,6 +20,7 @@ pub mod client_ext;
 mod client_remote;
 #[cfg(test)]
 mod client_tests;
+pub mod clipboard;
 pub mod config;
 pub mod graph;
 pub mod keymap;
