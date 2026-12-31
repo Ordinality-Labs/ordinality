@@ -116,3 +116,137 @@ fn local_metadata_repair_prompt_warns_for_corrupt_rebase_state() {
     );
     assert!(prompt.contains("ord status"), "{prompt}");
 }
+
+#[cfg(all(debug_assertions, target_os = "linux"))]
+mod backup_syncfs_tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use pqvcs_kernel::crypto::keys::Profile;
+    use pqvcs_kernel::hash::HashAlgorithm;
+
+    use super::super::{backup_dot_ord, RepairBackupScope};
+    use crate::error::CliError;
+    use crate::repo::{dir_flush_log, syncfs_hook, Repo};
+
+    fn init_backup_fixture(label: &str) -> (PathBuf, Repo) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = crate::test_tmp::temp_root().join(format!(
+            "ord-verify-repair-{label}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let nested_dir = repo.dir().join("objects").join("ab").join("cd");
+        fs::create_dir_all(&nested_dir).unwrap();
+        fs::write(nested_dir.join("obj1"), b"payload-1").unwrap();
+        fs::write(nested_dir.join("obj2"), b"payload-2").unwrap();
+        (root, repo)
+    }
+
+    #[test]
+    fn backup_dot_ord_uses_single_syncfs_barrier_on_linux_fast_path() {
+        let (root, repo) = init_backup_fixture("backup-syncfs-fast");
+        let _ = dir_flush_log::take();
+        syncfs_hook::reset();
+
+        let backup_dir = backup_dot_ord(&repo, RepairBackupScope::SharedAndWorkspace).unwrap();
+
+        assert_eq!(syncfs_hook::take_count(), 1);
+        let flushed = dir_flush_log::take();
+        assert!(
+            flushed.is_empty(),
+            "expected zero dir_flush_log entries on Linux syncfs fast path, got {flushed:?}"
+        );
+        assert_eq!(
+            fs::read(backup_dir.join("objects/ab/cd/obj1")).unwrap(),
+            b"payload-1"
+        );
+        assert_eq!(
+            fs::read(backup_dir.join("objects/ab/cd/obj2")).unwrap(),
+            b"payload-2"
+        );
+        assert!(!backup_dir.join("lock").exists());
+        assert!(!backup_dir.join("backups").exists());
+
+        drop(repo);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn backup_dot_ord_falls_back_to_per_entry_flushes_on_enosys_and_eperm() {
+        let (root, repo) = init_backup_fixture("backup-syncfs-fallback");
+
+        for errno in [syncfs_hook::ENOSYS, syncfs_hook::EPERM] {
+            let _ = dir_flush_log::take();
+            syncfs_hook::fail_with_errno(errno);
+
+            let backup_dir = backup_dot_ord(&repo, RepairBackupScope::SharedAndWorkspace).unwrap();
+
+            assert_eq!(syncfs_hook::take_count(), 1, "errno={errno}");
+            let flushed = dir_flush_log::take();
+
+            let nested_cd = backup_dir.join("objects").join("ab").join("cd");
+            let nested_ab = backup_dir.join("objects").join("ab");
+            let objects_dir = backup_dir.join("objects");
+            let backups_root = repo.workspace_dir().join("backups");
+            let target_ord_dir = repo.workspace_dir().to_path_buf();
+
+            for expected in [
+                &nested_cd,
+                &nested_ab,
+                &objects_dir,
+                &backup_dir,
+                &backups_root,
+                &target_ord_dir,
+            ] {
+                assert!(
+                    flushed.contains(expected),
+                    "errno={errno}: expected {} in dir_flush_log, got {flushed:?}",
+                    expected.display()
+                );
+            }
+
+            let pos_cd = flushed.iter().position(|p| p == &nested_cd).unwrap();
+            let pos_ab = flushed.iter().position(|p| p == &nested_ab).unwrap();
+            let pos_objects = flushed.iter().position(|p| p == &objects_dir).unwrap();
+            let pos_backup = flushed.iter().position(|p| p == &backup_dir).unwrap();
+            let pos_backups_root = flushed.iter().position(|p| p == &backups_root).unwrap();
+            let pos_target = flushed.iter().position(|p| p == &target_ord_dir).unwrap();
+            assert!(
+                pos_cd < pos_ab
+                    && pos_ab < pos_objects
+                    && pos_objects < pos_backup
+                    && pos_backup < pos_backups_root
+                    && pos_backups_root < pos_target,
+                "errno={errno}: expected bottom-up flush order, got {flushed:?}"
+            );
+        }
+
+        drop(repo);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn backup_dot_ord_propagates_real_syncfs_io_errors() {
+        let (root, repo) = init_backup_fixture("backup-syncfs-eio");
+        let _ = dir_flush_log::take();
+        syncfs_hook::fail_with_errno(syncfs_hook::EIO);
+
+        let err = backup_dot_ord(&repo, RepairBackupScope::SharedAndWorkspace).unwrap_err();
+        assert!(matches!(err, CliError::Io { .. }), "{err:?}");
+        assert_eq!(syncfs_hook::take_count(), 1);
+        let flushed = dir_flush_log::take();
+        assert!(
+            flushed.is_empty(),
+            "real syncfs I/O error must not fall back to dir flushes, got {flushed:?}"
+        );
+
+        drop(repo);
+        let _ = fs::remove_dir_all(root);
+    }
+}
