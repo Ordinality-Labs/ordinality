@@ -29,8 +29,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 
-use clap::Args;
-
 use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, GitSyncRecord};
@@ -62,6 +60,7 @@ use crate::json;
 use crate::repo::{LockMode, Repo};
 use crate::trust::TrustStore;
 use crate::wc::tree::TreeCache;
+pub use signatures::VerifyArgs;
 
 /// Largest signer file read. A composite public key file is about 2.7 KB.
 const MAX_SIGNER_FILE_LEN: u64 = 16 * 1024;
@@ -117,26 +116,6 @@ pub struct Summary {
     pub report: ReadReport,
 }
 
-/// Arguments of `ord verify`.
-#[derive(Debug, Args)]
-pub struct VerifyArgs {
-    /// Fail with exit code 1 if any verified device signer or agent delegator is not locally trusted.
-    #[arg(long = "trusted-only")]
-    pub trusted_only: bool,
-    /// Evaluate only the repository-local trust store without loading the user-global key store.
-    #[arg(long = "local-trust-only")]
-    pub local_trust_only: bool,
-    /// Salvage a verified operation-log prefix when a mid-file oplog frame is corrupt.
-    #[arg(long)]
-    pub repair: bool,
-    /// Preview what `ord verify --repair` would do without modifying `.ord/` or the working copy.
-    #[arg(short = 'n', long, requires = "repair")]
-    pub dry_run: bool,
-    /// Apply `ord verify --repair` without asking for interactive confirmation.
-    #[arg(long, requires = "repair")]
-    pub yes: bool,
-}
-
 /// Checks the repository under the read lock, without a Snapshot, and prints the summary (Req 16).
 pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.repair {
@@ -152,9 +131,7 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if let Some(warning) = tail_warning(&summary.report).filter(|_| !ctx.is_json()) {
         ctx.write_warning(&warning);
     }
-    if args.trusted_only {
-        signatures::enforce_trusted_only(&summary)?;
-    }
+    signatures::enforce_trust_policy(&summary, args.trusted_only, args.fail_on_revoked)?;
     if ctx.is_json() {
         json::print_success_stream(ctx, "verify", |w| write_summary_json(w, &summary))?;
     } else {
