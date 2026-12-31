@@ -666,6 +666,7 @@ fn compute_fix(
         created,
         summary: ReshapeSummary::None,
         conflicted_revs,
+        preview_diff: None,
     };
 
     Ok((Some(plan), report))
