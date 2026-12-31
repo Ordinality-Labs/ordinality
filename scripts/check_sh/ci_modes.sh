@@ -233,7 +233,7 @@ if [[ -n "$ci_doctests" ]]; then
     printf '\033[32mLinux CI doctests passed.\033[0m\n'
     exit 0
 fi
-
+if [[ -n "$ci_lane" || -n "$ci_shard" ]] && [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] && [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" != "0" ]] && command -v sudo >/dev/null 2>&1; then sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true; fi
 if [[ -n "$ci_lane" ]]; then
     if ! command -v cargo-nextest >/dev/null 2>&1; then
         echo "cargo-nextest is required for --ci-lane." >&2

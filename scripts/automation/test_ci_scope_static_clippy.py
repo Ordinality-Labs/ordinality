@@ -497,7 +497,7 @@ class StaticClippyWorkflowContractTest(unittest.TestCase):
         assert tested_match is not None
         macos_tested_env = " ".join(tested_match.group(1).split())
         all_macos_crates = re.findall(r"-p ([A-Za-z0-9_-]+)", macos_tested_env)
-        self.assertEqual(len(all_macos_crates), 37)
+        self.assertEqual(len(all_macos_crates), 38)
 
         job_match = re.search(
             r"^  macos_clippy:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
@@ -597,23 +597,23 @@ class StaticClippyWorkflowContractTest(unittest.TestCase):
             self.assertNotIn("pqvcs-kernel", calls[0])
             self.assertIn("https-transport", calls[1])
 
-            # 4. Workspace / cache_pruning run with CARGO_ACTIVE_UNITS_FILE lints all 37 crates + sign https-transport.
+            # 4. Workspace / cache_pruning run with CARGO_ACTIVE_UNITS_FILE lints all 38 crates + sign https-transport.
             units_file = tmp / "macos-active-units.jsonl"
             proc, calls = run_step("workspace", "true", active_units=units_file)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual(len(calls), 2, calls)
-            self.assertEqual(calls[0].count("-p"), 37, calls[0])
+            self.assertEqual(calls[0].count("-p"), 38, calls[0])
             self.assertIn("--message-format=json-render-diagnostics", calls[0])
             self.assertIn("--message-format=json-render-diagnostics", calls[1])
             self.assertEqual(len(units_file.read_text(encoding="utf-8").splitlines()), 2)
 
-            # 5. Empty or malformed scope flags fail closed to all 37 MACOS_TESTED_PACKAGES + sign https-transport.
+            # 5. Empty or malformed scope flags fail closed to all 38 MACOS_TESTED_PACKAGES + sign https-transport.
             for bad_pkgs, bad_sign in (("", ""), ("pqvcs-cli bad", "bogus"), ("pqvcs-cli,", "invalid")):
                 with self.subTest(bad_pkgs=bad_pkgs, bad_sign=bad_sign):
                     proc, calls = run_step(bad_pkgs, bad_sign)
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                     self.assertEqual(len(calls), 2, calls)
-                    self.assertEqual(calls[0].count("-p"), 37, calls[0])
+                    self.assertEqual(calls[0].count("-p"), 38, calls[0])
                     self.assertIn("https-transport", calls[1])
 
 

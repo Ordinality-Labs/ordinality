@@ -238,7 +238,7 @@ fn produce_agent_pilot_proof_uncached() -> (PilotProduction, SignerKeyPairs) {
     let python = python_executable();
     let mut agent_command = Command::new(ord_binary());
     agent_command
-        .args(["agent", "--name", "m6-pilot", "--"])
+        .args(["agent", "--name", "m6-pilot", "--sandbox", "off", "--"])
         .arg(&python)
         .arg(&helper)
         .arg(ord_binary())

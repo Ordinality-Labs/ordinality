@@ -56,3 +56,11 @@ fn the_rfc_fixture_verifies_only_in_a_default_build() {
 fn a_changed_fixture_is_rejected() {
     smoke::a_changed_fixture_is_rejected(binary(), &fixtures_dir());
 }
+
+#[test]
+fn cli_command_exposes_pqvcs_sign_schema() {
+    let cmd = pqvcs_sign::cli_command();
+    assert_eq!(cmd.get_name(), "pqvcs-sign");
+    assert!(cmd.find_subcommand("sign").is_some());
+    assert!(cmd.find_subcommand("verify").is_some());
+}

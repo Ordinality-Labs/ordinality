@@ -25,7 +25,6 @@ use pqvcs_kernel::encoding::DomainTag;
 use crate::base64::{decode_standard_whitespace, decode_url};
 use crate::error::ToolError;
 use crate::json::{parse_json, JsonValue};
-use crate::keys::{ProfileArg, SignerBackendArg, KEY_URI_HELP, SIGNER_BACKEND_HELP};
 use crate::oidc_jwks::read_bounded_utf8;
 pub(crate) use crate::oidc_jwks::{load_trusted_tsa_keys, JwksResolver};
 use crate::oidc_pool::{JwtJobHandle, OidcVerifyPool};
@@ -65,38 +64,7 @@ pub(crate) const MAX_OIDC_FILE_LEN: usize = 128 * 1024;
 /// Maximum clock skew allowance (seconds) when comparing signing_time to JWT validity window.
 const JWT_TIME_SKEW_SECS: u64 = 300;
 
-/// Flags for `pqvcs-sign key attest-oidc`.
-#[derive(Debug)]
-pub struct AttestOidcArgs {
-    /// Path to write the signed OIDC attestation JSON file.
-    pub out: PathBuf,
-    /// Optional path to a DER-encoded RFC 3161 timestamp response/token to bind.
-    pub timestamp_token: Option<PathBuf>,
-    /// Fetch an RFC 3161 timestamp token over HTTPS from this TSA URL (or set PQVCS_TSA_URL).
-    pub tsa_url: Option<String>,
-    /// Optional trusted RFC 3161 TSA certificate (PEM or DER) to verify the fetched/bound timestamp (or set PQVCS_TSA_CERT_FILE).
-    pub tsa_cert: Option<PathBuf>,
-    /// Run an interactive browser OIDC Authorization Code + PKCE (S256) login instead of reading PQVCS_OIDC_TOKEN.
-    pub interactive: bool,
-    /// OIDC issuer URL for interactive PKCE login (or set PQVCS_OIDC_ISSUER).
-    pub oidc_issuer: Option<String>,
-    /// OIDC client ID for interactive PKCE login (or set PQVCS_OIDC_CLIENT_ID).
-    pub oidc_client_id: Option<String>,
-    /// Localhost callback port for interactive PKCE login (0 selects an ephemeral port).
-    pub oidc_redirect_port: u16,
-    /// Print the interactive OIDC login URL instead of automatically launching a browser.
-    pub no_browser: bool,
-    /// Use the ephemeral key in this file instead of PQVCS_SIGNING_KEY.
-    pub key_file: Option<PathBuf>,
-    /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
-    pub signer_backend: Option<SignerBackendArg>,
-    /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
-    pub key_uri: Option<String>,
-    /// Optional PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`, or set `PQVCS_CA_BUNDLE`; requires `--features https-transport`).
-    pub ca_bundle: Option<PathBuf>,
-    /// The profile the ephemeral key must have.
-    pub profile: Option<ProfileArg>,
-}
+pub use pqvcs_sign_cli_schema::AttestOidcArgs;
 
 /// Verified OIDC identity extracted from an attestation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -885,5 +853,3 @@ pub fn check_witnessed_time_within_oidc_window(
     }
     Ok(())
 }
-
-mod cli_args;
