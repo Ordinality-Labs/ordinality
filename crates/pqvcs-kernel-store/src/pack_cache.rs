@@ -3,6 +3,7 @@
 mod handle_pool;
 mod merged_index;
 mod probe;
+mod stamp;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -10,11 +11,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
-use std::time::SystemTime;
-use std::{fmt, fs, io};
+use std::{fmt, io};
 
 use self::handle_pool::{PackHandlePool, PackHandleSlot};
 use self::merged_index::MergedPackSnapshot;
+use self::stamp::{read_metadata_stamp, MetadataStamp};
 use super::pack::{
     self, DeltaBaseCache, LoadedPackIndex, LookupHit, VerifiedPackFile, DEFAULT_DELTA_CACHE_BYTES,
 };
@@ -26,48 +27,6 @@ const DEFAULT_MAX_OPEN_HANDLES: usize = 32;
 
 /// Minimum number of `.idx` files to load before fanning out across worker threads.
 const PARALLEL_INDEX_LOAD_THRESHOLD: usize = 32;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct MetadataStamp {
-    modified: Option<SystemTime>,
-    len: u64,
-    #[cfg(unix)]
-    dev: u64,
-    #[cfg(unix)]
-    ino: u64,
-    #[cfg(unix)]
-    ctime: i64,
-    #[cfg(unix)]
-    ctime_nsec: i64,
-}
-
-fn read_metadata_stamp(path: &Path) -> io::Result<Option<MetadataStamp>> {
-    match fs::metadata(path) {
-        Ok(meta) => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                Ok(Some(MetadataStamp {
-                    modified: meta.modified().ok(),
-                    len: meta.len(),
-                    dev: meta.dev(),
-                    ino: meta.ino(),
-                    ctime: meta.ctime(),
-                    ctime_nsec: meta.ctime_nsec(),
-                }))
-            }
-            #[cfg(not(unix))]
-            {
-                Ok(Some(MetadataStamp {
-                    modified: meta.modified().ok(),
-                    len: meta.len(),
-                }))
-            }
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
 
 /// Immutable snapshot of verified in-memory pack indexes for lock-free,
 /// zero-syscall membership checks across a batch.
@@ -685,10 +644,15 @@ impl PackCache {
             .collect();
 
         let latest_gen = self.generation.load(Ordering::Acquire);
-        let Some(latest_stamp) = self.read_dir_stamp()? else {
-            self.clear_if_nonempty();
-            refresh_state.last_rescanned = None;
-            return Ok(false);
+        let latest_stamp = if latest_gen == target_gen {
+            target_stamp
+        } else {
+            let Some(stamp) = self.read_dir_stamp()? else {
+                self.clear_if_nonempty();
+                refresh_state.last_rescanned = None;
+                return Ok(false);
+            };
+            stamp
         };
         #[cfg(debug_assertions)]
         self.dir_rescans.fetch_add(1, Ordering::Relaxed);
@@ -871,11 +835,11 @@ impl PackCache {
         if to_load.is_empty() {
             return Ok(Vec::new());
         }
-        let parallelism = std::thread::available_parallelism()
-            .map(std::num::NonZeroUsize::get)
-            .unwrap_or(1);
-        let newly_loaded = if to_load.len() >= PARALLEL_INDEX_LOAD_THRESHOLD && parallelism > 1 {
-            let worker_count = parallelism.min(to_load.len());
+        let newly_loaded = if to_load.len() >= PARALLEL_INDEX_LOAD_THRESHOLD
+            && let Ok(parallelism) = std::thread::available_parallelism()
+            && parallelism.get() > 1
+        {
+            let worker_count = parallelism.get().min(to_load.len());
             let chunk_size = to_load.len().div_ceil(worker_count);
             let chunk_results: Vec<Result<Vec<CachedPackIndex>, KernelError>> =
                 std::thread::scope(|scope| {
