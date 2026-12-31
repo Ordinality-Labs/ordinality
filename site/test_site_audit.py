@@ -19,6 +19,15 @@ class SiteAuditTests(unittest.TestCase):
     def test_repo_site_passes_full_audit(self) -> None:
         report = site_audit.run_audit()
         self.assertTrue(report["passed"], f"Expected site audit to pass, got errors: {report['errors']}")
+        self.assertIn("metadata_and_social", report["checks"])
+
+    def test_skip_build_runs_static_checks_without_build_and_worker(self) -> None:
+        report = site_audit.run_audit(skip_build=True)
+        self.assertTrue(report["passed"], f"Expected static site audit to pass, got errors: {report['errors']}")
+        self.assertNotIn("build_and_worker", report["checks"])
+        self.assertNotIn("metadata_and_social", report["checks"])
+        self.assertIn("docs_links", report["checks"])
+        self.assertIn("status_and_honesty", report["checks"])
 
     def _copy_site(self, tmp: str) -> tuple[Path, Path]:
         root = Path(tmp)
