@@ -43,37 +43,37 @@ pub const PROMOTION_SCHEMA_VERSION: &str = "m4-detector-promotion/v1";
 pub const CONFIDENCE_SCHEMA_VERSION: &str = "m4-detector-confidence/v1";
 /// RC-15 minimum dogfood duration in whole weeks.
 #[doc(hidden)]
-pub const MIN_DOGFOOD_WEEKS: u64 = 4;
+pub(crate) const MIN_DOGFOOD_WEEKS: u64 = 4;
 /// RC-15 minimum independent benign lands.
 #[doc(hidden)]
-pub const MIN_INDEPENDENT_BENIGN_LANDS: u64 = 600;
+pub(crate) const MIN_INDEPENDENT_BENIGN_LANDS: u64 = 600;
 /// RC-15 minimum frozen supported synthetic positives.
 #[doc(hidden)]
-pub const MIN_ADVERSE_SUPPORTED_POSITIVES: u64 = 300;
+pub(crate) const MIN_ADVERSE_SUPPORTED_POSITIVES: u64 = 300;
 /// RC-15 minimum independent hard negatives.
 #[doc(hidden)]
-pub const MIN_INDEPENDENT_HARD_NEGATIVES: u64 = 1;
+pub(crate) const MIN_INDEPENDENT_HARD_NEGATIVES: u64 = 1;
 /// Minimum precision, 98% in parts per million.
 #[doc(hidden)]
-pub const MIN_PRECISION_PPM: u64 = 980_000;
+pub(crate) const MIN_PRECISION_PPM: u64 = 980_000;
 /// Minimum recall, 99% in parts per million.
 #[doc(hidden)]
-pub const MIN_RECALL_PPM: u64 = 990_000;
+pub(crate) const MIN_RECALL_PPM: u64 = 990_000;
 /// Maximum exact one-sided 95% benign upper bound, 2% in parts per million.
 #[doc(hidden)]
 pub const MAX_BENIGN_UPPER_BOUND_PPM: u64 = 20_000;
 /// Finite exact-arithmetic sample bound.
 #[doc(hidden)]
-pub const MAX_DOGFOOD_SAMPLES: u64 = 10_000;
+pub(crate) const MAX_DOGFOOD_SAMPLES: u64 = 10_000;
 /// Maximum metric rows for one engine.
 #[doc(hidden)]
-pub const MAX_METRIC_ROWS: usize = 1_024;
+pub(crate) const MAX_METRIC_ROWS: usize = 1_024;
 /// Maximum divergence explanations.
 #[doc(hidden)]
-pub const MAX_DIVERGENCE_EXPLANATIONS: usize = 1_024;
+pub(crate) const MAX_DIVERGENCE_EXPLANATIONS: usize = 1_024;
 /// Maximum printable identifier bytes.
 #[doc(hidden)]
-pub const MAX_IDENTIFIER_BYTES: usize = 255;
+pub(crate) const MAX_IDENTIFIER_BYTES: usize = 255;
 
 const COMPARATOR_TOOL: &[u8] = b"gitleaks";
 const COMPARATOR_VERSION: &[u8] = b"8.30.1";

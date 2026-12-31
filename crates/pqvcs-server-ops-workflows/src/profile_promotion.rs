@@ -27,21 +27,21 @@ pub const CAPABILITY_DAG_SCHEMA_VERSION: &str = "m4-signed-capability-dag/v1";
 pub const ERR_PROFILE_PROMOTION_INCOMPLETE: &str = "ERR_PROFILE_PROMOTION_INCOMPLETE";
 
 /// Maximum number of canonical task pins accepted in one graph.
-pub const MAX_CAPABILITY_TASKS: usize = 1024;
+pub(crate) const MAX_CAPABILITY_TASKS: usize = 1024;
 /// Maximum number of prerequisites accepted for one task.
-pub const MAX_PREREQUISITES_PER_TASK: usize = 128;
+pub(crate) const MAX_PREREQUISITES_PER_TASK: usize = 128;
 /// Maximum number of profile exits accepted for one DAG task node.
-pub const MAX_PROFILE_EXITS_PER_TASK: usize = 32;
+pub(crate) const MAX_PROFILE_EXITS_PER_TASK: usize = 32;
 /// Maximum number of produced evidence claims accepted for one profile exit.
-pub const MAX_EVIDENCE_CLAIMS_PER_EXIT: usize = 256;
+pub(crate) const MAX_EVIDENCE_CLAIMS_PER_EXIT: usize = 256;
 /// Maximum number of consumed artifact references accepted for one profile exit.
-pub const MAX_CONSUMED_ARTIFACTS_PER_EXIT: usize = 512;
+pub(crate) const MAX_CONSUMED_ARTIFACTS_PER_EXIT: usize = 512;
 /// Maximum number of independently resolved evidence artifacts accepted.
-pub const MAX_EVIDENCE_RESOLUTIONS: usize = 4096;
+pub(crate) const MAX_EVIDENCE_RESOLUTIONS: usize = 4096;
 /// Maximum number of startup root tasks accepted.
-pub const MAX_TARGET_ROOTS: usize = 128;
+pub(crate) const MAX_TARGET_ROOTS: usize = 128;
 /// Maximum byte length of a machine identity used by this boundary.
-pub const MAX_MACHINE_IDENTITY_LEN: usize = 96;
+pub(crate) const MAX_MACHINE_IDENTITY_LEN: usize = 96;
 
 /// The independent producer lanes required in a complete M4 capability graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
