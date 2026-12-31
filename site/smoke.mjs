@@ -18,6 +18,16 @@ const origin = 'https://ordinality.dev';
 const IMMUTABLE_CC = 'public, max-age=31536000, immutable';
 const STRONG_ETAG_RE = /^"[0-9a-f]{16}"$/;
 
+const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
+const EXPECTED_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
+const DEFAULT_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+
+function isWorkbenchPath(rawPath) {
+  const pathname = rawPath.split('?', 1)[0];
+  return pathname === '/workbench' || pathname.startsWith('/workbench/');
+}
+
 assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
 assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
 assert.ok(Object.hasOwn(routes, '/assets/control-states.css'), 'Worker routes manifest must include /assets/control-states.css.');
@@ -80,9 +90,42 @@ function extractJsonLdBlocks(html) {
   );
 }
 
-const expectedHsts = 'max-age=31536000; includeSubDomains';
+function assertSecurityHeaders(res, label, { workbench = false, expectHsts = true } = {}) {
+  const hsts = res.headers.get('Strict-Transport-Security');
+  assert.equal(
+    hsts,
+    expectHsts ? EXPECTED_HSTS : null,
+    expectHsts
+      ? `${label}: expected Strict-Transport-Security: ${EXPECTED_HSTS}`
+      : `${label}: expected no Strict-Transport-Security header over HTTP`
+  );
+  if (expectHsts) {
+    assert.ok(!hsts.includes('preload'), `${label}: Strict-Transport-Security must not include preload`);
+  }
 
-function assertSecurityHeaders(res, label, { expectHsts = true } = {}) {
+  const csp = res.headers.get('Content-Security-Policy');
+  const expectedCsp = workbench ? WORKBENCH_CSP : DEFAULT_CSP;
+  assert.equal(
+    csp,
+    expectedCsp,
+    `${label}: expected Content-Security-Policy: ${expectedCsp}`
+  );
+  assert.ok(csp.includes("script-src 'self'"), `${label}: CSP must enforce script-src 'self'`);
+  assert.ok(!csp.includes("'unsafe-eval'"), `${label}: CSP must not allow 'unsafe-eval'`);
+  if (!workbench) {
+    assert.ok(!csp.includes("'unsafe-inline'"), `${label}: non-workbench CSP must not allow 'unsafe-inline'`);
+  }
+
+  assert.equal(
+    res.headers.get('Permissions-Policy'),
+    EXPECTED_PERMISSIONS_POLICY,
+    `${label}: expected Permissions-Policy: ${EXPECTED_PERMISSIONS_POLICY}`
+  );
+  assert.equal(
+    res.headers.get('X-Frame-Options'),
+    'DENY',
+    `${label}: expected X-Frame-Options: DENY`
+  );
   assert.equal(
     res.headers.get('X-Content-Type-Options'),
     'nosniff',
@@ -92,13 +135,6 @@ function assertSecurityHeaders(res, label, { expectHsts = true } = {}) {
     res.headers.get('Referrer-Policy'),
     'no-referrer',
     `${label}: expected Referrer-Policy: no-referrer`
-  );
-  assert.equal(
-    res.headers.get('Strict-Transport-Security'),
-    expectHsts ? expectedHsts : null,
-    expectHsts
-      ? `${label}: expected Strict-Transport-Security: ${expectedHsts}`
-      : `${label}: expected no Strict-Transport-Security header over HTTP`
   );
 }
 
@@ -130,7 +166,7 @@ function withExpectedSearch(target, search) {
   return hash === -1 ? target + search : target.slice(0, hash) + search + target.slice(hash);
 }
 
-async function assert304Variants(path, etag, expectedCacheControl) {
+async function assert304Variants(path, etag, expectedCacheControl, isWorkbench = false) {
   const variants = [
     etag,
     `W/${etag}`,
@@ -146,7 +182,7 @@ async function assert304Variants(path, etag, expectedCacheControl) {
         })
       );
       assert.equal(res.status, 304, `${method} ${path} (If-None-Match: ${ifNoneMatch}): expected 304`);
-      assertSecurityHeaders(res, `${method} ${path} 304`);
+      assertSecurityHeaders(res, `${method} ${path} 304`, { workbench: isWorkbench });
       assert.equal(res.headers.get('ETag'), etag, `${method} ${path} 304: expected matching ETag`);
       assert.equal(
         res.headers.get('Cache-Control'),
@@ -180,11 +216,12 @@ const unhashedBodies = new Map();
 
 for (const [path, expectedType] of expectedRoutes) {
   const isHtml = expectedType.startsWith('text/html');
+  const isWorkbench = isWorkbenchPath(path);
   const isFingerprinted = FINGERPRINTED_ASSET_RE.test(path);
   const expectedCacheControl = isFingerprinted ? IMMUTABLE_CC : 'no-cache';
   const getRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'GET' }));
   assert.equal(getRes.status, 200, `GET ${path}: expected 200`);
-  assertSecurityHeaders(getRes, `GET ${path}`);
+  assertSecurityHeaders(getRes, `GET ${path}`, { workbench: isWorkbench });
   assert.equal(
     getRes.headers.get('Content-Type'),
     expectedType,
@@ -312,7 +349,7 @@ for (const [path, expectedType] of expectedRoutes) {
 
   const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }));
   assert.equal(headRes.status, 200, `HEAD ${path}: expected 200`);
-  assertSecurityHeaders(headRes, `HEAD ${path}`);
+  assertSecurityHeaders(headRes, `HEAD ${path}`, { workbench: isWorkbench });
   assert.equal(headRes.headers.get('Content-Type'), expectedType, `HEAD ${path}: unexpected Content-Type`);
   assert.equal(
     headRes.headers.get('Cache-Control'),
@@ -334,7 +371,7 @@ for (const [path, expectedType] of expectedRoutes) {
   const headBytes = new Uint8Array(await headRes.arrayBuffer());
   assert.equal(headBytes.byteLength, 0, `HEAD ${path}: expected empty body`);
 
-  await assert304Variants(path, etag, expectedCacheControl);
+  await assert304Variants(path, etag, expectedCacheControl, isWorkbench);
 }
 
 const workbenchCoreJs = new TextDecoder().decode(unhashedBodies.get('/workbench/workbench-core.js'));
@@ -468,10 +505,11 @@ const expectedRedirects = [
 ];
 
 for (const [fromPath, expectedLocation] of expectedRedirects) {
+  const isWorkbench = isWorkbenchPath(fromPath);
   for (const method of ['GET', 'HEAD']) {
     const res = await worker.fetch(new Request(`${origin}${fromPath}`, { method }));
     assert.equal(res.status, 308, `${method} ${fromPath}: expected 308 redirect`);
-    assertSecurityHeaders(res, `${method} ${fromPath}`);
+    assertSecurityHeaders(res, `${method} ${fromPath}`, { workbench: isWorkbench });
     assert.equal(
       res.headers.get('Location'),
       expectedLocation,
@@ -510,7 +548,7 @@ assert.ok(
 for (const excludedPath of ['/workbench/tokens.css', '/workbench/app.js']) {
   const excludedRes = await worker.fetch(new Request(`${origin}${excludedPath}`, { method: 'GET' }));
   assert.equal(excludedRes.status, 404, `GET ${excludedPath}: expected 404 (excluded from Worker asset map)`);
-  assertSecurityHeaders(excludedRes, `GET ${excludedPath}`);
+  assertSecurityHeaders(excludedRes, `GET ${excludedPath}`, { workbench: isWorkbenchPath(excludedPath) });
 }
 
 for (const notFoundPath of ['/no-such-route', '/404.html', '/missing/index.html']) {
@@ -575,6 +613,10 @@ for (const notFoundPath of ['/no-such-route', '/404.html', '/missing/index.html'
   const notFoundHeadBytes = new Uint8Array(await notFoundHeadRes.arrayBuffer());
   assert.equal(notFoundHeadBytes.byteLength, 0, `HEAD ${notFoundPath}: expected empty body`);
 }
+
+const prefixLookalikeRes = await worker.fetch(new Request(`${origin}/workbench-not-a-route`, { method: 'GET' }));
+assert.equal(prefixLookalikeRes.status, 404, 'GET /workbench-not-a-route: expected 404');
+assertSecurityHeaders(prefixLookalikeRes, 'GET /workbench-not-a-route', { workbench: false });
 
 const methodNotAllowedRes = await worker.fetch(new Request(`${origin}/`, { method: 'POST' }));
 assert.equal(methodNotAllowedRes.status, 405, 'POST /: expected 405');
