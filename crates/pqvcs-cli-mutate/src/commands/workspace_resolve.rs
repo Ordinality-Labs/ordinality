@@ -257,25 +257,30 @@ fn emit_outcome(ctx: &RunContext, outcome: &ResolveOutcome) -> Result<(), CliErr
     }
 
     if !outcome.found {
-        return ctx.write_stdout(&format!(
-            "workspace '{}' not found\n",
+        return Err(CliError::Workspace(format!(
+            "workspace '{}' not found",
             escape(outcome.name.as_bytes())
-        ));
+        )));
     }
     if outcome.available
         && let Some(ref p) = outcome.path
     {
         return ctx.write_stdout(&format!("{}\n", p.display()));
     }
+    if outcome.stale {
+        return Err(CliError::StaleWorkspace {
+            workspace: outcome.name.clone(),
+        });
+    }
     let reason = outcome
         .unavailable_reason
         .as_deref()
         .unwrap_or("unavailable");
-    ctx.write_stdout(&format!(
-        "workspace '{}' is unavailable: {}\n",
+    Err(CliError::Workspace(format!(
+        "workspace '{}' is unavailable: {}",
         escape(outcome.name.as_bytes()),
         escape(reason.as_bytes()),
-    ))
+    )))
 }
 
 fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {
