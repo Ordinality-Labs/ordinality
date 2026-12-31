@@ -16,6 +16,7 @@ M.namespace = vim.api.nvim_create_namespace("ordinality_blame")
 
 ---@type table<integer, OrdinalityBlameState>
 local buffer_state = {}
+local hover_generation = 0
 
 ---@param bufnr integer
 ---@return OrdinalityBlameState
@@ -337,6 +338,7 @@ function M.refresh_async(bufnr, opts, callback)
   end
 
   local st = ensure_state(bufnr)
+  local was_enabled = st.enabled == true
   st.enabled = true
   st.repo_root = repo_root
   st.env = (opts and opts.env) or st.env
@@ -358,6 +360,9 @@ function M.refresh_async(bufnr, opts, callback)
       return
     end
     if err or not data then
+      if not was_enabled then
+        cur.enabled = false
+      end
       if callback then
         callback(false, err or "Failed to load blame data.")
       end
@@ -391,42 +396,37 @@ function M.toggle(bufnr, opts)
   return true, nil
 end
 
---- Open a floating card with full revision details for the cursor line.
+--- Toggle inline blame asynchronously without blocking the editor main thread.
 ---@param bufnr integer|nil
----@param opts { repo_root?: string, env?: table, line?: integer }|nil
----@return integer|nil bufnr, integer|nil winid, string|nil err
-function M.hover(bufnr, opts)
+---@param opts { repo_root?: string, env?: table }|nil
+---@param callback fun(enabled: boolean, err: string|nil)|nil
+---@return integer|nil generation
+function M.toggle_async(bufnr, opts, callback)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
-  local repo_root, rel_path, target_err = resolve_buffer_target(bufnr, opts)
-  if not repo_root or not rel_path then
-    return nil, nil, target_err
-  end
-  local st = buffer_state[bufnr]
-  local env = (opts and opts.env) or (st and st.env)
-  local line_num = (opts and opts.line) or get_buffer_cursor_line(bufnr) or 1
-
-  local entry = st and st.lines_by_number and st.lines_by_number[line_num]
-  if not entry then
-    local data, err = cli.blame(rel_path, { repo_root = repo_root, env = env })
-    if err or not data then
-      return nil, nil, err or "Failed to load blame data."
+  if M.is_enabled(bufnr) then
+    M.clear(bufnr)
+    if callback then
+      vim.schedule(function()
+        callback(false, nil)
+      end)
     end
-    local indexed = index_blame_lines(data)
-    if st then
-      st.lines_by_number = indexed
+    return nil
+  end
+  return M.refresh_async(bufnr, opts, function(ok, err)
+    if not ok and err ~= "stale" then
+      vim.notify(err or "Ordinality blame failed", vim.log.levels.ERROR)
     end
-    entry = indexed[line_num]
-  end
+    if callback then
+      callback(ok, err)
+    end
+  end)
+end
 
-  if not entry then
-    return nil, nil, "No blame information for line " .. tostring(line_num) .. "."
-  end
-
-  local shown = nil
-  if entry.revision and entry.revision ~= "" then
-    shown = cli.show(entry.revision, { repo_root = repo_root, env = env })
-  end
-
+---@param entry table
+---@param shown table|nil
+---@param source_winid integer|nil
+---@return integer float_buf, integer winid
+local function render_hover_window(entry, shown, source_winid)
   local full_rev = (shown and shown.revision) or entry.revision or ""
   local full_chg = (shown and shown.change_id) or entry.change_id or ""
   local signer = (shown and shown.signer) or entry.signer or "unknown"
@@ -472,17 +472,26 @@ function M.hover(bufnr, opts)
   local width = math.min(max_width, math.max(40, math.floor(vim.o.columns * 0.78)))
   local height = math.min(#lines, math.max(6, math.floor(vim.o.lines * 0.5)))
 
-  local winid = vim.api.nvim_open_win(float_buf, true, {
-    relative = "cursor",
-    row = 1,
-    col = 0,
+  local win_opts = {
     width = width,
     height = height,
     style = "minimal",
     border = "rounded",
     title = " Ordinality Blame ",
     title_pos = "center",
-  })
+  }
+  if source_winid and vim.api.nvim_win_is_valid(source_winid) and vim.api.nvim_get_current_win() ~= source_winid then
+    win_opts.relative = "win"
+    win_opts.win = source_winid
+    win_opts.row = 1
+    win_opts.col = 1
+  else
+    win_opts.relative = "cursor"
+    win_opts.row = 1
+    win_opts.col = 0
+  end
+
+  local winid = vim.api.nvim_open_win(float_buf, true, win_opts)
 
   local function close_win()
     if vim.api.nvim_win_is_valid(winid) then
@@ -492,7 +501,161 @@ function M.hover(bufnr, opts)
   vim.keymap.set("n", "q", close_win, { buffer = float_buf, silent = true, desc = "Close blame hover" })
   vim.keymap.set("n", "<Esc>", close_win, { buffer = float_buf, silent = true, desc = "Close blame hover" })
 
+  return float_buf, winid
+end
+
+--- Open a floating card with full revision details for the cursor line.
+---@param bufnr integer|nil
+---@param opts { repo_root?: string, env?: table, line?: integer }|nil
+---@return integer|nil bufnr, integer|nil winid, string|nil err
+function M.hover(bufnr, opts)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  local repo_root, rel_path, target_err = resolve_buffer_target(bufnr, opts)
+  if not repo_root or not rel_path then
+    return nil, nil, target_err
+  end
+  local st = buffer_state[bufnr]
+  local env = (opts and opts.env) or (st and st.env)
+  local line_num = (opts and opts.line) or get_buffer_cursor_line(bufnr) or 1
+
+  local entry = st and st.lines_by_number and st.lines_by_number[line_num]
+  if not entry then
+    local data, err = cli.blame(rel_path, { repo_root = repo_root, env = env })
+    if err or not data then
+      return nil, nil, err or "Failed to load blame data."
+    end
+    local indexed = index_blame_lines(data)
+    if st then
+      st.lines_by_number = indexed
+    end
+    entry = indexed[line_num]
+  end
+
+  if not entry then
+    return nil, nil, "No blame information for line " .. tostring(line_num) .. "."
+  end
+
+  local shown = nil
+  if entry.revision and entry.revision ~= "" then
+    shown = cli.show(entry.revision, { repo_root = repo_root, env = env })
+  end
+
+  local float_buf, winid = render_hover_window(entry, shown, vim.api.nvim_get_current_win())
   return float_buf, winid, nil
+end
+
+--- Open a floating revision card asynchronously without blocking Neovim.
+--- Drops superseded requests or requests whose source buffer/window closed.
+---@param bufnr integer|nil
+---@param opts { repo_root?: string, env?: table, line?: integer }|nil
+---@param callback fun(float_buf: integer|nil, winid: integer|nil, err: string|nil)|nil
+---@return integer|nil generation
+function M.hover_async(bufnr, opts, callback)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  local repo_root, rel_path, target_err = resolve_buffer_target(bufnr, opts)
+  if not repo_root or not rel_path then
+    if callback then
+      vim.schedule(function()
+        callback(nil, nil, target_err)
+      end)
+    end
+    return nil
+  end
+
+  local source_winid = vim.api.nvim_get_current_win()
+  local st = buffer_state[bufnr]
+  local env = (opts and opts.env) or (st and st.env)
+  local line_num = (opts and opts.line) or get_buffer_cursor_line(bufnr) or 1
+
+  hover_generation = hover_generation + 1
+  local expected_gen = hover_generation
+
+  local function is_stale()
+    if hover_generation ~= expected_gen then
+      return true
+    end
+    if not vim.api.nvim_buf_is_valid(bufnr) then
+      return true
+    end
+    if not vim.api.nvim_win_is_valid(source_winid) then
+      return true
+    end
+    if vim.api.nvim_win_get_buf(source_winid) ~= bufnr then
+      return true
+    end
+    return false
+  end
+
+  local function open_with_entry(entry)
+    if is_stale() then
+      if callback then
+        callback(nil, nil, "stale")
+      end
+      return
+    end
+    if not entry then
+      if callback then
+        callback(nil, nil, "No blame information for line " .. tostring(line_num) .. ".")
+      end
+      return
+    end
+    if entry.revision and entry.revision ~= "" then
+      cli.show_async(entry.revision, { repo_root = repo_root, env = env }, function(shown)
+        if is_stale() then
+          if callback then
+            callback(nil, nil, "stale")
+          end
+          return
+        end
+        local float_buf, winid = render_hover_window(entry, shown, source_winid)
+        if callback then
+          callback(float_buf, winid, nil)
+        end
+      end)
+      return
+    end
+    vim.schedule(function()
+      if is_stale() then
+        if callback then
+          callback(nil, nil, "stale")
+        end
+        return
+      end
+      local float_buf, winid = render_hover_window(entry, nil, source_winid)
+      if callback then
+        callback(float_buf, winid, nil)
+      end
+    end)
+  end
+
+  local cached_entry = st and st.lines_by_number and st.lines_by_number[line_num]
+  if cached_entry then
+    open_with_entry(cached_entry)
+    return expected_gen
+  end
+
+  cli.blame_async(rel_path, { repo_root = repo_root, env = env }, function(data, err)
+    if is_stale() then
+      if callback then
+        callback(nil, nil, "stale")
+      end
+      return
+    end
+    if err or not data then
+      if callback then
+        callback(nil, nil, err or "Failed to load blame data.")
+      end
+      return
+    end
+    local indexed = index_blame_lines(data)
+    local cur = buffer_state[bufnr]
+    if cur then
+      cur.lines_by_number = indexed
+    end
+    open_with_entry(indexed[line_num])
+  end)
+
+  return expected_gen
 end
 
 return M

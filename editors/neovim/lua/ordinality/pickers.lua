@@ -3,6 +3,14 @@ local config = require("ordinality.config")
 
 local M = {}
 
+local picker_generation = 0
+
+---@return integer
+local function next_picker_gen()
+  picker_generation = picker_generation + 1
+  return picker_generation
+end
+
 ---@param rev table
 ---@return string
 local function format_rev_entry(rev)
@@ -167,6 +175,84 @@ function M.pick_branch(on_select, opts)
   return dispatch_picker(branches, prompt, format_branch_entry, function(branch, display)
     return (branch.name or "") .. " " .. display .. " " .. (branch.revision or "")
   end, on_select)
+end
+
+--- Pick a revision asynchronously using `cli.log_async`.
+---@param on_select fun(rev: table)
+---@param opts { repo_root?: string, limit?: integer, prompt?: string, env?: table }|nil
+---@param on_done fun(ok: boolean, err: string|nil)|nil
+---@return integer generation
+function M.pick_revision_async(on_select, opts, on_done)
+  opts = opts or {}
+  local expected_gen = next_picker_gen()
+  cli.log_async({ all = true, limit = opts.limit or config.values.log_limit or 50 }, opts, function(data, err)
+    if expected_gen ~= picker_generation then
+      if on_done then
+        on_done(false, "stale")
+      end
+      return
+    end
+    if err or not data then
+      if on_done then
+        on_done(false, err or "Failed to load revisions.")
+      end
+      return
+    end
+    local revisions = data.revisions or {}
+    if #revisions == 0 then
+      if on_done then
+        on_done(false, "No revisions found.")
+      end
+      return
+    end
+    local prompt = opts.prompt or "Ordinality Revisions"
+    local ok, dispatch_err = dispatch_picker(revisions, prompt, format_rev_entry, function(rev, display)
+      return display .. " " .. (rev.revision or "")
+    end, on_select)
+    if on_done then
+      on_done(ok, dispatch_err)
+    end
+  end)
+  return expected_gen
+end
+
+--- Pick a branch asynchronously using `cli.branch_list_async`.
+---@param on_select fun(branch: table)
+---@param opts { repo_root?: string, prompt?: string, env?: table }|nil
+---@param on_done fun(ok: boolean, err: string|nil)|nil
+---@return integer generation
+function M.pick_branch_async(on_select, opts, on_done)
+  opts = opts or {}
+  local expected_gen = next_picker_gen()
+  cli.branch_list_async(opts, function(data, err)
+    if expected_gen ~= picker_generation then
+      if on_done then
+        on_done(false, "stale")
+      end
+      return
+    end
+    if err or not data then
+      if on_done then
+        on_done(false, err or "Failed to load branches.")
+      end
+      return
+    end
+    local branches = data.branches or {}
+    if #branches == 0 then
+      if on_done then
+        on_done(false, "No branches found.")
+      end
+      return
+    end
+    local prompt = opts.prompt or "Ordinality Branches"
+    local ok, dispatch_err = dispatch_picker(branches, prompt, format_branch_entry, function(branch, display)
+      return (branch.name or "") .. " " .. display .. " " .. (branch.revision or "")
+    end, on_select)
+    if on_done then
+      on_done(ok, dispatch_err)
+    end
+  end)
+  return expected_gen
 end
 
 return M
