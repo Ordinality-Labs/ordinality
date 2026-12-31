@@ -512,7 +512,6 @@ fn run_with_sinks(
         return version::version(a, &ctx);
     }
     if let Command::Completions(a) = &cli.command
-        && a.man_dir.is_none()
         && cli.global.change_dir.is_empty()
         && cli.global.repository.is_none()
         && preloaded_ctx.is_none()
