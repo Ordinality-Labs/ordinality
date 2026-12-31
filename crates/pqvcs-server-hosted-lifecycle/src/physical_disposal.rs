@@ -42,15 +42,15 @@ use pqvcs_server_ops_core::redaction::{CopyRow, Redaction};
 mod frame_len;
 
 /// Internal storage tag for a physical-disposal journal image.
-pub const PHYSICAL_DISPOSAL_JOURNAL_TAG: &[u8] = b"PDJ1";
+pub(crate) const PHYSICAL_DISPOSAL_JOURNAL_TAG: &[u8] = b"PDJ1";
 /// Maximum journal image accepted by this module.
-pub const MAX_PHYSICAL_DISPOSAL_JOURNAL_BYTES: usize = 1_048_576;
+pub(crate) const MAX_PHYSICAL_DISPOSAL_JOURNAL_BYTES: usize = 1_048_576;
 /// Maximum framed records in one journal.
-pub const MAX_PHYSICAL_DISPOSAL_RECORDS: usize = MAX_LIST_ITEMS;
+pub(crate) const MAX_PHYSICAL_DISPOSAL_RECORDS: usize = MAX_LIST_ITEMS;
 /// Maximum acknowledgement bytes carried by one outcome.
 pub const MAX_COPY_ACK_BYTES: usize = 16_384;
 /// Maximum attempts for one object generation/copy before manual incident handling.
-pub const MAX_PHYSICAL_DISPOSAL_ATTEMPTS: usize = 3;
+pub(crate) const MAX_PHYSICAL_DISPOSAL_ATTEMPTS: usize = 3;
 
 const HEADER_LEN: usize = 4;
 const FRAME_CRC_LEN: usize = 4;

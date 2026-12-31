@@ -45,11 +45,11 @@ use pqvcs_wire::sha384;
 /// Schema identifier for this typed evidence record.
 pub const HARNESS_SCHEMA_VERSION: &str = "m4-detector-differential/v1";
 /// Exact comparator tool identifier accepted by the harness.
-pub const GITLEAKS_TOOL_ID: &[u8] = b"gitleaks";
+pub(crate) const GITLEAKS_TOOL_ID: &[u8] = b"gitleaks";
 /// Exact comparator version required by task 5.10.
-pub const GITLEAKS_VERSION: &[u8] = b"8.30.1";
+pub(crate) const GITLEAKS_VERSION: &[u8] = b"8.30.1";
 /// Largest opaque case identifier carried in a report.
-pub const MAX_CASE_ID_BYTES: usize = 128;
+pub(crate) const MAX_CASE_ID_BYTES: usize = 128;
 
 const DEFAULT_MAX_CASES: usize = 4_096;
 const DEFAULT_MAX_FILES_PER_CASE: usize = 1_024;

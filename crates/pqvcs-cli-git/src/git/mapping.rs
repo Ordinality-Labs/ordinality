@@ -178,7 +178,7 @@ pub fn load_read_only_with_store<S: ObjectStore>(
 
 /// Like [`load_read_only_with_store`], reusing a pre-read `.ord/git/config`
 /// [`ObjectFormat`] when the caller already loaded [`BridgeConfig`](colocate::BridgeConfig).
-pub fn load_read_only_with_store_and_format<S: ObjectStore>(
+pub(crate) fn load_read_only_with_store_and_format<S: ObjectStore>(
     repo: &Repo,
     store: &S,
     idx: &OpIndex,
@@ -189,7 +189,7 @@ pub fn load_read_only_with_store_and_format<S: ObjectStore>(
 
 /// Like [`load`], reusing a pre-read `.ord/git/config` [`ObjectFormat`] when
 /// the caller already loaded [`BridgeConfig`](colocate::BridgeConfig).
-pub fn load_with_format(
+pub(crate) fn load_with_format(
     repo: &Repo,
     idx: &OpIndex,
     config_format: Option<ObjectFormat>,
