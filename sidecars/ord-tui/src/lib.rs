@@ -45,6 +45,7 @@ mod ui_diff;
 pub mod ui_modals;
 mod ui_oplog;
 mod ui_pr;
+mod ui_syntax;
 mod ui_views;
 mod ui_workspaces;
 pub mod worker;
