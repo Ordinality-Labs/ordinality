@@ -6,12 +6,12 @@ use std::fmt::Write as _;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json::{JsonObject, JsonSink};
-use crate::prefs::{
+use crate::term::Style;
+use pqvcs_cli_core::prefs::{
     parse_agent_env_list, parse_agent_host_list, parse_agent_path_list, validate_env_var_name,
     validate_network_host_entry, validate_sandbox_path_entry, AgentProfileField,
     LayeredPreferences, NetworkPolicy, PrefKey, SandboxMode,
 };
-use crate::term::Style;
 
 use super::{CliPolicyOverrides, PolicySource};
 
