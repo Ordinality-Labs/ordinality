@@ -251,15 +251,15 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             '        run: ./scripts/check.ps1 -CiLane E5 -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
         ):
             self.assertIn(expected, windows_e5)
-        for removed_in_e5 in (
+        for forbidden in (
             "windows_pr_core_build",
             "windows-pr-core-e5-archive",
             "windows-pr-core-e5-test-adapter",
             "Run Windows E5 checks (PR core archive)",
+            "rust-target-E5-",
+            "- name: Save target cache",
         ):
-            self.assertNotIn(removed_in_e5, windows_e5)
-        self.assertNotIn("rust-target-E5-", windows_e5)
-        self.assertNotIn("- name: Save target cache", windows_e5)
+            self.assertNotIn(forbidden, windows_e5)
         for removed_job in (
             "windows_fault_build",
             "windows_fault",
