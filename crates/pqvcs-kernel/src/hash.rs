@@ -51,11 +51,19 @@ impl HashAlgorithm {
 
     /// The digest of `slices` concatenated in order, without allocating a combined buffer.
     pub fn digest_slices(&self, slices: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.len());
+        self.digest_slices_into(slices, &mut out);
+        out
+    }
+
+    /// Appends the digest of `slices` concatenated in order to `out`, without
+    /// allocating a combined input buffer.
+    pub fn digest_slices_into(&self, slices: &[&[u8]], out: &mut Vec<u8>) {
         let mut ctx = digest::Context::new(self.aws_lc());
         for slice in slices {
             ctx.update(slice);
         }
-        ctx.finish().as_ref().to_vec()
+        out.extend_from_slice(ctx.finish().as_ref());
     }
 
     /// The digest length in bytes: 48 for SHA-384, 64 for SHA-512.

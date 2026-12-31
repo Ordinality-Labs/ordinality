@@ -937,18 +937,23 @@ try {
         }
     }
 
-    function Invoke-AdapterLibTests([switch]$NoExit) {
+    function Invoke-AdapterLibTests([switch]$NoExit, [string[]]$Packages = @("pqvcs-e5-test-adapter", "pqvcs-feature-qualification-adapter")) {
+        $adapterPackages = @($Packages | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        if ($adapterPackages.Count -eq 0) {
+            $script:lastStepExitCode = 0
+            Write-Host "==> cargo test (adapter crates) (skipped; outside clippy closure)" -ForegroundColor Cyan
+            return
+        }
+        $adapterPkgArgs = @(); foreach ($pkg in $adapterPackages) { $adapterPkgArgs += @("-p", $pkg) }
         if ([string]::IsNullOrEmpty($ActiveUnitsFile)) {
-            Step-TestRun "cargo test (adapter crates)" { cargo test @cargoWrapperArgs --locked -p pqvcs-e5-test-adapter -p pqvcs-feature-qualification-adapter --lib } -NoExit:$NoExit
+            Step-TestRun "cargo test (adapter crates)" { cargo test @cargoWrapperArgs --locked @adapterPkgArgs --lib } -NoExit:$NoExit
             return
         }
         $script:lastStepExitCode = 0
         $activeUnitsParent = Split-Path -Parent $ActiveUnitsFile
-        if ($activeUnitsParent -and -not (Test-Path -LiteralPath $activeUnitsParent)) {
-            New-Item -ItemType Directory -Force -Path $activeUnitsParent | Out-Null
-        }
+        if ($activeUnitsParent -and -not (Test-Path -LiteralPath $activeUnitsParent)) { New-Item -ItemType Directory -Force -Path $activeUnitsParent | Out-Null }
         Write-Host "==> build and record active Cargo units (adapter crates)" -ForegroundColor Cyan
-        $buildLines = @(cargo test @cargoWrapperArgs --locked --no-run --message-format=json-render-diagnostics -p pqvcs-e5-test-adapter -p pqvcs-feature-qualification-adapter --lib)
+        $buildLines = @(cargo test @cargoWrapperArgs --locked --no-run --message-format=json-render-diagnostics @adapterPkgArgs --lib)
         $buildExit = $LASTEXITCODE
         if ($buildLines.Count -gt 0) {
             [IO.File]::AppendAllLines($ActiveUnitsFile, [string[]]$buildLines, [Text.UTF8Encoding]::new($false))
@@ -958,9 +963,7 @@ try {
         if ($buildExit -ne 0) {
             $script:lastStepExitCode = $buildExit
             Write-Host "FAILED: build and record active Cargo units (adapter crates)" -ForegroundColor Red
-            if (-not $NoExit) {
-                exit $buildExit
-            }
+            if (-not $NoExit) { exit $buildExit }
             return
         }
         $adapterTestExes = [System.Collections.Generic.List[string]]::new()
@@ -973,19 +976,15 @@ try {
                 }
             }
         }
-        if ($adapterTestExes.Count -lt 2) {
+        if ($adapterTestExes.Count -lt $adapterPackages.Count) {
             $script:lastStepExitCode = 1
             Write-Host "FAILED: adapter test binary paths missing from cargo test JSON output" -ForegroundColor Red
-            if (-not $NoExit) {
-                exit 1
-            }
+            if (-not $NoExit) { exit 1 }
             return
         }
         foreach ($adapterTestExe in $adapterTestExes) {
             Step-TestRun "cargo test (adapter crates: $([IO.Path]::GetFileNameWithoutExtension($adapterTestExe)))" { & $adapterTestExe } -NoExit:$NoExit
-            if ($script:lastStepExitCode -ne 0) {
-                return
-            }
+            if ($script:lastStepExitCode -ne 0) { return }
         }
     }
 
@@ -1729,9 +1728,10 @@ try {
         $ciStaticClippyFault = ($ScopeFault -ne "false")
         $ciStaticClippyNoDefault = ($ScopeNoDefault -ne "false")
         $ciStaticClippySignHttps = ($ScopeSignHttps -ne "false")
-        $ciStaticClippyPkgArgs = @("--workspace")
+        $ciStaticClippyPkgArgs = @("--workspace"); $ciStaticAdapterPackages = @("pqvcs-e5-test-adapter", "pqvcs-feature-qualification-adapter")
         if ($ScopeClippyPackages -ne "workspace" -and $ScopeClippyPackages -cmatch '^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$') {
-            $ciStaticClippyPkgArgs = @(); foreach ($pkg in $ScopeClippyPackages.Split(",")) { $ciStaticClippyPkgArgs += @("-p", $pkg) }
+            $scopedPkgs = $ScopeClippyPackages.Split(","); $ciStaticClippyPkgArgs = @(); foreach ($pkg in $scopedPkgs) { $ciStaticClippyPkgArgs += @("-p", $pkg) }
+            $ciStaticAdapterPackages = @($ciStaticAdapterPackages | Where-Object { $scopedPkgs -ccontains $_ })
         }
         Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @ciStaticClippyPkgArgs --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } }
         if ($ciStaticClippyFault) {
@@ -1749,7 +1749,7 @@ try {
         } else {
             Write-Host "==> cargo clippy (pqvcs-sign https-transport) (skipped; outside sign_https closure)" -ForegroundColor Cyan
         }
-        Invoke-AdapterLibTests
+        if ($ciStaticAdapterPackages.Count -gt 0) { Invoke-AdapterLibTests -Packages $ciStaticAdapterPackages } else { Write-Host "==> cargo test (adapter crates) (skipped; outside clippy closure)" -ForegroundColor Cyan }
         Write-Host "Windows CI static checks passed." -ForegroundColor Green
         exit 0
     }
