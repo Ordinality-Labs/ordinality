@@ -662,27 +662,30 @@ def check_revsets_help_paths(help_rs: Path, root: Path) -> list[str]:
     return errors
 
 
-REVERSE_FLAG_PARITY_COMMANDS: tuple[str, ...] = ("doctor", "merge", "agent", "rebase", "next", "prev", "edit", "push")
+REVERSE_FLAG_PARITY_COMMANDS: tuple[str, ...] = (
+    "doctor", "merge", "agent", "rebase", "next", "prev", "edit", "push",
+    "apply", "verify", "key import", "restore", "squash", "split",
+)
 
 try:
     from scripts.cli_docs_guide_checks import (
-        check_agent_base_default,
-        check_agent_exit_status_subcommands,
-        check_agent_readonly_lock_classification,
-        check_agent_scope_violation_modes,
-        check_agent_workflows_shipped_flags,
-        check_context_min_max_bytes,
-        check_m3_git_surface_and_push_flags,
+        check_agent_base_default, check_agent_exit_status_subcommands,
+        check_agent_readonly_lock_classification, check_agent_scope_violation_modes,
+        check_agent_workflows_pref_keys, check_agent_workflows_shipped_flags,
+        check_context_min_max_bytes, check_docs_editor_links_parity,
+        check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity,
+        check_ord_tui_cli_flags, extract_ord_tui_cli_flags,
+        resolve_and_check_ord_tui_cli_flags,
     )
 except ModuleNotFoundError:
     from cli_docs_guide_checks import (  # type: ignore[import-not-found,no-redef]
-        check_agent_base_default,
-        check_agent_exit_status_subcommands,
-        check_agent_readonly_lock_classification,
-        check_agent_scope_violation_modes,
-        check_agent_workflows_shipped_flags,
-        check_context_min_max_bytes,
-        check_m3_git_surface_and_push_flags,
+        check_agent_base_default, check_agent_exit_status_subcommands,
+        check_agent_readonly_lock_classification, check_agent_scope_violation_modes,
+        check_agent_workflows_pref_keys, check_agent_workflows_shipped_flags,
+        check_context_min_max_bytes, check_docs_editor_links_parity,
+        check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity,
+        check_ord_tui_cli_flags, extract_ord_tui_cli_flags,
+        resolve_and_check_ord_tui_cli_flags,
     )
 
 
@@ -695,15 +698,24 @@ def check_reverse_primary_flags(
     """Verify every primary long flag in `checked_commands` appears in its guide section."""
     errors: list[str] = []
     for cmd in checked_commands:
-        spec = commands.get(cmd)
-        if spec is None or cmd not in cmd_sections:
+        parts = cmd.split()
+        spec = commands.get(parts[0])
+        if spec is None or parts[0] not in cmd_sections:
             continue
-        section_blob = "\n".join(cmd_sections[cmd])
+        for sub in parts[1:]:
+            spec = getattr(spec, "subcommands", {}).get(sub)
+            if spec is None:
+                break
+        if spec is None:
+            continue
+        section_blob = "\n".join(cmd_sections[parts[0]])
+        if len(parts) > 1:
+            sub_m = re.search(rf"^-\s+`ord\s+{re.escape(cmd)}\b[^\n]*(?:\n(?:  |\t)[^\n]*)*", section_blob, re.MULTILINE)
+            if sub_m:
+                section_blob = sub_m.group(0)
         for flag in getattr(spec, "primary_longs", ()):
             if not re.search(rf"(?<![a-z0-9-]){re.escape(flag)}(?![a-z0-9-])", section_blob):
-                errors.append(
-                    f"Primary flag `{flag}` for `ord {cmd}` is missing from the `ord {cmd}` user guide documentation."
-                )
+                errors.append(f"Primary flag `{flag}` for `ord {cmd}` is missing from the `ord {cmd}` user guide documentation.")
     return errors
 
 
@@ -714,54 +726,37 @@ def check_guide_detail_parity(
 ) -> list[str]:
     """Run detailed guide and built-in help parity checks against CLI Rust sources."""
     errors: list[str] = []
-    m2_readme = root / "docs" / "m2" / "README.md"
-    m3_readme = root / "docs" / "m3" / "README.md"
-    agent_workflows_md = root / "docs" / "guides" / "agent-workflows.md"
-    metadata_rs = root / "crates" / "pqvcs-cli" / "src" / "cli" / "metadata.rs"
-    config_storage_rs = root / "crates" / "pqvcs-cli-inspect" / "src" / "commands" / "config" / "storage.rs"
-    context_rs = root / "crates" / "pqvcs-cli-inspect" / "src" / "commands" / "context.rs"
-    prefs_rs = root / "crates" / "pqvcs-cli-core" / "src" / "prefs.rs"
-    help_rs = root / "crates" / "pqvcs-cli" / "src" / "cli" / "help.rs"
-    agent_dir = root / "crates" / "pqvcs-cli-agent" / "src" / "commands" / "agent"
+    m2_readme, m3_readme = root / "docs/m2/README.md", root / "docs/m3/README.md"
+    agent_workflows_md = root / "docs/guides/agent-workflows.md"
+    prefs_rs = root / "crates/pqvcs-cli-core/src/prefs.rs"
+    agent_dir = root / "crates/pqvcs-cli-agent/src/commands/agent"
     agent_args_rs = agent_dir / "args.rs"
-    agent_close_rs = agent_dir / "close.rs"
-    agent_review_rs = agent_dir / "review.rs"
 
-    errors.extend(check_json_exclusions_parity(metadata_rs, m2_readme, commands=commands))
-    errors.extend(check_config_and_pref_keys_parity(config_storage_rs, prefs_rs, m2_readme))
-    errors.extend(check_revsets_help_paths(help_rs, root))
+    errors.extend(check_json_exclusions_parity(root / "crates/pqvcs-cli/src/cli/metadata.rs", m2_readme, commands=commands))
+    errors.extend(check_config_and_pref_keys_parity(root / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs", prefs_rs, m2_readme))
+    errors.extend(check_revsets_help_paths(root / "crates/pqvcs-cli/src/cli/help.rs", root))
     if commands is not None:
-        errors.extend(
-            check_agent_exit_status_subcommands(
-                m2_readme, _visible_subcommands_for(commands, "agent")
-            )
-        )
+        errors.extend(check_agent_exit_status_subcommands(m2_readme, _visible_subcommands_for(commands, "agent")))
         errors.extend(check_m3_git_surface_and_push_flags(m3_readme, commands))
         errors.extend(check_agent_workflows_shipped_flags(agent_workflows_md, commands))
     errors.extend(check_agent_scope_violation_modes(agent_args_rs, agent_workflows_md))
-    errors.extend(check_context_min_max_bytes(context_rs, m2_readme))
+    errors.extend(check_agent_workflows_pref_keys(prefs_rs, root / "crates/pqvcs-cli-core/src/prefs/agent.rs", agent_workflows_md))
+    errors.extend(check_ord_mcp_guide_parity(root / "sidecars/ord-mcp/src/main.rs", root / "sidecars/ord-mcp/src/resources.rs", agent_workflows_md))
+    errors.extend(check_docs_editor_links_parity(root / "docs/index.md", root / "docs/README.md"))
+    errors.extend(check_context_min_max_bytes(root / "crates/pqvcs-cli-inspect/src/commands/context.rs", m2_readme))
     errors.extend(check_agent_base_default(agent_args_rs, m2_readme))
-    errors.extend(check_agent_readonly_lock_classification(m2_readme, agent_close_rs, agent_review_rs))
+    errors.extend(check_agent_readonly_lock_classification(m2_readme, agent_dir / "close.rs", agent_dir / "review.rs"))
     return errors
 
 
 _USER_GUIDE_REL_PATHS: frozenset[str] = frozenset({
-    "docs/m2/README.md",
-    "docs/m3/README.md",
-    "docs/guides/agent-workflows.md",
-    "docs/guides/integration-and-conflicts.md",
-    "docs/guides/proofs-and-hosted.md",
+    "docs/m2/README.md", "docs/m3/README.md", "docs/guides/agent-workflows.md",
+    "docs/guides/integration-and-conflicts.md", "docs/guides/proofs-and-hosted.md",
 })
-_EXTRA_CLI_DOC_REL_PATHS: frozenset[str] = frozenset({
-    "AGENTS.md",
-    "deploy/appliance/README.md",
-})
+_EXTRA_CLI_DOC_REL_PATHS: frozenset[str] = frozenset({"AGENTS.md", "deploy/appliance/README.md", "deploy/helm/ordinality-appliance/README.md", "editors/vscode/README.md", "editors/neovim/README.md"})
 _FULL_SCOPE_SCRIPTS: frozenset[str] = frozenset({
-    "scripts/check-cli-docs-coverage.py",
-    "scripts/check_cli_docs_coverage.py",
-    "scripts/cli_docs_parity.py",
-    "scripts/cli_docs_drift.py",
-    "scripts/cli_docs_guide_checks.py",
+    "scripts/check-cli-docs-coverage.py", "scripts/check_cli_docs_coverage.py",
+    "scripts/cli_docs_parity.py", "scripts/cli_docs_drift.py", "scripts/cli_docs_guide_checks.py",
 })
 
 
@@ -777,6 +772,7 @@ class CliDocsCheckScope:
     check_pqvcs_sign: bool = True
     check_actions: bool = True
     check_guide_detail: bool = True
+    check_ord_tui: bool = True
 
 
 def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScope:
@@ -784,18 +780,10 @@ def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScop
     if not changed_files:
         return CliDocsCheckScope()
 
-    load_ord_full = False
-    load_ord_top_level = False
-    check_guides = False
-    check_all_extra_docs = False
+    load_ord_full = load_ord_top_level = check_guides = check_all_extra_docs = False
+    check_readme = check_cmd_ref = check_docs_readme = check_pqvcs_sign = False
+    check_actions = check_guide_detail = check_ord_tui = matched_any = False
     extra_docs_set: set[str] = set()
-    check_readme = False
-    check_cmd_ref = False
-    check_docs_readme = False
-    check_pqvcs_sign = False
-    check_actions = False
-    check_guide_detail = False
-    matched_any = False
 
     for raw in changed_files:
         p = raw.strip().replace("\\", "/")
@@ -813,6 +801,9 @@ def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScop
         elif p.startswith("crates/pqvcs-sign/src/") or p == "docs/onramp/README.md":
             matched_any = True
             check_pqvcs_sign = True
+        elif p in ("sidecars/ord-tui/src/cli.rs", "sidecars/ord-tui/README.md"):
+            matched_any = True
+            check_ord_tui = True
         elif p.startswith("actions/") and p.endswith(("/README.md", "/action.yml", "/action.yaml")):
             matched_any = True
             check_actions = True
@@ -831,6 +822,10 @@ def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScop
             matched_any = True
             load_ord_full = load_ord_top_level = True
             check_cmd_ref = True
+        elif p.startswith("sidecars/ord-mcp/src/"):
+            matched_any = True
+            load_ord_full = load_ord_top_level = True
+            check_guide_detail = True
         elif p in _USER_GUIDE_REL_PATHS:
             matched_any = True
             load_ord_full = load_ord_top_level = True
@@ -845,16 +840,12 @@ def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScop
 
     extra_docs: tuple[str, ...] | None = None if check_all_extra_docs else tuple(sorted(extra_docs_set))
     return CliDocsCheckScope(
-        load_ord_full=load_ord_full,
-        load_ord_top_level=load_ord_top_level,
-        check_guides=check_guides,
-        check_extra_docs=extra_docs,
-        check_readme=check_readme,
-        check_cmd_ref=check_cmd_ref,
-        check_docs_readme=check_docs_readme,
-        check_pqvcs_sign=check_pqvcs_sign,
-        check_actions=check_actions,
-        check_guide_detail=check_guide_detail,
+        load_ord_full=load_ord_full, load_ord_top_level=load_ord_top_level,
+        check_guides=check_guides, check_extra_docs=extra_docs,
+        check_readme=check_readme, check_cmd_ref=check_cmd_ref,
+        check_docs_readme=check_docs_readme, check_pqvcs_sign=check_pqvcs_sign,
+        check_actions=check_actions, check_guide_detail=check_guide_detail,
+        check_ord_tui=check_ord_tui,
     )
 
 

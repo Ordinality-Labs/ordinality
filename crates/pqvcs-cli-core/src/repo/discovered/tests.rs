@@ -99,10 +99,9 @@ fn open_discovered_primary_workspace_reuses_verified_handoff_without_reprobing()
         !checked_paths.contains(&expected_dir),
         "opening with verified handoff must not re-check .ord owner: {checked_paths:?}"
     );
-    #[cfg(not(windows))]
     assert!(
         !checked_paths.contains(&expected_dir.join("config")),
-        "Unix verified handoff should reuse opened .ord/config handle: {checked_paths:?}"
+        "verified handoff should reuse opened .ord/config handle: {checked_paths:?}"
     );
     assert!(
         checked_paths.contains(&expected_dir.join("lock")),
@@ -338,4 +337,213 @@ fn open_discovered_falls_back_when_ord_dir_deleted() {
     )
     .expect_err("deleted .ord directory should fail");
     assert!(matches!(err, CliError::NoRepository), "{err:?}");
+}
+
+#[test]
+fn read_discovered_config_primary_reuses_handoff_without_touching_lock() {
+    let dir = TestDir::new();
+    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let expected_root = repo.root().to_path_buf();
+    let expected_dir = repo.dir().to_path_buf();
+    let expected_cfg = repo.config().clone();
+    drop(repo);
+
+    let (discovered, handoff) = Repo::discover_repo_with_handoff(&expected_root)
+        .unwrap()
+        .expect("primary repo should be discovered");
+
+    test_hooks::reset();
+    let mut checked_paths: Vec<PathBuf> = Vec::new();
+    let cfg = Repo::read_discovered_config_with_checker(
+        &discovered,
+        Some(handoff),
+        &mut |path: &Path, _: &OwnerCheckSubject| {
+            checked_paths.push(path.to_path_buf());
+            Ok(())
+        },
+    )
+    .unwrap();
+
+    assert_eq!(cfg, expected_cfg);
+    assert_eq!(
+        test_hooks::probe_repo_dir_calls(),
+        0,
+        "reading config with verified handoff must not call probe_repo_dir again"
+    );
+    assert!(
+        !checked_paths.contains(&expected_dir),
+        "reading config with verified handoff must not re-check .ord owner: {checked_paths:?}"
+    );
+    assert!(
+        !checked_paths.contains(&expected_dir.join("lock")),
+        "lock-free config read must never touch .ord/lock: {checked_paths:?}"
+    );
+    #[cfg(not(windows))]
+    assert!(
+        !checked_paths.contains(&expected_dir.join("config")),
+        "Unix verified handoff should reuse opened .ord/config handle: {checked_paths:?}"
+    );
+}
+
+#[test]
+fn read_discovered_config_succeeds_with_missing_or_exclusively_locked_lock_file() {
+    let dir = TestDir::new();
+    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let root = repo.root().to_path_buf();
+    let ord_dir = repo.dir().to_path_buf();
+    let expected_cfg = repo.config().clone();
+    drop(repo);
+
+    // Missing `.ord/lock` must succeed and must not recreate `.ord/lock`.
+    let lock_path = ord_dir.join("lock");
+    fs::remove_file(&lock_path).unwrap();
+    assert!(!lock_path.exists());
+
+    let (discovered, handoff) = Repo::discover_repo_with_handoff(&root)
+        .unwrap()
+        .expect("repo should be discovered without .ord/lock");
+    assert_eq!(
+        Repo::read_discovered_config(&discovered, Some(handoff)).unwrap(),
+        expected_cfg
+    );
+    assert_eq!(
+        Repo::read_discovered_config(&discovered, None).unwrap(),
+        expected_cfg
+    );
+    assert!(
+        !lock_path.exists(),
+        "lock-free config read must not create .ord/lock"
+    );
+
+    // Exclusive write lock held on `.ord/lock` must not block lock-free config reads.
+    let held = Repo::open_with_options(&root, LockMode::Write, None, Some("writer")).unwrap();
+    let (discovered, handoff) = Repo::discover_repo_with_handoff(&root)
+        .unwrap()
+        .expect("repo should be discovered under write lock");
+    assert_eq!(
+        Repo::read_discovered_config(&discovered, Some(handoff)).unwrap(),
+        expected_cfg
+    );
+    assert_eq!(
+        Repo::read_discovered_config(&discovered, None).unwrap(),
+        expected_cfg
+    );
+    drop(held);
+}
+
+#[test]
+fn read_discovered_config_secondary_workspace_succeeds_under_write_lock() {
+    let dir = TestDir::new();
+    let primary_root = dir.0.join("primary");
+    let ws_root = dir.0.join("secondary");
+    fs::create_dir_all(&primary_root).unwrap();
+    fs::create_dir_all(&ws_root).unwrap();
+
+    let primary = Repo::init(&primary_root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let primary_dir = primary.dir().to_path_buf();
+    let expected_cfg = primary.config().clone();
+    drop(primary);
+
+    let initial_rev = ObjectId::of_encoded(HashAlgorithm::Sha384, b"secondary-config-read");
+    let ws =
+        Repo::init_secondary_workspace(&ws_root, "cfg-ws", &primary_dir, &initial_rev).unwrap();
+    let ws_root = ws.root().to_path_buf();
+    drop(ws);
+
+    let held = Repo::open_with_options(&ws_root, LockMode::Write, None, Some("ws-writer")).unwrap();
+    let (discovered, handoff) = Repo::discover_repo_with_handoff(&ws_root)
+        .unwrap()
+        .expect("secondary workspace should be discovered");
+    assert_eq!(discovered.repo_dir, primary_dir);
+    assert_eq!(
+        Repo::read_discovered_config(&discovered, Some(handoff)).unwrap(),
+        expected_cfg
+    );
+    assert_eq!(
+        Repo::read_discovered_config(&discovered, None).unwrap(),
+        expected_cfg
+    );
+    drop(held);
+}
+
+#[test]
+fn read_discovered_config_without_handoff_enforces_ownership_and_empty_ord() {
+    let dir = TestDir::new();
+    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let root = repo.root().to_path_buf();
+    let ord_dir = repo.dir().to_path_buf();
+    let config_path = ord_dir.join("config");
+    drop(repo);
+
+    let discovered = DiscoveredRepo::new(root.clone(), ord_dir.clone(), ord_dir.clone());
+
+    // Untrusted `.ord` directory owner must be rejected.
+    let err = Repo::read_discovered_config_with_checker(&discovered, None, &mut |path, _| {
+        if path == ord_dir {
+            Err(CliError::io(
+                path,
+                io::Error::new(io::ErrorKind::PermissionDenied, "untrusted .ord"),
+            ))
+        } else {
+            Ok(())
+        }
+    })
+    .expect_err("untrusted .ord owner must be rejected");
+    assert!(
+        matches!(err, CliError::Io { ref path, ref source } if path == &ord_dir && source.kind() == io::ErrorKind::PermissionDenied),
+        "{err:?}"
+    );
+
+    // Untrusted `.ord/config` owner must be rejected.
+    let err = Repo::read_discovered_config_with_checker(&discovered, None, &mut |path, _| {
+        if path == config_path {
+            Err(CliError::io(
+                path,
+                io::Error::new(io::ErrorKind::PermissionDenied, "untrusted config"),
+            ))
+        } else {
+            Ok(())
+        }
+    })
+    .expect_err("untrusted .ord/config owner must be rejected");
+    assert!(
+        matches!(err, CliError::Io { ref path, ref source } if path == &config_path && source.kind() == io::ErrorKind::PermissionDenied),
+        "{err:?}"
+    );
+
+    // Empty `.ord` directory must return NoRepository.
+    fs::remove_dir_all(&ord_dir).unwrap();
+    fs::create_dir(&ord_dir).unwrap();
+    let err = Repo::read_discovered_config(&discovered, None)
+        .expect_err("empty .ord directory should return NoRepository");
+    assert!(matches!(err, CliError::NoRepository), "{err:?}");
+
+    // Deleted `.ord` directory must return NoRepository.
+    fs::remove_dir_all(&ord_dir).unwrap();
+    let err = Repo::read_discovered_config(&discovered, None)
+        .expect_err("deleted .ord directory should return NoRepository");
+    assert!(matches!(err, CliError::NoRepository), "{err:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn read_discovered_config_without_handoff_rejects_symlinked_config() {
+    let dir = TestDir::new();
+    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let root = repo.root().to_path_buf();
+    let config_path = repo.dir().join("config");
+    drop(repo);
+
+    let discovered = Repo::discover_repo(&root)
+        .unwrap()
+        .expect("repo should be discovered");
+
+    let external_config = dir.0.join("external-config");
+    fs::copy(&config_path, &external_config).unwrap();
+    fs::remove_file(&config_path).unwrap();
+    std::os::unix::fs::symlink(&external_config, &config_path).unwrap();
+
+    let err = Repo::read_discovered_config(&discovered, None)
+        .expect_err("symlinked .ord/config must be rejected");
+    assert!(matches!(err, CliError::Io { .. }), "{err:?}");
 }

@@ -30,6 +30,8 @@ pub(crate) const PREFERENCES_TEMP_PREFIX: &str = "preferences.tmp-";
 pub(crate) const HOSTED_ENROLLMENT_TEMP_PREFIX: &str = "hosted-enrollment.tmp-";
 /// Prefix for atomic `.ord/opindex.cache` staging files.
 pub(crate) const OPINDEX_CACHE_TEMP_PREFIX: &str = "opindex.cache.tmp-";
+/// Prefix for atomic `.ord/oplog` compaction staging files.
+pub(crate) const OPLOG_COMPACT_TEMP_PREFIX: &str = pqvcs_kernel::log::OPLOG_COMPACT_TEMP_PREFIX;
 /// Prefix for atomic `.ord/commit-graph.cache` staging files.
 pub(crate) const COMMIT_GRAPH_CACHE_TEMP_PREFIX: &str = "commit-graph.cache.tmp-";
 /// Prefix for atomic `.ord/tree-stats.cache` staging files.
@@ -94,6 +96,10 @@ pub const REPO_TEMP_PATTERNS: &[RepoTempPattern] = &[
     RepoTempPattern {
         scope: RepoTempScope::RepoRoot,
         prefix: OPINDEX_CACHE_TEMP_PREFIX,
+    },
+    RepoTempPattern {
+        scope: RepoTempScope::RepoRoot,
+        prefix: OPLOG_COMPACT_TEMP_PREFIX,
     },
     RepoTempPattern {
         scope: RepoTempScope::RepoRoot,
@@ -241,8 +247,7 @@ mod tests {
 
     #[test]
     fn alpha_suffix_is_lowercase_ascii_and_unique() {
-        let a = super::next_alpha_suffix();
-        let b = super::next_alpha_suffix();
+        let (a, b) = (super::next_alpha_suffix(), super::next_alpha_suffix());
         assert_ne!(a, b);
         assert!(!a.is_empty());
         assert!(a.bytes().all(|byte| byte.is_ascii_lowercase()));
@@ -304,6 +309,7 @@ mod tests {
             (S::RepoRoot, super::PREFERENCES_TEMP_PREFIX),
             (S::RepoRoot, super::HOSTED_ENROLLMENT_TEMP_PREFIX),
             (S::RepoRoot, super::OPINDEX_CACHE_TEMP_PREFIX),
+            (S::RepoRoot, super::OPLOG_COMPACT_TEMP_PREFIX),
             (S::RepoRoot, super::COMMIT_GRAPH_CACHE_TEMP_PREFIX),
             (S::RepoRoot, super::TREE_STATS_CACHE_TEMP_PREFIX),
             (S::RepoRoot, super::LOOSE_OBJECTS_CACHE_TEMP_PREFIX),

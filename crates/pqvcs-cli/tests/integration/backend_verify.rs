@@ -24,7 +24,7 @@ use pqvcs_cli_test_support::{OrdHarness, TestDir};
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
 fn history(name: &str) -> (OrdHarness, Hist) {
-    let ord = OrdHarness::new(name);
+    let ord = OrdHarness::shared(name);
     let mut h = Hist::new(&ord.work(), HashAlgorithm::Sha384, Profile::Default);
     h.init();
     (ord, h)
@@ -103,7 +103,7 @@ fn put_raw_object(h: &Hist, bytes: &[u8]) -> ObjectId {
 
 #[test]
 fn an_unreadable_signer_entry_does_not_hide_operation_signature_failures() {
-    let ord = OrdHarness::new("verify-unreadable-signer");
+    let ord = OrdHarness::shared("verify-unreadable-signer");
     let mut h = Hist::new(&ord.work(), HashAlgorithm::Sha384, Profile::Default);
     h.init();
     h.snapshot(&[(b"a.txt".to_vec(), Item::File(b"one".to_vec()))]);
@@ -140,7 +140,7 @@ fn an_unreadable_signer_entry_does_not_hide_operation_signature_failures() {
 
 #[test]
 fn an_unreadable_delegator_signer_file_is_reported_as_unreadable_not_missing() {
-    let ord = OrdHarness::new("verify-unreadable-delegator");
+    let ord = OrdHarness::shared("verify-unreadable-delegator");
     let mut h = Hist::new(&ord.work(), HashAlgorithm::Sha384, Profile::Default);
     h.init();
     h.snapshot(&[(b"a.txt".to_vec(), Item::File(b"one".to_vec()))]);
@@ -578,11 +578,11 @@ fn an_unknown_operation_type_is_rejected_at_the_operation() {
     let dir = TestDir::new("verify-unknown-operation-type");
     let mut h = two_operation_history(dir.path());
     let view = h.idx().current_view().unwrap().clone();
-    let rec = forged_operation(&h, 25, vec![view.clone()], vec![view]);
+    let rec = forged_operation(&h, 26, vec![view.clone()], vec![view]);
     append_detached(&mut h, &rec);
     let (position, reason) = verify_failure(h.verify());
     assert_eq!(position, 2);
-    assert!(reason.contains("unknown operation type 25"), "{reason}");
+    assert!(reason.contains("unknown operation type 26"), "{reason}");
 }
 
 fn undecodable_git_sync_fails(operation_type: u64, name: &str) {

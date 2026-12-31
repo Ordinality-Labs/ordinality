@@ -286,6 +286,22 @@
     repoActiveWorkspace[repoId] = workspaceName || 'default';
   }
 
+  function updateAppBaselineSection(repoId, workspaceName, state, domains) {
+    var key = makeCacheKey(repoId, workspaceName);
+    var base = appBaselines[key];
+    if (!base) {
+      registerAppBaseline(repoId, workspaceName, state);
+      return;
+    }
+    var curr = buildAppDirtyFingerprint(state);
+    (domains || []).forEach(function (d) {
+      if (Object.prototype.hasOwnProperty.call(curr, d)) {
+        base[d] = curr[d];
+      }
+    });
+    appDirtyCounts[key] = countAppDirtyDomains(repoId, workspaceName, state);
+  }
+
   function saveStateSnapshot(repoId, workspaceName, state) {
     if (!repoId || !state || !state.data) return;
     var wsName = workspaceName || state.activeWorkspaceName || 'default';
@@ -538,6 +554,7 @@
     restoreBanners: restoreBanners,
     clearAllBanners: clearAllBanners,
     registerAppBaseline: registerAppBaseline,
+    updateAppBaselineSection: updateAppBaselineSection,
     saveStateSnapshot: saveStateSnapshot,
     getStateSnapshot: getStateSnapshot,
     getRepoWorkspace: getRepoWorkspace,

@@ -3,7 +3,6 @@
 
 #[cfg(unix)]
 mod unix_pr_stack_batching_tests {
-    use std::ffi::OsStr;
     use std::fs;
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -12,17 +11,9 @@ mod unix_pr_stack_batching_tests {
     use pqvcs_cli_test_support::forge::{arg_value, mock_forge_commands, ForgeCommandOutput};
     use pqvcs_cli_test_support::git::{
         colocated_with_three_branch_stack_bare_origin, git_ok, ok_ord_in_process,
-        rewrite_origin_url, run_ord_in_process_with_env,
+        rewrite_origin_url, run_ord_with_env,
     };
-    use pqvcs_cli_test_support::{stdout, OrdHarness};
-
-    fn run_ord_with_env(
-        ord: &OrdHarness,
-        args: &[&str],
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> std::process::Output {
-        run_ord_in_process_with_env(ord, &ord.work(), args, extra_env)
-    }
+    use pqvcs_cli_test_support::stdout;
 
     struct ConcurrencyPhase {
         active: AtomicUsize,

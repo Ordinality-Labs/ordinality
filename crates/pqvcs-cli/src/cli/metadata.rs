@@ -1,37 +1,16 @@
 //! Command label and JSON-mode metadata helpers for top-level CLI dispatch.
 
-use crate::commands::file::FileCommand;
 use crate::commands::git::GitCommand;
-use crate::commands::hosted::HostedCommand;
-use crate::commands::key::KeyCommand;
-use crate::commands::proof_show::ProofCommand;
 
 use super::Command;
 
 pub(super) fn supports_json(command: &Command) -> bool {
     match command {
         Command::Split(args) => !args.patch,
-        Command::File(FileCommand::Show(_)) | Command::Completions(_) => false,
+        Command::Completions(_) => false,
         Command::Agent(args) if args.subcommand.is_none() => false,
         Command::Git(GitCommand::Lfs(_) | GitCommand::Submodule(_)) => false,
-        Command::Proof(ProofCommand::Protect(_)) => false,
-        Command::Hosted(cmd) => match &**cmd {
-            HostedCommand::Preview(_)
-            | HostedCommand::Status(_)
-            | HostedCommand::PolicyImport(_) => true,
-            #[cfg(feature = "hosted-client")]
-            HostedCommand::Login(_)
-            | HostedCommand::PolicyPull(_)
-            | HostedCommand::ProofPush(_)
-            | HostedCommand::SyncStatus(_) => true,
-            HostedCommand::Enroll(_)
-            | HostedCommand::Unenroll(_)
-            | HostedCommand::TrustPublisher(_)
-            | HostedCommand::DisableSync
-            | HostedCommand::EnableSync => false,
-        },
         Command::Tag(_) => true,
-        Command::Key(cmd) => matches!(cmd, KeyCommand::List(_)),
         _ => true,
     }
 }

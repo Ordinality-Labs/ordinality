@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
+use pqvcs_hosted_net::chunked::{ChunkedDecoder, ChunkedError, ChunkedStep};
 use pqvcs_hosted_net::{ClientPoolConfig, ConnectionPool, PooledEntry};
 use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -146,60 +147,24 @@ enum ResponseBodyFraming {
     UntilEof,
 }
 
-enum ChunkedParse {
-    NeedMore,
-    Complete { body: Vec<u8>, consumed: usize },
-    Error(&'static str),
+enum ActiveAdminFraming {
+    ContentLength(usize),
+    Chunked(ChunkedDecoder),
+    UntilEof,
 }
 
-fn try_parse_chunked_body(input: &[u8], max_bytes: usize) -> ChunkedParse {
-    let mut out = Vec::new();
-    let mut cursor = 0usize;
-    loop {
-        let Some(rel_crlf) = input[cursor..].windows(2).position(|w| w == b"\r\n") else {
-            return ChunkedParse::NeedMore;
-        };
-        let Ok(size_line) = std::str::from_utf8(&input[cursor..cursor + rel_crlf]) else {
-            return ChunkedParse::Error("invalid chunked size header");
-        };
-        let size_hex = size_line.split(';').next().unwrap_or("").trim();
-        if size_hex.is_empty() {
-            return ChunkedParse::Error("invalid chunked hex length");
+fn map_admin_chunked_error(err: ChunkedError) -> AdminExchangeError {
+    let msg = match err {
+        ChunkedError::BodyTooLarge => "chunked response exceeded maximum allowed size",
+        ChunkedError::WireBudgetExceeded => "remote admin response exceeded maximum allowed size",
+        ChunkedError::InvalidSizeHeader => "invalid chunked size header",
+        ChunkedError::EmptyChunkSize | ChunkedError::InvalidHexLength => {
+            "invalid chunked hex length"
         }
-        let Ok(chunk_len) = usize::from_str_radix(size_hex, 16) else {
-            return ChunkedParse::Error("invalid chunked hex length");
-        };
-        cursor += rel_crlf + 2;
-        if chunk_len == 0 {
-            loop {
-                let Some(trailer_crlf) = input[cursor..].windows(2).position(|w| w == b"\r\n")
-                else {
-                    return ChunkedParse::NeedMore;
-                };
-                cursor += trailer_crlf + 2;
-                if trailer_crlf == 0 {
-                    return ChunkedParse::Complete {
-                        body: out,
-                        consumed: cursor,
-                    };
-                }
-            }
-        }
-        if out.len().saturating_add(chunk_len) > max_bytes {
-            return ChunkedParse::Error("chunked response exceeded maximum allowed size");
-        }
-        let Some(chunk_end) = cursor.checked_add(chunk_len).and_then(|v| v.checked_add(2)) else {
-            return ChunkedParse::Error("chunked response length overflow");
-        };
-        if input.len() < chunk_end {
-            return ChunkedParse::NeedMore;
-        }
-        if &input[cursor + chunk_len..chunk_end] != b"\r\n" {
-            return ChunkedParse::Error("malformed chunked response framing");
-        }
-        out.extend_from_slice(&input[cursor..cursor + chunk_len]);
-        cursor = chunk_end;
-    }
+        ChunkedError::MalformedFraming => "malformed chunked response framing",
+        ChunkedError::Truncated => "truncated chunked HTTP response from admin endpoint",
+    };
+    AdminExchangeError::Fatal(msg.to_owned())
 }
 
 fn parse_admin_response_head(
@@ -298,35 +263,20 @@ pub(super) fn read_framed_admin_response<R: Read>(
     timeout: Duration,
     max_body_bytes: usize,
 ) -> Result<(u16, Vec<u8>, bool), AdminExchangeError> {
+    let mut total_read = 0usize;
     let mut raw = Vec::new();
     let mut chunk = [0u8; 4096];
-    let mut parsed_head: Option<(usize, u16, ResponseBodyFraming, bool)> = None;
+    let mut parsed_head: Option<(usize, u16, ActiveAdminFraming, bool)> = None;
     let total_budget = max_body_bytes.saturating_add(MAX_ADMIN_HEADER_BYTES);
 
     loop {
-        if let Some((body_start, status, ref framing, can_keep_alive)) = parsed_head {
-            match framing {
-                ResponseBodyFraming::ContentLength(len) => {
-                    let expected_end = body_start.saturating_add(*len);
-                    if raw.len() >= expected_end {
-                        let reusable = can_keep_alive && raw.len() == expected_end;
-                        return Ok((status, raw[body_start..expected_end].to_vec(), reusable));
-                    }
-                }
-                ResponseBodyFraming::Chunked => {
-                    match try_parse_chunked_body(&raw[body_start..], max_body_bytes) {
-                        ChunkedParse::Complete { body, consumed } => {
-                            let reusable =
-                                can_keep_alive && raw.len() == body_start.saturating_add(consumed);
-                            return Ok((status, body, reusable));
-                        }
-                        ChunkedParse::NeedMore => {}
-                        ChunkedParse::Error(msg) => {
-                            return Err(AdminExchangeError::Fatal(msg.to_owned()));
-                        }
-                    }
-                }
-                ResponseBodyFraming::UntilEof => {}
+        if let Some((body_start, status, ActiveAdminFraming::ContentLength(len), can_keep_alive)) =
+            parsed_head
+        {
+            let expected_end = body_start.saturating_add(len);
+            if raw.len() >= expected_end {
+                let reusable = can_keep_alive && raw.len() == expected_end;
+                return Ok((status, raw[body_start..expected_end].to_vec(), reusable));
             }
         }
 
@@ -338,7 +288,7 @@ pub(super) fn read_framed_admin_response<R: Read>(
 
         match stream.read(&mut chunk) {
             Ok(0) => {
-                if raw.is_empty() {
+                if total_read == 0 {
                     return Err(AdminExchangeError::StalePooled(
                         "remote admin connection closed before response".to_owned(),
                     ));
@@ -346,11 +296,41 @@ pub(super) fn read_framed_admin_response<R: Read>(
                 break;
             }
             Ok(n) => {
-                if raw.len().saturating_add(n) > total_budget {
+                let Some(next_total) = total_read.checked_add(n) else {
+                    return Err(AdminExchangeError::Fatal(
+                        "remote admin response exceeded maximum allowed size".to_owned(),
+                    ));
+                };
+                if next_total > total_budget {
                     return Err(AdminExchangeError::Fatal(
                         "remote admin response exceeded maximum allowed size".to_owned(),
                     ));
                 }
+                total_read = next_total;
+
+                if let Some((_, status, ActiveAdminFraming::Chunked(decoder), can_keep_alive)) =
+                    parsed_head.as_mut()
+                {
+                    match decoder.push(&chunk[..n]) {
+                        Ok(ChunkedStep::NeedMore) => {}
+                        Ok(ChunkedStep::Complete { trailing_bytes, .. }) => {
+                            let reusable = *can_keep_alive && trailing_bytes == 0;
+                            let status = *status;
+                            let Some((_, _, ActiveAdminFraming::Chunked(decoder), _)) =
+                                parsed_head.take()
+                            else {
+                                return Err(AdminExchangeError::Fatal(
+                                    "malformed HTTP response from admin endpoint".to_owned(),
+                                ));
+                            };
+                            let body = decoder.finish().map_err(map_admin_chunked_error)?;
+                            return Ok((status, body, reusable));
+                        }
+                        Err(err) => return Err(map_admin_chunked_error(err)),
+                    }
+                    continue;
+                }
+
                 raw.extend_from_slice(&chunk[..n]);
                 if parsed_head.is_none() {
                     if let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -362,14 +342,57 @@ pub(super) fn read_framed_admin_response<R: Read>(
                         let (status, framing, can_keep_alive) =
                             parse_admin_response_head(head, method)
                                 .map_err(AdminExchangeError::Fatal)?;
-                        if let ResponseBodyFraming::ContentLength(len) = framing
-                            && len > max_body_bytes
-                        {
-                            return Err(AdminExchangeError::Fatal(
-                                "remote admin response exceeded maximum allowed size".to_owned(),
-                            ));
+                        let body_start = header_end + 4;
+                        match framing {
+                            ResponseBodyFraming::ContentLength(len) => {
+                                if len > max_body_bytes {
+                                    return Err(AdminExchangeError::Fatal(
+                                        "remote admin response exceeded maximum allowed size"
+                                            .to_owned(),
+                                    ));
+                                }
+                                parsed_head = Some((
+                                    body_start,
+                                    status,
+                                    ActiveAdminFraming::ContentLength(len),
+                                    can_keep_alive,
+                                ));
+                            }
+                            ResponseBodyFraming::UntilEof => {
+                                parsed_head = Some((
+                                    body_start,
+                                    status,
+                                    ActiveAdminFraming::UntilEof,
+                                    can_keep_alive,
+                                ));
+                            }
+                            ResponseBodyFraming::Chunked => {
+                                let mut decoder = ChunkedDecoder::new(
+                                    max_body_bytes,
+                                    total_budget.saturating_sub(body_start),
+                                );
+                                let step = decoder
+                                    .push(&raw[body_start..])
+                                    .map_err(map_admin_chunked_error)?;
+                                raw = Vec::new();
+                                match step {
+                                    ChunkedStep::Complete { trailing_bytes, .. } => {
+                                        let reusable = can_keep_alive && trailing_bytes == 0;
+                                        let body =
+                                            decoder.finish().map_err(map_admin_chunked_error)?;
+                                        return Ok((status, body, reusable));
+                                    }
+                                    ChunkedStep::NeedMore => {
+                                        parsed_head = Some((
+                                            body_start,
+                                            status,
+                                            ActiveAdminFraming::Chunked(decoder),
+                                            can_keep_alive,
+                                        ));
+                                    }
+                                }
+                            }
                         }
-                        parsed_head = Some((header_end + 4, status, framing, can_keep_alive));
                     } else if raw.len() > MAX_ADMIN_HEADER_BYTES {
                         return Err(AdminExchangeError::Fatal(
                             "remote admin response headers exceeded maximum allowed size"
@@ -379,7 +402,7 @@ pub(super) fn read_framed_admin_response<R: Read>(
                 }
             }
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-            Err(err) if raw.is_empty() && is_stale_io_error(err.kind()) => {
+            Err(err) if total_read == 0 && is_stale_io_error(err.kind()) => {
                 return Err(AdminExchangeError::StalePooled(format!(
                     "read remote admin HTTP response: {err}"
                 )));
@@ -399,7 +422,7 @@ pub(super) fn read_framed_admin_response<R: Read>(
         ));
     };
     match framing {
-        ResponseBodyFraming::UntilEof => {
+        ActiveAdminFraming::UntilEof => {
             let body = &raw[body_start..];
             if body.len() > max_body_bytes {
                 return Err(AdminExchangeError::Fatal(
@@ -408,7 +431,7 @@ pub(super) fn read_framed_admin_response<R: Read>(
             }
             Ok((status, body.to_vec(), false))
         }
-        ResponseBodyFraming::ContentLength(len) => {
+        ActiveAdminFraming::ContentLength(len) => {
             let expected_end = body_start.saturating_add(len);
             if raw.len() >= expected_end {
                 Ok((status, raw[body_start..expected_end].to_vec(), false))
@@ -418,15 +441,10 @@ pub(super) fn read_framed_admin_response<R: Read>(
                 ))
             }
         }
-        ResponseBodyFraming::Chunked => {
-            match try_parse_chunked_body(&raw[body_start..], max_body_bytes) {
-                ChunkedParse::Complete { body, .. } => Ok((status, body, false)),
-                ChunkedParse::NeedMore => Err(AdminExchangeError::Fatal(
-                    "truncated chunked HTTP response from admin endpoint".to_owned(),
-                )),
-                ChunkedParse::Error(msg) => Err(AdminExchangeError::Fatal(msg.to_owned())),
-            }
-        }
+        ActiveAdminFraming::Chunked(decoder) => match decoder.finish() {
+            Ok(body) => Ok((status, body, false)),
+            Err(err) => Err(map_admin_chunked_error(err)),
+        },
     }
 }
 

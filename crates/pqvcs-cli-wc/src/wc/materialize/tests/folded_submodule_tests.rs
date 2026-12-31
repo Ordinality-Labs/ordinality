@@ -475,3 +475,110 @@ fn write_entry_refuses_folded_sibling_and_repo_markers_without_deleting() {
         );
     }
 }
+
+#[test]
+fn folded_listing_index_detects_siblings_and_prunes_empty_buckets_on_removal() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let root = make_temp_dir("folded-listing-index");
+    fs::write(root.path().join("Alpha.txt"), b"upper").unwrap();
+    fs::write(root.path().join("caf\u{e9}.txt"), b"nfc").unwrap();
+
+    // Case-folding sibling detection, exact-spelling lookup, and stale-bucket pruning.
+    let mut mat = Materializer::new(root.path(), case_folding()).unwrap();
+    assert!(mat
+        .ensure_listing(b"")
+        .unwrap()
+        .unwrap()
+        .contains_exact(case_folding(), b"Alpha.txt"));
+    assert!(mat
+        .ensure_listing(b"missing/deep")
+        .unwrap()
+        .unwrap()
+        .is_empty());
+    assert!(mat.exact_spelling_exists(b"Alpha.txt").unwrap());
+    assert!(!mat.exact_spelling_exists(b"alpha.txt").unwrap());
+    assert!(mat.folded_sibling_exists(b"alpha.txt").unwrap());
+    assert!(mat.folded_sibling_exists(b"ALPHA.TXT").unwrap());
+    assert!(!mat.folded_sibling_exists(b"beta.txt").unwrap());
+
+    // Writing a differently-cased sibling while Alpha.txt is present must be rejected.
+    let entry = file_entry(&store, b"lower");
+    let empty_prefetch = HashMap::new();
+    let err = mat
+        .write_entry(&store, b"alpha.txt", &entry, &empty_prefetch)
+        .unwrap_err();
+    assert!(
+        matches!(err, CliError::Bisect(_)),
+        "expected folded sibling rejection, got {err:?}"
+    );
+
+    // Removing the only exact spelling must drop the folded bucket key so a
+    // differently-cased creation succeeds without reporting a stale collision.
+    mat.remove_removed_path(b"Alpha.txt").unwrap();
+    assert!(!mat.exact_spelling_exists(b"Alpha.txt").unwrap());
+    assert!(!mat.folded_sibling_exists(b"alpha.txt").unwrap());
+    assert!(!mat.folded_sibling_exists(b"ALPHA.TXT").unwrap());
+
+    mat.write_entry(&store, b"alpha.txt", &entry, &empty_prefetch)
+        .unwrap();
+    assert!(mat.exact_spelling_exists(b"alpha.txt").unwrap());
+    assert!(!mat.exact_spelling_exists(b"Alpha.txt").unwrap());
+    assert!(mat.folded_sibling_exists(b"Alpha.txt").unwrap());
+    assert_eq!(fs::read(root.path().join("alpha.txt")).unwrap(), b"lower");
+
+    // Normalization-folding sibling detection and removal-then-recreate.
+    let nfd = "cafe\u{301}.txt".as_bytes();
+    let nfc = "caf\u{e9}.txt".as_bytes();
+    let mut norm_mat = Materializer::new(root.path(), canonical_folding()).unwrap();
+    assert!(norm_mat.exact_spelling_exists(nfc).unwrap());
+    assert!(!norm_mat.exact_spelling_exists(nfd).unwrap());
+    assert!(norm_mat.folded_sibling_exists(nfd).unwrap());
+
+    norm_mat.remove_removed_path(nfc).unwrap();
+    assert!(!norm_mat.folded_sibling_exists(nfd).unwrap());
+    let nfd_entry = file_entry(&store, b"nfd");
+    norm_mat
+        .write_entry(&store, nfd, &nfd_entry, &empty_prefetch)
+        .unwrap();
+    assert!(norm_mat.exact_spelling_exists(nfd).unwrap());
+    assert!(!norm_mat.exact_spelling_exists(nfc).unwrap());
+    assert!(norm_mat.folded_sibling_exists(nfc).unwrap());
+}
+
+#[test]
+fn folded_listing_index_distinguishes_coexisting_case_variants() {
+    let root = make_temp_dir("coexisting-case-variants");
+    let upper = root.path().join("Mix.txt");
+    let lower = root.path().join("mix.txt");
+    fs::write(&upper, b"upper").unwrap();
+    // Skip coexisting-variant assertions on case-insensitive host filesystems
+    // where creating `mix.txt` aliases `Mix.txt`.
+    if fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lower)
+        .is_err()
+    {
+        return;
+    }
+    fs::write(&lower, b"lower").unwrap();
+
+    let mut mat = Materializer::new(root.path(), case_folding()).unwrap();
+    assert!(mat.exact_spelling_exists(b"Mix.txt").unwrap());
+    assert!(mat.exact_spelling_exists(b"mix.txt").unwrap());
+    assert!(!mat.exact_spelling_exists(b"MIX.txt").unwrap());
+    assert!(mat.folded_sibling_exists(b"MIX.txt").unwrap());
+
+    // Removing one variant must keep the other exact spelling and folded bucket intact.
+    mat.remove_removed_path(b"Mix.txt").unwrap();
+    assert!(!mat.exact_spelling_exists(b"Mix.txt").unwrap());
+    assert!(mat.exact_spelling_exists(b"mix.txt").unwrap());
+    assert!(mat.folded_sibling_exists(b"Mix.txt").unwrap());
+    assert!(mat.folded_sibling_exists(b"MIX.txt").unwrap());
+
+    // Removing the last remaining variant empties and removes the folded bucket.
+    mat.remove_removed_path(b"mix.txt").unwrap();
+    assert!(!mat.exact_spelling_exists(b"mix.txt").unwrap());
+    assert!(!mat.folded_sibling_exists(b"Mix.txt").unwrap());
+    assert!(!mat.folded_sibling_exists(b"MIX.txt").unwrap());
+}

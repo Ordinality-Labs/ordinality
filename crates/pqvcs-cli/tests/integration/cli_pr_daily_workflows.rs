@@ -16,17 +16,9 @@ mod unix_pr_daily_workflow_tests {
 
     use pqvcs_cli_test_support::forge::{mock_forge_commands, ForgeCommandOutput};
     use pqvcs_cli_test_support::git::{
-        colocated_with_remote, git_ok, run_ord_in_process, run_ord_in_process_with_env,
+        colocated_with_remote, git_ok, run_ord_in_process, run_ord_with_env,
     };
-    use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
-
-    fn run_ord_with_env(
-        ord: &OrdHarness,
-        args: &[&str],
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> std::process::Output {
-        run_ord_in_process_with_env(ord, &ord.work(), args, extra_env)
-    }
+    use pqvcs_cli_test_support::{stderr, stdout};
 
     #[test]
     fn cli_pr_branch_inference_unique_zero_and_ambiguous() {

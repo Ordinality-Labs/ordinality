@@ -1,7 +1,6 @@
-//! Integration tests for `ord workspace` (`add`, `list`, `forget`,
-//! `update-stale`), `pqvcs/view/v3` encoding, concurrent `ord agent` runs
-//! across workspaces, stale workspace recovery, and colocated linked Git
-//! worktrees.
+//! Integration tests for `ord workspace` (`add`, `list`, `forget`, `update-stale`),
+//! `pqvcs/view/v3` encoding, concurrent `ord agent` runs across workspaces, stale
+//! workspace recovery, and colocated linked Git worktrees.
 
 #[cfg(unix)]
 use std::ffi::OsStr;
@@ -27,6 +26,7 @@ use pqvcs_cli_test_support::git::{ord_command, run_ord_in_process_with_env};
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 mod git_sync;
+mod rebase_conflicts;
 
 #[cfg(unix)]
 fn ord_cmd_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> Command {

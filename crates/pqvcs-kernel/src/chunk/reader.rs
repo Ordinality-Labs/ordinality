@@ -10,7 +10,7 @@ use crate::store::ObjectStore;
 
 use super::{
     content_bounds, next_window_len, non_file_object_error, validate_manifest_for_read,
-    window_total_bytes,
+    window_total_bytes, INITIAL_READ_RESERVE_CAP,
 };
 
 enum FileReaderState<'a> {
@@ -169,6 +169,112 @@ impl FileReader<'_> {
         }
     }
 
+    fn advance(&mut self, n: usize) {
+        match &mut self.state {
+            FileReaderState::Blob { pos, .. } | FileReaderState::Manifest { pos, .. } => {
+                *pos = pos.saturating_add(n);
+            }
+        }
+    }
+
+    fn remaining_hint(&self) -> usize {
+        match &self.state {
+            FileReaderState::Blob { end, pos, .. } => end.saturating_sub(*pos),
+            FileReaderState::Manifest {
+                bytes_read,
+                end,
+                pos,
+                ..
+            } => {
+                let unread_in_current = u64::try_from(end.saturating_sub(*pos)).unwrap_or(0);
+                let consumed = bytes_read.saturating_sub(unread_in_current);
+                usize::try_from(self.total_length.saturating_sub(consumed)).unwrap_or(usize::MAX)
+            }
+        }
+    }
+
+    fn read_prefix_inner(&mut self, max_bytes: usize) -> Result<Vec<u8>, KernelError> {
+        let reserve = self
+            .remaining_hint()
+            .min(max_bytes)
+            .min(INITIAL_READ_RESERVE_CAP);
+        let mut out = Vec::new();
+        out.try_reserve(reserve).map_err(|_| {
+            KernelError::Io(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "allocation failed while reading file prefix",
+            ))
+        })?;
+        while out.len() < max_bytes {
+            let available = self.fill_current()?;
+            if available.is_empty() {
+                break;
+            }
+            let need = max_bytes.saturating_sub(out.len());
+            let take = available.len().min(need);
+            if let Some(slice) = available.get(..take) {
+                out.extend_from_slice(slice);
+            }
+            self.advance(take);
+        }
+        Ok(out)
+    }
+
+    /// Reads at most `max_bytes` unread bytes from the current position without
+    /// discarding unread bytes remaining in the active blob or chunk, and
+    /// without prefetching chunks beyond the requested prefix.
+    pub fn read_prefix(&mut self, max_bytes: usize) -> Result<Vec<u8>, KernelError> {
+        if max_bytes == 0 {
+            return Ok(Vec::new());
+        }
+        let prev_limit = match &mut self.state {
+            FileReaderState::Blob { .. } => None,
+            FileReaderState::Manifest {
+                prefix_limit,
+                bytes_read,
+                end,
+                pos,
+                ..
+            } => {
+                let unread = u64::try_from(end.saturating_sub(*pos)).unwrap_or(0);
+                let consumed = bytes_read.saturating_sub(unread);
+                let new_limit =
+                    consumed.saturating_add(u64::try_from(max_bytes).unwrap_or(u64::MAX));
+                prefix_limit.replace(new_limit)
+            }
+        };
+        let result = self.read_prefix_inner(max_bytes);
+        if let FileReaderState::Manifest { prefix_limit, .. } = &mut self.state {
+            *prefix_limit = prev_limit;
+        }
+        result
+    }
+
+    /// Appends all remaining unread bytes from this reader into `out`,
+    /// preserving any [`KernelError`] from chunk fetching or verification.
+    pub fn read_remaining_into(&mut self, out: &mut Vec<u8>) -> Result<(), KernelError> {
+        let remaining_hint = self.remaining_hint();
+        if remaining_hint > 0 {
+            let reserve = remaining_hint.min(INITIAL_READ_RESERVE_CAP);
+            out.try_reserve(reserve).map_err(|_| {
+                KernelError::Io(io::Error::new(
+                    io::ErrorKind::OutOfMemory,
+                    "allocation failed while reading file",
+                ))
+            })?;
+        }
+        while let Some(chunk) = self.next_chunk()? {
+            out.try_reserve(chunk.len()).map_err(|_| {
+                KernelError::Io(io::Error::new(
+                    io::ErrorKind::OutOfMemory,
+                    "allocation failed while reading file",
+                ))
+            })?;
+            out.extend_from_slice(chunk);
+        }
+        Ok(())
+    }
+
     /// Returns the next verified chunk's bytes (or the remaining unread bytes
     /// of the current chunk / blob), consuming it, or `Ok(None)` at EOF.
     pub fn next_chunk(&mut self) -> Result<Option<&[u8]>, KernelError> {
@@ -211,26 +317,23 @@ impl io::Read for FileReader<'_> {
         if let (Some(src), Some(dst)) = (available.get(..n), buf.get_mut(..n)) {
             dst.copy_from_slice(src);
         }
-        match &mut self.state {
-            FileReaderState::Blob { pos, .. } | FileReaderState::Manifest { pos, .. } => {
-                *pos = pos.saturating_add(n);
-            }
-        }
+        self.advance(n);
         Ok(n)
     }
 }
 
-/// Opens a stored file for chunk-by-chunk streaming reads.
+/// Opens a stored file for chunk-by-chunk streaming reads from an already-fetched
+/// canonical root object (`Blob` or `FileManifest`), reading manifest chunks from
+/// `store` on demand.
 ///
 /// Validates a [`FileManifest`] upfront with
 /// [`check_manifest`](super::check_manifest) and declared length checks before
-/// any chunk is fetched. Each chunk is fetched, hash-verified, and decoded on
-/// demand as the caller reads from the returned [`FileReader`].
-pub fn open_file<'a>(
+/// any chunk is fetched.
+pub fn open_file_from_encoded<'a>(
     store: &'a dyn ObjectStore,
     id: &ObjectId,
+    encoded: Vec<u8>,
 ) -> Result<FileReader<'a>, KernelError> {
-    let encoded = store.get(id)?;
     let open_blob = |encoded: Vec<u8>| -> Result<FileReader<'a>, KernelError> {
         let (start, end) = content_bounds(&encoded, Blob::TAG)?;
         let total_length = u64::try_from(end.saturating_sub(start))
@@ -277,6 +380,20 @@ pub fn open_file<'a>(
     }
 }
 
+/// Opens a stored file for chunk-by-chunk streaming reads.
+///
+/// Validates a [`FileManifest`] upfront with
+/// [`check_manifest`](super::check_manifest) and declared length checks before
+/// any chunk is fetched. Each chunk is fetched, hash-verified, and decoded on
+/// demand as the caller reads from the returned [`FileReader`].
+pub fn open_file<'a>(
+    store: &'a dyn ObjectStore,
+    id: &ObjectId,
+) -> Result<FileReader<'a>, KernelError> {
+    let encoded = store.get(id)?;
+    open_file_from_encoded(store, id, encoded)
+}
+
 /// Reads at most `max_bytes` leading bytes of a stored file without fetching
 /// chunks beyond the requested prefix.
 pub fn read_file_prefix(
@@ -285,22 +402,5 @@ pub fn read_file_prefix(
     max_bytes: usize,
 ) -> Result<Vec<u8>, KernelError> {
     let mut reader = open_file(store, id)?;
-    if max_bytes == 0 {
-        return Ok(Vec::new());
-    }
-    if let FileReaderState::Manifest { prefix_limit, .. } = &mut reader.state {
-        *prefix_limit = Some(u64::try_from(max_bytes).unwrap_or(u64::MAX));
-    }
-    let mut out = Vec::new();
-    while out.len() < max_bytes {
-        let Some(chunk) = reader.next_chunk()? else {
-            break;
-        };
-        let need = max_bytes.saturating_sub(out.len());
-        let take = chunk.len().min(need);
-        if let Some(slice) = chunk.get(..take) {
-            out.extend_from_slice(slice);
-        }
-    }
-    Ok(out)
+    reader.read_prefix(max_bytes)
 }

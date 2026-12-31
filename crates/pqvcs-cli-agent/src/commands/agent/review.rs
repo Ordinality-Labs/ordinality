@@ -11,13 +11,13 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::io::{BufRead, IsTerminal};
+use std::io::BufRead;
 use std::path::PathBuf;
 
 use clap::Args;
 use pqvcs_cli_engine::commands::bisect::refuse_bisect_in_progress;
 use pqvcs_cli_engine::commands::editor::{
-    prompt_message_with, resolve_editor_for_repo, EditorCommand,
+    prompt_message_with, resolve_interactive_editor_for_repo, InteractiveEditor,
 };
 use pqvcs_cli_engine::commands::file_diff::hunk_select::{
     build_candidates, materialize_selected_tree, prompt_select_hunks, FileDiffCandidate,
@@ -89,13 +89,13 @@ struct PrePromptState {
     view_id: Option<ObjectId>,
     ops_len: usize,
     wc_tree: ObjectId,
-    editor: Result<EditorCommand, CliError>,
+    editor: Result<InteractiveEditor, CliError>,
 }
 
 /// Runs `ord agent review` using standard input.
 pub(super) fn agent_review(args: &AgentReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
     let stdin = std::io::stdin();
-    let is_terminal = stdin.is_terminal();
+    let is_terminal = ctx.stdin_is_interactive();
     let mut locked = stdin.lock();
     agent_review_with_terminal_and_input(args, ctx, is_terminal, &mut locked)
 }
@@ -126,16 +126,18 @@ fn agent_review_with_terminal_and_input(
             ));
         }
         if ctx.is_json() {
-            return Err(CliError::Editor(
-                "ord agent review requires an interactive terminal (use --dry-run with --json)"
-                    .to_owned(),
+            return Err(CliError::interactive_required(
+                "ord agent review requires an interactive terminal (use --dry-run with --json)",
+                "pass '--dry-run' to inspect reviewable changes without interactive prompts",
             ));
         }
-        if !is_terminal {
-            return Err(CliError::Editor(
-                "ord agent review requires an interactive terminal".to_owned(),
-            ));
-        }
+        ctx.require_interactive(is_terminal, "ord agent review")
+            .map_err(|err| {
+                CliError::interactive_required(
+                    err.to_string(),
+                    "pass '--dry-run' to inspect reviewable changes without interactive prompts",
+                )
+            })?;
     }
 
     let pre = {
@@ -211,7 +213,13 @@ fn agent_review_with_terminal_and_input(
         let view_id = idx.current_view().cloned();
         let ops_len = idx.ops().len();
         let wc_tree = scan_current_wc_tree(&repo, &idx)?;
-        let editor = resolve_editor_for_repo(&repo);
+        let editor = resolve_interactive_editor_for_repo(
+            &repo,
+            ctx,
+            is_terminal,
+            "ord agent review",
+            "pass '-m <MESSAGE>' or '--dry-run' to avoid launching an editor",
+        );
 
         PrePromptState {
             start,

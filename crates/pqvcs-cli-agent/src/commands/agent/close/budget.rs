@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::io::{self, BufRead, IsTerminal};
+use std::io::{self, BufRead};
 use std::path::PathBuf;
 
 use pqvcs_cli_core::keys::{device_signer_verified, ensure_key_store_outside_repo};
@@ -297,8 +297,7 @@ pub(super) fn record_scan_with_blast_radius(
         ScopeViolationAction::Revert => ScopePromptDecision::Revert,
         ScopeViolationAction::Keep => ScopePromptDecision::Keep,
         ScopeViolationAction::Prompt => {
-            let interactive =
-                ctx.is_some_and(|c| !c.is_json() && c.is_interactive(io::stdin().is_terminal()));
+            let interactive = ctx.is_some_and(|c| !c.is_json() && c.stdin_is_interactive());
             if let (true, Some(run_ctx)) = (interactive, ctx) {
                 let stdin = io::stdin();
                 let mut input = stdin.lock();

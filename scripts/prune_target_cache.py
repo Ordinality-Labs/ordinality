@@ -53,6 +53,10 @@ parse_package_name_from_id = _units.parse_package_name_from_id
 _prune_profile_top_level_artifacts = _units.prune_profile_top_level_artifacts
 _select_retained_unhashed_units = _units.select_retained_unhashed_units
 unit_timestamps = _units.unit_timestamps
+check_duration_refresh = _units.check_duration_refresh
+load_marker = _units.load_marker
+_validate_cli_args = _units.validate_cli_args
+_write_duration_refresh_github_output = _units.write_duration_refresh_github_output
 _write_restore_mtimes_github_output = _units.write_restore_mtimes_github_output
 
 SOURCE_MTIMES_MANIFEST = ".ci-source-mtimes.json"
@@ -475,18 +479,6 @@ def remove_empty_dirs(target_dir: Path, stats: PruneStats) -> None:
             pass
 
 
-def load_marker(marker_path: Path | None) -> tuple[float | None, bool]:
-    if marker_path is None or not marker_path.is_file():
-        return None, False
-    try:
-        data = json.loads(marker_path.read_text(encoding="utf-8"))
-        build_start = float(data["build_start"])
-        atime_supported = bool(data.get("atime_supported", False))
-        return build_start, atime_supported
-    except (OSError, ValueError, KeyError, TypeError):
-        return None, False
-
-
 def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None:
     try:
         return subprocess.run(
@@ -805,7 +797,7 @@ def prune(
             loaded_units = loaded
         else:
             joined = ", ".join(str(p) for p in active_units_paths)
-            if dry_run:
+            if dry_run and not loaded.only_empty_inputs:
                 print(
                     f"prune-target-cache: error: no active Cargo units loaded from {joined} "
                     "in --dry-run mode.",
@@ -907,27 +899,25 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--repo", type=Path, default=None, help="Path inside the git repository (defaults to parent of --target).")
     parser.add_argument("--restore-mtimes", action="store_true", help="Restore tracked source file mtimes from target/.ci-source-mtimes.json.")
     parser.add_argument("--refresh-threshold", type=int, default=None, help="Drift count (mismatched + uncached) threshold to set needs_refresh=true during --restore-mtimes.")
-    parser.add_argument("--github-output", type=Path, default=None, help="Optional GitHub Actions output file path for --restore-mtimes metrics (defaults to GITHUB_OUTPUT when --refresh-threshold is set).")
+    parser.add_argument("--check-duration", action="store_true", help="Evaluate elapsed wall-clock seconds since --marker build_start against --min-duration-seconds and emit duration_refresh.")
+    parser.add_argument("--min-duration-seconds", type=float, default=None, help="Minimum elapsed seconds threshold to set duration_refresh=true during --check-duration.")
+    parser.add_argument("--github-output", type=Path, default=None, help="Optional GitHub Actions output file path for --restore-mtimes or --check-duration metrics (defaults to GITHUB_OUTPUT when threshold is set).")
     parser.add_argument("--prepare", action="store_true", help="Prepare atime tracking before the build and write the marker file.")
     parser.add_argument("--skip-atime-rewind", action="store_true", help="Skip probing atime and rewinding target/ files during --prepare (for callers that prune with --active-units).")
     parser.add_argument("--marker", type=Path, default=None, help="Path to the JSON build-start marker file.")
     parser.add_argument("--active-units", action="append", type=Path, default=[], help="Path to a Cargo JSON message stream or newline-delimited active-unit manifest (may be passed multiple times).")
     parser.add_argument("--max-age-days", type=float, default=7.0, help="Fallback age threshold in days when atime tracking is unavailable (default: 7).")
-    parser.add_argument("--dry-run", action="store_true", help="Compute and print pruning statistics without deleting files or writing target/.ci-source-mtimes.json; fails if --active-units yields no valid Cargo units.")
+    parser.add_argument("--dry-run", action="store_true", help="Compute and print pruning statistics without deleting files or writing target/.ci-source-mtimes.json; falls back to atime/mtime if all --active-units files are empty, but fails if no units could be loaded from other inputs.")
     args = parser.parse_args(argv)
 
-    if args.skip_atime_rewind and not args.prepare:
-        parser.error("--skip-atime-rewind requires --prepare")
-    if args.dry_run and (args.prepare or args.restore_mtimes):
-        parser.error("--dry-run cannot be combined with --prepare or --restore-mtimes")
-    if args.prepare and args.marker is None:
-        parser.error("--prepare requires --marker PATH")
-    if args.refresh_threshold is not None and not args.restore_mtimes:
-        parser.error("--refresh-threshold requires --restore-mtimes")
-    if args.github_output is not None and not args.restore_mtimes:
-        parser.error("--github-output requires --restore-mtimes")
-    if args.refresh_threshold is not None and args.refresh_threshold < 0:
-        parser.error("--refresh-threshold must be >= 0")
+    _validate_cli_args(parser, args)
+
+    if args.check_duration:
+        return check_duration_refresh(
+            args.marker,
+            args.min_duration_seconds,
+            github_output=args.github_output,
+        )
 
     if args.restore_mtimes or args.prepare:
         rc = 0

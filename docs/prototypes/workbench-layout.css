@@ -241,9 +241,8 @@ body {
     overflow-y: auto;
   }
 
-  .action-graph-timeline {
-    flex-shrink: 0;
-  }
+  .action-graph-timeline { flex-shrink: 0; padding: var(--space-2) var(--space-3-5); gap: var(--space-1-5); }
+  .svg-dag-container { padding: var(--space-1-5) var(--space-3); }
 }
 
 /* ── Interactive Conflict Resolver Proof Receipt Rows ─────────────────── */
@@ -352,7 +351,7 @@ body {
 }
 
 .receipt-row-chevron {
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
   color: var(--ink-muted);
 }
 
@@ -713,7 +712,7 @@ body {
   }
 
   /* Technique C33: Wrapping headers, toolbars, and action groups */
-  .wb-wrap-group,
+  .wb-wrap-group, .cli-strip-head,
   .file-header,
   .file-header-left,
   .file-header-right,
@@ -759,11 +758,11 @@ body {
     gap: var(--space-2);
   }
 
-  .topbar.unified-header,
-  .unified-header {
-    padding: 0;
-    gap: 0;
-  }
+  .topbar.unified-header, .unified-header { padding: 0; gap: 0; }
+  .unified-header .header-row-1 { padding: var(--space-1-5) var(--space-2); gap: var(--space-1-5); }
+  .unified-header .header-row-1-left { flex: 0 0 auto; }
+  .unified-header .doctor-toggle-btn { width: 32px; height: 32px; padding: 0; justify-content: center; gap: 0; }
+  .unified-header .doctor-toggle-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
   .mobile-nav-drawer .command-palette-wrap {
     flex-wrap: nowrap;

@@ -9,10 +9,10 @@ import unittest
 
 try:
     from scripts.automation.ci_scope_toolchain_contracts_test import CiScopeToolchainContractsMixin
-    from scripts.automation.workflow_linker_hash_support import STATIC_DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause
+    from scripts.automation.workflow_linker_hash_support import DRIFT_REFRESH_JOBS, STATIC_DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause, static_drift_refresh_prepare_clause
 except ModuleNotFoundError:
     from ci_scope_toolchain_contracts_test import CiScopeToolchainContractsMixin
-    from workflow_linker_hash_support import STATIC_DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause
+    from workflow_linker_hash_support import DRIFT_REFRESH_JOBS, STATIC_DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause, static_drift_refresh_prepare_clause
 
 from ci_scope_test_support import (
     BASH,
@@ -100,7 +100,7 @@ class CiScopeWorkflowContractsTest(
             with self.subTest(compile_job=job_name):
                 body = self._extract_check_workflow_job_body(workflow_text, job_name)
                 pr_clause = "(github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')"
-                cache_gate = static_drift_refresh_cache_clause(job_name) if job_name in STATIC_DRIFT_REFRESH_JOBS else "steps.target_cache.outputs.cache-hit != 'true'"
+                cache_gate = static_drift_refresh_cache_clause(job_name) if job_name in DRIFT_REFRESH_JOBS else "steps.target_cache.outputs.cache-hit != 'true'"
                 static_full_scope_main_clause = f"(github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && {cache_gate} && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true') || {pr_clause}"
 
                 prep_match = re.search(
@@ -111,16 +111,16 @@ class CiScopeWorkflowContractsTest(
                 self.assertIsNotNone(prep_match, f"{job_name} missing Prepare target cache pruning")
                 assert prep_match is not None
                 self.assertIn(pr_clause, prep_match.group(1))
-                if job_name in ("linux_static", "windows_static"):
-                    self.assertIn(static_full_scope_main_clause, prep_match.group(1))
+                if job_name in STATIC_DRIFT_REFRESH_JOBS:
+                    self.assertIn(f"({static_drift_refresh_prepare_clause(job_name)}) || {pr_clause}", prep_match.group(1))
                 self.assertIn("--prepare", prep_match.group(1))
                 self.assertIn("CARGO_ACTIVE_UNITS_FILE=", prep_match.group(1))
                 self.assertIn("--skip-atime-rewind", prep_match.group(1))
                 if job_name.startswith("linux_"):
                     self.assertIn('--active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"', body)
                 if job_name.startswith("macos_"):
+                    self.assertIn(': > "$active_units"', prep_match.group(1))
                     self.assertIn("scripts/cargo-tee-active-units.sh" if job_name == "macos_build" else "--message-format=json-render-diagnostics", body)
-
                 prune_match = re.search(
                     r"^      - name: Prune stale target artifacts\n(.*?)(?=^      - |\Z)",
                     body,
@@ -373,10 +373,10 @@ class CiScopeWorkflowContractsTest(
                 parse_kv(graph_ok.stdout),
                 {
                     "fault": "false", "no_default": "false", "e5": "false", "doctest": "false",
-                    "sign_action": "false", "verify_proof_action": "false",
+                    "sign_action": "false", "verify_proof_action": "false", "verify_provenance_action": "false",
                     "ord_tui": "false", "ord_mcp": "false", "vscode_extension": "false", "appliance_container": "false",
-                    "static_clippy_packages": "pqvcs-bench", "no_default_clippy": "false",
-                    "sign_https_clippy": "false", "firewall_provenance_clippy": "false",
+                    "static_clippy_packages": "pqvcs-bench", "no_default_clippy": "false", "sign_https_clippy": "false", "firewall_provenance_clippy": "false",
+                    "linux_test_packages": "pqvcs-bench", "linux_shard_matrix": "[1]", "linux_shard_count": "1",
                 },
             )
 
@@ -612,16 +612,16 @@ class CiScopeWorkflowContractsTest(
         artifact_out = self.run_classify_stdin("artifacts/m5-handoff/m5-handoff-packet.schema.json\n", mode="check", include_metadata=True)
         self.assertEqual({k: artifact_out[k] for k in ("rust", "linux_rust", "windows_rust", "static_scripts")}, {"rust": "true", "linux_rust": "true", "windows_rust": "true", "static_scripts": "false"})
 
-        for sidecar_manifest in ("sidecars/sentry-telemetry/Cargo.toml", "sidecars/sentry-telemetry/Cargo.lock"):
+        for sidecar_manifest, expected_tier in (("sidecars/sentry-telemetry/Cargo.toml", "automation"), ("sidecars/sentry-telemetry/Cargo.lock", "docs")):
             with self.subTest(sidecar_manifest=sidecar_manifest):
                 out = self.run_classify_stdin(f"{sidecar_manifest}\n", mode="check", include_metadata=True)
-                self.assertEqual({k: out[k] for k in ("sentry_sidecar", "docs_static", "deps", "rust", "linux_rust", "windows_rust", "macos_rust", "tier")}, {"sentry_sidecar": "true", "docs_static": "true", "deps": "false", "rust": "false", "linux_rust": "false", "windows_rust": "false", "macos_rust": "false", "tier": "docs"})
+                self.assertEqual({k: out[k] for k in ("sentry_sidecar", "docs_static", "deps", "rust", "linux_rust", "windows_rust", "macos_rust", "tier")}, {"sentry_sidecar": "true", "docs_static": "true", "deps": "false", "rust": "false", "linux_rust": "false", "windows_rust": "false", "macos_rust": "false", "tier": expected_tier})
                 self.assertEqual(self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", sidecar_manifest]), {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"})
 
-        for ord_tui_path in ("sidecars/ord-tui/src/main.rs", "sidecars/ord-tui/Cargo.toml", "sidecars/ord-tui/Cargo.lock"):
+        for ord_tui_path, expected_tier in (("sidecars/ord-tui/src/main.rs", "docs"), ("sidecars/ord-tui/Cargo.toml", "automation"), ("sidecars/ord-tui/Cargo.lock", "docs")):
             with self.subTest(ord_tui_path=ord_tui_path):
                 out_check = self.run_classify_stdin(f"{ord_tui_path}\n", mode="check", include_metadata=True)
-                self.assertEqual({k: out_check[k] for k in ("docs_static", "static_scripts", "deps", "rust", "linux_rust", "windows_rust", "macos_rust", "tier")}, {"docs_static": "true", "static_scripts": "false", "deps": "false", "rust": "false", "linux_rust": "false", "windows_rust": "false", "macos_rust": "false", "tier": "docs"})
+                self.assertEqual({k: out_check[k] for k in ("docs_static", "static_scripts", "deps", "rust", "linux_rust", "windows_rust", "macos_rust", "tier")}, {"docs_static": "true", "static_scripts": "false", "deps": "false", "rust": "false", "linux_rust": "false", "windows_rust": "false", "macos_rust": "false", "tier": expected_tier})
                 out_codeql = self.run_classify_stdin(f"{ord_tui_path}\n", mode="codeql", include_metadata=True)
                 self.assertEqual({k: out_codeql[k] for k in ("rust", "linux_rust", "windows_rust", "deps")}, {"rust": "true", "linux_rust": "true", "windows_rust": "true", "deps": "false"})
                 self.assertEqual(self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", ord_tui_path]), {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"})
@@ -681,8 +681,8 @@ class CiScopeWorkflowContractsTest(
             "scripts/sccache-probe.ps1",
             "scripts/aws-lc-prefix.py",
             "scripts/aws_lc_prefix.py",
-            "scripts/generate-firewall-graph.py",
-            "scripts/generate_firewall_graph.py",
+            "scripts/generate-firewall-graph.py", "scripts/generate_firewall_graph.py",
+            "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py",
             "actions/cargo-registry-cache/*",
             "actions/export-gha-cache-env/*",
             "actions/restore-aws-lc-prefix/*",
@@ -710,7 +710,7 @@ class CiScopeWorkflowContractsTest(
                 out_check = self.run_classify_stdin(f"{lint_cfg_path}\n", mode="check", include_metadata=True)
                 self.assertEqual({k: out_check[k] for k in ("rust", "linux_rust", "linux_rust_static", "windows_rust", "macos_rust", "deps")}, {"rust": "false", "linux_rust": "false", "linux_rust_static": "true", "windows_rust": "false", "macos_rust": "false", "deps": "false"})
                 self.assertEqual(self.run_classify_stdin(f"{lint_cfg_path}\n", mode="codeql", include_metadata=True)["rust"], "false")
-                self.assertEqual(graph.classify_action_lanes_for_graph(self._workspace_graph, [lint_cfg_path]), {"sign_action": False, "verify_proof_action": False})
+                self.assertEqual(graph.classify_action_lanes_for_graph(self._workspace_graph, [lint_cfg_path]), {"sign_action": False, "verify_proof_action": False, "verify_provenance_action": False})
                 self.assertTrue(graph.compute_worker_plan(ROOT, [lint_cfg_path]).fail_closed)
 
         for script_path, target_flag in (("scripts/sccache-probe.sh", "automation"), ("scripts/onramp-action-test.sh", "sign_action")):
@@ -733,7 +733,7 @@ class CiScopeWorkflowContractsTest(
                 )
                 self.assertEqual(
                     graph.classify_action_lanes_for_graph(self._workspace_graph, [helper_path]),
-                    {"sign_action": False, "verify_proof_action": False},
+                    {"sign_action": False, "verify_proof_action": False, "verify_provenance_action": False},
                 )
 
         self.assertEqual(
@@ -784,8 +784,8 @@ class CiScopeWorkflowContractsTest(
             "actions/setup-rust-toolchain/action.yml",
             "docs/m4/operations-guide.md",
             "rust-toolchain.toml",
-            "scripts/generate-firewall-graph.py",
-            "scripts/generate_firewall_graph.py",
+            "scripts/generate-firewall-graph.py", "scripts/generate_firewall_graph.py",
+            "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py",
         }
         actual_all_os_fallthrough: set[str] = set()
         for path, scoped in tracked_scopes.items():
@@ -839,7 +839,7 @@ class CiScopeWorkflowContractsTest(
         jobs_section = workflow_text.split("\njobs:\n", 1)[1]
         full_outputs = expected_check_outputs(True, True)
         dynamic_matrix_values = {
-            "linux_secondary_lanes": json.loads(full_outputs["linux_secondary_lanes"]),
+            "linux_shard_matrix": [1, 2, 3, 4], "linux_secondary_lanes": json.loads(full_outputs["linux_secondary_lanes"]),
             "macos_secondary_lanes": json.loads(full_outputs["linux_secondary_lanes"]),
             "windows_secondary_lanes": json.loads(full_outputs["windows_secondary_lanes"]),
         }

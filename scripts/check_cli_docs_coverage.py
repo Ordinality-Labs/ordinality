@@ -21,9 +21,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 try:
-    from scripts.cli_docs_drift import (
-        check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope,
-    )
+    from scripts.cli_docs_drift import check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope, resolve_and_check_ord_tui_cli_flags
+    from scripts.cli_docs_guide_checks import check_release_archive_prefixes_in_readme, check_sidecar_readme_links
     from scripts.cli_docs_parity import (
         ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
         build_sign_surface, check_action_manifests_against_readmes, check_duplicate_guide_headings,
@@ -33,9 +32,8 @@ try:
         load_clap_cli_schema, load_clap_cli_schema_details,
     )
 except ModuleNotFoundError:
-    from cli_docs_drift import (  # type: ignore[import-not-found,no-redef]
-        check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope,
-    )
+    from cli_docs_drift import check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope, resolve_and_check_ord_tui_cli_flags  # type: ignore[import-not-found,no-redef]
+    from cli_docs_guide_checks import check_release_archive_prefixes_in_readme, check_sidecar_readme_links  # type: ignore[import-not-found,no-redef]
     from cli_docs_parity import (  # type: ignore[import-not-found,no-redef]
         ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
         build_sign_surface, check_action_manifests_against_readmes, check_duplicate_guide_headings,
@@ -50,10 +48,10 @@ CLI_MAIN = ROOT / "crates" / "pqvcs-cli" / "src" / "cli.rs"
 CLI_COMMANDS_DIR = ROOT / "crates" / "pqvcs-cli" / "src" / "commands"
 PQVCS_SIGN_SRC_DIR = ROOT / "crates" / "pqvcs-sign" / "src"
 ONRAMP_README = ROOT / "docs" / "onramp" / "README.md"
-EXTRA_CLI_DOCS: tuple[Path, ...] = (
-    ROOT / "AGENTS.md",
-    ROOT / "deploy" / "appliance" / "README.md",
-)
+EXTRA_CLI_DOCS: tuple[Path, ...] = tuple(
+    ROOT / p for p in (
+        "AGENTS.md", "deploy/appliance/README.md", "deploy/helm/ordinality-appliance/README.md",
+        "editors/vscode/README.md", "editors/neovim/README.md"))
 README = ROOT / "README.md"
 CLI_COMMANDS_REF = ROOT / "docs" / "reference" / "cli-commands.md"
 USER_GUIDES: tuple[Path, ...] = (
@@ -741,7 +739,7 @@ def check_coverage_details(
     onramp_readme: Path | None = None,
     extra_cli_docs: tuple[Path, ...] | None = None,
     include_onramp_and_actions: bool | None = None,
-    command_reference: Path | None = None, docs_readme: Path | None = None, docs_index: Path | None = None, changed_files: Sequence[str] | None = None,
+    command_reference: Path | None = None, docs_readme: Path | None = None, docs_index: Path | None = None, changed_files: Sequence[str] | None = None, ord_tui_cli: Path | None = None, ord_tui_readme: Path | None = None,
 ) -> CoverageResult:
     """Return (cli_commands, documented_map, visible_surface, hidden_commands, errors)."""
     scope = plan_cli_docs_scope(changed_files)
@@ -840,6 +838,8 @@ def check_coverage_details(
                     rel = action_readme.resolve().relative_to(root.resolve()).as_posix()
                     if f"({rel})" not in readme_text:
                         errors.append(f"Public GitHub Action README `{rel}` is not linked from README.md.")
+                errors.extend(check_sidecar_readme_links(root, readme=readme))
+                errors.extend(check_release_archive_prefixes_in_readme(root, readme=readme))
             else:
                 errors.append(f"README not found: {readme.as_posix()}")
 
@@ -881,10 +881,15 @@ def check_coverage_details(
             errors.extend(check_action_manifests_against_readmes(resolved_action_readmes, root))
 
     if scope.check_docs_readme:
-        for override, rel, label in ((docs_readme, Path("docs/README.md"), "docs/README.md"), (docs_index, Path("docs/index.md"), "docs/index.md")):
-            resolved = override if override is not None else (root / rel)
+        r_docs_readme = docs_readme if docs_readme is not None else (root / "docs" / "README.md")
+        r_docs_index = docs_index if docs_index is not None else (root / "docs" / "index.md")
+        for override, resolved, label in ((docs_readme, r_docs_readme, "docs/README.md"), (docs_index, r_docs_index, "docs/index.md")):
             if override is not None or root.resolve() == ROOT.resolve() or resolved.is_file():
                 errors.extend(check_docs_readme_command_count(resolved, len(visible_surface), doc_label=label))
+        errors.extend(check_sidecar_readme_links(root, docs_readme=r_docs_readme, docs_index=r_docs_index))
+
+    if scope.check_ord_tui:
+        errors.extend(resolve_and_check_ord_tui_cli_flags(root, ROOT, ord_tui_cli, ord_tui_readme))
 
     run_onramp_checks = root.resolve() == ROOT.resolve() if include_onramp_and_actions is None else include_onramp_and_actions
     if run_onramp_checks:
@@ -910,16 +915,9 @@ def check_coverage(
 ) -> tuple[list[str], dict[str, list[str]], list[str]]:
     """Return (cli_commands, documented_map, errors)."""
     result = check_coverage_details(
-        main_rs=main_rs,
-        guides=guides,
-        readme=readme,
-        root=root,
-        commands_dir=commands_dir,
-        action_readmes=action_readmes,
-        pqvcs_sign_src=pqvcs_sign_src,
-        onramp_readme=onramp_readme,
-        extra_cli_docs=extra_cli_docs,
-        command_reference=command_reference,
+        main_rs=main_rs, guides=guides, readme=readme, root=root, commands_dir=commands_dir,
+        action_readmes=action_readmes, pqvcs_sign_src=pqvcs_sign_src, onramp_readme=onramp_readme,
+        extra_cli_docs=extra_cli_docs, command_reference=command_reference,
     )
     return result.cli_commands, result.documented, result.errors
 

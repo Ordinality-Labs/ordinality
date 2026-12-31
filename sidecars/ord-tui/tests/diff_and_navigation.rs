@@ -21,11 +21,18 @@ fn row_text(buf: &Buffer, y: u16) -> String {
     (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
 }
 
+fn col_of(row: &str, needle: &str) -> u16 {
+    let byte_idx = row
+        .find(needle)
+        .unwrap_or_else(|| panic!("expected `{needle}` in row `{row}`"));
+    row[..byte_idx].chars().count() as u16
+}
+
 fn find_substring_in_buffer(buf: &Buffer, needle: &str) -> Option<(u16, u16)> {
     for y in 0..buf.area.height {
         let row = row_text(buf, y);
-        if let Some(col) = row.find(needle) {
-            return Some((col as u16, y));
+        if let Some(byte_idx) = row.find(needle) {
+            return Some((row[..byte_idx].chars().count() as u16, y));
         }
     }
     None
@@ -98,44 +105,62 @@ fn paired_diff_lines_render_intraline_emphasis_and_distinct_headers() {
     assert!(buf[(nx, ny)].modifier.contains(Modifier::DIM));
     assert!(buf[(nx, ny)].modifier.contains(Modifier::ITALIC));
 
-    // Deleted line: unchanged `let` is plain red, changed `old_name` is red + REVERSED | BOLD.
+    // Context line: `fn` keyword is syntax-highlighted (magenta on dark theme).
+    let (fn_x, fn_y) = find_substring_in_buffer(&buf, " fn greet() {").expect("context line");
+    let fn_row = row_text(&buf, fn_y);
+    assert_eq!(buf[(col_of(&fn_row, "fn"), fn_y)].fg, Color::Magenta);
+    assert_eq!(buf[(fn_x, fn_y)].fg, Color::Reset);
+
+    // Deleted line: prefix and unchanged `value` are red, `let` keyword is magenta,
+    // and changed `old_name` is red + REVERSED | BOLD.
     let (del_x, del_y) = find_substring_in_buffer(&buf, "-    let value = old_name();")
         .expect("deleted line in buffer");
     let del_prefix = &buf[(del_x, del_y)];
     assert_eq!(del_prefix.fg, Color::Red);
     assert!(!del_prefix.modifier.contains(Modifier::REVERSED));
 
-    let del_let_col = row_text(&buf, del_y).find("let").expect("let token") as u16;
-    assert_eq!(buf[(del_let_col, del_y)].fg, Color::Red);
+    let del_row = row_text(&buf, del_y);
+    let del_let_col = col_of(&del_row, "let");
+    assert_eq!(buf[(del_let_col, del_y)].fg, Color::Magenta);
     assert!(!buf[(del_let_col, del_y)]
         .modifier
         .contains(Modifier::REVERSED));
 
-    let del_old_col = row_text(&buf, del_y)
-        .find("old_name")
-        .expect("old_name token") as u16;
+    let del_val_col = col_of(&del_row, "value");
+    assert_eq!(buf[(del_val_col, del_y)].fg, Color::Red);
+    assert!(!buf[(del_val_col, del_y)]
+        .modifier
+        .contains(Modifier::REVERSED));
+
+    let del_old_col = col_of(&del_row, "old_name");
     assert_eq!(buf[(del_old_col, del_y)].fg, Color::Red);
     assert!(buf[(del_old_col, del_y)]
         .modifier
         .contains(Modifier::REVERSED));
     assert!(buf[(del_old_col, del_y)].modifier.contains(Modifier::BOLD));
 
-    // Added line: unchanged `let` is plain green, changed `new_name` is green + REVERSED | BOLD.
+    // Added line: prefix and unchanged `value` are green, `let` keyword is magenta,
+    // and changed `new_name` is green + REVERSED | BOLD.
     let (add_x, add_y) = find_substring_in_buffer(&buf, "+    let value = new_name();")
         .expect("added line in buffer");
     let add_prefix = &buf[(add_x, add_y)];
     assert_eq!(add_prefix.fg, Color::Green);
     assert!(!add_prefix.modifier.contains(Modifier::REVERSED));
 
-    let add_let_col = row_text(&buf, add_y).find("let").expect("let token") as u16;
-    assert_eq!(buf[(add_let_col, add_y)].fg, Color::Green);
+    let add_row = row_text(&buf, add_y);
+    let add_let_col = col_of(&add_row, "let");
+    assert_eq!(buf[(add_let_col, add_y)].fg, Color::Magenta);
     assert!(!buf[(add_let_col, add_y)]
         .modifier
         .contains(Modifier::REVERSED));
 
-    let add_new_col = row_text(&buf, add_y)
-        .find("new_name")
-        .expect("new_name token") as u16;
+    let add_val_col = col_of(&add_row, "value");
+    assert_eq!(buf[(add_val_col, add_y)].fg, Color::Green);
+    assert!(!buf[(add_val_col, add_y)]
+        .modifier
+        .contains(Modifier::REVERSED));
+
+    let add_new_col = col_of(&add_row, "new_name");
     assert_eq!(buf[(add_new_col, add_y)].fg, Color::Green);
     assert!(buf[(add_new_col, add_y)]
         .modifier
@@ -502,4 +527,78 @@ fn help_modal_documents_new_navigation_and_display_keybindings() {
             "expected help modal to document `{expected}`:\n{screen}"
         );
     }
+}
+
+#[test]
+fn diff_syntax_highlights_context_tokens_and_falls_back_for_unknown_or_long_lines() {
+    // Rust file: context line highlights keyword, type, string, number, and comment.
+    let rs_patch = concat!(
+        "@@ -1,3 +1,3 @@\n",
+        " pub fn run(count: usize) -> String { // docs\n",
+        "-    let msg = \"old\";\n",
+        "+    let msg = \"new\";\n",
+        "     let n = 42;\n",
+    );
+    let app = make_diff_app(vec![make_diff_file("src/engine.rs", rs_patch)]);
+    let buf = render_buffer(&app, 140, 20);
+
+    let (_, ctx_y) = find_substring_in_buffer(&buf, "pub fn run").expect("context line");
+    let ctx_row = row_text(&buf, ctx_y);
+    assert_eq!(buf[(col_of(&ctx_row, "pub"), ctx_y)].fg, Color::Magenta);
+    assert_eq!(buf[(col_of(&ctx_row, "usize"), ctx_y)].fg, Color::Blue);
+    assert_eq!(buf[(col_of(&ctx_row, "String"), ctx_y)].fg, Color::Blue);
+    let comment_col = col_of(&ctx_row, "// docs");
+    assert_eq!(buf[(comment_col, ctx_y)].fg, Color::DarkGray);
+    assert!(buf[(comment_col, ctx_y)].modifier.contains(Modifier::DIM));
+
+    let (_, num_y) = find_substring_in_buffer(&buf, "let n = 42;").expect("number context line");
+    let num_row = row_text(&buf, num_y);
+    assert_eq!(buf[(col_of(&num_row, "let"), num_y)].fg, Color::Magenta);
+    assert_eq!(buf[(col_of(&num_row, "42"), num_y)].fg, Color::Cyan);
+
+    // Unknown extension (.txt): falls back to plain context and flat red/green diff lines.
+    let txt_patch = concat!(
+        "@@ -1,2 +1,2 @@\n",
+        " fn plain_context() {}\n",
+        "-let alpha = 1;\n",
+        "+let beta = 2;\n",
+    );
+    let txt_app = make_diff_app(vec![make_diff_file("notes.txt", txt_patch)]);
+    let txt_buf = render_buffer(&txt_app, 120, 16);
+
+    let (_, txt_ctx_y) =
+        find_substring_in_buffer(&txt_buf, "fn plain_context").expect("txt context");
+    let txt_ctx_row = row_text(&txt_buf, txt_ctx_y);
+    assert_eq!(
+        txt_buf[(col_of(&txt_ctx_row, "fn"), txt_ctx_y)].fg,
+        Color::Reset
+    );
+
+    let (_, txt_del_y) =
+        find_substring_in_buffer(&txt_buf, "-let alpha = 1;").expect("txt deleted");
+    let txt_del_row = row_text(&txt_buf, txt_del_y);
+    assert_eq!(
+        txt_buf[(col_of(&txt_del_row, "let"), txt_del_y)].fg,
+        Color::Red
+    );
+
+    let (_, txt_add_y) = find_substring_in_buffer(&txt_buf, "+let beta = 2;").expect("txt added");
+    let txt_add_row = row_text(&txt_buf, txt_add_y);
+    assert_eq!(
+        txt_buf[(col_of(&txt_add_row, "let"), txt_add_y)].fg,
+        Color::Green
+    );
+
+    // Oversized context line (> 1024 bytes) in a .rs file skips syntax tokenization.
+    let pad = "x".repeat(1030);
+    let long_ctx_patch = format!("@@ -1,1 +1,1 @@\n let long_var = {pad};\n");
+    let long_app = make_diff_app(vec![make_diff_file("src/minified.rs", &long_ctx_patch)]);
+    let long_buf = render_buffer(&long_app, 120, 16);
+    let (_, long_y) = find_substring_in_buffer(&long_buf, "let long_var").expect("long context");
+    let long_row = row_text(&long_buf, long_y);
+    assert_eq!(
+        long_buf[(col_of(&long_row, "let"), long_y)].fg,
+        Color::Reset,
+        "context lines exceeding 1024 bytes must fall back to plain unstyled text"
+    );
 }

@@ -18,6 +18,7 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
 use pqvcs_keystore::{device_entry_name, KeyStore, RotatedKey};
 
+mod json_out;
 mod manifest;
 
 pub use manifest::{KeyExportManifestArgs, KeyImportArgs};
@@ -174,14 +175,25 @@ fn export(args: &KeyExportArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         None => load_active_device_public_key(ctx)?,
     };
+    let key_id_hex = hex::encode(public_key.key_id().as_bytes());
     let bytes = PublicKeyFile { key: public_key }.encode()?;
     match &args.output {
         Some(path) => {
             let dest = ctx.resolve_external(path);
             write_atomic(&dest, &bytes, false)?;
-            Ok(())
+            if ctx.is_json() {
+                json_out::print_export_json(ctx, &key_id_hex, Some(&dest), &bytes)
+            } else {
+                Ok(())
+            }
         }
-        None => write_stdout_bytes(ctx, &bytes),
+        None => {
+            if ctx.is_json() {
+                json_out::print_export_json(ctx, &key_id_hex, None, &bytes)
+            } else {
+                write_stdout_bytes(ctx, &bytes)
+            }
+        }
     }
 }
 
@@ -485,8 +497,11 @@ fn label(args: &KeyLabelArgs, ctx: &RunContext) -> Result<(), CliError> {
         store.save(&path, true)?;
         "global"
     };
-    let style = ctx.presentation().style();
     let id_hex = hex::encode(id.as_bytes());
+    if ctx.is_json() {
+        return json_out::print_label_json(ctx, &id_hex, &args.label, scope_name);
+    }
+    let style = ctx.presentation().style();
     ctx.print_human(&format!(
         "{} {} as {} ({})\n",
         style.ok("labeled"),
@@ -550,8 +565,18 @@ fn trust(args: &KeyTrustArgs, ctx: &RunContext) -> Result<(), CliError> {
         "global"
     };
 
-    let style = ctx.presentation().style();
     let id_hex = hex::encode(id.as_bytes());
+    if ctx.is_json() {
+        let installed_in_repository = repo_for_write.is_some() && public_key.is_some();
+        return json_out::print_trust_json(
+            ctx,
+            &id_hex,
+            scope_name,
+            args.label.as_deref(),
+            installed_in_repository,
+        );
+    }
+    let style = ctx.presentation().style();
     let id_styled =
         style.format_unique_prefix(&id_hex, MIN_UNIQUE_PREFIX, Style::revision_id_unique);
     let msg = match &args.label {
@@ -619,8 +644,11 @@ fn untrust(args: &KeyUntrustArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         "global"
     };
-    let style = ctx.presentation().style();
     let id_hex = hex::encode(id.as_bytes());
+    if ctx.is_json() {
+        return json_out::print_untrust_json(ctx, &id_hex, scope_name);
+    }
+    let style = ctx.presentation().style();
     ctx.print_human(&format!(
         "{} {} ({})\n",
         style.warning("untrusted"),
@@ -698,50 +726,15 @@ fn rotate(args: &KeyRotateArgs, ctx: &RunContext) -> Result<(), CliError> {
         None
     };
 
-    let mut out = String::new();
-    if let Some(archive) = &rotated.archive_entry {
-        match rotated.previous_key_id {
-            Some(prev_id) => {
-                let _ = writeln!(
-                    out,
-                    "archived previous device key {} as {}",
-                    hex::encode(prev_id.as_bytes()),
-                    escape(archive.as_bytes())
-                );
-            }
-            None => {
-                let _ = writeln!(
-                    out,
-                    "archived previous device key entry as {}",
-                    escape(archive.as_bytes())
-                );
-            }
-        }
-    }
-    let _ = writeln!(
-        out,
-        "created new active device key {new_id_hex} (stored in {})",
-        escape(key_store.dir().as_os_str().as_encoded_bytes())
-    );
-    if let (Some(label), Some(scope)) = (&carried_label, label_scope) {
-        let _ = writeln!(
-            out,
-            "labeled {new_id_hex} as {} ({scope})",
-            escape(label.as_bytes())
-        );
-    }
-    let _ = writeln!(
-        out,
-        "next steps: run 'ord key export-manifest -o <manifest>' to share the new key with your team"
-    );
-    if let Some(prev_id) = rotated.previous_key_id {
-        let _ = writeln!(
-            out,
-            "if the previous key was compromised, run 'ord key revoke {} --reason \"...\"'",
-            hex::encode(prev_id.as_bytes())
-        );
-    }
-    ctx.print_human(&out)
+    json_out::emit_rotate_output(
+        ctx,
+        &new_id_hex,
+        &rotated,
+        carried_label.as_deref(),
+        label_scope,
+        repo.is_some(),
+        key_store.dir(),
+    )
 }
 
 fn revoke(args: &KeyRevokeArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -765,6 +758,9 @@ fn revoke(args: &KeyRevokeArgs, ctx: &RunContext) -> Result<(), CliError> {
         "global"
     };
     let id_hex = hex::encode(id.as_bytes());
+    if ctx.is_json() {
+        return json_out::print_revoke_json(ctx, &id_hex, scope_name, args.reason.as_deref());
+    }
     let msg = match &args.reason {
         Some(reason) => format!(
             "revoked {id_hex} ({}) ({scope_name})\n",

@@ -13,6 +13,7 @@ use common::process::{init_repo_and_keys, ord_binary, run_ord};
 use common::render::{render_at, render_safe_at, render_to_string};
 use ord_tui::app::{App, Banner, Tab};
 use ord_tui::client::OrdClient;
+use ord_tui::graph::render_graph_prefixes;
 use ord_tui::modal::{ActiveModal, ConfirmAction, ConfirmModal};
 use ord_tui::model::{
     AgentFileChange, AgentListData, AgentRunSummary, AgentShowData, BlameData, BlameLine, DiffData,
@@ -400,7 +401,7 @@ fn tui_sanitizes_defense_in_depth_fields_across_all_panels() {
             tags: vec![],
         }],
     };
-    app.log_graph_prefixes = vec!["@ ".to_owned()];
+    app.log_graph_prefixes = render_graph_prefixes(&app.log.revisions);
     app.log_revset = Some(format!("rv_{payload}"));
     app.diff = DiffData {
         from: None,

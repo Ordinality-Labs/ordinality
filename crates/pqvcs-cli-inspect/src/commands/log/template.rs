@@ -2,6 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use pqvcs_cli_core::commit_graph::{AncestorFrontier, CommitGraphCache};
+use pqvcs_cli_engine::revset::{self, resolve_immutable_heads_with_cached};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, Tree, View};
@@ -11,7 +13,6 @@ use pqvcs_kernel::KernelError;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::prefs::{LogPlaceholder, LogTemplate, TemplateExpr, TemplateSegment, TemplateStyle};
-use crate::revset;
 use crate::term::{format_timestamp, strip_ansi, Style};
 
 use super::{hex_prefix, prefix, Listing, CHANGE_PREFIX, HEX_PREFIX};
@@ -43,7 +44,7 @@ Run 'ord help revsets' or 'ord help templates' for full syntax guides.";
 #[derive(Debug)]
 pub(super) struct TemplateState<'a> {
     empty_set: HashSet<ObjectId>,
-    immutable_set: HashSet<ObjectId>,
+    immutable_checker: Option<AncestorFrontier>,
     workspace_map: HashMap<ObjectId, Vec<String>>,
     branch_map: &'a HashMap<ObjectId, Vec<String>>,
     tag_map: &'a HashMap<ObjectId, Vec<String>>,
@@ -72,7 +73,6 @@ struct TemplateRowInput<'a> {
     has_conflict: bool,
     change_unique_len: usize,
     rev_unique_len: usize,
-    state: &'a TemplateState<'a>,
 }
 
 /// Borrowed per-log lookup maps needed during template rendering.
@@ -96,7 +96,7 @@ impl<S: ObjectStore> Listing<'_, S> {
     ) -> Result<TemplateState<'a>, CliError> {
         let mut state = TemplateState {
             empty_set: HashSet::new(),
-            immutable_set: HashSet::new(),
+            immutable_checker: None,
             workspace_map: HashMap::new(),
             branch_map,
             tag_map,
@@ -115,15 +115,16 @@ impl<S: ObjectStore> Listing<'_, S> {
 
         if template.uses_placeholder(LogPlaceholder::Immutable) {
             let mut ctx = revset::NoAuthorContext;
-            state.immutable_set = revset::resolve_set_with_cached(
-                self.repo,
-                self.store,
-                self.idx,
-                view,
-                "immutable()",
-                &mut ctx,
-                changes,
+            let immutable_heads = resolve_immutable_heads_with_cached(
+                self.repo, self.store, self.idx, view, &mut ctx, changes,
             )?;
+            let graph = CommitGraphCache::load(self.repo);
+            state.immutable_checker = Some(AncestorFrontier::new(
+                graph,
+                self.store,
+                immutable_heads,
+                Some(changes),
+            )?);
         }
 
         if template.uses_placeholder(LogPlaceholder::Workspaces)
@@ -191,13 +192,13 @@ impl<S: ObjectStore> Listing<'_, S> {
     pub(super) fn render_template(
         &mut self,
         template: &LogTemplate,
-        state: &TemplateState<'_>,
+        state: &mut TemplateState<'_>,
         id: &ObjectId,
         change: &Change,
         change_unique_len: usize,
         rev_unique_len: usize,
     ) -> Result<String, CliError> {
-        let row = &TemplateRowInput {
+        let row = TemplateRowInput {
             id,
             change,
             branches: state.branch_map.get(id).map_or(&[][..], Vec::as_slice),
@@ -208,14 +209,11 @@ impl<S: ObjectStore> Listing<'_, S> {
                 .unwrap_or_else(|| state.conflict_by_rev.get(id).copied().unwrap_or(false)),
             change_unique_len,
             rev_unique_len,
-            state,
         };
-        let (time, signer, raw_tag) = self.revision_origin(row.id, row.change);
         let style = self.presentation.style();
         let meta = RowMeta {
-            time,
-            signer,
-            raw_tag: raw_tag.to_owned(),
+            time: row.change.time,
+            raw_tag: self.revision_tag(row.id),
             change_full: row.change.id.render(),
             rev_full: hex::encode(row.id.digest()),
         };
@@ -224,10 +222,16 @@ impl<S: ObjectStore> Listing<'_, S> {
             match segment {
                 TemplateSegment::Literal(lit) => out.push_str(lit),
                 TemplateSegment::Placeholder(placeholder) => {
-                    out.push_str(&self.render_placeholder(*placeholder, row, &meta, style)?);
+                    out.push_str(&self.render_placeholder(
+                        *placeholder,
+                        &row,
+                        state,
+                        &meta,
+                        style,
+                    )?);
                 }
                 TemplateSegment::Expr(expr) => {
-                    out.push_str(&self.render_expr(expr, row, &meta, style)?);
+                    out.push_str(&self.render_expr(expr, &row, state, &meta, style)?);
                 }
             }
         }
@@ -238,23 +242,24 @@ impl<S: ObjectStore> Listing<'_, S> {
         &mut self,
         expr: &TemplateExpr,
         row: &TemplateRowInput<'_>,
+        state: &mut TemplateState<'_>,
         meta: &RowMeta,
         style: Style,
     ) -> Result<String, CliError> {
         match expr {
             TemplateExpr::Literal(lit) => Ok(lit.clone()),
             TemplateExpr::Placeholder(placeholder) => {
-                self.render_placeholder(*placeholder, row, meta, style)
+                self.render_placeholder(*placeholder, row, state, meta, style)
             }
             TemplateExpr::Concat(parts) => {
                 let mut out = String::new();
                 for part in parts {
-                    out.push_str(&self.render_expr(part, row, meta, style)?);
+                    out.push_str(&self.render_expr(part, row, state, meta, style)?);
                 }
                 Ok(out)
             }
             TemplateExpr::Not(inner) => {
-                let val = self.render_expr(inner, row, meta, Style::plain())?;
+                let val = self.render_expr(inner, row, state, meta, Style::plain())?;
                 Ok(if val.is_empty() {
                     "true".to_owned()
                 } else {
@@ -266,20 +271,20 @@ impl<S: ObjectStore> Listing<'_, S> {
                 then_branch,
                 else_branch,
             } => {
-                let cond_val = self.render_expr(cond, row, meta, Style::plain())?;
+                let cond_val = self.render_expr(cond, row, state, meta, Style::plain())?;
                 if !cond_val.is_empty() {
-                    self.render_expr(then_branch, row, meta, style)
+                    self.render_expr(then_branch, row, state, meta, style)
                 } else if let Some(else_expr) = else_branch {
-                    self.render_expr(else_expr, row, meta, style)
+                    self.render_expr(else_expr, row, state, meta, style)
                 } else {
                     Ok(String::new())
                 }
             }
             TemplateExpr::Separate { sep, items } => {
-                let sep_val = self.render_expr(sep, row, meta, style)?;
+                let sep_val = self.render_expr(sep, row, state, meta, style)?;
                 let mut parts = Vec::with_capacity(items.len());
                 for item in items {
-                    let rendered = self.render_expr(item, row, meta, style)?;
+                    let rendered = self.render_expr(item, row, state, meta, style)?;
                     if !strip_ansi(&rendered).is_empty() {
                         parts.push(rendered);
                     }
@@ -290,14 +295,14 @@ impl<S: ObjectStore> Listing<'_, S> {
                 style: lbl_style,
                 expr,
             } => {
-                let inner = self.render_expr(expr, row, meta, Style::plain())?;
+                let inner = self.render_expr(expr, row, state, meta, Style::plain())?;
                 if inner.is_empty() {
                     return Ok(String::new());
                 }
                 Ok(apply_template_style(style, *lbl_style, &inner))
             }
             TemplateExpr::TruncateEnd { width, expr } => {
-                let inner = self.render_expr(expr, row, meta, style)?;
+                let inner = self.render_expr(expr, row, state, meta, style)?;
                 Ok(truncate_ansi_end(&inner, *width))
             }
         }
@@ -307,6 +312,7 @@ impl<S: ObjectStore> Listing<'_, S> {
         &mut self,
         placeholder: LogPlaceholder,
         row: &TemplateRowInput<'_>,
+        state: &mut TemplateState<'_>,
         meta: &RowMeta,
         style: Style,
     ) -> Result<String, CliError> {
@@ -338,7 +344,8 @@ impl<S: ObjectStore> Listing<'_, S> {
                 style.timestamp(&formatted)
             }
             LogPlaceholder::Signer => {
-                let escaped = escape(meta.signer.as_bytes());
+                let signer = self.revision_signer(row.id);
+                let escaped = escape(signer.as_bytes());
                 style.signer(&escaped)
             }
             LogPlaceholder::Description => escape(&row.change.description),
@@ -401,14 +408,18 @@ impl<S: ObjectStore> Listing<'_, S> {
                 }
             }
             LogPlaceholder::Empty => {
-                if row.state.empty_set.contains(row.id) {
+                if state.empty_set.contains(row.id) {
                     style.dim("empty")
                 } else {
                     String::new()
                 }
             }
             LogPlaceholder::Immutable => {
-                if row.state.immutable_set.contains(row.id) {
+                if state
+                    .immutable_checker
+                    .as_mut()
+                    .is_some_and(|checker| checker.contains(row.id))
+                {
                     style.dim("immutable")
                 } else {
                     String::new()
@@ -430,7 +441,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                     rendered.join(" ")
                 }
             }
-            LogPlaceholder::Workspaces => match row.state.workspace_map.get(row.id) {
+            LogPlaceholder::Workspaces => match state.workspace_map.get(row.id) {
                 Some(names) if !names.is_empty() => style.working_copy(&names.join(", ")),
                 _ => String::new(),
             },
@@ -440,8 +451,7 @@ impl<S: ObjectStore> Listing<'_, S> {
 
 struct RowMeta {
     time: u64,
-    signer: String,
-    raw_tag: String,
+    raw_tag: &'static str,
     change_full: String,
     rev_full: String,
 }
@@ -499,3 +509,6 @@ fn truncate_ansi_end(text: &str, max_chars: usize) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod immutable_tests;

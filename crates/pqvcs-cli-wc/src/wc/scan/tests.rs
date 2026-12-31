@@ -226,26 +226,26 @@ fn folded_skip_paths_match_case_and_normalization_variants_without_duplicates() 
         normalization: Normalization::Hfs,
     };
 
-    // Direct folded_path_key + skip-table invariants across NTFS, APFS, HFSX.
+    // Direct NameFolding::path_key + skip-table invariants across NTFS, APFS, HFSX.
     assert_eq!(
-        folded_path_key(NTFS, b"Sparse/File.txt"),
-        folded_path_key(NTFS, b"sparse/file.txt")
+        NTFS.path_key(b"Sparse/File.txt"),
+        NTFS.path_key(b"sparse/file.txt")
     );
     assert_ne!(
-        folded_path_key(NTFS, "Caf\u{00e9}/a.txt".as_bytes()),
-        folded_path_key(NTFS, "Cafe\u{0301}/a.txt".as_bytes())
+        NTFS.path_key("Caf\u{00e9}/a.txt".as_bytes()),
+        NTFS.path_key("Cafe\u{0301}/a.txt".as_bytes())
     );
     assert_eq!(
-        folded_path_key(APFS, "Caf\u{00e9}/File.txt".as_bytes()),
-        folded_path_key(APFS, "cafe\u{0301}/file.txt".as_bytes())
+        APFS.path_key("Caf\u{00e9}/File.txt".as_bytes()),
+        APFS.path_key("cafe\u{0301}/file.txt".as_bytes())
     );
     assert_eq!(
-        folded_path_key(HFSX, "Caf\u{00e9}/File.txt".as_bytes()),
-        folded_path_key(HFSX, "Cafe\u{0301}/File.txt".as_bytes())
+        HFSX.path_key("Caf\u{00e9}/File.txt".as_bytes()),
+        HFSX.path_key("Cafe\u{0301}/File.txt".as_bytes())
     );
     assert_ne!(
-        folded_path_key(HFSX, "Caf\u{00e9}/File.txt".as_bytes()),
-        folded_path_key(HFSX, "cafe\u{0301}/file.txt".as_bytes())
+        HFSX.path_key("Caf\u{00e9}/File.txt".as_bytes()),
+        HFSX.path_key("cafe\u{0301}/file.txt".as_bytes())
     );
 
     // End-to-end sparse checkout scan: a sparse skip-worktree entry `Sparse/Hidden.txt`

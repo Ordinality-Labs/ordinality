@@ -30,7 +30,7 @@ use pqvcs_kernel_store::FsStore;
 
 use crate::error::CliError;
 use crate::keys::{ensure_signer_file, Signer};
-pub use crate::ops_checkpoint::CheckpointPolicy;
+pub use crate::ops_checkpoint::{invalidate_checkpoint_cache, CheckpointPolicy};
 pub use crate::ops_rebase::{record_batch_coalesced, PreSyncHook};
 use crate::repo::{LockMode, Repo};
 use crate::wc::tree::TreeCache;
@@ -151,13 +151,13 @@ impl IndexData {
                 self.unhydrated_git_syncs.push((position, sync_id));
                 Vec::new()
             }
+            GitSyncApply::None if op.operation_type == op_type::CHECKPOINT => Vec::new(),
             GitSyncApply::None => outputs.collect(),
         };
         let mut inputs = op.inputs.into_iter();
-        let (input_view, second_input) = if op.operation_type == op_type::INIT {
-            (None, None)
-        } else {
-            (inputs.next(), inputs.next())
+        let (input_view, second_input) = match op.operation_type {
+            op_type::INIT | op_type::CHECKPOINT => (None, None),
+            _ => (inputs.next(), inputs.next()),
         };
         for rev in &created {
             if !self.revision_creator.contains_key(rev) {
@@ -348,7 +348,7 @@ impl OpIndex {
     /// Operation and no run closed Operation yet.
     pub fn run_is_open(&self, start: &ObjectId) -> bool {
         let Some(start_op) = self.by_id(start) else {
-            return false;
+            return self.checkpoint_run_is_open(start);
         };
         if start_op.op_type != op_type::RUN_START {
             return false;
@@ -461,7 +461,7 @@ fn shape(t: u64) -> Option<Shape> {
         agent,
     };
     Some(match t {
-        op_type::INIT => s(Exact(&[1]), false, false, Some(false)),
+        op_type::INIT | op_type::CHECKPOINT => s(Exact(&[1]), false, false, Some(false)),
         op_type::RESTORE | op_type::GIT_IMPORT => s(Exact(&[1]), false, false, None),
         op_type::SNAPSHOT => s(AtLeast(1), false, false, None),
         op_type::SWITCH => s(AtLeast(0), false, false, None),
@@ -558,7 +558,7 @@ pub fn record_batch_coalesced_with_op_ids(
     }
     let _oplog_lock = repo.lock_oplog(LockMode::Write)?;
     let stale_base_view_id = idx.current_view().cloned();
-    let refreshed = idx.refresh_under_lock(repo)?;
+    let refresh_outcome = idx.refresh_under_lock(repo)?;
 
     let bad = |m| CliError::Kernel(KernelError::InvalidParams(m));
     let config = repo.config();
@@ -581,7 +581,7 @@ pub fn record_batch_coalesced_with_op_ids(
 
     // Rebase each pending View delta onto the latest View if another workspace appended concurrently.
     let rebased_views = crate::ops_rebase::rebase_if_refreshed(
-        refreshed,
+        refresh_outcome,
         store,
         stale_base_view_id.as_ref(),
         idx.current_view(),
@@ -628,11 +628,11 @@ pub fn record_batch_coalesced_with_op_ids(
         if shape.agent.is_some_and(|a| a != is_agent) {
             return Err(bad("this operation type can't be signed by this signer"));
         }
-        if (spec.op_type == op_type::INIT) != previous_view.is_none() {
+        if matches!(spec.op_type, op_type::INIT | op_type::CHECKPOINT) != previous_view.is_none() {
             return Err(bad("init must be the first operation, and only init"));
         }
         if let Some(second) = spec.second_input {
-            if idx.by_id(second).is_none() {
+            if !idx.knows_second_input(second) {
                 return Err(bad("second input names no earlier operation"));
             }
             // Only a run with no end and no closure can be closed (Requirement

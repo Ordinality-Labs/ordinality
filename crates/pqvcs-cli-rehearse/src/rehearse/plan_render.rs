@@ -12,7 +12,7 @@ use super::plan_types::{
     GroupRow, OrderOutcome, WavePlacement, WavePlan, WaveRow, WaveSplit,
 };
 use super::waves::candidate_label;
-use crate::json::{self, Json};
+use crate::json::{JsonObject, JsonSink, JsonWriter};
 
 /// The stage field emitted by `ord rehearse plan --json`.
 pub(crate) const STAGE_PLAN: &str = "plan";
@@ -130,344 +130,269 @@ pub(crate) fn text(result: &Rehearsal) -> String {
     out
 }
 
-fn conflict_json(conflict: &ConflictInfo) -> Json {
-    Json::Object(vec![
-        ("path", Json::text(conflict.path.clone())),
-        ("kind", Json::text(conflict.kind)),
-    ])
+fn write_conflict<S: JsonSink>(obj: &mut JsonObject<'_, S>, conflict: &ConflictInfo) {
+    obj.field_str("path", &conflict.path);
+    obj.field_str("kind", conflict.kind);
 }
 
-fn candidate_json(index: usize, row: &CandidateRow) -> Json {
-    Json::Object(vec![
-        ("index", Json::Number(to_u64(index))),
-        ("source", Json::text(row.source.label())),
-        ("name", Json::text(row.name.clone())),
-        ("head", Json::opt_text(row.head.clone())),
-        ("availability", Json::text(row.availability.label())),
-        ("state", Json::text(row.state.label())),
-        ("reason", Json::opt_text(row.reason.clone())),
-        (
-            "conflicts",
-            Json::Array(row.conflicts.iter().map(conflict_json).collect()),
-        ),
-    ])
+fn write_candidate<S: JsonSink>(obj: &mut JsonObject<'_, S>, index: usize, row: &CandidateRow) {
+    obj.field_u64("index", to_u64(index));
+    obj.field_str("source", row.source.label());
+    obj.field_str("name", &row.name);
+    obj.field_opt_str("head", row.head.as_deref());
+    obj.field_str("availability", row.availability.label());
+    obj.field_str("state", row.state.label());
+    obj.field_opt_str("reason", row.reason.as_deref());
+    obj.field_array("conflicts", |arr| {
+        for c in &row.conflicts {
+            arr.object(|o| write_conflict(o, c));
+        }
+    });
 }
 
-fn pair_json(pair: &super::pairs_types::PairRow) -> Json {
-    Json::Object(vec![
-        ("a", Json::Number(to_u64(pair.a))),
-        ("b", Json::Number(to_u64(pair.b))),
-        ("class", Json::text(pair.class.label())),
-        (
-            "shared_paths",
-            Json::Array(pair.shared_paths.iter().cloned().map(Json::text).collect()),
-        ),
-        (
-            "conflicts",
-            Json::Array(pair.conflicts.iter().map(conflict_json).collect()),
-        ),
-        ("error", Json::opt_text(pair.error.clone())),
-    ])
+fn write_pair<S: JsonSink>(obj: &mut JsonObject<'_, S>, pair: &super::pairs_types::PairRow) {
+    obj.field_u64("a", to_u64(pair.a));
+    obj.field_u64("b", to_u64(pair.b));
+    obj.field_str("class", pair.class.label());
+    obj.field_array("shared_paths", |arr| {
+        for p in &pair.shared_paths {
+            arr.str(p);
+        }
+    });
+    obj.field_array("conflicts", |arr| {
+        for c in &pair.conflicts {
+            arr.object(|o| write_conflict(o, c));
+        }
+    });
+    obj.field_opt_str("error", pair.error.as_deref());
 }
 
-fn order_json(order: &OrderOutcome) -> Json {
-    Json::Object(vec![
-        (
-            "order",
-            Json::Array(
-                order
-                    .order
-                    .iter()
-                    .map(|&n| Json::Number(to_u64(n)))
-                    .collect(),
-            ),
-        ),
-        (
-            "order_keys",
-            Json::Array(order.order_keys.iter().cloned().map(Json::text).collect()),
-        ),
-        ("outcome", Json::text(order.outcome)),
-        ("tree", Json::opt_text(order.tree.clone())),
-        (
-            "conflicts",
-            Json::Array(order.conflicts.iter().map(conflict_json).collect()),
-        ),
-        ("error", Json::opt_text(order.error.clone())),
-    ])
+fn write_order<S: JsonSink>(obj: &mut JsonObject<'_, S>, order: &OrderOutcome) {
+    obj.field_array("order", |arr| {
+        for &n in &order.order {
+            arr.u64(to_u64(n));
+        }
+    });
+    obj.field_array("order_keys", |arr| {
+        for k in &order.order_keys {
+            arr.str(k);
+        }
+    });
+    obj.field_str("outcome", order.outcome);
+    obj.field_opt_str("tree", order.tree.as_deref());
+    obj.field_array("conflicts", |arr| {
+        for c in &order.conflicts {
+            arr.object(|o| write_conflict(o, c));
+        }
+    });
+    obj.field_opt_str("error", order.error.as_deref());
 }
 
-fn group_row_json(row: &GroupRow) -> Json {
-    Json::Object(vec![
-        ("key", Json::text(row.key.clone())),
-        (
-            "members",
-            Json::Array(
-                row.members
-                    .iter()
-                    .map(|&n| Json::Number(to_u64(n)))
-                    .collect(),
-            ),
-        ),
-        ("class", Json::text(row.class.label())),
-        (
-            "orders",
-            Json::Array(row.orders.iter().map(order_json).collect()),
-        ),
-        (
-            "distinct_trees",
-            Json::Array(row.distinct_trees.iter().cloned().map(Json::text).collect()),
-        ),
-        (
-            "conflicts",
-            Json::Array(row.conflicts.iter().map(conflict_json).collect()),
-        ),
-    ])
+fn write_group_row<S: JsonSink>(obj: &mut JsonObject<'_, S>, row: &GroupRow) {
+    obj.field_str("key", &row.key);
+    obj.field_array("members", |arr| {
+        for &n in &row.members {
+            arr.u64(to_u64(n));
+        }
+    });
+    obj.field_str("class", row.class.label());
+    obj.field_array("orders", |arr| {
+        for o in &row.orders {
+            arr.object(|inner| write_order(inner, o));
+        }
+    });
+    obj.field_array("distinct_trees", |arr| {
+        for t in &row.distinct_trees {
+            arr.str(t);
+        }
+    });
+    obj.field_array("conflicts", |arr| {
+        for c in &row.conflicts {
+            arr.object(|o| write_conflict(o, c));
+        }
+    });
 }
 
-fn groups_json(report: &GroupReport) -> Json {
-    Json::Object(vec![
-        (
-            "budget",
-            Json::Object(vec![
-                ("group_size", Json::Number(to_u64(report.budget.group_size))),
-                (
-                    "orders",
-                    report
-                        .budget
-                        .orders_limit
-                        .map_or(Json::Null, |n| Json::Number(to_u64(n))),
-                ),
-                ("max_groups", Json::Number(to_u64(report.budget.max_groups))),
-            ]),
-        ),
-        (
-            "simulated",
-            Json::Array(report.simulated.iter().map(group_row_json).collect()),
-        ),
-        (
-            "skipped_groups",
-            Json::Array(
-                report
-                    .skipped_groups
-                    .iter()
-                    .cloned()
-                    .map(Json::text)
-                    .collect(),
-            ),
-        ),
-        (
-            "totals",
-            Json::Object(vec![
-                ("simulated", Json::Number(to_u64(report.simulated.len()))),
-                (
-                    "clean",
-                    Json::Number(to_u64(report.count(GroupClass::Clean))),
-                ),
-                (
-                    "conflict",
-                    Json::Number(to_u64(report.count(GroupClass::Conflict))),
-                ),
-                (
-                    "order_dependent_conflict",
-                    Json::Number(to_u64(report.count(GroupClass::OrderDependentConflict))),
-                ),
-                (
-                    "divergent_trees",
-                    Json::Number(to_u64(report.count(GroupClass::DivergentTrees))),
-                ),
-                (
-                    "error",
-                    Json::Number(to_u64(report.count(GroupClass::Error))),
-                ),
-                ("skipped", Json::Number(to_u64(report.skipped_groups.len()))),
-            ]),
-        ),
-    ])
+fn write_groups<S: JsonSink>(obj: &mut JsonObject<'_, S>, report: &GroupReport) {
+    obj.field_object("budget", |b| {
+        b.field_u64("group_size", to_u64(report.budget.group_size));
+        b.field_opt_u64("orders", report.budget.orders_limit.map(to_u64));
+        b.field_u64("max_groups", to_u64(report.budget.max_groups));
+    });
+    obj.field_array("simulated", |arr| {
+        for row in &report.simulated {
+            arr.object(|o| write_group_row(o, row));
+        }
+    });
+    obj.field_array("skipped_groups", |arr| {
+        for g in &report.skipped_groups {
+            arr.str(g);
+        }
+    });
+    obj.field_object("totals", |t| {
+        t.field_u64("simulated", to_u64(report.simulated.len()));
+        t.field_u64("clean", to_u64(report.count(GroupClass::Clean)));
+        t.field_u64("conflict", to_u64(report.count(GroupClass::Conflict)));
+        t.field_u64(
+            "order_dependent_conflict",
+            to_u64(report.count(GroupClass::OrderDependentConflict)),
+        );
+        t.field_u64(
+            "divergent_trees",
+            to_u64(report.count(GroupClass::DivergentTrees)),
+        );
+        t.field_u64("error", to_u64(report.count(GroupClass::Error)));
+        t.field_u64("skipped", to_u64(report.skipped_groups.len()));
+    });
 }
 
-fn node_json(node: &GraphNode) -> Json {
-    Json::Object(vec![
-        ("index", Json::Number(to_u64(node.index))),
-        ("state", Json::text(node.state.label())),
-    ])
+fn write_node<S: JsonSink>(obj: &mut JsonObject<'_, S>, node: &GraphNode) {
+    obj.field_u64("index", to_u64(node.index));
+    obj.field_str("state", node.state.label());
 }
 
-fn evidence_json(ev: &EdgeEvidence) -> Json {
-    Json::Object(vec![
-        ("kind", Json::text(ev.kind.label())),
-        (
-            "paths",
-            Json::Array(ev.paths.iter().cloned().map(Json::text).collect()),
-        ),
-        ("group", Json::opt_text(ev.group.clone())),
-        (
-            "orders",
-            Json::Array(ev.orders.iter().cloned().map(Json::text).collect()),
-        ),
-    ])
+fn write_evidence<S: JsonSink>(obj: &mut JsonObject<'_, S>, ev: &EdgeEvidence) {
+    obj.field_str("kind", ev.kind.label());
+    obj.field_array("paths", |arr| {
+        for p in &ev.paths {
+            arr.str(p);
+        }
+    });
+    obj.field_opt_str("group", ev.group.as_deref());
+    obj.field_array("orders", |arr| {
+        for o in &ev.orders {
+            arr.str(o);
+        }
+    });
 }
 
-fn edge_json(edge: &GraphEdge) -> Json {
-    Json::Object(vec![
-        ("a", Json::Number(to_u64(edge.a))),
-        ("b", Json::Number(to_u64(edge.b))),
-        (
-            "evidence",
-            Json::Array(edge.evidence.iter().map(evidence_json).collect()),
-        ),
-    ])
+fn write_edge<S: JsonSink>(obj: &mut JsonObject<'_, S>, edge: &GraphEdge) {
+    obj.field_u64("a", to_u64(edge.a));
+    obj.field_u64("b", to_u64(edge.b));
+    obj.field_array("evidence", |arr| {
+        for ev in &edge.evidence {
+            arr.object(|o| write_evidence(o, ev));
+        }
+    });
 }
 
-fn graph_json(graph: &ConflictGraph) -> Json {
-    Json::Object(vec![
-        (
-            "nodes",
-            Json::Array(graph.nodes.iter().map(node_json).collect()),
-        ),
-        (
-            "edges",
-            Json::Array(graph.edges.iter().map(edge_json).collect()),
-        ),
-    ])
+fn write_graph<S: JsonSink>(obj: &mut JsonObject<'_, S>, graph: &ConflictGraph) {
+    obj.field_array("nodes", |arr| {
+        for n in &graph.nodes {
+            arr.object(|o| write_node(o, n));
+        }
+    });
+    obj.field_array("edges", |arr| {
+        for e in &graph.edges {
+            arr.object(|o| write_edge(o, e));
+        }
+    });
 }
 
-fn placement_json(placement: &WavePlacement) -> Json {
-    Json::Object(vec![
-        ("index", Json::Number(to_u64(placement.index))),
-        ("explanation", Json::text(placement.explanation.clone())),
-    ])
+fn write_placement<S: JsonSink>(obj: &mut JsonObject<'_, S>, placement: &WavePlacement) {
+    obj.field_u64("index", to_u64(placement.index));
+    obj.field_str("explanation", &placement.explanation);
 }
 
-fn wave_row_json(row: &WaveRow) -> Json {
-    Json::Object(vec![
-        ("wave", Json::Number(to_u64(row.wave))),
-        (
-            "members",
-            Json::Array(row.members.iter().map(placement_json).collect()),
-        ),
-        ("verified", Json::Bool(row.verified)),
-        ("tree", Json::opt_text(row.tree.clone())),
-    ])
+fn write_wave_row<S: JsonSink>(obj: &mut JsonObject<'_, S>, row: &WaveRow) {
+    obj.field_u64("wave", to_u64(row.wave));
+    obj.field_array("members", |arr| {
+        for m in &row.members {
+            arr.object(|o| write_placement(o, m));
+        }
+    });
+    obj.field_bool("verified", row.verified);
+    obj.field_opt_str("tree", row.tree.as_deref());
 }
 
-fn split_json(split: &WaveSplit) -> Json {
-    Json::Object(vec![
-        ("original_wave", Json::Number(to_u64(split.original_wave))),
-        (
-            "moved_candidate",
-            Json::Number(to_u64(split.moved_candidate)),
-        ),
-        ("into_wave", Json::Number(to_u64(split.into_wave))),
-        ("reason", Json::text(split.reason.clone())),
-        (
-            "conflicts",
-            Json::Array(split.conflicts.iter().map(conflict_json).collect()),
-        ),
-    ])
+fn write_split<S: JsonSink>(obj: &mut JsonObject<'_, S>, split: &WaveSplit) {
+    obj.field_u64("original_wave", to_u64(split.original_wave));
+    obj.field_u64("moved_candidate", to_u64(split.moved_candidate));
+    obj.field_u64("into_wave", to_u64(split.into_wave));
+    obj.field_str("reason", &split.reason);
+    obj.field_array("conflicts", |arr| {
+        for c in &split.conflicts {
+            arr.object(|o| write_conflict(o, c));
+        }
+    });
 }
 
-fn excluded_json(ex: &ExcludedCandidate) -> Json {
-    Json::Object(vec![
-        ("index", Json::Number(to_u64(ex.index))),
-        ("state", Json::text(ex.state.label())),
-        ("reason", Json::opt_text(ex.reason.clone())),
-    ])
+fn write_excluded<S: JsonSink>(obj: &mut JsonObject<'_, S>, ex: &ExcludedCandidate) {
+    obj.field_u64("index", to_u64(ex.index));
+    obj.field_str("state", ex.state.label());
+    obj.field_opt_str("reason", ex.reason.as_deref());
 }
 
-fn waves_json(plan: &WavePlan) -> Json {
-    Json::Object(vec![
-        ("rule", Json::text(plan.rule)),
-        ("note", Json::text(plan.note)),
-        (
-            "real_conflict_waves",
-            Json::Number(to_u64(plan.real_conflict_waves)),
-        ),
-        (
-            "file_overlap_waves",
-            Json::Number(to_u64(plan.file_overlap_waves)),
-        ),
-        (
-            "waves",
-            Json::Array(plan.waves.iter().map(wave_row_json).collect()),
-        ),
-        (
-            "splits",
-            Json::Array(plan.splits.iter().map(split_json).collect()),
-        ),
-        (
-            "excluded",
-            Json::Array(plan.excluded.iter().map(excluded_json).collect()),
-        ),
-    ])
+fn write_waves<S: JsonSink>(obj: &mut JsonObject<'_, S>, plan: &WavePlan) {
+    obj.field_str("rule", plan.rule);
+    obj.field_str("note", plan.note);
+    obj.field_u64("real_conflict_waves", to_u64(plan.real_conflict_waves));
+    obj.field_u64("file_overlap_waves", to_u64(plan.file_overlap_waves));
+    obj.field_array("waves", |arr| {
+        for w in &plan.waves {
+            arr.object(|o| write_wave_row(o, w));
+        }
+    });
+    obj.field_array("splits", |arr| {
+        for s in &plan.splits {
+            arr.object(|o| write_split(o, s));
+        }
+    });
+    obj.field_array("excluded", |arr| {
+        for ex in &plan.excluded {
+            arr.object(|o| write_excluded(o, ex));
+        }
+    });
 }
 
-/// The `ordinality.cli.v1` envelope around `pqvcs/rehearsal/v1` (`stage: "plan"`).
-pub(crate) fn json(result: &Rehearsal) -> String {
+/// Streams the `pqvcs/rehearsal/v1` (`stage: "plan"`) payload into a [`JsonWriter`].
+pub(crate) fn write_json<S: JsonSink>(w: &mut JsonWriter<S>, result: &Rehearsal) {
     let (complete, reason) = match &result.completion {
         Completion::Complete => (true, None),
-        Completion::Incomplete(reason) => (false, Some(reason.clone())),
+        Completion::Incomplete(reason) => (false, Some(reason.as_str())),
     };
-    let totals = Json::Object(vec![
-        ("candidates", Json::Number(to_u64(result.candidates.len()))),
-        ("pairs", Json::Number(to_u64(result.pairs.len()))),
-        (
-            "clean_disjoint",
-            Json::Number(to_u64(result.count(PairClass::CleanDisjoint))),
-        ),
-        (
-            "clean_overlap",
-            Json::Number(to_u64(result.count(PairClass::CleanOverlap))),
-        ),
-        (
-            "conflict",
-            Json::Number(to_u64(result.count(PairClass::Conflict))),
-        ),
-        (
-            "error",
-            Json::Number(to_u64(result.count(PairClass::Error))),
-        ),
-    ]);
-
-    let mut fields = vec![
-        ("schema", Json::text(SCHEMA)),
-        ("stage", Json::text(STAGE_PLAN)),
-        (
-            "base",
-            Json::Object(vec![
-                ("head", Json::text(result.base.head.clone())),
-                ("tree", Json::text(result.base.tree.clone())),
-            ]),
-        ),
-        ("complete", Json::Bool(complete)),
-        ("incomplete_reason", Json::opt_text(reason)),
-        ("overlay_cap_bytes", Json::Number(result.cap_bytes)),
-        (
-            "candidates",
-            Json::Array(
-                result
-                    .candidates
-                    .iter()
-                    .enumerate()
-                    .map(|(index, row)| candidate_json(index, row))
-                    .collect(),
-            ),
-        ),
-        (
-            "pairs",
-            Json::Array(result.pairs.iter().map(pair_json).collect()),
-        ),
-        ("totals", totals),
-    ];
-
-    if let Some(groups) = &result.groups {
-        fields.push(("groups", groups_json(groups)));
-    }
-    if let Some(graph) = &result.graph {
-        fields.push(("graph", graph_json(graph)));
-    }
-    if let Some(waves) = &result.waves {
-        fields.push(("waves", waves_json(waves)));
-    }
-
-    json::success("rehearse plan", Json::Object(fields))
+    w.object(|obj| {
+        obj.field_str("schema", SCHEMA);
+        obj.field_str("stage", STAGE_PLAN);
+        obj.field_object("base", |b| {
+            b.field_str("head", &result.base.head);
+            b.field_str("tree", &result.base.tree);
+        });
+        obj.field_bool("complete", complete);
+        obj.field_opt_str("incomplete_reason", reason);
+        obj.field_u64("overlay_cap_bytes", result.cap_bytes);
+        obj.field_array("candidates", |arr| {
+            for (index, row) in result.candidates.iter().enumerate() {
+                arr.object(|o| write_candidate(o, index, row));
+            }
+        });
+        obj.field_array("pairs", |arr| {
+            for pair in &result.pairs {
+                arr.object(|o| write_pair(o, pair));
+            }
+        });
+        obj.field_object("totals", |t| {
+            t.field_u64("candidates", to_u64(result.candidates.len()));
+            t.field_u64("pairs", to_u64(result.pairs.len()));
+            t.field_u64(
+                "clean_disjoint",
+                to_u64(result.count(PairClass::CleanDisjoint)),
+            );
+            t.field_u64(
+                "clean_overlap",
+                to_u64(result.count(PairClass::CleanOverlap)),
+            );
+            t.field_u64("conflict", to_u64(result.count(PairClass::Conflict)));
+            t.field_u64("error", to_u64(result.count(PairClass::Error)));
+        });
+        if let Some(groups) = &result.groups {
+            obj.field_object("groups", |g| write_groups(g, groups));
+        }
+        if let Some(graph) = &result.graph {
+            obj.field_object("graph", |g| write_graph(g, graph));
+        }
+        if let Some(waves) = &result.waves {
+            obj.field_object("waves", |wv| write_waves(wv, waves));
+        }
+    });
 }

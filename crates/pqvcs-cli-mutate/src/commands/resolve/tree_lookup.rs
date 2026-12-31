@@ -263,3 +263,26 @@ pub(super) fn resolve_optional_list_conflicts(
     }
     Ok(out)
 }
+
+pub(super) fn verify_expected_conflict(
+    cache: &mut TreeCache<'_>,
+    root: &ObjectId,
+    path: &[u8],
+    expected_conflict_id: &ObjectId,
+) -> Result<Entry, CliError> {
+    match cache.entry_at(root, path)? {
+        Some(entry) if entry.kind == EntryKind::Conflict => {
+            if &entry.target != expected_conflict_id {
+                return Err(CliError::Resolve(format!(
+                    "cannot commit resolution for {}: conflict changed while waiting for input; run 'ord resolve --list' and retry",
+                    escape(path)
+                )));
+            }
+            Ok(entry)
+        }
+        _ => Err(CliError::Resolve(format!(
+            "cannot commit resolution for {}: conflict was already resolved or modified by another command; run 'ord status' to inspect the working copy",
+            escape(path)
+        ))),
+    }
+}

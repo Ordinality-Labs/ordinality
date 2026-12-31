@@ -8,6 +8,7 @@ use std::path::Path;
 
 use zeroize::Zeroizing;
 
+use super::platform::check_private_file_handle;
 use super::{check_private, io_error, unreadable, MAX_KEY_FILE_LEN};
 use crate::error::KeyStoreError;
 
@@ -253,13 +254,14 @@ fn read_key_from_file(file: &mut File) -> io::Result<Option<Zeroizing<Vec<u8>>>>
     Ok(Some(buf))
 }
 
-/// Opens a key file without following symlinks, checks via `fstat` that it is
-/// a regular file private to the current user on Unix, and reads up to
-/// [`MAX_KEY_FILE_LEN`] bytes from that same descriptor into a cleared-on-drop
-/// buffer. Returns `Ok(None)` if the file is longer than [`MAX_KEY_FILE_LEN`].
+/// Opens a key file without following symlinks, checks via `fstat` (Unix) or
+/// the open file handle (Windows) that it is a regular file private to the
+/// current user, and reads up to [`MAX_KEY_FILE_LEN`] bytes from that same
+/// descriptor into a cleared-on-drop buffer. Returns `Ok(None)` if the file
+/// is longer than [`MAX_KEY_FILE_LEN`].
 pub fn read_private_key_file(path: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, KeyStoreError> {
     let (mut file, meta) = open_regular_nofollow(path).map_err(|source| io_error(path, source))?;
-    check_private(path, &meta)?;
+    check_private_file_handle(path, &file, &meta)?;
     read_key_from_file(&mut file).map_err(|source| io_error(path, source))
 }
 

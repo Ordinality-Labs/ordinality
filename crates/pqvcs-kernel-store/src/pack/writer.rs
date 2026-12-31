@@ -1,17 +1,17 @@
 //! Streaming v3 Zstd offset-delta packfile writer (plus legacy v1/v2 writers for test coverage).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex, PoisonError};
 
 #[cfg(debug_assertions)]
 use super::publish_hook;
+#[cfg(test)]
+use super::window::SelectedDelta;
 use super::window::{
-    extract_domain_tag, size_bucket, DeltaWindow, SelectedDelta, WindowKey, MAX_DELTA_OBJECT_LEN,
-    MAX_WINDOW_TOTAL_BYTES,
+    delta_shard_for_key, extract_domain_tag, size_bucket, DeltaWindow, WindowKey,
+    DELTA_SHARD_COUNT, MAX_DELTA_OBJECT_LEN, MAX_WINDOW_TOTAL_BYTES, SHARD_WINDOW_MAX_BYTES,
 };
 use super::{
     alg_to_byte, invalid_data, IndexEntry, LookupHit, PackSummary, PackVersion, COMP_OFS_DELTA_LZ4,
@@ -31,8 +31,11 @@ use pqvcs_kernel::store::MAX_OBJECT_LEN;
 /// Minimum number of unique objects required before spawning worker threads.
 const PARALLEL_PACK_MIN_OBJECTS: usize = 32;
 /// Minimum cumulative uncompressed bytes required before upgrading an automatic
-/// pack write from inline execution to parallel workers (2 MiB).
-const PARALLEL_PACK_MIN_BYTES: u64 = 2 * 1024 * 1024;
+/// pack write from inline execution to parallel workers (64 KiB).
+const PARALLEL_PACK_MIN_BYTES: u64 = 64 * 1024;
+/// Minimum remaining objects required after crossing `PARALLEL_PACK_MIN_BYTES`
+/// before spawning parallel workers in `build_pack_auto`.
+const PARALLEL_PACK_MIN_REMAINING: usize = 8;
 /// Upper bound on automatically spawned pack compression workers.
 const MAX_PACK_WORKERS: usize = 4;
 /// Maximum total payload bytes (raw + compressed) allowed in flight across
@@ -53,116 +56,33 @@ fn default_worker_count(object_count: usize) -> usize {
     default_worker_count_for(object_count, parallelism)
 }
 
-struct BudgetState {
-    in_flight: usize,
-    cancelled: bool,
-}
-
-struct InFlightBudget {
-    max_bytes: usize,
-    state: Mutex<BudgetState>,
-    changed: Condvar,
-}
-
-impl InFlightBudget {
-    fn new(max_bytes: usize) -> Self {
-        Self {
-            max_bytes,
-            state: Mutex::new(BudgetState {
-                in_flight: 0,
-                cancelled: false,
-            }),
-            changed: Condvar::new(),
-        }
-    }
-
-    fn acquire(self: &Arc<Self>, bytes: usize) -> Option<BudgetPermit> {
-        let charge = bytes.max(1);
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        while !guard.cancelled
-            && guard.in_flight > 0
-            && guard.in_flight.saturating_add(charge) > self.max_bytes
-        {
-            guard = self
-                .changed
-                .wait(guard)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-        if guard.cancelled {
-            return None;
-        }
-        guard.in_flight = guard.in_flight.saturating_add(charge);
-        Some(BudgetPermit {
-            budget: Arc::clone(self),
-            bytes: charge,
-        })
-    }
-
-    fn charge_additional(&self, bytes: usize) {
-        if bytes == 0 {
-            return;
-        }
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.in_flight = guard.in_flight.saturating_add(bytes);
-    }
-
-    fn cancel(&self) {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.cancelled = true;
-        self.changed.notify_all();
-    }
-
-    fn release(&self, bytes: usize) {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.in_flight = guard.in_flight.saturating_sub(bytes);
-        self.changed.notify_all();
-    }
-
-    #[cfg(test)]
-    fn in_flight(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .in_flight
-    }
-}
-
-struct BudgetPermit {
-    budget: Arc<InFlightBudget>,
-    bytes: usize,
-}
-
-impl BudgetPermit {
-    fn charge_additional(&mut self, bytes: usize) {
-        if bytes == 0 {
-            return;
-        }
-        self.budget.charge_additional(bytes);
-        self.bytes = self.bytes.saturating_add(bytes);
-    }
-}
-
-impl Drop for BudgetPermit {
-    fn drop(&mut self) {
-        self.budget.release(self.bytes);
-    }
-}
-
-struct WorkItem {
-    seq: usize,
-    id: ObjectId,
-    raw: Vec<u8>,
-    uncompressed_len: u32,
-    permit: BudgetPermit,
-}
-
 pub(crate) struct PreparedEntry {
-    seq: usize,
     id: ObjectId,
     raw: Vec<u8>,
     uncompressed_len: u32,
     compressed: Option<Vec<u8>>,
     window_key: Option<WindowKey>,
+    _permit: Option<BudgetPermit>,
+}
+
+enum EncodedPayload {
+    Base {
+        comp: u8,
+        payload: Vec<u8>,
+    },
+    Delta {
+        base_seq: usize,
+        comp: u8,
+        raw_delta_len: usize,
+        body: Vec<u8>,
+    },
+}
+
+struct EncodedEntry {
+    seq: usize,
+    id: ObjectId,
+    uncompressed_len: u32,
+    payload: EncodedPayload,
     _permit: Option<BudgetPermit>,
 }
 
@@ -182,14 +102,18 @@ fn write_pack_chunk(
     Ok(())
 }
 
-fn encode_delta_payload(selected: &SelectedDelta) -> Result<(u8, Vec<u8>), KernelError> {
+#[cfg(test)]
+fn encode_delta_payload(
+    selected: &SelectedDelta,
+    rel_offset: u64,
+) -> Result<(u8, Vec<u8>), KernelError> {
     let raw_delta_len = u32::try_from(selected.raw_delta_len)
         .map_err(|_| invalid_data("delta length exceeds u32"))?;
     match selected.comp {
         COMP_OFS_DELTA_LZ4 | COMP_OFS_DELTA_ZSTD => {
             let comp_total = OFS_DELTA_LZ4_HEADER_LEN.saturating_add(selected.body.len());
             let mut buf = Vec::with_capacity(comp_total);
-            buf.extend_from_slice(&selected.rel_offset.to_be_bytes());
+            buf.extend_from_slice(&rel_offset.to_be_bytes());
             buf.extend_from_slice(&raw_delta_len.to_be_bytes());
             buf.extend_from_slice(&selected.body);
             Ok((selected.comp, buf))
@@ -197,7 +121,7 @@ fn encode_delta_payload(selected: &SelectedDelta) -> Result<(u8, Vec<u8>), Kerne
         COMP_OFS_DELTA_RAW => {
             let raw_total = OFS_DELTA_HEADER_LEN.saturating_add(selected.body.len());
             let mut buf = Vec::with_capacity(raw_total);
-            buf.extend_from_slice(&selected.rel_offset.to_be_bytes());
+            buf.extend_from_slice(&rel_offset.to_be_bytes());
             buf.extend_from_slice(&selected.body);
             Ok((COMP_OFS_DELTA_RAW, buf))
         }
@@ -225,14 +149,135 @@ fn build_window_key(raw: &[u8], format: PackVersion) -> Option<WindowKey> {
     }
 }
 
+fn encode_base_only(
+    seq: usize,
+    id: ObjectId,
+    raw: Vec<u8>,
+    uncompressed_len: u32,
+    compressed: Option<Vec<u8>>,
+    permit: Option<BudgetPermit>,
+    format: PackVersion,
+) -> EncodedEntry {
+    let payload = match compressed {
+        Some(c) if c.len() < raw.len() => EncodedPayload::Base {
+            comp: format.base_codec(),
+            payload: c,
+        },
+        _ => EncodedPayload::Base {
+            comp: COMP_RAW,
+            payload: raw,
+        },
+    };
+    EncodedEntry {
+        seq,
+        id,
+        uncompressed_len,
+        payload,
+        _permit: permit,
+    }
+}
+
+fn encode_with_window(
+    window: &mut DeltaWindow,
+    entry: PreparedEntry,
+    seq: usize,
+    format: PackVersion,
+) -> EncodedEntry {
+    let PreparedEntry {
+        id,
+        raw,
+        uncompressed_len,
+        compressed,
+        window_key,
+        _permit,
+        ..
+    } = entry;
+
+    let (use_compressed, base_len) = match compressed.as_deref() {
+        Some(c) if c.len() < raw.len() => (true, c.len()),
+        _ => (false, raw.len()),
+    };
+
+    let target_ref = u64::try_from(seq).unwrap_or(u64::MAX);
+    let delta_choice = match (window_key.as_ref(), format.delta_codec()) {
+        (Some(key), Some(delta_codec)) => {
+            window.find_best_delta(key, &raw, target_ref, base_len, delta_codec)
+        }
+        _ => None,
+    };
+
+    if let Some(selected) = delta_choice {
+        let header_len = match selected.comp {
+            COMP_OFS_DELTA_LZ4 | COMP_OFS_DELTA_ZSTD => OFS_DELTA_LZ4_HEADER_LEN,
+            _ => OFS_DELTA_HEADER_LEN,
+        };
+        let delta_stored_len = header_len.saturating_add(selected.body.len());
+        if delta_stored_len < base_len {
+            let base_seq = usize::try_from(selected.base_ref).unwrap_or(usize::MAX);
+            if let Some(key) = window_key {
+                window.insert(key, target_ref, selected.depth, raw);
+            }
+            return EncodedEntry {
+                seq,
+                id,
+                uncompressed_len,
+                payload: EncodedPayload::Delta {
+                    base_seq,
+                    comp: selected.comp,
+                    raw_delta_len: selected.raw_delta_len,
+                    body: selected.body,
+                },
+                _permit,
+            };
+        }
+    }
+
+    let payload = if use_compressed {
+        if let Some(key) = window_key {
+            window.insert(key, target_ref, 0, raw);
+        }
+        EncodedPayload::Base {
+            comp: format.base_codec(),
+            payload: compressed.unwrap_or_default(),
+        }
+    } else if let Some(key) = window_key {
+        let raw_for_window = raw.clone();
+        window.insert(key, target_ref, 0, raw_for_window);
+        EncodedPayload::Base {
+            comp: COMP_RAW,
+            payload: raw,
+        }
+    } else {
+        EncodedPayload::Base {
+            comp: COMP_RAW,
+            payload: raw,
+        }
+    };
+
+    EncodedEntry {
+        seq,
+        id,
+        uncompressed_len,
+        payload,
+        _permit,
+    }
+}
+
+fn new_delta_shards() -> Vec<DeltaWindow> {
+    (0..DELTA_SHARD_COUNT)
+        .map(|_| DeltaWindow::with_max_total_bytes(SHARD_WINDOW_MAX_BYTES))
+        .collect()
+}
+
 struct PackEmitter {
     pack_writer: io::BufWriter<fs::File>,
     hash_ctx: aws_lc_rs::digest::Context,
     pack_crc: u32,
     offset: u64,
     index_entries: Vec<IndexEntry>,
+    entry_offsets: Vec<u64>,
     total_uncompressed: u64,
-    delta_window: DeltaWindow,
+    delta_shards: Vec<DeltaWindow>,
     format: PackVersion,
 }
 
@@ -258,8 +303,9 @@ impl PackEmitter {
             pack_crc,
             offset,
             index_entries: Vec::with_capacity(capacity),
+            entry_offsets: Vec::with_capacity(capacity),
             total_uncompressed: 0,
-            delta_window: DeltaWindow::new(),
+            delta_shards: new_delta_shards(),
             format,
         })
     }
@@ -288,59 +334,110 @@ impl PackEmitter {
             pack_crc: 0,
             offset: u64::try_from(HEADER_LEN).unwrap_or(16),
             index_entries: Vec::new(),
+            entry_offsets: Vec::new(),
             total_uncompressed: 0,
-            delta_window: DeltaWindow::new(),
+            delta_shards: new_delta_shards(),
             format,
         })
     }
 
+    fn entry_count(&self) -> usize {
+        self.entry_offsets.len()
+    }
+
+    fn take_delta_shards(&mut self) -> Vec<DeltaWindow> {
+        std::mem::take(&mut self.delta_shards)
+    }
+
     fn emit(&mut self, entry: PreparedEntry) -> Result<LookupHit, KernelError> {
-        let PreparedEntry {
+        let seq = self.entry_offsets.len();
+        let encoded = match entry.window_key.as_ref() {
+            Some(key) if self.format.delta_codec().is_some() => {
+                let shard_idx = delta_shard_for_key(key, self.delta_shards.len());
+                if let Some(window) = self.delta_shards.get_mut(shard_idx) {
+                    encode_with_window(window, entry, seq, self.format)
+                } else {
+                    encode_base_only(
+                        seq,
+                        entry.id,
+                        entry.raw,
+                        entry.uncompressed_len,
+                        entry.compressed,
+                        entry._permit,
+                        self.format,
+                    )
+                }
+            }
+            _ => encode_base_only(
+                seq,
+                entry.id,
+                entry.raw,
+                entry.uncompressed_len,
+                entry.compressed,
+                entry._permit,
+                self.format,
+            ),
+        };
+        self.emit_encoded(encoded)
+    }
+
+    fn emit_encoded(&mut self, entry: EncodedEntry) -> Result<LookupHit, KernelError> {
+        let EncodedEntry {
             id,
-            raw,
             uncompressed_len,
-            compressed,
-            window_key,
+            payload,
             _permit,
             ..
         } = entry;
 
         let entry_offset = self.offset;
-        let (base_comp, base_payload) = match compressed.as_deref() {
-            Some(c) if c.len() < raw.len() => (self.format.base_codec(), c),
-            _ => (COMP_RAW, raw.as_slice()),
-        };
-
-        let delta_choice = match (window_key.as_ref(), self.format.delta_codec()) {
-            (Some(key), Some(delta_codec)) => self.delta_window.find_best_delta(
-                key,
-                &raw,
-                entry_offset,
-                base_payload.len(),
-                delta_codec,
-            ),
-            _ => None,
-        };
-
-        let (comp, owned_delta, entry_depth) = if let Some(selected) = delta_choice {
-            let depth = selected.depth;
-            let (d_comp, d_payload) = encode_delta_payload(&selected)?;
-            if d_payload.len() < base_payload.len() {
-                (d_comp, Some(d_payload), depth)
-            } else {
-                (base_comp, None, 0)
+        let mut delta_hdr_buf = [0u8; OFS_DELTA_LZ4_HEADER_LEN];
+        let (comp, delta_hdr_len, body_storage): (u8, usize, Vec<u8>) = match payload {
+            EncodedPayload::Base { comp, payload } => (comp, 0, payload),
+            EncodedPayload::Delta {
+                base_seq,
+                comp,
+                raw_delta_len,
+                body,
+            } => {
+                let base_offset = *self
+                    .entry_offsets
+                    .get(base_seq)
+                    .ok_or_else(|| invalid_data("delta base sequence out of bounds"))?;
+                let rel_offset = entry_offset
+                    .checked_sub(base_offset)
+                    .filter(|&d| d > 0)
+                    .ok_or_else(|| invalid_data("delta base offset does not precede target"))?;
+                let raw_delta_len_u32 = u32::try_from(raw_delta_len)
+                    .map_err(|_| invalid_data("delta length exceeds u32"))?;
+                match comp {
+                    COMP_OFS_DELTA_LZ4 | COMP_OFS_DELTA_ZSTD => {
+                        if let Some(slot) = delta_hdr_buf.get_mut(..8) {
+                            slot.copy_from_slice(&rel_offset.to_be_bytes());
+                        }
+                        if let Some(slot) = delta_hdr_buf.get_mut(8..12) {
+                            slot.copy_from_slice(&raw_delta_len_u32.to_be_bytes());
+                        }
+                        (comp, OFS_DELTA_LZ4_HEADER_LEN, body)
+                    }
+                    COMP_OFS_DELTA_RAW => {
+                        if let Some(slot) = delta_hdr_buf.get_mut(..8) {
+                            slot.copy_from_slice(&rel_offset.to_be_bytes());
+                        }
+                        (COMP_OFS_DELTA_RAW, OFS_DELTA_HEADER_LEN, body)
+                    }
+                    _ => return Err(invalid_data("invalid selected delta compression mode").into()),
+                }
             }
-        } else {
-            (base_comp, None, 0)
         };
 
-        let payload: &[u8] = match &owned_delta {
-            Some(buf) => buf.as_slice(),
-            None => base_payload,
-        };
-
+        let delta_hdr = delta_hdr_buf.get(..delta_hdr_len).unwrap_or(&[]);
+        let payload_len = delta_hdr
+            .len()
+            .checked_add(body_storage.len())
+            .ok_or_else(|| invalid_data("stored length overflow"))?;
         let stored_len =
-            u32::try_from(payload.len()).map_err(|_| invalid_data("stored length exceeds u32"))?;
+            u32::try_from(payload_len).map_err(|_| invalid_data("stored length exceeds u32"))?;
 
         let mut entry_hdr = [0u8; ENTRY_HEADER_LEN];
         if let Some(slot) = entry_hdr.get_mut(0) {
@@ -353,7 +450,10 @@ impl PackEmitter {
             slot.copy_from_slice(&stored_len.to_be_bytes());
         }
         let mut entry_crc = crc32c::crc32c(&entry_hdr);
-        entry_crc = crc32c::crc32c_append(entry_crc, payload);
+        if !delta_hdr.is_empty() {
+            entry_crc = crc32c::crc32c_append(entry_crc, delta_hdr);
+        }
+        entry_crc = crc32c::crc32c_append(entry_crc, &body_storage);
         let entry_crc_bytes = entry_crc.to_be_bytes();
 
         self.total_uncompressed = self
@@ -366,11 +466,19 @@ impl PackEmitter {
             &mut self.offset,
             &entry_hdr,
         )?;
+        if !delta_hdr.is_empty() {
+            write_pack_chunk(
+                &mut self.pack_writer,
+                &mut self.hash_ctx,
+                &mut self.offset,
+                delta_hdr,
+            )?;
+        }
         write_pack_chunk(
             &mut self.pack_writer,
             &mut self.hash_ctx,
             &mut self.offset,
-            payload,
+            &body_storage,
         )?;
         write_pack_chunk(
             &mut self.pack_writer,
@@ -380,7 +488,7 @@ impl PackEmitter {
         )?;
 
         let entry_body_len = ENTRY_HEADER_LEN
-            .checked_add(payload.len())
+            .checked_add(payload_len)
             .ok_or_else(|| invalid_data("pack entry length overflow"))?;
         self.pack_crc = combine_prefix_crc(self.pack_crc, entry_crc, entry_body_len);
         self.pack_crc = crc32c::crc32c_append(self.pack_crc, &entry_crc_bytes);
@@ -391,11 +499,8 @@ impl PackEmitter {
             stored_len,
             uncompressed_len,
         });
+        self.entry_offsets.push(entry_offset);
 
-        if let Some(key) = window_key {
-            self.delta_window
-                .insert(key, entry_offset, entry_depth, raw);
-        }
         Ok(LookupHit {
             offset: entry_offset,
             stored_len,
@@ -431,7 +536,6 @@ struct PackBuildOutput {
 
 fn emit_inline_entry(
     emitter: &mut PackEmitter,
-    seq: usize,
     id: &ObjectId,
     raw: Vec<u8>,
     format: PackVersion,
@@ -440,7 +544,6 @@ fn emit_inline_entry(
     let compressed = format.compress_base(&raw).filter(|c| c.len() < raw.len());
     let window_key = build_window_key(&raw, format);
     emitter.emit(PreparedEntry {
-        seq,
         id: id.clone(),
         raw,
         uncompressed_len,
@@ -460,165 +563,11 @@ fn build_pack_inline<F>(
 where
     F: FnMut(&ObjectId) -> Result<Vec<u8>, KernelError>,
 {
-    for (seq, id) in ids.iter().enumerate() {
+    for id in ids {
         let raw = load_object(id)?;
-        emit_inline_entry(&mut emitter, seq, id, raw, format)?;
+        emit_inline_entry(&mut emitter, id, raw, format)?;
     }
     emitter.finish()
-}
-
-fn build_pack_parallel<F>(
-    mut emitter: PackEmitter,
-    ids: &[ObjectId],
-    load_object: &mut F,
-    format: PackVersion,
-    worker_count: usize,
-) -> Result<PackBuildOutput, KernelError>
-where
-    F: FnMut(&ObjectId) -> Result<Vec<u8>, KernelError>,
-{
-    let workers = worker_count.max(1);
-    let queue_cap = workers.saturating_mul(2).clamp(2, 8);
-    let (work_tx, work_rx) = mpsc::sync_channel::<WorkItem>(queue_cap);
-    let (result_tx, result_rx) = mpsc::sync_channel::<PreparedEntry>(queue_cap);
-    let shared_work_rx = Arc::new(Mutex::new(work_rx));
-    let cancel = Arc::new(AtomicBool::new(false));
-    let budget = Arc::new(InFlightBudget::new(MAX_IN_FLIGHT_BYTES));
-    let total_objects = ids.len();
-
-    std::thread::scope(|scope| {
-        // Stage 2: Parallel worker threads performing base compression.
-        for _ in 0..workers {
-            let rx = Arc::clone(&shared_work_rx);
-            let tx = result_tx.clone();
-            let cancel_w = Arc::clone(&cancel);
-            scope.spawn(move || loop {
-                if cancel_w.load(Ordering::Acquire) {
-                    break;
-                }
-                let next_item = {
-                    let guard = rx.lock().unwrap_or_else(PoisonError::into_inner);
-                    guard.recv()
-                };
-                let Ok(mut item) = next_item else {
-                    break;
-                };
-                if cancel_w.load(Ordering::Acquire) {
-                    break;
-                }
-                let compressed = format
-                    .compress_base(&item.raw)
-                    .filter(|c| c.len() < item.raw.len());
-                if let Some(ref buf) = compressed {
-                    item.permit.charge_additional(buf.len());
-                }
-                let window_key = build_window_key(&item.raw, format);
-                let prepared = PreparedEntry {
-                    seq: item.seq,
-                    id: item.id,
-                    raw: item.raw,
-                    uncompressed_len: item.uncompressed_len,
-                    compressed,
-                    window_key,
-                    _permit: Some(item.permit),
-                };
-                if tx.send(prepared).is_err() {
-                    break;
-                }
-            });
-        }
-        // Drop the producer-side sender clone so `result_rx` closes once all workers exit.
-        drop(result_tx);
-
-        // Stage 3: Ordered emitter thread reconstructing caller sequence and writing `.pack`.
-        let cancel_e = Arc::clone(&cancel);
-        let budget_e = Arc::clone(&budget);
-        let emitter_handle = scope.spawn(move || -> Result<PackBuildOutput, KernelError> {
-            let mut pending: BTreeMap<usize, PreparedEntry> = BTreeMap::new();
-            let mut expected_seq: usize = 0;
-
-            while let Ok(item) = result_rx.recv() {
-                if cancel_e.load(Ordering::Acquire) {
-                    break;
-                }
-                pending.insert(item.seq, item);
-                while let Some(ready) = pending.remove(&expected_seq) {
-                    if let Err(e) = emitter.emit(ready) {
-                        cancel_e.store(true, Ordering::Release);
-                        budget_e.cancel();
-                        drop(pending);
-                        drop(result_rx);
-                        return Err(e);
-                    }
-                    expected_seq = expected_seq.saturating_add(1);
-                }
-            }
-
-            if cancel_e.load(Ordering::Acquire) {
-                return Err(
-                    io::Error::new(io::ErrorKind::Interrupted, "pack build cancelled").into(),
-                );
-            }
-            if expected_seq != total_objects {
-                return Err(
-                    invalid_data("pack pipeline terminated before emitting all objects").into(),
-                );
-            }
-            emitter.finish()
-        });
-
-        // Stage 1: Producer on calling thread preserving `FnMut` `load_object` in caller order.
-        let mut producer_err: Option<KernelError> = None;
-        for (seq, id) in ids.iter().enumerate() {
-            if cancel.load(Ordering::Acquire) {
-                break;
-            }
-            let raw = match load_object(id) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    producer_err = Some(e);
-                    cancel.store(true, Ordering::Release);
-                    budget.cancel();
-                    break;
-                }
-            };
-            let uncompressed_len = match validate_raw_object(&raw) {
-                Ok(len) => len,
-                Err(e) => {
-                    producer_err = Some(e);
-                    cancel.store(true, Ordering::Release);
-                    budget.cancel();
-                    break;
-                }
-            };
-            let Some(permit) = budget.acquire(raw.len()) else {
-                break;
-            };
-            let item = WorkItem {
-                seq,
-                id: id.clone(),
-                raw,
-                uncompressed_len,
-                permit,
-            };
-            if work_tx.send(item).is_err() {
-                break;
-            }
-        }
-        // Close work channel so workers drain and exit cleanly.
-        drop(work_tx);
-
-        let emitter_res = match emitter_handle.join() {
-            Ok(res) => res,
-            Err(_) => Err(io::Error::other("pack emitter thread failed").into()),
-        };
-
-        if let Some(err) = producer_err {
-            Err(err)
-        } else {
-            emitter_res
-        }
-    })
 }
 
 fn build_pack_auto<F>(
@@ -634,11 +583,11 @@ where
     let mut split_at = ids.len();
     for (idx, id) in ids.iter().enumerate() {
         let raw = load_object(id)?;
-        emit_inline_entry(&mut emitter, idx, id, raw, format)?;
+        emit_inline_entry(&mut emitter, id, raw, format)?;
         let next_idx = idx.saturating_add(1);
         let remaining = ids.len().saturating_sub(next_idx);
         if emitter.total_uncompressed >= PARALLEL_PACK_MIN_BYTES
-            && remaining >= PARALLEL_PACK_MIN_OBJECTS
+            && remaining >= PARALLEL_PACK_MIN_REMAINING
         {
             split_at = next_idx;
             break;
@@ -958,6 +907,10 @@ pub fn write_v1_pack(
     write_objects_in_format(packs_dir, alg, objects, PackVersion::V1)
 }
 
+mod parallel;
+#[cfg(test)]
+use parallel::InFlightBudget;
+use parallel::{build_pack_parallel, BudgetPermit};
 mod streaming;
 #[cfg(target_os = "linux")]
 pub(crate) use streaming::FinalizedPack;

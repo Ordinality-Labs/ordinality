@@ -273,7 +273,7 @@ fn load_pins(args: &VerifyArgs, oidc_mode: bool) -> Result<Vec<KeyId>, ToolError
 }
 
 /// An Artifact_Digest in its rendered form (Requirement 5.3).
-fn parse_digest(s: &str) -> Result<ArtifactDigest, String> {
+pub(crate) fn parse_digest(s: &str) -> Result<ArtifactDigest, String> {
     ArtifactDigest::parse(s)
         .map_err(|_| "expected sha384:<96 lowercase hex> or sha512:<128 lowercase hex>".to_owned())
 }

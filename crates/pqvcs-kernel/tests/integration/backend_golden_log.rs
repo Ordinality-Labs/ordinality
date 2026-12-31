@@ -86,6 +86,101 @@ fn file_frames_match_the_vectors_and_reopen_returns_the_entries() {
     }
 }
 
+#[test]
+fn torn_frame_before_preallocated_zeros_recovers_golden_entries() {
+    let cases = parse(include_str!("../../vectors/log/stored-entry.txt"));
+    let dir = TestDir::new("golden-log-torn-tail");
+    let path = dir.path().join("log.bin");
+
+    let (mut log, report) = FileLogStorage::open(&path).unwrap();
+    assert_eq!(report.discarded_tail_bytes, 0);
+    let mut expected = Vec::new();
+    for case in &cases {
+        log.append(&entry_of(case)).unwrap();
+        expected.extend_from_slice(case.one("frame"));
+    }
+    let good_end = expected.len();
+    let allocated_len = log.allocated_len();
+    assert!(allocated_len > good_end as u64);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), allocated_len);
+    drop(log);
+
+    // 1. Torn partial golden frame followed by pre-allocated zero bytes.
+    let sample_frame = cases[0].one("frame");
+    let torn_partial = &sample_frame[..sample_frame.len() / 2];
+    let mut disk = std::fs::read(&path).unwrap();
+    disk[good_end..good_end + torn_partial.len()].copy_from_slice(torn_partial);
+    std::fs::write(&path, &disk).unwrap();
+
+    let expected_prefix_len = torn_partial
+        .iter()
+        .rposition(|&b| b != 0)
+        .map_or(0, |i| i + 1);
+    let (recovered, report) = FileLogStorage::open(&path).unwrap();
+    assert_eq!(report.discarded_tail_bytes, expected_prefix_len as u64);
+    assert_eq!(report.discarded_tail_offset, good_end as u64);
+    let sidecar = report
+        .sidecar
+        .expect("torn partial frame must create sidecar");
+    assert_eq!(
+        std::fs::read(&sidecar).unwrap(),
+        &torn_partial[..expected_prefix_len]
+    );
+    std::fs::remove_file(&sidecar).unwrap();
+    assert_eq!(recovered.allocated_len(), allocated_len);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), allocated_len);
+    let after = std::fs::read(&path).unwrap();
+    assert_eq!(&after[..good_end], expected.as_slice());
+    assert!(after[good_end..].iter().all(|&b| b == 0));
+    assert_eq!(recovered.len(), cases.len() as u64);
+    for (case, from_file) in cases.iter().zip(recovered.iter()) {
+        assert_eq!(from_file.unwrap(), entry_of(case), "{}", case.id);
+    }
+    drop(recovered);
+
+    // 2. Complete final golden frame with a bad CRC followed by pre-allocated zeros.
+    let mut bad_crc_frame = sample_frame.to_vec();
+    *bad_crc_frame.last_mut().unwrap() ^= 0xff;
+    let mut disk2 = std::fs::read(&path).unwrap();
+    disk2[good_end..good_end + bad_crc_frame.len()].copy_from_slice(&bad_crc_frame);
+    std::fs::write(&path, &disk2).unwrap();
+
+    let expected_bad_prefix_len = bad_crc_frame
+        .iter()
+        .rposition(|&b| b != 0)
+        .map_or(0, |i| i + 1);
+    let (recovered2, report2) = FileLogStorage::open(&path).unwrap();
+    assert_eq!(report2.discarded_tail_bytes, expected_bad_prefix_len as u64);
+    assert_eq!(report2.discarded_tail_offset, good_end as u64);
+    let sidecar2 = report2
+        .sidecar
+        .expect("bad-CRC final frame must create sidecar");
+    assert_eq!(
+        std::fs::read(&sidecar2).unwrap(),
+        &bad_crc_frame[..expected_bad_prefix_len]
+    );
+    std::fs::remove_file(&sidecar2).unwrap();
+    assert_eq!(recovered2.allocated_len(), allocated_len);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), allocated_len);
+    let after2 = std::fs::read(&path).unwrap();
+    assert_eq!(&after2[..good_end], expected.as_slice());
+    assert!(after2[good_end..].iter().all(|&b| b == 0));
+    assert_eq!(recovered2.len(), cases.len() as u64);
+    for (case, from_file) in cases.iter().zip(recovered2.iter()) {
+        assert_eq!(from_file.unwrap(), entry_of(case), "{}", case.id);
+    }
+    drop(recovered2);
+
+    // 3. Clean reopen after in-place zeroing sees no discarded bytes and preserves file length.
+    let (clean, report3) = FileLogStorage::open(&path).unwrap();
+    assert_eq!(report3.discarded_tail_bytes, 0);
+    assert_eq!(report3.discarded_tail_offset, good_end as u64);
+    assert!(report3.sidecar.is_none());
+    assert_eq!(clean.allocated_len(), allocated_len);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), allocated_len);
+    assert_eq!(clean.len(), cases.len() as u64);
+}
+
 fn envelope_of(case: &Case) -> ServerEnvelope {
     ServerEnvelope {
         index: case.u64("index"),

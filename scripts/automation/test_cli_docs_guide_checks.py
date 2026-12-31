@@ -152,6 +152,227 @@ class CliDocsGuideChecksTests(unittest.TestCase):
             self.assertTrue(any("`ord agent close`" in e for e in lock_errs), lock_errs)
             self.assertTrue(any("`ord agent review`" in e for e in lock_errs), lock_errs)
 
+    def test_sidecar_readme_links_and_release_archive_prefixes_parity(self) -> None:
+        from scripts import check_cli_docs_coverage as cov
+        from scripts import cli_docs_guide_checks as gc
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in (
+                "sidecars/ord-tui",
+                "sidecars/ord-mcp",
+                "sidecars/sentry-telemetry",
+                "docs",
+                ".github/workflows",
+            ):
+                (root / rel).mkdir(parents=True)
+            for sc in ("ord-tui", "ord-mcp", "sentry-telemetry"):
+                (root / "sidecars" / sc / "README.md").write_text(f"# {sc}\n", encoding="utf-8")
+
+            main_rs = root / "main.rs"
+            main_rs.write_text("enum Command {\n    Init,\n}\n", encoding="utf-8")
+            guide = root / "guide.md"
+            guide.write_text("# Guide\n\n### `ord init`\n", encoding="utf-8")
+            (root / ".github/workflows/release.yml").write_text(
+                'tar -czf "dist/ord-${TAG}-${TARGET}.tar.gz" ord\n'
+                'tar -czf "dist/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign\n'
+                'tar -czf "dist/pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz" pqvcs-sign\n'
+                'tar -czf "dist/ord-tui-${TAG}-${TARGET}.tar.gz" ord-tui\n'
+                'tar -czf "dist/ord-mcp-${TAG}-${TARGET}.tar.gz" ord-mcp\n',
+                encoding="utf-8",
+            )
+            (root / ".github/workflows/preview-release.yml").write_text(
+                'tar -czf "dist/ord-${TAG}-${TARGET}.tar.gz" ord\n'
+                'tar -czf "dist/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign\n'
+                'tar -czf "dist/ord-tui-${TAG}-${TARGET}.tar.gz" ord-tui\n'
+                'tar -czf "dist/ord-mcp-${TAG}-${TARGET}.tar.gz" ord-mcp\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                gc.extract_shipped_release_archive_prefixes((root / ".github/workflows/release.yml").read_text(encoding="utf-8")),
+                {"ord", "pqvcs-sign", "ord-tui", "ord-mcp"},
+            )
+
+            good_readme = (
+                "# Readme\n\n"
+                "Publishes `ord-<tag>-<target>`, `pqvcs-sign-<tag>-<target>`, "
+                "`ord-tui-<tag>-<target>`, and `ord-mcp-<tag>-<target>`.\n\n"
+                "## Command reference\n\nThe `ord` CLI ships 1 local commands.\n\n"
+                "| Command | Description |\n| --- | --- |\n| `ord init` | Init. |\n\n"
+                "- [Guide](guide.md)\n"
+                "- [TUI](sidecars/ord-tui/README.md)\n"
+                "- [MCP](sidecars/ord-mcp/README.md)\n"
+                "- [Sentry](sidecars/sentry-telemetry/README.md)\n"
+            )
+            good_docs_readme = (
+                "# Docs\n\n1 visible `ord` commands.\n\n"
+                "- [TUI](../sidecars/ord-tui/README.md)\n"
+                "- [MCP](../sidecars/ord-mcp/README.md)\n"
+                "- [Sentry](../sidecars/sentry-telemetry/README.md)\n"
+            )
+            good_docs_index = (
+                "# Index\n\n1 visible `ord` commands.\n\n"
+                "- [TUI](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/ord-tui/README.md)\n"
+                "- [MCP](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/ord-mcp/README.md)\n"
+                "- [Sentry](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/sentry-telemetry/README.md)\n"
+            )
+            readme = root / "README.md"
+            docs_readme = root / "docs" / "README.md"
+            docs_index = root / "docs" / "index.md"
+            readme.write_text(good_readme, encoding="utf-8")
+            docs_readme.write_text(good_docs_readme, encoding="utf-8")
+            docs_index.write_text(good_docs_index, encoding="utf-8")
+
+            res = cov.check_coverage_details(
+                main_rs=main_rs, guides=(guide,), readme=readme, root=root,
+                docs_readme=docs_readme, docs_index=docs_index, include_onramp_and_actions=False,
+            )
+            self.assertEqual(res.errors, [], res.errors)
+
+            # Removing sidecars/ord-mcp/README.md from each doc and archive prefix from README must fail.
+            readme.write_text(
+                good_readme.replace("sidecars/ord-mcp/README.md", "sidecars/other/README.md").replace("ord-mcp-<tag>-<target>", ""),
+                encoding="utf-8",
+            )
+            docs_readme.write_text(good_docs_readme.replace("sidecars/ord-mcp/README.md", "sidecars/other/README.md"), encoding="utf-8")
+            docs_index.write_text(good_docs_index.replace("sidecars/ord-mcp/README.md", "sidecars/other/README.md"), encoding="utf-8")
+            bad_res = cov.check_coverage_details(
+                main_rs=main_rs, guides=(guide,), readme=readme, root=root,
+                docs_readme=docs_readme, docs_index=docs_index, include_onramp_and_actions=False,
+            )
+            self.assertTrue(any("sidecars/ord-mcp/README.md" in e and "README.md" in e for e in bad_res.errors), bad_res.errors)
+            self.assertTrue(any("sidecars/ord-mcp/README.md" in e and "docs/README.md" in e for e in bad_res.errors), bad_res.errors)
+            self.assertTrue(any("sidecars/ord-mcp/README.md" in e and "docs/index.md" in e for e in bad_res.errors), bad_res.errors)
+            self.assertTrue(any("ord-mcp-<tag>-<target>" in e for e in bad_res.errors), bad_res.errors)
+
+    def test_reverse_primary_flag_parity_for_apply_verify_and_key_import(self) -> None:
+        for cmd in ("apply", "verify", "key import"):
+            self.assertIn(cmd, drift.REVERSE_FLAG_PARITY_COMMANDS)
+        apply_spec = parity.CommandFlagsSpec(
+            "apply", False, {"--include": True, "--exclude": True, "--directory": True}, {},
+            primary_longs=("--include", "--exclude", "--directory"),
+        )
+        verify_spec = parity.CommandFlagsSpec(
+            "verify", False, {"--trusted-only": False, "--fail-on-revoked": False}, {},
+            primary_longs=("--trusted-only", "--fail-on-revoked"),
+        )
+        key_import_spec = parity.CommandFlagsSpec(
+            "import", False, {"--check": False, "--prune": False}, {},
+            primary_longs=("--check", "--prune"),
+        )
+        key_spec = parity.CommandFlagsSpec("key", False, {}, {"import": key_import_spec})
+        commands = {"apply": apply_spec, "verify": verify_spec, "key": key_spec}
+        sections = {
+            "apply": ["### `ord apply`", "- `--include <glob>`", "- `--exclude <glob>`", "- `--directory <root>`"],
+            "verify": ["### `ord verify`", "- `--trusted-only`", "- `--fail-on-revoked`"],
+            "key": ["### `ord key`", "- `ord key import <MANIFEST> [--check] [--prune]`: import."],
+        }
+        self.assertEqual(
+            drift.check_reverse_primary_flags(sections, commands, checked_commands=("apply", "verify", "key import")),
+            [],
+        )
+        for cmd, key_name, flag in (
+            ("apply", "apply", "--include"),
+            ("apply", "apply", "--exclude"),
+            ("apply", "apply", "--directory"),
+            ("verify", "verify", "--fail-on-revoked"),
+            ("key import", "key", "--check"),
+            ("key import", "key", "--prune"),
+        ):
+            mutated = {k: list(v) for k, v in sections.items()}
+            mutated[key_name] = [line.replace(flag, "") for line in mutated[key_name]]
+            errs = drift.check_reverse_primary_flags(mutated, commands, checked_commands=(cmd,))
+            self.assertTrue(any(f"Primary flag `{flag}` for `ord {cmd}`" in e for e in errs), errs)
+
+    def test_agent_pref_keys_ord_mcp_and_editor_links_parity_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prefs_rs = root / "prefs.rs"
+            agent_rs = root / "agent.rs"
+            mcp_main_rs = root / "main.rs"
+            mcp_res_rs = root / "resources.rs"
+            guide_md = root / "agent-workflows.md"
+            index_md = root / "index.md"
+            readme_md = root / "README.md"
+
+            prefs_rs.write_text(
+                'pub const KNOWN_KEYS: &[(&str, &str)] = &[\n'
+                '    ("agent.default_name", "name"),\n'
+                '    ("agent.default_ttl", "ttl"),\n'
+                '];\n',
+                encoding="utf-8",
+            )
+            agent_rs.write_text(
+                'impl AgentProfileField {\n'
+                '    pub fn as_str(self) -> &\'static str {\n'
+                '        match self {\n'
+                '            Self::Name => "name",\n'
+                '            Self::Ttl => "ttl",\n'
+                '        }\n'
+                '    }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            mcp_main_rs.write_text(
+                'struct Args {\n'
+                '    #[arg(long = "read-only")]\n'
+                '    read_only: bool,\n'
+                '    #[arg(long = "local-only")]\n'
+                '    local_only: bool,\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            mcp_res_rs.write_text(
+                'pub const TEMPLATE_CONTEXT: &str = "ord://workspace/{workspace}/context";\n'
+                'pub const TEMPLATE_STATUS: &str = "ord://workspace/{workspace}/status";\n',
+                encoding="utf-8",
+            )
+            good_guide = (
+                "### Preference keys and resolution order\n\n"
+                "- Base: `agent.default_name`, `agent.default_ttl`.\n"
+                "- Profile: `agent.profile.<name>.name`, `agent.profile.<name>.ttl`.\n\n"
+                "## 5. Connecting MCP clients (`ord-mcp` stdio sidecar)\n\n"
+                "- `--read-only`, `--local-only`\n"
+                "- `ord://workspace/{workspace}/context`, `ord://workspace/{workspace}/status`\n"
+            )
+            guide_md.write_text(good_guide, encoding="utf-8")
+            index_md.write_text(
+                "- [VS Code](https://github.com/Ordinality-Labs/ordinality/blob/main/editors/vscode/README.md)\n"
+                "- [Neovim](https://github.com/Ordinality-Labs/ordinality/blob/main/editors/neovim/README.md)\n",
+                encoding="utf-8",
+            )
+            readme_md.write_text(
+                "- [VS Code](../editors/vscode/README.md)\n"
+                "- [Neovim](../editors/neovim/README.md)\n",
+                encoding="utf-8",
+            )
+
+            self.assertEqual(drift.check_agent_workflows_pref_keys(prefs_rs, agent_rs, guide_md), [])
+            self.assertEqual(drift.check_ord_mcp_guide_parity(mcp_main_rs, mcp_res_rs, guide_md), [])
+            self.assertEqual(drift.check_docs_editor_links_parity(index_md, readme_md), [])
+
+            guide_md.write_text(good_guide.replace("`agent.default_ttl`", "").replace("`agent.profile.<name>.ttl`", ""), encoding="utf-8")
+            pref_errs = drift.check_agent_workflows_pref_keys(prefs_rs, agent_rs, guide_md)
+            self.assertTrue(any("agent.default_ttl" in e for e in pref_errs), pref_errs)
+            self.assertTrue(any("agent.profile.<name>.ttl" in e for e in pref_errs), pref_errs)
+
+            guide_md.write_text(good_guide.replace("--local-only", "").replace("ord://workspace/{workspace}/status", ""), encoding="utf-8")
+            mcp_errs = drift.check_ord_mcp_guide_parity(mcp_main_rs, mcp_res_rs, guide_md)
+            self.assertTrue(any("--local-only" in e for e in mcp_errs), mcp_errs)
+            self.assertTrue(any("ord://workspace/{workspace}/status" in e for e in mcp_errs), mcp_errs)
+
+            readme_md.write_text("- [VS Code](../editors/vscode/README.md)\n", encoding="utf-8")
+            ed_errs = drift.check_docs_editor_links_parity(index_md, readme_md)
+            self.assertTrue(any("../editors/neovim/README.md" in e for e in ed_errs), ed_errs)
+
+    def test_plan_cli_docs_scope_triggers_guide_detail_for_ord_mcp_src(self) -> None:
+        scope = drift.plan_cli_docs_scope(["sidecars/ord-mcp/src/main.rs"])
+        self.assertTrue(scope.check_guide_detail)
+        self.assertTrue(scope.load_ord_full)
+        self.assertFalse(scope.check_pqvcs_sign)
+        self.assertFalse(scope.check_actions)
+        self.assertFalse(scope.check_readme)
+
 
 if __name__ == "__main__":
     unittest.main()

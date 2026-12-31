@@ -207,3 +207,91 @@ fn render_blame_displays_distinct_provenance_indicators() {
     assert!(rendered.contains("[WC]"), "missing [WC] in:\n{rendered}");
     assert!(rendered.contains("[?:?]"), "missing [?:?] in:\n{rendered}");
 }
+
+#[test]
+fn render_blame_syntax_highlights_code_and_respects_fallbacks_and_sanitization() {
+    use ratatui::style::{Color, Modifier};
+
+    let render_blame = |path: &str, content: &str| {
+        let client = OrdClient::new(PathBuf::from("ord"), PathBuf::from("."), "5s".to_owned());
+        let mut app = App::new_offline(client, None);
+        app.active_tab = Tab::Blame;
+        app.files = FileListData {
+            revision: "rev1".to_owned(),
+            files: vec![path.to_owned()],
+            conflicted: vec![],
+        };
+        app.blame = BlameData {
+            revision: "rev1".to_owned(),
+            path: path.to_owned(),
+            lines: vec![BlameLine {
+                line_number: 1,
+                change_id: "chg_1111aaaa".to_owned(),
+                revision: "rev1".to_owned(),
+                timestamp: "2026-05-01T00:00:00Z".to_owned(),
+                signer: "alice".to_owned(),
+                provenance: Some(BlameProvenance {
+                    signer_kind: "human".to_owned(),
+                    trusted: true,
+                    trust_status: "trusted".to_owned(),
+                    ..BlameProvenance::default()
+                }),
+                origin_path: None,
+                content: content.to_owned(),
+            }],
+        };
+        let backend = TestBackend::new(160, 16);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| ui::draw(frame, &app)).unwrap();
+        terminal.backend().buffer().clone()
+    };
+
+    let find_row = |buf: &ratatui::buffer::Buffer, needle: &str| -> (u16, String) {
+        for y in 0..buf.area.height {
+            let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+            if row.contains(needle) {
+                return (y, row);
+            }
+        }
+        panic!("expected `{needle}` in rendered blame buffer");
+    };
+
+    let col_of = |row: &str, needle: &str| -> u16 {
+        let byte_idx = row
+            .find(needle)
+            .unwrap_or_else(|| panic!("expected `{needle}` in row `{row}`"));
+        row[..byte_idx].chars().count() as u16
+    };
+
+    // Known language (.rs): highlights keyword, type, string, number, comment while preserving [H:ok].
+    let rs_buf = render_blame("src/lib.rs", "let count: usize = 42; // \"ok\"");
+    let (y, row) = find_row(&rs_buf, "let count: usize = 42;");
+    assert!(row.contains("[H:ok]"));
+    assert_eq!(rs_buf[(col_of(&row, "[H:ok]"), y)].fg, Color::Green);
+    assert_eq!(rs_buf[(col_of(&row, "let"), y)].fg, Color::Magenta);
+    assert_eq!(rs_buf[(col_of(&row, "usize"), y)].fg, Color::Blue);
+    assert_eq!(rs_buf[(col_of(&row, "42"), y)].fg, Color::Cyan);
+    let comment_col = col_of(&row, "//");
+    assert_eq!(rs_buf[(comment_col, y)].fg, Color::DarkGray);
+    assert!(rs_buf[(comment_col, y)].modifier.contains(Modifier::DIM));
+
+    // Unknown extension (.txt): falls back to plain unstyled code.
+    let txt_buf = render_blame("notes.txt", "let count: usize = 42;");
+    let (ty, trow) = find_row(&txt_buf, "let count: usize = 42;");
+    assert_eq!(txt_buf[(col_of(&trow, "let"), ty)].fg, Color::Reset);
+    assert_eq!(txt_buf[(col_of(&trow, "42"), ty)].fg, Color::Reset);
+
+    // Oversized line (> 1024 bytes) in a .rs file: falls back to plain unstyled code.
+    let long_line = format!("let x = {};", "9".repeat(1030));
+    let long_buf = render_blame("src/big.rs", &long_line);
+    let (ly, lrow) = find_row(&long_buf, "let x = 999");
+    assert_eq!(long_buf[(col_of(&lrow, "let"), ly)].fg, Color::Reset);
+
+    // Control and bidi characters are sanitized before tokenization.
+    let unsafe_buf = render_blame("src/unsafe.rs", "let s = \"\x1b[31m\u{202e}hi\";");
+    let (uy, urow) = find_row(&unsafe_buf, "let s = \"\\x1b[31m\\xe2\\x80\\xaehi\";");
+    assert_eq!(unsafe_buf[(col_of(&urow, "let"), uy)].fg, Color::Magenta);
+    assert_eq!(unsafe_buf[(col_of(&urow, "\"\\x1b"), uy)].fg, Color::Yellow);
+    assert!(!urow.contains('\x1b'));
+    assert!(!urow.contains('\u{202e}'));
+}

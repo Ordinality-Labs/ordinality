@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 
 use super::{
@@ -130,6 +132,95 @@ fn stdio_colors_resolve_independently() {
     );
     assert!(out);
     assert!(!err);
+}
+
+#[test]
+fn stdio_colors_read_each_env_var_at_most_once() {
+    let counts: RefCell<BTreeMap<String, usize>> = RefCell::new(BTreeMap::new());
+    let (out, err) = resolve_stdio_colors_with_env_and_tty(
+        ColorChoice::Auto,
+        false,
+        |key| {
+            *counts.borrow_mut().entry(key.to_owned()).or_insert(0) += 1;
+            None
+        },
+        || true,
+        || false,
+    );
+    assert!(out);
+    assert!(!err);
+    let counts = counts.borrow();
+    for var in ["NO_COLOR", "TERM", "CLICOLOR", "CLICOLOR_FORCE"] {
+        assert_eq!(
+            counts.get(var).copied().unwrap_or(0),
+            1,
+            "expected {var} to be read exactly once"
+        );
+    }
+}
+
+#[test]
+fn stdio_colors_skip_tty_probes_when_flags_or_env_decide() {
+    type EnvPairs<'a> = &'a [(&'a str, &'a str)];
+    let cases: &[(ColorChoice, bool, EnvPairs<'_>, (bool, bool))] = &[
+        (ColorChoice::Auto, true, &[], (false, false)),
+        (ColorChoice::Never, false, &[], (false, false)),
+        (ColorChoice::Always, false, &[], (true, true)),
+        (
+            ColorChoice::Auto,
+            false,
+            &[("NO_COLOR", "1")],
+            (false, false),
+        ),
+        (
+            ColorChoice::Auto,
+            false,
+            &[("TERM", "dumb")],
+            (false, false),
+        ),
+        (
+            ColorChoice::Auto,
+            false,
+            &[("CLICOLOR", "0")],
+            (false, false),
+        ),
+        (
+            ColorChoice::Auto,
+            false,
+            &[("CLICOLOR_FORCE", "1")],
+            (true, true),
+        ),
+    ];
+
+    for &(choice, is_json, pairs, expected) in cases {
+        let mut stdout_probed = false;
+        let mut stderr_probed = false;
+        let result = resolve_stdio_colors_with_env_and_tty(
+            choice,
+            is_json,
+            env_map(pairs),
+            || {
+                stdout_probed = true;
+                true
+            },
+            || {
+                stderr_probed = true;
+                true
+            },
+        );
+        assert_eq!(
+            result, expected,
+            "choice={choice:?} is_json={is_json} pairs={pairs:?}"
+        );
+        assert!(
+            !stdout_probed,
+            "stdout TTY should not be probed for choice={choice:?} is_json={is_json} pairs={pairs:?}"
+        );
+        assert!(
+            !stderr_probed,
+            "stderr TTY should not be probed for choice={choice:?} is_json={is_json} pairs={pairs:?}"
+        );
+    }
 }
 
 #[test]

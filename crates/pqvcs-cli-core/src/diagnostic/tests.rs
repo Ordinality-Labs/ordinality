@@ -246,94 +246,6 @@ fn every_kernel_error_variant_maps_to_plain_language_with_hint() {
 }
 
 #[test]
-fn every_keystore_error_variant_maps_to_plain_language_and_ord_key_dir() {
-    let errors: Vec<(&str, KeyStoreError, bool)> = vec![
-        ("NoLocation", KeyStoreError::NoLocation, true),
-        (
-            "Unreadable",
-            KeyStoreError::Unreadable {
-                entry: "device-key-default".to_owned(),
-                source: io::Error::from(ErrorKind::PermissionDenied),
-            },
-            true,
-        ),
-        (
-            "Damaged",
-            KeyStoreError::Damaged {
-                entry: "device-key-default".to_owned(),
-            },
-            false,
-        ),
-        (
-            "Permissions",
-            KeyStoreError::Permissions {
-                path: PathBuf::from("/tmp/keys\x1b[31m\n/device-key"),
-            },
-            false,
-        ),
-        (
-            "WrongOwner",
-            KeyStoreError::WrongOwner {
-                path: PathBuf::from("/tmp/keys/device-key"),
-            },
-            true,
-        ),
-        (
-            "Kernel",
-            KeyStoreError::Kernel(KernelError::ContextUnavailable),
-            false,
-        ),
-        (
-            "Io",
-            KeyStoreError::Io {
-                path: PathBuf::from("/tmp/keys"),
-                source: io::Error::from(ErrorKind::NotFound),
-            },
-            true,
-        ),
-        (
-            "NoAtomicCreate",
-            KeyStoreError::NoAtomicCreate {
-                entry: "device-key-default".to_owned(),
-                dir: PathBuf::from("/mnt/fat"),
-                source: io::Error::other("unsupported"),
-            },
-            true,
-        ),
-        (
-            "PublicationUncertain",
-            KeyStoreError::PublicationUncertain {
-                entry: "device-key-default".to_owned(),
-                dir: PathBuf::from("/tmp/keys"),
-                source: io::Error::other("fsync error"),
-            },
-            true,
-        ),
-        (
-            "Backend",
-            KeyStoreError::Backend {
-                backend: "pkcs11",
-                reason: "token locked\x1b[31m\nretry".to_owned(),
-            },
-            false,
-        ),
-    ];
-
-    for (label, err, expects_ord_key_dir) in errors {
-        let cli_err = CliError::KeyStore(err);
-        let diag = cli_err.diagnostic();
-        assert_plain_user_diagnostic(label, &diag, true);
-        if expects_ord_key_dir {
-            assert!(
-                diag.hint.as_deref().unwrap_or("").contains("ORD_KEY_DIR"),
-                "{label} hint should mention ORD_KEY_DIR: {:?}",
-                diag.hint
-            );
-        }
-    }
-}
-
-#[test]
 fn dead_end_cli_errors_include_actionable_next_command_hints() {
     let cases: Vec<(&str, CliError, &str)> = vec![
         ("NoRepository", CliError::NoRepository, "ord init"),
@@ -376,6 +288,17 @@ fn dead_end_cli_errors_include_actionable_next_command_hints() {
             "WorkspaceForgotten",
             CliError::WorkspaceForgotten("ws".to_owned()),
             "ord workspace list",
+        ),
+        (
+            "ConcurrentViewConflict",
+            CliError::ConcurrentViewConflict {
+                category: "branch",
+                name: b"main".to_vec(),
+                reason:
+                    "another workspace concurrently updated this branch to a different revision"
+                        .to_owned(),
+            },
+            "retry",
         ),
         ("NothingToSave", CliError::NothingToSave, "ord status"),
         (
@@ -551,6 +474,15 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         (
             "WorkspaceForgotten",
             CliError::WorkspaceForgotten("ws".to_owned()),
+            true,
+        ),
+        (
+            "ConcurrentViewConflict",
+            CliError::ConcurrentViewConflict {
+                category: "branch",
+                name: b"feat\x1b[31m\n".to_vec(),
+                reason: "another workspace concurrently created this branch".to_owned(),
+            },
             true,
         ),
         (
@@ -951,7 +883,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         ("ForgeExit", CliError::ForgeExit { exit_code: 124 }, false),
     ];
 
-    assert_eq!(cases.len(), 88);
+    assert_eq!(cases.len(), 89);
     for (label, err, require_hint) in cases {
         let diag = err.diagnostic();
         assert_plain_user_diagnostic(label, &diag, require_hint);

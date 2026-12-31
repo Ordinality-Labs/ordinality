@@ -519,3 +519,101 @@ fn coarse_whole_second_unix_timestamps_enforce_two_second_margin_in_prepasses() 
         assert_eq!(checkout_probe::counts().recheck_hits, 0);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn content_with_store_refuses_symlink_without_storing_target_bytes() {
+    use std::os::unix::fs::symlink;
+
+    use pqvcs_kernel::store::MemoryStore;
+
+    let mut f = setup();
+    let outside = setup();
+    let secret_bytes = b"outside-working-copy-secret-payload";
+    let secret_path = root(&outside).join("secret.txt");
+    fs::write(&secret_path, secret_bytes).unwrap();
+
+    write(&f, "tracked.txt", b"original-tracked-bytes");
+    assert!(snap(&mut f));
+    write(&f, "untracked.txt", b"original-untracked-bytes");
+
+    let old = WcState::load(&f.repo).unwrap();
+    let recorded_id = old
+        .records
+        .get(b"tracked.txt".as_slice())
+        .and_then(|r| r.state.disk_content())
+        .cloned()
+        .expect("tracked.txt must have recorded content");
+
+    let tracked_abs = root(&f).join("tracked.txt");
+    let untracked_abs = root(&f).join("untracked.txt");
+    let tracked_meta = fs::symlink_metadata(&tracked_abs).unwrap();
+    let untracked_meta = fs::symlink_metadata(&untracked_abs).unwrap();
+
+    // Simulate a TOCTOU swap: both paths were regular files when metadata was
+    // captured, then replaced by symlinks to a file outside the working copy.
+    fs::remove_file(&tracked_abs).unwrap();
+    symlink(&secret_path, &tracked_abs).unwrap();
+    fs::remove_file(&untracked_abs).unwrap();
+    symlink(&secret_path, &untracked_abs).unwrap();
+
+    let alg = f.repo.config().hash;
+    let params = ChunkerParams::default();
+    let secret_id = store_file(&MemoryStore::new(alg), alg, secret_bytes, &params).unwrap();
+
+    let tree = current_tree(&f);
+    let view = View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
+    let cache = TreeCache::new(f.repo.store());
+    let ctx = Ctx::new(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        old,
+        view.working_copy,
+        &tree,
+        &tree,
+        BTreeSet::new(),
+        cache,
+        false,
+        None,
+    )
+    .unwrap();
+
+    let probe_store = MemoryStore::new(alg);
+    let untracked_res = ctx
+        .content_with_store(
+            &probe_store,
+            b"untracked.txt",
+            &untracked_abs,
+            &untracked_meta,
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        untracked_res, None,
+        "untracked path swapped to symlink must not read target bytes"
+    );
+    assert!(
+        !probe_store.contains(&secret_id).unwrap(),
+        "symlink target bytes must never be stored"
+    );
+
+    let tracked_res = ctx
+        .content_with_store(
+            &probe_store,
+            b"tracked.txt",
+            &tracked_abs,
+            &tracked_meta,
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        tracked_res,
+        Some(recorded_id),
+        "tracked path swapped to symlink must fall back to recorded_content_in instead of reading target"
+    );
+    assert!(
+        !probe_store.contains(&secret_id).unwrap(),
+        "symlink target bytes must never be stored for tracked paths either"
+    );
+}

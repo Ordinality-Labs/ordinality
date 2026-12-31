@@ -27,12 +27,12 @@ use crate::json;
 use crate::repo::{LockMode, Repo};
 use crate::revset::{self, ResolvedRevision};
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::scan::scan_revision_with_store_scoped;
 use pqvcs_cli_core::prefs::{
     resolve_diff_context, resolve_diff_layout, resolve_diff_side_by_side_overflow,
     resolve_diff_syntax, DiffLayoutMode, DiffSideBySideOverflowMode, DiffSyntaxMode,
     LayeredPreferences, PrefKey,
 };
+use pqvcs_cli_engine::wc::scan::scan_revision_with_store_scoped_from_view;
 
 /// Value for the `--syntax` flag on diff-rendering commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -220,11 +220,37 @@ pub(crate) use pqvcs_cli_engine::commands::diff_core::{
     DEFAULT_SIDE_BY_SIDE_WIDTH,
 };
 
+/// Defers loading layered preferences until a flag, revset, or rendering mode
+/// actually reads a preference key.
+struct LazyPreferences<'a> {
+    ctx: &'a RunContext,
+    repo_dir: &'a std::path::Path,
+    loaded: Option<LayeredPreferences>,
+}
+
+impl<'a> LazyPreferences<'a> {
+    fn new(ctx: &'a RunContext, repo_dir: &'a std::path::Path) -> Self {
+        Self {
+            ctx,
+            repo_dir,
+            loaded: None,
+        }
+    }
+
+    fn get(&mut self) -> Result<&LayeredPreferences, CliError> {
+        if let Some(ref prefs) = self.loaded {
+            return Ok(prefs);
+        }
+        let loaded = self.ctx.layered_preferences(Some(self.repo_dir))?;
+        Ok(self.loaded.insert(loaded))
+    }
+}
+
 /// Shows unified diffs or file stats for the working copy or between revisions
 /// under a shared read lock.
 pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
-    let prefs = ctx.layered_preferences(Some(repo.dir()))?;
+    let mut prefs = LazyPreferences::new(ctx, repo.dir());
     let effective_tool = if ctx.is_json()
         || args.stat
         || args.name_only
@@ -235,15 +261,14 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     {
         None
     } else {
-        let pref_tool = prefs.configured_get(&PrefKey::DiffTool).map(|(v, _)| v);
-        let pref_cmd = prefs.configured_get(&PrefKey::DiffToolCmd).map(|(v, _)| v);
+        let loaded = prefs.get()?;
+        let pref_tool = loaded.configured_get(&PrefKey::DiffTool).map(|(v, _)| v);
+        let pref_cmd = loaded.configured_get(&PrefKey::DiffToolCmd).map(|(v, _)| v);
         difftool::resolve_effective_tool(args.tool.as_deref(), pref_tool, pref_cmd)
     };
     if let Some((ref tool, ref env_tmpl)) = effective_tool {
         difftool::validate_tool(tool, env_tmpl.as_deref())?;
     }
-    let context = resolve_diff_context(args.context, &prefs)?;
-    let syntax_mode = resolve_diff_syntax(args.syntax.map(SyntaxChoice::into_mode), &prefs)?;
     let explicit_layout = if args.side_by_side {
         Some(DiffLayoutMode::SideBySide)
     } else if args.unified {
@@ -251,20 +276,28 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         None
     };
-    let layout_pref = resolve_diff_layout(explicit_layout, &prefs)?;
-    let overflow_pref =
-        resolve_diff_side_by_side_overflow(args.overflow.map(OverflowChoice::into_mode), &prefs)?;
-    if args.width.is_some() && layout_pref != DiffLayoutMode::SideBySide {
-        return Err(KernelError::InvalidParams(
-            "--width requires --side-by-side or diff.layout=side-by-side",
-        )
-        .into());
-    }
-    if args.overflow.is_some() && layout_pref != DiffLayoutMode::SideBySide {
-        return Err(KernelError::InvalidParams(
-            "--overflow requires --side-by-side or diff.layout=side-by-side",
-        )
-        .into());
+    let mut layout_pref = explicit_layout;
+    if args.width.is_some() || args.overflow.is_some() {
+        let resolved_layout = match layout_pref {
+            Some(mode) => mode,
+            None => {
+                let mode = resolve_diff_layout(None, prefs.get()?)?;
+                layout_pref = Some(mode);
+                mode
+            }
+        };
+        if args.width.is_some() && resolved_layout != DiffLayoutMode::SideBySide {
+            return Err(KernelError::InvalidParams(
+                "--width requires --side-by-side or diff.layout=side-by-side",
+            )
+            .into());
+        }
+        if args.overflow.is_some() && resolved_layout != DiffLayoutMode::SideBySide {
+            return Err(KernelError::InvalidParams(
+                "--overflow requires --side-by-side or diff.layout=side-by-side",
+            )
+            .into());
+        }
     }
 
     let idx = open_index_read_only(&repo)?;
@@ -276,14 +309,23 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     ))?;
     let persisted_view = View::decode(&overlay.get(view_id)?).map_err(KernelError::from)?;
 
-    let mut endpoints = resolve_endpoints(&repo, &overlay, &idx, &persisted_view, args, &prefs)?;
+    let mut endpoints =
+        resolve_endpoints(&repo, &overlay, &idx, &persisted_view, args, &mut prefs)?;
     if endpoints.from_is_wc || endpoints.to_is_wc {
         let path_scope: &[Vec<u8>] = if args.find_renames.is_none() && args.find_copies.is_none() {
             &include
         } else {
             &[]
         };
-        let scan = scan_revision_with_store_scoped(&repo, &idx, &[], path_scope, &overlay)?;
+        let scan = scan_revision_with_store_scoped_from_view(
+            &repo,
+            &idx,
+            view_id,
+            &persisted_view,
+            &[],
+            path_scope,
+            &overlay,
+        )?;
         if !ctx.is_json() {
             print_snapshot_warnings(ctx, &scan.report);
         }
@@ -328,6 +370,14 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         DiffDetail::FullPatch
     };
     let include_patch = detail == DiffDetail::FullPatch;
+    let context = if include_patch {
+        match args.context {
+            Some(lines) => lines,
+            None => resolve_diff_context(None, prefs.get()?)?,
+        }
+    } else {
+        args.context.unwrap_or(3)
+    };
     let options = DiffOptions {
         context,
         detail,
@@ -366,7 +416,13 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         planned = filtered;
     }
     if detail != DiffDetail::MetadataOnly {
-        super::promisor_hydrate::hydrate_planned_diffs(&repo, &overlay, &mut planned)?;
+        super::promisor_hydrate::hydrate_planned_diffs(
+            &repo,
+            &overlay,
+            from_tree.as_ref(),
+            &to_change.tree,
+            &mut planned,
+        )?;
     }
 
     if ctx.is_json() {
@@ -457,6 +513,27 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let render_mode = PatchRenderMode::from_context(ctx);
+    let (layout_pref, overflow_pref, syntax_mode) = if args.name_only || args.name_status {
+        (
+            DiffLayoutMode::Unified,
+            DiffSideBySideOverflowMode::Wrap,
+            DiffSyntaxMode::Auto,
+        )
+    } else {
+        let layout_pref = match layout_pref {
+            Some(mode) => mode,
+            None => resolve_diff_layout(None, prefs.get()?)?,
+        };
+        let overflow_pref = match args.overflow {
+            Some(choice) => choice.into_mode(),
+            None => resolve_diff_side_by_side_overflow(None, prefs.get()?)?,
+        };
+        let syntax_mode = match args.syntax {
+            Some(choice) => choice.into_mode(),
+            None => resolve_diff_syntax(None, prefs.get()?)?,
+        };
+        (layout_pref, overflow_pref, syntax_mode)
+    };
     let use_side_by_side = args.side_by_side
         || (layout_pref == DiffLayoutMode::SideBySide
             && !args.word_diff
@@ -536,7 +613,7 @@ fn launch_external_difftool(
         find_renames,
         find_copies,
     )?;
-    super::promisor_hydrate::hydrate_planned_diffs(repo, store, &mut planned)?;
+    super::promisor_hydrate::hydrate_planned_diffs(repo, store, from_tree, to_tree, &mut planned)?;
     for item in &planned {
         let left_bytes = match &item.before {
             Some(entry) if is_regular_file(entry.kind) => read_file(store, &entry.target)?,
@@ -564,7 +641,7 @@ fn resolve_endpoints(
     idx: &crate::ops::OpIndex,
     view: &View,
     args: &DiffArgs,
-    prefs: &LayeredPreferences,
+    prefs: &mut LazyPreferences<'_>,
 ) -> Result<ResolvedEndpoints, CliError> {
     if let Some(rev_expr) = &args.revision {
         let to: ResolvedRevision = revset::resolve_with_metadata_with_prefs(
@@ -573,7 +650,7 @@ fn resolve_endpoints(
             idx,
             Some(view),
             rev_expr,
-            prefs,
+            prefs.get()?,
         )?;
         let to_change = load_change(store, &to.id)?;
         let from_id = to_change.parents.first().cloned();
@@ -605,7 +682,7 @@ fn resolve_endpoints(
                 idx,
                 Some(view),
                 expr,
-                prefs,
+                prefs.get()?,
             )?;
             (resolved.id, resolved.targets_working_copy)
         }
@@ -619,7 +696,7 @@ fn resolve_endpoints(
                 idx,
                 Some(view),
                 expr,
-                prefs,
+                prefs.get()?,
             )?;
             (resolved.id, resolved.targets_working_copy)
         }

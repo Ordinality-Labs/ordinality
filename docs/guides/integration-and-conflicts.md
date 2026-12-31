@@ -21,9 +21,9 @@ Every integration command can be undone cleanly with `ord undo`.
 
 ## Command reference
 
-### `ord rebase [-r <rev> | -s <rev> | -b <rev>] (-d <dest>... | -A <rev> | -B <rev> | -i [<base>] | --exec <cmd>... | --continue | --abort) [--no-reuse-resolutions] [-n | --dry-run] [-f | --force]`
+### `ord rebase [-r <rev> | -s <rev> | -b <rev>] (-d <dest>... | -A <rev> | -B <rev> | -i [<base>] | --autosquash [<base>] | --exec <cmd>... | --continue | --abort) [--no-autosquash] [--no-reuse-resolutions] [-n | --dry-run] [-f | --force]`
 
-Rebases revisions onto one or more destination revisions, splices revisions linearly into a stack, or runs an atomic interactive / `--exec` rebase plan, automatically replaying descendants, reusing matching manual conflict resolutions from `.ord/resolution-cache/` when enabled, and preserving any remaining conflicts as first-class tree entries.
+Rebases revisions onto one or more destination revisions, splices revisions linearly into a stack, or runs an atomic interactive, `--autosquash`, or `--exec` rebase plan, automatically replaying descendants, reusing matching manual conflict resolutions from `.ord/resolution-cache/` when enabled, and preserving any remaining conflicts as first-class tree entries.
 
 Selection flags (mutually exclusive; defaults to rebasing the current working-copy revision):
 
@@ -37,12 +37,14 @@ Placement and mode flags (at least one placement or mode flag is required):
 - `-A <rev>` / `--insert-after <rev>`: splice moved revision(s) immediately after `<rev>`, reparenting `<rev>`'s children onto the moved tip.
 - `-B <rev>` / `--insert-before <rev>`: splice moved revision(s) immediately before `<rev>`, reparenting `<rev>` onto the moved tip.
 - `-i` / `--interactive [<base>]`: edit a linear stack plan interactively in your configured editor (optionally starting from `<base>`). Conflicts with `-A`/`--insert-after`, `-B`/`--insert-before`, `--continue`, `--abort`, and `-n`/`--dry-run`.
+- `--autosquash [<base>]`: automatically reorder and fold `fixup! <subject>` and `squash! <subject>` commits immediately after their matching target revisions (exact subject match first, then unique prefix match). When combined with `-i`/`--interactive`, pre-arranges the todo sheet; when used without `-i`, runs non-interactively without launching an editor. Conflicts with `--no-autosquash`, `-A`/`--insert-after`, `-B`/`--insert-before`, `--continue`, `--abort`, and `-n`/`--dry-run`.
 - `--exec <cmd>`: run a shell command after each rebased commit (may be repeated); pauses on non-zero exit so you can inspect or fix the tree and resume with `--continue` or cancel with `--abort`. Conflicts with `-A`/`--insert-after`, `-B`/`--insert-before`, `--continue`, `--abort`, and `-n`/`--dry-run`.
 - `--continue`: resume a paused interactive or `--exec` rebase after editing or resolving conflicts.
 - `--abort`: abort a paused interactive or `--exec` rebase and restore the original view (combine with `-f`/`--force` to remove an unreadable `.ord/rebase-state` directly).
 
 Optional flags:
 
+- `--no-autosquash`: disable automatic `fixup!`/`squash!` reordering for this interactive rebase even when the `rebase.auto_squash` preference is `true` (conflicts with `--autosquash`).
 - `-n` / `--dry-run`: show what `ord rebase` would change under a shared read lock without modifying the repository or working copy.
 - `--no-reuse-resolutions`: disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/` for this invocation (overrides the `merge.reuse_resolutions` preference, which defaults to `true`).
 - `-f` / `--force`: allow rebasing while a colocated Git operation is in progress, or remove an unreadable `.ord/rebase-state` directly when used with `--abort`.
@@ -64,6 +66,12 @@ ord rebase -r @- -B topic
 ord rebase -i main --exec "cargo test"
 ord rebase --continue
 ord rebase --abort
+
+# Fold fixup!/squash! commits non-interactively above main
+ord rebase --autosquash main
+
+# Override rebase.auto_squash=true for one interactive rebase
+ord rebase -i --no-autosquash main
 
 # Preview a rebase without modifying repository state
 ord rebase -d main -n
@@ -338,32 +346,39 @@ Revisions matching `immutable()` are refused before mutating any state. Symlinks
 
 ---
 
-### `ord squash [-r <rev> | --from <rev> --into <dest>] [-m <message>] [--dry-run] [--force] [<path>...]`
+### `ord squash [-r <rev> | --from <rev> --into <dest>] [-m <message>] [-p | --patch] [--hunk <SPEC>...] [--expected-tree <TREE>] [-n | --dry-run] [--force] [<path>...]`
 
-Folds all or selected path changes from a source revision into a destination revision (defaulting to squashing `@` into `@-`), recording both prior revisions in `Change.predecessors` and replaying descendants with conflict preservation.
+Folds all or selected path or hunk changes from a source revision into a destination revision (defaulting to squashing `@` into `@-`), recording both prior revisions in `Change.predecessors` and replaying descendants with conflict preservation.
 
 Arguments and flags:
 
 - `-r <rev>` / `--revision <rev>`: source revision to squash into its parent (cannot be combined with `--from` or `--into`).
 - `--from <rev>` / `--into <dest>`: explicit source and destination revisions.
 - `-m <message>` / `--message <message>`: description for the resulting destination revision.
+- `-p` / `--patch` (aliases `-i` / `--interactive`): interactively select individual hunks to squash (conflicts with `--hunk`).
+- `--hunk <SPEC>`: non-interactively select hunks to squash (`<path>:<indices>`, for example `src/lib.rs:1,3`; repeatable; conflicts with `-p`/`--patch`).
+- `--expected-tree <TREE>`: expected source revision tree hash (or prefix); fails with a refresh hint if stale.
 - `<path>...`: optional paths to squash; remaining changes stay in the source revision.
 - `-n` / `--dry-run`: preview the rewrite without modifying the repository or working copy.
 - `--force`: allow squashing while a colocated Git operation is in progress.
 
 ---
 
-### `ord split [-r <rev>] [-m <message>] [--dry-run] [--force] [<path>...]`
+### `ord split [-r <rev>] [-m <message>] [-p | --patch] [--hunk <SPEC>...] [--expected-tree <TREE>] [-n | --dry-run] [--force] [--json] [<path>...]`
 
-Splits a revision (defaulting to `@`) into two sequential revisions by path: the first revision keeps the original `Change_ID` with the selected paths, and the second revision receives a new `Change_ID` with the remaining changes. Descendants are replayed onto the second revision.
+Splits a revision (defaulting to `@`) into two sequential revisions by path or hunk: the first revision keeps the original `Change_ID` with the selected paths or hunks, and the second revision receives a new `Change_ID` with the remaining changes. Descendants are replayed onto the second revision.
 
 Arguments and flags:
 
 - `-r <rev>` / `--revision <rev>`: revision to split (default `@`).
 - `-m <message>` / `--message <message>`: description for the first split revision.
+- `-p` / `--patch` (aliases `-i` / `--interactive`): interactively select hunks for the first revision (conflicts with `--hunk`).
+- `--hunk <SPEC>`: non-interactively select hunks (`<path>:<indices>`, for example `src/lib.rs:1,3` or `1-2`; repeatable; conflicts with `-p`/`--patch`).
+- `--expected-tree <TREE>`: expected target revision tree hash (or prefix); fails with a refresh hint if stale.
 - `<path>...`: paths to place into the first revision.
 - `-n` / `--dry-run`: preview the rewrite without modifying the repository or working copy.
 - `--force`: allow splitting while a colocated Git operation is in progress.
+- `--json`: emit a single `ordinality.cli.v1` JSON envelope (`"command":"split"`) for non-interactive path or `--hunk` splits (supported whenever `-p`/`--patch` is not set).
 
 ---
 

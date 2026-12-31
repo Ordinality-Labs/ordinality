@@ -7,22 +7,24 @@ use pqvcs_kernel::artifact::ArtifactDigest;
 use pqvcs_kernel::crypto::{verify_signature, KeyId, PublicKey, SigAlgorithm, Signature};
 use pqvcs_kernel::hash::HashAlgorithm;
 
+use super::proofs::{
+    check_revocations, verify_dsse_embedded_proofs, verify_dsse_oidc, verify_dsse_tlog,
+    verify_embedded_revocation, verify_external_revocation, PreparedDsseOidc,
+};
 use super::{
     dsse_pae, resolve_predicate_type, split_rendered_digest, VerifyAttestationArgs,
     INTOTO_PAYLOAD_TYPE, INTOTO_STATEMENT_TYPE_V1,
 };
 use crate::base64::decode_standard_whitespace;
-use crate::bundle::{read_bundle_file, BundleContent};
+use crate::bundle::{read_bundle_file, verify_bundle_rfc3161_timestamp, BundleContent};
 use crate::display::escape;
 use crate::error::ToolError;
 use crate::json::{self, parse_json, JsonValue};
 use crate::oidc::{
-    load_trusted_tsa_keys, verify_oidc_attestation_text_with_tsa_keys, JwksResolver,
-    VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
+    load_trusted_tsa_keys, JwksResolver, VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
 };
 use crate::output::{BatchOut, OutputFormat, OutputMode};
 use crate::regular_file::open_regular_file;
-use crate::revocation::{load_revocation_manifest, parse_and_verify_manifest, RevocationManifest};
 use crate::verify::{available_parallelism, load_key_file_public, parse_key_id};
 
 /// Verified DSSE attestation summary returned internally.
@@ -34,13 +36,6 @@ pub(super) struct VerifiedDsse {
     pub(super) subject_name: String,
     pub(super) matched_digest: String,
     pub(super) oidc: Option<VerifiedOidcAttestation>,
-}
-
-struct PreparedDsseOidc<'a> {
-    resolver: JwksResolver,
-    issuer: &'a str,
-    att_text: String,
-    att_label_path: &'a Path,
 }
 
 fn join_or_resume<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
@@ -70,70 +65,72 @@ fn provisional_dsse_signer_key_id(envelope: &JsonValue, pins: &[KeyId]) -> Optio
     None
 }
 
-/// Inspects the untrusted DSSE payload only as a hint for which hash algorithm(s)
-/// to precompute on the local artifact file in parallel. The untrusted payload
-/// is never used to satisfy verification or produce output fields.
-fn hint_statement_hash_algorithms(
+/// Decodes `envelope["payload"]` once and inspects the untrusted DSSE payload
+/// only as a hint for which hash algorithm(s) to precompute on the local
+/// artifact file and for speculative transparency log verification. The
+/// untrusted payload is never used to satisfy verification or produce output
+/// fields.
+fn predecode_and_hint_statement(
     envelope: &JsonValue,
     expected_name: Option<&str>,
-) -> (bool, bool) {
+) -> (Option<Vec<u8>>, bool, bool, HashAlgorithm) {
     let Some(payload_b64) = envelope
         .as_object()
         .and_then(|o| o.get("payload"))
         .and_then(JsonValue::as_str)
     else {
-        return (false, false);
+        return (None, false, false, HashAlgorithm::Sha384);
     };
     let Ok(bytes) = decode_standard_whitespace(payload_b64) else {
-        return (false, false);
-    };
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        return (false, false);
-    };
-    let Ok(stmt_val) = parse_json(text) else {
-        return (false, false);
-    };
-    let Some(subjects) = stmt_val
-        .as_object()
-        .and_then(|o| o.get("subject"))
-        .and_then(JsonValue::as_array)
-    else {
-        return (false, false);
+        return (None, false, false, HashAlgorithm::Sha384);
     };
     let mut want_sha384 = false;
     let mut want_sha512 = false;
-    for subj in subjects {
-        let Some(subj_obj) = subj.as_object() else {
-            continue;
-        };
-        let subj_name = subj_obj
-            .get("name")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("");
-        if let Some(want_name) = expected_name
-            && subj_name != want_name
-        {
-            continue;
-        }
-        let Some(digest_obj) = subj_obj.get("digest").and_then(JsonValue::as_object) else {
-            continue;
-        };
-        if digest_obj
-            .get("sha384")
-            .and_then(JsonValue::as_str)
-            .is_some()
-        {
-            want_sha384 = true;
-        }
-        if digest_obj
-            .get("sha512")
-            .and_then(JsonValue::as_str)
-            .is_some()
-        {
-            want_sha512 = true;
+    if let Ok(text) = std::str::from_utf8(&bytes)
+        && let Ok(stmt_val) = parse_json(text)
+        && let Some(subjects) = stmt_val
+            .as_object()
+            .and_then(|o| o.get("subject"))
+            .and_then(JsonValue::as_array)
+    {
+        for subj in subjects {
+            let Some(subj_obj) = subj.as_object() else {
+                continue;
+            };
+            let subj_name = subj_obj
+                .get("name")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            if let Some(want_name) = expected_name
+                && subj_name != want_name
+            {
+                continue;
+            }
+            let Some(digest_obj) = subj_obj.get("digest").and_then(JsonValue::as_object) else {
+                continue;
+            };
+            if digest_obj
+                .get("sha384")
+                .and_then(JsonValue::as_str)
+                .is_some()
+            {
+                want_sha384 = true;
+            }
+            if digest_obj
+                .get("sha512")
+                .and_then(JsonValue::as_str)
+                .is_some()
+            {
+                want_sha512 = true;
+            }
         }
     }
-    (want_sha384, want_sha512)
+    let hinted_stmt_hash_alg = if want_sha512 && !want_sha384 {
+        HashAlgorithm::Sha512
+    } else {
+        HashAlgorithm::Sha384
+    };
+    (Some(bytes), want_sha384, want_sha512, hinted_stmt_hash_alg)
 }
 
 fn compute_artifact_digest_hex(
@@ -152,42 +149,11 @@ fn compute_artifact_digest_hex(
     Ok(hex_part.to_owned())
 }
 
-fn verify_dsse_oidc(
-    prepared: &PreparedDsseOidc<'_>,
-    args: &VerifyAttestationArgs,
-    tsa_keys: Option<&std::sync::Arc<crate::rfc3161::TrustedTsaKeys>>,
-    allow_parallel: bool,
-) -> Result<VerifiedOidcAttestation, ToolError> {
-    let att = verify_oidc_attestation_text_with_tsa_keys(
-        prepared.att_label_path,
-        &prepared.att_text,
-        &prepared.resolver,
-        prepared.issuer,
-        args.oidc_repo.as_deref(),
-        tsa_keys,
-        allow_parallel,
-    )?;
-    if let Some(want_sub) = args.oidc_subject.as_deref() {
-        let matches_sub = att.subject.as_deref() == Some(want_sub);
-        let matches_email = att.email.as_deref() == Some(want_sub);
-        if !matches_sub && !matches_email {
-            let actual = att
-                .subject
-                .as_deref()
-                .or(att.email.as_deref())
-                .unwrap_or("(missing)");
-            return Err(ToolError::OidcVerification(format!(
-                "OIDC subject mismatch: expected '{want_sub}', got '{actual}'"
-            )));
-        }
-    }
-    Ok(att)
-}
-
 fn verify_dsse_signature(
     envelope: &JsonValue,
     pins: &[KeyId],
     oidc_key: Option<&KeyId>,
+    predecoded_payload: Option<&[u8]>,
 ) -> Result<(KeyId, SigAlgorithm, Vec<u8>), ToolError> {
     let env_obj = envelope
         .as_object()
@@ -201,12 +167,20 @@ fn verify_dsse_signature(
             "unsupported DSSE payloadType '{payload_type}'"
         )));
     }
-    let payload_b64 = env_obj
-        .get("payload")
-        .and_then(JsonValue::as_str)
-        .ok_or_else(|| ToolError::Attestation("DSSE envelope missing payload".to_owned()))?;
-    let payload_bytes = decode_standard_whitespace(payload_b64)
-        .map_err(|e| ToolError::Attestation(format!("invalid base64 in DSSE payload: {e}")))?;
+    let payload_bytes = match predecoded_payload {
+        Some(bytes) => bytes.to_vec(),
+        None => {
+            let payload_b64 = env_obj
+                .get("payload")
+                .and_then(JsonValue::as_str)
+                .ok_or_else(|| {
+                    ToolError::Attestation("DSSE envelope missing payload".to_owned())
+                })?;
+            decode_standard_whitespace(payload_b64).map_err(|e| {
+                ToolError::Attestation(format!("invalid base64 in DSSE payload: {e}"))
+            })?
+        }
+    };
     let sigs = env_obj
         .get("signatures")
         .and_then(JsonValue::as_array)
@@ -404,36 +378,6 @@ fn verify_statement_subject_with_precomputed(
     )))
 }
 
-fn verify_embedded_revocation(
-    bundle: &crate::bundle::PqBundle,
-    args: &VerifyAttestationArgs,
-) -> Result<Option<RevocationManifest>, ToolError> {
-    match bundle.revocation_manifest_json() {
-        Some(rev_json) => {
-            let rev = parse_and_verify_manifest(&rev_json, &args.revocation_authorities).map_err(
-                |reason| ToolError::RevocationManifest {
-                    path: args.bundle.clone(),
-                    reason,
-                },
-            )?;
-            Ok(Some(rev))
-        }
-        None => Ok(None),
-    }
-}
-
-fn verify_external_revocation(
-    args: &VerifyAttestationArgs,
-) -> Result<Option<RevocationManifest>, ToolError> {
-    match &args.revocation_file {
-        Some(rev_path) => Ok(Some(load_revocation_manifest(
-            rev_path,
-            &args.revocation_authorities,
-        )?)),
-        None => Ok(None),
-    }
-}
-
 type PrecomputedDigests = (
     Option<Result<String, ToolError>>,
     Option<Result<String, ToolError>>,
@@ -455,20 +399,6 @@ fn compute_hinted_digests(
         None
     };
     (sha384, sha512)
-}
-
-fn check_revocations(
-    embedded_rev: Result<Option<RevocationManifest>, ToolError>,
-    external_rev: Result<Option<RevocationManifest>, ToolError>,
-    key_id: &KeyId,
-) -> Result<(), ToolError> {
-    if let Some(rev) = embedded_rev? {
-        rev.check_not_revoked(key_id)?;
-    }
-    if let Some(rev) = external_rev? {
-        rev.check_not_revoked(key_id)?;
-    }
-    Ok(())
 }
 
 /// Core DSSE attestation verification logic with optional parallelism override
@@ -546,94 +476,161 @@ pub(super) fn verify_attestation_inner(
     let has_oidc = prepared_oidc.is_some();
     let has_embedded_rev = bundle.verification_material.revocation_manifest.is_some();
     let has_external_rev = args.revocation_file.is_some();
-    let (want_sha384, want_sha512) = hint_statement_hash_algorithms(envelope, args.name.as_deref());
-    let has_concurrent_stages =
-        has_oidc || has_embedded_rev || has_external_rev || want_sha384 || want_sha512;
+    let (predecoded_payload, want_sha384, want_sha512, hinted_stmt_hash_alg) =
+        predecode_and_hint_statement(envelope, args.name.as_deref());
+    let predecoded_slice = predecoded_payload.as_deref();
+    let can_precompute_tlog =
+        predecoded_slice.is_some() && bundle.verification_material.tlog_proof.is_some();
+    let can_precompute_ts =
+        predecoded_slice.is_some() && bundle.verification_material.rfc3161_timestamp_b64.is_some();
+    let has_concurrent_stages = has_oidc
+        || has_embedded_rev
+        || has_external_rev
+        || want_sha384
+        || want_sha512
+        || can_precompute_tlog
+        || can_precompute_ts;
 
     let can_overlap =
         has_concurrent_stages && parallelism_override.unwrap_or_else(available_parallelism) >= 2;
 
-    let (oidc, key_id, alg, payload_bytes, pre_sha384, pre_sha512) = if can_overlap {
-        if let Some(ref prepared) = prepared_oidc {
+    let (oidc, key_id, alg, payload_bytes, pre_sha384, pre_sha512, pre_tlog, pre_ts) =
+        if can_overlap {
             let pins_slice = pins.as_slice();
-            let provisional_key_id = provisional_dsse_signer_key_id(envelope, pins_slice);
-            let (oidc_res, dsse_res, embedded_rev_res, external_rev_res, digest_res) =
-                std::thread::scope(|scope| {
-                    let dsse_handle = provisional_key_id.map(|pk_id| {
-                        scope.spawn(move || {
-                            verify_dsse_signature(envelope, pins_slice, Some(&pk_id))
+            let provisional_key_id = prepared_oidc
+                .as_ref()
+                .and_then(|_| provisional_dsse_signer_key_id(envelope, pins_slice));
+            let (
+                oidc_res,
+                dsse_res,
+                embedded_rev_res,
+                external_rev_res,
+                digest_res,
+                pre_tlog,
+                pre_ts,
+            ) = std::thread::scope(|scope| {
+                let dsse_handle = provisional_key_id.map(|pk_id| {
+                    scope.spawn(move || {
+                        verify_dsse_signature(envelope, pins_slice, Some(&pk_id), predecoded_slice)
+                    })
+                });
+                let embedded_rev_handle = has_embedded_rev
+                    .then(|| scope.spawn(|| verify_embedded_revocation(&bundle, args)));
+                let external_rev_handle =
+                    has_external_rev.then(|| scope.spawn(|| verify_external_revocation(args)));
+                let digest_handle = (want_sha384 || want_sha512).then(|| {
+                    scope.spawn(|| compute_hinted_digests(&args.file, want_sha384, want_sha512))
+                });
+                let tlog_handle = predecoded_slice
+                    .filter(|_| can_precompute_tlog)
+                    .map(|bytes| {
+                        scope.spawn(|| {
+                            (
+                                hinted_stmt_hash_alg,
+                                verify_dsse_tlog(
+                                    &bundle,
+                                    &args.bundle,
+                                    bytes,
+                                    hinted_stmt_hash_alg,
+                                    args.tlog_key.as_ref(),
+                                    tlog_root.as_deref(),
+                                ),
+                            )
                         })
                     });
-                    let embedded_rev_handle = has_embedded_rev
-                        .then(|| scope.spawn(|| verify_embedded_revocation(&bundle, args)));
-                    let external_rev_handle =
-                        has_external_rev.then(|| scope.spawn(|| verify_external_revocation(args)));
-                    let digest_handle = (want_sha384 || want_sha512).then(|| {
-                        scope.spawn(|| compute_hinted_digests(&args.file, want_sha384, want_sha512))
-                    });
-
-                    let oidc_res = verify_dsse_oidc(prepared, args, tsa_keys.as_ref(), true);
-                    let dsse_res = dsse_handle.map(join_or_resume);
-                    let embedded_rev_res = embedded_rev_handle.map_or(Ok(None), join_or_resume);
-                    let external_rev_res = external_rev_handle.map_or(Ok(None), join_or_resume);
-                    let digest_res = digest_handle.map_or((None, None), join_or_resume);
-                    (
-                        oidc_res,
-                        dsse_res,
-                        embedded_rev_res,
-                        external_rev_res,
-                        digest_res,
-                    )
+                let ts_handle = predecoded_slice.filter(|_| can_precompute_ts).map(|bytes| {
+                    scope.spawn(|| {
+                        verify_bundle_rfc3161_timestamp(
+                            &bundle,
+                            &args.bundle,
+                            bytes,
+                            tsa_keys.as_deref(),
+                            oidc_mode,
+                        )
+                    })
                 });
 
-            let oidc = Some(oidc_res?);
-            let (key_id, alg, payload_bytes) = match (provisional_key_id, dsse_res) {
-                (Some(pk_id), Some(res))
-                    if oidc.as_ref().is_some_and(|a| a.key_id == pk_id)
-                        && (pins.is_empty() || pins.contains(&pk_id)) =>
+                let (oidc_res, main_dsse_res) = match prepared_oidc {
+                    Some(ref prepared) => (
+                        Some(verify_dsse_oidc(prepared, args, tsa_keys.as_ref(), true)),
+                        None,
+                    ),
+                    None => (
+                        None,
+                        Some(verify_dsse_signature(
+                            envelope,
+                            pins_slice,
+                            None,
+                            predecoded_slice,
+                        )),
+                    ),
+                };
+                let dsse_res = main_dsse_res.or_else(|| dsse_handle.map(join_or_resume));
+                let embedded_rev_res = embedded_rev_handle.map_or(Ok(None), join_or_resume);
+                let external_rev_res = external_rev_handle.map_or(Ok(None), join_or_resume);
+                let digest_res = digest_handle.map_or((None, None), join_or_resume);
+                let pre_tlog = tlog_handle.map(join_or_resume);
+                let pre_ts = ts_handle.map(join_or_resume);
+                (
+                    oidc_res,
+                    dsse_res,
+                    embedded_rev_res,
+                    external_rev_res,
+                    digest_res,
+                    pre_tlog,
+                    pre_ts,
+                )
+            });
+
+            let oidc = match oidc_res {
+                Some(res) => Some(res?),
+                None => None,
+            };
+            let (key_id, alg, payload_bytes) = match (&oidc, provisional_key_id, dsse_res) {
+                (None, _, Some(res)) => res?,
+                (Some(att), Some(pk_id), Some(res))
+                    if att.key_id == pk_id && (pins.is_empty() || pins.contains(&pk_id)) =>
                 {
                     res?
                 }
-                _ => verify_dsse_signature(envelope, &pins, oidc.as_ref().map(|a| &a.key_id))?,
+                _ => verify_dsse_signature(
+                    envelope,
+                    &pins,
+                    oidc.as_ref().map(|a| &a.key_id),
+                    predecoded_slice,
+                )?,
             };
             check_revocations(embedded_rev_res, external_rev_res, &key_id)?;
-            (oidc, key_id, alg, payload_bytes, digest_res.0, digest_res.1)
+            (
+                oidc,
+                key_id,
+                alg,
+                payload_bytes,
+                digest_res.0,
+                digest_res.1,
+                pre_tlog,
+                pre_ts,
+            )
         } else {
-            let (dsse_res, embedded_rev_res, external_rev_res, digest_res) =
-                std::thread::scope(|scope| {
-                    let embedded_rev_handle = has_embedded_rev
-                        .then(|| scope.spawn(|| verify_embedded_revocation(&bundle, args)));
-                    let external_rev_handle =
-                        has_external_rev.then(|| scope.spawn(|| verify_external_revocation(args)));
-                    let digest_handle = (want_sha384 || want_sha512).then(|| {
-                        scope.spawn(|| compute_hinted_digests(&args.file, want_sha384, want_sha512))
-                    });
-
-                    let dsse_res = verify_dsse_signature(envelope, &pins, None);
-                    let embedded_rev_res = embedded_rev_handle.map_or(Ok(None), join_or_resume);
-                    let external_rev_res = external_rev_handle.map_or(Ok(None), join_or_resume);
-                    let digest_res = digest_handle.map_or((None, None), join_or_resume);
-                    (dsse_res, embedded_rev_res, external_rev_res, digest_res)
-                });
-
-            let (key_id, alg, payload_bytes) = dsse_res?;
-            check_revocations(embedded_rev_res, external_rev_res, &key_id)?;
-            (None, key_id, alg, payload_bytes, digest_res.0, digest_res.1)
-        }
-    } else {
-        let oidc = match prepared_oidc {
-            Some(ref prepared) => Some(verify_dsse_oidc(prepared, args, tsa_keys.as_ref(), false)?),
-            None => None,
+            let oidc = match prepared_oidc {
+                Some(ref prepared) => {
+                    Some(verify_dsse_oidc(prepared, args, tsa_keys.as_ref(), false)?)
+                }
+                None => None,
+            };
+            let (key_id, alg, payload_bytes) = verify_dsse_signature(
+                envelope,
+                &pins,
+                oidc.as_ref().map(|a| &a.key_id),
+                predecoded_slice,
+            )?;
+            check_revocations(
+                verify_embedded_revocation(&bundle, args),
+                verify_external_revocation(args),
+                &key_id,
+            )?;
+            (oidc, key_id, alg, payload_bytes, None, None, None, None)
         };
-        let (key_id, alg, payload_bytes) =
-            verify_dsse_signature(envelope, &pins, oidc.as_ref().map(|a| &a.key_id))?;
-        check_revocations(
-            verify_embedded_revocation(&bundle, args),
-            verify_external_revocation(args),
-            &key_id,
-        )?;
-        (oidc, key_id, alg, payload_bytes, None, None)
-    };
 
     let (predicate_type, subject_name, matched_digest) = verify_statement_subject_with_precomputed(
         &payload_bytes,
@@ -643,7 +640,7 @@ pub(super) fn verify_attestation_inner(
         pre_sha384,
         pre_sha512,
     )?;
-    super::proofs::verify_dsse_embedded_proofs(
+    verify_dsse_embedded_proofs(
         &bundle,
         &args.bundle,
         &payload_bytes,
@@ -652,6 +649,8 @@ pub(super) fn verify_attestation_inner(
         tlog_root.as_deref(),
         tsa_keys.as_deref(),
         oidc.as_ref(),
+        pre_tlog,
+        pre_ts,
     )?;
 
     Ok(VerifiedDsse {

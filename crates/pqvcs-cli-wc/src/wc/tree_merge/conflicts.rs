@@ -99,22 +99,22 @@ pub(super) fn finish_dir_entry(
     name: &[u8],
     merged: Vec<TreeEntry>,
     summary: MergeSubtreeSummary,
-    b: Option<(&TreeEntry, Rc<Tree>)>,
-    o: Option<(&TreeEntry, Rc<Tree>)>,
-    t: Option<(&TreeEntry, Rc<Tree>)>,
+    b: Option<(&ObjectId, &Tree)>,
+    o: Option<(&ObjectId, &Tree)>,
+    t: Option<(&ObjectId, &Tree)>,
 ) -> Result<Option<TreeEntry>, CliError> {
     if merged.is_empty() {
         return Ok(None);
     }
-    let target = if let Some((oe, _)) = o.filter(|(_, ot)| merged == ot.entries()) {
-        record_merge_summary(cache, &oe.target, summary);
-        oe.target.clone()
-    } else if let Some((te, _)) = t.filter(|(_, tt)| merged == tt.entries()) {
-        record_merge_summary(cache, &te.target, summary);
-        te.target.clone()
-    } else if let Some((be, _)) = b.filter(|(_, bt)| merged == bt.entries()) {
-        record_merge_summary(cache, &be.target, summary);
-        be.target.clone()
+    let target = if let Some((oid, _)) = o.filter(|(_, ot)| merged == ot.entries()) {
+        record_merge_summary(cache, oid, summary);
+        oid.clone()
+    } else if let Some((tid, _)) = t.filter(|(_, tt)| merged == tt.entries()) {
+        record_merge_summary(cache, tid, summary);
+        tid.clone()
+    } else if let Some((bid, _)) = b.filter(|(_, bt)| merged == bt.entries()) {
+        record_merge_summary(cache, bid, summary);
+        bid.clone()
     } else {
         store_tree_cached(cache, merged, summary)?
     };

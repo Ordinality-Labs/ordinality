@@ -58,6 +58,8 @@ fn colocated_git_commit_template_fallback_is_read_only() {
         allow_empty: false,
         no_verify: false,
         amend: false,
+        fixup: None,
+        squash: None,
         no_rebase: false,
         verbose: false,
         patch: false,
