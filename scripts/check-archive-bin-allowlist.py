@@ -325,33 +325,45 @@ def _extract_dep_package_names(section: object) -> set[str]:
     return names
 
 
-def discover_workspace_crate_graph(repo_root: Path) -> tuple[dict[str, Path], dict[str, set[str]]]:
-    """Return `(pkg_dirs, pkg_local_deps)` for every crate under `crates/*/Cargo.toml`."""
+def discover_workspace_crate_graph(
+    repo_root: Path,
+) -> tuple[dict[str, Path], dict[str, set[str]], dict[str, set[str]]]:
+    """Return `(pkg_dirs, normal_deps, dev_deps)` for every crate under `crates/*/Cargo.toml`.
+
+    `normal_deps` includes `dependencies` and `build-dependencies` (plus target-specific
+    sections), while `dev_deps` includes `dev-dependencies` (plus target-specific sections).
+    """
     crates_dir = repo_root / "crates"
     pkg_dirs: dict[str, Path] = {}
-    raw_deps: dict[str, set[str]] = {}
+    raw_normal: dict[str, set[str]] = {}
+    raw_dev: dict[str, set[str]] = {}
     if not crates_dir.is_dir():
-        return pkg_dirs, {}
+        return pkg_dirs, {}, {}
     for manifest in sorted(crates_dir.glob("*/Cargo.toml")):
         data = tomllib.loads(manifest.read_text(encoding="utf-8"))
         pkg_name = data.get("package", {}).get("name")
         if not isinstance(pkg_name, str) or not pkg_name:
             continue
         pkg_dirs[pkg_name] = manifest.parent
-        deps: set[str] = set()
-        for key in ("dependencies", "dev-dependencies", "build-dependencies"):
-            deps.update(_extract_dep_package_names(data.get(key)))
+        normal: set[str] = set()
+        dev: set[str] = set()
+        for key in ("dependencies", "build-dependencies"):
+            normal.update(_extract_dep_package_names(data.get(key)))
+        dev.update(_extract_dep_package_names(data.get("dev-dependencies")))
         targets = data.get("target")
         if isinstance(targets, dict):
             for target_cfg in targets.values():
                 if not isinstance(target_cfg, dict):
                     continue
-                for key in ("dependencies", "dev-dependencies", "build-dependencies"):
-                    deps.update(_extract_dep_package_names(target_cfg.get(key)))
-        raw_deps[pkg_name] = deps
+                for key in ("dependencies", "build-dependencies"):
+                    normal.update(_extract_dep_package_names(target_cfg.get(key)))
+                dev.update(_extract_dep_package_names(target_cfg.get("dev-dependencies")))
+        raw_normal[pkg_name] = normal
+        raw_dev[pkg_name] = dev
     known = set(pkg_dirs)
-    local_deps = {pkg: deps & known for pkg, deps in raw_deps.items()}
-    return pkg_dirs, local_deps
+    normal_deps = {pkg: deps & known for pkg, deps in raw_normal.items()}
+    dev_deps = {pkg: deps & known for pkg, deps in raw_dev.items()}
+    return pkg_dirs, normal_deps, dev_deps
 
 
 def scan_file_bin_references(
@@ -430,30 +442,48 @@ def discover_crate_binary_dependencies(
     repo_root: Path,
     allowlist: set[str],
 ) -> tuple[dict[str, list[str]], list[str]]:
-    """Map each workspace crate to allowlisted binaries it (or local deps/dev-deps) invokes."""
+    """Map each workspace crate to allowlisted binaries its own tests may invoke.
+
+    Matches Cargo's compilation graph: when testing crate `P`, Cargo compiles `P`'s own
+    sources and tests plus the library (`src/`) and transitive normal/build dependencies
+    of every crate in `P`'s direct `dependencies`, `build-dependencies`, and
+    `dev-dependencies`. A dependency's own `tests/` and `dev-dependencies` are never
+    compiled into `P`'s tests and therefore do not propagate into `P`.
+    """
     resolved_root = repo_root.resolve()
-    pkg_dirs, local_deps = discover_workspace_crate_graph(resolved_root)
-    direct: dict[str, set[str]] = {pkg: set() for pkg in pkg_dirs}
+    pkg_dirs, normal_deps, dev_deps = discover_workspace_crate_graph(resolved_root)
+    all_direct: dict[str, set[str]] = {pkg: set() for pkg in pkg_dirs}
+    lib_direct: dict[str, set[str]] = {pkg: set() for pkg in pkg_dirs}
     violations: list[str] = []
     for pkg, crate_dir in sorted(pkg_dirs.items()):
         for rs_file in sorted(p for p in crate_dir.rglob("*.rs") if p.is_file()):
             refs, file_violations = scan_file_bin_references(
                 rs_file, resolved_root, allowlist, resolved_root=resolved_root
             )
-            direct[pkg].update(refs)
+            all_direct[pkg].update(refs)
+            rel_parts = rs_file.relative_to(crate_dir).parts
+            if rel_parts and rel_parts[0] == "src":
+                lib_direct[pkg].update(refs)
             violations.extend(file_violations)
 
-    closure: dict[str, set[str]] = {pkg: set(refs) for pkg, refs in direct.items()}
+    lib_closure: dict[str, set[str]] = {pkg: set(refs) for pkg, refs in lib_direct.items()}
     changed = True
     while changed:
         changed = False
-        for pkg, deps in local_deps.items():
-            pkg_bins = closure[pkg]
+        for pkg, deps in normal_deps.items():
+            pkg_bins = lib_closure[pkg]
             for dep in deps:
-                dep_bins = closure.get(dep)
+                dep_bins = lib_closure.get(dep)
                 if dep_bins and not dep_bins.issubset(pkg_bins):
                     pkg_bins.update(dep_bins)
                     changed = True
+
+    closure: dict[str, set[str]] = {}
+    for pkg in pkg_dirs:
+        required = set(all_direct[pkg])
+        for dep in normal_deps[pkg] | dev_deps[pkg]:
+            required.update(lib_closure.get(dep, ()))
+        closure[pkg] = required
 
     return {pkg: sorted(bins) for pkg, bins in sorted(closure.items())}, violations
 

@@ -282,6 +282,100 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             self.assertEqual(bad_res.returncode, 1)
             self.assertIn("is missing required binary", bad_res.stderr)
 
+    def test_crate_deps_do_not_leak_dependency_tests_or_transitive_dev_deps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / ".config").mkdir(parents=True, exist_ok=True)
+            (repo / ".config" / "nextest-archive-bins.txt").write_text(
+                "lib-bin\ndep-test-bin\ntransitive-dev-bin\n",
+                encoding="utf-8",
+            )
+            # transitive-dev crate only references transitive-dev-bin in tests/.
+            tdev = repo / "crates" / "transitive-dev"
+            (tdev / "src").mkdir(parents=True)
+            (tdev / "tests").mkdir(parents=True)
+            (tdev / "Cargo.toml").write_text(
+                '[package]\nname = "transitive-dev"\nversion = "0.1.0"\nedition = "2021"\n'
+                '[[bin]]\nname = "transitive-dev-bin"\npath = "src/main.rs"\ntest = false\n',
+                encoding="utf-8",
+            )
+            (tdev / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+            (tdev / "tests" / "smoke.rs").write_text(
+                '#[test]\nfn t() { let _ = env!("CARGO_BIN_EXE_transitive-dev-bin"); }\n',
+                encoding="utf-8",
+            )
+            # helper-lib references lib-bin in src/, dep-test-bin in tests/, and dev-depends on transitive-dev.
+            helper = repo / "crates" / "helper-lib"
+            (helper / "src").mkdir(parents=True)
+            (helper / "tests").mkdir(parents=True)
+            (helper / "Cargo.toml").write_text(
+                '[package]\nname = "helper-lib"\nversion = "0.1.0"\nedition = "2021"\n'
+                '[dev-dependencies]\ntransitive-dev = { path = "../transitive-dev" }\n'
+                '[[bin]]\nname = "lib-bin"\npath = "src/lib_bin.rs"\ntest = false\n'
+                '[[bin]]\nname = "dep-test-bin"\npath = "src/dep_test_bin.rs"\ntest = false\n',
+                encoding="utf-8",
+            )
+            (helper / "src" / "lib.rs").write_text(
+                'pub fn run() { let _ = std::env::var_os("NEXTEST_BIN_EXE_lib-bin"); }\n',
+                encoding="utf-8",
+            )
+            (helper / "tests" / "smoke.rs").write_text(
+                '#[test]\nfn t() { let _ = std::env::var_os("NEXTEST_BIN_EXE_dep-test-bin"); }\n',
+                encoding="utf-8",
+            )
+            # app dev-depends on helper-lib.
+            app = repo / "crates" / "app"
+            (app / "src").mkdir(parents=True)
+            (app / "Cargo.toml").write_text(
+                '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n'
+                '[dev-dependencies]\nhelper-lib = { path = "../helper-lib" }\n',
+                encoding="utf-8",
+            )
+            (app / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+
+            res = self._run_guard(repo, "--print-crate-deps")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            deps = json.loads(res.stdout)
+            # app inherits helper-lib's src/ reference (lib-bin), but NOT helper-lib's tests/ or dev-deps.
+            self.assertEqual(deps.get("app"), ["lib-bin"])
+            self.assertEqual(deps.get("helper-lib"), ["dep-test-bin", "lib-bin"])
+            self.assertEqual(deps.get("transitive-dev"), ["transitive-dev-bin"])
+
+    def test_macos_tested_packages_required_bins_are_all_built_by_macos_print_bins(self) -> None:
+        workflow = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        lines = workflow.splitlines()
+        pkg_args: list[str] = []
+        in_block = False
+        for line in lines:
+            if "MACOS_TESTED_PACKAGES:" in line:
+                in_block = True
+                continue
+            if in_block:
+                stripped = line.strip()
+                if stripped.startswith("-p "):
+                    pkg_args.extend(stripped.split())
+                else:
+                    break
+        self.assertTrue(pkg_args, "failed to parse MACOS_TESTED_PACKAGES from check.yml")
+
+        built_res = self._run_guard(ROOT, "--print-bins", *pkg_args)
+        self.assertEqual(built_res.returncode, 0, built_res.stderr)
+        built_bins = set(built_res.stdout.splitlines())
+
+        deps_res = self._run_guard(ROOT, "--print-crate-deps")
+        self.assertEqual(deps_res.returncode, 0, deps_res.stderr)
+        deps = json.loads(deps_res.stdout)
+
+        macos_pkg_names = [pkg_args[i + 1] for i in range(0, len(pkg_args) - 1, 2) if pkg_args[i] == "-p"]
+        self.assertIn("pqvcs-hosted-service", macos_pkg_names)
+        for pkg in macos_pkg_names:
+            missing = sorted(set(deps.get(pkg, [])) - built_bins)
+            self.assertEqual(
+                missing,
+                [],
+                f"MACOS_TESTED_PACKAGES crate `{pkg}` requires binaries absent from macOS archive: {missing}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

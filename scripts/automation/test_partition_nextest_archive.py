@@ -299,6 +299,136 @@ class PartitionNextestArchiveTests(unittest.TestCase):
         ):
             self.assertIn(expected, workflow)
 
+    def test_macos_weighted_partition_succeeds_with_hosted_service_and_macos_only_bins(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage = root / "stage"
+            (stage / "target" / "debug" / "deps").mkdir(parents=True)
+            (stage / "target" / "nextest").mkdir(parents=True)
+            macos_bins = [
+                "fake_git",
+                "filter_process",
+                "ord",
+                "pqvcs-hosted-service",
+                "pqvcs-sign",
+                "probe_git",
+                "race_git",
+            ]
+            for b in macos_bins:
+                (stage / "target" / "debug" / b).write_bytes(b"bin-" + b.encode("utf-8"))
+            for tb in ("pqvcs_hosted_service-111", "pqvcs_cli-222", "pqvcs_sign-333", "pqvcs_kernel-444"):
+                (stage / "target" / "debug" / "deps" / tb).write_bytes(b"test-" + tb.encode("utf-8"))
+            metadata = {
+                "rust-binaries": {
+                    "pqvcs-hosted-service::integration": {"binary-path": "debug/deps/pqvcs_hosted_service-111"},
+                    "pqvcs-cli::cli_core_integration": {"binary-path": "debug/deps/pqvcs_cli-222"},
+                    "pqvcs-sign::smoke": {"binary-path": "debug/deps/pqvcs_sign-333"},
+                    "pqvcs-kernel::integration": {"binary-path": "debug/deps/pqvcs_kernel-444"},
+                },
+                "rust-build-meta": {
+                    "non-test-binaries": {
+                        "pkg-id": [{"name": b, "path": f"debug/{b}"} for b in macos_bins]
+                    }
+                },
+            }
+            (stage / "target" / "nextest" / "binaries-metadata.json").write_text(
+                json.dumps(metadata), encoding="utf-8"
+            )
+            archive = root / "macos-nextest-archive.tar"
+            with tarfile.open(archive, "w:") as tf:
+                for p in sorted(stage.rglob("*")):
+                    if p.is_file():
+                        tf.add(p, arcname=p.relative_to(stage).as_posix())
+
+            tc = {"ignored": False, "filter-match": {"status": "matches"}}
+            test_list = {
+                "rust-suites": {
+                    "pqvcs-hosted-service::integration": {
+                        "package-name": "pqvcs-hosted-service",
+                        "binary-name": "integration",
+                        "binary-id": "pqvcs-hosted-service::integration",
+                        "testcases": {"t1": tc},
+                    },
+                    "pqvcs-cli::cli_core_integration": {
+                        "package-name": "pqvcs-cli",
+                        "binary-name": "cli_core_integration",
+                        "binary-id": "pqvcs-cli::cli_core_integration",
+                        "testcases": {"t1": tc},
+                    },
+                    "pqvcs-sign::smoke": {
+                        "package-name": "pqvcs-sign",
+                        "binary-name": "smoke",
+                        "binary-id": "pqvcs-sign::smoke",
+                        "testcases": {"t1": tc},
+                    },
+                    "pqvcs-kernel::integration": {
+                        "package-name": "pqvcs-kernel",
+                        "binary-name": "integration",
+                        "binary-id": "pqvcs-kernel::integration",
+                        "testcases": {"t1": tc},
+                    },
+                }
+            }
+            list_path = root / "macos-nextest-list.json"
+            list_path.write_text(json.dumps(test_list), encoding="utf-8")
+            weights_path = root / "weights.json"
+            weights_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "default_weight_secs": 0.1,
+                        "test_weights_secs": {},
+                        "module_weights_secs": {},
+                        "binary_weights_secs": {"pqvcs-hosted-service::integration": 1.0},
+                        "shard_overhead_secs": {},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            nextest_cfg = root / "nextest.toml"
+            nextest_cfg.write_text("[profile.ci]\n", encoding="utf-8")
+            manifest_path = root / "manifest.json"
+            out_dir = root / "out"
+
+            rc = pna.main(
+                [
+                    "--archive-file",
+                    str(archive),
+                    "--macos-weighted",
+                    "--test-list-json",
+                    str(list_path),
+                    "--weights-file",
+                    str(weights_path),
+                    "--shard-count",
+                    "4",
+                    "--runner-concurrency",
+                    "3",
+                    "--base-config",
+                    str(nextest_cfg),
+                    "--extra-shard-bin",
+                    "4=pqvcs-sign",
+                    "--extra-shard-bin",
+                    "4=ord",
+                    "--output-dir",
+                    str(out_dir),
+                    "--archive-prefix",
+                    "macos-nextest-archive",
+                    "--zstd-level",
+                    "1",
+                    "--manifest-output",
+                    str(manifest_path),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            hosted_shards = [
+                info
+                for info in manifest["shards"].values()
+                if "pqvcs-hosted-service" in info["packages"]
+            ]
+            self.assertEqual(len(hosted_shards), 1)
+            self.assertEqual(hosted_shards[0]["packaged_bins"], ["ord", "pqvcs-hosted-service"])
+
 
 if __name__ == "__main__":
     unittest.main()
