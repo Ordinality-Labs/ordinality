@@ -285,10 +285,11 @@ pub(in crate::wc::checkout) fn write_entries_with_prestaged(
         return ctx.write_entries(writes, actions);
     }
 
-    let mut remaining_start = 0usize;
-    for (idx, (path, entry)) in writes.iter().enumerate() {
+    let mut unstaged: Vec<(Vec<u8>, Entry)> = Vec::new();
+    for (path, entry) in writes {
         let Some(mut prepared) = pre_staged.remove(path) else {
-            break;
+            unstaged.push((path.clone(), entry.clone()));
+            continue;
         };
         match actions.get(path) {
             Some(Action::Proceed) => {
@@ -308,16 +309,13 @@ pub(in crate::wc::checkout) fn write_entries_with_prestaged(
                 ctx.path_done()?;
             }
         }
-        remaining_start = idx.saturating_add(1);
     }
 
-    if let Some(rest) = writes.get(remaining_start..)
-        && !rest.is_empty()
-    {
-        // Drop any unconsumed pre-staged temp files before `ctx.write_entries`
-        // stages with the same checkout nonce so temp names cannot collide.
-        *pre_staged = PreStagedWrites::default();
-        ctx.write_entries(rest, actions)?;
+    // Drop any unconsumed pre-staged temp files before `ctx.write_entries`
+    // stages with the same checkout nonce so temp names cannot collide.
+    *pre_staged = PreStagedWrites::default();
+    if !unstaged.is_empty() {
+        ctx.write_entries(&unstaged, actions)?;
     }
     Ok(())
 }
