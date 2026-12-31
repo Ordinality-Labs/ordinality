@@ -593,4 +593,3 @@ if (( ${#worker_tests[@]} )); then
     printf 'Worker checks passed (targeted tests only; full CI still required).\n'
     exit 0
 fi
-

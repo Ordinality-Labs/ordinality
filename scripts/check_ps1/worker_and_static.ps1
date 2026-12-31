@@ -625,4 +625,3 @@ if ($hasLocalPreClippyBgSteps) {
     exit $localClippyExit
 }
 }
-

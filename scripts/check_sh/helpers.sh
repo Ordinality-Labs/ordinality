@@ -527,4 +527,3 @@ generate_precomputed_test_list() {
         return 1
     fi
 }
-

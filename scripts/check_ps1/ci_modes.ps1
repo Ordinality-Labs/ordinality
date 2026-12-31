@@ -507,4 +507,3 @@ if ($CiBuild) {
 }
 if (-not $isCiMode -and (Test-StepEnabled "ConformanceBinary")) { Invoke-BinaryConformanceSuites }
 }
-
