@@ -37,39 +37,49 @@ pub trait CheckpointCase: Copy + Ord {
     fn id(self) -> &'static str;
 }
 
-pub trait IncompleteCheckpoint {
-    fn wrong_schema_version(&self) -> bool;
-    fn missing_cases(&self) -> &[&'static str];
-    fn duplicate_cases(&self) -> &[&'static str];
-    fn mismatched_observations(&self) -> &[&'static str];
-    fn invalid_facts(&self) -> &[String];
-
-    fn missing_cases_mut(&mut self) -> &mut Vec<&'static str>;
-    fn duplicate_cases_mut(&mut self) -> &mut Vec<&'static str>;
+/// Classified checkpoint qualification incompleteness.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CheckpointIncomplete {
+    /// Execution schema is not supported.
+    pub wrong_schema_version: bool,
+    /// Canonical cases absent from the evidence.
+    pub missing_cases: Vec<&'static str>,
+    /// Cases supplied more than once.
+    pub duplicate_cases: Vec<&'static str>,
+    /// Cases whose observation variant does not match the declared case.
+    pub mismatched_observations: Vec<&'static str>,
+    /// Case-specific fact violations, rendered as `case:field`.
+    pub invalid_facts: Vec<String>,
 }
 
-pub fn incomplete_any<T: IncompleteCheckpoint>(incomplete: &T) -> bool {
-    incomplete.wrong_schema_version()
-        || !incomplete.missing_cases().is_empty()
-        || !incomplete.duplicate_cases().is_empty()
-        || !incomplete.mismatched_observations().is_empty()
-        || !incomplete.invalid_facts().is_empty()
+impl CheckpointIncomplete {
+    pub(crate) fn any(&self) -> bool {
+        incomplete_any(self)
+    }
 }
 
-pub fn fmt_incomplete<T: IncompleteCheckpoint>(
+pub fn incomplete_any(incomplete: &CheckpointIncomplete) -> bool {
+    incomplete.wrong_schema_version
+        || !incomplete.missing_cases.is_empty()
+        || !incomplete.duplicate_cases.is_empty()
+        || !incomplete.mismatched_observations.is_empty()
+        || !incomplete.invalid_facts.is_empty()
+}
+
+pub fn fmt_incomplete(
     f: &mut fmt::Formatter<'_>,
     code: &'static str,
-    incomplete: &T,
+    incomplete: &CheckpointIncomplete,
 ) -> fmt::Result {
     write!(
         f,
         "{} missing={} duplicates={} mismatched={} invalid={} wrong_schema={}",
         code,
-        incomplete.missing_cases().len(),
-        incomplete.duplicate_cases().len(),
-        incomplete.mismatched_observations().len(),
-        incomplete.invalid_facts().len(),
-        incomplete.wrong_schema_version(),
+        incomplete.missing_cases.len(),
+        incomplete.duplicate_cases.len(),
+        incomplete.mismatched_observations.len(),
+        incomplete.invalid_facts.len(),
+        incomplete.wrong_schema_version,
     )
 }
 
@@ -81,30 +91,29 @@ pub fn push_invalid_fact<C: CheckpointCase>(
     invalid_facts.push(format!("{}:{field}", case.id()));
 }
 
-pub fn collect_cases<C, F, R, I, V>(
+pub fn collect_cases<C, F, I, V>(
     facts: &[F],
     all_cases: I,
-    incomplete: &mut R,
+    incomplete: &mut CheckpointIncomplete,
     case_of: impl Fn(&F) -> C,
     mut validate: V,
 ) -> usize
 where
     C: CheckpointCase,
-    R: IncompleteCheckpoint,
     I: IntoIterator<Item = C>,
-    V: FnMut(&F, &mut R),
+    V: FnMut(&F, &mut CheckpointIncomplete),
 {
     let mut seen = BTreeMap::new();
     for fact in facts {
         let case = case_of(fact);
         if seen.insert(case, ()).is_some() {
-            incomplete.duplicate_cases_mut().push(case.id());
+            incomplete.duplicate_cases.push(case.id());
         }
         validate(fact, incomplete);
     }
     for case in all_cases {
         if !seen.contains_key(&case) {
-            incomplete.missing_cases_mut().push(case.id());
+            incomplete.missing_cases.push(case.id());
         }
     }
     seen.len()
