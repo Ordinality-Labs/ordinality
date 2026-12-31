@@ -479,9 +479,7 @@ function addStaticText(path, type, content, urlMap) {
   const hash = hashBuffer(buf);
   const fingerprinted = fingerprintPath(path, hash);
   manifest[fingerprinted] = [mime, buf.byteLength, hash, 1];
-  manifest[path] = [mime, buf.byteLength, hash, 0];
   publicFiles.set(fingerprinted, buf);
-  publicFiles.set(path, buf);
   urlMap.set(path, fingerprinted);
   return fingerprinted;
 }
@@ -490,9 +488,7 @@ function addStaticBinary(path, type, content, urlMap) {
   const hash = hashBuffer(content);
   const fingerprinted = fingerprintPath(path, hash);
   manifest[fingerprinted] = [type, content.byteLength, hash, 1];
-  manifest[path] = [type, content.byteLength, hash, 0];
   publicFiles.set(fingerprinted, content);
-  publicFiles.set(path, content);
   urlMap.set(path, fingerprinted);
   return fingerprinted;
 }
@@ -1152,9 +1148,10 @@ for (const [route, buf] of publicFiles) {
   mkdirSync(dirname(outPath), { recursive: true });
   writeFileSync(outPath, buf);
 }
+const assetRedirects = Object.fromEntries(assetUrls);
 const handlerSource = minifyJs(read('handler.mjs'), 'handler.mjs', { isModule: true });
 writeFileSync(
   file('dist/worker.mjs'),
-  `${handlerSource}\nconst manifest=${JSON.stringify(manifest)};\nexport const cspHashes=${JSON.stringify(cspHashes)};\nexport const routes=Object.fromEntries(Object.entries(manifest).map(([path,[type]])=>[path,type]));\nexport default createHandler(manifest, cspHashes);\n`
+  `${handlerSource}\nconst manifest=${JSON.stringify(manifest)};\nexport const cspHashes=${JSON.stringify(cspHashes)};\nexport const routes=Object.fromEntries(Object.entries(manifest).map(([path,[type]])=>[path,type]));\nexport const assetRedirects=${JSON.stringify(assetRedirects)};\nexport default createHandler(manifest, cspHashes, assetRedirects);\n`
 );
 console.log('Packaged', Object.keys(manifest).join(' '));
