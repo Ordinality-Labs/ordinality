@@ -128,6 +128,9 @@ impl Canonical for Tag {
         e.bytes(&self.message);
         match &self.signature {
             Some(sig) => {
+                if sig.signature.is_empty() {
+                    e.refuse("tag signature bytes must not be empty");
+                }
                 e.u64(1);
                 sig.header.encode_into(&mut e);
                 e.bytes(sig.signer.as_bytes());
