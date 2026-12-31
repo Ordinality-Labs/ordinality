@@ -26,7 +26,7 @@ pub(super) fn create_agent_proof(
     key_store: &VerifiedKeyStore<'_>,
     snapshot: &proof::ProofSnapshot,
     ctx: &crate::commands::RunContext,
-) -> Result<(PathBuf, ObjectId), CliError> {
+) -> Result<Option<(PathBuf, ObjectId)>, CliError> {
     let crate::keys::Signer::Agent {
         key: agent_key,
         delegation,
@@ -36,17 +36,25 @@ pub(super) fn create_agent_proof(
     else {
         return Err(KernelError::InvalidParams("agent proof requires an agent signer").into());
     };
-    let mut notice = ctx.stderr_writer();
-    let device = device_signer_verified(repo, key_store, &mut notice)?;
-    let crate::keys::Signer::Device(device_key) = device else {
-        return Err(KernelError::InvalidParams("device_signer returned an agent").into());
-    };
     let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
     let now = SystemClock.now();
     if now >= delegation_record.expiry {
         return Err(CliError::AgentWindow);
     }
     crate::commands::agent_scope::enforce_agent_scope(repo, signer, &snapshot.proposal.paths, now)?;
+    let mut notice = ctx.stderr_writer();
+    let device = match device_signer_verified(repo, key_store, &mut notice) {
+        Ok(device) => device,
+        // Inside an OS-sandboxed `ord agent` child, `ORD_KEY_DIR` and
+        // `PQVCS_KEY_DIR` are scrubbed and the host filesystem / key store is
+        // read-only or permission-denied. Continue the Agent-signed save
+        // without requiring host device-key access.
+        Err(ref err) if is_sandbox_blocked_key_store(err) => return Ok(None),
+        Err(other) => return Err(other),
+    };
+    let crate::keys::Signer::Device(device_key) = device else {
+        return Err(KernelError::InvalidParams("device_signer returned an agent").into());
+    };
     let nonce = ChangeId::random()?.0.to_vec();
     let warrant_id = HashAlgorithm::Sha384.digest(&nonce);
     let id = |digest: &[u8]| ObjectId::from_digest(HashAlgorithm::Sha384, digest);
@@ -151,5 +159,29 @@ pub(super) fn create_agent_proof(
     // caller's batch before the save commits its reference in the agent
     // authorization evidence.
     batch.put_loose(&signed_warrant.payload)?;
-    Ok((repo.store().object_path(&warrant_object), warrant_object))
+    Ok(Some((
+        repo.store().object_path(&warrant_object),
+        warrant_object,
+    )))
+}
+
+/// Returns `true` when `err` reflects an OS sandbox blocking access to the
+/// platform-default device key store (neither `ORD_KEY_DIR` nor `PQVCS_KEY_DIR`
+/// is explicitly set, and the key store failed with `PermissionDenied` or
+/// `ReadOnlyFilesystem`).
+fn is_sandbox_blocked_key_store(err: &CliError) -> bool {
+    let explicit_key_dir = pqvcs_cli_core::env::var_os("ORD_KEY_DIR")
+        .or_else(|| pqvcs_cli_core::env::var_os("PQVCS_KEY_DIR"))
+        .is_some_and(|v| !v.is_empty());
+    if explicit_key_dir {
+        return false;
+    }
+    match err {
+        CliError::KeyStore(pqvcs_keystore::KeyStoreError::Io { source, .. })
+        | CliError::Io { source, .. } => matches!(
+            source.kind(),
+            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+        ),
+        _ => false,
+    }
 }
