@@ -35,6 +35,18 @@ assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must inclu
 for (const bundledWorkbenchPath of [
   '/workbench/workbench-core.css',
   '/workbench/workbench-core.js',
+  '/workbench/chunks/pr-workbench.css',
+  '/workbench/chunks/workbench-views.css',
+  '/workbench/chunks/workbench-agent-rehearsal.css',
+  '/workbench/chunks/walkthrough-chrome.css',
+  '/workbench/chunks/hunk-patch-engine.js',
+  '/workbench/chunks/proof-eval.js',
+  '/workbench/chunks/view-conflict-resolver.js',
+  '/workbench/chunks/view-git-bridge.js',
+  '/workbench/chunks/view-offline-proofs.js',
+  '/workbench/chunks/view-action-log.js',
+  '/workbench/chunks/view-rehearsal-matrix.js',
+  '/workbench/chunks/workbench-extensions.js',
   '/workbench/chunks/pr-workbench.js',
   '/workbench/chunks/view-agent-ops.js',
   '/workbench/chunks/view-trust-hosted.js',
@@ -352,7 +364,7 @@ const workbenchCoreJs = new TextDecoder().decode(unhashedBodies.get('/workbench/
 const fingerprintedRefs = new Set([
   ...[...homeHtml.matchAll(/\/assets\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
   ...[...workbenchHtml.matchAll(/\/(?:assets|workbench)\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
-  ...[...workbenchCoreJs.matchAll(/\/workbench\/chunks\/[a-z0-9-]+\.[0-9a-f]{16}\.js/g)].map(m => m[0]),
+  ...[...workbenchCoreJs.matchAll(/\/workbench\/chunks\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:js|css)/g)].map(m => m[0]),
 ]);
 assert.ok(fingerprintedRefs.size >= 14, `Expected fingerprinted static URLs in HTML and chunk loader, found ${fingerprintedRefs.size}`);
 assert.ok(
@@ -440,6 +452,28 @@ for (const [fromPath, expectedLocation] of expectedRedirects) {
     assert.equal(bytes.byteLength, 0, `${method} ${fromPath}: expected empty redirect body`);
   }
 }
+
+const packagedHtmlRoutes = [];
+for (const [route, mime] of Object.entries(routes)) {
+  if (!mime.startsWith('text/html')) continue;
+  const res = await worker.fetch(new Request(`${origin}${route}`, { method: 'GET' }));
+  if (res.status === 200) {
+    packagedHtmlRoutes.push(route);
+  }
+}
+packagedHtmlRoutes.sort();
+
+const sitemapRes = await worker.fetch(new Request(`${origin}/sitemap.xml`, { method: 'GET' }));
+const sitemapXml = await sitemapRes.text();
+const sitemapRoutes = [...sitemapXml.matchAll(/<loc>https:\/\/ordinality\.dev([^<]+)<\/loc>/g)]
+  .map(match => match[1])
+  .sort();
+
+assert.deepEqual(
+  packagedHtmlRoutes,
+  sitemapRoutes,
+  `Packaged HTTP 200 HTML routes (${packagedHtmlRoutes.join(', ')}) must match /sitemap.xml (${sitemapRoutes.join(', ')})`
+);
 
 const wbStylesheets = workbenchHtml.match(/<link\b[^>]*rel="stylesheet"[^>]*>/gi) || [];
 assert.equal(wbStylesheets.length, 1, 'GET /workbench/: expected exactly 1 stylesheet link');
@@ -644,5 +678,5 @@ assert.equal(
 );
 
 console.log(
-  `Verified ${unhashedRoutes.length} routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, single-pass archive caching, ${expectedRedirects.length} path redirects, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${collapsedOriginPathRedirects} single-hop origin+path redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
+  `Verified ${unhashedRoutes.length} routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, single-pass archive caching, ${expectedRedirects.length} path redirects (GET/HEAD), ${packagedHtmlRoutes.length}/${sitemapRoutes.length} sitemap-parity HTML routes, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${collapsedOriginPathRedirects} single-hop origin+path redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
 );

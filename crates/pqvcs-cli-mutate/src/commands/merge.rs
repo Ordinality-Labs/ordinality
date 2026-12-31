@@ -182,7 +182,16 @@ fn merge_with_terminal_and_input(
             };
 
             match prepare_merge_prompt(&repo, &overlay, &idx, &view, args)? {
-                Some(template) => Some((editor::resolve_editor_for_repo(&repo)?, template)),
+                Some(template) => Some((
+                    editor::resolve_interactive_editor_for_repo(
+                        &repo,
+                        ctx,
+                        is_terminal,
+                        "ord merge",
+                        "pass '-m <MESSAGE>' or '-F <PATH>' to provide a merge message without launching an editor",
+                    )?,
+                    template,
+                )),
                 None => None,
             }
         };
