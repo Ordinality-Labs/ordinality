@@ -35,8 +35,34 @@ def static_drift_refresh_cache_clause(job_id: str) -> str:
         raise ValueError(f"unsupported static drift-refresh job: {job_id}")
     return (
         f"(!startsWith(steps.target_cache.outputs.cache-matched-key, {prefix_expr}) "
-        "|| steps.restore_mtimes.outputs.needs_refresh == 'true')"
+        "|| steps.restore_mtimes.outputs.needs_refresh == 'true' "
+        "|| steps.static_checks.outputs.duration_refresh == 'true')"
     )
+
+
+def static_drift_refresh_prepare_clause(
+    job_id: str,
+    aws_lc_guard: str = "steps.aws_lc_prefix.outputs.valid == 'true'",
+) -> str:
+    """Return the main-branch Prepare target cache pruning guard for static Clippy jobs."""
+    base = f"github.event_name == 'push' && github.ref == 'refs/heads/main' && {aws_lc_guard}"
+    if job_id in ("linux_static", "windows_static"):
+        return f"{base} && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'"
+    return base
+
+
+def assert_static_drift_refresh_duration_step(
+    test_case: unittest.TestCase,
+    job_id: str,
+    body: str,
+) -> None:
+    """Assert that static Clippy jobs evaluate build duration with the lane threshold."""
+    if job_id not in STATIC_DRIFT_REFRESH_JOBS:
+        return
+    expected_min_secs = 30 if job_id == "macos_clippy" else 45
+    test_case.assertIn("id: static_checks", body)
+    test_case.assertIn("--check-duration --marker ", body)
+    test_case.assertIn(f"--min-duration-seconds {expected_min_secs}", body)
 
 
 def assert_target_cache_encodes_linker_rustflags_hash(
