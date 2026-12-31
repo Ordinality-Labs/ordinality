@@ -20,7 +20,7 @@ use crate::forge::{
     EditChangeRequest, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReviewFeedback,
 };
 use crate::git::binary::Git;
-use crate::json::{self, Json};
+use crate::json;
 use crate::repo::LockMode;
 
 /// One stack branch joined with its forge PR details for stack landing.
@@ -589,53 +589,50 @@ pub(super) fn merge_stack(
     }
 
     if ctx.is_json() {
-        let merged_json: Vec<Json> = merged
-            .iter()
-            .map(|m| {
-                Json::Object(vec![
-                    ("number", Json::Number(m.number)),
-                    ("head_ref", Json::text(&m.head_ref)),
-                ])
-            })
-            .collect();
-        let retargeted_json: Vec<Json> = retargeted
-            .iter()
-            .map(|r| {
-                Json::Object(vec![
-                    ("number", Json::Number(r.number)),
-                    ("head_ref", Json::text(&r.head_ref)),
-                    ("base_ref", Json::text(&r.base_ref)),
-                ])
-            })
-            .collect();
-        let refreshed_json: Vec<Json> = refreshed
-            .iter()
-            .map(|r| {
-                Json::Object(vec![
-                    ("number", Json::Number(r.number)),
-                    ("head_ref", Json::text(&r.head_ref)),
-                ])
-            })
-            .collect();
-        let data = Json::Object(vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("stack", Json::Bool(true)),
-            ("trunk", Json::text(&trunk)),
-            ("upto", args.upto.as_deref().map_or(Json::Null, Json::text)),
-            ("method", Json::text(method.as_str())),
-            ("delete_branch", Json::Bool(args.delete_branch)),
-            ("auto", Json::Bool(args.auto)),
-            ("dry_run", Json::Bool(false)),
-            ("merged", Json::Array(merged_json)),
-            ("retargeted", Json::Array(retargeted_json)),
-            ("refreshed_descriptions", Json::Array(refreshed_json)),
-            (
-                "warnings",
-                Json::Array(warnings.iter().map(Json::text).collect()),
-            ),
-        ]);
-        ctx.print_stdout(&json::success("pr merge", data))
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr merge", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_bool("stack", true);
+                obj.field_str("trunk", &trunk);
+                obj.field_opt_str("upto", args.upto.as_deref());
+                obj.field_str("method", method.as_str());
+                obj.field_bool("delete_branch", args.delete_branch);
+                obj.field_bool("auto", args.auto);
+                obj.field_bool("dry_run", false);
+                obj.field_array("merged", |arr| {
+                    for m in &merged {
+                        arr.object(|o| {
+                            o.field_u64("number", m.number);
+                            o.field_str("head_ref", &m.head_ref);
+                        });
+                    }
+                });
+                obj.field_array("retargeted", |arr| {
+                    for r in &retargeted {
+                        arr.object(|o| {
+                            o.field_u64("number", r.number);
+                            o.field_str("head_ref", &r.head_ref);
+                            o.field_str("base_ref", &r.base_ref);
+                        });
+                    }
+                });
+                obj.field_array("refreshed_descriptions", |arr| {
+                    for r in &refreshed {
+                        arr.object(|o| {
+                            o.field_u64("number", r.number);
+                            o.field_str("head_ref", &r.head_ref);
+                        });
+                    }
+                });
+                obj.field_array("warnings", |arr| {
+                    for warning in &warnings {
+                        arr.str(warning);
+                    }
+                });
+            });
+        })
     } else {
         if !ctx.presentation().is_quiet() {
             for warning in &warnings {
@@ -680,41 +677,40 @@ fn render_merge_stack_dry_run(
     warnings: &[String],
 ) -> Result<(), CliError> {
     if ctx.is_json() {
-        let steps_json: Vec<Json> = steps
-            .iter()
-            .map(|step| {
-                Json::Object(vec![
-                    ("action", Json::text(step.kind)),
-                    ("number", Json::Number(step.number)),
-                    ("head_ref", Json::text(&step.head_ref)),
-                    (
-                        "base_ref",
-                        step.base_ref.as_deref().map_or(Json::Null, Json::text),
-                    ),
-                    (
-                        "command",
-                        Json::Array(step.command.iter().map(Json::text).collect()),
-                    ),
-                ])
-            })
-            .collect();
-        let data = Json::Object(vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("stack", Json::Bool(true)),
-            ("trunk", Json::text(trunk)),
-            ("upto", args.upto.as_deref().map_or(Json::Null, Json::text)),
-            ("method", Json::text(method.as_str())),
-            ("delete_branch", Json::Bool(args.delete_branch)),
-            ("auto", Json::Bool(args.auto)),
-            ("dry_run", Json::Bool(true)),
-            ("steps", Json::Array(steps_json)),
-            (
-                "warnings",
-                Json::Array(warnings.iter().map(Json::text).collect()),
-            ),
-        ]);
-        ctx.print_stdout(&json::success("pr merge", data))
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr merge", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_bool("stack", true);
+                obj.field_str("trunk", trunk);
+                obj.field_opt_str("upto", args.upto.as_deref());
+                obj.field_str("method", method.as_str());
+                obj.field_bool("delete_branch", args.delete_branch);
+                obj.field_bool("auto", args.auto);
+                obj.field_bool("dry_run", true);
+                obj.field_array("steps", |arr| {
+                    for step in steps {
+                        arr.object(|o| {
+                            o.field_str("action", step.kind);
+                            o.field_u64("number", step.number);
+                            o.field_str("head_ref", &step.head_ref);
+                            o.field_opt_str("base_ref", step.base_ref.as_deref());
+                            o.field_array("command", |cmd_arr| {
+                                for arg in &step.command {
+                                    cmd_arr.str(arg);
+                                }
+                            });
+                        });
+                    }
+                });
+                obj.field_array("warnings", |arr| {
+                    for warning in warnings {
+                        arr.str(warning);
+                    }
+                });
+            });
+        })
     } else {
         if !ctx.presentation().is_quiet() {
             for warning in warnings {

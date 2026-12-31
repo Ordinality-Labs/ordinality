@@ -5,10 +5,12 @@
   "type": "commonjs",
   "scripts": {
     "build": "tsc",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@pulumi/gcp": "^8.0.0",
+    "@pulumi/github": "^6.15.2",
     "@pulumi/pulumi": "^3.150.0"
   },
   "devDependencies": {

@@ -132,6 +132,23 @@ class SiteAuditSyntheticTests(unittest.TestCase):
             self.assertTrue(any("site/status.html" in f and "ord-mcp" in f for f in findings), findings)
             self.assertTrue(any("site/status.html" in f and "sidecars/ord-mcp/README.md" in f for f in findings), findings)
 
+    def test_rejects_bare_m5_demo_contract_labeled_for_macos_in_try_html(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_dir = _copy_site_tree(Path(tmp))
+            try_path = site_dir / "try.html"
+            try_path.write_text(
+                try_path.read_text(encoding="utf-8")
+                + '\n<div class="snippet"><div class="row"><span class="micro">5-minute demo &middot; Linux &amp; macOS / Bash</span></div>'
+                + "<pre><code>bash scripts/m5-demo-contract.sh</code></pre></div>\n"
+                + "<p>Run <code>bash scripts/m5-demo-contract.sh</code> (Linux / macOS).</p>\n",
+                encoding="utf-8",
+            )
+            findings = site_audit.check_site_content(site_dir)
+            macos_findings = [
+                item for item in findings if "bash scripts/m5-demo-contract.sh" in item and "macOS" in item
+            ]
+            self.assertEqual(len(macos_findings), 2, findings)
+
     def test_rejects_disabled_github_pages_and_missing_doc_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_dir = _copy_site_tree(Path(tmp))

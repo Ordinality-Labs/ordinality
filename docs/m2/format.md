@@ -626,6 +626,7 @@ Every change to the repository's View is exactly one Operation (Requirement 5.1)
 | 22 | stash push | Device or Agent | [previous View] | [View, stashed Revision, new Working_Copy_Change Revision] |
 | 23 | stash pop | Device or Agent | [previous View, stash push Op_ID] | [View, new Revision] |
 | 24 | stash drop | Device or Agent | [current View, stash push Op_ID] | [current View (unchanged)] |
+| 25 | checkpoint | Device only | [] | [surviving View, OpCheckpointState Blob] |
 
 - **undo** records a View equal to the View before the undone Operation. An undo whose second input is itself an undo Operation is a redo: it clears the marks that undo set.
 - **rescue** records content found on disk that a Checkout didn't expect, before the Checkout replaces it, so no bytes are lost.
@@ -782,20 +783,20 @@ The frame that `OpLogFile::append` writes for it, 5,133 bytes, which `stored_rec
 
 When the Operation_Log is reopened, a reader reads frames from offset 0 (Requirement 4.3). A frame is **good** when its CRC32C matches and its body decodes as a Stored_Record of a Local_Operation_Record whose header algorithm equals the record's signature algorithm. Reading stops at the first frame that is not good, or when fewer than 4 bytes remain. The bytes after the last good frame are the **tail**.
 
-The reader first classifies what it stopped at, as M1's file log does:
+The reader first classifies what it stopped at using the shared frame-tail classification:
 
 - fewer than 4 bytes left, a length prefix that runs past the end of the file, or a complete last frame whose CRC32C fails: the tail is unacknowledged;
 - a frame that is not good, where every byte from the frame's first byte to the end of the file is zero: the tail is unacknowledged (a zero-filled tail);
 - any other frame that is not good: **corruption** of that frame (Requirement 4.6).
 
-M1's rule would then save any unacknowledged tail and cut it. For the Operation_Log, which is the commit point for every command, a damaged length prefix in a middle frame would cut off every later, acknowledged Operation. So the Operation_Log adds a **strict tail rule** before it accepts a tail (Requirement 4.9). The tail is corruption if either:
+M1's `FileLogStorage` grows files in pre-zeroed extents and opens with `TailRule::M1Preallocated` ([05-logs.md, 5.3](../format-spec/05-logs.md#53-log-file-file-backed-storage)), leaving trailing all-zero bytes intact without a sidecar or truncation and zeroing any torn final frame's non-zero prefix in place after copying it to a sidecar. In contrast, the M2 `Operation_Log` does not pre-allocate extents and opens with `TailRule::Strict`: because it is the commit point for every command, a damaged length prefix in a middle frame would otherwise discard every later, acknowledged Operation. So the Operation_Log adds a **strict tail rule** before it accepts an unacknowledged tail (Requirement 4.9). The tail is corruption if either:
 
 1. it is longer than `MAX_OP_RECORD` plus the 8 bytes of frame overhead, 65,544 bytes; or
 2. some offset inside it starts a frame with a non-empty body, whose length fits inside the tail and whose CRC32C is valid. Empty-body frames don't count, because their CRC32C is 0, so every 8 zero bytes of a zero-filled tail would look like one.
 
 On corruption, from either classification, the reader reports `Corrupt { index }`, where `index` is the number of good frames before the damage (the 0-based position of the first damaged frame), and copies, truncates and creates nothing.
 
-An accepted tail is copied to a sidecar file next to the log, named `<log file name>.discarded-<unix-ms>-<offset>` (so `oplog.discarded-<unix-ms>-<offset>`), where `<offset>` is the file length after recovery. The sidecar, and on platforms other than Windows its directory, is flushed before the log is truncated to its last good frame (Requirement 4.4). If the sidecar can't be written, the log is left unchanged and the I/O error returned (Requirement 4.5). If the name is taken, the writer tries later millisecond values.
+Under `TailRule::Strict`, an accepted tail is copied to a sidecar file next to the log, named `<log file name>.discarded-<unix-ms>-<offset>` (so `oplog.discarded-<unix-ms>-<offset>`), where `<offset>` is the file length after recovery. The sidecar, and on platforms other than Windows its directory, is flushed before the log is truncated to its last good frame (Requirement 4.4). If the sidecar can't be written, the log is left unchanged and the I/O error returned (Requirement 4.5). If the name is taken, the writer tries later millisecond values.
 
 Opening the log checks framing and decoding only. It doesn't verify signatures or chains; `ord verify` does (section 10).
 
@@ -846,27 +847,66 @@ The two composite cases hold the same key bytes bound to different algorithm IDs
 
 `.ord/runs/<Run_ID hex>/delegation` is a Stored_Record (section 9) whose payload is an M1 Delegation record ([04-signed-records.md, 4.6](../format-spec/04-signed-records.md#46-delegation-record)), signed by a device key. Its repository ID is the config's `repository` (Requirement 5.6). The agent-signed Operations of that run name its Entry_ID in field 4.
 
-### Run metadata files (`ord/run-meta/v1`)
+### Run metadata files (`ord/run-meta/v1` through `ord/run-meta/v6`)
 
-`.ord/runs/<Run_ID hex>/metadata` stores optional local, unsigned metadata for an agent run—its `-m` / `--message` task label, invoked command arguments, and child process exit status—without modifying signed `Local_Operation_Record` payloads. It is never exchanged, never hashed and never signed, and an independent verifier never needs it. Environment variables (including `ORD_AGENT_KEY`) are never written to this file.
+`.ord/runs/<Run_ID hex>/metadata` stores optional local, unsigned metadata for an agent run—its `-m` / `--message` task label, invoked command arguments, child process exit/timeout status, originating workspace name, local discarded and ephemeral-workspace flags, and optional blast-radius budget caps—without modifying signed `Local_Operation_Record` payloads. It is never exchanged, never hashed and never signed, and an independent verifier never needs it. Environment variables (including `ORD_AGENT_KEY`) are never written to this file.
 
-The layout implemented in `crates/pqvcs-cli-agent/src/commands/agent/metadata.rs` is a standalone bounded binary format (not an M1/M2 canonical record: presence flags are 1-byte `u8`, lengths and counts are 4-byte big-endian `u32`, and `exit_code` is a 4-byte big-endian two's-complement `i32`):
+The layout implemented in `crates/pqvcs-cli-engine/src/commands/run_meta.rs` (re-exported by `crates/pqvcs-cli-agent/src/commands/agent/metadata.rs`) is a standalone bounded binary format (not an M1/M2 canonical record: presence tags and booleans are 1-byte `u8`, byte lengths and counts are 4-byte big-endian `u32`, `exit_code` is a 4-byte big-endian two's-complement `i32`, and `timeout_ms` / budget cap fields are 8-byte big-endian `u64`):
 
-| # | Field | Encoding | Decoder checks |
+**Magic headers (16 bytes each):**
+
+| Version | Constant | Magic header (16 bytes) | Fields included |
 | --- | --- | --- | --- |
-| — | magic header | `"ord/run-meta/v1"` then `0x00` (16 bytes) | exact match |
-| 1 | description | `u8` tag (`0` absent; `1` present, then `u32` byte length, then UTF-8 bytes) | tag `0` or `1`; length `<= 4,096`; valid UTF-8 |
-| 2 | command | `u8` tag (`0` absent; `1` present, then `u32` arg count, then `count` items of (`u32` byte length, UTF-8 bytes)) | tag `0` or `1`; `count <= 1,024`; each arg valid UTF-8 |
-| 3 | exit_code | `u8` tag (`0` absent; `1` present, then `i32` big-endian) | tag `0` or `1`; EOF immediately after |
+| `v1` | `METADATA_MAGIC_V1` | `"ord/run-meta/v1"` then `0x00` | 1–3 (`description`, `command`, `exit_code`) |
+| `v2` | `METADATA_MAGIC_V2` | `"ord/run-meta/v2"` then `0x00` | 1–5 (adds `timed_out`, `timeout_ms`) |
+| `v3` | `METADATA_MAGIC_V3` | `"ord/run-meta/v3"` then `0x00` | 1–6 (adds `workspace_name`) |
+| `v4` | `METADATA_MAGIC_V4` | `"ord/run-meta/v4"` then `0x00` | 1–7 (adds `discarded`) |
+| `v5` | `METADATA_MAGIC_V5` | `"ord/run-meta/v5"` then `0x00` | 1–8 (adds `ephemeral_workspace`) |
+| `v6` | `METADATA_MAGIC_V6` | `"ord/run-meta/v6"` then `0x00` | 1–11 (adds `max_files`, `max_lines`, `max_bytes`) |
+
+**Field layout:**
+
+| # | Field | Version | Encoding | Decoder checks |
+| --- | --- | --- | --- | --- |
+| — | magic header | `v1`–`v6` | `"ord/run-meta/v<N>"` then `0x00` (16 bytes) | exact match to `METADATA_MAGIC_V1`–`METADATA_MAGIC_V6` |
+| 1 | `description` | `v1`+ | `u8` tag (`0` absent; `1` present, then `u32` byte length, then UTF-8 bytes) | tag `0` or `1`; length `<= 4,096` (`MAX_RUN_MESSAGE_BYTES`); valid UTF-8 |
+| 2 | `command` | `v1`+ | `u8` tag (`0` absent; `1` present, then `u32` arg count, then `count` items of (`u32` byte length, UTF-8 bytes)) | tag `0` or `1`; `count <= 1,024` (`MAX_COMMAND_ARGS`); each arg valid UTF-8 |
+| 3 | `exit_code` | `v1`+ | `u8` tag (`0` absent; `1` present, then `i32` big-endian) | tag `0` or `1`; EOF immediately after in `v1` |
+| 4 | `timed_out` | `v2`+ | `u8` boolean (`0` false; `1` true) | `0` or `1` (defaults to `false` in `v1`) |
+| 5 | `timeout_ms` | `v2`+ | `u8` tag (`0` absent; `1` present, then `u64` big-endian milliseconds) | tag `0` or `1`; EOF immediately after in `v2` (defaults to absent in `v1`) |
+| 6 | `workspace_name` | `v3`+ | `u8` tag (`0` absent; `1` present, then `u32` byte length, then UTF-8 bytes) | tag `0` or `1`; length `<= 256` (`MAX_WORKSPACE_NAME_BYTES`); valid UTF-8; EOF immediately after in `v3` (defaults to absent in `v1`–`v2`) |
+| 7 | `discarded` | `v4`+ | `u8` boolean (`0` false; `1` true) | `0` or `1`; EOF immediately after in `v4` (defaults to `false` in `v1`–`v3`) |
+| 8 | `ephemeral_workspace` | `v5`+ | `u8` boolean (`0` false; `1` true) | `0` or `1`; EOF immediately after in `v5` (defaults to `false` in `v1`–`v4`) |
+| 9 | `max_files` | `v6`+ | `u8` tag (`0` absent; `1` present, then `u64` big-endian) | tag `0` or `1` (defaults to absent in `v1`–`v5`) |
+| 10 | `max_lines` | `v6`+ | `u8` tag (`0` absent; `1` present, then `u64` big-endian) | tag `0` or `1` (defaults to absent in `v1`–`v5`) |
+| 11 | `max_bytes` | `v6`+ | `u8` tag (`0` absent; `1` present, then `u64` big-endian) | tag `0` or `1`; EOF immediately after in `v6` (defaults to absent in `v1`–`v5`) |
+
+After decoding the final field for the file's magic version (`exit_code` for `v1`, `timeout_ms` for `v2`, `workspace_name` for `v3`, `discarded` for `v4`, `ephemeral_workspace` for `v5`, or `max_bytes` for `v6`), the decoder enforces exact EOF and rejects any trailing bytes.
+
+**Lowest-version selection (`encode_run_metadata`):** writers emit the lowest format version that can represent the populated fields:
+
+1. `v6` if any of `max_files`, `max_lines`, or `max_bytes` is present;
+2. else `v5` if `ephemeral_workspace` is `true`;
+3. else `v4` if `discarded` is `true`;
+4. else `v3` if `workspace_name` is present;
+5. else `v2` if `timed_out` is `true` or `timeout_ms` is present;
+6. else `v1`.
 
 Size limits, writing, and defensive reading:
 
-- **File size limit (`MAX_METADATA_FILE_BYTES`)**: `65,536` bytes (64 KiB). Readers bound reads to 64 KiB and reject larger files. When encoding, if command arguments would exceed 64 KiB (after reserving 5 bytes for field 3 `exit_code`), the writer truncates trailing arguments on UTF-8 character boundaries so launching a command never fails due to metadata size limits.
+- **File size limit (`MAX_METADATA_FILE_BYTES`)**: `65,536` bytes (64 KiB). Readers bound reads to 64 KiB and reject larger files. When encoding `command` arguments, the writer reserves trailing space for all fields after field 2 so the encoded file never exceeds 64 KiB, truncating trailing arguments on UTF-8 character boundaries when needed so launching a command never fails due to metadata size limits. Letting `ws_reserve` be `1 + 4 + ws.len()` bytes when `workspace_name` is present (after truncating to `MAX_WORKSPACE_NAME_BYTES`) or `1` byte when absent, the versioned trailing reserve is:
+  - `v1`: `5` bytes (`exit_code`);
+  - `v2`: `15` bytes (`5` + `timed_out` + `timeout_ms`);
+  - `v3`: `15 + ws_reserve` bytes;
+  - `v4`: `15 + ws_reserve + 1` bytes (adds `discarded`);
+  - `v5`: `15 + ws_reserve + 2` bytes (adds `ephemeral_workspace`);
+  - `v6`: `15 + ws_reserve + 2 + 27` bytes (adds `max_files`, `max_lines`, `max_bytes`: `3 * (1 + 8)` bytes).
 - **Description limit (`MAX_RUN_MESSAGE_BYTES`)**: `4,096` UTF-8 bytes (truncated on a UTF-8 character boundary on write; rejected on decode if exceeded).
+- **Workspace name limit (`MAX_WORKSPACE_NAME_BYTES`)**: `256` UTF-8 bytes (truncated on a UTF-8 character boundary on write; rejected on decode if exceeded).
 - **Command argument limit (`MAX_COMMAND_ARGS`)**: `1,024` arguments.
 - **Exit code**: preserves the child's signed `i32` exit code when available; on Unix signal termination, records `128 + signal`.
 - **Atomic writes**: written to a sibling temporary file (`metadata.tmp-<suffix>`), synced (`sync_all`), renamed into place, and the parent directory flushed.
-- **Defensive decode**: `decode_run_metadata` rejects wrong magic, invalid tags, invalid UTF-8, oversized files or fields, truncated input, and trailing bytes. `read_run_metadata` treats missing, unreadable, oversized, or malformed files as empty metadata so historical runs or damaged local files never break `ord agent list` or `ord agent show`.
+- **Defensive decode**: `decode_run_metadata` rejects wrong magic, invalid tags, invalid UTF-8, oversized files or fields, truncated input, and trailing bytes after the version's final field. `read_run_metadata` treats missing, unreadable, oversized, or malformed files as empty metadata so historical runs or damaged local files never break `ord agent list`, `ord agent show`, `ord agent watch`, or `ord workspace list --status`.
 
 ### WC_State (`pqvcs/wcstate/v1`)
 
