@@ -52,7 +52,7 @@ fn non_unix_preflight_and_ensure_listing_populate_dir_cache() {
     assert!(!mat.dir_cache.is_verified(b"c"));
     assert!(!mat.dir_cache.is_verified(b"c/d"));
     let names = mat.ensure_listing(b"c/d").unwrap().unwrap();
-    assert!(names.contains(b"item.txt".as_slice()));
+    assert!(names.contains_exact(case_folding(), b"item.txt"));
     assert!(mat.dir_cache.is_verified(b"c"));
     assert!(mat.dir_cache.is_verified(b"c/d"));
 

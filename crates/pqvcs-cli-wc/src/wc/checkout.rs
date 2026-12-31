@@ -1192,9 +1192,11 @@ struct Ctx<'a> {
     temp_seq: u64,
     /// Working-copy directories whose entries this checkout changed. They are
     /// flushed before WC_State and marker removal may commit the checkout.
+    #[cfg_attr(all(not(unix), not(test)), allow(dead_code))]
     dirty_dirs: BTreeSet<PathBuf>,
     /// Active `.ord/checkout-pending` marker while Step 4 runs, so a directory
     /// recreated after planning persists its parent before `create_dir`.
+    #[cfg_attr(all(not(unix), not(test)), allow(dead_code))]
     marker: Option<Marker>,
     #[cfg(test)]
     listing_reads: usize,
@@ -1317,6 +1319,11 @@ impl<'a> Ctx<'a> {
 
     /// Notes that the directory entry `path` was created, renamed or removed.
     fn note_dirty_parent(&mut self, path: &Path) {
+        #[cfg(all(not(unix), not(test)))]
+        {
+            let _ = path;
+        }
+        #[cfg(any(unix, test))]
         if let Some(parent) = path.parent() {
             self.dirty_dirs.insert(parent.to_path_buf());
         }
@@ -1326,16 +1333,24 @@ impl<'a> Ctx<'a> {
     /// marker before Step 4 creates or replaces `rel` (for example, when an
     /// empty directory disappeared after `planned_dirty_dirs` ran).
     fn persist_dirty_parent(&mut self, rel: &[u8]) -> Result<(), CliError> {
-        let Some(marker) = self.marker.as_mut() else {
-            return Ok(());
-        };
-        if let MarkerDirty::Planned(dirs) = &mut marker.dirty {
-            let parent = split_last(rel).0.to_vec();
-            if dirs.insert(parent) {
-                write_marker(self.repo, marker)?;
-            }
+        #[cfg(all(not(unix), not(test)))]
+        {
+            let _ = rel;
+            Ok(())
         }
-        Ok(())
+        #[cfg(any(unix, test))]
+        {
+            let Some(marker) = self.marker.as_mut() else {
+                return Ok(());
+            };
+            if let MarkerDirty::Planned(dirs) = &mut marker.dirty {
+                let parent = split_last(rel).0.to_vec();
+                if dirs.insert(parent) {
+                    write_marker(self.repo, marker)?;
+                }
+            }
+            Ok(())
+        }
     }
 
     /// The name the disk lists for `path` on a disk that folds names, when it
@@ -2722,6 +2737,7 @@ impl<'a> Ctx<'a> {
     /// planned writes, plus parents of write ancestors that do not currently
     /// exist as real directories on disk. Deduplicates ancestor checks across
     /// sibling writes and reuses `dir_cache`.
+    #[cfg(any(unix, test))]
     fn planned_dirty_dirs(
         &mut self,
         removals: &[Vec<u8>],
@@ -2786,7 +2802,7 @@ fn run_with_coalesced(
     from: &ObjectId,
     to: &ObjectId,
     mode: Mode,
-    mut marker: Option<Marker>,
+    #[cfg_attr(all(not(unix), not(test)), allow(unused_mut))] mut marker: Option<Marker>,
     preloaded_state: Option<WcState>,
     cached_trees: Option<CachedTrees>,
     mut coalesced: Option<transaction::CoalescedRun<'_>>,
@@ -2873,6 +2889,7 @@ fn run_with_coalesced(
 
     // Persist the parent directories of planned Step 4 mutations before
     // touching the working copy so recovery flushes only changed directories.
+    #[cfg(any(unix, test))]
     if let Some(ref mut m) = marker {
         match &m.dirty {
             MarkerDirty::Legacy if mode == Mode::Resume => {}
@@ -2955,6 +2972,7 @@ fn run_with_coalesced(
             ctx.next_remove(&p);
         }
     }
+    #[cfg(any(unix, test))]
     if mode == Mode::Resume {
         transaction::note_resume_dirty_dirs(&mut ctx, &removals, &empty_dirs, &writes)?;
     }

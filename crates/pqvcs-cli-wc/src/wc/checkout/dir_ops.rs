@@ -15,13 +15,16 @@ use rustix::io::Errno;
 use super::ancestors;
 #[cfg(unix)]
 use super::dir_cache::{abs_path_or_root, DirLookup, DirRead};
-use super::{abs_path, os_name, split_last, CliError, Ctx, EmptyDirs, Listing};
+#[cfg(any(unix, test))]
+use super::split_last;
+use super::{abs_path, os_name, CliError, Ctx, EmptyDirs, Listing};
 #[cfg(not(unix))]
 use super::{is_dir_link, is_real_dir, os_bytes, remove_entry};
 
 impl<'a> Ctx<'a> {
     /// Notes `rel` (`b""` for the working-copy root) if it and every ancestor
     /// along it are still real directories on disk (never following a symlink).
+    #[cfg(any(unix, test))]
     pub(super) fn note_surviving_dir(&mut self, rel: &[u8]) -> Result<(), CliError> {
         let root = self.root().to_path_buf();
         if rel.is_empty() {
@@ -76,6 +79,7 @@ impl<'a> Ctx<'a> {
     /// Notes the working-copy root and every surviving real ancestor directory
     /// of `rel`. Legacy fallback on resume when a marker predates persisted
     /// planned dirty directories.
+    #[cfg(any(unix, test))]
     pub(super) fn note_surviving_ancestors(&mut self, rel: &[u8]) -> Result<(), CliError> {
         let (parent, _) = split_last(rel);
         let root = self.root().to_path_buf();
