@@ -21,7 +21,9 @@ use std::ptr;
 
 use pqvcs_cli_core::prefs::{NetworkPolicy, SandboxMode};
 use pqvcs_kernel::crypto::SecretKey;
-use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, S_OK};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, LocalFree, GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ, HANDLE, S_OK,
+};
 use windows_sys::Win32::Security::Authorization::{
     SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE,
     SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
@@ -30,17 +32,14 @@ use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
 use windows_sys::Win32::Security::{
-    CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ,
-    OBJECT_INHERIT_ACE, PSID,
+    CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE, PSID,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
-use windows_sys::Win32::System::Threading::{
-    ResumeThread, CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED,
-};
+use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
 
 use super::env::apply_sandboxed_env;
 use super::proxy::AllowlistProxy;
@@ -120,7 +119,7 @@ fn create_kill_on_close_job() -> io::Result<HANDLE> {
 
 fn assign_child_to_job(job: HANDLE, child: &Child) -> io::Result<()> {
     // SAFETY: `child.as_raw_handle()` is a valid process handle for the live child.
-    let ok = unsafe { AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE) };
+    let ok = unsafe { AssignProcessToJobObject(job, child.as_raw_handle()) };
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -190,7 +189,7 @@ pub(crate) fn spawn_unconfined_with_job(
 
 /// Grants the AppContainer SID filesystem permissions on `path`.
 fn grant_appcontainer_acl(path: &Path, sid: PSID, writable: bool) {
-    let mut wide = to_wide_nul(path.as_os_str());
+    let wide = to_wide_nul(path.as_os_str());
     let access = if writable {
         GENERIC_ALL
     } else {
@@ -210,15 +209,15 @@ fn grant_appcontainer_acl(path: &Path, sid: PSID, writable: bool) {
     };
     unsafe {
         let mut new_acl = ptr::null_mut();
-        if SetEntriesInAclW(1, &ea, ptr::null_mut(), &mut new_acl) == 0 && !new_acl.is_null() {
+        if SetEntriesInAclW(1, &ea, ptr::null(), &mut new_acl) == 0 && !new_acl.is_null() {
             let _ = SetNamedSecurityInfoW(
-                wide.as_mut_ptr(),
+                wide.as_ptr(),
                 SE_FILE_OBJECT,
                 DACL_SECURITY_INFORMATION,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 new_acl,
-                ptr::null_mut(),
+                ptr::null(),
             );
             let _ = LocalFree(new_acl.cast());
         }
@@ -308,7 +307,6 @@ pub(crate) fn spawn(
         config.budget,
     )?;
     cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
-    let _ = (CREATE_SUSPENDED, ResumeThread);
 
     let child = cmd.spawn().map_err(|e| {
         unsafe {

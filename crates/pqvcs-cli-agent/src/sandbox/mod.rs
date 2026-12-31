@@ -131,6 +131,7 @@ impl SandboxConfig {
 }
 
 /// Platform-specific cleanup or process-tree handle tied to a running child.
+#[allow(dead_code)]
 pub(crate) enum PlatformGuard {
     /// No extra platform resource handle.
     None,
@@ -198,6 +199,7 @@ pub(crate) struct SandboxedChild {
 
 impl SandboxedChild {
     /// Wraps a plain [`Child`] with no extra sandbox guard.
+    #[cfg(not(windows))]
     pub(crate) fn unconfined(child: Child) -> Self {
         Self {
             child,
