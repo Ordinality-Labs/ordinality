@@ -51,6 +51,7 @@ MAIN_PUSH_SERIALIZED_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset(
         "gitleaks.yml",
         "privacy-guard.yml",
         "pages.yml", "site-deploy.yml",
+        "repro.yml",
         "ruleset-drift.yml",
         "storefront-drift.yml",
     }
@@ -704,14 +705,11 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
 
     def test_repro_isolates_non_pr_runs_by_run_id_without_cancellation(self) -> None:
         text = (WORKFLOWS_DIR / "repro.yml").read_text(encoding="utf-8")
-        workflow_configs = [
-            c for c in extract_concurrency_configs(text) if c.scope == "workflow"
-        ]
+        workflow_configs = [c for c in extract_concurrency_configs(text) if c.scope == "workflow"]
         self.assertEqual(len(workflow_configs), 1)
         config = workflow_configs[0]
 
         for event_name, ref in (
-            ("push", "refs/heads/main"),
             ("push", "refs/heads/release"),
             ("workflow_dispatch", "refs/heads/main"),
             ("schedule", "refs/heads/main"),
@@ -737,6 +735,7 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
             ("gitleaks.yml", ("push",), "gitleaks-refs/heads/main"),
             ("privacy-guard.yml", ("push",), "privacy-guard-refs/heads/main"),
             ("pages.yml", ("push", "workflow_dispatch"), "pages"),
+            ("repro.yml", ("push",), "repro-refs/heads/main"),
             (
                 "ruleset-drift.yml",
                 ("push", "schedule", "workflow_dispatch"),
@@ -778,6 +777,7 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
             ("bencher.yml", "bencher", ("workflow_dispatch", "schedule")),
             ("gitleaks.yml", "gitleaks", ("workflow_dispatch",)),
             ("privacy-guard.yml", "privacy-guard", ("workflow_dispatch",)),
+            ("repro.yml", "repro", ("workflow_dispatch", "schedule")),
         )
         for filename, prefix, isolated_events in cases:
             with self.subTest(workflow=filename):
