@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from scripts import update_windows_shard_weights as _update_windows_shard_weights
+from scripts.automation.test_workflow_permissions import extract_job_permissions
 
 ROOT = Path(__file__).resolve().parents[2]
 UPDATE_SCRIPT = ROOT / "scripts" / "update-windows-shard-weights.py"
@@ -145,6 +146,9 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.tmp_root = Path(self.tmp.name)
 
+    def _run_update(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, str(UPDATE_SCRIPT), *args], capture_output=True, text=True)
+
     def _write_junit(self, rel_path: str, xml_body: str) -> Path:
         path = self.tmp_root / rel_path
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -202,17 +206,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             encoding="utf-8",
         )
 
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(junit_dir),
-                "--output",
-                str(out_path),
-            ],
-            capture_output=True,
-            text=True,
-        )
+        proc = self._run_update(str(junit_dir), "--output", str(out_path))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
         manifest = json.loads(out_path.read_text(encoding="utf-8"))
@@ -255,20 +249,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             """,
         )
         out_path = self.tmp_root / "should-not-exist.json"
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(xml_path),
-                "--output",
-                str(out_path),
-                "--shard-overhead",
-                "1=20.0",
-                "--dry-run",
-            ],
-            capture_output=True,
-            text=True,
-        )
+        proc = self._run_update(str(xml_path), "--output", str(out_path), "--shard-overhead", "1=20.0", "--dry-run")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertFalse(out_path.exists())
         self.assertIn("Dry run:", proc.stdout)
@@ -312,20 +293,8 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             encoding="utf-8",
         )
         drift_report = self.tmp_root / "drift.json"
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(xml_path),
-                "--output",
-                str(out_path),
-                "--drift-threshold-secs",
-                "5.0",
-                "--drift-report",
-                str(drift_report),
-            ],
-            capture_output=True,
-            text=True,
+        proc = self._run_update(
+            str(xml_path), "--output", str(out_path), "--drift-threshold-secs", "5.0", "--drift-report", str(drift_report)
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         manifest = json.loads(out_path.read_text(encoding="utf-8"))
@@ -337,22 +306,16 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         self.assertTrue(drift["drift_exceeded"])
 
         # Re-running with identical JUnit data produces 0.0s drift (below threshold).
-        proc2 = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(xml_path),
-                "--output",
-                str(out_path),
-                "--m7-probe-overhead",
-                "9.5",
-                "--drift-threshold-secs",
-                "5.0",
-                "--drift-report",
-                str(drift_report),
-            ],
-            capture_output=True,
-            text=True,
+        proc2 = self._run_update(
+            str(xml_path),
+            "--output",
+            str(out_path),
+            "--m7-probe-overhead",
+            "9.5",
+            "--drift-threshold-secs",
+            "5.0",
+            "--drift-report",
+            str(drift_report),
         )
         self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
         manifest2 = json.loads(out_path.read_text(encoding="utf-8"))
@@ -405,17 +368,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         )
 
         out_skip = self.tmp_root / "out-skip.json"
-        proc_skip = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(junit_dir),
-                "--output",
-                str(out_skip),
-            ],
-            capture_output=True,
-            text=True,
-        )
+        proc_skip = self._run_update(str(junit_dir), "--output", str(out_skip))
         self.assertEqual(proc_skip.returncode, 0, proc_skip.stdout + proc_skip.stderr)
         manifest_skip = json.loads(out_skip.read_text(encoding="utf-8"))
         # Failed 1.2s run is skipped, leaving only the passing 8.0s run.
@@ -432,18 +385,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         )
 
         out_include = self.tmp_root / "out-include.json"
-        proc_include = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(junit_dir),
-                "--output",
-                str(out_include),
-                "--no-skip-failed",
-            ],
-            capture_output=True,
-            text=True,
-        )
+        proc_include = self._run_update(str(junit_dir), "--output", str(out_include), "--no-skip-failed")
         self.assertEqual(proc_include.returncode, 0, proc_include.stdout + proc_include.stderr)
         manifest_include = json.loads(out_include.read_text(encoding="utf-8"))
         # Median of [1.2, 8.0] is 4.6 when failed runs are explicitly included.
@@ -476,11 +418,20 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             "--skip-failed",
             "--drift-threshold-secs",
             "steps.refresh.outputs.drift_exceeded == 'true'",
-            "gh pr create",
+            "actions/create-github-app-token@",
+            "SHARD_WEIGHTS_APP_ID",
+            "SHARD_WEIGHTS_APP_PRIVATE_KEY",
+            "permission-contents: write",
+            "permission-pull-requests: write",
+            "scripts/automation/publish_shard_weights_pr.py",
+            "actions/upload-artifact@",
+            "steps.publish.outputs.fallback_artifacts == 'true'",
         ):
             self.assertIn(needle, text)
         self.assertNotIn("cron: '37 6 * * 1'", text)
         self.assertNotIn("MAX_RUNS: ${{ inputs.max_runs || '8' }}", text)
+        for job_name in ("refresh", "refresh_linux"):
+            self.assertEqual(extract_job_permissions(text, job_name), {"actions: read", "contents: read"})
 
     def test_macos_platform_mode_generates_manifest_and_preserves_shard_overhead(self) -> None:
         junit_dir = self.tmp_root / "macos_junits"
@@ -509,19 +460,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         )
 
         out_path = self.tmp_root / "macos-shard-weights.json"
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(junit_dir),
-                "--platform",
-                "macos",
-                "--output",
-                str(out_path),
-            ],
-            capture_output=True,
-            text=True,
-        )
+        proc = self._run_update(str(junit_dir), "--platform", "macos", "--output", str(out_path))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         manifest = json.loads(out_path.read_text(encoding="utf-8"))
         self.assertEqual(manifest["schema_version"], 1)
@@ -547,19 +486,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         # Re-running preserves custom shard_overhead_secs from existing macOS manifest.
         manifest["shard_overhead_secs"] = {"4": 13.5}
         out_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        proc2 = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(junit_dir),
-                "--platform",
-                "macos",
-                "--output",
-                str(out_path),
-            ],
-            capture_output=True,
-            text=True,
-        )
+        proc2 = self._run_update(str(junit_dir), "--platform", "macos", "--output", str(out_path))
         self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
         manifest2 = json.loads(out_path.read_text(encoding="utf-8"))
         self.assertEqual(manifest2["shard_overhead_secs"], {"4": 13.5})
@@ -592,19 +519,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         )
 
         out_path = self.tmp_root / "linux-shard-weights.json"
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(junit_dir),
-                "--platform",
-                "linux",
-                "--output",
-                str(out_path),
-            ],
-            capture_output=True,
-            text=True,
-        )
+        proc = self._run_update(str(junit_dir), "--platform", "linux", "--output", str(out_path))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         manifest = json.loads(out_path.read_text(encoding="utf-8"))
         self.assertEqual(manifest["schema_version"], 1)
@@ -630,19 +545,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         # Re-running preserves custom shard_overhead_secs from existing Linux manifest.
         manifest["shard_overhead_secs"] = {"2": 3.5}
         out_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        proc2 = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(junit_dir),
-                "--platform",
-                "linux",
-                "--output",
-                str(out_path),
-            ],
-            capture_output=True,
-            text=True,
-        )
+        proc2 = self._run_update(str(junit_dir), "--platform", "linux", "--output", str(out_path))
         self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
         manifest2 = json.loads(out_path.read_text(encoding="utf-8"))
         self.assertEqual(manifest2["shard_overhead_secs"], {"2": 3.5})
@@ -658,10 +561,13 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             "--platform linux",
             "--output .config/linux-shard-weights.json",
             "chore/refresh-linux-shard-weights",
-            'git ls-remote --heads origin "$branch"',
-            '-type f -name \'*.xml\' -print -quit',
+            "-type f -name '*.xml' -print -quit",
+            "linux-shard-weights-refresh",
         ):
             self.assertIn(needle, text)
+        self.assertEqual(text.count("actions/create-github-app-token@"), 2)
+        self.assertEqual(text.count("scripts/automation/publish_shard_weights_pr.py"), 2)
+        self.assertEqual(text.count("actions/upload-artifact@"), 2)
 
     def test_nested_module_prefixes_are_aggregated_without_top_level_dilution(self) -> None:
         mod = _load_update_module()
