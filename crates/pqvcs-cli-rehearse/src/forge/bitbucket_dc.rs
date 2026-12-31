@@ -4,7 +4,7 @@ use pqvcs_cli_runtime::RemoteActionApproval;
 use pqvcs_kernel::json::JsonValue as Value;
 
 use super::bitbucket_dc_parse::{
-    filter_dc_summaries, parse_dc_pr_list, parse_dc_pr_view, parse_dc_reviews, parse_dc_statuses,
+    parse_dc_pr_list, parse_dc_pr_view, parse_dc_reviews, parse_dc_statuses,
 };
 use crate::error::CliError;
 use crate::forge::auth::require_auth;
@@ -18,7 +18,7 @@ use crate::forge::{
     EditChangeRequest, ForgeAdapter, ForgeCapabilities, ForgeKind, ForgeStatus, ForgeTarget,
     ListChangeRequestFilters, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest,
     ReopenChangeRequest, ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest,
-    ThreadReplyRequest,
+    SummaryFilterOptions, ThreadReplyRequest,
 };
 
 /// Native HTTP adapter for Bitbucket Data Center REST API 1.0.
@@ -112,7 +112,7 @@ impl ForgeAdapter for BitbucketDataCenterAdapter {
         let url = format!("{base}/pull-requests?state={dc_state}&limit={limit}");
         let val = Self::client().get_json(&url, Some(&auth), &[], "bitbucket-dc")?;
         let mut items = parse_dc_pr_list(&val);
-        filter_dc_summaries(&mut items, filters);
+        filters.apply_to_summaries(&mut items, SummaryFilterOptions::STANDARD);
         items.truncate(limit);
         Ok(items)
     }
