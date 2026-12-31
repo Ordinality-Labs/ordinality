@@ -11,15 +11,16 @@ use pqvcs_hosted_service::appliance::{
 use serde_json::{json, Value};
 
 use super::appliance::{random_bytes, tls13_http_request};
+use super::appliance_scim_directory_perf::{synth_cred, synth_user};
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
 }
 
-fn verify_audit_chain(path: &Path) -> Vec<Value> {
+pub(super) fn verify_audit_chain(path: &Path) -> Vec<Value> {
     let text = fs::read_to_string(path).expect("read audit jsonl");
     let records: Vec<Value> = text
         .lines()
@@ -40,7 +41,7 @@ fn verify_audit_chain(path: &Path) -> Vec<Value> {
     records
 }
 
-fn scim_req(
+pub(super) fn scim_req(
     addr: SocketAddr,
     ca_der: &[u8],
     method: &str,
@@ -591,9 +592,9 @@ fn legacy_iam_state_without_scim_or_saml_fields_loads_cleanly() {
 }
 
 #[test]
-fn scim_indexed_users_exact_id_fast_path_ambiguity_and_audit_chain() {
+fn scim_v2_indexed_user_collection_matches_identity_rules_and_ambiguity() {
     let dir = std::env::temp_dir().join(format!(
-        "pqvcs-scim-indexed-scale-{}",
+        "pqvcs-scim-index-parity-{}",
         hex::encode(random_bytes::<8>())
     ));
     let out = bootstrap_appliance(&BootstrapOptions {
@@ -604,136 +605,180 @@ fn scim_indexed_users_exact_id_fast_path_ambiguity_and_audit_chain() {
     })
     .expect("bootstrap");
 
-    let now = now_ms();
+    let (now, future) = (now_ms(), now_ms() + 3_600_000);
     let state_path = dir.join("iam-state.json");
-    let mut state_val: Value =
-        serde_json::from_slice(&fs::read(&state_path).expect("read iam-state")).expect("json");
-
-    let user_json = |id: &str, ext: &str, uname: &str, email: &str| {
-        json!({
-            "id": id, "external_id": ext, "user_name": uname, "display_name": id,
-            "email": email, "active": true, "created_at_ms": now, "updated_at_ms": now
-        })
-    };
-    let cred_json = |subject: &str, email: Option<&str>, peer: &str, byte: &str| {
-        json!({
-            "subject": subject, "email": email, "peer_identity": peer,
-            "leaf_digest_hex": byte.repeat(48), "secret_file": format!("secrets/{peer}.key"),
-            "grants": ["enrolled-reader"], "repository_ids": [], "issued_at_ms": now,
-            "expires_at_ms": now + 60_000, "revoked": false, "revoked_at_ms": null
-        })
-    };
-    let mut scim_users = vec![
-        user_json(
-            "usr-CaseId-01",
-            "Ext-Exact-01",
-            "Alice.Case@Example.COM",
-            "Shared.Email@Example.COM",
-        ),
-        user_json(
-            "usr-CaseId-02",
-            "Ext-Exact-02",
-            "Bob.Case@Example.COM",
-            "shared.email@example.com",
-        ),
-    ];
-    let mut issued_creds = vec![
-        // Should deduplicate against usr-CaseId-01 via case-insensitive userName / exact externalId.
-        cred_json("alice.case@example.com", None, "peer-alice-1", "aa"),
-        cred_json("Ext-Exact-01", None, "peer-alice-2", "bb"),
-        // Case-mismatched externalId must NOT match SCIM user -> exposed as legacy user.
-        cred_json(
-            "ext-exact-01",
-            Some("legacy.case@example.com"),
-            "peer-legacy-case",
-            "cc",
-        ),
-    ];
-
-    let bulk_count = 400usize;
-    for i in 0..bulk_count {
-        scim_users.push(user_json(
-            &format!("usr-bulk-{i:04}"),
-            &format!("ext-bulk-{i:04}"),
-            &format!("Bulk.{i:04}@Example.COM"),
-            &format!("bulk.mail.{i:04}@example.com"),
-        ));
-        issued_creds.push(cred_json(
-            &format!("oidc-bulk-{i:04}"),
-            Some(&format!("BULK.MAIL.{i:04}@EXAMPLE.COM")),
-            &format!("peer-bulk-{i:04}"),
-            "dd",
-        ));
-    }
-
-    let obj = state_val.as_object_mut().expect("object");
-    obj.insert("scim_users".to_owned(), Value::Array(scim_users));
-    obj.insert("issued_credentials".to_owned(), Value::Array(issued_creds));
+    let mut val: Value =
+        serde_json::from_slice(&fs::read(&state_path).expect("read")).expect("json");
+    let obj = val.as_object_mut().expect("object");
     obj.insert(
-        "scim_groups".to_owned(),
-        json!([{
-            "id": "grp-eng-01", "external_id": "ext-grp-01", "display_name": "eng",
-            "members": ["usr-CaseId-01"], "created_at_ms": now, "updated_at_ms": now
-        }]),
+        "scim_users".to_owned(),
+        json!([
+            synth_user(
+                "Usr-Exact-1",
+                Some("Ext-Exact-1"),
+                "Alice.User@Example.COM",
+                Some("Alice.Mail@Example.COM"),
+                now
+            ),
+            synth_user(
+                "usr-shared-a",
+                None,
+                "shared-a@example.com",
+                Some("shared@example.com"),
+                now
+            ),
+            synth_user(
+                "usr-shared-b",
+                None,
+                "shared-b@example.com",
+                Some("shared@example.com"),
+                now
+            ),
+        ]),
     );
-    fs::write(
-        &state_path,
-        serde_json::to_vec(&state_val).expect("serialize state"),
-    )
-    .expect("write state");
+    obj.insert(
+        "issued_credentials".to_owned(),
+        json!([
+            // Matched by exact id, exact external_id, or case-insensitive user_name/email.
+            synth_cred("Usr-Exact-1", None, 1, future, false, now),
+            synth_cred("Ext-Exact-1", None, 2, future, false, now),
+            synth_cred("alice.user@example.com", None, 3, future, false, now),
+            synth_cred("alice.mail@example.com", None, 4, future, false, now),
+            synth_cred(
+                "sub-via-uname",
+                Some("ALICE.USER@example.com"),
+                5,
+                future,
+                false,
+                now
+            ),
+            synth_cred(
+                "sub-via-email",
+                Some("alice.mail@EXAMPLE.com"),
+                6,
+                future,
+                false,
+                now
+            ),
+            // Unmatched: wrong case for id/external_id, email==id, or standalone legacy creds.
+            synth_cred("usr-exact-1", None, 7, future, false, now),
+            synth_cred("ext-exact-1", None, 8, future, false, now),
+            synth_cred(
+                "legacy-email-eq-id",
+                Some("Usr-Exact-1"),
+                9,
+                future,
+                false,
+                now
+            ),
+            synth_cred(
+                "legacy-active",
+                Some("legacy@example.com"),
+                10,
+                future,
+                false,
+                now
+            ),
+            synth_cred("legacy-revoked", None, 11, future, true, now),
+        ]),
+    );
+    fs::write(&state_path, serde_json::to_vec(&val).expect("ser")).expect("write");
 
     let auth = AdminAuthConfig::default()
-        .with_admin_token("ops-admin", "admin-scale-tok")
-        .expect("admin token");
+        .with_scim_token("okta-scim", "tok")
+        .expect("tok");
     let server = OidcExchangeServer::bind(dir.clone(), SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind")
         .with_admin_auth(auth)
         .spawn()
         .expect("spawn");
     let ca_der = fs::read(&out.ca_cert_der).expect("ca.der");
-    let get = |path: &str| scim_req(server.addr(), &ca_der, "GET", path, "admin-scale-tok", None);
 
-    // 1. GET /scim/v2/Users returns 2 + bulk_count SCIM users + 1 legacy user (ext-exact-01).
-    let (st_list, list_val) = get("/scim/v2/Users?startIndex=1&count=5");
-    assert_eq!(st_list, 200);
-    assert_eq!(list_val["totalResults"], json!(bulk_count + 3));
+    let (st, list) = scim_req(
+        server.addr(),
+        &ca_der,
+        "GET",
+        "/scim/v2/Users?count=100",
+        "tok",
+        None,
+    );
+    assert_eq!(st, 200);
+    assert_eq!(list["totalResults"], json!(8));
+    let mut ids: Vec<&str> = list["Resources"]
+        .as_array()
+        .expect("arr")
+        .iter()
+        .map(|r| r["id"].as_str().expect("id"))
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        vec![
+            "Usr-Exact-1",
+            "ext-exact-1",
+            "legacy-active",
+            "legacy-email-eq-id",
+            "legacy-revoked",
+            "usr-exact-1",
+            "usr-shared-a",
+            "usr-shared-b"
+        ]
+    );
 
-    // 2. Exact SCIM user ID fast path succeeds even when email is shared.
-    let exact_id = "usr-CaseId-01";
-    let (st_get_exact, exact_val) = get(&format!("/scim/v2/Users/{exact_id}"));
-    assert_eq!(st_get_exact, 200);
-    assert_eq!(exact_val["id"], exact_id);
+    // Exact ID fast-path, 409 ambiguity on shared email, and legacy credential fallback.
+    let user_path = |id: &str| format!("/scim/v2/Users/{id}");
+    let (st_e, exact) = scim_req(
+        server.addr(),
+        &ca_der,
+        "GET",
+        &user_path("Usr-Exact-1"),
+        "tok",
+        None,
+    );
+    assert_eq!(
+        (st_e, exact["userName"].as_str()),
+        (200, Some("Alice.User@Example.COM"))
+    );
+    let (st_s, shared) = scim_req(
+        server.addr(),
+        &ca_der,
+        "GET",
+        &user_path("usr-shared-a"),
+        "tok",
+        None,
+    );
+    assert_eq!((st_s, shared["id"].as_str()), (200, Some("usr-shared-a")));
+    let (st_a, _) = scim_req(
+        server.addr(),
+        &ca_der,
+        "GET",
+        &user_path("shared%40example.com"),
+        "tok",
+        None,
+    );
+    assert_eq!(st_a, 409);
+    let (st_la, la) = scim_req(
+        server.addr(),
+        &ca_der,
+        "GET",
+        &user_path("legacy-active"),
+        "tok",
+        None,
+    );
+    assert_eq!((st_la, la["active"].as_bool()), (200, Some(true)));
+    let (st_lr, lr) = scim_req(
+        server.addr(),
+        &ca_der,
+        "GET",
+        &user_path("legacy-revoked"),
+        "tok",
+        None,
+    );
+    assert_eq!((st_lr, lr["active"].as_bool()), (200, Some(false)));
 
-    // 3. Fallback path still finds legacy credential user.
-    let legacy_id = "ext-exact-01";
-    let (st_get_legacy, legacy_val) = get(&format!("/scim/v2/Users/{legacy_id}"));
-    assert_eq!(st_get_legacy, 200);
-    assert_eq!(legacy_val["id"], legacy_id);
-
-    // 4. Shared email lookup still triggers 409 Conflict ambiguity check.
-    let ambig_email = "shared.email%40example.com";
-    assert_eq!(get(&format!("/scim/v2/Users/{ambig_email}")).0, 409);
-
-    // 5. Group GET/LIST and Admin repo LIST reuse loaded state for governance audit logging.
-    assert_eq!(get("/scim/v2/Groups").0, 200);
-    assert_eq!(get("/scim/v2/Groups/grp-eng-01").0, 200);
-    assert_eq!(get("/v1/admin/repos").0, 200);
-
-    // Verify chained SIEM audit log preserved all governance events cleanly.
     let events = verify_audit_chain(&dir.join("data/audit/events.jsonl"));
-    for expected_action in [
-        "scim-user-list",
-        "scim-user-get",
-        "scim-group-list",
-        "scim-group-get",
-        "repo-list",
-    ] {
-        assert!(
-            events.iter().any(|e| e["action"] == expected_action),
-            "missing audit action {expected_action}"
-        );
-    }
-
+    assert!(events.iter().any(|e| e["action"] == "scim-user-list"));
+    assert!(events.iter().any(|e| e["action"] == "scim-user-get"));
     server.shutdown();
     let _ = fs::remove_dir_all(&dir);
 }
