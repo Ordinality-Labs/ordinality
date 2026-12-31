@@ -20,6 +20,7 @@ const STRONG_ETAG_RE = /^"[0-9a-f]{16}"$/;
 
 assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
 assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
+assert.ok(Object.hasOwn(routes, '/assets/control-states.css'), 'Worker routes manifest must include /assets/control-states.css.');
 assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
 
 for (const bundledWorkbenchPath of [
@@ -70,6 +71,8 @@ const expectedJsonLdTypes = {
   '/status/': ['FAQPage', 'BreadcrumbList'],
   '/workbench/': ['WebApplication', 'BreadcrumbList'],
 };
+
+const indexableHtmlPaths = Object.keys(expectedJsonLdTypes);
 
 function extractJsonLdBlocks(html) {
   return [...html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)].map(
@@ -297,6 +300,15 @@ for (const [path, expectedType] of expectedRoutes) {
       assert.ok(!html.includes('href="index.html"'), 'GET /workbench/: unrewritten href="index.html" found');
       assert.ok(!html.includes('href="index.html#'), 'GET /workbench/: unrewritten href="index.html# found');
     }
+  } else if (path === '/sitemap.xml') {
+    const xml = new TextDecoder().decode(bytes);
+    for (const route of indexableHtmlPaths) {
+      assert.ok(
+        xml.includes(`<loc>${origin}${route}</loc>`),
+        `GET /sitemap.xml: missing <loc>${origin}${route}</loc>`
+      );
+    }
+    assert.ok(!xml.includes('404'), 'GET /sitemap.xml: must not include 404 route');
   }
 
   const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }));
