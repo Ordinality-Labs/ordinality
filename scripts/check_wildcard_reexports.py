@@ -29,12 +29,22 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 try:
+    from scripts.guard_git import (
+        read_commit_blob,
+        read_commit_blobs_batch,
+        resolve_comparison_ref,
+    )
     from scripts.rust_lexer import (
         skip_balanced,
         skip_item,
         tokenize_rust as _shared_tokenize_rust,
     )
 except ModuleNotFoundError:
+    from guard_git import (
+        read_commit_blob,
+        read_commit_blobs_batch,
+        resolve_comparison_ref,
+    )
     from rust_lexer import (
         skip_balanced,
         skip_item,
@@ -339,11 +349,8 @@ def _scan_tokens(
     return errors
 
 
-def scan_file(path: Path, *, root: Path | None = None) -> FileScanResult:
-    """Scan `path` for disallowed wildcard imports and allowlisted test wildcard imports."""
-    rel = _rel_to_root(path, root)
-    source = path.read_text(encoding="utf-8")
-    in_test = is_test_source(path, rel)
+def scan_source(source: str, rel: Path, *, in_test: bool) -> FileScanResult:
+    """Scan Rust `source` for disallowed wildcard imports and allowlisted test wildcard imports."""
     if not has_wildcard_candidate(source, in_test=in_test):
         return FileScanResult()
     tokens = tokenize_rust(source)
@@ -352,14 +359,21 @@ def scan_file(path: Path, *, root: Path | None = None) -> FileScanResult:
     return FileScanResult(errors=errors, test_wildcards=test_wildcards)
 
 
+def scan_file(path: Path, *, root: Path | None = None) -> FileScanResult:
+    """Scan `path` for disallowed wildcard imports and allowlisted test wildcard imports."""
+    rel = _rel_to_root(path, root)
+    source = path.read_text(encoding="utf-8")
+    return scan_source(source, rel, in_test=is_test_source(path, rel))
+
+
 def check_file(path: Path) -> list[str]:
     """Return a list of error strings for disallowed wildcard imports in `path`."""
     return scan_file(path).errors
 
 
-def load_baseline(path: Path) -> dict[str, int]:
-    """Load the per-file test wildcard ratchet baseline JSON."""
-    raw = json.loads(path.read_text(encoding="utf-8"))
+def _parse_baseline(data: bytes, path: Path) -> dict[str, int]:
+    """Parse per-file test wildcard ratchet baseline JSON bytes."""
+    raw = json.loads(data)
     if not isinstance(raw, dict):
         raise ValueError(f"Baseline {path} must be a JSON object")
     files_raw = raw.get("files")
@@ -377,6 +391,56 @@ def load_baseline(path: Path) -> dict[str, int]:
             raise ValueError(f"Invalid baseline entry in {path}: {rel!r}: {count!r}")
         parsed[rel] = count
     return parsed
+
+
+def load_baseline(path: Path) -> dict[str, int]:
+    """Load the per-file test wildcard ratchet baseline JSON."""
+    return _parse_baseline(path.read_bytes(), path)
+
+
+def _ratchet_caps(
+    root: Path,
+    baseline_path: Path,
+    base_ref: str,
+    baseline: dict[str, int],
+    candidate_paths: set[str],
+    *,
+    explicit_base_ref: bool = True,
+) -> tuple[dict[str, int], list[str]]:
+    """Compute effective wildcard caps against `base_ref` and reject cap increases."""
+    baseline_rel = baseline_path.relative_to(root).as_posix()
+    prior_data = read_commit_blob(root, base_ref, baseline_rel)
+    if prior_data is None:
+        if explicit_base_ref:
+            raise ValueError(f"Baseline {baseline_rel} not found at {base_ref}")
+        return baseline.copy(), []
+    prior = _parse_baseline(prior_data, baseline_path)
+    cap_violations: list[str] = []
+    for rel, cap in sorted(baseline.items()):
+        if rel not in prior:
+            cap_violations.append(
+                f"{rel}: new wildcard baseline entry (cap {cap}) cannot be added relative to {base_ref}"
+            )
+        elif cap > prior[rel]:
+            cap_violations.append(
+                f"{rel}: wildcard baseline cap increased from {prior[rel]} to {cap} relative to {base_ref}"
+            )
+    effective = baseline.copy()
+    compare_paths = sorted(rel for rel in candidate_paths if rel in baseline and rel in prior)
+    if compare_paths:
+        blobs = read_commit_blobs_batch(root, [(base_ref, rel) for rel in compare_paths])
+        for rel in compare_paths:
+            raw = blobs.get((base_ref, rel))
+            if raw is None:
+                base_count = 0
+            else:
+                source = raw.decode("utf-8", errors="surrogateescape")
+                rel_path = Path(rel)
+                base_count = scan_source(
+                    source, rel_path, in_test=is_test_source(rel_path, rel_path)
+                ).test_wildcard_count
+            effective[rel] = min(effective[rel], base_count)
+    return effective, cap_violations
 
 
 def _save_baseline(baseline_path: Path, files: dict[str, int]) -> None:
@@ -472,6 +536,10 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="Path to baseline JSON (defaults to <root>/scripts/wildcard-ratchet-baseline.json).",
     )
     parser.add_argument(
+        "--base-ref",
+        help="Git comparison commit in --root (defaults to the merge base with origin/main or HEAD^1).",
+    )
+    parser.add_argument(
         "--check-slack",
         action="store_true",
         help="Fail if any baseline entry is missing, has 0 test wildcards, or has slack above --slack-tolerance.",
@@ -530,6 +598,15 @@ def main(argv: list[str] | None = None) -> int:
     if parsed.write_baseline and parsed.tighten_baseline:
         print(
             "ERROR: --write-baseline and --tighten-baseline cannot be combined.",
+            file=sys.stderr,
+        )
+        return 2
+
+    if parsed.base_ref is not None and (
+        parsed.write_baseline or parsed.tighten_baseline or parsed.baseline is not None
+    ):
+        print(
+            "ERROR: --base-ref cannot be combined with baseline overrides or writes.",
             file=sys.stderr,
         )
         return 2
@@ -597,6 +674,7 @@ def main(argv: list[str] | None = None) -> int:
     all_errors: list[str] = []
     slack_errors: list[str] = []
     scanned_counts: dict[str, int] = {}
+    scanned_wildcards: dict[str, list[tuple[int, str]]] = {}
     ratcheted_files = 0
     total_test_wildcards = 0
 
@@ -608,28 +686,53 @@ def main(argv: list[str] | None = None) -> int:
             continue
         count = scan.test_wildcard_count
         scanned_counts[rel_posix] = count
+        if count > 0:
+            scanned_wildcards[rel_posix] = scan.test_wildcards
         total_test_wildcards += count
-        if baseline is None or count == 0:
-            continue
-        if rel_posix not in baseline:
-            first_line = scan.test_wildcards[0][0]
-            snippets = ", ".join(f"`use {snip};`" for _, snip in scan.test_wildcards[:3])
-            all_errors.append(
-                f"{rel_posix}:{first_line}: {count} test wildcard import(s) ({snippets}) "
-                "in unbaselined file (budget 0; replace with explicit named imports)"
-            )
-        else:
-            cap = baseline[rel_posix]
-            ratcheted_files += 1
-            if count > cap:
-                first_line = scan.test_wildcards[0][0]
-                all_errors.append(
-                    f"{rel_posix}:{first_line}: {count} test wildcard import(s) exceeds "
-                    f"recorded baseline cap of {cap} (+{count - cap}; replace new wildcard "
-                    "imports with explicit named imports)"
-                )
 
-    if parsed.check_slack and baseline is not None:
+    effective_baseline = baseline
+    shallow = False
+    if baseline is not None and (parsed.base_ref is not None or parsed.baseline is None):
+        try:
+            base_ref, shallow = resolve_comparison_ref(
+                root, parsed.base_ref, label="wildcard ratchet"
+            )
+            if base_ref is not None:
+                effective_baseline, cap_violations = _ratchet_caps(
+                    root,
+                    baseline_path,
+                    base_ref,
+                    baseline,
+                    set(scanned_wildcards.keys()),
+                    explicit_base_ref=parsed.base_ref is not None,
+                )
+                all_errors.extend(cap_violations)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"ERROR: failed to run wildcard ratchet: {exc}", file=sys.stderr)
+            return 1
+
+    if effective_baseline is not None:
+        for rel_posix, wildcards in scanned_wildcards.items():
+            count = len(wildcards)
+            if rel_posix not in effective_baseline:
+                first_line = wildcards[0][0]
+                snippets = ", ".join(f"`use {snip};`" for _, snip in wildcards[:3])
+                all_errors.append(
+                    f"{rel_posix}:{first_line}: {count} test wildcard import(s) ({snippets}) "
+                    "in unbaselined file (budget 0; replace with explicit named imports)"
+                )
+            else:
+                cap = effective_baseline[rel_posix]
+                ratcheted_files += 1
+                if count > cap:
+                    first_line = wildcards[0][0]
+                    all_errors.append(
+                        f"{rel_posix}:{first_line}: {count} test wildcard import(s) exceeds "
+                        f"recorded baseline cap of {cap} (+{count - cap}; replace new wildcard "
+                        "imports with explicit named imports)"
+                    )
+
+    if parsed.check_slack and not shallow and baseline is not None:
         for rel_posix, cap in sorted(baseline.items()):
             if rel_posix not in scanned_counts:
                 if not targets:
