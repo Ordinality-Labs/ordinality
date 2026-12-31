@@ -101,10 +101,8 @@ class Ordinality < Formula
         base_name: cmd_name,
         shells: [:bash, :zsh, :fish],
       )
-      man_dir = buildpath/"man-#{cmd_name}"
-      system bin/"ord", "completions", "--command-name", cmd_name, "--man-dir", man_dir
-      man1.install Dir[man_dir/"*.1"]
     end
+    man1.install Dir["share/man/man1/*.1"] if Dir.exist?("share/man/man1")
 
     resource("pqvcs-sign").stage do
       bin.install "pqvcs-sign"
