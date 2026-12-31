@@ -44,7 +44,7 @@ fn dummy_envelope() -> Box<ServerEnvelope> {
 }
 
 /// Extracts quoted `ord ...` commands delimited by single quotes or backticks.
-fn extract_quoted_ord_commands(text: &str) -> Vec<String> {
+pub(super) fn extract_quoted_ord_commands(text: &str) -> Vec<String> {
     let mut commands = Vec::new();
     let bytes = text.as_bytes();
     let mut i = 0;
@@ -242,7 +242,7 @@ fn validate_parsed_command(label: &str, command: &str, cli: &Cli) -> Result<(), 
     Ok(())
 }
 
-fn check_command_valid(label: &str, command: &str) -> Result<(), String> {
+pub(super) fn check_command_valid(label: &str, command: &str) -> Result<(), String> {
     let argv = tokenize_and_fill_placeholders(command);
     if argv.first().map(String::as_str) != Some("ord") {
         return Err(format!(
@@ -779,6 +779,3 @@ fn seven_previously_failing_recovery_hints_parse_cleanly() {
         assert_command_parses(label, command);
     }
 }
-
-#[path = "hint_guard_source_tests.rs"]
-mod source_scan;

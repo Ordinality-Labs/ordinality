@@ -33,6 +33,8 @@ mod help;
 #[cfg(test)]
 mod help_topic_tests;
 #[cfg(test)]
+mod hint_guard_source_tests;
+#[cfg(test)]
 mod hint_guard_tests;
 mod in_process;
 mod metadata;

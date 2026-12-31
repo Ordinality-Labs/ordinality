@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{check_command_valid, extract_quoted_ord_commands};
+use super::hint_guard_tests::{check_command_valid, extract_quoted_ord_commands};
 
 fn is_excluded_test_path(path: &Path) -> bool {
     if path.components().any(|c| c.as_os_str() == "tests") {
