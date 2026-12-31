@@ -122,13 +122,17 @@ fn resolve_mark_resolved_rejects_hfs_repository_aliases_in_conflict_dir() {
         let repo = Repo::open(&work.path, LockMode::Read).unwrap();
         let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
         let wc = load_working_copy(&repo, &idx).unwrap();
+        let mut cache = TreeCache::new(repo.store());
         assert_eq!(
-            wc.flat.get(b"dir".as_slice()).map(|e| e.kind),
+            cache
+                .entry_at(&wc.change.tree, b"dir")
+                .unwrap()
+                .map(|e| e.kind),
             Some(EntryKind::Conflict),
             "conflict should remain unresolved after rejecting {alias:?}"
         );
         assert!(
-            !wc.flat.keys().any(|k| k.starts_with(b"dir/")),
+            !cache.has_descendant(&wc.change.tree, b"dir").unwrap(),
             "no child entries under dir/ should have been committed for {alias:?}"
         );
     }
