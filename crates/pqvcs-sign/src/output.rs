@@ -254,12 +254,6 @@ pub fn write_out(args: fmt::Arguments<'_>) -> Result<(), ToolError> {
     out.write_all(&buf).map_err(stdout_error)
 }
 
-/// Writes pre-formatted text to standard output without appending a newline.
-pub fn write_raw_out(text: &str) -> Result<(), ToolError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes()).map_err(stdout_error)
-}
-
 /// One line to standard error; errors are ignored.
 pub fn write_err(args: fmt::Arguments<'_>) {
     if let Ok(buf) = format_line(args) {
