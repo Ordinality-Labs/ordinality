@@ -1,11 +1,11 @@
 use pqvcs_server_error::error::StorageFailure;
-use pqvcs_server_foundation::storage::{PublishMode, PublishReceipt, StorageFs, StoragePath};
+use pqvcs_server_foundation::storage::{FenceToken, PublishReceipt, StoragePath};
+use pqvcs_server_foundation_test_support::MockFloorFs;
 use pqvcs_server_proofs_witness::witness_quorum::WitnessQuorumReport;
 use pqvcs_wire::hosted_enrollment::HostedScope;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use pqvcs_server_foundation::storage::{FenceToken, StorageObjectMetadata};
 use pqvcs_server_proofs_witness::hosted_witness::{
     HostedWitnessCompletion, HostedWitnessCoordinator, HostedWitnessError, HostedWitnessOutcome,
     HostedWitnessPaths, HostedWitnessReceipt, HostedWitnessReconciliation, HostedWitnessRequest,
@@ -14,140 +14,6 @@ use pqvcs_server_proofs_witness::hosted_witness::{
 };
 use pqvcs_server_proofs_witness::witness_quorum::WitnessQuorumResponse;
 use pqvcs_wire::hosted_enrollment::HostedRepositoryIdentity;
-
-#[derive(Default)]
-struct MemoryStorage {
-    objects: BTreeMap<Vec<u8>, (Vec<u8>, StorageObjectMetadata)>,
-    next_gen: u64,
-    fail_create_once: Option<StorageFailure>,
-    fail_sync_dir_once: Option<(Vec<u8>, StorageFailure)>,
-    synced_dirs: Vec<Vec<u8>>,
-}
-
-impl MemoryStorage {
-    fn bytes(&self, path: &StoragePath) -> Option<&[u8]> {
-        self.objects
-            .get(&path.as_bytes())
-            .map(|(bytes, _)| bytes.as_slice())
-    }
-
-    fn insert_raw(&mut self, path: &StoragePath, bytes: Vec<u8>) {
-        self.next_gen = self.next_gen.saturating_add(1);
-        self.objects.insert(
-            path.as_bytes(),
-            (
-                bytes,
-                StorageObjectMetadata {
-                    generation: self.next_gen,
-                    fence: FenceToken::new(self.next_gen),
-                },
-            ),
-        );
-    }
-}
-
-impl StorageFs for MemoryStorage {
-    fn read_at(
-        &mut self,
-        path: &StoragePath,
-        offset: u64,
-        buf: &mut [u8],
-    ) -> Result<usize, StorageFailure> {
-        let Some((bytes, _)) = self.objects.get(&path.as_bytes()) else {
-            return Err(StorageFailure::NotFound);
-        };
-        let start = usize::try_from(offset).map_err(|_| StorageFailure::BoundsExceeded)?;
-        if start >= bytes.len() {
-            return Ok(0);
-        }
-        let slice = &bytes[start..];
-        let count = slice.len().min(buf.len());
-        buf[..count].copy_from_slice(&slice[..count]);
-        Ok(count)
-    }
-
-    fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
-        self.objects
-            .get(&path.as_bytes())
-            .map(|(_, meta)| *meta)
-            .ok_or(StorageFailure::NotFound)
-    }
-
-    fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
-        if let Some(err) = self.fail_create_once.take() {
-            return Err(err);
-        }
-        let key = path.as_bytes();
-        if self.objects.contains_key(&key) {
-            return Err(StorageFailure::AlreadyExists);
-        }
-        self.next_gen = self.next_gen.saturating_add(1);
-        self.objects.insert(
-            key,
-            (
-                bytes.to_vec(),
-                StorageObjectMetadata {
-                    generation: self.next_gen,
-                    fence: FenceToken::new(self.next_gen),
-                },
-            ),
-        );
-        Ok(())
-    }
-
-    fn publish(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-        mode: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        let key = path.as_bytes();
-        match mode {
-            PublishMode::NoReplace => {
-                if self.objects.contains_key(&key) {
-                    return Err(StorageFailure::AlreadyExists);
-                }
-            }
-            PublishMode::ReplaceExpected { generation, fence } => {
-                let (_, meta) = self.objects.get(&key).ok_or(StorageFailure::NotFound)?;
-                if meta.generation != generation {
-                    return Err(StorageFailure::GenerationMismatch {
-                        expected: generation,
-                        actual: meta.generation,
-                    });
-                }
-                if meta.fence != fence {
-                    return Err(StorageFailure::FenceMismatch {
-                        expected: fence.get(),
-                        actual: meta.fence.get(),
-                    });
-                }
-            }
-        }
-        self.next_gen = self.next_gen.saturating_add(1);
-        let meta = StorageObjectMetadata {
-            generation: self.next_gen,
-            fence: FenceToken::new(self.next_gen),
-        };
-        self.objects.insert(key, (bytes.to_vec(), meta));
-        Ok(PublishReceipt {
-            generation: meta.generation,
-            fence: meta.fence,
-        })
-    }
-
-    fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
-        let key = path.as_bytes();
-        if let Some((target, err)) = self.fail_sync_dir_once.take() {
-            if key == target {
-                return Err(err);
-            }
-            self.fail_sync_dir_once = Some((target, err));
-        }
-        self.synced_dirs.push(key);
-        Ok(())
-    }
-}
 
 fn paths() -> HostedWitnessPaths {
     HostedWitnessPaths::new(
@@ -198,8 +64,8 @@ fn sample_request(id: &[u8], tree_size: u64, root_byte: u8) -> HostedWitnessRequ
 }
 
 fn coordinator<'a>(
-    storage: &'a mut MemoryStorage,
-) -> HostedWitnessCoordinator<'a, &'a mut MemoryStorage> {
+    storage: &'a mut MockFloorFs,
+) -> HostedWitnessCoordinator<'a, &'a mut MockFloorFs> {
     HostedWitnessCoordinator::new(storage, paths(), scope(), policy(), roster())
         .expect("coordinator")
 }
@@ -226,7 +92,7 @@ fn sample_report(
 }
 
 fn completed_record_and_link(
-    storage: &mut MemoryStorage,
+    storage: &mut MockFloorFs,
     previous_size: u64,
     root_byte: u8,
 ) -> (RequestRecord, WitnessChainLink) {
@@ -271,7 +137,7 @@ fn completed_record_and_link(
 
 #[test]
 fn qodo4_retry_open_request_repairs_missing_request_object_after_put_failure() {
-    let mut storage = MemoryStorage::default();
+    let mut storage = MockFloorFs::new();
     let request = sample_request(b"req-missing", 1, 0xaa);
     let digest = request.digest().expect("digest");
     let request_bytes = request.encode_vec().expect("request bytes");
@@ -303,24 +169,26 @@ fn qodo4_retry_open_request_repairs_missing_request_object_after_put_failure() {
         }
     );
     assert_eq!(storage.bytes(&request_path), Some(request_bytes.as_slice()));
-    assert!(storage.synced_dirs.contains(&b"witness/requests".to_vec()));
+    let requests_dir = StoragePath::parse(b"witness/requests").expect("requests dir");
+    assert!(storage.synced_dirs.contains(&requests_dir));
 }
 
 #[test]
 fn qodo4_retry_open_request_syncs_unsynced_request_object_after_sync_failure() {
-    let mut storage = MemoryStorage::default();
+    let mut storage = MockFloorFs::new();
     let request = sample_request(b"req-unsynced", 1, 0xab);
     let digest = request.digest().expect("digest");
     let request_bytes = request.encode_vec().expect("request bytes");
     let request_path = paths().request_path(digest).expect("request path");
+    let requests_dir = StoragePath::parse(b"witness/requests").expect("requests dir");
 
-    storage.fail_sync_dir_once = Some((b"witness/requests".to_vec(), StorageFailure::Timeout));
+    storage.fail_sync_dir_once = Some((requests_dir.clone(), StorageFailure::Timeout));
     let err = coordinator(&mut storage)
         .open_request(&request)
         .expect_err("first open_request fails syncing requests dir");
     assert_eq!(err, HostedWitnessError::Storage(StorageFailure::Timeout));
     assert_eq!(storage.bytes(&request_path), Some(request_bytes.as_slice()));
-    assert!(!storage.synced_dirs.contains(&b"witness/requests".to_vec()));
+    assert!(!storage.synced_dirs.contains(&requests_dir));
 
     let retry = coordinator(&mut storage)
         .open_request(&request)
@@ -331,12 +199,12 @@ fn qodo4_retry_open_request_syncs_unsynced_request_object_after_sync_failure() {
             request_digest: digest
         }
     );
-    assert!(storage.synced_dirs.contains(&b"witness/requests".to_vec()));
+    assert!(storage.synced_dirs.contains(&requests_dir));
 }
 
 #[test]
 fn qodo4_retry_open_request_rejects_corrupted_request_object() {
-    let mut storage = MemoryStorage::default();
+    let mut storage = MockFloorFs::new();
     let request = sample_request(b"req-corrupt", 1, 0xac);
     let digest = request.digest().expect("digest");
     let request_path = paths().request_path(digest).expect("request path");
@@ -355,7 +223,7 @@ fn qodo4_retry_open_request_rejects_corrupted_request_object() {
 
 #[test]
 fn qodo4_reconcile_detects_corrupted_request_object() {
-    let mut storage = MemoryStorage::default();
+    let mut storage = MockFloorFs::new();
     let request = sample_request(b"req-reconcile-corrupt", 1, 0xad);
     let digest = request.digest().expect("digest");
     let request_path = paths().request_path(digest).expect("request path");
@@ -376,17 +244,18 @@ fn qodo4_reconcile_detects_corrupted_request_object() {
 
 #[test]
 fn qodo4_ensure_request_object_repairs_missing_without_extra_sync_when_present() {
-    let mut storage = MemoryStorage::default();
+    let mut storage = MockFloorFs::new();
     let request = sample_request(b"req-ensure", 1, 0xae);
     let digest = request.digest().expect("digest");
     let request_bytes = request.encode_vec().expect("request bytes");
     let request_path = paths().request_path(digest).expect("request path");
+    let requests_dir = StoragePath::parse(b"witness/requests").expect("requests dir");
 
     coordinator(&mut storage)
         .ensure_request_object(digest, &request_bytes)
         .expect("repairs missing request object");
     assert_eq!(storage.bytes(&request_path), Some(request_bytes.as_slice()));
-    assert_eq!(storage.synced_dirs, vec![b"witness/requests".to_vec()]);
+    assert_eq!(storage.synced_dirs, vec![requests_dir]);
 
     storage.synced_dirs.clear();
     coordinator(&mut storage)
@@ -405,7 +274,7 @@ fn qodo4_ensure_request_object_repairs_missing_without_extra_sync_when_present()
 
 #[test]
 fn qodo6_validate_chain_links_rejects_equal_tree_size() {
-    let mut storage = MemoryStorage::default();
+    let mut storage = MockFloorFs::new();
     let (record, link) = completed_record_and_link(&mut storage, 4, 0xbb);
     let mut state = State::initial(scope());
     state.requests.push(record);
@@ -424,7 +293,7 @@ fn qodo6_validate_chain_links_rejects_equal_tree_size() {
 
 #[test]
 fn qodo6_validate_chain_links_rejects_later_tree_size() {
-    let mut storage = MemoryStorage::default();
+    let mut storage = MockFloorFs::new();
     let (record, link) = completed_record_and_link(&mut storage, 5, 0xbd);
     let mut state = State::initial(scope());
     state.requests.push(record);
@@ -443,7 +312,7 @@ fn qodo6_validate_chain_links_rejects_later_tree_size() {
 
 #[test]
 fn qodo6_validate_chain_links_accepts_strictly_earlier_tree_size() {
-    let mut storage = MemoryStorage::default();
+    let mut storage = MockFloorFs::new();
     let (record, link) = completed_record_and_link(&mut storage, 3, 0xbf);
     let mut state = State::initial(scope());
     state.requests.push(record);
