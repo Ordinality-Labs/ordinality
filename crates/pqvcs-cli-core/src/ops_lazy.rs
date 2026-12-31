@@ -147,16 +147,17 @@ pub(crate) fn build_streamed_tail_op(
         | KernelError::InvalidParams(_) => corrupt(),
         other => other,
     })?;
-    let created = if git_sync.is_some() {
+    let created = if git_sync.is_some() || op.operation_type == op_type::CHECKPOINT {
         Vec::new()
     } else {
         op.outputs.get(1..).unwrap_or(&[]).to_vec()
     };
-    let (input_view, second_input) = if op.operation_type == op_type::INIT {
-        (None, None)
-    } else {
-        (op.inputs.first().cloned(), op.inputs.get(1).cloned())
-    };
+    let (input_view, second_input) =
+        if matches!(op.operation_type, op_type::INIT | op_type::CHECKPOINT) {
+            (None, None)
+        } else {
+            (op.inputs.first().cloned(), op.inputs.get(1).cloned())
+        };
     let indexed = IndexedOp {
         position,
         op_id: id.clone(),
@@ -460,6 +461,28 @@ impl OpIndex {
                 .map(|_| ())
                 .map_err(LazyLoadError::to_cli_error),
         }
+    }
+
+    /// Decodes the [`OpCheckpointState`](pqvcs_kernel::record::OpCheckpointState)
+    /// when this operation log starts with `op_type::CHECKPOINT`, or returns
+    /// `Ok(None)` for uncompacted logs starting with `op_type::INIT`.
+    pub fn checkpoint_state(
+        &self,
+    ) -> Result<Option<pqvcs_kernel::record::OpCheckpointState>, CliError> {
+        let Some(first) = self.ops().first() else {
+            return Ok(None);
+        };
+        if first.op_type != op_type::CHECKPOINT {
+            return Ok(None);
+        }
+        let op = self.log_file()?.get_operation(0)?;
+        let Some(blob_id) = op.outputs.get(1) else {
+            return Ok(None);
+        };
+        let bytes = pqvcs_kernel::store::ObjectStore::get(&self.store, blob_id)?;
+        let state = pqvcs_kernel::record::OpCheckpointState::decode_stored_blob(&bytes)
+            .map_err(KernelError::from)?;
+        Ok(Some(state))
     }
 
     /// Returns whether the full [`IndexData`] and frame table are currently

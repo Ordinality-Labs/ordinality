@@ -438,18 +438,19 @@ def partition_tests_lpt(
     *,
     runner_concurrency: int = DEFAULT_RUNNER_CONCURRENCY,
     threads_required_rules: Sequence[ThreadsRequiredRule] | None = None,
+    ignore_manifest_shard_overhead: bool = False,
 ) -> PartitionPlan:
     """Partition ``tests`` across ``shard_count`` shards via concurrency-aware LPT.
 
     Each shard is modeled as ``runner_concurrency`` parallel worker slots initialized
     to any configured per-shard serial wall-clock overhead (from
-    ``weights.shard_overhead_ms`` merged with optional ``shard_overhead_ms``
-    overrides). Executable tests are assigned in descending weight order (then
-    descending ``threads-required``, then canonical ``test_id`` ascending) to the
-    shard with the lowest resulting simulated makespan (breaking ties by lowest
-    total slot load, earliest completion time, and lowest shard index). Ignored
-    tests are assigned via deterministic FNV-1a hash so they do not skew active
-    load estimates while keeping 100% of listed tests covered.
+    ``weights.shard_overhead_ms`` unless ``ignore_manifest_shard_overhead`` is set,
+    merged with optional ``shard_overhead_ms`` overrides). Executable tests are
+    assigned in descending weight order (then descending ``threads-required``, then
+    canonical ``test_id`` ascending) to the shard with the lowest resulting simulated
+    makespan (breaking ties by lowest total slot load, earliest completion time, and
+    lowest shard index). Ignored tests are assigned via deterministic FNV-1a hash so
+    they do not skew active load estimates while keeping 100% of listed tests covered.
     """
     if isinstance(shard_count, bool) or not isinstance(shard_count, int) or shard_count < 1:
         raise ShardSelectionError(f"shard_count must be >= 1, got {shard_count}")
@@ -464,7 +465,9 @@ def partition_tests_lpt(
     if not tests:
         raise ShardSelectionError("cannot partition an empty test list")
 
-    effective_overheads: dict[int, int] = dict(weights.shard_overhead_ms)
+    effective_overheads: dict[int, int] = (
+        {} if ignore_manifest_shard_overhead else dict(weights.shard_overhead_ms)
+    )
     if shard_overhead_ms is not None:
         effective_overheads.update(shard_overhead_ms)
 
@@ -484,8 +487,9 @@ def partition_tests_lpt(
         shard_slot_sums[shard_idx - 1] = overhead_ms * runner_concurrency
 
     rules = tuple(threads_required_rules) if threads_required_rules else ()
-    runnable: list[tuple[int, int, str, ListedTest]] = []
+    by_binary: dict[tuple[str, str], list[tuple[int, int, str, ListedTest]]] = {}
     ignored_tests: list[ListedTest] = []
+    total_runnable_ms = 0
 
     for test in tests:
         if test.ignored:
@@ -495,35 +499,55 @@ def partition_tests_lpt(
         if weight_ms is None:
             weight_ms = weights.default_weight_ms
         threads_req = resolve_threads_required(test, rules, runner_concurrency)
-        runnable.append((weight_ms, threads_req, test.test_id, test))
+        total_runnable_ms += weight_ms
+        by_binary.setdefault((test.package, test.binary), []).append((weight_ms, threads_req, test.test_id, test))
 
-    # Deterministic LPT order: heaviest first, then wider threads-required, then canonical test_id ascending.
-    runnable.sort(key=lambda item: (-item[0], -item[1], item[2]))
+    # Keep small/medium binaries atomic on one shard so shard archives shrink substantially;
+    # split heavy binaries (>10% of ideal per-shard work) at individual test granularity.
+    split_threshold_ms = total_runnable_ms // (10 * shard_count) if shard_count > 1 else total_runnable_ms
+    units: list[tuple[int, int, str, list[tuple[int, int, str, ListedTest]]]] = []
+    for (pkg, binary), items in by_binary.items():
+        items.sort(key=lambda item: (-item[0], -item[1], item[2]))
+        bin_weight = sum(item[0] for item in items)
+        if len(by_binary) > 1 and split_threshold_ms > 0 and bin_weight <= split_threshold_ms:
+            units.append((bin_weight, max(item[1] for item in items), f"{pkg}::{binary}", items))
+        else:
+            for item in items:
+                units.append((item[0], item[1], item[2], [item]))
+    units.sort(key=lambda item: (-item[0], -item[1], item[2]))
 
-    for weight_ms, threads_req, _test_id, test in runnable:
+    binary_shards: dict[tuple[str, str], set[int]] = {}
+    for _unit_weight, _unit_threads, _unit_key, unit_items in units:
         best_shard = 0
         best_score: tuple[int, int, int, int] | None = None
+        best_slots: list[int] = []
+        best_slot_sum = 0
         for shard_idx in range(shard_count):
-            slots = shard_slots[shard_idx]
-            finish_time = slots[threads_req - 1] + weight_ms
-            new_makespan = finish_time if finish_time > slots[-1] else slots[-1]
-            occupied_before = sum(slots[:threads_req])
-            new_slot_sum = shard_slot_sums[shard_idx] + threads_req * finish_time - occupied_before
-            score = (new_makespan, new_slot_sum, finish_time, shard_idx)
+            sim_slots = list(shard_slots[shard_idx])
+            sim_sum = shard_slot_sums[shard_idx]
+            last_finish = sim_slots[-1]
+            for weight_ms, threads_req, _test_id, _test in unit_items:
+                finish_time = sim_slots[threads_req - 1] + weight_ms
+                sim_sum += threads_req * finish_time - sum(sim_slots[:threads_req])
+                for slot_idx in range(threads_req):
+                    sim_slots[slot_idx] = finish_time
+                sim_slots.sort()
+                last_finish = finish_time
+            score = (sim_slots[-1], sim_sum, last_finish, shard_idx)
             if best_score is None or score < best_score:
-                best_score = score
-                best_shard = shard_idx
-
-        chosen_slots = shard_slots[best_shard]
-        chosen_finish = chosen_slots[threads_req - 1] + weight_ms
-        shard_slot_sums[best_shard] += threads_req * chosen_finish - sum(chosen_slots[:threads_req])
-        for slot_idx in range(threads_req):
-            chosen_slots[slot_idx] = chosen_finish
-        chosen_slots.sort()
-        buckets[best_shard].append(test)
+                best_score, best_shard, best_slots, best_slot_sum = score, shard_idx, sim_slots, sim_sum
+        shard_slots[best_shard] = best_slots
+        shard_slot_sums[best_shard] = best_slot_sum
+        for _w, _tr, _tid, test in unit_items:
+            buckets[best_shard].append(test)
+            binary_shards.setdefault((test.package, test.binary), set()).add(best_shard)
 
     for test in sorted(ignored_tests, key=lambda t: t.test_id):
-        bucket_idx = _fnv1a_64(test.test_id) % shard_count
+        owners = sorted(binary_shards.get((test.package, test.binary), ()))
+        if owners:
+            bucket_idx = owners[_fnv1a_64(test.test_id) % len(owners)]
+        else:
+            bucket_idx = _fnv1a_64(f"{test.package}::{test.binary}") % shard_count
         buckets[bucket_idx].append(test)
 
     for bucket in buckets:
@@ -692,6 +716,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "(repeatable; e.g. --shard-overhead-secs 4=12.0)."
         ),
     )
+    parser.add_argument(
+        "--ignore-manifest-shard-overhead",
+        action="store_true",
+        default=False,
+        help=(
+            "Ignore shard_overhead_secs entries from the weights manifest "
+            "(useful when partitioning with a different shard count than the manifest)."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -727,6 +760,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             shard_overhead_ms=cli_overheads or None,
             runner_concurrency=args.runner_concurrency,
             threads_required_rules=threads_required_rules,
+            ignore_manifest_shard_overhead=args.ignore_manifest_shard_overhead,
         )
         assigned = plan.buckets[args.shard - 1]
         write_weighted_nextest_config(
