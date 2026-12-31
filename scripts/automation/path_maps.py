@@ -53,6 +53,9 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync",
         "test_stitch_snapshot",
     ),
+    "infra/pulumi/esc/ordinality-dev.example.yaml": (
+        "test_stitch_loop_sync",
+    ),
     "CLAUDE.md": ("test_agent_navigation_hygiene",),
     ".entire/stream-guide.md": ("test_agent_navigation_hygiene",),
     ".entire/agent-guide.md": ("test_agent_navigation_hygiene",),
@@ -118,6 +121,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/storefront_sync_support.py": ("test_storefront_sync",),
     ".github/workflows/refresh-windows-shard-weights.yml": (
         "test_check_action_pins",
+        "test_publish_shard_weights_pr",
         "test_windows_shard_weights",
         "test_workflow_concurrency",
         "test_workflow_permissions",
@@ -417,6 +421,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/pr_brief.py": ("test_preflight",),
     "scripts/automation/pr_status.py": ("test_pr_status",),
     "scripts/automation/ghcr_attestation_test_support.py": ("test_preview_release", "test_release_distribution"),
+    "scripts/automation/publish_shard_weights_pr.py": (
+        "test_publish_shard_weights_pr",
+        "test_windows_shard_weights",
+    ),
     "scripts/automation/release_workflow_test_support.py": ("test_preview_release", "test_release_distribution"),
     "scripts/automation/review_check.py": ("test_preflight",),
     "scripts/automation/run_tests_batching.py": ("test_ci_scope_automation_runner", "test_run_tests"),
