@@ -726,86 +726,10 @@ fn crc32c(bytes: &[u8]) -> u32 {
     !crc
 }
 
-/// Copies a directory tree.
-pub fn copy_dir(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), &target).unwrap();
-        }
-    }
-}
+mod copy;
 
-/// Copies a directory tree, hardlinking immutable object files inside
-/// `.ord/objects` and `.git/objects` (falling back to `fs::copy` if hardlinking
-/// fails, e.g. across filesystems or link-count limits) while copying all other
-/// files normally.
-pub fn copy_dir_linking_objects(from: &Path, to: &Path) {
-    let parent_is_repo_meta = from
-        .file_name()
-        .is_some_and(|name| name == ".ord" || name == ".git");
-    let link_files = from.file_name().is_some_and(|name| name == "objects")
-        && from
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == ".ord" || name == ".git");
-    copy_dir_linking_objects_inner(from, to, parent_is_repo_meta, link_files);
-}
-
-fn copy_dir_linking_objects_inner(
-    from: &Path,
-    to: &Path,
-    parent_is_repo_meta: bool,
-    link_files: bool,
-) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        let src = entry.path();
-        let target = to.join(&name);
-        if entry.file_type().unwrap().is_dir() {
-            let next_link = link_files || (parent_is_repo_meta && name == "objects");
-            let next_meta = !next_link && (name == ".ord" || name == ".git");
-            copy_dir_linking_objects_inner(&src, &target, next_meta, next_link);
-        } else if link_files {
-            if fs::hard_link(&src, &target).is_err() {
-                fs::copy(&src, &target).unwrap();
-            }
-        } else {
-            fs::copy(&src, &target).unwrap();
-            make_writable(&target);
-        }
-    }
-}
-
-fn make_writable(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = fs::metadata(path) {
-            let mode = meta.permissions().mode();
-            if mode & 0o200 == 0 {
-                let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o200));
-            }
-        }
-    }
-    #[cfg(windows)]
-    {
-        if let Ok(meta) = fs::metadata(path) {
-            let mut perms = meta.permissions();
-            if perms.readonly() {
-                #[allow(clippy::permissions_set_readonly_false)]
-                perms.set_readonly(false);
-                let _ = fs::set_permissions(path, perms);
-            }
-        }
-    }
-}
+pub(crate) use self::copy::copy_dir_linking_objects_writable;
+pub use self::copy::{copy_dir, copy_dir_linking_objects};
 
 pub use crate::fixture_built::{Built, By};
 pub use crate::fixture_snapshot::{
