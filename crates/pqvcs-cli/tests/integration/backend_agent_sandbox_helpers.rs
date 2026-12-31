@@ -51,6 +51,7 @@ pub(crate) fn watch_agent_command(ord: &OrdHarness) -> Command {
     ])
 }
 
+#[cfg(unix)]
 pub(crate) fn remote_push_cmd(ord: &OrdHarness, remote_dir: &Path, ord_bin: &Path) -> Command {
     let mut cmd = ord.command([
         "agent",

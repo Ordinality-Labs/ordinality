@@ -1237,19 +1237,19 @@ fn scoped_agent_command(
     deny_paths: &[&str],
 ) -> Command {
     let helper = std::env::current_exe().unwrap();
-    let mut args: Vec<OsString> = ["agent", "--name", "scoped", "--hours", "1"]
+    let mut args: Vec<OsString> = ["agent", "--name=scoped", "--hours=1"]
         .into_iter()
         .map(OsString::from)
         .collect();
     for s in scopes {
-        args.push(OsString::from("--scope"));
-        args.push(OsString::from(s));
+        args.push(OsString::from(format!("--scope={s}")));
     }
     for d in deny_paths {
         args.push(OsString::from("--deny-path"));
         args.push(OsString::from(d));
     }
-    crate::backend_agent_sandbox_helpers::push_child_sandbox_args(&mut args, ord.dir(), None);
+    let sb = (!deny_paths.is_empty()).then_some("off");
+    crate::backend_agent_sandbox_helpers::push_child_sandbox_args(&mut args, ord.dir(), sb);
     args.push(OsString::from("--"));
     args.push(helper.into_os_string());
     for arg in [

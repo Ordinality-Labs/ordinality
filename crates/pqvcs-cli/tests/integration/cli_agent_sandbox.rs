@@ -1,24 +1,33 @@
 //! End-to-end integration tests for native OS sandboxing in `ord agent`.
 
 use std::fs;
+#[cfg(unix)]
 use std::path::Path;
 
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
-fn init_repo(name: &str) -> OrdHarness {
-    let ord = OrdHarness::new(name);
-    let init = ord.run(["init"]);
+fn init_repo_with(ord: OrdHarness) -> OrdHarness {
+    let init = ord.run_in_process(["init"]);
     assert!(init.status.success(), "ord init failed: {}", stderr(&init));
     fs::write(ord.work().join("README.md"), b"hello\n").unwrap();
-    let save = ord.run(["save", "-m", "initial"]);
+    let save = ord.run_in_process(["save", "-m", "initial"]);
     assert!(save.status.success(), "ord save failed: {}", stderr(&save));
     ord
+}
+
+fn init_repo(name: &str) -> OrdHarness {
+    init_repo_with(OrdHarness::shared(name))
+}
+
+#[cfg(unix)]
+fn init_isolated_repo(name: &str) -> OrdHarness {
+    init_repo_with(OrdHarness::new(name))
 }
 
 #[cfg(unix)]
 #[test]
 fn sandbox_blocks_device_key_store_reads_and_outside_workspace_writes() {
-    let ord = init_repo("agent-sandbox-fs");
+    let ord = init_isolated_repo("agent-sandbox-fs");
 
     // Place a sentinel file inside the verified device key store directory.
     let key_sentinel = ord.key_dir().join("sentinel-secret.txt");
@@ -91,7 +100,7 @@ fn sandbox_blocks_concrete_deny_path_reads_and_writes_before_launch() {
         b"SUPER_SECRET_API_KEY\n",
     )
     .unwrap();
-    let save = ord.run(["save", "-m", "add secret fixture"]);
+    let save = ord.run_in_process(["save", "-m", "add secret fixture"]);
     assert!(save.status.success(), "{}", stderr(&save));
 
     // Subtree deny glob `secrets/**` resolves to concrete dir `secrets` and
@@ -199,33 +208,50 @@ printf "HAS_ACT=%s\n" "${ORD_AGENT_ON_SCOPE_VIOLATION:+yes}"
     assert!(!tree_contains(&runs_dir, b"ghp_top_secret_token"));
     assert!(!tree_contains(&runs_dir, b"pqvcs-sk-v1:"));
 
-    let list_json = ord.run(["agent", "list", "--json"]);
+    let list_json = ord.run_in_process(["agent", "list", "--json"]);
     assert!(list_json.status.success(), "{}", stderr(&list_json));
     let list_text = stdout(&list_json);
     assert!(!list_text.contains("aws-top-secret-value"));
     assert!(!list_text.contains("ghp_top_secret_token"));
     assert!(!list_text.contains("pqvcs-sk-v1:"));
 
-    // Verify default `--network off` blocks outbound TCP connections.
-    if std::process::Command::new("python3")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-    {
-        let net_check = ord.run([
+    // Verify default `--network off` blocks outbound TCP connections using a native Rust probe.
+    let helper = std::env::current_exe().unwrap();
+    let net_check = ord
+        .command([
             "agent",
+            "--allow-env",
+            "ORD_SANDBOX_NET_PROBE",
             "--",
-            "python3",
-            "-c",
-            "import socket, sys\ns = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\ns.settimeout(1.0)\ntry:\n    s.connect(('1.1.1.1', 80))\n    sys.exit(0)\nexcept OSError:\n    sys.exit(42)\n",
-        ]);
-        assert_eq!(
-            net_check.status.code(),
-            Some(42),
-            "expected outbound TCP connect to fail under --network off; stdout={} stderr={}",
-            stdout(&net_check),
-            stderr(&net_check),
-        );
+            helper.to_str().unwrap(),
+            "cli_agent_sandbox::sandbox_net_probe_child_helper",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("ORD_SANDBOX_NET_PROBE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        net_check.status.code(),
+        Some(42),
+        "expected outbound TCP connect to fail under --network off; stdout={} stderr={}",
+        stdout(&net_check),
+        stderr(&net_check),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore]
+fn sandbox_net_probe_child_helper() {
+    if std::env::var_os("ORD_SANDBOX_NET_PROBE").is_none() {
+        return;
+    }
+    let addr = std::net::SocketAddr::from(([1, 1, 1, 1], 80));
+    match std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(1)) {
+        Ok(_) => std::process::exit(0),
+        Err(_) => std::process::exit(42),
     }
 }
 
@@ -251,7 +277,7 @@ fn sandbox_fails_closed_when_unavailable_and_supports_sandbox_off_opt_out() {
     );
 
     // No run should have been recorded on fail-closed refusal.
-    let list_after_fail = ord.run(["agent", "list", "--json"]);
+    let list_after_fail = ord.run_in_process(["agent", "list", "--json"]);
     assert!(list_after_fail.status.success());
     assert!(
         stdout(&list_after_fail).contains("\"runs\":[]"),
@@ -294,7 +320,7 @@ fn sandbox_policy_show_and_list_report_mode_backend_network_and_sources() {
         ("agent.profile.ci.sandbox", "workspace"),
         ("agent.profile.ci.network", "off"),
     ] {
-        let set = ord.run(["config", "set", "--local", k, v]);
+        let set = ord.run_in_process(["config", "set", "--local", k, v]);
         assert!(
             set.status.success(),
             "config set {k}={v} failed: {}",
@@ -302,7 +328,7 @@ fn sandbox_policy_show_and_list_report_mode_backend_network_and_sources() {
         );
     }
 
-    let policy_text = ord.run(["agent", "policy"]);
+    let policy_text = ord.run_in_process(["agent", "policy"]);
     assert!(policy_text.status.success(), "{}", stderr(&policy_text));
     let pt = stdout(&policy_text);
     assert!(pt.contains("sandbox:"), "{pt}");
@@ -313,7 +339,7 @@ fn sandbox_policy_show_and_list_report_mode_backend_network_and_sources() {
     assert!(pt.contains("api.github.com:443"), "{pt}");
     assert!(pt.contains("RUST_LOG"), "{pt}");
 
-    let policy_json = ord.run(["agent", "policy", "--profile", "ci", "--json"]);
+    let policy_json = ord.run_in_process(["agent", "policy", "--profile", "ci", "--json"]);
     assert!(policy_json.status.success(), "{}", stderr(&policy_json));
     let pj = stdout(&policy_json);
     assert!(pj.contains("\"sandbox\":\"workspace\""), "{pj}");
@@ -360,13 +386,13 @@ fn sandbox_policy_show_and_list_report_mode_backend_network_and_sources() {
         ]);
         assert!(r2.status.success(), "{}", stderr(&r2));
 
-        let list_text = ord.run(["agent", "list"]);
+        let list_text = ord.run_in_process(["agent", "list"]);
         assert!(list_text.status.success(), "{}", stderr(&list_text));
         let lt = stdout(&list_text);
         assert!(lt.contains("[sandbox:workspace]"), "{lt}");
         assert!(lt.contains("[sandbox:off]"), "{lt}");
 
-        let list_json = ord.run(["agent", "list", "--json"]);
+        let list_json = ord.run_in_process(["agent", "list", "--json"]);
         assert!(list_json.status.success(), "{}", stderr(&list_json));
         let lj = stdout(&list_json);
         assert!(lj.contains("\"sandbox\":\"workspace\""), "{lj}");
@@ -381,13 +407,13 @@ fn sandbox_policy_show_and_list_report_mode_backend_network_and_sources() {
             .nth(1)
             .and_then(|line| line.split_whitespace().next())
             .expect("expected run row in agent list");
-        let show_text = ord.run(["agent", "show", newest_prefix]);
+        let show_text = ord.run_in_process(["agent", "show", newest_prefix]);
         assert!(show_text.status.success(), "{}", stderr(&show_text));
         let st = stdout(&show_text);
         assert!(st.contains("sandbox:"), "{st}");
         assert!(st.contains("network:"), "{st}");
 
-        let show_json = ord.run(["agent", "show", newest_prefix, "--json"]);
+        let show_json = ord.run_in_process(["agent", "show", newest_prefix, "--json"]);
         assert!(show_json.status.success(), "{}", stderr(&show_json));
         let sj = stdout(&show_json);
         assert!(sj.contains("\"sandbox\":\"off\""), "{sj}");
@@ -396,6 +422,7 @@ fn sandbox_policy_show_and_list_report_mode_backend_network_and_sources() {
     }
 }
 
+#[cfg(unix)]
 fn tree_contains(path: &Path, needle: &[u8]) -> bool {
     let Ok(entries) = fs::read_dir(path) else {
         return false;

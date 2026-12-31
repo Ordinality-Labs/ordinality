@@ -70,6 +70,12 @@ fn scoped_agent_command(
     for scope in scopes {
         cmd.args(["--scope", scope]);
     }
+    if !deny_paths.is_empty() {
+        // Tests with `--deny-path` deliberately write to denied paths to verify
+        // post-hoc `ord agent` scope refusal (git branch import / CLI pre-snapshot),
+        // which macOS Seatbelt would otherwise block with EPERM before `ord agent` checks.
+        cmd.args(["--sandbox", "off"]);
+    }
     for deny in deny_paths {
         cmd.args(["--deny-path", deny]);
     }

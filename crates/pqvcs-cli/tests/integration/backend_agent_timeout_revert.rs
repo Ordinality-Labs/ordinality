@@ -576,6 +576,8 @@ fn agent_nested_save_scope_violation_reverts_and_emits_revert_notice_without_kep
         &[
             "--name",
             "coder",
+            "--sandbox",
+            "off",
             "--scope",
             "src/**",
             "--deny-path",
@@ -639,6 +641,8 @@ fn agent_nested_save_scope_violation_keep_preserves_file_and_prints_restore_hint
         &[
             "--name",
             "coder",
+            "--sandbox",
+            "off",
             "--scope",
             "src/**",
             "--deny-path",

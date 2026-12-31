@@ -39,8 +39,8 @@
         "path": "Cargo.toml",
         "role": "shared-manifest",
         "required": true,
-        "bytes": 17393,
-        "sha384": "sha384:7ea3c95a328b64fd0b588d56f931689031f7d3e383da60a06c89305975112d57f94b891824c7aee6e2ad2e45a5c1556e",
+        "bytes": 17448,
+        "sha384": "sha384:2986d6b5a0039624fd7b459312b50c6c66dd37d1d581e057250160e27a3ed3c1ee8f2a8c496ff43264130df3c9f517d4",
         "notes": "workspace dependency pins, feature requests and workspace membership"
       },
       {
@@ -66,8 +66,8 @@
         "path": "supply-chain/approved-graph.toml",
         "role": "approved-graph",
         "required": true,
-        "bytes": 50686,
-        "sha384": "sha384:4011929cb47eadec5b5fcece234b157d2d153e8048d1d8d8a0b52cece221365e1230f4579cf2d19cc1486294740bceaf",
+        "bytes": 50741,
+        "sha384": "sha384:d6184ea9b628649d35fb099835ed000e02acc10d6ca5bdbc54c3737c3a272083b41f1eb78d31ad0583865ef8b43b5e7f",
         "notes": "approved package/version/checksum/license/feature universe"
       },
       {
@@ -676,8 +676,8 @@
       "packageCount": 252,
       "pin": {
         "path": "supply-chain/approved-graph.toml",
-        "bytes": 50686,
-        "sha384": "sha384:4011929cb47eadec5b5fcece234b157d2d153e8048d1d8d8a0b52cece221365e1230f4579cf2d19cc1486294740bceaf"
+        "bytes": 50741,
+        "sha384": "sha384:d6184ea9b628649d35fb099835ed000e02acc10d6ca5bdbc54c3737c3a272083b41f1eb78d31ad0583865ef8b43b5e7f"
       }
     },
     "lockfile": {
@@ -695,8 +695,8 @@
       "path": "Cargo.toml",
       "pin": {
         "path": "Cargo.toml",
-        "bytes": 17393,
-        "sha384": "sha384:7ea3c95a328b64fd0b588d56f931689031f7d3e383da60a06c89305975112d57f94b891824c7aee6e2ad2e45a5c1556e"
+        "bytes": 17448,
+        "sha384": "sha384:2986d6b5a0039624fd7b459312b50c6c66dd37d1d581e057250160e27a3ed3c1ee8f2a8c496ff43264130df3c9f517d4"
       }
     },
     "denyPolicy": {
