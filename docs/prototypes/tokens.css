@@ -126,6 +126,7 @@
   --text-display: clamp(2.5rem, 4.5vw, 3.75rem);
   --text-display-alt: clamp(2.75rem, 5vw, 3.75rem);
   --text-display-mobile: clamp(2rem, 8vw, 2.75rem);
+  --text-heading-xl: clamp(1.75rem, 2.8vw, 2.375rem);
   --text-heading-lg: clamp(1.5rem, 2.2vw, 2.125rem);
   --text-heading: clamp(1.5rem, 2.2vw, 2rem);
   --text-heading-md: clamp(1.375rem, 2vw, 1.875rem);
