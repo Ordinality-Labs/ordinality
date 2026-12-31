@@ -2,18 +2,36 @@ local cli = require("ordinality.cli")
 
 local M = {}
 
+---@param lines string[]|nil
+---@return string[]
+local function normalize_lines(lines)
+  local normalized = {}
+  for _, line in ipairs(lines or {}) do
+    local text = tostring(line):gsub("\r\n", "\n")
+    if text:find("\n", 1, true) then
+      for _, part in ipairs(vim.split(text, "\n", { plain = true })) do
+        table.insert(normalized, part)
+      end
+    else
+      table.insert(normalized, text)
+    end
+  end
+  return normalized
+end
+
 ---@param title string
 ---@param lines string[]
 ---@param opts { filetype?: string, floating?: boolean }|nil
 ---@return integer bufnr, integer winid
 function M.open_scratch_window(title, lines, opts)
   opts = opts or {}
+  local safe_lines = normalize_lines(lines)
   local bufnr = vim.api.nvim_create_buf(false, true)
   vim.bo[bufnr].buftype = "nofile"
   vim.bo[bufnr].bufhidden = "wipe"
   vim.bo[bufnr].swapfile = false
   vim.bo[bufnr].filetype = opts.filetype or "ordinality"
-  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, safe_lines)
   vim.bo[bufnr].modifiable = false
 
   local winid
@@ -21,7 +39,7 @@ function M.open_scratch_window(title, lines, opts)
     local columns = vim.o.columns
     local total_lines = vim.o.lines
     local width = math.max(40, math.floor(columns * 0.78))
-    local height = math.max(10, math.min(#lines + 2, math.floor(total_lines * 0.72)))
+    local height = math.max(10, math.min(#safe_lines + 2, math.floor(total_lines * 0.72)))
     local row = math.max(1, math.floor((total_lines - height) / 2))
     local col = math.max(1, math.floor((columns - width) / 2))
     winid = vim.api.nvim_open_win(bufnr, true, {
@@ -51,25 +69,47 @@ function M.open_scratch_window(title, lines, opts)
 end
 
 --- Open a side-by-side diff between `from_rev` (or empty) and `to_rev` (or working copy) for `rel_path`.
+--- Supports distinct `opts.from_path` / `opts.to_path` for renames and skips missing sides for added/deleted files.
 ---@param repo_root string
 ---@param rel_path string
 ---@param from_rev string|nil
 ---@param to_rev string|nil
----@param opts { env?: table }|nil
----@return integer left_buf, integer right_buf
+---@param opts { env?: table, from_path?: string, to_path?: string, status?: string, kind?: string }|nil
+---@return integer|nil left_buf, integer|nil right_buf, string|nil err
 function M.open_file_diff(repo_root, rel_path, from_rev, to_rev, opts)
+  opts = opts or {}
+  local status = opts.status or opts.kind
+  local from_path = (type(opts.from_path) == "string" and opts.from_path ~= "" and opts.from_path) or rel_path
+  local to_path = (type(opts.to_path) == "string" and opts.to_path ~= "" and opts.to_path) or rel_path
+  local skip_left = status == "added"
+  local skip_right = status == "deleted"
+
   local left_lines = {}
-  if from_rev and from_rev ~= "" then
-    left_lines = cli.file_show(rel_path, from_rev, { repo_root = repo_root, env = opts and opts.env })
+  if not skip_left and from_rev and from_rev ~= "" and from_path and from_path ~= "" then
+    local lines, err = cli.file_show(from_path, from_rev, { repo_root = repo_root, env = opts.env })
+    if err then
+      vim.notify(err, vim.log.levels.ERROR)
+      return nil, nil, err
+    end
+    left_lines = lines or {}
   end
 
   local right_lines = {}
-  if to_rev and to_rev ~= "" then
-    right_lines = cli.file_show(rel_path, to_rev, { repo_root = repo_root, env = opts and opts.env })
-  else
-    local abs_path = repo_root .. "/" .. rel_path
-    if vim.fn.filereadable(abs_path) == 1 then
-      right_lines = vim.fn.readfile(abs_path)
+  if not skip_right then
+    if to_rev and to_rev ~= "" then
+      if to_path and to_path ~= "" then
+        local lines, err = cli.file_show(to_path, to_rev, { repo_root = repo_root, env = opts.env })
+        if err then
+          vim.notify(err, vim.log.levels.ERROR)
+          return nil, nil, err
+        end
+        right_lines = lines or {}
+      end
+    elseif to_path and to_path ~= "" then
+      local abs_path = repo_root .. "/" .. to_path
+      if vim.fn.filereadable(abs_path) == 1 then
+        right_lines = vim.fn.readfile(abs_path)
+      end
     end
   end
 
@@ -80,20 +120,22 @@ function M.open_file_diff(repo_root, rel_path, from_rev, to_rev, opts)
   vim.bo[left_buf].swapfile = false
   vim.api.nvim_buf_set_lines(left_buf, 0, -1, false, left_lines)
   vim.bo[left_buf].modifiable = false
-  pcall(vim.api.nvim_buf_set_name, left_buf, string.format("ord://%s/%s", from_rev or "empty", rel_path))
+  local left_label = (not skip_left and from_rev and from_rev ~= "" and from_rev) or "empty"
+  pcall(vim.api.nvim_buf_set_name, left_buf, string.format("ord://%s/%s", left_label, from_path or rel_path))
   vim.cmd("diffthis")
 
-  vim.cmd("vnew")
+  vim.cmd("rightbelow vnew")
   local right_buf = vim.api.nvim_get_current_buf()
   vim.bo[right_buf].buftype = "nofile"
   vim.bo[right_buf].bufhidden = "wipe"
   vim.bo[right_buf].swapfile = false
   vim.api.nvim_buf_set_lines(right_buf, 0, -1, false, right_lines)
   vim.bo[right_buf].modifiable = false
-  pcall(vim.api.nvim_buf_set_name, right_buf, string.format("ord://%s/%s", to_rev or "working-copy", rel_path))
+  local right_label = skip_right and "empty" or (to_rev and to_rev ~= "" and to_rev) or "working-copy"
+  pcall(vim.api.nvim_buf_set_name, right_buf, string.format("ord://%s/%s", right_label, to_path or rel_path))
   vim.cmd("diffthis")
 
-  return left_buf, right_buf
+  return left_buf, right_buf, nil
 end
 
 --- Render working copy status in a floating window.
@@ -150,7 +192,8 @@ function M.open_status(opts)
     local row = vim.api.nvim_win_get_cursor(winid)[1]
     local entry = line_to_change[row]
     if entry then
-      M.open_file_diff(repo_root, entry.path, "@-", nil, opts)
+      local diff_opts = vim.tbl_extend("force", opts or {}, { status = entry.kind })
+      M.open_file_diff(repo_root, entry.path, "@-", nil, diff_opts)
     end
   end, { buffer = bufnr, silent = true, desc = "Open diff for changed file" })
 
@@ -174,6 +217,7 @@ function M.open_file_history(file_path, opts)
   local data, err = cli.log({
     paths = { rel_path },
     follow = true,
+    name_status = true,
     limit = (opts and opts.limit) or 50,
   }, { repo_root = repo_root, env = opts and opts.env })
   if err or not data then
@@ -189,6 +233,7 @@ function M.open_file_history(file_path, opts)
   if #revisions == 0 then
     table.insert(lines, "  (no revisions found for this file)")
   else
+    local current_path = rel_path
     for _, rev in ipairs(revisions) do
       local marker = rev.working_copy and "@" or (rev.has_conflict and "x" or "o")
       local first_line = vim.split(rev.description or "", "\n", { plain = true })[1]
@@ -196,6 +241,31 @@ function M.open_file_history(file_path, opts)
         first_line = "(no description)"
       end
       local date_str = (type(rev.timestamp) == "string" and rev.timestamp:sub(1, 10)) or ""
+      local file_entry = (type(rev.files) == "table" and rev.files[1]) or nil
+      local status = (file_entry and type(file_entry.status) == "string" and file_entry.status ~= "")
+          and file_entry.status
+        or nil
+      local entry_path = (file_entry and type(file_entry.path) == "string" and file_entry.path ~= "")
+          and file_entry.path
+        or nil
+      local entry_old_path = (file_entry and type(file_entry.old_path) == "string" and file_entry.old_path ~= "")
+          and file_entry.old_path
+        or nil
+
+      local to_path = entry_path or current_path
+      local from_path = entry_old_path or to_path
+      if status == "added" then
+        from_path = nil
+      elseif status == "deleted" then
+        to_path = nil
+      end
+
+      if entry_old_path then
+        current_path = entry_old_path
+      elseif entry_path then
+        current_path = entry_path
+      end
+
       table.insert(
         lines,
         string.format(
@@ -207,7 +277,12 @@ function M.open_file_history(file_path, opts)
           first_line
         )
       )
-      line_to_rev[#lines] = rev
+      line_to_rev[#lines] = {
+        rev = rev,
+        from_path = from_path,
+        to_path = to_path,
+        status = status,
+      }
     end
   end
   table.insert(lines, "")
@@ -216,10 +291,15 @@ function M.open_file_history(file_path, opts)
   local bufnr, winid = M.open_scratch_window("Ordinality File History", lines, { filetype = "ordinality-history" })
   vim.keymap.set("n", "<CR>", function()
     local row = vim.api.nvim_win_get_cursor(winid)[1]
-    local rev = line_to_rev[row]
-    if rev then
-      local parent_rev = (rev.parents and rev.parents[1]) or nil
-      M.open_file_diff(repo_root, rel_path, parent_rev, rev.revision, opts)
+    local entry = line_to_rev[row]
+    if entry then
+      local parent_rev = (entry.rev.parents and entry.rev.parents[1]) or nil
+      local diff_opts = vim.tbl_extend("force", opts or {}, {
+        from_path = entry.from_path,
+        to_path = entry.to_path,
+        status = entry.status,
+      })
+      M.open_file_diff(repo_root, entry.to_path or entry.from_path or rel_path, parent_rev, entry.rev.revision, diff_opts)
     end
   end, { buffer = bufnr, silent = true, desc = "Open revision diff for file" })
 
@@ -290,11 +370,17 @@ function M.open_log(opts)
       vim.notify(show_err or "Failed to show revision", vim.log.levels.ERROR)
       return
     end
+    local description = rev.description
+    if type(description) ~= "string" or description == "" then
+      description = "(no description)"
+    end
     local detail_lines = {
       string.format("Revision %s (Change %s)", cli.short_id(rev.revision, 12), cli.short_id(rev.change_id, 12)),
-      rev.description or "(no description)",
-      string.rep("─", 56),
     }
+    for _, dline in ipairs(vim.split(description, "\n", { plain = true })) do
+      table.insert(detail_lines, dline)
+    end
+    table.insert(detail_lines, string.rep("─", 56))
     for _, f in ipairs(shown.files or {}) do
       table.insert(detail_lines, string.format("  %-9s %s", f.change or "modified", f.path))
     end

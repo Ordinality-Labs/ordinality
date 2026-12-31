@@ -388,6 +388,23 @@ function M.switch(target, switch_opts, opts)
   return nil, nil
 end
 
+---@param on_select fun(rev: table)|nil
+---@param opts { repo_root?: string, limit?: integer, prompt?: string, env?: table }|nil
+---@return boolean, string|nil
+function M.pick_revision(on_select, opts)
+  local callback = on_select or function(rev)
+    if rev and rev.revision then
+      M.switch(rev.revision, { detach = true }, opts)
+    end
+  end
+  local ok, err = pickers.pick_revision(callback, opts)
+  if not ok and err then
+    vim.notify(err, vim.log.levels.ERROR)
+    return false, err
+  end
+  return ok, err
+end
+
 ---@param undo_opts table|nil
 ---@param opts table|nil
 function M.undo(undo_opts, opts)

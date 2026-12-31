@@ -59,7 +59,7 @@ vim.api.nvim_create_user_command("OrdUndo", function(opts)
 end, { nargs = "?", desc = "Preview and undo the last Ordinality operation (ord undo)" })
 
 vim.api.nvim_create_user_command("OrdPick", function()
-  ord().pickers.pick_revision(function(rev)
+  ord().pick_revision(function(rev)
     if rev and rev.revision then
       ord().switch(rev.revision, { detach = true })
     end

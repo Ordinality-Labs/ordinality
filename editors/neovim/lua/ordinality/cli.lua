@@ -171,12 +171,12 @@ end
 ---@param rel_path string
 ---@param revision string
 ---@param opts { repo_root?: string, env?: table }|nil
----@return string[], string|nil
+---@return string[]|nil, string|nil
 function M.file_show(rel_path, revision, opts)
   opts = opts or {}
   local repo_root = opts.repo_root or M.find_repo_root()
   if not repo_root then
-    return {}, "Not inside an Ordinality (.ord) repository."
+    return nil, "Not inside an Ordinality (.ord) repository."
   end
   local cmd = {
     config.values.executable or "ord",
@@ -192,9 +192,18 @@ function M.file_show(rel_path, revision, opts)
     "--",
     rel_path,
   }
-  local res = vim.system(cmd, { text = true, env = opts.env }):wait()
+  local ok, res = pcall(function()
+    return vim.system(cmd, { text = true, env = opts.env }):wait()
+  end)
+  if not ok or type(res) ~= "table" then
+    return nil, "ord execution failed: " .. tostring(res)
+  end
   if res.code ~= 0 then
-    return {}, nil
+    local detail = vim.trim((res.stderr and res.stderr ~= "" and res.stderr) or (res.stdout or ""))
+    if detail == "" then
+      detail = string.format("ord file show failed (exit %s)", tostring(res.code))
+    end
+    return nil, detail
   end
   local content = res.stdout or ""
   if content == "" then
@@ -275,7 +284,7 @@ function M.version_async(opts, callback)
   return M.call_json_async({ "version" }, call_opts, callback)
 end
 
----@param query { limit?: integer, all?: boolean, revision?: string, paths?: string[], follow?: boolean, grep?: string, author?: string }|nil
+---@param query { limit?: integer, all?: boolean, revision?: string, paths?: string[], follow?: boolean, name_status?: boolean, grep?: string, author?: string }|nil
 ---@param opts { repo_root?: string, env?: table }|nil
 function M.log(query, opts)
   query = query or {}
@@ -304,6 +313,9 @@ function M.log(query, opts)
   if query.author and query.author ~= "" then
     table.insert(args, "--author")
     table.insert(args, query.author)
+  end
+  if query.name_status then
+    table.insert(args, "--name-status")
   end
   local paths = query.paths or {}
   if query.follow and #paths == 1 then
