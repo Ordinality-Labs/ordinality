@@ -732,9 +732,9 @@ if (!tryPage.text.includes('"schema": "ordinality.cli.v1"')) errors.push('GET /t
 const siteJsPath = resolveFingerprinted('/assets/site.js');
 const siteJs = await check(siteJsPath || '/assets/site.js', 'GET');
 if (siteJs.status !== 200 || siteJs.cc !== IMMUTABLE_CC) errors.push(`GET ${siteJsPath}: expected 200 immutable, got ${siteJs.status} cc=${siteJs.cc}`);
-if (siteJs.text.includes('__CLI_FIXTURES__')) errors.push(`GET ${siteJsPath}: unexpanded __CLI_FIXTURES__ placeholder`);
+if (siteJs.text.includes('__TRY_CLI_FIXTURES__')) errors.push(`GET ${siteJsPath}: unexpanded __TRY_CLI_FIXTURES__ placeholder`);
 if (siteJs.text.includes('schema_version')) errors.push(`GET ${siteJsPath}: contains legacy schema_version`);
-if (!siteJs.text.includes('"ordinality.cli.v1"')) errors.push(`GET ${siteJsPath}: missing injected cli-fixtures.json payload`);
+if (!siteJs.text.includes('"ordinality.cli.v1"')) errors.push(`GET ${siteJsPath}: missing injected try-fixtures.generated.json payload`);
 
 const method405 = await check('/', 'POST');
 if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);

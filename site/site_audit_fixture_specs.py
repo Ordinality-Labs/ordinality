@@ -373,11 +373,11 @@ def audit_fixture_fields_and_refusal_codes(
         for key in fx_json["data"]:
             if key not in allowed_fields:
                 errors.append(
-                    f"site/cli-fixtures.json: fixture '{cmd}' data key {key!r} "
+                    f"site/try-fixtures.generated.json: fixture '{cmd}' data key {key!r} "
                     "not emitted by Rust CLI --json handler"
                 )
 
-    if valid_refusal_codes:
+    if valid_refusal_codes and site_js_path.is_file():
         allowed_codes = valid_refusal_codes | {"OK"}
         site_js_text = site_js_path.read_text(encoding="utf-8")
         for match in _SITE_JS_PROOF_CODE_RE.finditer(site_js_text):

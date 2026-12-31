@@ -95,11 +95,10 @@ const cspHashes = {
     ? { scriptHash: `'sha256-${createHash('sha256').update(inlineScriptMatch[1]).digest('base64')}'` }
     : {})
 };
-const cliFixturesRaw = read('cli-fixtures.json');
-const cliFixtures = JSON.parse(cliFixturesRaw);
-const initFixture = cliFixtures.init;
-if (!initFixture || typeof initFixture !== 'object') {
-  throw new Error('site/cli-fixtures.json must define an "init" fixture');
+const tryFixtures = JSON.parse(read('try-fixtures.generated.json'));
+const initFixture = tryFixtures.init;
+if (!initFixture || !initFixture.json) {
+  throw new Error('site/try-fixtures.generated.json is missing the required init JSON fixture.');
 }
 function expandDocsLinks(html) {
   if (docsIsRepoBlob) {
@@ -117,10 +116,14 @@ function expandDocsLinks(html) {
     return `${docs}/${relPath}`;
   }).replaceAll('{{docs}}', docs);
 }
-const escapeHtmlText = text =>
-  String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-const tryInitOk = initFixture.json?.ok ? 'ok: true' : 'ok: false';
-const tryInitJson = JSON.stringify(initFixture.json, null, 2);
+const escapeHtmlText = value => String(value)
+  .replaceAll('&', '&amp;')
+  .replaceAll('<', '&lt;')
+  .replaceAll('>', '&gt;');
+const tryInitStatusHtml = escapeHtmlText(initFixture.status);
+const tryInitDiffHtml = escapeHtmlText(initFixture.diff);
+const tryInitJsonPillHtml = escapeHtmlText(initFixture.json_pill || 'ok: true');
+const tryInitJsonHtml = escapeHtmlText(JSON.stringify(initFixture.json, null, 2));
 const manifest = {};
 const publicFiles = new Map();
 const assetUrls = new Map();
@@ -505,12 +508,12 @@ function addStaticBinary(path, type, content, urlMap) {
 addStaticText('/assets/tokens.css', 'text/css', tokensCss, assetUrls);
 addStaticText('/assets/control-states.css', 'text/css', controlStatesCss, assetUrls);
 addStaticText('/assets/site.css', 'text/css', siteCss, assetUrls);
-const siteJsSource = `${read('site.js')}\n${read('site-try-sandbox.js')}\n${read('site-pages.js')}`;
-const fixturePlaceholder = '/*__CLI_FIXTURES__*/ {}';
-if (!siteJsSource.includes(fixturePlaceholder)) {
-  throw new Error('site/site.js missing /*__CLI_FIXTURES__*/ {} placeholder');
+const siteJsSource = `${read('site.js')}\n${read('site-pages.js')}`;
+const fixturesMarker = '/*__TRY_CLI_FIXTURES__*/ {}';
+if (!siteJsSource.includes(fixturesMarker)) {
+  throw new Error('site/site.js is missing the /*__TRY_CLI_FIXTURES__*/ {} placeholder.');
 }
-const siteJsBundled = siteJsSource.replace(fixturePlaceholder, JSON.stringify(cliFixtures));
+const siteJsBundled = siteJsSource.replace(fixturesMarker, () => JSON.stringify(tryFixtures));
 addStaticText('/assets/site.js', 'text/javascript', minifyJs(siteJsBundled, 'site.js'), assetUrls);
 addStaticText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
 addStaticBinary('/assets/ordinality-logo.png', 'image/png', readFileSync(file('ordinality-logo.png')), assetUrls);
@@ -585,10 +588,10 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', 
     .replaceAll('{{walkthrough}}', walkthrough);
   if (id === 'try') {
     mainHtml = mainHtml
-      .replaceAll('{{try_init_status}}', escapeHtmlText(initFixture.status))
-      .replaceAll('{{try_init_diff}}', escapeHtmlText(initFixture.diff))
-      .replaceAll('{{try_init_ok}}', escapeHtmlText(tryInitOk))
-      .replaceAll('{{try_init_json}}', escapeHtmlText(tryInitJson));
+      .replaceAll('{{try_init_status}}', () => tryInitStatusHtml)
+      .replaceAll('{{try_init_diff}}', () => tryInitDiffHtml)
+      .replaceAll('{{try_init_json_pill}}', () => tryInitJsonPillHtml)
+      .replaceAll('{{try_init_json}}', () => tryInitJsonHtml);
   }
   const jsonld = buildRouteJsonLd(path, title, description, mainHtml);
   const scripts = interactive ? '\n  <script defer src="/assets/site.js"></script>' : '';
@@ -744,10 +747,10 @@ writeStandalonePrototypes({
   docs,
   siteCssInlined,
   siteJsBundled,
-  initFixture,
-  tryInitOk,
-  tryInitJson,
+  tryInitStatusHtml,
+  tryInitDiffHtml,
+  tryInitJsonPillHtml,
+  tryInitJsonHtml,
   escapeHtmlAttr,
-  escapeHtmlText,
   expandDocsLinks
 });

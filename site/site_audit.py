@@ -24,16 +24,16 @@ Checks:
   7. Tablist ARIA: verifies every role="tablist" has role="tab" elements whose
      aria-controls IDs target role="tabpanel" elements with valid
      aria-labelledby references.
-  8. Try CLI sandbox contract: validates site/cli-fixtures.json envelopes
+  8. Try CLI sandbox contract: validates site/try-fixtures.generated.json envelopes
      (`ordinality.cli.v1` with `schema`, `command`, `ok`, `data`/`error`),
      forbids `schema_version` and top-level `result`, verifies site/try.html
      initial output parity, checks `agent` scope consistency, and validates all
      `ord` commands against Rust Clap definitions via `load_ord_cli_schema`.
-  9. CLI sandbox parity: verifies site/try.html and site/cli-fixtures.json match
+  9. CLI sandbox parity: verifies site/try.html and site/try-fixtures.generated.json match
      the Rust CLI ordinality.cli.v1 envelope, supports_json rules, clap flags,
      config keys, version fields, restore defaults, and refs/ord/parked rules.
  10. CLI fixtures & scopes: verifies interactive CLI fixtures and workflow
-     steps in site/cli-fixtures.json, site/site.js, site/try.html, and
+     steps in site/try-fixtures.generated.json, site/site.js, site/try.html, and
      site/workflow.html match real ord CLI flags, defaults, agent scopes,
      proof provenance, and undo confirmation requirements.
  11. Metadata and social card: verifies primary route <title> (<= 60 chars),
@@ -97,12 +97,12 @@ from site_audit_sandbox import (
     _FIXTURE_RUST_FIELD_SPECS,
     _CliSandboxParityParser,
     _TryCommandsParser,
-    _extract_cli_fixtures,
     _extract_js_object,
     _extract_js_string_list,
     _extract_rust_brace_block,
     _extract_scope_globs,
     _glob_matches,
+    _load_try_fixtures,
     _parse_clap_struct_flags,
     audit_cli_fixtures_and_scopes,
     audit_cli_sandbox_parity,
@@ -120,6 +120,7 @@ from site_audit_try import (
     audit_proof_refusal_codes,
     audit_standalone_prototypes,
     audit_try_cli_sandbox,
+    audit_try_fixtures,
     extract_wire_proof_refusal_codes,
 )
 
@@ -719,6 +720,7 @@ def run_audit(
         "docs_links": audit_docs_links(site_dir, summary_md),
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
+        "try_fixtures": audit_try_fixtures(site_dir),
         "cli_contract": audit_cli_contract(site_dir, repo_root),
     }
     if not skip_build:

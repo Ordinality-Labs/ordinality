@@ -558,7 +558,7 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     assert.equal(jsonPill.textContent, 'ok: true');
     assert.ok(jsonPill.classList.contains('is-ok'));
     assert.ok(!outputContainer.classList.contains('is-ready'));
-    assert.match(diffOutput.textContent, /Initialized Git-colocated repository/);
+    assert.match(diffOutput.textContent, /initialized ord repository[\s\S]*git colocation: active/);
     assert.match(jsonOutput.textContent, /"command": "init"/);
     assert.equal(diffCopyBtn.disabled, false, 'Diff output Copy button must be enabled after run');
     assert.equal(jsonCopyBtn.disabled, false, 'JSON output Copy button must be enabled after run');
@@ -591,7 +591,7 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     // Run undo -> reveals undo output while agent remains unrun
     runCmdBtn.click();
     assert.equal(statusPill.textContent, 'dry-run · 1 revert');
-    assert.match(diffOutput.textContent, /Selective undo plan for run 8f2a/);
+    assert.match(diffOutput.textContent, /revert charts\/Sales\.tsx/);
     assert.match(jsonOutput.textContent, /"command": "undo"/);
     assert.equal(diffCopyBtn.disabled, false, 'Diff output Copy button must enable after running undo');
     assert.equal(jsonCopyBtn.disabled, false, 'JSON output Copy button must enable after running undo');
@@ -636,10 +636,10 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     assert.ok(agentBtn, 'Missing command button for agent');
     agentBtn.click();
     runCmdBtn.click();
-    assert.match(statusPill.textContent, /^run [0-9a-f]{4} · \d+ modified$/);
-    assert.equal(jsonPill.textContent, 'no --json', 'agent must display no --json pill');
+    assert.equal(statusPill.textContent, 'run 8f2a · scoped');
+    assert.equal(jsonPill.textContent, '--json unsupported', 'agent must display --json unsupported pill');
     assert.ok(!jsonPill.classList.contains('is-ok'), 'agent pill must not have is-ok');
-    assert.match(jsonOutput.textContent, /Plain-text output only/, 'agent must display plain-text notice');
+    assert.match(jsonOutput.textContent, /do not support --json output/, 'agent must display unsupported --json notice');
 
     // Proofs family -> proof-warrant and proof-protect use --output, never --out, and emit plain-text help only
     familyBtns[2].click();
@@ -650,9 +650,9 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
       runCmdBtn.click();
       assert.match(diffOutput.textContent, /--output\s+/, `${cmdName} fixture must print --output`);
       assert.ok(!/--out\s+/.test(diffOutput.textContent), `${cmdName} fixture must not print --out`);
-      assert.equal(jsonPill.textContent, 'no --json', `${cmdName} must display no --json pill`);
-      assert.ok(!jsonPill.classList.contains('is-ok'), `${cmdName} pill must not have is-ok`);
-      assert.match(jsonOutput.textContent, /Plain-text output only/, `${cmdName} must display plain-text notice`);
+      assert.equal(jsonPill.textContent, 'plain text', `${cmdName} (--help) must display plain text pill`);
+      assert.ok(!jsonPill.classList.contains('is-ok'), `${cmdName} (--help) pill must not have is-ok`);
+      assert.match(jsonOutput.textContent, /Plain-text usage output/, `${cmdName} (--help) must display plain-text usage notice`);
     }
     assert.match(byCmd('proof-warrant').dataset.note, /--output/, 'proof-warrant note must reference --output');
 
@@ -662,9 +662,9 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     assert.ok(restoreBtn, 'Missing command button for restore');
     restoreBtn.click();
     runCmdBtn.click();
-    assert.equal(jsonPill.textContent, 'no --json', 'restore must display no --json pill');
-    assert.ok(!jsonPill.classList.contains('is-ok'), 'restore pill must not have is-ok');
-    assert.match(jsonOutput.textContent, /Plain-text output only/, 'restore must display plain-text notice');
+    assert.equal(jsonPill.textContent, 'plain text', 'restore (--help) must display plain text pill');
+    assert.ok(!jsonPill.classList.contains('is-ok'), 'restore (--help) pill must not have is-ok');
+    assert.match(jsonOutput.textContent, /Plain-text usage output/, 'restore (--help) must display plain-text usage notice');
   }
 
   // 3. /try/ clipboard fallback error class & 4-second reset handling
@@ -748,9 +748,9 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
 
     // Run all 3 fixture cards and verify both Text and JSON outputs
     for (const [cmdId, expectedDiff, expectedCmd] of [
-      ['who', /charts\/Sales\.tsx/, /"command": "who"/],
-      ['proof-verify', /Offline verification of change\.ocp/, /"command": "proof verify"/],
-      ['git-mapping', /refs\/heads\/main/, /"command": "git mapping"/]
+      ['who', /Try line chart/, /"command": "who"/],
+      ['proof-verify', /proof accepted/, /"command": "proof verify"/],
+      ['git-mapping', /sha384:/, /"command": "git mapping"/]
     ]) {
       const card = cards.find(c => c.dataset.fixtureCmd === cmdId);
       assert.ok(card, `/docs/ missing fixture card for ${cmdId}`);
