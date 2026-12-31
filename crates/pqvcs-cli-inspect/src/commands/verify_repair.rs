@@ -39,10 +39,11 @@ use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::json;
 use crate::keys::LazySigner;
-use crate::repo::{flush_dir, try_syncfs_dir, LockMode, Repo};
+use crate::repo::{flush_dir, LockMode, Repo};
 use crate::wc::checkout;
 use crate::wc::state::{Entry, WcState};
 use crate::wc::tree::build_tree;
+use pqvcs_cli_core::repo::try_syncfs_dir;
 use pqvcs_cli_runtime::term::ProgressReporter;
 
 mod local_metadata;
