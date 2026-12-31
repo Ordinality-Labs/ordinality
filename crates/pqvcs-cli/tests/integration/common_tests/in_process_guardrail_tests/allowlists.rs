@@ -198,6 +198,10 @@ pub(super) const CORE_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[
         "mutates/corrupts device keystore directory to verify `doctor` checks",
     ),
     (
+        "cli_governance_json.rs",
+        "mutates device keystore during `ord key rotate --json` and tests cross-device `ord key import --json`",
+    ),
+    (
         "cli_init.rs",
         "verifies `ord init` device key creation, strict key generation, and keystore-inside-wc guardrails",
     ),

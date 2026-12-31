@@ -6,7 +6,6 @@ use std::fmt;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::constant_time::verify_slices_are_equal;
 use pqvcs_hosted_net::tls::cert_digest;
@@ -25,6 +24,7 @@ pub(super) use super::iam_helpers::{
 };
 use super::oidc::OidcConfig;
 use super::saml::SamlConfig;
+use crate::license::current_time_ms;
 
 /// Required authorization scope for an appliance HTTPS management route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,13 +237,6 @@ fn verify_operator_mtls(appliance_dir: &Path, leaf_der: &[u8]) -> Result<Option<
 
 pub(super) use super::http_safety::HttpResponse;
 
-pub(super) fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
 /// Parsed incoming HTTPS request context passed to admin and SCIM handlers.
 pub(super) struct HttpRequestContext<'a> {
     pub(super) appliance_dir: &'a Path,
@@ -298,7 +291,7 @@ fn handle_list_repos(appliance_dir: &Path, caller: &AuthenticatedCaller) -> Http
     let _ = append_appliance_governance_event_with_state(
         appliance_dir,
         &state,
-        now_unix_ms(),
+        current_time_ms(),
         &caller.identity,
         "repo-list",
         "host-accepted",
@@ -357,7 +350,7 @@ fn handle_register_repo(
     }
 
     let mut opts = RegisterRepoOptions {
-        now_ms: now_unix_ms(),
+        now_ms: current_time_ms(),
         ..RegisterRepoOptions::default()
     };
 
@@ -498,7 +491,7 @@ fn handle_configure_oidc(
     }
     let issuer = config.issuer.clone();
     let audience = config.audience.clone();
-    match configure_oidc_with_actor(appliance_dir, config, now_unix_ms(), &caller.identity) {
+    match configure_oidc_with_actor(appliance_dir, config, current_time_ms(), &caller.identity) {
         Ok(()) => HttpResponse::json(
             200,
             "OK",
@@ -534,7 +527,7 @@ fn handle_configure_saml(
     };
     let sp_entity_id = config.sp_entity_id.clone();
     let idp_entity_id = config.idp_entity_id.clone();
-    match configure_saml_with_actor(appliance_dir, config, now_unix_ms(), &caller.identity) {
+    match configure_saml_with_actor(appliance_dir, config, current_time_ms(), &caller.identity) {
         Ok(()) => HttpResponse::json(
             200,
             "OK",
@@ -596,7 +589,7 @@ fn handle_revoke_user(
     match revoke_user_credential_with_actor(
         appliance_dir,
         subject,
-        now_unix_ms(),
+        current_time_ms(),
         Some(&caller.identity),
     ) {
         Ok(res) => HttpResponse::json(
@@ -821,7 +814,7 @@ fn handle_query_audit(
 
     let _ = append_appliance_governance_event(
         appliance_dir,
-        now_unix_ms(),
+        current_time_ms(),
         &caller.identity,
         "audit-export",
         "host-accepted",
