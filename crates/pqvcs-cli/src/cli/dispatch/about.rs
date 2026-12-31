@@ -37,7 +37,7 @@ impl TopCommand {
                 "Conservatively fold unambiguous hunks into their originating ancestor revisions"
             }
             Self::Fix => "Format matching files across mutable revisions in one signed operation",
-            Self::Split => "Partition a revision into two sequential revisions by path",
+            Self::Split => "Partition a revision into two sequential revisions by path or hunk",
             Self::Abandon => {
                 "Remove revisions from the active history and reparent their children"
             }

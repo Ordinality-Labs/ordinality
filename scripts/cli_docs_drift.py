@@ -662,27 +662,21 @@ def check_revsets_help_paths(help_rs: Path, root: Path) -> list[str]:
     return errors
 
 
-REVERSE_FLAG_PARITY_COMMANDS: tuple[str, ...] = ("doctor", "merge", "agent", "rebase", "next", "prev", "edit", "push")
+REVERSE_FLAG_PARITY_COMMANDS: tuple[str, ...] = ("doctor", "merge", "agent", "rebase", "next", "prev", "edit", "push", "restore", "squash", "split")
 
 try:
     from scripts.cli_docs_guide_checks import (
-        check_agent_base_default,
-        check_agent_exit_status_subcommands,
-        check_agent_readonly_lock_classification,
-        check_agent_scope_violation_modes,
-        check_agent_workflows_shipped_flags,
-        check_context_min_max_bytes,
-        check_m3_git_surface_and_push_flags,
+        check_agent_base_default, check_agent_exit_status_subcommands, check_agent_readonly_lock_classification,
+        check_agent_scope_violation_modes, check_agent_workflows_shipped_flags, check_context_min_max_bytes,
+        check_m3_git_surface_and_push_flags, check_ord_tui_cli_flags, extract_ord_tui_cli_flags,
+        resolve_and_check_ord_tui_cli_flags,
     )
 except ModuleNotFoundError:
     from cli_docs_guide_checks import (  # type: ignore[import-not-found,no-redef]
-        check_agent_base_default,
-        check_agent_exit_status_subcommands,
-        check_agent_readonly_lock_classification,
-        check_agent_scope_violation_modes,
-        check_agent_workflows_shipped_flags,
-        check_context_min_max_bytes,
-        check_m3_git_surface_and_push_flags,
+        check_agent_base_default, check_agent_exit_status_subcommands, check_agent_readonly_lock_classification,
+        check_agent_scope_violation_modes, check_agent_workflows_shipped_flags, check_context_min_max_bytes,
+        check_m3_git_surface_and_push_flags, check_ord_tui_cli_flags, extract_ord_tui_cli_flags,
+        resolve_and_check_ord_tui_cli_flags,
     )
 
 
@@ -777,6 +771,7 @@ class CliDocsCheckScope:
     check_pqvcs_sign: bool = True
     check_actions: bool = True
     check_guide_detail: bool = True
+    check_ord_tui: bool = True
 
 
 def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScope:
@@ -795,6 +790,7 @@ def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScop
     check_pqvcs_sign = False
     check_actions = False
     check_guide_detail = False
+    check_ord_tui = False
     matched_any = False
 
     for raw in changed_files:
@@ -813,6 +809,9 @@ def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScop
         elif p.startswith("crates/pqvcs-sign/src/") or p == "docs/onramp/README.md":
             matched_any = True
             check_pqvcs_sign = True
+        elif p in ("sidecars/ord-tui/src/cli.rs", "sidecars/ord-tui/README.md"):
+            matched_any = True
+            check_ord_tui = True
         elif p.startswith("actions/") and p.endswith(("/README.md", "/action.yml", "/action.yaml")):
             matched_any = True
             check_actions = True
@@ -855,6 +854,7 @@ def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScop
         check_pqvcs_sign=check_pqvcs_sign,
         check_actions=check_actions,
         check_guide_detail=check_guide_detail,
+        check_ord_tui=check_ord_tui,
     )
 
 
