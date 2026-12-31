@@ -254,7 +254,7 @@ impl<S: ObjectStore> RevsetContext for Listing<'_, S> {
         let Some(op) = self.idx.creator(id) else {
             return Ok(false);
         };
-        Ok(op.run.is_none() && self.you.as_ref() == Some(&op.signer))
+        Ok(op.run.is_none() && self.you() == Some(&op.signer))
     }
 
     fn agent_fields(&mut self, id: &ObjectId) -> Result<Option<Vec<String>>, CliError> {
