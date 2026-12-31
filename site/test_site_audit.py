@@ -247,6 +247,26 @@ class SiteAuditTests(unittest.TestCase):
             errors = site_audit.audit_mobile_css(site_copy)
             self.assertTrue(any(".switch must set flex-wrap: wrap" in e for e in errors), errors)
 
+    def test_rejects_unwrapped_families_control(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                ".families {\n  display: inline-flex;\n  flex-wrap: wrap;",
+                ".families {\n  display: inline-flex;",
+                1,
+            ).replace(
+                "  border-radius: var(--radius-md);\n  max-width: 100%;\n  gap: var(--space-1);\n}\n.families button",
+                "  border-radius: var(--radius-md);\n  gap: var(--space-1);\n}\n.families button",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any(".families must set flex-wrap: wrap" in e for e in errors), errors)
+            self.assertTrue(any(".families must set max-width: 100%" in e for e in errors), errors)
+
     def test_rejects_missing_mobile_system_picker_rules(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)

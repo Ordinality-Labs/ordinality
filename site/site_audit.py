@@ -549,6 +549,16 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
         if not re.search(r"\bmax-width\s*:\s*100%(?:\s*;|\s*$)", switch_decls):
             errors.append("site/site.css: .switch must set max-width: 100%")
 
+    families_match = re.search(r"(?:^|[\s}])\.families\s*\{([^}]*)\}", cleaned)
+    if not families_match:
+        errors.append("site/site.css: missing .families rule")
+    else:
+        families_decls = re.sub(r"\s+", " ", families_match.group(1)).strip()
+        if not re.search(r"\bflex-wrap\s*:\s*wrap\b", families_decls):
+            errors.append("site/site.css: .families must set flex-wrap: wrap to prevent mobile overflow")
+        if not re.search(r"\bmax-width\s*:\s*100%(?:\s*;|\s*$)", families_decls):
+            errors.append("site/site.css: .families must set max-width: 100%")
+
     avail_cell_match = re.search(r"\.availability\s+:is\(th,\s*td\)\s*\{([^}]*)\}", cleaned)
     if avail_cell_match:
         avail_decls = re.sub(r"\s+", " ", avail_cell_match.group(1)).strip()

@@ -667,11 +667,13 @@ p + .textlink { margin-top: var(--space-3) }
 .sandbox-head-row h2 { font-size: var(--text-2xl) }
 .families {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   padding: var(--space-1);
   background: var(--canvas);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
+  max-width: 100%;
   gap: var(--space-1);
 }
 .families button {
@@ -686,6 +688,9 @@ p + .textlink { margin-top: var(--space-3) }
   background: var(--cobalt);
   color: var(--panel);
   font-weight: 600;
+}
+@media (max-width: 480px) {
+  .families button { padding-inline: var(--space-2) }
 }
 .commands-strip {
   display: flex;
