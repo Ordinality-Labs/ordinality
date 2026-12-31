@@ -10,7 +10,8 @@ use pqvcs_kernel::artifact::{ArtifactDigest, Claims, SignatureFile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
 
-use pqvcs_cli_test_support::{git::git_ok, ok_output as ok, stdout, with_write_repo, OrdHarness};
+use pqvcs_cli_test_support::git::{colocated_with_save_repo, git_ok};
+use pqvcs_cli_test_support::{ok_output as ok, stdout, with_write_repo, OrdHarness};
 
 fn copy_dir_recursive(src: &Path, dst: &Path) {
     fs::create_dir_all(dst).unwrap();
@@ -50,10 +51,8 @@ fn snapshot_dir_tree(root: &Path) -> BTreeSet<(PathBuf, u64)> {
     out
 }
 
-/// Snapshot `.ord/` excluding the rebuildable working-copy stat cache
-/// (`wc-state` / `wc-state.journal`), which `prepare()` may opportunistically
-/// refresh once files cross `FAST_PATH_MARGIN_NS` (2s on Windows) before
-/// branch/tag conflict checks reject the import.
+/// Snapshot `.ord/` excluding the rebuildable `wc-state` / `wc-state.journal`
+/// stat cache, which `prepare()` may refresh before rejecting conflicting imports.
 fn snapshot_ord_without_wc_state(root: &Path) -> BTreeSet<(PathBuf, u64)> {
     snapshot_dir_tree(root)
         .into_iter()
@@ -634,6 +633,13 @@ fn legacy_v1_bundle_verifies_lists_zero_refs_and_imports_with_branch() {
     ok(bob.run_in_process(["verify"]));
 }
 
+fn setup_colocated_pair(prefix: &str) -> (OrdHarness, OrdHarness) {
+    let alice = colocated_with_save_repo(&format!("{prefix}-alice"));
+    let bob = OrdHarness::new(&format!("{prefix}-bob"));
+    copy_dir_recursive(&alice.work(), &bob.work());
+    (alice, bob)
+}
+
 #[test]
 fn v2_import_in_colocated_git_repo_syncs_branches_and_tags_immediately() {
     let alice = OrdHarness::new("bundle-v2-colocated-alice");
@@ -789,3 +795,5 @@ fn v2_import_with_branch_imports_tags_by_default_and_skips_with_no_tags() {
     );
     ok(bob_no_tags.run_in_process(["verify"]));
 }
+
+mod colocated;
