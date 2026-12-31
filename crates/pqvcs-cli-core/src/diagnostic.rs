@@ -17,9 +17,9 @@ use crate::prefs::{PrefKey, STORAGE_KEY_NAMES};
 
 use helpers::{
     containing_dir, escape_path, escape_truncated, format_agent_scope_hint,
-    format_agent_scope_summary, format_io_summary, format_not_conflicted, format_proof_diagnostic,
-    io_recovery_hint, is_corrupt_shelf_message, key_state_label, no_location_hint, profile_label,
-    untrusted_signer_hint,
+    format_agent_scope_summary, format_decode_reason, format_io_summary, format_not_conflicted,
+    format_proof_diagnostic, io_recovery_hint, is_corrupt_shelf_message, key_state_label,
+    no_location_hint, profile_label, untrusted_signer_hint,
 };
 
 /// A structured, user-facing CLI diagnostic.
@@ -166,6 +166,14 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::GcBlocked(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "run 'ord doctor' to inspect blocking items, or re-run 'ord gc --force' outside an agent run",
+        ),
+        CliError::AgentOpAbandon => CliDiagnostic::with_hint(
+            "refusing 'ord op abandon' inside an agent run; checkpoints require a device key",
+            "re-run 'ord op abandon' outside the agent run (use '--dry-run' to preview without mutating)",
+        ),
+        CliError::OpAbandonBlocked(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "resolve the blocking agent runs, stashes, or orphans above, or re-run with '--force' outside an agent run",
         ),
         CliError::HookFailed {
             stage,
@@ -835,19 +843,6 @@ fn format_decode_diagnostic(error: &DecodeError) -> CliDiagnostic {
             format!("stored repository data has an invalid value in field '{field}'"),
             "run 'ord verify' to check repository integrity",
         ),
-    }
-}
-
-fn format_decode_reason(error: &DecodeError) -> String {
-    match error {
-        DecodeError::TrailingBytes => "unexpected trailing bytes".to_owned(),
-        DecodeError::Truncated => "incomplete or truncated data".to_owned(),
-        DecodeError::UnknownRecord { tag } => {
-            format!("unrecognized record format '{}'", escape_truncated(tag))
-        }
-        DecodeError::LengthExceedsInput => "invalid length field".to_owned(),
-        DecodeError::CountExceedsInput => "invalid item count".to_owned(),
-        DecodeError::InvalidValue { field } => format!("invalid value in field '{field}'"),
     }
 }
 

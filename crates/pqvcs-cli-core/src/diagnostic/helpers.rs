@@ -4,7 +4,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use pqvcs_kernel::crypto::Profile;
-use pqvcs_kernel::error::ProofError;
+use pqvcs_kernel::error::{DecodeError, ProofError};
 use pqvcs_kernel::identity::KeyState;
 
 use super::CliDiagnostic;
@@ -281,5 +281,18 @@ pub(super) fn format_proof_diagnostic(error: &ProofError) -> CliDiagnostic {
             "proof root hash does not match the expected log root",
             "the proof bundle does not match the repository history; run 'ord verify'",
         ),
+    }
+}
+
+pub(super) fn format_decode_reason(error: &DecodeError) -> String {
+    match error {
+        DecodeError::TrailingBytes => "unexpected trailing bytes".to_owned(),
+        DecodeError::Truncated => "incomplete or truncated data".to_owned(),
+        DecodeError::UnknownRecord { tag } => {
+            format!("unrecognized record format '{}'", escape_truncated(tag))
+        }
+        DecodeError::LengthExceedsInput => "invalid length field".to_owned(),
+        DecodeError::CountExceedsInput => "invalid item count".to_owned(),
+        DecodeError::InvalidValue { field } => format!("invalid value in field '{field}'"),
     }
 }

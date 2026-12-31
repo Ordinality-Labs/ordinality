@@ -512,6 +512,9 @@ flags when launching `ord-mcp`:
 
 - `--read-only`: expose and allow only read-only tools (`readOnlyHint == true`).
 - `--local-only`: expose and allow only local tools (`openWorldHint == false`).
+- `--toolset <profile>`: expose and allow only tools belonging to the selected
+  composable toolset profile (`core`, `inspect`, `mutate`, `agent`, `pr`, or
+  `full`; repeatable or comma-separated; defaults to `full`).
 
 In addition to the default repository resources (`ord://context`, `ord://status`,
 `ord://branches`, `ord://conflicts`, `ord://agent/policy`, `ord://log/recent`),
