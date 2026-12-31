@@ -253,6 +253,8 @@ class PublishShardWeightsPrTest(unittest.TestCase):
             calls.append((list(cmd), dict(env) if env is not None else None))
             if cmd[:3] == ["git", "diff", "--quiet"]:
                 return _completed(cmd, returncode=1)
+            if cmd[:2] == ["git", "ls-remote"]:
+                return _completed(cmd, stdout="")
             if cmd[:3] == ["gh", "pr", "list"]:
                 return _completed(cmd, stdout="")
             return _completed(cmd, returncode=0)
@@ -294,8 +296,14 @@ class PublishShardWeightsPrTest(unittest.TestCase):
                 ],
                 [
                     "git",
+                    "ls-remote",
+                    "--heads",
+                    "origin",
+                    "chore/refresh-windows-shard-weights",
+                ],
+                [
+                    "git",
                     "push",
-                    "--force-with-lease",
                     "origin",
                     "HEAD:refs/heads/chore/refresh-windows-shard-weights",
                 ],
@@ -332,13 +340,18 @@ class PublishShardWeightsPrTest(unittest.TestCase):
             ],
         )
 
-        push_env = calls[6][1]
+        ls_remote_env = calls[6][1]
+        self.assertIsNotNone(ls_remote_env)
+        assert ls_remote_env is not None
+        self.assertEqual(ls_remote_env["GIT_CONFIG_COUNT"], "2")
+
+        push_env = calls[7][1]
         self.assertIsNotNone(push_env)
         assert push_env is not None
         self.assertEqual(push_env["GIT_CONFIG_COUNT"], "2")
         self.assertEqual(push_env["GIT_CONFIG_KEY_1"], "http.https://github.com/.extraheader")
 
-        pr_create_env = calls[8][1]
+        pr_create_env = calls[9][1]
         self.assertIsNotNone(pr_create_env)
         assert pr_create_env is not None
         self.assertEqual(pr_create_env["GH_TOKEN"], "ghs_app_minted")
@@ -353,6 +366,11 @@ class PublishShardWeightsPrTest(unittest.TestCase):
             calls.append((list(cmd), dict(env) if env is not None else None))
             if cmd[:3] == ["git", "diff", "--quiet"]:
                 return _completed(cmd, returncode=1)
+            if cmd[:2] == ["git", "ls-remote"]:
+                return _completed(
+                    cmd,
+                    stdout="deadbeef1234567890abcdef1234567890abcdef\trefs/heads/chore/refresh-linux-shard-weights\n",
+                )
             if cmd[:3] == ["gh", "pr", "list"]:
                 return _completed(cmd, stdout="412\n")
             return _completed(cmd, returncode=0)
@@ -375,6 +393,16 @@ class PublishShardWeightsPrTest(unittest.TestCase):
         self.assertEqual(
             self._parse_outputs(),
             {"published": "true", "fallback_artifacts": "false", "pr_action": "updated"},
+        )
+        self.assertIn(
+            [
+                "git",
+                "push",
+                "--force-with-lease=refs/heads/chore/refresh-linux-shard-weights:deadbeef1234567890abcdef1234567890abcdef",
+                "origin",
+                "HEAD:refs/heads/chore/refresh-linux-shard-weights",
+            ],
+            [cmd for cmd, _ in calls],
         )
         self.assertEqual(
             calls[-1][0],
@@ -432,6 +460,67 @@ class PublishShardWeightsPrTest(unittest.TestCase):
         finally:
             mod.publish_shard_weights_pr = original
         self.assertEqual(rc, 0)
+
+    def test_workflow_gates_app_token_via_env_step_output_without_secrets_in_if(self) -> None:
+        workflow_path = (
+            Path(__file__).resolve().parents[2]
+            / ".github"
+            / "workflows"
+            / "refresh-windows-shard-weights.yml"
+        )
+        text = workflow_path.read_text(encoding="utf-8")
+
+        self.assertEqual(text.count("id: app_credentials"), 2)
+        self.assertEqual(
+            text.count("HAS_APP_ID: ${{ secrets.SHARD_WEIGHTS_APP_ID != '' }}"),
+            2,
+        )
+        self.assertEqual(
+            text.count(
+                "HAS_APP_PRIVATE_KEY: ${{ secrets.SHARD_WEIGHTS_APP_PRIVATE_KEY != '' }}"
+            ),
+            2,
+        )
+        self.assertEqual(
+            text.count("steps.app_credentials.outputs.has_app_credentials == 'true'"),
+            2,
+        )
+
+        # Execute the embedded bash gate snippet for all 4 credential combinations.
+        parts = text.split("id: app_credentials")
+        self.assertEqual(len(parts), 3)
+        for job_idx, part in enumerate(parts[1:], start=1):
+            step_block = part.split("- name: Mint GitHub App token", 1)[0]
+            script = step_block.split("run: |\n", 1)[1]
+            # Dedent the 10-space YAML block body.
+            lines = [line[10:] if line.startswith("          ") else line for line in script.splitlines()]
+            bash_script = "\n".join(lines).strip() + "\n"
+
+            for has_id, has_key, expected in (
+                ("true", "true", "has_app_credentials=true"),
+                ("true", "false", "has_app_credentials=false"),
+                ("false", "true", "has_app_credentials=false"),
+                ("false", "false", "has_app_credentials=false"),
+            ):
+                with self.subTest(job=job_idx, has_id=has_id, has_key=has_key):
+                    out_file = self.tmp_root / f"cred_out_{job_idx}_{has_id}_{has_key}.txt"
+                    proc = subprocess.run(
+                        ["bash", "-c", bash_script],
+                        env={
+                            "PATH": "/usr/bin:/bin",
+                            "HAS_APP_ID": has_id,
+                            "HAS_APP_PRIVATE_KEY": has_key,
+                            "GITHUB_OUTPUT": str(out_file),
+                        },
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertEqual(
+                        out_file.read_text(encoding="utf-8").strip(),
+                        expected,
+                    )
 
 
 if __name__ == "__main__":
