@@ -110,6 +110,7 @@ pub(crate) struct LazyReadOnlyIndex {
     pub(crate) has_rescue_ops: bool,
     pub(crate) current_view: Option<ObjectId>,
     pub(crate) last_git_sync: Option<ObjectId>,
+    pub(crate) git_sync_count: usize,
     pub(crate) total_op_count: usize,
     pub(crate) last_op: OnceLock<Option<IndexedOp>>,
     pub(crate) full: OnceLock<Result<FullIndex, LazyLoadError>>,
@@ -177,12 +178,48 @@ pub(crate) fn build_streamed_tail_op(
     })
 }
 
+/// Computes `(git_sync_count, rescue_count, last_op_unique_creator)` for the v5
+/// checkpoint header so encoder and lazy reader share the exact same lookback rule.
+pub(crate) fn compute_header_summary(
+    index: &IndexData,
+    recent_window_count: usize,
+) -> Option<(u64, u64, bool)> {
+    let git_sync_count = u64::try_from(index.git_sync_entries.len()).ok()?;
+    let rescue_count = u64::try_from(
+        index
+            .ops
+            .iter()
+            .filter(|op| op.op_type == op_type::RESCUE)
+            .count(),
+    )
+    .ok()?;
+    let lookback = recent_window_count.min(4);
+    let candidate = index
+        .ops
+        .iter()
+        .rev()
+        .take(lookback)
+        .find(|op| op.op_type != op_type::GIT_EXPORT);
+    let last_op_unique_creator = candidate.is_some_and(|op| {
+        !matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT)
+            && !op.created.is_empty()
+            && op
+                .created
+                .iter()
+                .all(|rev| index.revision_creator.get(rev) == Some(&op.position))
+    });
+    Some((git_sync_count, rescue_count, last_op_unique_creator))
+}
+
 impl LazyReadOnlyIndex {
     fn get_or_load_full(&self) -> Result<&FullIndex, &LazyLoadError> {
         self.full.get_or_init(|| self.load_full()).as_ref()
     }
 
     fn load_full(&self) -> Result<FullIndex, LazyLoadError> {
+        #[cfg(any(test, debug_assertions))]
+        THREAD_FULL_INDEX_LOADS.with(|c| c.set(c.get().saturating_add(1)));
+
         // 1. Try verifying and decoding the checkpoint body from the held file handle.
         if let Some((mut frames, mut index)) =
             decode_checkpoint_body(self.alg, &self.header, &self.ckpt_file)
@@ -246,8 +283,14 @@ impl LazyReadOnlyIndex {
         let last = self
             .last_op
             .get_or_init(|| {
-                decode_checkpoint_tail_ops(&self.header, &self.ckpt_file, 1)
-                    .and_then(|mut ops| ops.pop())
+                let lookback = self.header.recent_window_count.min(4);
+                decode_checkpoint_tail_ops(&self.header, &self.ckpt_file, lookback).and_then(
+                    |ops| {
+                        ops.into_iter()
+                            .rev()
+                            .find(|op| op.op_type != op_type::GIT_EXPORT)
+                    },
+                )
             })
             .as_ref()?;
         if !matches!(last.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT)
@@ -293,6 +336,11 @@ impl LazyReadOnlyIndex {
 }
 
 static EMPTY_INDEX: OnceLock<IndexData> = OnceLock::new();
+
+#[cfg(any(test, debug_assertions))]
+thread_local! {
+    static THREAD_FULL_INDEX_LOADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 impl OpIndex {
     pub(crate) fn index_data(&self) -> &IndexData {
@@ -364,6 +412,16 @@ impl OpIndex {
         }
     }
 
+    /// Total number of `Git_Sync_Record` entries recorded in the operation log,
+    /// answered in O(1) from the checkpoint header + tail overlay without
+    /// hydrating the full checkpoint body on read-only opens.
+    pub fn git_sync_count(&self) -> usize {
+        match &self.state {
+            OpIndexState::Eager(full) => full.index.git_sync_entries.len(),
+            OpIndexState::Lazy(lazy) => lazy.git_sync_count,
+        }
+    }
+
     /// Whether the operation log contains any `op_type::RESCUE` operation,
     /// answered in O(1) from the checkpoint header + tail overlay without
     /// hydrating the full checkpoint body on read-only opens.
@@ -413,5 +471,14 @@ impl OpIndex {
             OpIndexState::Eager(_) => true,
             OpIndexState::Lazy(lazy) => lazy.full.get().is_some(),
         }
+    }
+
+    /// Returns the number of times [`LazyReadOnlyIndex::load_full`] has been
+    /// invoked on the current thread. Used by integration tests to assert that
+    /// read-only commands stay on the lazy checkpoint fast path.
+    #[cfg(any(test, debug_assertions))]
+    #[doc(hidden)]
+    pub fn thread_full_index_load_count() -> u64 {
+        THREAD_FULL_INDEX_LOADS.with(std::cell::Cell::get)
     }
 }
