@@ -19,7 +19,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use pqvcs_cli_core::private_fs::{create_private_dir, write_private_file_or_remove};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::ChangeId;
-use pqvcs_kernel::store::{verified, ObjectStore, PreparedObject};
+use pqvcs_kernel::object::check_object;
+use pqvcs_kernel::store::{
+    check_object_len, object_too_large, try_map_parallel_with_bytes, verified, ObjectStore,
+    PreparedObject,
+};
 use pqvcs_kernel::KernelError;
 use pqvcs_kernel_store::FsStore;
 
@@ -121,7 +125,7 @@ impl Drop for SpillDir {
 /// One newly staged object in an overlay, either held in RAM or spilled to disk.
 enum StagedObject {
     InMemory(PreparedObject),
-    Spilled { seq: u64 },
+    Spilled { seq: u64, len: u64 },
 }
 
 #[derive(Default)]
@@ -152,7 +156,7 @@ impl OverlayState {
     fn read_staged(&self, id: &ObjectId, staged: &StagedObject) -> Result<Vec<u8>, KernelError> {
         match staged {
             StagedObject::InMemory(prepared) => Ok(prepared.as_bytes().to_vec()),
-            StagedObject::Spilled { seq } => {
+            StagedObject::Spilled { seq, .. } => {
                 let Some(dir) = self.spill_dir.as_ref() else {
                     return Err(KernelError::NotFound(id.clone()));
                 };
@@ -176,7 +180,7 @@ fn persist_staged_map(
         StagedObject::InMemory(prepared) => {
             acc.saturating_add(u64::try_from(prepared.as_bytes().len()).unwrap_or(u64::MAX))
         }
-        StagedObject::Spilled { .. } => acc,
+        StagedObject::Spilled { len, .. } => acc.saturating_add(*len),
     });
     target.hint_expected_size(expected_objects, expected_bytes);
     if spill_dir.is_none() {
@@ -197,7 +201,7 @@ fn persist_staged_map(
     for (id, staged) in written {
         let prepared = match staged {
             StagedObject::InMemory(prepared) => prepared.clone(),
-            StagedObject::Spilled { seq } => {
+            StagedObject::Spilled { seq, .. } => {
                 let Some(dir) = spill_dir else {
                     return Err(KernelError::NotFound(id.clone()));
                 };
@@ -279,9 +283,44 @@ impl<'a> ScanOverlayStore<'a> {
                 .insert(id.clone(), StagedObject::InMemory(prepared));
         } else {
             let seq = state.spill_bytes(prepared.as_bytes())?;
+            state.written.insert(
+                id.clone(),
+                StagedObject::Spilled {
+                    seq,
+                    len: u64::try_from(obj_len).unwrap_or(u64::MAX),
+                },
+            );
+        }
+        Ok(id)
+    }
+
+    fn stage_slice(&self, id: ObjectId, bytes: &[u8]) -> Result<ObjectId, KernelError> {
+        if self.state.borrow().written.contains_key(&id) || self.read_cache.borrow().contains(&id) {
+            return Ok(id);
+        }
+        if self.backing.contains(&id)? {
+            return Ok(id);
+        }
+        let mut state = self.state.borrow_mut();
+        if state.written.contains_key(&id) {
+            return Ok(id);
+        }
+        let obj_len = bytes.len();
+        if state.in_memory_bytes.saturating_add(obj_len) <= self.memory_budget {
+            state.in_memory_bytes = state.in_memory_bytes.saturating_add(obj_len);
+            let prepared = PreparedObject::new_validated(id.clone(), bytes.to_vec());
             state
                 .written
-                .insert(id.clone(), StagedObject::Spilled { seq });
+                .insert(id.clone(), StagedObject::InMemory(prepared));
+        } else {
+            let seq = state.spill_bytes(bytes)?;
+            state.written.insert(
+                id.clone(),
+                StagedObject::Spilled {
+                    seq,
+                    len: u64::try_from(obj_len).unwrap_or(u64::MAX),
+                },
+            );
         }
         Ok(id)
     }
@@ -362,21 +401,48 @@ impl fmt::Debug for ScanOverlayStore<'_> {
 
 impl ObjectStore for ScanOverlayStore<'_> {
     fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        let prepared = PreparedObject::prepare(self.alg, encoded.to_vec())?;
-        self.stage_prepared(prepared)
+        let len = u64::try_from(encoded.len()).map_err(|_| object_too_large())?;
+        check_object_len(len)?;
+        check_object(encoded)?;
+        let id = ObjectId::of_encoded(self.alg, encoded);
+        self.stage_slice(id, encoded)
+    }
+
+    fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
+        match encoded {
+            [] => return Ok(Vec::new()),
+            [single] => return Ok(vec![self.put(single)?]),
+            _ => {}
+        }
+        let total_bytes = encoded
+            .iter()
+            .fold(0usize, |acc, bytes| acc.saturating_add(bytes.len()));
+        let alg = self.alg;
+        let ids = try_map_parallel_with_bytes(encoded, total_bytes, |bytes| {
+            let len = u64::try_from(bytes.len()).map_err(|_| object_too_large())?;
+            check_object_len(len)?;
+            check_object(bytes)?;
+            Ok(ObjectId::of_encoded(alg, bytes))
+        })?;
+        for (id, bytes) in ids.iter().zip(encoded.iter()) {
+            self.stage_slice(id.clone(), bytes)?;
+        }
+        Ok(ids)
     }
 
     fn put_prepared_batch(
         &self,
         objects: Vec<PreparedObject>,
     ) -> Result<Vec<ObjectId>, KernelError> {
-        let mut ids = Vec::with_capacity(objects.len());
-        for prepared in objects {
+        for prepared in &objects {
             if prepared.id().alg() != self.alg {
                 return Err(KernelError::InvalidParams(
                     "the store's hash algorithm differs from the one requested",
                 ));
             }
+        }
+        let mut ids = Vec::with_capacity(objects.len());
+        for prepared in objects {
             ids.push(self.stage_prepared(prepared)?);
         }
         Ok(ids)
