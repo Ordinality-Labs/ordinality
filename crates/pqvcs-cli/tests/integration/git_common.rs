@@ -1,5 +1,10 @@
 //! Integration tests for scratch Git repository helpers and basic Git bridge flows.
 
+mod agent_helpers;
+pub(crate) use agent_helpers::{
+    agent_git_allow_env, agent_git_helper_command, agent_git_prefix_args,
+};
+
 #[cfg(test)]
 mod tests {
     use std::fs;

@@ -93,6 +93,12 @@ pub(super) fn validate_pref_value(
         | PrefKey::AgentRemoteActions
         | PrefKey::AgentDefaultScope
         | PrefKey::AgentDenyPaths
+        | PrefKey::AgentSandbox
+        | PrefKey::AgentNetwork
+        | PrefKey::AgentNetworkAllowlist
+        | PrefKey::AgentAllowRead
+        | PrefKey::AgentAllowWrite
+        | PrefKey::AgentAllowEnv
         | PrefKey::AgentDefaultMaxFiles
         | PrefKey::AgentDefaultMaxLines
         | PrefKey::AgentDefaultMaxBytes
