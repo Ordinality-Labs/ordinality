@@ -58,7 +58,6 @@ try:
         PREFIX_PATH_MODULES,
     )
     from scripts.automation.run_tests_batching import (
-        _CARGO_TEST_WEIGHT,
         _DEFAULT_TEST_WEIGHT,
         _MAX_BATCH_CHUNK,
         _MAX_FAST_BATCH_CHUNK,
@@ -80,7 +79,6 @@ except ModuleNotFoundError:
         PREFIX_PATH_MODULES,
     )
     from run_tests_batching import (
-        _CARGO_TEST_WEIGHT,
         _DEFAULT_TEST_WEIGHT,
         _MAX_BATCH_CHUNK,
         _MAX_FAST_BATCH_CHUNK,
