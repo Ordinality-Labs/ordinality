@@ -300,7 +300,7 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
             (proto_dir / "TryIt.html").write_text(good_tryit, encoding="utf-8")
             pass_report = audit_live_prototype_execution(stub_ord, prototype_dir=proto_dir, repo_root=repo_root)
             self.assertTrue(pass_report["passed"], pass_report)
-            self.assertGreaterEqual(pass_report["executed_step_count"], 7)
+            self.assertGreaterEqual(pass_report["executed_step_count"], 8)
 
             bad_tryit = good_tryit.replace(
                 "proof: 'ord init\\nprintf \"hi\\\\n\" > NOTES.md && ord proof create",
