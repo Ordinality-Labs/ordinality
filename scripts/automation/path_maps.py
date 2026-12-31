@@ -407,6 +407,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_verify_provenance_action_contracts",
         "test_workflow_cache_keys",
     ),
+    "actions/verify-common.sh": ("test_ci_scope", "test_ci_scope_action_cold"),
     "actions/setup-rust-toolchain/action.yml": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
     "actions/setup-ci-tools/action.yml": (
         "test_ci_scope_workflow_contracts",
