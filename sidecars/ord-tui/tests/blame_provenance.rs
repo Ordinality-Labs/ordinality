@@ -1,11 +1,11 @@
+mod common;
+
 use std::path::PathBuf;
 
+use common::render::render_at;
 use ord_tui::app::{App, Tab};
 use ord_tui::client::OrdClient;
 use ord_tui::model::{BlameData, BlameDelegator, BlameLine, BlameProvenance, FileListData};
-use ord_tui::ui;
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
 
 #[test]
 fn blame_deserializes_legacy_and_provenance_payloads() {
@@ -192,18 +192,7 @@ fn render_blame_displays_distinct_provenance_indicators() {
         ],
     };
 
-    let backend = TestBackend::new(140, 20);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|frame| ui::draw(frame, &app)).unwrap();
-
-    let buf = terminal.backend().buffer();
-    let mut rendered = String::new();
-    for y in 0..buf.area.height {
-        for x in 0..buf.area.width {
-            rendered.push_str(buf[(x, y)].symbol());
-        }
-        rendered.push('\n');
-    }
+    let rendered = render_at(&app, 140, 20);
 
     assert!(
         rendered.contains("[H:ok]"),
