@@ -246,6 +246,8 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
         "warrant-test",
         "--hours",
         "1",
+        "--allow-write",
+        ord.dir().to_str().unwrap(),
         "--",
         "sh",
         "-c",
