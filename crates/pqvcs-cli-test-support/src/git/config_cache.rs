@@ -1,13 +1,15 @@
 //! Rebases `.ord/git/config-cache` after copying a template repository worktree
 //! into a fresh [`OrdHarness`].
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use pqvcs_cli::git::config::{read_cache, write_cache, FileKey, GitConfig};
+use pqvcs_cli::git::config::{read_cache, write_cache, Cache, FileKey, GitConfig};
 
+use super::probe::{cached_probe_exe, is_probe_exe_path};
 use crate::OrdHarness;
 
 /// Rebases `.ord/git/config-cache` in `to.work()` from `from`'s harness paths
@@ -134,6 +136,10 @@ pub fn rebase_config_cache_paths_with(
         {
             *path = rebased;
         }
+    }
+
+    if !rebase_probe_executable(&mut cache) {
+        return;
     }
 
     patch(&mut cache.config);
@@ -309,6 +315,68 @@ fn rebase_work_or_home(
 
 fn rebase_path(path: &Path, from_dir: &Path, to_dir: &Path) -> Option<PathBuf> {
     path.strip_prefix(from_dir).ok().map(|rel| to_dir.join(rel))
+}
+
+/// Rebases `GitProbe` executable fields in `cache` to the current process's
+/// cached probe shim when `cache.binary.path` points at a `GitProbe` shim.
+///
+/// Returns `false` if the cache records an inconsistent `ORD_GIT` value or if
+/// the current probe shim cannot be statted, signalling the caller to abort
+/// without overwriting `.ord/git/config-cache`.
+fn rebase_probe_executable(cache: &mut Cache) -> bool {
+    if !is_probe_exe_path(&cache.binary.path) {
+        return true;
+    }
+    if cache.ord_git.as_deref() != Some(cache.binary.path.as_os_str().as_encoded_bytes()) {
+        return false;
+    }
+    let current_probe_exe = cached_probe_exe();
+    if cache.binary.path == current_probe_exe {
+        return true;
+    }
+    let Ok(updated_binary) = stat_key(current_probe_exe) else {
+        return false;
+    };
+    let old_probe_bin = cache.binary.path.parent().map(Path::to_path_buf);
+    cache.binary = updated_binary;
+    cache.ord_git = Some(current_probe_exe.as_os_str().as_encoded_bytes().to_vec());
+    if let (Some(old_bin), Some(new_bin), Some(path_bytes)) = (
+        old_probe_bin.as_deref(),
+        current_probe_exe.parent(),
+        cache.path.as_deref(),
+    ) && let Some(rebased_path) = rebase_probe_path_env(path_bytes, old_bin, new_bin)
+    {
+        cache.path = Some(rebased_path);
+    }
+    true
+}
+
+fn rebase_probe_path_env(
+    path_bytes: &[u8],
+    old_probe_bin: &Path,
+    new_probe_bin: &Path,
+) -> Option<Vec<u8>> {
+    let raw_path = os_str_from_bytes(path_bytes)?;
+    let mut entries = std::env::split_paths(raw_path);
+    let first = entries.next()?;
+    if first != old_probe_bin {
+        return None;
+    }
+    let joined =
+        std::env::join_paths(std::iter::once(new_probe_bin.to_path_buf()).chain(entries)).ok()?;
+    Some(joined.as_encoded_bytes().to_vec())
+}
+
+fn os_str_from_bytes(bytes: &[u8]) -> Option<&OsStr> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(OsStr::from_bytes(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(bytes).ok().map(OsStr::new)
+    }
 }
 
 fn stat_key(path: &Path) -> io::Result<FileKey> {
