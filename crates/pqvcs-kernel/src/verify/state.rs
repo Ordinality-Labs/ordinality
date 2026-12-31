@@ -24,9 +24,7 @@ const VERIFY_BATCH_PER_WORKER: usize = 256;
 const MAX_VERIFY_BATCH_SIZE: usize = 1024;
 
 pub(super) fn verify_batch_size() -> usize {
-    let workers = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(1);
+    let workers = crate::store::host_parallelism();
     if workers <= 1 {
         MIN_VERIFY_BATCH_SIZE
     } else {
@@ -34,6 +32,13 @@ pub(super) fn verify_batch_size() -> usize {
             .saturating_mul(VERIFY_BATCH_PER_WORKER)
             .clamp(MIN_VERIFY_BATCH_SIZE, MAX_VERIFY_BATCH_SIZE)
     }
+}
+
+pub(super) fn verify_batch_size_for_hint(upper_bound: Option<usize>) -> usize {
+    if upper_bound.is_some_and(|upper| upper <= MIN_VERIFY_BATCH_SIZE) {
+        return MIN_VERIFY_BATCH_SIZE;
+    }
+    verify_batch_size()
 }
 
 pub(super) fn phase2_verify_failure(err: EntryVerifyError) -> VerifyFailure {

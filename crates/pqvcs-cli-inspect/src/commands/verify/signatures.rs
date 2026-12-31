@@ -33,7 +33,7 @@ impl<'a> Verify<'a> {
         ),
         CliError,
     > {
-        if pqvcs_kernel::store::worker_budget(2) <= 1 || ops.len() < OVERLAP_OP_THRESHOLD {
+        if ops.len() < OVERLAP_OP_THRESHOLD || pqvcs_kernel::store::worker_budget(2) <= 1 {
             self.run_checks_sequential(ops, keys)
         } else {
             self.run_checks_overlapped(ops, keys)
