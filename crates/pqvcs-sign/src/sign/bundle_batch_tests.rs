@@ -370,7 +370,7 @@ fn bundle_batch_no_clobber_race_and_force_overwrite_leave_no_temps() {
     let existing_b = dir.join("b.bin.pqbundle");
     fs::write(&existing_b, b"someone else's bundle").unwrap();
 
-    let err = sign_bundles(&plans, &key, &sign_args, None, OutputMode::JSON).unwrap_err();
+    let err = sign_bundles(&plans, None, &key, &sign_args, None, OutputMode::JSON).unwrap_err();
     match err {
         ToolError::BatchSign {
             failed,
@@ -399,7 +399,15 @@ fn bundle_batch_no_clobber_race_and_force_overwrite_leave_no_temps() {
     // With --force, all three bundles are written cleanly and overwrite existing_b.
     let force_args = bundle_args(vec![a.clone(), b.clone(), c.clone()], None, true);
     let force_plans = plan(&force_args, &[5, 4, 7]).unwrap();
-    sign_bundles(&force_plans, &key, &force_args, None, OutputMode::QUIET).unwrap();
+    sign_bundles(
+        &force_plans,
+        None,
+        &key,
+        &force_args,
+        None,
+        OutputMode::QUIET,
+    )
+    .unwrap();
     verify_all_bundles(&key, &[a, b, c], None, false);
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 6);
     fs::remove_dir_all(&dir).unwrap();

@@ -120,7 +120,7 @@
             if (input) input.value = '';
             var forge = ctx.getForge();
             var cmd = 'ord pr review ' + pr.number + ' --comment --body ' + quoteArg(body) + ctx.forgeSuffix();
-            ctx.setOutput(cmd, {
+            ctx.emitPr(cmd, 'review', {
               forge: forge.id,
               number: pr.number,
               posted: item,
@@ -140,7 +140,7 @@
       var all = ensureComments(pr);
       var visible = unresolvedOnly ? all.filter(function (c) { return !c.resolved; }) : all;
       var cmd = 'ord pr comments ' + pr.number + (unresolvedOnly ? ' --unresolved' : '') + ctx.forgeSuffix();
-      ctx.setOutput(cmd, {
+      ctx.emitPr(cmd, 'comments', {
         forge: forge.id,
         number: pr.number,
         unresolved_only: unresolvedOnly,
@@ -155,14 +155,17 @@
       var cmd = ('ord pr resolve-thread 1 --thread c-1' + (comment.resolved ? '' : ' --undo') + ' --dry-run' + ctx.forgeSuffix())
         .replace('resolve-thread 1', 'resolve-thread ' + pr.number)
         .replace('--thread c-1', '--thread ' + comment.id);
-      ctx.setOutput(cmd, {
+      var resolveCmd = global.OrdPrWorkbenchCli && global.OrdPrWorkbenchCli.buildThreadCommand
+        ? global.OrdPrWorkbenchCli.buildThreadCommand(forge, pr.number, 'resolve-thread', { threadId: comment.id, resolved: comment.resolved })
+        : [];
+      ctx.emitPr(cmd, 'resolve-thread', {
         forge: forge.id,
         repo: forge.repo,
         number: pr.number,
         thread_id: comment.id,
         resolved: comment.resolved,
         dry_run: true,
-        status: 'ok'
+        command: resolveCmd
       });
       ctx.announce(
         (comment.resolved ? 'Resolved' : 'Reopened') +
@@ -193,15 +196,16 @@
         .replace('reply 1', 'reply ' + pr.number)
         .replace('--thread c-1', '--thread ' + comment.id)
         .replace('--body "ok"', '--body ' + quoteArg(body));
-      ctx.setOutput(cmd, {
+      var replyCmd = global.OrdPrWorkbenchCli && global.OrdPrWorkbenchCli.buildThreadCommand
+        ? global.OrdPrWorkbenchCli.buildThreadCommand(forge, pr.number, 'reply', { threadId: comment.id, body: body })
+        : [];
+      ctx.emitPr(cmd, 'reply', {
         forge: forge.id,
         repo: forge.repo,
         number: pr.number,
         thread_id: comment.id,
-        body: body,
         dry_run: true,
-        status: 'ok',
-        replies_count: comment.replies.length
+        command: replyCmd
       });
       render();
       ctx.announce(
@@ -242,7 +246,7 @@
         var activeResolveIdx = existingResolveBtns.indexOf(document.activeElement);
         ctx.preserveFocus(listEl, function () {
           if (visible.length === 0) {
-            listEl.innerHTML = '<div class="text-muted" style="font-size: 11.5px;">No matching review comments.</div>';
+            listEl.innerHTML = '<div class="text-muted" style="font-size: var(--text-xs);">No matching review comments.</div>';
           } else {
             listEl.innerHTML = visible.map(function (c) {
               var replies = Array.isArray(c.replies) ? c.replies : [];
