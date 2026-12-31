@@ -11,6 +11,8 @@ try:
         GitHooksTestBase,
         git,
         make_standalone_minimal_path,
+        posix_guard_stub,
+        posix_unittest_stub,
         with_hook_git_env,
         write_executable,
         write_text,
@@ -20,6 +22,8 @@ except ModuleNotFoundError:
         GitHooksTestBase,
         git,
         make_standalone_minimal_path,
+        posix_guard_stub,
+        posix_unittest_stub,
         with_hook_git_env,
         write_executable,
         write_text,
@@ -33,46 +37,46 @@ def _setup_site_files(repo: Path, *, with_parity_scripts: bool = False) -> None:
     if with_parity_scripts:
         write_text(
             repo / "site" / "site_audit.py",
-            "import os, sys\n"
-            "args = ' '.join(sys.argv[1:])\n"
-            "key = 'site_audit_json' if '--json' in sys.argv[1:] else 'site_audit'\n"
-            "with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
-            "    f.write(key + '\\n')\n"
-            "if os.environ.get('HOOK_TEST_FAIL_SITE_PY') == key:\n"
-            "    sys.stderr.write(f'simulated failure: {key}\\n')\n"
-            "    sys.exit(1)\n"
-            "if '--json' in sys.argv[1:]:\n"
-            "    print('{\"ok\": true}')\n",
+            posix_guard_stub(
+                log_env="HOOK_TEST_SITE_PY_LOG",
+                log_line="site_audit",
+                log_json_line="site_audit_json",
+                json_stdout='{"ok": true}',
+                fail_env="HOOK_TEST_FAIL_SITE_PY",
+                fail_value="site_audit",
+                fail_json_value="site_audit_json",
+                stderr_on_fail="simulated failure: site_audit",
+            ),
         )
         write_text(
             repo / "site" / "test_site_audit.py",
-            "import os, unittest\n\n"
-            "class SiteStubTest(unittest.TestCase):\n"
-            "    def test_ok(self):\n"
-            "        with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
-            "            f.write('site_unittest\\n')\n"
-            "        if os.environ.get('HOOK_TEST_FAIL_SITE_PY') == 'site_unittest':\n"
-            "            self.fail('simulated site_unittest failure')\n",
+            posix_unittest_stub(
+                log_env="HOOK_TEST_SITE_PY_LOG",
+                log_line="site_unittest",
+                fail_env="HOOK_TEST_FAIL_SITE_PY",
+                fail_value="site_unittest",
+                fail_message="simulated site_unittest failure",
+            ),
         )
         write_text(
             repo / "docs" / "prototypes" / "prototype_audit.py",
-            "import os, sys\n"
-            "args = ' '.join(sys.argv[1:])\n"
-            "with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
-            "    f.write('prototype_audit' + (':' + args if args else '') + '\\n')\n"
-            "if os.environ.get('HOOK_TEST_FAIL_SITE_PY') == 'prototype_audit':\n"
-            "    sys.stderr.write('simulated failure: prototype_audit\\n')\n"
-            "    sys.exit(1)\n",
+            posix_guard_stub(
+                log_env="HOOK_TEST_SITE_PY_LOG",
+                log_line="prototype_audit",
+                fail_env="HOOK_TEST_FAIL_SITE_PY",
+                fail_value="prototype_audit",
+                stderr_on_fail="simulated failure: prototype_audit",
+            ),
         )
         write_text(
             repo / "docs" / "prototypes" / "test_prototype_site_audit.py",
-            "import os, unittest\n\n"
-            "class PrototypeSiteStubTest(unittest.TestCase):\n"
-            "    def test_ok(self):\n"
-            "        with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
-            "            f.write('prototype_site_unittest\\n')\n"
-            "        if os.environ.get('HOOK_TEST_FAIL_SITE_PY') == 'prototype_site_unittest':\n"
-            "            self.fail('simulated prototype_site_unittest failure')\n",
+            posix_unittest_stub(
+                log_env="HOOK_TEST_SITE_PY_LOG",
+                log_line="prototype_site_unittest",
+                fail_env="HOOK_TEST_FAIL_SITE_PY",
+                fail_value="prototype_site_unittest",
+                fail_message="simulated prototype_site_unittest failure",
+            ),
         )
         paths.extend(
             [
