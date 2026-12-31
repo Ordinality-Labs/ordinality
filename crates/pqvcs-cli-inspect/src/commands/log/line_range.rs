@@ -12,7 +12,7 @@ use std::rc::Rc;
 use pqvcs_cli_engine::commands::apply_core::parser::{Hunk, HunkLineKind};
 use pqvcs_cli_engine::commands::diff_core::render::render_unified_patch_styled;
 use pqvcs_cli_engine::commands::diff_core::{
-    is_regular_file, resolve_rename_source, PatchRenderMode,
+    is_regular_file, resolve_rename_source_cached, PatchRenderMode, RenameDiffCache,
 };
 use pqvcs_cli_engine::commands::file_blame::{BlobCache, BLAME_BLOB_CACHE_BUDGET_BYTES};
 use pqvcs_cli_engine::commands::file_search::is_binary_content;
@@ -109,6 +109,7 @@ pub(crate) struct LineRangeState<'a> {
     active: HashMap<ObjectId, BTreeMap<Vec<Vec<u8>>, Vec<LineInterval>>>,
     entry_cache: HashMap<(ObjectId, Vec<u8>), TreeEntry>,
     blob_cache: BlobCache,
+    rename_diff_cache: RenameDiffCache,
     rev_info: HashMap<ObjectId, LineRangeRevInfo>,
 }
 
@@ -122,6 +123,7 @@ impl<'a> LineRangeState<'a> {
             active: HashMap::new(),
             entry_cache: HashMap::new(),
             blob_cache: BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES),
+            rename_diff_cache: RenameDiffCache::new(),
             rev_info: HashMap::new(),
         }
     }
@@ -332,9 +334,10 @@ impl<'a> LineRangeState<'a> {
                                 kind,
                                 target: target.clone(),
                             };
-                            if let Some(matched) = resolve_rename_source(
+                            if let Some(matched) = resolve_rename_source_cached(
                                 store,
                                 tree_cache,
+                                &mut self.rename_diff_cache,
                                 &parent_tree,
                                 &tree,
                                 &new_entry,
