@@ -141,7 +141,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "NOTICE",
     ".gitignore",
     ".gitattributes",
-    ".ignore",
+    ".ignore", "crates/.ignore",
     "scripts/.ignore",
     ".spannercgignore",
     "spannercg.json",
