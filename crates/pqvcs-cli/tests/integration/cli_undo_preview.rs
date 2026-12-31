@@ -17,21 +17,21 @@ fn write_work(ord: &OrdHarness, rel: &str, content: &[u8]) {
 #[test]
 fn undo_and_redo_stat_patch_previews_and_unchanged_json_payloads() {
     let ord = OrdHarness::shared("undo-redo-stat-patch-json");
-    assert!(ord.run(["init"]).status.success());
+    assert!(ord.run_in_process(["init"]).status.success());
     write_work(&ord, "a.txt", b"v1\n");
-    assert!(ord.run(["save", "-m", "first"]).status.success());
+    assert!(ord.run_in_process(["save", "-m", "first"]).status.success());
     write_work(&ord, "a.txt", b"v2\n");
     write_work(&ord, "b.txt", b"added\n");
-    assert!(ord.run(["status"]).status.success());
+    assert!(ord.run_in_process(["status"]).status.success());
 
     // Dry-run --stat -p in plain and colored modes.
     let undo_dry_plain = String::from_utf8(
-        ord.run(["--color=never", "undo", "-n", "--stat", "-p"])
+        ord.run_in_process(["--color=never", "undo", "-n", "--stat", "-p"])
             .stdout,
     )
     .unwrap();
     let undo_dry_color = String::from_utf8(
-        ord.run(["--color=always", "undo", "-n", "--stat", "-p"])
+        ord.run_in_process(["--color=always", "undo", "-n", "--stat", "-p"])
             .stdout,
     )
     .unwrap();
@@ -48,13 +48,17 @@ fn undo_and_redo_stat_patch_previews_and_unchanged_json_payloads() {
     assert!(undo_dry_plain.contains("-v2\n") && undo_dry_plain.contains("+v1\n"));
 
     // Dry-run --json payload must be identical with and without --stat -p.
-    let undo_dry_json_base = String::from_utf8(ord.run(["--json", "undo", "-n"]).stdout).unwrap();
-    let undo_dry_json_flags =
-        String::from_utf8(ord.run(["--json", "undo", "-n", "--stat", "-p"]).stdout).unwrap();
+    let undo_dry_json_base =
+        String::from_utf8(ord.run_in_process(["--json", "undo", "-n"]).stdout).unwrap();
+    let undo_dry_json_flags = String::from_utf8(
+        ord.run_in_process(["--json", "undo", "-n", "--stat", "-p"])
+            .stdout,
+    )
+    .unwrap();
     assert_eq!(undo_dry_json_flags, undo_dry_json_base);
 
     // Live undo with --stat --patch prints paths, stat, and patch.
-    let undo_live = ord.run(["--color=never", "undo", "--stat", "--patch"]);
+    let undo_live = ord.run_in_process(["--color=never", "undo", "--stat", "--patch"]);
     assert_eq!(undo_live.status.code(), Some(0));
     let undo_live_text = String::from_utf8(undo_live.stdout).unwrap();
     assert!(
@@ -76,12 +80,12 @@ fn undo_and_redo_stat_patch_previews_and_unchanged_json_payloads() {
 
     // Redo dry-run --stat -p in plain and colored modes, plus unchanged JSON.
     let redo_dry_plain = String::from_utf8(
-        ord.run(["--color=never", "redo", "-n", "--stat", "-p"])
+        ord.run_in_process(["--color=never", "redo", "-n", "--stat", "-p"])
             .stdout,
     )
     .unwrap();
     let redo_dry_color = String::from_utf8(
-        ord.run(["--color=always", "redo", "-n", "--stat", "-p"])
+        ord.run_in_process(["--color=always", "redo", "-n", "--stat", "-p"])
             .stdout,
     )
     .unwrap();
@@ -93,13 +97,17 @@ fn undo_and_redo_stat_patch_previews_and_unchanged_json_payloads() {
     );
     assert!(redo_dry_plain.contains("-v1\n") && redo_dry_plain.contains("+v2\n"));
 
-    let redo_dry_json_base = String::from_utf8(ord.run(["--json", "redo", "-n"]).stdout).unwrap();
-    let redo_dry_json_flags =
-        String::from_utf8(ord.run(["--json", "redo", "-n", "--stat", "-p"]).stdout).unwrap();
+    let redo_dry_json_base =
+        String::from_utf8(ord.run_in_process(["--json", "redo", "-n"]).stdout).unwrap();
+    let redo_dry_json_flags = String::from_utf8(
+        ord.run_in_process(["--json", "redo", "-n", "--stat", "-p"])
+            .stdout,
+    )
+    .unwrap();
     assert_eq!(redo_dry_json_flags, redo_dry_json_base);
 
     // Live redo with --stat --patch --json keeps REDO_JSON_SCHEMA payload unchanged.
-    let redo_json = ord.run(["--json", "redo", "--stat", "--patch"]);
+    let redo_json = ord.run_in_process(["--json", "redo", "--stat", "--patch"]);
     assert_eq!(redo_json.status.code(), Some(0));
     let redo_json_text = String::from_utf8(redo_json.stdout).unwrap();
     assert!(redo_json_text.contains("\"schema\":\"pqvcs/redo/v1\""));
@@ -110,14 +118,14 @@ fn undo_and_redo_stat_patch_previews_and_unchanged_json_payloads() {
 #[test]
 fn undo_revision_and_selective_support_stat_and_patch_previews() {
     let ord = OrdHarness::shared("undo-revision-selective-stat-patch");
-    assert!(ord.run(["init"]).status.success());
+    assert!(ord.run_in_process(["init"]).status.success());
     write_work(&ord, "f.txt", b"one\n");
-    assert!(ord.run(["save", "-m", "r1"]).status.success());
+    assert!(ord.run_in_process(["save", "-m", "r1"]).status.success());
     write_work(&ord, "f.txt", b"two\n");
-    assert!(ord.run(["save", "-m", "r2"]).status.success());
+    assert!(ord.run_in_process(["save", "-m", "r2"]).status.success());
 
     // `ord undo --revision @- -n --stat -p`
-    let rev_dry = ord.run(["--color=never", "undo", "-r", "@-", "-n", "--stat", "-p"]);
+    let rev_dry = ord.run_in_process(["--color=never", "undo", "-r", "@-", "-n", "--stat", "-p"]);
     assert_eq!(
         rev_dry.status.code(),
         Some(0),
@@ -134,15 +142,19 @@ fn undo_revision_and_selective_support_stat_and_patch_previews() {
 
     // Create a snapshot operation that adds g.txt and inspect it with `--op <OP> --selective`.
     write_work(&ord, "g.txt", b"extra\n");
-    assert!(ord.run(["status"]).status.success());
-    let log_json = String::from_utf8(ord.run(["--json", "op", "log", "-n", "1"]).stdout).unwrap();
+    assert!(ord.run_in_process(["status"]).status.success());
+    let log_json = String::from_utf8(
+        ord.run_in_process(["--json", "op", "log", "-n", "1"])
+            .stdout,
+    )
+    .unwrap();
     let op_id = log_json
         .split("\"op_id\":\"")
         .nth(1)
         .and_then(|s| s.split('"').next())
         .expect("op_id in op log json");
 
-    let sel_dry = ord.run([
+    let sel_dry = ord.run_in_process([
         "--color=never",
         "undo",
         "--op",
@@ -170,18 +182,21 @@ fn undo_revision_and_selective_support_stat_and_patch_previews() {
 #[test]
 fn live_undo_prints_branch_deltas_when_branches_change() {
     let ord = OrdHarness::shared("undo-live-branch-deltas");
-    assert!(ord.run(["init"]).status.success());
+    assert!(ord.run_in_process(["init"]).status.success());
     write_work(&ord, "a.txt", b"v1\n");
-    assert!(ord.run(["save", "-m", "first"]).status.success());
-    assert!(ord.run(["branch", "create", "feature-x"]).status.success());
+    assert!(ord.run_in_process(["save", "-m", "first"]).status.success());
+    assert!(ord
+        .run_in_process(["branch", "create", "feature-x"])
+        .status
+        .success());
 
-    let undo_out = ord.run(["--color=never", "undo"]);
+    let undo_out = ord.run_in_process(["--color=never", "undo"]);
     assert_eq!(undo_out.status.code(), Some(0));
     let undo_text = String::from_utf8(undo_out.stdout).unwrap();
     assert!(undo_text.contains("branches (1):"), "{undo_text}");
     assert!(undo_text.contains("deleted feature-x"), "{undo_text}");
 
-    let redo_out = ord.run(["--color=never", "redo"]);
+    let redo_out = ord.run_in_process(["--color=never", "redo"]);
     assert_eq!(redo_out.status.code(), Some(0));
     let redo_text = String::from_utf8(redo_out.stdout).unwrap();
     assert!(redo_text.contains("branches (1):"), "{redo_text}");

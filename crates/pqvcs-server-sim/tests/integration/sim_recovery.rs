@@ -10,6 +10,7 @@ mod at09_group_hwm;
 mod at09_group_install_read_budget;
 mod at15_floor_custody;
 mod at18_proof_serving;
+mod at18_proof_serving_sparse;
 mod at19_client_freshness;
 mod at19_independent_stop_observation;
 mod at19_monitor_f3;
