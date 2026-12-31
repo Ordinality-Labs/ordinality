@@ -40,10 +40,18 @@ from typing import Any
 
 try:
     from scripts.automation import site_audit, storefront_workflow_runs
+    from scripts.automation.github_api import (
+        github_api_get_paginated as _github_api_get_paginated,
+        github_api_request_with_headers,
+    )
     from scripts.automation.github_token import resolve_github_token
 except ModuleNotFoundError:
     import site_audit  # type: ignore[no-redef]
     import storefront_workflow_runs  # type: ignore[no-redef]
+    from github_api import (  # type: ignore[no-redef]
+        github_api_get_paginated as _github_api_get_paginated,
+        github_api_request_with_headers,
+    )
     from github_token import resolve_github_token  # type: ignore[no-redef]
 
 DEFAULT_REPO = "Ordinality-Labs/ordinality"
@@ -119,7 +127,6 @@ AGENT_DESCRIPTION_RE = re.compile(r"\bagents?\b", re.IGNORECASE)
 GIT_WORKFLOW_DESCRIPTION_RE = re.compile(
     r"\b(?:git|version\s+control|proof|rollback)\b", re.IGNORECASE
 )
-NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
 README_WALKTHROUGH_URL_RE = re.compile(
     r"(?:Launch hosted walkthrough|Hosted docs and interactive walkthrough):\*\*[^\n]*?\[[^\]]+\]\((https?://[^)\s]+)\)",
     re.IGNORECASE,
@@ -168,41 +175,14 @@ def github_api_get_json(
     timeout: int = 30,
 ) -> tuple[Any, dict[str, str]]:
     """Perform a strictly read-only GET request against the GitHub REST API."""
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "ordinality-storefront-audit",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-
-    request = urllib.request.Request(url, headers=headers, method="GET")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            body = response.read().decode("utf-8")
-            resp_headers = {k.lower(): v for k, v in response.headers.items()}
-            return json.loads(body), resp_headers
-    except urllib.error.HTTPError as exc:
-        detail = ""
-        try:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            parsed = json.loads(err_body)
-            detail = parsed.get("message") or err_body
-        except Exception:
-            detail = exc.reason if isinstance(exc.reason, str) else str(exc)
-        raise StorefrontAuditError(
-            f"GitHub API GET {url} failed with HTTP {exc.code}: {detail}"
-        ) from exc
-    except urllib.error.URLError as exc:
-        raise StorefrontAuditError(
-            f"GitHub API GET {url} network error: {exc.reason}"
-        ) from exc
-
-
-def _extract_next_link(headers: dict[str, str]) -> str | None:
-    link_header = headers.get("link", "")
-    match = NEXT_LINK_RE.search(link_header)
-    return match.group(1) if match else None
+    return github_api_request_with_headers(
+        "GET",
+        url,
+        token=token,
+        user_agent="ordinality-storefront-audit",
+        timeout=timeout,
+        error_cls=StorefrontAuditError,
+    )
 
 
 def github_api_get_paginated(
@@ -212,19 +192,15 @@ def github_api_get_paginated(
     max_pages: int = MAX_PAGINATION_PAGES,
 ) -> list[Any]:
     """Fetch a paginated GitHub REST API list endpoint using GET only."""
-    items: list[Any] = []
-    next_url: str | None = url
-    pages = 0
-    while next_url and pages < max_pages:
-        data, headers = github_api_get_json(next_url, token=token)
-        if not isinstance(data, list):
-            raise StorefrontAuditError(
-                f"Expected list response from {next_url}, got {type(data).__name__}"
-            )
-        items.extend(data)
-        pages += 1
-        next_url = _extract_next_link(headers)
-    return items
+    return _github_api_get_paginated(
+        url,
+        token=token,
+        user_agent="ordinality-storefront-audit",
+        max_pages=max_pages,
+        require_list=True,
+        page_fetcher=github_api_get_json,
+        error_cls=StorefrontAuditError,
+    )
 
 
 def _probe_http_url(
