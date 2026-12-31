@@ -18,6 +18,7 @@ pub enum Action {
     Quit,
     Help,
     ErrorInspector,
+    CopyIdentifier,
     CancelOrClear,
     CancelRemote,
     Refresh,
@@ -101,6 +102,7 @@ impl Action {
             "quit" => Some(Self::Quit),
             "help" => Some(Self::Help),
             "error_inspector" | "errors" => Some(Self::ErrorInspector),
+            "copy_identifier" | "copy" | "yank" => Some(Self::CopyIdentifier),
             "cancel_or_clear" | "cancel" => Some(Self::CancelOrClear),
             "cancel_remote" => Some(Self::CancelRemote),
             "refresh" => Some(Self::Refresh),
@@ -239,6 +241,7 @@ impl Action {
             Self::Quit
             | Self::Help
             | Self::ErrorInspector
+            | Self::CopyIdentifier
             | Self::CancelOrClear
             | Self::CancelRemote
             | Self::Refresh
@@ -465,6 +468,10 @@ impl Default for Keymap {
             (Action::Quit, &[KeyBinding::char('q')]),
             (Action::Help, &[KeyBinding::char('?')]),
             (Action::ErrorInspector, &[KeyBinding::char('E')]),
+            (
+                Action::CopyIdentifier,
+                &[KeyBinding::char('C'), KeyBinding::ctrl('y')],
+            ),
             (
                 Action::CancelOrClear,
                 &[KeyBinding::new(KeyCode::Esc, KeyModifiers::NONE)],
