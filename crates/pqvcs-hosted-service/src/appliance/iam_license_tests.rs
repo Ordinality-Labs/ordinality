@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -13,7 +13,14 @@ use super::iam::{
     configure_oidc, exchange_oidc_token, load_iam_state, load_service_config_json,
     shared_audit_exporter,
 };
-use super::iam_license::{license_verify_count_for, load_and_authorize_appliance_license};
+use super::iam_license::{
+    active_oidc_subjects, count_active_oidc_seats, license_verify_count_for,
+    load_and_authorize_appliance_license,
+};
+use super::iam_types::{
+    ApplianceIamState, IssuedUserCredential, ScimUserIdentityIndex, ScimUserRecord,
+    DEFAULT_AUDIT_JSONL_REL, IAM_STATE_SCHEMA,
+};
 use super::oidc::{generate_es256_signing_key, sign_es256_jwt, OidcConfig, OidcGroupBinding};
 use super::{random_bytes, BootstrapOptions};
 use crate::license::{
@@ -222,4 +229,293 @@ fn license_cache_verifies_once_across_logins_and_revalidates_on_disk_changes() {
     assert_eq!(exp1.path(), exp2.path());
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+fn make_scim_user(
+    id: &str,
+    external_id: Option<&str>,
+    user_name: &str,
+    email: Option<&str>,
+    active: bool,
+) -> ScimUserRecord {
+    ScimUserRecord {
+        id: id.to_owned(),
+        external_id: external_id.map(ToOwned::to_owned),
+        user_name: user_name.to_owned(),
+        display_name: None,
+        email: email.map(ToOwned::to_owned),
+        active,
+        created_at_ms: 1_000,
+        updated_at_ms: 1_000,
+    }
+}
+
+fn make_cred(
+    subject: &str,
+    email: Option<&str>,
+    idx: usize,
+    expires_at_ms: u64,
+    revoked: bool,
+) -> IssuedUserCredential {
+    IssuedUserCredential {
+        subject: subject.to_owned(),
+        email: email.map(ToOwned::to_owned),
+        peer_identity: format!("peer-{idx}.ordinality.local"),
+        leaf_digest_hex: format!("{idx:096x}"),
+        secret_file: format!("secrets/peer-{idx}.key"),
+        grants: vec!["enrolled-reader".to_owned()],
+        repository_ids: Vec::new(),
+        issued_at_ms: 1_000,
+        expires_at_ms,
+        revoked,
+        revoked_at_ms: revoked.then_some(1_500),
+    }
+}
+
+fn make_iam_state(
+    scim_users: Vec<ScimUserRecord>,
+    issued_credentials: Vec<IssuedUserCredential>,
+) -> ApplianceIamState {
+    ApplianceIamState {
+        schema: IAM_STATE_SCHEMA.to_owned(),
+        team_id_hex: "00112233445566778899aabbccddeeff".to_owned(),
+        service_endpoint: "127.0.0.1:4443".to_owned(),
+        service_identity: "appliance.ordinality.local".to_owned(),
+        witness_roster_digest_hex: "0".repeat(96),
+        next_cert_serial: 100,
+        audit_jsonl_file: DEFAULT_AUDIT_JSONL_REL.to_owned(),
+        repositories: Vec::new(),
+        oidc: None,
+        issued_credentials,
+        scim_users,
+        scim_groups: Vec::new(),
+        saml: None,
+    }
+}
+
+fn reference_active_oidc_subjects(state: &ApplianceIamState, now_ms: u64) -> BTreeSet<&str> {
+    let mut subjects: BTreeSet<&str> = state
+        .scim_users
+        .iter()
+        .filter(|user| user.active)
+        .map(|user| user.id.as_str())
+        .collect();
+    for cred in &state.issued_credentials {
+        if cred.revoked || cred.expires_at_ms <= now_ms {
+            continue;
+        }
+        let matched_active_scim = state
+            .scim_users
+            .iter()
+            .any(|u| u.active && u.matches_identity(&cred.subject, cred.email.as_deref()));
+        if !matched_active_scim {
+            subjects.insert(cred.subject.as_str());
+        }
+    }
+    subjects
+}
+
+#[test]
+fn scim_user_identity_index_matches_record_semantics() {
+    let empty_index = ScimUserIdentityIndex::from_users(std::iter::empty());
+    assert!(!empty_index.matches_identity("usr-1", Some("alice@example.com")));
+
+    let users = vec![
+        make_scim_user(
+            "Usr-Exact-1",
+            Some("Ext-Exact-1"),
+            "Alice.Smith@Example.COM",
+            Some("Alice.Primary@Example.COM"),
+            true,
+        ),
+        make_scim_user("usr-minimal", None, "Bob.Minimal", None, true),
+        make_scim_user(
+            "usr-inactive",
+            Some("ext-inactive"),
+            "Inactive.User@Example.COM",
+            Some("inactive.mail@example.com"),
+            false,
+        ),
+    ];
+
+    let all_index = ScimUserIdentityIndex::from_users(&users);
+    let active_index = ScimUserIdentityIndex::from_users(users.iter().filter(|u| u.active));
+
+    let probe_cases: &[(&str, Option<&str>)] = &[
+        // Exact id match & wrong-case id non-match
+        ("Usr-Exact-1", None),
+        ("usr-exact-1", None),
+        // Exact external_id match & wrong-case external_id non-match
+        ("Ext-Exact-1", None),
+        ("ext-exact-1", None),
+        // Mixed-case user_name via subject and via email
+        ("alice.smith@example.com", None),
+        ("ALICE.SMITH@EXAMPLE.COM", None),
+        ("unrelated-sub", Some("alice.smith@example.com")),
+        // Mixed-case email via subject and via email
+        ("alice.primary@example.com", None),
+        ("unrelated-sub", Some("ALICE.PRIMARY@example.com")),
+        // Email must NOT match id or external_id
+        ("unrelated-sub", Some("Usr-Exact-1")),
+        ("unrelated-sub", Some("Ext-Exact-1")),
+        // Missing optional fields (external_id = None, email = None)
+        ("usr-minimal", None),
+        ("bob.minimal", None),
+        ("unrelated-sub", Some("BOB.MINIMAL")),
+        // Inactive user identifiers
+        ("usr-inactive", None),
+        ("ext-inactive", None),
+        ("inactive.user@example.com", None),
+        ("unrelated-sub", Some("INACTIVE.MAIL@EXAMPLE.COM")),
+        // Non-matching credentials
+        ("unknown-sub", None),
+        ("unknown-sub", Some("unknown@example.com")),
+    ];
+
+    for &(subject, email) in probe_cases {
+        let expected_all = users.iter().any(|u| u.matches_identity(subject, email));
+        assert_eq!(
+            all_index.matches_identity(subject, email),
+            expected_all,
+            "all-users index mismatch for subject={subject:?} email={email:?}"
+        );
+
+        let expected_active = users
+            .iter()
+            .any(|u| u.active && u.matches_identity(subject, email));
+        assert_eq!(
+            active_index.matches_identity(subject, email),
+            expected_active,
+            "active-only index mismatch for subject={subject:?} email={email:?}"
+        );
+    }
+}
+
+#[test]
+fn active_oidc_subjects_preserves_exact_seat_counting_rules() {
+    let now_ms = 10_000;
+    let future_ms = 20_000;
+    let past_ms = 5_000;
+
+    let scim_users = vec![
+        make_scim_user(
+            "usr-1",
+            Some("ext-1"),
+            "Alice@Example.COM",
+            Some("alice.mail@example.com"),
+            true,
+        ),
+        make_scim_user("usr-2", None, "bob@example.com", None, true),
+        make_scim_user(
+            "usr-inactive",
+            Some("ext-inactive"),
+            "carol@example.com",
+            Some("carol.mail@example.com"),
+            false,
+        ),
+    ];
+
+    let issued_credentials = vec![
+        // Matches active user by exact id -> deduplicated against usr-1
+        make_cred("usr-1", None, 1, future_ms, false),
+        // Matches active user by exact external_id -> deduplicated against usr-1
+        make_cred("ext-1", None, 2, future_ms, false),
+        // Matches active user by mixed-case user_name -> deduplicated against usr-1
+        make_cred("alice@example.com", None, 3, future_ms, false),
+        // Matches active user by mixed-case email -> deduplicated against usr-1
+        make_cred(
+            "oidc-sub-alice",
+            Some("ALICE.MAIL@EXAMPLE.COM"),
+            4,
+            future_ms,
+            false,
+        ),
+        // Matches inactive SCIM user -> still counted as active OIDC subject
+        make_cred(
+            "carol-active-cred",
+            Some("carol.mail@example.com"),
+            5,
+            future_ms,
+            false,
+        ),
+        // Unprovisioned active credential -> counted
+        make_cred(
+            "legacy-sub",
+            Some("legacy@example.com"),
+            6,
+            future_ms,
+            false,
+        ),
+        // Revoked credential -> ignored
+        make_cred("revoked-sub", None, 7, future_ms, true),
+        // Expired credential -> ignored
+        make_cred("expired-sub", None, 8, past_ms, false),
+    ];
+
+    let state = make_iam_state(scim_users, issued_credentials);
+    let actual = active_oidc_subjects(&state, now_ms);
+    let expected = reference_active_oidc_subjects(&state, now_ms);
+    assert_eq!(actual, expected);
+    assert_eq!(
+        actual,
+        BTreeSet::from(["usr-1", "usr-2", "carol-active-cred", "legacy-sub"])
+    );
+    assert_eq!(count_active_oidc_seats(&state, now_ms), 4);
+}
+
+#[test]
+fn active_oidc_subjects_scales_linearly_on_large_directories() {
+    let now_ms = 10_000;
+    let future_ms = 20_000;
+
+    let build_state = |n: usize| -> ApplianceIamState {
+        let scim_users: Vec<ScimUserRecord> = (0..n)
+            .map(|i| {
+                make_scim_user(
+                    &format!("usr-scale-{i:05}"),
+                    Some(&format!("ext-scale-{i:05}")),
+                    &format!("User.{i:05}@Example.COM"),
+                    Some(&format!("mail.{i:05}@Example.COM")),
+                    true,
+                )
+            })
+            .collect();
+        let mut creds: Vec<IssuedUserCredential> = (0..n)
+            .map(|i| {
+                make_cred(
+                    &format!("unmatched-sub-{i:05}"),
+                    Some(&format!("unmatched.{i:05}@example.com")),
+                    i,
+                    future_ms,
+                    false,
+                )
+            })
+            .collect();
+        // Mix in matching credentials so both hit and miss paths are exercised.
+        creds.push(make_cred(
+            "oidc-match-email",
+            Some("MAIL.00000@EXAMPLE.COM"),
+            n + 1,
+            future_ms,
+            false,
+        ));
+        make_iam_state(scim_users, creds)
+    };
+
+    let state_large = build_state(2_500);
+
+    let t_indexed = Instant::now();
+    let indexed_subjects = active_oidc_subjects(&state_large, now_ms);
+    let indexed_dur = t_indexed.elapsed();
+
+    let t_quadratic = Instant::now();
+    let reference_subjects = reference_active_oidc_subjects(&state_large, now_ms);
+    let quadratic_dur = t_quadratic.elapsed();
+
+    assert_eq!(indexed_subjects, reference_subjects);
+    assert_eq!(indexed_subjects.len(), 5_000);
+    assert!(
+        indexed_dur * 5 < quadratic_dur,
+        "expected O(U + C) indexed seat counting ({indexed_dur:?}) to be at least 5x faster than O(C * U) scan ({quadratic_dur:?})"
+    );
 }

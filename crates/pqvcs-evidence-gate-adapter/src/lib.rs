@@ -26,6 +26,8 @@ pub mod portable;
 mod portable_inventory_guard;
 pub mod public_release;
 mod strict_json;
+#[cfg(test)]
+mod strict_json_tests;
 pub mod verifier_admission;
 
 use crate::json_util::{
