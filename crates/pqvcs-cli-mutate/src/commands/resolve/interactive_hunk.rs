@@ -1,6 +1,5 @@
 //! Interactive hunk-by-hunk stepping sub-workflow for `ord resolve`.
 
-use std::fs;
 use std::io::{BufRead, Write};
 
 use pqvcs_kernel::hash::ObjectId;
@@ -10,19 +9,21 @@ use crate::error::CliError;
 use crate::repo::LockMode;
 use crate::term::Style;
 use crate::wc::conflict;
+use pqvcs_cli_core::helpers::{classify_metadata, FsEntryKind};
 use pqvcs_cli_core::wc::conflict::hunks as conflict_hunks;
 
 use super::super::editor;
 use super::super::RunContext;
-use super::hunk::{read_regular_conflict_file, side_arg_to_hunk_selector};
+use super::hunk::{format_hunk_error, read_regular_conflict_file, side_arg_to_hunk_selector};
 use super::interactive::{
     commit_wizard_resolution, is_conflict_changed_error, parse_wizard_side, style_preview,
     write_out,
 };
 use super::tree_lookup::{open_tree_cache, verify_expected_conflict};
 use super::{
-    disk_path, load_working_copy, render_resolved, ConflictOrigin, ResolutionMode,
-    PREVIEW_CONTEXT_LINES,
+    disk_path, load_working_copy, read_regular_file_nofollow, render_resolved,
+    symlink_metadata_checked, write_regular_file_nofollow, ConflictOrigin, RegularFileRead,
+    ResolutionMode, PREVIEW_CONTEXT_LINES,
 };
 
 pub(super) enum HunkStepOutcome {
@@ -95,13 +96,7 @@ pub(super) fn hunk_prompt(
 pub(super) fn count_disk_hunks(ctx: &RunContext, path: &[u8]) -> Result<usize, CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let abs = disk_path(repo.root(), path)?;
-    let Ok(meta) = fs::symlink_metadata(&abs) else {
-        return Ok(0);
-    };
-    if !meta.file_type().is_file() {
-        return Ok(0);
-    }
-    let Ok(bytes) = fs::read(&abs) else {
+    let RegularFileRead::Bytes(bytes) = read_regular_file_nofollow(repo.root(), &abs)? else {
         return Ok(0);
     };
     Ok(conflict_hunks::parse_conflict_hunks(&bytes)
@@ -132,7 +127,7 @@ pub(super) fn run_hunk_stepper(
             let _ =
                 verify_expected_conflict(&mut cache, &wc.change.tree, path, expected_conflict_id)?;
             let abs = disk_path(repo.root(), path)?;
-            let bytes = read_regular_conflict_file(&abs, path, current_hunk)?;
+            let bytes = read_regular_conflict_file(repo.root(), &abs, path, current_hunk)?;
             let hunks = conflict_hunks::parse_conflict_hunks(&bytes).map_err(|err| {
                 CliError::Resolve(format!("cannot inspect hunks of {}: {err}", escape(path)))
             })?;
@@ -292,19 +287,14 @@ fn apply_single_disk_hunk(
     let mut cache = open_tree_cache(&repo, repo.store());
     let _ = verify_expected_conflict(&mut cache, &wc.change.tree, path, expected_conflict_id)?;
     let abs = disk_path(repo.root(), path)?;
-    let disk_bytes = read_regular_conflict_file(&abs, path, hunk_index)?;
+    let disk_bytes = read_regular_conflict_file(repo.root(), &abs, path, hunk_index)?;
     let replacement = conflict_hunks::replace_conflict_hunk(
         &disk_bytes,
         hunk_index,
         side_arg_to_hunk_selector(side_arg),
     )
-    .map_err(|err| {
-        CliError::Resolve(format!(
-            "cannot resolve hunk {hunk_index} of {}: {err}",
-            escape(path)
-        ))
-    })?;
-    fs::write(&abs, &replacement.bytes).map_err(|source| CliError::Io { path: abs, source })?;
+    .map_err(|err| format_hunk_error(hunk_index, path, err))?;
+    write_regular_file_nofollow(repo.root(), &abs, &replacement.bytes)?;
     Ok(replacement)
 }
 
@@ -323,30 +313,25 @@ pub(super) fn edit_conflict_file_in_editor(
         let mut cache = open_tree_cache(&repo, repo.store());
         let _ = verify_expected_conflict(&mut cache, &wc.change.tree, path, expected_conflict_id)?;
         let abs = disk_path(repo.root(), path)?;
-        let meta = match fs::symlink_metadata(&abs) {
-            Ok(meta) => meta,
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) =>
-            {
-                return Err(CliError::Resolve(format!(
-                    "cannot edit {}: file does not exist on disk",
-                    escape(path)
-                )));
-            }
-            Err(source) => {
-                return Err(CliError::Io { path: abs, source });
-            }
+        let Some(meta) = symlink_metadata_checked(repo.root(), &abs)? else {
+            return Err(CliError::Resolve(format!(
+                "cannot edit {}: file does not exist on disk",
+                escape(path)
+            )));
         };
-        if !meta.file_type().is_file() {
+        if classify_metadata(&meta) != FsEntryKind::RealFile {
             return Err(CliError::Resolve(format!(
                 "cannot edit {}: only regular text files can be opened in an editor",
                 escape(path)
             )));
         }
-        let spec = editor::resolve_editor_for_repo(&repo)?;
+        let spec = editor::resolve_interactive_editor_for_repo(
+            &repo,
+            ctx,
+            ctx.stdin_is_interactive(),
+            "ord resolve --interactive",
+            "pass '--side <SIDE>' or '--mark-resolved' to resolve without launching an editor",
+        )?;
         (spec, abs)
     };
 
@@ -357,7 +342,7 @@ pub(super) fn edit_conflict_file_in_editor(
     let wc = load_working_copy(&repo, &idx)?;
     let mut cache = open_tree_cache(&repo, repo.store());
     let _ = verify_expected_conflict(&mut cache, &wc.change.tree, path, expected_conflict_id)?;
-    let bytes = read_regular_conflict_file(&abs_path, path, 1)?;
+    let bytes = read_regular_conflict_file(repo.root(), &abs_path, path, 1)?;
     let hunks = conflict_hunks::parse_conflict_hunks(&bytes).map_err(|err| {
         CliError::Resolve(format!(
             "cannot inspect hunks of {} after editing: {err}",
@@ -368,9 +353,10 @@ pub(super) fn edit_conflict_file_in_editor(
 }
 
 fn spawn_editor_on_file(
-    spec: &editor::EditorCommand,
+    spec: &editor::InteractiveEditor,
     file_path: &std::path::Path,
 ) -> Result<(), CliError> {
+    let spec = spec.command();
     let mut cmd =
         pqvcs_cli_core::executable::command_for_script(&spec.program, None).map_err(|source| {
             CliError::Editor(format!(

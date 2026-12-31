@@ -390,7 +390,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-1-5);
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
   font-weight: 600;
   color: var(--ink-muted);
   text-transform: uppercase;
@@ -731,4 +731,44 @@
 
 .cli-entry.is-error .cli-entry-out {
   color: var(--del-fg);
+}
+
+.cli-drawer {
+  max-height: 60vh;
+  overflow: hidden;
+}
+
+.cli-drawer-head,
+.cli-filter-bar,
+.cli-quick-chips,
+.cli-command-form {
+  flex-shrink: 0;
+}
+
+.cli-drawer-body {
+  flex: 1 1 auto;
+}
+
+@media (max-width: 640px) {
+  .cli-drawer {
+    height: auto;
+    max-height: min(60vh, 360px);
+  }
+
+  .cli-quick-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+
+  .cli-chip-btn {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .cli-filter-bar,
+  .cli-quick-chips,
+  .cli-command-form {
+    padding-left: var(--space-2-5);
+    padding-right: var(--space-2-5);
+  }
 }

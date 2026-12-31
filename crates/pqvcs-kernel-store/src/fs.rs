@@ -12,7 +12,7 @@
 //! Requirement 5.8). Windows has no portable directory fsync, so there these
 //! syncs do nothing (the M1 gap the M2 design names).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -28,6 +28,7 @@ mod batch_linux;
 mod batch_pack;
 mod loose;
 mod loose_counter;
+mod pack_load;
 mod sync_pool;
 mod temp;
 
@@ -379,30 +380,7 @@ impl FsStore {
         prepared: Vec<PreparedObject>,
         remaining_ids: &[ObjectId],
     ) -> Result<PackSummary, KernelError> {
-        let mut target_ids: Vec<ObjectId> =
-            Vec::with_capacity(prepared.len().saturating_add(remaining_ids.len()));
-        target_ids.extend(remaining_ids.iter().cloned());
-        let mut prepared_map: HashMap<ObjectId, Vec<u8>> = HashMap::with_capacity(prepared.len());
-        for obj in prepared {
-            if obj.id().alg() != self.alg {
-                return Err(KernelError::InvalidParams(
-                    "packfile objects must share one hash algorithm",
-                ));
-            }
-            let (id, bytes) = obj.into_parts();
-            target_ids.push(id.clone());
-            prepared_map.entry(id).or_insert(bytes);
-        }
-
-        let pack_snapshot = self.pack_cache.read_snapshot()?;
-        let summary = pack::write_pack_stream(&self.packs_dir(), self.alg, target_ids, |id| {
-            if let Some(bytes) = prepared_map.remove(id) {
-                return Ok(bytes);
-            }
-            self.get_with_snapshot(id, &pack_snapshot)
-        })?;
-        self.pack_cache.notify_pack_published();
-        Ok(summary)
+        pack_load::pack_prepared_objects_batched(self, prepared, remaining_ids)
     }
 
     /// Lists metadata for all published `.pack` / `.idx` pairs under `objects/packs/`.

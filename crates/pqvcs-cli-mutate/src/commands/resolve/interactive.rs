@@ -70,7 +70,7 @@ pub(super) fn wizard_prompt_styled(
     wizard_prompt_with_options(summary, allow_mark_resolved, allow_hunks, allow_edit, style)
 }
 
-fn wizard_prompt_with_options(
+pub(super) fn wizard_prompt_with_options(
     summary: &conflict::ConflictSummary,
     allow_mark_resolved: bool,
     allow_hunks: bool,
@@ -115,11 +115,13 @@ fn wizard_prompt_with_options(
     super::interactive_hunk::format_prompt("Action", &options, style)
 }
 
-fn unrecognized_action_message(
+pub(super) fn unrecognized_action_message(
     summary: &conflict::ConflictSummary,
     allow_mark_resolved: bool,
+    allow_hunks: bool,
     allow_edit: bool,
 ) -> String {
+    let h_opt = if allow_hunks { "h, " } else { "" };
     let e_opt = if allow_edit { "e, " } else { "" };
     let r_opt = if allow_mark_resolved { "r, " } else { "" };
     if summary.is_multi_sided() {
@@ -129,11 +131,11 @@ fn unrecognized_action_message(
             m => format!(", base-1..=base-{m}"),
         };
         return format!(
-            "unrecognized action; enter p, side-1..=side-{}{base_opt}, m, {e_opt}{r_opt}s, or q\n",
+            "unrecognized action; enter p, {h_opt}side-1..=side-{}{base_opt}, m, {e_opt}{r_opt}s, or q\n",
             summary.adds.len(),
         );
     }
-    format!("unrecognized action; enter p, o/c, b/a, t, m, {e_opt}{r_opt}s, or q\n")
+    format!("unrecognized action; enter p, {h_opt}o/c, b/a, t, m, {e_opt}{r_opt}s, or q\n")
 }
 
 pub(super) fn parse_wizard_side(choice: &str) -> Option<ConflictSideArg> {
@@ -279,10 +281,11 @@ pub(super) fn resolve_interactive_for_rev_in(
             } else {
                 0
             };
+            let allow_hunks = disk_hunks > 1;
             let prompt = wizard_prompt_with_options(
                 &snapshot.summary,
                 is_wc,
-                disk_hunks > 1,
+                allow_hunks,
                 allow_edit,
                 style,
             );
@@ -375,10 +378,9 @@ pub(super) fn resolve_interactive_for_rev_in(
                 }
                 "r" | "resolve" | "mark-resolved" => {
                     if !is_wc {
-                        write_out(
-                            output,
-                            &unrecognized_action_message(&snapshot.summary, false, false),
-                        )?;
+                        let msg =
+                            unrecognized_action_message(&snapshot.summary, false, false, false);
+                        write_out(output, &msg)?;
                         continue;
                     }
                     match commit_wizard_resolution(
@@ -489,10 +491,13 @@ pub(super) fn resolve_interactive_for_rev_in(
                             }
                         }
                     } else {
-                        write_out(
-                            output,
-                            &unrecognized_action_message(&snapshot.summary, is_wc, allow_edit),
-                        )?;
+                        let msg = unrecognized_action_message(
+                            &snapshot.summary,
+                            is_wc,
+                            allow_hunks,
+                            allow_edit,
+                        );
+                        write_out(output, &msg)?;
                     }
                 }
             }
