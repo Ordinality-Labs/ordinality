@@ -27,6 +27,8 @@ mod diff;
 mod fix;
 mod io;
 mod layered;
+#[cfg(test)]
+mod rebase_tests;
 mod sandbox;
 mod template;
 mod template_preset;
@@ -267,6 +269,8 @@ pub enum PrefKey {
     MergeToolCmd,
     /// Whether automatic replay of cached conflict resolutions is enabled (`merge.reuse_resolutions`).
     MergeReuseResolutions,
+    /// Whether interactive rebase automatically reorders `fixup!`/`squash!` commits (`rebase.auto_squash`).
+    RebaseAutoSquash,
     /// Opt-in automatic `git lfs pull` after `ord switch` and `ord pull` (`git.auto_sync_lfs`).
     GitAutoSyncLfs,
     /// Opt-in automatic `git submodule update --init --recursive` after `ord switch` and `ord pull` (`git.auto_sync_submodules`).
@@ -404,6 +408,10 @@ impl PrefKey {
             "preference: automatically reuse cached conflict resolutions",
         ),
         (
+            "rebase.auto_squash",
+            "preference: automatically reorder fixup!/squash! commits in interactive rebase",
+        ),
+        (
             "git.auto_sync_lfs",
             "preference: opt-in automatic git lfs pull after switch/pull",
         ),
@@ -522,6 +530,7 @@ impl PrefKey {
             "merge.tool" => Ok(Self::MergeTool),
             "merge.tool_cmd" => Ok(Self::MergeToolCmd),
             "merge.reuse_resolutions" => Ok(Self::MergeReuseResolutions),
+            "rebase.auto_squash" => Ok(Self::RebaseAutoSquash),
             "git.auto_sync_lfs" => Ok(Self::GitAutoSyncLfs),
             "git.auto_sync_submodules" => Ok(Self::GitAutoSyncSubmodules),
             "log.default_revset" => Ok(Self::LogDefaultRevset),
@@ -609,6 +618,7 @@ impl PrefKey {
             Self::MergeTool => "merge.tool".to_owned(),
             Self::MergeToolCmd => "merge.tool_cmd".to_owned(),
             Self::MergeReuseResolutions => "merge.reuse_resolutions".to_owned(),
+            Self::RebaseAutoSquash => "rebase.auto_squash".to_owned(),
             Self::GitAutoSyncLfs => "git.auto_sync_lfs".to_owned(),
             Self::GitAutoSyncSubmodules => "git.auto_sync_submodules".to_owned(),
             Self::LogDefaultRevset => "log.default_revset".to_owned(),
@@ -657,7 +667,9 @@ impl PrefKey {
             Self::DiffSideBySideOverflow => Some(DEFAULT_DIFF_SIDE_BY_SIDE_OVERFLOW_STR),
             Self::DiffSyntax => Some(DEFAULT_DIFF_SYNTAX_STR),
             Self::MergeReuseResolutions => Some(DEFAULT_MERGE_REUSE_RESOLUTIONS_STR),
-            Self::GitAutoSyncLfs | Self::GitAutoSyncSubmodules => Some("false"),
+            Self::RebaseAutoSquash | Self::GitAutoSyncLfs | Self::GitAutoSyncSubmodules => {
+                Some("false")
+            }
             Self::LogDefaultRevset => Some(DEFAULT_LOG_REVSET),
             Self::AgentDefaultName => Some(DEFAULT_AGENT_NAME),
             Self::AgentDefaultHours => Some(DEFAULT_AGENT_HOURS_STR),
@@ -755,52 +767,6 @@ pub fn validate_raw_value(key: &str, value: &str) -> Result<(), CliError> {
 pub struct Preferences {
     entries: BTreeMap<PrefKey, String>,
     conditionals: Vec<ConditionalBlock>,
-}
-
-impl Preferences {
-    /// An empty preference set.
-    pub fn new() -> Self {
-        Self {
-            entries: BTreeMap::new(),
-            conditionals: Vec::new(),
-        }
-    }
-
-    /// Whether no top-level or conditional preference entries are set.
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.conditionals.is_empty()
-    }
-
-    /// Looks up `key` in the top-level layer.
-    pub fn get(&self, key: &PrefKey) -> Option<&str> {
-        self.entries.get(key).map(String::as_str)
-    }
-
-    /// Inserts or updates `key` with `value` in the top-level layer after raw
-    /// and domain validation.
-    pub fn set(&mut self, key: PrefKey, value: String) -> Result<(), CliError> {
-        let key_str = key.as_key_string();
-        validate_raw_value(&key_str, &value)?;
-        validate_agent_pref_value(&key, &value)?;
-        validate_fix_pref_value(&key, &value)?;
-        self.entries.insert(key, value);
-        Ok(())
-    }
-
-    /// Removes `key` from the top-level layer, returning its previous value if present.
-    pub fn unset(&mut self, key: &PrefKey) -> Option<String> {
-        self.entries.remove(key)
-    }
-
-    /// Iterates over all top-level entries in deterministic sorted order.
-    pub fn iter(&self) -> impl Iterator<Item = (&PrefKey, &str)> {
-        self.entries.iter().map(|(k, v)| (k, v.as_str()))
-    }
-
-    /// Conditional `[when.*]` blocks in file order.
-    pub fn conditionals(&self) -> &[ConditionalBlock] {
-        &self.conditionals
-    }
 }
 
 pub use layered::LayeredPreferences;

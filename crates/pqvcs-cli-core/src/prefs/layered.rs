@@ -17,6 +17,50 @@ use crate::error::CliError;
 use crate::repo::bad;
 
 impl Preferences {
+    /// An empty preference set.
+    pub fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            conditionals: Vec::new(),
+        }
+    }
+
+    /// Whether no top-level or conditional preference entries are set.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.conditionals.is_empty()
+    }
+
+    /// Looks up `key` in the top-level layer.
+    pub fn get(&self, key: &PrefKey) -> Option<&str> {
+        self.entries.get(key).map(String::as_str)
+    }
+
+    /// Inserts or updates `key` with `value` in the top-level layer after raw
+    /// and domain validation.
+    pub fn set(&mut self, key: PrefKey, value: String) -> Result<(), CliError> {
+        let key_str = key.as_key_string();
+        validate_raw_value(&key_str, &value)?;
+        validate_agent_pref_value(&key, &value)?;
+        validate_fix_pref_value(&key, &value)?;
+        self.entries.insert(key, value);
+        Ok(())
+    }
+
+    /// Removes `key` from the top-level layer, returning its previous value if present.
+    pub fn unset(&mut self, key: &PrefKey) -> Option<String> {
+        self.entries.remove(key)
+    }
+
+    /// Iterates over all top-level entries in deterministic sorted order.
+    pub fn iter(&self) -> impl Iterator<Item = (&PrefKey, &str)> {
+        self.entries.iter().map(|(k, v)| (k, v.as_str()))
+    }
+
+    /// Conditional `[when.*]` blocks in file order.
+    pub fn conditionals(&self) -> &[ConditionalBlock] {
+        &self.conditionals
+    }
+
     /// Renders top-level entries in deterministic sorted `key = value\n` format,
     /// followed by any conditional `[when.*]` blocks in file order.
     pub fn render(&self) -> String {
@@ -327,6 +371,7 @@ impl LayeredPreferences {
         }
         None
     }
+
     /// Returns all effective entries sorted by key with their winning scope
     /// (Local overrides Matching Conditional overrides Global, except additive
     /// deny-path keys which combine into `Merged` when 2+ layers define them).
@@ -457,6 +502,14 @@ impl LayeredPreferences {
             Some((raw, _)) => crate::repo::parse_bool_setting(raw).unwrap_or(true),
             None => true,
         }
+    }
+
+    /// Whether interactive rebase automatically reorders `fixup!`/`squash!`
+    /// commits below their targets (Local > Global > built-in default `false`).
+    pub fn rebase_auto_squash(&self) -> bool {
+        self.configured_get(&PrefKey::RebaseAutoSquash)
+            .and_then(|(raw, _)| crate::repo::parse_bool_setting(raw))
+            .unwrap_or(false)
     }
 
     /// Opt-in automatic `git lfs pull` after `ord switch` and `ord pull` (default `false`).
