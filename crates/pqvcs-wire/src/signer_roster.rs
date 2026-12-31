@@ -312,7 +312,7 @@ impl Roster {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{invalid, Operator, OperatorAt, ProfileSet, RecordError, RecordErrorKind, Roster};
     use crate::config::Profile;
     use pqvcs_wire_test_support::rec_codec as e;
 
