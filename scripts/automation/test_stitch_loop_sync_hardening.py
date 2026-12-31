@@ -724,14 +724,13 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
             SYNC.validate_required_env({**base_env, **auth_vars}, dry_run=True, using_spannercg_file=False)
 
     def test_offline_check_flags_pulumi_esc_placeholder_values(self) -> None:
-        # Live repo tracked ESC template currently has placeholders and must be flagged.
+        # Live repo tracked ESC config separates placeholders into ordinality-dev.example.yaml and emits zero warnings.
         live_warnings: list[str] = []
         live_errors = stitch_snapshot.run_offline_check(
             Path(__file__).resolve().parents[2], warnings=live_warnings
         )
         self.assertEqual(live_errors, [])
-        self.assertTrue(any("SPANNERCG_API_URL" in w and "placeholder" in w for w in live_warnings), live_warnings)
-        self.assertTrue(any("STITCH_API_KEY" in w and "placeholder" in w for w in live_warnings), live_warnings)
+        self.assertEqual(live_warnings, [])
 
         # Mini repo with configured non-placeholder values emits zero placeholder warnings and never leaks key.
         with tempfile.TemporaryDirectory() as tmp:
