@@ -123,3 +123,86 @@ fn key_store_resolution_precedence_and_platform_default_guardrail() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn open_repo_read_only_nonblocking_consumes_handoff_and_reports_lock_status() {
+    use pqvcs_cli_core::repo::{LockMode, LockProbeStatus, Repo};
+    use pqvcs_kernel::crypto::keys::Profile;
+    use pqvcs_kernel::hash::HashAlgorithm;
+
+    let root = std::env::temp_dir().join(format!(
+        "run-ctx-nonblocking-open-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let repo_root = root.join("repo");
+    let outside = root.join("outside");
+    fs::create_dir_all(&repo_root).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+
+    let initialized = Repo::init(&repo_root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let expected_root = initialized.root().to_path_buf();
+    let expected_dir = initialized.dir().to_path_buf();
+    drop(initialized);
+
+    // 1. Consumes VerifiedRepoDiscovery handoff and reports Available when unlocked.
+    let ctx = RunContext::resolve_from(&repo_root, &[], None).unwrap();
+    assert!(!ctx.has_verified_handoff());
+    let discovered_dir = ctx.discover_repo_dir().unwrap();
+    assert_eq!(discovered_dir.as_deref(), Some(expected_dir.as_path()));
+    assert!(
+        ctx.has_verified_handoff(),
+        "discover_repo_dir should populate VerifiedRepoDiscovery handoff"
+    );
+
+    let (repo, status) = ctx.open_repo_read_only_nonblocking().unwrap();
+    assert!(
+        !ctx.has_verified_handoff(),
+        "open_repo_read_only_nonblocking must consume VerifiedRepoDiscovery handoff"
+    );
+    assert_eq!(status, LockProbeStatus::Available);
+    assert_eq!(repo.root(), expected_root.as_path());
+    assert_eq!(repo.dir(), expected_dir.as_path());
+    drop(repo);
+
+    // 2. Reports WriterActive when an exclusive writer holds .ord/lock.
+    let writer = Repo::open(&repo_root, LockMode::Write).unwrap();
+    let ctx_busy = RunContext::resolve_from(&repo_root, &[], None).unwrap();
+    let _ = ctx_busy.discover_repo_dir().unwrap();
+    assert!(ctx_busy.has_verified_handoff());
+    let (repo_busy, status_busy) = ctx_busy.open_repo_read_only_nonblocking().unwrap();
+    assert!(!ctx_busy.has_verified_handoff());
+    assert_eq!(status_busy, LockProbeStatus::WriterActive);
+    assert_eq!(repo_busy.root(), expected_root.as_path());
+    drop(repo_busy);
+    drop(writer);
+
+    // 3. Reports Missing when .ord/lock is absent, without recreating it.
+    let lock_path = expected_dir.join("lock");
+    fs::remove_file(&lock_path).unwrap();
+    let ctx_missing = RunContext::resolve_from(&repo_root, &[], None).unwrap();
+    let _ = ctx_missing.discover_repo_dir().unwrap();
+    assert!(ctx_missing.has_verified_handoff());
+    let (repo_missing, status_missing) = ctx_missing.open_repo_read_only_nonblocking().unwrap();
+    assert!(!ctx_missing.has_verified_handoff());
+    assert_eq!(status_missing, LockProbeStatus::Missing);
+    assert!(
+        !lock_path.exists(),
+        "read-only nonblocking open must not recreate .ord/lock"
+    );
+    assert_eq!(repo_missing.root(), expected_root.as_path());
+    drop(repo_missing);
+
+    // 4. Returns NoRepository outside a repository.
+    let ctx_outside = RunContext::resolve_from(&outside, &[], None).unwrap();
+    assert!(matches!(
+        ctx_outside.open_repo_read_only_nonblocking(),
+        Err(crate::error::CliError::NoRepository)
+    ));
+
+    let _ = fs::remove_dir_all(&root);
+}
