@@ -836,7 +836,8 @@ fn discover_dir_windows_checks_only_repo_dir_and_rejects_foreign_owner() {
     let nested = dir.0.join("l1/l2/l3/l4/l5/l6/l7/l8");
     fs::create_dir_all(&nested).unwrap();
 
-    // Scoped discovery on Windows verifies `.ord` only (no lock/oplog handles).
+    // Scoped discovery on Windows verifies `.ord` and `.ord/config` (no lock/oplog handles).
+    let ord = dir.0.join(".ord");
     let checker = WindowsOwnerChecker::current_process();
     let mut checked_paths = Vec::new();
     let found = Repo::discover_dir_checked(&nested, |path, file| {
@@ -844,9 +845,8 @@ fn discover_dir_windows_checks_only_repo_dir_and_rejects_foreign_owner() {
         checker.check_handle(path, file)
     })
     .unwrap();
-    assert_eq!(found, Some(dir.0.join(".ord")));
-    assert_eq!(checked_paths, vec![dir.0.join(".ord")]);
-
+    assert_eq!(found.as_ref(), Some(&ord));
+    assert_eq!(checked_paths, vec![ord.clone(), ord.join("config")]);
     // Foreign-owner `.ord` is still rejected with PermissionDenied.
     let foreign_checker = WindowsOwnerChecker::new(wrong_user_sid());
     let denied = Repo::discover_dir_checked(&nested, |path, file| {
@@ -855,7 +855,7 @@ fn discover_dir_windows_checks_only_repo_dir_and_rejects_foreign_owner() {
     assert!(matches!(
         denied,
         Err(CliError::Io { path, source })
-            if path == dir.0.join(".ord") && source.kind() == io::ErrorKind::PermissionDenied
+            if path == ord && source.kind() == io::ErrorKind::PermissionDenied
     ));
 }
 
