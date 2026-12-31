@@ -695,7 +695,7 @@ button.badge.badge-danger { border-color: var(--danger-border); }
 }
 
 .wordmark-icon {
-  display: inline-block;
+  display: block;
   width: 22px;
   height: 22px;
   flex-shrink: 0;
@@ -1098,7 +1098,7 @@ button.badge.badge-danger { border-color: var(--danger-border); }
 
 .unified-diff-view {
   flex: 1;
-  overflow-x: auto;
+  min-height: 0; overflow: auto;
   font-family: var(--font-mono);
   font-size: var(--text-sm);
 }
