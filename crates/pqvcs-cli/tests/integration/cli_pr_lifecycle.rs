@@ -4,7 +4,6 @@
 #[cfg(unix)]
 mod unix_pr_lifecycle_tests {
     use std::collections::BTreeMap;
-    use std::ffi::OsStr;
     use std::fs;
     use std::sync::{Arc, Mutex, OnceLock};
 
@@ -13,21 +12,13 @@ mod unix_pr_lifecycle_tests {
     use pqvcs_cli_test_support::git::{
         append_git_config_at, colocated_with_bare_origin, colocated_with_remote,
         colocated_with_two_branch_stack_bare_origin, disable_git_maintenance_at, git_in_dir,
-        git_text, ok_ord_in_process, rewrite_origin_url, run_ord_in_process,
-        run_ord_in_process_with_env, RepoTemplate,
+        git_text, ok_ord_in_process, rewrite_origin_url, run_ord_in_process, run_ord_with_env,
+        RepoTemplate,
     };
     use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness, TestDir};
 
     fn run_ord(ord: &OrdHarness, args: &[&str]) -> std::process::Output {
         run_ord_in_process(ord, args)
-    }
-
-    fn run_ord_with_env(
-        ord: &OrdHarness,
-        args: &[&str],
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> std::process::Output {
-        run_ord_in_process_with_env(ord, &ord.work(), args, extra_env)
     }
 
     static PR_SYNC_PREMERGED_TEMPLATE: OnceLock<RepoTemplate> = OnceLock::new();
