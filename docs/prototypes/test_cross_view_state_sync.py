@@ -473,12 +473,210 @@ def run_shell_bus_reactive_e2e(screenshots_dir: Path | None = None) -> None:
             browser.close()
 
 
+def run_workspace_mutations_sync_e2e(screenshots_dir: Path | None = None) -> None:
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+
+    with serve_prototypes() as port:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page.on(
+                "console",
+                lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+            )
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+            action_badge = page.locator('.unified-header .nav-tab[data-view="action-log"] .nav-impact-badge')
+            more_badge = page.locator("#more-views-menu > .more-views-summary .nav-impact-badge")
+            synced_tag = page.locator("#synced-workspace-tag")
+
+            # 1. Rehearsal Matrix: Dry Run stays read-only; Land Wave 1 syncs #4092, Action Log, Op Diff, and badges
+            page.goto(f"http://127.0.0.1:{port}/index.html#rehearsal-matrix", wait_until="load")
+            page.wait_for_selector("#view-rehearsal-matrix.is-active")
+            assert "Synced: ws default (#4091)" in (synced_tag.text_content() or "")
+
+            page.locator("#rehearsal-synthesize-plan-btn").click()
+            page.wait_for_selector("#rehearsal-plan-preview")
+
+            # Dry run must remain read-only with zero badges or revision bump
+            page.locator('[data-rehearsal-wave-dry-run="1"]').click()
+            page.wait_for_timeout(50)
+            assert "Synced: ws default (#4091)" in (synced_tag.text_content() or "")
+            assert page.locator(".unified-header .nav-impact-badge").count() == 0
+
+            # Real Land Wave 1 advances header pill to #4092 without reverting and sets sibling badges
+            page.locator('[data-rehearsal-wave-land="1"]').click()
+            page.wait_for_timeout(50)
+            assert "Synced: ws default (#4092)" in (synced_tag.text_content() or "")
+            assert action_badge.text_content().strip() == "1"
+            assert more_badge.text_content().strip() == "1"
+            _assert_header_single_line(page, "rehearsal-wave-1-landed")
+
+            if screenshots_dir is not None:
+                screenshots_dir.mkdir(parents=True, exist_ok=True)
+                page.screenshot(
+                    path=str(screenshots_dir / "rehearsal-wave-1-landed.png"),
+                    full_page=False,
+                )
+
+            # Visit Action Log -> badge clears, count increments 3 -> 4, #4092 Wave 1 Landed + Updated tag
+            page.locator('.unified-header .nav-tab[data-view="action-log"]').click()
+            page.wait_for_selector("#view-action-log.is-active")
+            assert action_badge.count() == 0
+            assert more_badge.text_content().strip() == "1"
+            assert page.locator("#action-cards .action-card").count() == 4
+            wave_card_text = page.locator("#action-cards .action-card").first.text_content() or ""
+            assert "#4092" in wave_card_text
+            assert "Wave 1 Landed" in wave_card_text
+            assert "Updated" in wave_card_text
+            assert "Synced: ws default (#4092)" in (synced_tag.text_content() or "")
+
+            if screenshots_dir is not None:
+                page.screenshot(
+                    path=str(screenshots_dir / "action-log-after-wave-1.png"),
+                    full_page=False,
+                )
+
+            # Visit Op Diff & Evolog -> badge clears, count increments 4 -> 5, wave_merge + Updated tag
+            page.locator("#more-views-menu > summary").click()
+            page.locator('#more-views-menu .nav-tab[data-view="op-diff-evolog"]').click()
+            page.wait_for_selector("#view-op-diff-evolog.is-active")
+            assert more_badge.count() == 0
+            assert page.locator("#opdiff-op-list .queue-item-btn").count() == 5
+            wave_op_text = page.locator("#opdiff-op-list .queue-item-btn").first.text_content() or ""
+            assert "wave_merge" in wave_op_text and "Updated" in wave_op_text
+
+            # 2. Agent Guardrails: Dry Run stays read-only; Promote Winner syncs #4092, Action Log, Op Diff, and badges
+            page.goto("about:blank")
+            page.goto(f"http://127.0.0.1:{port}/index.html#agent-guardrails", wait_until="load")
+            page.wait_for_selector("#view-agent-guardrails.is-active")
+            assert "Synced: ws default (#4091)" in (synced_tag.text_content() or "")
+
+            page.locator("#agent-mode-compare-btn").click()
+            page.wait_for_selector("#agent-promote-footer")
+            page.locator("#agent-promote-winner-select").select_option("4e10a7b2")
+
+            # Dry run must remain read-only
+            page.locator("#agent-promote-dry-run-btn").click()
+            page.wait_for_timeout(50)
+            assert "Synced: ws default (#4091)" in (synced_tag.text_content() or "")
+            assert page.locator(".unified-header .nav-impact-badge").count() == 0
+
+            # Real Promote Winner advances header pill to #4092 without reverting
+            page.locator("#agent-promote-submit-btn").click()
+            page.wait_for_timeout(50)
+            assert "Synced: ws default (#4092)" in (synced_tag.text_content() or "")
+            assert action_badge.text_content().strip() == "1"
+            assert more_badge.text_content().strip() == "1"
+            _assert_header_single_line(page, "agent-promote-winner")
+
+            # Visit Op Diff & Evolog -> clears More Views badge and shows agent_promote at top with Updated tag
+            page.locator("#more-views-menu > summary").click()
+            page.locator('#more-views-menu .nav-tab[data-view="op-diff-evolog"]').click()
+            page.wait_for_selector("#view-op-diff-evolog.is-active")
+            assert more_badge.count() == 0
+            assert page.locator("#opdiff-op-list .queue-item-btn").count() == 5
+            promote_op_text = page.locator("#opdiff-op-list .queue-item-btn").first.text_content() or ""
+            assert "agent_promote" in promote_op_text and "Updated" in promote_op_text
+            assert "Synced: ws default (#4092)" in (synced_tag.text_content() or "")
+
+            if screenshots_dir is not None:
+                page.screenshot(
+                    path=str(screenshots_dir / "op-diff-after-agent-promote.png"),
+                    full_page=False,
+                )
+
+            # Visit Action Log -> clears Action Log badge and shows Agent Winner Promoted
+            page.locator('.unified-header .nav-tab[data-view="action-log"]').click()
+            page.wait_for_selector("#view-action-log.is-active")
+            assert action_badge.count() == 0
+            assert page.locator("#action-cards .action-card").count() == 4
+            promote_card_text = page.locator("#action-cards .action-card").first.text_content() or ""
+            assert "#4092" in promote_card_text
+            assert "Agent Winner Promoted" in promote_card_text
+            assert "Updated" in promote_card_text
+
+            # 3. Working Copy: ord save -p, ord split -p, ord squash -p sync across views + workspace switch clears badges
+            page.goto("about:blank")
+            page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+            page.wait_for_selector("#view-working-copy.is-active")
+            page.locator(".hunk-select-checkbox").first.uncheck()
+            page.locator(".btn-patch-cmd[data-patch-cmd='ord save -p']").click()
+            page.wait_for_timeout(50)
+
+            assert "Synced: ws default (#4093)" in (synced_tag.text_content() or "")
+            assert action_badge.text_content().strip() == "1"
+            assert more_badge.text_content().strip() == "1"
+            _assert_header_single_line(page, "working-copy-save-patch")
+
+            page.locator('.unified-header .nav-tab[data-view="action-log"]').click()
+            page.wait_for_selector("#view-action-log.is-active")
+            assert action_badge.count() == 0
+            assert page.locator("#action-cards .action-card").count() == 4
+            patch_card_text = page.locator("#action-cards .action-card").first.text_content() or ""
+            assert "#4093" in patch_card_text
+            assert "Partial Patch Saved (-p)" in patch_card_text
+            assert "Updated" in patch_card_text
+
+            page.locator("#more-views-menu > summary").click()
+            page.locator('#more-views-menu .nav-tab[data-view="op-diff-evolog"]').click()
+            page.wait_for_selector("#view-op-diff-evolog.is-active")
+            assert more_badge.count() == 0
+            assert page.locator("#opdiff-op-list .queue-item-btn").count() == 5
+            patch_op_text = page.locator("#opdiff-op-list .queue-item-btn").first.text_content() or ""
+            assert "patch_save" in patch_op_text and "Updated" in patch_op_text
+
+            # Return to Working Copy, undo, then test ord split -p and ord squash -p
+            page.locator('.unified-header .nav-tab[data-view="working-copy"]').click()
+            page.wait_for_selector("#view-working-copy.is-active")
+            page.locator("#btn-undo-patch").click()
+            page.wait_for_timeout(50)
+            assert "Synced: ws default (#4091)" in (synced_tag.text_content() or "")
+            assert action_badge.text_content().strip() == "1"
+            assert more_badge.text_content().strip() == "1"
+
+            page.locator(".btn-patch-cmd[data-patch-cmd='ord split -p']").click()
+            page.wait_for_timeout(50)
+            assert "Synced: ws default (#4094)" in (synced_tag.text_content() or "")
+            assert int(action_badge.text_content().strip()) >= 2
+            assert int(more_badge.text_content().strip()) >= 2
+            _assert_header_single_line(page, "working-copy-split-patch")
+
+            page.locator("#btn-undo-patch").click()
+            page.locator(".btn-patch-cmd[data-patch-cmd='ord squash -p']").click()
+            page.wait_for_timeout(50)
+            assert page.locator(".unified-header .nav-impact-badge").count() >= 2
+
+            # Visit Op Diff & Evolog -> confirms patch_squash recorded at top
+            page.locator("#more-views-menu > summary").click()
+            page.locator('#more-views-menu .nav-tab[data-view="op-diff-evolog"]').click()
+            page.wait_for_selector("#view-op-diff-evolog.is-active")
+            squash_op_text = page.locator("#opdiff-op-list .queue-item-btn").first.text_content() or ""
+            assert "patch_squash" in squash_op_text and "Updated" in squash_op_text
+
+            # Workspace switch clears remaining pending impact badges cleanly
+            assert action_badge.count() == 1
+            page.locator("#workspace-selector").click()
+            page.wait_for_selector("#workspace-popover:not([hidden])")
+            page.locator("#workspace-list .workspace-switch-btn").nth(1).click()
+            page.wait_for_timeout(50)
+            assert page.locator(".unified-header .nav-impact-badge").count() == 0
+
+            assert not console_errors, f"Console errors: {console_errors}"
+            assert not page_errors, f"Page errors: {page_errors}"
+            browser.close()
+
+
 class CrossViewStateSyncTest(unittest.TestCase):
     def test_cross_view_live_state_and_proof_evaluation(self) -> None:
         run_cross_view_e2e(screenshots_dir=None)
 
     def test_centralized_shell_bus_cross_view_mutations(self) -> None:
         run_shell_bus_reactive_e2e(screenshots_dir=None)
+
+    def test_workspace_mutations_cross_view_sync(self) -> None:
+        run_workspace_mutations_sync_e2e(screenshots_dir=None)
 
 
 if __name__ == "__main__":
@@ -488,6 +686,7 @@ if __name__ == "__main__":
     if args.screenshots_dir is not None:
         run_cross_view_e2e(screenshots_dir=args.screenshots_dir)
         run_shell_bus_reactive_e2e(screenshots_dir=args.screenshots_dir)
+        run_workspace_mutations_sync_e2e(screenshots_dir=args.screenshots_dir)
         print("PASS: Cross-view live state and centralized shell-bus E2E checks succeeded.")
     else:
         unittest.main(argv=[__file__, *remaining])
