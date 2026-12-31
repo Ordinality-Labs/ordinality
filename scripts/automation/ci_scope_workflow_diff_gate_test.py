@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 
-from ci_scope_test_support import ROOT, git, parse_kv
+from ci_scope_test_support import CHECK_WORKFLOW, ROOT, git, parse_kv
 from scripts import ci_scope_workflow_diff as wf_diff
 from scripts.automation import path_maps
 
@@ -216,3 +216,92 @@ class CiScopeWorkflowDiffGateMixin:
             "macos_no_default",
         ):
             self.assertEqual(lin_fc_out[key], "false", f"linux gate fallback must keep {key}=false")
+
+    def test_staged_workflow_diff_respects_git_index_file_and_fails_closed_safely(self) -> None:
+        import os
+        import shutil
+
+        # Initial commit without HEAD fails closed.
+        empty_repo = self.tmp_root / "initial_no_head"
+        empty_repo.mkdir()
+        git(empty_repo, "init")
+        wf_empty = empty_repo / ".github" / "workflows" / "check.yml"
+        wf_empty.parent.mkdir(parents=True, exist_ok=True)
+        wf_empty.write_text(CHECK_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")
+        git(empty_repo, "add", ".github/workflows/check.yml")
+        no_head_res = wf_diff.classify_staged_workflow_diff(empty_repo)
+        self.assertTrue(no_head_res.fail_closed)
+
+        repo, _base_sha, workflow_text = self._init_check_workflow_workspace_repo()
+        wf_path = repo / ".github" / "workflows" / "check.yml"
+
+        # Stage linux_pulumi edit, then overwrite worktree with unstaged fail-closed header edit.
+        wf_path.write_text(self._inject_comment_in_job(workflow_text, "linux_pulumi"), encoding="utf-8")
+        git(repo, "add", ".github/workflows/check.yml")
+        wf_path.write_text(workflow_text.replace("  push:\n", "  push: # unstaged\n", 1), encoding="utf-8")
+
+        cli_proc = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts" / "ci_scope_workflow_diff.py"),
+                "--repo-root",
+                str(repo),
+                "--staged",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(
+            parse_kv(cli_proc.stdout),
+            {
+                "fail_closed": "false",
+                "actions": "true",
+                "action_pins": "true",
+                "automation": "true",
+                "pulumi": "true",
+            },
+        )
+
+        # Verify GIT_INDEX_FILE preservation for partial index commits.
+        alt_index = self.tmp_root / "alt.index"
+        shutil.copy2(repo / ".git" / "index", alt_index)
+        alt_env = dict(os.environ, GIT_INDEX_FILE=str(alt_index))
+        wf_path.write_text(self._inject_comment_in_job(workflow_text, "macos_build"), encoding="utf-8")
+        git(repo, "add", ".github/workflows/check.yml", env=alt_env)
+        # Put malformed YAML in default index.
+        wf_path.write_text("jobs:\n\tlinux_pulumi:\n    runs-on: ubuntu-latest\n", encoding="utf-8")
+        git(repo, "add", ".github/workflows/check.yml")
+
+        alt_out = self.run_classify_stdin(
+            ".github/workflows/check.yml\n",
+            mode="check",
+            include_metadata=True,
+            use_subprocess=True,
+            cwd=repo,
+            extra_args=("--staged",),
+            env_overrides={"GIT_INDEX_FILE": str(alt_index)},
+        )
+        self.assertEqual(alt_out["check_workflow_scoped"], "true")
+        self.assertEqual(alt_out["macos_rust"], "true")
+        self.assertEqual(alt_out["macos_specific"], "true")
+        self.assertEqual(alt_out["linux_rust"], "false")
+        self.assertEqual(alt_out["windows_rust"], "false")
+        self.assertEqual(alt_out["local_rust"], "true")
+        self.assertEqual(alt_out["local_rust_workspace"], "true")
+        self.assertEqual(alt_out["rust_compile"], "true")
+        self.assertEqual(alt_out["deps"], "false")
+        self.assertEqual(alt_out["pulumi"], "false")
+
+        # Default index with malformed YAML fails closed.
+        bad_out = self.run_classify_stdin(
+            ".github/workflows/check.yml\n",
+            mode="check",
+            include_metadata=True,
+            use_subprocess=True,
+            cwd=repo,
+            extra_args=("--staged",),
+        )
+        self.assertEqual(bad_out["check_workflow_scoped"], "false")
+        self.assertEqual(bad_out["deps"], "true")
+        self.assertEqual(bad_out["local_rust"], "true")
