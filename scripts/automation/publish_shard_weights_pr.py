@@ -276,10 +276,12 @@ def publish_shard_weights_pr(
         base_env=base_env,
     )
     if not preflight.can_publish:
-        print(
+        msg = (
             f"Pre-push preflight declined PR publication for {manifest}: "
             f"{preflight.reason} Skipping push to {branch}."
         )
+        print(msg)
+        print(f"::warning title=Shard weights PR publication fallback::{msg}")
         _append_github_output(
             github_output,
             {
@@ -446,6 +448,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("GITHUB_STEP_SUMMARY", ""),
         help="Path to GITHUB_STEP_SUMMARY file.",
     )
+    parser.add_argument(
+        "--fail-on-fallback",
+        action="store_true",
+        help="Exit non-zero if PR publication falls back to artifact upload.",
+    )
     return parser
 
 
@@ -460,7 +467,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     github_step_summary = Path(args.github_step_summary) if args.github_step_summary else None
 
     try:
-        publish_shard_weights_pr(
+        action = publish_shard_weights_pr(
             manifest=args.manifest,
             branch=args.branch,
             commit_message=args.commit_message,
@@ -478,6 +485,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     except RuntimeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    if action == "artifact_fallback" and args.fail_on_fallback:
+        print(
+            f"::error title=Shard weights PR publication fallback::"
+            f"PR publication for {args.manifest} fell back to artifact upload.",
+            file=sys.stderr,
+        )
         return 1
     return 0
 

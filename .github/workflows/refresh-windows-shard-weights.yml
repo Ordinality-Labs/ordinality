@@ -247,6 +247,16 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Alert and fail on Windows PR publication fallback
+        if: steps.publish.outputs.fallback_artifacts == 'true'
+        shell: bash
+        env:
+          MAX_DELTA: ${{ steps.refresh.outputs.max_abs_delta_secs }}
+        run: |
+          set -euo pipefail
+          echo "::error title=Windows shard weights PR publication fallback::Weight drift (${MAX_DELTA}s) exceeded threshold, but automated PR publication fell back to artifact 'windows-shard-weights-refresh'. Configure SHARD_WEIGHTS_APP_ID and SHARD_WEIGHTS_APP_PRIVATE_KEY (contents: write, pull-requests: write) to restore automated PRs."
+          exit 1
+
   refresh_linux:
     name: Refresh .config/linux-shard-weights.json from main JUnit artifacts
     runs-on: ubuntu-latest
@@ -467,3 +477,13 @@ jobs:
             ${{ steps.refresh.outputs.drift_report }}
           if-no-files-found: error
           retention-days: 14
+
+      - name: Alert and fail on Linux PR publication fallback
+        if: steps.publish.outputs.fallback_artifacts == 'true'
+        shell: bash
+        env:
+          MAX_DELTA: ${{ steps.refresh.outputs.max_abs_delta_secs }}
+        run: |
+          set -euo pipefail
+          echo "::error title=Linux shard weights PR publication fallback::Weight drift (${MAX_DELTA}s) exceeded threshold, but automated PR publication fell back to artifact 'linux-shard-weights-refresh'. Configure SHARD_WEIGHTS_APP_ID and SHARD_WEIGHTS_APP_PRIVATE_KEY (contents: write, pull-requests: write) to restore automated PRs."
+          exit 1
