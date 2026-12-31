@@ -8,6 +8,7 @@ import fnmatch
 # Non-crate paths explicitly excluded from CRATE_FIXTURE_PATTERNS (pure docs).
 CRATE_FIXTURE_EXCLUDE_PATTERNS: tuple[str, ...] = (
     "docs/m7/wire-vectors/README.md",
+    "docs/format-spec/README.md",
 )
 
 # Subset of CRATE_FIXTURE_PATTERNS embedded at compile time via include_str!/include_bytes!.

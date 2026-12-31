@@ -5,6 +5,19 @@ use serde::Deserialize;
 
 use crate::model::{RevisionConflicts, UndoFilePlan};
 
+/// Working-copy diff summary emitted by dry-run previews (`write_wc_diff_fields`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct WcDiffSummary {
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub revert: u64,
+    #[serde(default)]
+    pub remove: u64,
+    #[serde(default)]
+    pub restore: u64,
+}
+
 /// `ord git colocate --json` response payload.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct GitColocateData {
@@ -14,99 +27,6 @@ pub struct GitColocateData {
     pub already_colocated: bool,
     #[serde(default)]
     pub colocated: bool,
-}
-
-/// Ref update entry returned by `ord git sync --json`.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct GitSyncRefUpdate {
-    #[serde(default)]
-    pub action: String,
-    #[serde(default)]
-    pub name: String,
-}
-
-/// `ord git sync --json` response payload.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct GitSyncData {
-    #[serde(default)]
-    pub schema: String,
-    #[serde(default)]
-    pub changed: bool,
-    #[serde(default)]
-    pub imported_commits: usize,
-    #[serde(default)]
-    pub parked_refs: Vec<String>,
-    #[serde(default)]
-    pub exported_commits: usize,
-    #[serde(default)]
-    pub updated_refs: Vec<GitSyncRefUpdate>,
-}
-
-/// `ord git fetch --json` response payload.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct GitFetchData {
-    #[serde(default)]
-    pub schema: String,
-    #[serde(default)]
-    pub prune: bool,
-    #[serde(default)]
-    pub all: bool,
-    #[serde(default)]
-    pub remote: Option<String>,
-    #[serde(default)]
-    pub refspecs: Vec<String>,
-    #[serde(default)]
-    pub imported_commits: usize,
-    #[serde(default)]
-    pub parked_refs: Vec<String>,
-}
-
-/// `ord git pull --json` response payload.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct GitPullData {
-    #[serde(default)]
-    pub schema: String,
-    #[serde(default)]
-    pub action: String,
-    #[serde(default)]
-    pub dry_run: bool,
-    #[serde(default)]
-    pub remote: String,
-    #[serde(default)]
-    pub branch: Option<String>,
-    #[serde(default)]
-    pub upstream: String,
-    #[serde(default)]
-    pub revision: Option<String>,
-    #[serde(default)]
-    pub stack_branches: Vec<String>,
-    #[serde(default)]
-    pub rebased_count: usize,
-    #[serde(default)]
-    pub auto_resolved: Vec<String>,
-    #[serde(default)]
-    pub pruned_branches: Vec<String>,
-    #[serde(default)]
-    pub skipped_prune_branches: Vec<String>,
-}
-
-/// `ord git push --json` response payload.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct GitPushData {
-    #[serde(default)]
-    pub schema: String,
-    #[serde(default)]
-    pub dry_run: bool,
-    #[serde(default)]
-    pub up_to_date: bool,
-    #[serde(default)]
-    pub remote: String,
-    #[serde(default)]
-    pub force_with_lease: bool,
-    #[serde(default)]
-    pub refspecs: Vec<String>,
-    #[serde(default)]
-    pub exported_commits: usize,
 }
 
 /// `ord merge --json` response payload.
@@ -153,6 +73,8 @@ pub struct SplitData {
     pub second_revision_prefix: String,
     #[serde(default)]
     pub conflicts: Vec<RevisionConflicts>,
+    #[serde(default)]
+    pub preview_diff: Option<String>,
 }
 
 /// `ord revert --json` response payload.

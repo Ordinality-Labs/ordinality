@@ -110,17 +110,10 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("${{ runner.temp }}/cargo-nextest.exe", build_body)
         self.assertIn("retention-days: 1", build_body)
         self.assertIn("compression-level: 0", build_body)
-        self.assertIn(
-            "      - name: Build Windows PR core E5 nextest archive\n"
-            "        if: needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true'\n"
-            "        shell: pwsh\n"
-            '        run: ./scripts/check.ps1 -CiLane E5 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-e5-archive.tar.zst" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
-            build_body,
-        )
-        self.assertIn("name: windows-pr-core-e5-archive", build_body)
-        self.assertIn("${{ runner.temp }}/windows-pr-core-e5-archive.tar.zst", build_body)
-        self.assertIn("name: windows-pr-core-e5-test-adapter", build_body)
-        self.assertIn("path: target/debug/pqvcs-e5-test-adapter.exe", build_body)
+        self.assertNotIn("Build Windows PR core E5 nextest archive", build_body)
+        self.assertNotIn("windows-pr-core-e5-archive", build_body)
+        self.assertNotIn("windows-pr-core-e5-test-adapter", build_body)
+        self.assertNotIn("target/debug/pqvcs-e5-test-adapter.exe", build_body)
         self.assertNotIn("- name: Save target cache", build_body)
 
         shard_body = _job_body(workflow_text, "windows_pr_core_shard")
@@ -199,9 +192,19 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         )
         self.assertIn('} elseif ($CiLane -eq "E5") {', text)
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $e5Packages + @("-p", "pqvcs-cli", "--lib", "--tests", "--bin", "ord") + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $e5Packages + @("--lib", "--tests") + $featureArgs)',
             text,
         )
+        e5_archive_match = re.search(
+            r'\} elseif \(\$CiLane -eq "E5"\) \{(.*?)\} elseif \(\$CiPrCore\) \{',
+            text,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(e5_archive_match, "missing E5 archive build block in scripts/check.ps1")
+        assert e5_archive_match is not None
+        self.assertNotIn('"-p", "pqvcs-cli"', e5_archive_match.group(1))
+        self.assertNotIn('"--bin", "ord"', e5_archive_match.group(1))
+        self.assertNotIn('throw "Extracted ord binary not found: $extractedOrdBin"', text)
         self.assertIn(
             'Record-CargoJsonUnits "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter }',
             text,

@@ -558,6 +558,7 @@ class DocsStaticPrePushHookTest(githooks_test_support.GitHooksTestBase):
                 "doc_honesty_changed:README.md",
                 "cli_docs:--changed-files README.md",
                 "prototype_audit:--readme-anchors-only",
+                "prototype_audit",
             },
         )
         self.assertLess(

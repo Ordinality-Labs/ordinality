@@ -11,6 +11,7 @@ use clap::{Args, Subcommand};
 pub(super) use pqvcs_cli_engine::commands::undo_helpers::{
     diff_branches, write_branch_deltas, write_branch_deltas_json, BranchDelta,
 };
+use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
@@ -34,6 +35,7 @@ use crate::json;
 use crate::op_resolve::resolve_op_or_latest;
 use crate::ops::IndexedOp;
 use crate::repo::LockMode;
+use crate::revset::{self, DateBound};
 use crate::term::{format_timestamp, Style};
 use crate::wc::tree::TreeCache;
 
@@ -56,6 +58,21 @@ pub struct OpLogArgs {
     /// Show at most this many operations.
     #[arg(short = 'n', value_name = "COUNT")]
     pub count: Option<u64>,
+    /// Show only operations of this type (e.g. `rebase`, `save`, `run start`).
+    #[arg(long = "op-type", value_name = "TYPE")]
+    pub op_type: Option<String>,
+    /// Show only operations whose signer (or agent run ID) contains TEXT.
+    #[arg(long, value_name = "TEXT")]
+    pub author: Option<String>,
+    /// Show only operations at or after this UTC date/time or relative duration (e.g. `2026-12-01`, `7d`).
+    #[arg(long, value_name = "DATE")]
+    pub since: Option<String>,
+    /// Show only operations at or before this UTC date/time or relative duration.
+    #[arg(long, value_name = "DATE")]
+    pub until: Option<String>,
+    /// Reverse output order (oldest first).
+    #[arg(long)]
+    pub reverse: bool,
 }
 
 /// Arguments of `ord op show`.
@@ -101,6 +118,12 @@ pub struct OpRestoreArgs {
     /// Allow restore during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
+    /// Show per-file diffstat for the restore preview or summary.
+    #[arg(long)]
+    pub stat: bool,
+    /// Show unified diff patches for the restore preview or summary.
+    #[arg(short = 'p', long = "patch")]
+    pub patch: bool,
 }
 
 /// Dispatches an `ord op` subcommand.
@@ -115,6 +138,21 @@ pub fn op(command: &OpCommand, ctx: &RunContext) -> Result<(), CliError> {
 
 fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
+    let now_ms = SystemClock.now();
+    let since_ms = args
+        .since
+        .as_deref()
+        .map(|raw| {
+            Ok::<_, CliError>(revset::parse_date_spec(raw)?.to_millis(now_ms, DateBound::Start))
+        })
+        .transpose()?;
+    let until_ms = args
+        .until
+        .as_deref()
+        .map(|raw| {
+            Ok::<_, CliError>(revset::parse_date_spec(raw)?.to_millis(now_ms, DateBound::End))
+        })
+        .transpose()?;
     let idx = open_index_read_only(&repo)?;
     let mut listing = Listing::open_with_presentation(
         &repo,
@@ -125,46 +163,35 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+    let query = OpsQuery {
+        limit,
+        op_type: args.op_type.as_deref(),
+        author: args.author.as_deref(),
+        since_ms,
+        until_ms,
+        reverse: args.reverse,
+    };
 
     if ctx.is_json() {
-        let body = if args.count.is_some() {
-            let recent = idx.recent_ops(limit);
-            let capacity = 128usize.saturating_add(recent.len().saturating_mul(512));
-            json::try_success_stream("op log", capacity, |w| {
-                w.object(|root| -> Result<(), CliError> {
-                    root.field_array("operations", |arr| -> Result<(), CliError> {
-                        for op in &recent {
-                            arr.object(|obj| write_op_metadata_fields(obj, &mut listing, op))?;
-                        }
-                        Ok(())
-                    })
+        let matched = listing.matching_op_positions(&query);
+        let capacity = 128usize.saturating_add(matched.len().saturating_mul(512));
+        let body = json::try_success_stream("op log", capacity, |w| {
+            w.object(|root| -> Result<(), CliError> {
+                root.field_array("operations", |arr| -> Result<(), CliError> {
+                    for pos in matched {
+                        let Some(op) = idx.ops().get(pos) else {
+                            continue;
+                        };
+                        arr.object(|obj| write_op_metadata_fields(obj, &mut listing, op))?;
+                    }
+                    Ok(())
                 })
-            })?
-        } else {
-            let count = idx.ops().len().min(limit);
-            let capacity = 128usize.saturating_add(count.saturating_mul(512));
-            json::try_success_stream("op log", capacity, |w| {
-                w.object(|root| -> Result<(), CliError> {
-                    root.field_array("operations", |arr| -> Result<(), CliError> {
-                        for op in idx.ops().iter().rev().take(limit) {
-                            arr.object(|obj| write_op_metadata_fields(obj, &mut listing, op))?;
-                        }
-                        Ok(())
-                    })
-                })
-            })?
-        };
+            })
+        })?;
         return print(&body, ctx);
     }
 
-    let text = listing.operations(&OpsQuery {
-        limit,
-        op_type: None,
-        author: None,
-        since_ms: None,
-        until_ms: None,
-        reverse: false,
-    })?;
+    let text = listing.operations(&query)?;
     print_paged(&text, ctx)
 }
 

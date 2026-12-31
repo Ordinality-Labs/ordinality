@@ -2,14 +2,16 @@
 //! stack sync status, CI checks, review comments, and offline readiness).
 
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, PaneFocus, Tab};
 use crate::sanitize::sanitize_display;
-use crate::ui::{format_list_title, pane_block, record_split_panes, render_tab_list};
+use crate::ui::{
+    format_list_title, pane_block, record_split_panes, render_detail_paragraph, render_tab_list,
+};
 
 pub(crate) fn render_pull_requests(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let panes = Layout::default()
@@ -23,6 +25,7 @@ pub(crate) fn render_pull_requests(frame: &mut Frame<'_>, app: &App, area: Rect)
 }
 
 fn render_pr_list_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let theme = &app.theme;
     let prs = app.visible_prs();
     let filtered = app.filtered_pr_indices();
     let current_num = app
@@ -37,14 +40,14 @@ fn render_pr_list_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
         filtered.len(),
         prs.len(),
     );
-    let block = pane_block(title, app.focused_pane == PaneFocus::Left);
+    let block = pane_block(title, app.focused_pane == PaneFocus::Left, theme);
 
     if !app.pr_loaded_from_forge && prs.is_empty() {
         let lines = vec![
             Line::from(Span::styled(
                 "Offline by default (no forge network calls yet).",
                 Style::default()
-                    .fg(Color::Yellow)
+                    .fg(theme.warning)
                     .add_modifier(Modifier::BOLD),
             )),
             Line::from(""),
@@ -65,7 +68,7 @@ fn render_pr_list_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
     if filtered.is_empty() {
         let empty = Paragraph::new(Line::from(Span::styled(
             "No pull requests loaded or matching filter. Press `r` to refresh or `N` to create.",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme.muted),
         )))
         .block(block)
         .wrap(Wrap { trim: false });
@@ -83,17 +86,17 @@ fn render_pr_list_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 "  "
             };
             let state_color = match pr.state.to_uppercase().as_str() {
-                "OPEN" => Color::Green,
-                "MERGED" => Color::Magenta,
-                "CLOSED" => Color::Red,
-                _ => Color::Yellow,
+                "OPEN" => theme.success,
+                "MERGED" => theme.graph,
+                "CLOSED" => theme.error,
+                _ => theme.warning,
             };
             ListItem::new(Line::from(vec![
-                Span::styled(marker, Style::default().fg(Color::Cyan)),
+                Span::styled(marker, Style::default().fg(theme.accent)),
                 Span::styled(
                     format!("#{} ", pr.number),
                     Style::default()
-                        .fg(Color::Yellow)
+                        .fg(theme.warning)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
@@ -111,6 +114,7 @@ fn render_pr_list_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn render_pr_detail_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let theme = &app.theme;
     let mut lines: Vec<Line<'_>> = Vec::new();
 
     if let Some(status) = &app.pr_status {
@@ -118,7 +122,7 @@ fn render_pr_detail_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
             Span::styled(
                 "Forge: ",
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(theme.accent)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw(format!(
@@ -141,7 +145,7 @@ fn render_pr_detail_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
         lines.push(Line::from(Span::styled(
             format!("Stack Status (trunk: {})", sanitize_display(&stack.trunk)),
             Style::default()
-                .fg(Color::Cyan)
+                .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
         )));
         for entry in &stack.entries {
@@ -192,7 +196,7 @@ fn render_pr_detail_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 }
             ),
             Style::default()
-                .fg(Color::Yellow)
+                .fg(theme.warning)
                 .add_modifier(Modifier::BOLD),
         )));
         lines.push(Line::from(format!(
@@ -222,7 +226,7 @@ fn render_pr_detail_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 sanitize_display(&pr.title)
             ),
             Style::default()
-                .fg(Color::Yellow)
+                .fg(theme.warning)
                 .add_modifier(Modifier::BOLD),
         )));
         lines.push(Line::from(format!(
@@ -233,7 +237,7 @@ fn render_pr_detail_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
         )));
         lines.push(Line::from(Span::styled(
             "Press Enter to load CI checks & review comments.",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme.muted),
         )));
     }
 
@@ -246,7 +250,7 @@ fn render_pr_detail_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 checks.checks.len()
             ),
             Style::default()
-                .fg(Color::Cyan)
+                .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
         )));
         if checks.checks.is_empty() {
@@ -254,9 +258,9 @@ fn render_pr_detail_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
         } else {
             for c in &checks.checks {
                 let color = match c.bucket.as_str() {
-                    "pass" => Color::Green,
-                    "fail" | "cancel" => Color::Red,
-                    _ => Color::Yellow,
+                    "pass" => theme.success,
+                    "fail" | "cancel" => theme.error,
+                    _ => theme.warning,
                 };
                 lines.push(Line::from(vec![
                     Span::styled(
@@ -286,7 +290,7 @@ fn render_pr_detail_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     .unwrap_or_else(|| "none".to_owned())
             ),
             Style::default()
-                .fg(Color::Cyan)
+                .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
         )));
         for rev in &comments.reviews {
@@ -334,9 +338,9 @@ fn render_pr_detail_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
             ),
             Style::default()
                 .fg(if report.ready {
-                    Color::Green
+                    theme.success
                 } else {
-                    Color::Yellow
+                    theme.warning
                 })
                 .add_modifier(Modifier::BOLD),
         )));
@@ -356,17 +360,17 @@ fn render_pr_detail_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
     if lines.is_empty() {
         lines.push(Line::from(Span::styled(
             "Actions: r=Fetch | Enter=Inspect | K=pr check | y=pr sync | o=checkout | N=create | M=ready/draft",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme.muted),
         )));
     }
 
-    let block = pane_block(
+    render_detail_paragraph(
+        frame,
+        area,
         " PR Details / Stack / Checks / Comments ",
+        lines,
+        app.pr_scroll,
         app.focused_pane == PaneFocus::Right,
+        theme,
     );
-    let widget = Paragraph::new(lines)
-        .block(block)
-        .scroll((app.pr_scroll, 0))
-        .wrap(Wrap { trim: false });
-    frame.render_widget(widget, area);
 }

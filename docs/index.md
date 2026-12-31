@@ -6,8 +6,9 @@
 > opt-in self-hosted single-tenant governance appliance is packaged separately
 > in [`deploy/appliance/README.md`](https://github.com/Ordinality-Labs/ordinality/blob/main/deploy/appliance/README.md) for use with
 > `--features hosted-client` builds. File formats are drafts and are not frozen,
-> Git author and committer identities are unverified claims, and no FIPS
-> validation, CNSA 2.0 compliance, hardware-backed keys, or cryptographic
+> Git author and committer identities are unverified claims, neither the default
+> composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0
+> compliant, and no FIPS validation, hardware-backed keys, or cryptographic
 > certification is offered.
 
 This documentation site organizes Ordinality's public user guides, draft format
@@ -25,7 +26,7 @@ for installation, quickstart commands, and preview limitations.
 - [Migrating from Jujutsu (`jj`)](guides/jj-migration.md) — `jj`-to-`ord`
   command equivalence table, signed operation logs, and portable `.ocp` proof
   bundles.
-- [CLI command reference](reference/cli-commands.md) — complete index of all 52
+- [CLI command reference](reference/cli-commands.md) — complete index of all 59
   visible `ord` commands and their subcommands.
 - [Parallel agents sandbox demo](https://github.com/Ordinality-Labs/ordinality/blob/main/examples/parallel-agents-demo/README.md) —
   self-contained runnable sample exercising `ord workspace`,
@@ -60,14 +61,25 @@ for installation, quickstart commands, and preview limitations.
   source-available composite GitHub Action for verifying `.ocp` proof bundles
   offline with `ord proof verify` (starter workflow:
   [`examples/ci/verify-proofs.yml`](https://github.com/Ordinality-Labs/ordinality/blob/main/examples/ci/verify-proofs.yml)).
+- [GitHub Action: `verify-provenance`](https://github.com/Ordinality-Labs/ordinality/blob/main/actions/verify-provenance/README.md) —
+  source-available composite GitHub Action for verifying signed-history
+  provenance offline with `ord provenance` (starter workflow:
+  [`examples/ci/verify-provenance.yml`](https://github.com/Ordinality-Labs/ordinality/blob/main/examples/ci/verify-provenance.yml)).
 - [Five-minute proof demo guide](guides/five-minute-demo.md) —
   automated demo walkthrough, offline verification steps, and archive options.
 - [Interactive TUI (`ord-tui`)](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/ord-tui/README.md) —
   opt-in standalone Ratatui terminal UI backed by `ord --json`, with release
   download, `SHA256SUMS` verification, and quickstart instructions.
 - [VS Code extension (`ordinality-vscode`)](https://github.com/Ordinality-Labs/ordinality/blob/main/editors/vscode/README.md) —
-  native multi-root VS Code Source Control provider, inline gutter diffs, and
-  everyday `ord --json` write commands distributed as a release `.vsix`.
+  native multi-root VS Code Source Control provider, per-file Timeline
+  (`ord log --follow --json`), Source Control Graph, interactive Commit Graph
+  webview, inline gutter diffs, and everyday `ord --json` write commands
+  distributed as a release `.vsix`.
+- [Neovim plugin (`ordinality.nvim`)](https://github.com/Ordinality-Labs/ordinality/blob/main/editors/neovim/README.md) —
+  dependency-light Neovim 0.10+ Lua plugin over `ord --json` (`vim.system`,
+  `vim.json`) for working-copy status, inline virtual-text blame, rename-following
+  file history with diffs, revision log viewing, optional Telescope/fzf-lua
+  pickers, and core write commands (`save`, `describe`, `switch`, `undo`).
 - [Isolated Sentry telemetry sidecar](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/sentry-telemetry/README.md) —
   optional standalone outer-process wrapper for capturing CLI traces.
 

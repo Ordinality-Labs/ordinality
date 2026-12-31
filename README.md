@@ -104,13 +104,9 @@ Tagged GitHub Releases and `v0.1.0-preview.N` prereleases publish `ord-<tag>-<ta
 - **macOS:** Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin` (`.tar.gz`; ad-hoc signed / unsigned—not Apple Developer signed or notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security)
 - **Windows:** `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` (`.zip`)
 
-### Homebrew (macOS and Linux)
+### Homebrew (numbered stable releases only)
 
-```console
-brew tap Ordinality-Labs/tap
-brew install ordinality
-ordinality version --json
-```
+Homebrew installation via `Ordinality-Labs/tap` (`brew tap Ordinality-Labs/tap && brew install ordinality`) is reserved for numbered stable releases published by `.github/workflows/release.yml` and is not populated for `v0.1.0-preview.N` prereleases. For the `0.1.0` early developer preview, use the prebuilt GitHub Release archives above, the collision-aware installer scripts, the GHCR evaluation container, or a local Cargo source build.
 
 ### Collision-aware installer scripts (Linux, macOS, and Windows)
 
@@ -172,7 +168,7 @@ The `ord` CLI ships 59 visible commands across five workflow groups (see the ful
 
 - **Local-first preview only:** The default `ord` preview has no background daemon, no hosted network calls, no multi-user landing service, and no numbered stable release, crates.io package, or GitHub Marketplace listing. An opt-in self-hosted single-tenant governance appliance is packaged separately in [`deploy/appliance/README.md`](deploy/appliance/README.md) (for use with `--features hosted-client` builds); it is an early preview self-hosted deployment, not a hosted multi-tenant SaaS or production-certified service. File formats are drafts and not frozen.
 - **Unverified Git metadata & cooperative local attribution:** Git author/committer identities are unverified claims; Ordinality verifies signed operations and Git bridge mappings. Device keys are software keys protected by OS filesystem permissions and disk encryption, not hardware-backed keys.
-- **Signer backends (`pqvcs-sign`):** Standard prebuilt release archives, Homebrew packages, the GHCR evaluation container, `actions/sign`, and `--from-source --with-sign` installers include `https-transport` out of the box (`"https_transport": true` in `pqvcs-sign --version --json`). Air-gapped `pqvcs-sign-offline` release archives, `ORD_OFFLINE_ONLY=true` container builds, and default `cargo build -p pqvcs-sign` builds remain strictly zero-network (`"https_transport": false`; pass `--oidc-jwks` or `--offline` for offline OIDC verification). `pqvcs-sign` supports local software keys, native OS keychain storage (macOS Keychain, Linux Secret Service, Windows Credential Manager), opt-in native PKCS#11 module loading (`cryptoki`, requires `--features pkcs11`) and external helper bridges (`PQVCS_PKCS11_HELPER`), and native HTTPS cloud KMS signers (AWS KMS SigV4, GCP KMS, Azure Key Vault) plus custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`). No hosted public transparency log service is operated by default.
+- **Signer backends (`pqvcs-sign`):** Standard prebuilt release archives, Homebrew packages for numbered stable releases, the GHCR evaluation container, `actions/sign`, and `--from-source --with-sign` installers include `https-transport` out of the box (`"https_transport": true` in `pqvcs-sign --version --json`). Air-gapped `pqvcs-sign-offline` release archives, `ORD_OFFLINE_ONLY=true` container builds, and default `cargo build -p pqvcs-sign` builds remain strictly zero-network (`"https_transport": false`; pass `--oidc-jwks` or `--offline` for offline OIDC verification). `pqvcs-sign` supports local software keys, native OS keychain storage (macOS Keychain, Linux Secret Service, Windows Credential Manager), opt-in native PKCS#11 module loading (`cryptoki`, requires `--features pkcs11`) and external helper bridges (`PQVCS_PKCS11_HELPER`), and native HTTPS cloud KMS signers (AWS KMS SigV4, GCP KMS, Azure Key Vault) plus custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`). No hosted public transparency log service is operated by default.
 - **No compliance or certification claims:** Neither the default composite profile (ML-DSA-87 + ECDSA P-384, RFC 10073) nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated build or cryptographic certification is offered.
 - **CI & release platforms:** Native source builds are validated continuously in CI on Linux (`x86_64`), Windows (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`, `macos-15`). Tagged releases and `v0.1.0-preview.N` prereleases publish archives for all 6 Linux, macOS, and Windows targets; macOS binaries are ad-hoc signed / unsigned and not Apple Developer notarized.
 
@@ -184,13 +180,13 @@ Browse the [documentation hub](docs/README.md) or jump directly to a guide:
 - **Core references:** [CLI command reference](docs/reference/cli-commands.md) · [Parallel agents sandbox demo](examples/parallel-agents-demo/) · [Agent workflows and parallel workspaces guide](docs/guides/agent-workflows.md)
 - **User guides:** [Local CLI user guide](docs/m2/README.md) · [Git colocation user guide](docs/m3/README.md) · [Revision integration and conflict resolution guide](docs/guides/integration-and-conflicts.md) · [Proof bundles and hosted controls guide](docs/guides/proofs-and-hosted.md) · [Self-hosted single-tenant governance appliance](deploy/appliance/README.md) · [Kubernetes Helm chart](deploy/helm/ordinality-appliance/README.md) · [Signing CLI user guide](docs/onramp/README.md)
 - **Format specs (draft):** [Core file-format specification](docs/format-spec/README.md) · [Local history formats](docs/m2/format.md) · [Git bridge formats](docs/m3/format.md) · [Signing artifact and key formats](docs/onramp/format.md) (golden vectors under `crates/pqvcs-kernel/vectors/` use published test keys only)
-- **GitHub Actions, visual tools & sidecars:** [`actions/sign`](actions/sign/README.md) · [`actions/verify-proof`](actions/verify-proof/README.md) · [`actions/verify-provenance`](actions/verify-provenance/README.md) · [Interactive TUI (`ord-tui`)](sidecars/ord-tui/README.md) · [VS Code extension (`ordinality-vscode`)](editors/vscode/README.md) · [Isolated Sentry telemetry sidecar](sidecars/sentry-telemetry/README.md)
+- **GitHub Actions, visual tools & sidecars:** [`actions/sign`](actions/sign/README.md) · [`actions/verify-proof`](actions/verify-proof/README.md) · [`actions/verify-provenance`](actions/verify-provenance/README.md) · [Interactive TUI (`ord-tui`)](sidecars/ord-tui/README.md) · [VS Code extension (`ordinality-vscode`)](editors/vscode/README.md) · [Neovim plugin (`ordinality.nvim`)](editors/neovim/README.md) · [Isolated Sentry telemetry sidecar](sidecars/sentry-telemetry/README.md)
 
 ## Repository layout
 
 - `crates/` — Cargo workspace crates (`pqvcs-kernel` trust kernel, `pqvcs-cli` / `ord`, `pqvcs-sign`, Git bridge, proof codecs, and internal test/simulation crates). See [`docs/agent-context/architecture.md`](docs/agent-context/architecture.md) for the complete crate inventory.
 - `sidecars/` — Standalone opt-in companion workspaces (`sidecars/ord-tui/` Ratatui TUI and `sidecars/sentry-telemetry/` isolated telemetry wrapper).
-- `editors/` — Editor integrations (`editors/vscode/` native multi-root VS Code Source Control extension).
+- `editors/` — Editor integrations (`editors/vscode/` native multi-root VS Code Source Control extension with Timeline, Source Control Graph, and Commit Graph webview; `editors/neovim/` Neovim 0.10+ Lua plugin over `ord --json`).
 - `examples/` — Runnable sandbox demo (`examples/parallel-agents-demo/`) and starter GitHub Actions workflows (`examples/ci/`).
 - `docs/` — Public user guides, CLI reference, draft format specifications, and interactive prototypes.
 - `actions/` — Source-available composite GitHub Actions (`actions/sign`, `actions/verify-proof`, and `actions/verify-provenance`).

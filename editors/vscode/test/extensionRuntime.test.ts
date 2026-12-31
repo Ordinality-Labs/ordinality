@@ -280,7 +280,7 @@ test("ordinality.openDiff and ordinality.inspectRevision guard missing arguments
     await assert.doesNotReject(() => Promise.resolve(openDiff()));
     await assert.doesNotReject(() => Promise.resolve(openDiff("")));
     await assert.doesNotReject(() => Promise.resolve(openDiff({})));
-    assert.equal(harness.executedCommands.length, 0);
+    assert.equal(harness.executedCommands.filter((c) => c.command !== "setContext").length, 0);
 
     assert.doesNotThrow(() => inspectRevision());
     assert.doesNotThrow(() => inspectRevision({}));
@@ -344,8 +344,9 @@ test("StatusTreeProvider and ordinality.openDiff diff deleted files against an e
     assert.ok(openDiff);
     await openDiff(...deletedItem.command.arguments);
 
-    assert.equal(harness.executedCommands.length, 1);
-    const [deletedCall] = harness.executedCommands;
+    const diffCalls = () => harness.executedCommands.filter((c) => c.command === "vscode.diff");
+    assert.equal(diffCalls().length, 1);
+    const [deletedCall] = diffCalls();
     assert.equal(deletedCall.command, "vscode.diff");
     const [baseUri, rightUri, title] = deletedCall.args as [
       MockUri,
@@ -382,26 +383,18 @@ test("StatusTreeProvider and ordinality.openDiff diff deleted files against an e
 
     // Modified file still diffs against on-disk file URI
     await openDiff(...modifiedItem.command.arguments);
-    assert.equal(harness.executedCommands.length, 2);
-    const [, modRightUri] = harness.executedCommands[1].args as [
-      MockUri,
-      MockUri,
-    ];
+    assert.equal(diffCalls().length, 2);
+    const [, modRightUri] = diffCalls()[1].args as [MockUri, MockUri];
     assert.equal(modRightUri.scheme, "file");
     assert.equal(modRightUri.fsPath, path.join(repoRoot, "edited.txt"));
 
     // SCM resource state with strikeThrough decoration also diffs as deleted
     await openDiff({
-      resourceUri: harness.vscodeMock.Uri.file(
-        path.join(repoRoot, "gone-via-scm.txt")
-      ),
+      resourceUri: harness.vscodeMock.Uri.file(path.join(repoRoot, "gone-via-scm.txt")),
       decorations: { strikeThrough: true },
     });
-    assert.equal(harness.executedCommands.length, 3);
-    const [, scmRightUri] = harness.executedCommands[2].args as [
-      MockUri,
-      MockUri,
-    ];
+    assert.equal(diffCalls().length, 3);
+    const [, scmRightUri] = diffCalls()[2].args as [MockUri, MockUri];
     assert.equal(scmRightUri.scheme, providers.REV_SCHEME);
     assert.match(scmRightUri.query, /empty=1/);
 

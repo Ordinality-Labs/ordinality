@@ -119,7 +119,7 @@ The kernel defines 42 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encodin
 | `pqvcs/gitsync/v1` | `70717663732f67697473796e632f763100` | [Git_Sync_Record](../m3/format.md) (M3) |
 | `pqvcs/gitsync/v2` | `70717663732f67697473796e632f763200` | [Git_Sync_Record](../m3/format.md) with per-workspace secondary `HEAD` states (`crates/pqvcs-kernel/src/git.rs`) |
 | `pqvcs/gitlink/v1` | `70717663732f6769746c696e6b2f763100` | [Git_Link](../m3/format.md) (M3) |
-| `pqvcs/gitpromisor/v1` | `70717663732f67697470726f6d69736f722f763100` | [Git_Promisor_Ref](../m3/format.md) deferred Git partial-clone promisor blob reference (`crates/pqvcs-kernel/src/git.rs`) |
+| `pqvcs/gitpromisor/v1` | `70717663732f67697470726f6d69736f722f763100` | [Git_Promisor_Ref](../m3/format.md) deferred Git partial-clone promisor blob reference (`crates/pqvcs-kernel/src/git_promisor.rs`) |
 | `pqvcs/agent-change-warrant/v1` | `70717663732f6167656e742d6368616e67652d77617272616e742f763100` | [Agent change warrant](04-signed-records.md#410-agent-change-warrant) (M5) |
 | `pqvcs/hosted-policy-release/v2` | `70717663732f686f737465642d706f6c6963792d72656c656173652f763200` | [Hosted policy release](04-signed-records.md#411-hosted-policy-release) (M5) |
 | `pqvcs/hosted-policy-decision/v1` | `70717663732f686f737465642d706f6c6963792d6465636973696f6e2f763100` | [Hosted policy decision](04-signed-records.md#412-hosted-policy-decision) (M5) |
@@ -210,6 +210,7 @@ The vector files under `crates/pqvcs-kernel/vectors/` share one text format:
 | `history/wc-state.txt` | WC_State local working-copy cache encodings (`pqvcs/wcstate/v1`) and optional on-disk Zstd framing (`\0ORDWC\x01`) |
 | `pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt` | Draft M2 packfile v1, packfile v2, Zstd packfile v3 (`ORDPACK\x03`), and LEB128 delta frames |
 | `git/*.txt` | M3 Git object IDs, commit/sync records, links, submodule trees and operations |
+| `bundle/bundle-v1.txt`, `bundle/bundle-v2.txt` | Portable `.ordb` bundle containers (`ordinality-bundle/v1` and `ordinality-bundle/v2`) and negative bounds/ref-table cases |
 
 An implementation SHOULD run every vector file as a test: decode `encoding`,
 re-encode it, compare bytes, and compare the hashes.

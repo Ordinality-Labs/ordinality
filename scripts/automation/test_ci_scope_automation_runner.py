@@ -569,7 +569,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [
                     "test_aws_lc_prefix",
                     "test_ci_scope_action_cold",
-                    "test_ci_scope_workflows",
+                    "test_ci_scope_workflows", "test_gha_sccache_and_scoped_caches",
                     "test_workflow_cache_keys",
                 ],
             ),
@@ -642,7 +642,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [
                     "test_githooks_guards",
                     "test_githooks_launcher_env",
-                    "test_githooks_pre_commit",
+                    "test_githooks_pre_commit", "test_githooks_site",
                 ],
             ),
             (
@@ -651,7 +651,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_docs_static_scope",
                     "test_githooks_guards",
                     "test_githooks_launcher_env",
-                    "test_githooks_pre_push",
+                    "test_githooks_pre_push", "test_githooks_site",
                     "test_githooks_worker",
                     "test_githooks_zero_diff",
                     "test_naming_guard",

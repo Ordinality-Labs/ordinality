@@ -32,46 +32,7 @@ impl<'a> Listing<'a, FsStore> {
     /// Emits filtered operations as an `ordinality.cli.v1` JSON envelope
     /// with payload schema `pqvcs/log/v1` (`mode: "operations"`).
     pub(super) fn operations_json(&mut self, query: &OpsQuery<'_>) -> Result<String, CliError> {
-        let want_op_type = query.op_type.map(normalize_op_type);
-        let author_needle = query.author.map(str::to_lowercase);
-        let mut matched: Vec<usize> = Vec::new();
-        for op in self.idx.ops().iter().rev() {
-            if matched.len() >= query.limit {
-                break;
-            }
-            let op_type_label = type_name(op.op_type);
-            if let Some(ref want) = want_op_type
-                && normalize_op_type(&op_type_label) != *want
-            {
-                continue;
-            }
-            let time = self.time(op);
-            if let Some(since) = query.since_ms
-                && time < since
-            {
-                continue;
-            }
-            if let Some(until) = query.until_ms
-                && time > until
-            {
-                continue;
-            }
-            let signer = self.signer(op);
-            if let Some(ref needle) = author_needle {
-                let signer_matches = signer.to_lowercase().contains(needle);
-                let run_matches = op
-                    .run
-                    .as_ref()
-                    .is_some_and(|run| hex::encode(run).contains(needle));
-                if !signer_matches && !run_matches {
-                    continue;
-                }
-            }
-            matched.push(op.position);
-        }
-        if query.reverse {
-            matched.reverse();
-        }
+        let matched = self.matching_op_positions(query);
         let capacity = 160usize.saturating_add(matched.len().saturating_mul(512));
         json::try_success_stream("log", capacity, |w| {
             w.object(|data| -> Result<(), CliError> {
@@ -94,6 +55,54 @@ impl<'a> Listing<'a, FsStore> {
 }
 
 impl<'a, S: ObjectStore> Listing<'a, S> {
+    /// Returns operation positions matching `query`, newest first (or oldest
+    /// first when `query.reverse` is set), bounded by `query.limit`.
+    pub(in crate::commands) fn matching_op_positions(
+        &mut self,
+        query: &OpsQuery<'_>,
+    ) -> Vec<usize> {
+        let want_op_type = query.op_type.map(normalize_op_type);
+        let author_needle = query.author.map(str::to_lowercase);
+        let mut matched = Vec::new();
+        for op in self.idx.ops().iter().rev() {
+            if matched.len() >= query.limit {
+                break;
+            }
+            if let Some(ref want) = want_op_type
+                && normalize_op_type(&type_name(op.op_type)) != *want
+            {
+                continue;
+            }
+            let time = self.time(op);
+            if let Some(since) = query.since_ms
+                && time < since
+            {
+                continue;
+            }
+            if let Some(until) = query.until_ms
+                && time > until
+            {
+                continue;
+            }
+            if let Some(ref needle) = author_needle {
+                let signer = self.signer(op);
+                let signer_matches = signer.to_lowercase().contains(needle);
+                let run_matches = op
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| hex::encode(run).contains(needle));
+                if !signer_matches && !run_matches {
+                    continue;
+                }
+            }
+            matched.push(op.position);
+        }
+        if query.reverse {
+            matched.reverse();
+        }
+        matched
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_revisions_json(
         &mut self,

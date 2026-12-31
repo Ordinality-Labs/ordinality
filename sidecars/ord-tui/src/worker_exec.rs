@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::client::{ClientError, OrdClient, ProcessHandle, SwitchOptions};
+use crate::client_ext::SplitOptions;
 use crate::worker::{CancelSlot, RequestKind, WorkerPayload, WorkerRequest};
 
 fn map_cancelled<T>(
@@ -100,29 +101,6 @@ pub(crate) fn execute_request(
         RequestKind::GitColocate => map_cancelled(
             client.git_colocate_cancellable(handle),
             WorkerPayload::GitColocate,
-        ),
-        RequestKind::GitSyncExt => map_cancelled(
-            client.git_sync_ext_cancellable(handle),
-            WorkerPayload::GitSyncExt,
-        ),
-        RequestKind::GitFetchExt { remote, prune } => map_cancelled(
-            client.git_fetch_ext_cancellable(remote.as_deref(), *prune, handle),
-            WorkerPayload::GitFetchExt,
-        ),
-        RequestKind::GitPull { options } => {
-            map_cancelled(client.git_pull_cancellable(options, handle), |result| {
-                WorkerPayload::GitPull {
-                    options: options.clone(),
-                    result,
-                }
-            })
-        }
-        RequestKind::GitPushOpts { options } => map_cancelled(
-            client.git_push_opts_cancellable(options, handle),
-            |result| WorkerPayload::GitPushOpts {
-                options: options.clone(),
-                result,
-            },
         ),
         RequestKind::Workspaces => map_cancelled(
             client.workspace_list_status_cancellable(handle),
@@ -255,10 +233,31 @@ pub(crate) fn execute_request(
                 }
             })
         }
-        RequestKind::RestoreDryRun { path } => map_cancelled(
-            client.restore_cancellable(Some(path), None, true, handle),
+        RequestKind::StashList { op } => {
+            map_cancelled(client.stash_list_cancellable(handle), |result| {
+                WorkerPayload::StashList {
+                    op: op.clone(),
+                    result,
+                }
+            })
+        }
+        RequestKind::RestoreDryRun {
+            path,
+            hunks,
+            expected_tree,
+        } => map_cancelled(
+            client.restore_cancellable(
+                path.as_deref(),
+                None,
+                hunks,
+                expected_tree.as_deref(),
+                true,
+                handle,
+            ),
             |result| WorkerPayload::RestoreDryRun {
                 path: path.clone(),
+                hunks: hunks.clone(),
+                expected_tree: expected_tree.clone(),
                 result,
             },
         ),
@@ -315,11 +314,27 @@ pub(crate) fn execute_request(
                 },
             )
         }
-        RequestKind::SquashDryRun { source, into } => map_cancelled(
-            client.squash_cancellable(Some(source), Some(into), None, None, true, handle),
+        RequestKind::SquashDryRun {
+            source,
+            into,
+            hunks,
+            expected_tree,
+        } => map_cancelled(
+            client.squash_cancellable(
+                Some(source),
+                Some(into),
+                None,
+                None,
+                hunks,
+                expected_tree.as_deref(),
+                true,
+                handle,
+            ),
             |result| WorkerPayload::SquashDryRun {
                 source: source.clone(),
                 into: into.clone(),
+                hunks: hunks.clone(),
+                expected_tree: expected_tree.clone(),
                 result,
             },
         ),
@@ -342,6 +357,62 @@ pub(crate) fn execute_request(
             |result| WorkerPayload::AbandonDryRun {
                 revision: revision.clone(),
                 short_change_id: short_change_id.clone(),
+                result,
+            },
+        ),
+        RequestKind::MergeDryRun { revsets } => map_cancelled(
+            client.merge_cancellable(revsets, None, true, handle),
+            |result| WorkerPayload::MergeDryRun {
+                revsets: revsets.clone(),
+                result,
+            },
+        ),
+        RequestKind::SplitDryRun { options } => {
+            let preview_opts = SplitOptions {
+                dry_run: true,
+                ..options.clone()
+            };
+            map_cancelled(client.split_cancellable(&preview_opts, handle), |result| {
+                WorkerPayload::SplitDryRun {
+                    options: options.clone(),
+                    result,
+                }
+            })
+        }
+        RequestKind::RevertDryRun { revsets } => {
+            map_cancelled(client.revert_cancellable(revsets, true, handle), |result| {
+                WorkerPayload::RevertDryRun {
+                    revsets: revsets.clone(),
+                    result,
+                }
+            })
+        }
+        RequestKind::CleanDryRun { ignored } => {
+            map_cancelled(client.clean_cancellable(true, *ignored, handle), |result| {
+                WorkerPayload::CleanDryRun {
+                    ignored: *ignored,
+                    result,
+                }
+            })
+        }
+        RequestKind::StashPopDryRun { target } => map_cancelled(
+            client.stash_pop_cancellable(Some(target), true, handle),
+            |result| WorkerPayload::StashPopDryRun {
+                target: target.clone(),
+                result,
+            },
+        ),
+        RequestKind::StashApplyDryRun { target } => map_cancelled(
+            client.stash_apply_cancellable(Some(target), true, handle),
+            |result| WorkerPayload::StashApplyDryRun {
+                target: target.clone(),
+                result,
+            },
+        ),
+        RequestKind::StashDropDryRun { target } => map_cancelled(
+            client.stash_drop_cancellable(Some(target), true, handle),
+            |result| WorkerPayload::StashDropDryRun {
+                target: target.clone(),
                 result,
             },
         ),
@@ -381,13 +452,28 @@ pub(crate) fn execute_request(
                 },
             )
         }
-        RequestKind::Restore { path } => map_cancelled(
-            client.restore_cancellable(Some(path), None, false, handle),
-            |result| WorkerPayload::Restore {
-                path: path.clone(),
-                result,
-            },
-        ),
+        RequestKind::Restore {
+            path,
+            hunks,
+            expected_tree,
+        } => {
+            let label = if !hunks.is_empty() {
+                format!("{} hunk spec(s)", hunks.len())
+            } else {
+                path.clone().unwrap_or_else(|| "working copy".to_owned())
+            };
+            map_cancelled(
+                client.restore_cancellable(
+                    path.as_deref(),
+                    None,
+                    hunks,
+                    expected_tree.as_deref(),
+                    false,
+                    handle,
+                ),
+                |result| WorkerPayload::Restore { label, result },
+            )
+        }
         RequestKind::ResolveTake { path, side, hunk } => map_cancelled(
             client.resolve_take_cancellable(path, side, *hunk, false, handle),
             |result| WorkerPayload::ResolveTake {
@@ -404,8 +490,22 @@ pub(crate) fn execute_request(
                 result,
             },
         ),
-        RequestKind::Squash { source, into } => map_cancelled(
-            client.squash_cancellable(Some(source), Some(into), None, None, false, handle),
+        RequestKind::Squash {
+            source,
+            into,
+            hunks,
+            expected_tree,
+        } => map_cancelled(
+            client.squash_cancellable(
+                Some(source),
+                Some(into),
+                None,
+                None,
+                hunks,
+                expected_tree.as_deref(),
+                false,
+                handle,
+            ),
             WorkerPayload::Squash,
         ),
         RequestKind::Rebase {
@@ -434,6 +534,50 @@ pub(crate) fn execute_request(
             client.op_restore_cancellable(op_id, false, handle),
             WorkerPayload::OpRestore,
         ),
+        RequestKind::Merge { revsets } => map_cancelled(
+            client.merge_cancellable(revsets, None, false, handle),
+            |result| WorkerPayload::Merge {
+                revsets: revsets.clone(),
+                result,
+            },
+        ),
+        RequestKind::Split { options } => {
+            let apply_opts = SplitOptions {
+                dry_run: false,
+                ..options.clone()
+            };
+            map_cancelled(
+                client.split_cancellable(&apply_opts, handle),
+                WorkerPayload::Split,
+            )
+        }
+        RequestKind::Revert { revsets } => map_cancelled(
+            client.revert_cancellable(revsets, false, handle),
+            |result| WorkerPayload::Revert {
+                revsets: revsets.clone(),
+                result,
+            },
+        ),
+        RequestKind::Clean { ignored } => map_cancelled(
+            client.clean_cancellable(false, *ignored, handle),
+            WorkerPayload::Clean,
+        ),
+        RequestKind::StashPush { message } => map_cancelled(
+            client.stash_push_cancellable(message.as_deref(), false, handle),
+            WorkerPayload::StashPush,
+        ),
+        RequestKind::StashPop { target } => map_cancelled(
+            client.stash_pop_cancellable(Some(target), false, handle),
+            WorkerPayload::StashPop,
+        ),
+        RequestKind::StashApply { target } => map_cancelled(
+            client.stash_apply_cancellable(Some(target), false, handle),
+            WorkerPayload::StashApply,
+        ),
+        RequestKind::StashDrop { target } => map_cancelled(
+            client.stash_drop_cancellable(Some(target), false, handle),
+            WorkerPayload::StashDrop,
+        ),
     }
 }
 
@@ -458,15 +602,12 @@ impl RequestKind {
             Self::OpShow { .. } => CancelSlot::OpShow,
             Self::UndoDryRun { .. } => CancelSlot::UndoDryRun,
             Self::UndoConfirm { .. } => CancelSlot::UndoConfirm,
-            Self::GitColocate
-            | Self::GitSyncExt
-            | Self::GitFetchExt { .. }
-            | Self::GitPull { .. }
-            | Self::GitPushOpts { .. } => CancelSlot::GitRemote,
             Self::Workspaces => CancelSlot::Workspaces,
-            Self::GitFetch { .. } | Self::Pull { .. } | Self::GitPush { .. } | Self::GitSync => {
-                CancelSlot::RemoteSync
-            }
+            Self::GitColocate
+            | Self::GitFetch { .. }
+            | Self::Pull { .. }
+            | Self::GitPush { .. }
+            | Self::GitSync => CancelSlot::RemoteSync,
             Self::PrStatus => CancelSlot::PrStatus,
             Self::PrStackStatus => CancelSlot::PrStackStatus,
             Self::PrList { .. } => CancelSlot::PrList,
@@ -481,7 +622,8 @@ impl RequestKind {
             Self::DescribePrefill
             | Self::BranchList { .. }
             | Self::LogRevsetFilter { .. }
-            | Self::SwitchStatusCheck { .. } => CancelSlot::ModalRead,
+            | Self::SwitchStatusCheck { .. }
+            | Self::StashList { .. } => CancelSlot::ModalRead,
             Self::RestoreDryRun { .. }
             | Self::ResolveMarkResolvedDryRun { .. }
             | Self::ResolveTakeDryRun { .. }
@@ -491,7 +633,14 @@ impl RequestKind {
             | Self::SwitchDryRun { .. }
             | Self::SquashDryRun { .. }
             | Self::RebaseDryRun { .. }
-            | Self::AbandonDryRun { .. } => CancelSlot::ModalDryRun,
+            | Self::AbandonDryRun { .. }
+            | Self::MergeDryRun { .. }
+            | Self::SplitDryRun { .. }
+            | Self::RevertDryRun { .. }
+            | Self::CleanDryRun { .. }
+            | Self::StashPopDryRun { .. }
+            | Self::StashApplyDryRun { .. }
+            | Self::StashDropDryRun { .. } => CancelSlot::ModalDryRun,
             Self::Save { .. }
             | Self::Describe { .. }
             | Self::BranchCreate { .. }
@@ -505,7 +654,15 @@ impl RequestKind {
             | Self::Abandon { .. }
             | Self::UndoOp
             | Self::RedoOp
-            | Self::OpRestore { .. } => CancelSlot::WriteMutation,
+            | Self::OpRestore { .. }
+            | Self::Merge { .. }
+            | Self::Split { .. }
+            | Self::Revert { .. }
+            | Self::Clean { .. }
+            | Self::StashPush { .. }
+            | Self::StashPop { .. }
+            | Self::StashApply { .. }
+            | Self::StashDrop { .. } => CancelSlot::WriteMutation,
         }
     }
 }
