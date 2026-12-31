@@ -2029,7 +2029,7 @@ def _extract_rust_brace_block(text: str, start_idx: int) -> str | None:
 def _parse_clap_struct_flags(
     rust_file: Path, struct_name: str, fixture_name: str
 ) -> tuple[set[str], list[str]]:
-    """Extract allowed CLI long/short flags from a clap `#[derive(..., Args)]` struct."""
+    """Extract allowed CLI long/short flags from a clap Args struct or manual `impl clap::Args`."""
     if not rust_file.is_file():
         return set(), [f"{rust_file}: missing Rust CLI source for fixture '{fixture_name}'"]
     text = rust_file.read_text(encoding="utf-8")
@@ -2070,6 +2070,33 @@ def _parse_clap_struct_flags(
                     flags.add(f"-{explicit_short.group(1)}")
                 elif re.search(r"\bshort\b", combined):
                     flags.add(f"-{field_name[0]}")
+
+    if len(flags) <= 2:
+        candidate_texts = [text]
+        sibling_cli_args = (
+            rust_file.parent / "cli_args.rs"
+            if rust_file.name == "mod.rs"
+            else rust_file.parent / rust_file.stem / "cli_args.rs"
+        )
+        if sibling_cli_args.is_file():
+            candidate_texts.append(sibling_cli_args.read_text(encoding="utf-8"))
+        impl_re = re.compile(rf"\bimpl\s+(?:clap::)?Args\s+for\s+{re.escape(struct_name)}\s*\{{")
+        for cand_text in candidate_texts:
+            impl_match = impl_re.search(cand_text)
+            if not impl_match:
+                continue
+            impl_body = _extract_rust_brace_block(cand_text, impl_match.end() - 1) or ""
+            for lm in re.finditer(r'\.long\s*\(\s*"([^"]+)"\s*\)', impl_body):
+                flags.add(f"--{lm.group(1)}")
+            for am in re.finditer(r'\.(?:visible_)?alias\s*\(\s*"([^"]+)"\s*\)', impl_body):
+                alias = am.group(1)
+                flags.add(alias if alias.startswith("-") else f"--{alias}")
+            for sm in re.finditer(r"\.short\s*\(\s*'([^'])'\s*\)", impl_body):
+                flags.add(f"-{sm.group(1)}")
+            for sam in re.finditer(r"\.(?:visible_)?short_alias\s*\(\s*'([^'])'\s*\)", impl_body):
+                flags.add(f"-{sam.group(1)}")
+            if len(flags) > 2:
+                break
 
     if len(flags) <= 2:
         return set(), [
@@ -2161,16 +2188,21 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             restore_default = default_match.group(1)
 
     config_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+    config_storage_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs"
     valid_config_keys: set[str] = set()
     if not config_rs.is_file():
         errors.append(f"{config_rs}: missing Rust CLI config source for fixture 'config'")
     else:
         config_text = config_rs.read_text(encoding="utf-8")
-        as_str_match = re.search(r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{", config_text)
+        as_str_source = config_text
+        as_str_match = re.search(r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{", as_str_source)
+        if not as_str_match and config_storage_rs.is_file():
+            as_str_source = config_storage_rs.read_text(encoding="utf-8")
+            as_str_match = re.search(r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{", as_str_source)
         if not as_str_match:
             errors.append(f"{config_rs}: could not parse `ConfigKey::as_str` for fixture 'config'")
         else:
-            as_str_body = _extract_rust_brace_block(config_text, as_str_match.end() - 1) or ""
+            as_str_body = _extract_rust_brace_block(as_str_source, as_str_match.end() - 1) or ""
             valid_config_keys = set(re.findall(r'Self::\w+\s*=>\s*"([^"]+)"', as_str_body))
             if not valid_config_keys:
                 errors.append(f"{config_rs}: extracted zero config keys from `ConfigKey::as_str`")
