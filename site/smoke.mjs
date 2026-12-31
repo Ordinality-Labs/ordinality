@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
+import { runMinifySmoke } from './minify_smoke.mjs';
 import { runSandboxSmoke } from './sandbox_smoke.mjs';
 
 let decompressCount = 0;
@@ -657,6 +658,8 @@ for (const localUrl of localDevUrls) {
   assert.equal(res.headers.get('Location'), null, `GET ${localUrl}: expected no redirect`);
 }
 
+const workbenchCoreCss = new TextDecoder().decode(unhashedBodies.get('/workbench/workbench-core.css'));
+runMinifySmoke({ coreCss: workbenchCoreCss, coreJs: workbenchCoreJs });
 await runSandboxSmoke(worker, origin);
 
 assert.equal(
