@@ -20,6 +20,7 @@ pub mod client_ext;
 mod client_remote;
 #[cfg(test)]
 mod client_tests;
+pub mod clipboard;
 pub mod config;
 pub mod graph;
 pub mod keymap;
@@ -47,6 +48,7 @@ mod ui_diff;
 pub mod ui_modals;
 mod ui_oplog;
 mod ui_pr;
+mod ui_syntax;
 mod ui_views;
 mod ui_workspaces;
 pub mod worker;

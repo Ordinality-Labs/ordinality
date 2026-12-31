@@ -208,6 +208,7 @@ pub struct App {
     pub pane_searches: [PaneSearchState; Tab::ALL.len()],
     pub viewport_height: Cell<u16>,
     pub(crate) mouse: MouseState,
+    pub(crate) pending_clipboard: Option<String>,
 
     pub status: StatusData,
     pub status_selected: usize,
@@ -362,6 +363,7 @@ impl App {
             pane_searches: std::array::from_fn(|_| PaneSearchState::default()),
             viewport_height: Cell::new(20),
             mouse: MouseState::new(),
+            pending_clipboard: None,
             status: StatusData::default(),
             status_selected: 0,
             status_scroll: 0,
@@ -522,6 +524,11 @@ impl App {
     /// Returns `true` while a write mutation is actively running in the background.
     pub fn has_active_write_mutation(&self) -> bool {
         self.active_write_mutation.is_some()
+    }
+
+    /// Takes any pending sanitized clipboard text queued for OSC 52 emission.
+    pub fn take_pending_clipboard(&mut self) -> Option<String> {
+        self.pending_clipboard.take()
     }
 
     /// Terminates and reaps all active background child processes cleanly.

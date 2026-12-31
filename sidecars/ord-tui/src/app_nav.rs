@@ -1,11 +1,9 @@
 //! Filtering, selection navigation, jumping, and pane-scrolling helpers for [`App`].
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::{
-    AgentRunSummary, DiffFile, LogRevision, OpEntry, ResolveConflict, StatusChange, WatchEvent,
-    WorkspaceStatusEntry,
+    AgentRunSummary, DiffFile, EvologEntry, LogRevision, OpEntry, ResolveConflict, StatusChange,
+    WatchEvent, WorkspaceStatusEntry,
 };
 
 fn contains_icase(haystack: &str, needle_lower: &str) -> bool {
@@ -162,6 +160,11 @@ impl App {
             .filtered_blame_file_indices()
             .get(self.blame_file_selected)?;
         self.files.files.get(idx).map(String::as_str)
+    }
+
+    pub fn selected_evolog_entry(&self) -> Option<&EvologEntry> {
+        let idx = *self.filtered_evolog_indices().get(self.evolog_selected)?;
+        self.evolog.entries.get(idx)
     }
 
     pub fn selected_conflict(&self) -> Option<&ResolveConflict> {
@@ -700,32 +703,6 @@ impl App {
     pub(crate) fn scroll_detail_up(&mut self, lines: u16) {
         if let Some(scroll) = self.detail_scroll_mut() {
             *scroll = scroll.saturating_sub(lines);
-        }
-    }
-
-    pub(crate) fn handle_filter_key(&mut self, key: KeyEvent) {
-        match key.code {
-            KeyCode::Enter => {
-                self.filter_editing = false;
-            }
-            KeyCode::Esc => {
-                self.tab_filters[self.active_tab.index()].clear();
-                self.filter_editing = false;
-                self.on_filter_changed();
-            }
-            KeyCode::Backspace => {
-                self.tab_filters[self.active_tab.index()].pop();
-                self.on_filter_changed();
-            }
-            KeyCode::Char(c)
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
-                self.tab_filters[self.active_tab.index()].push(c);
-                self.on_filter_changed();
-            }
-            _ => {}
         }
     }
 

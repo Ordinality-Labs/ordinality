@@ -319,4 +319,30 @@ impl App {
     pub(crate) fn is_right_pane_focused(&self) -> bool {
         self.active_tab.is_split() && self.focused_pane == PaneFocus::Right
     }
+
+    pub(crate) fn handle_filter_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Enter => {
+                self.filter_editing = false;
+            }
+            KeyCode::Esc => {
+                self.tab_filters[self.active_tab.index()].clear();
+                self.filter_editing = false;
+                self.on_filter_changed();
+            }
+            KeyCode::Backspace => {
+                self.tab_filters[self.active_tab.index()].pop();
+                self.on_filter_changed();
+            }
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.tab_filters[self.active_tab.index()].push(c);
+                self.on_filter_changed();
+            }
+            _ => {}
+        }
+    }
 }

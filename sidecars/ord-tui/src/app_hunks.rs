@@ -371,6 +371,7 @@ impl App {
             }
             Action::Help => self.open_help_overlay(),
             Action::ErrorInspector => self.open_error_inspector(),
+            Action::CopyIdentifier => self.yank_selected_identifier(),
             Action::CancelOrClear => {
                 if self.cancel_in_flight_remote() {
                     return;
