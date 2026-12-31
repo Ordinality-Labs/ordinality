@@ -17,12 +17,35 @@ This writes the deployable Worker script to `dist/worker.mjs` and static assets 
 - `home.html`, `workflow.html`, `try.html`, `docs.html`, `status.html`, and `404.html` contain page content.
 - `layout.html` provides the shared document shell and metadata tags.
 - `site.css`, `site.js`, `ordinality-icon.svg`, and `social.jpg` provide styling, client behavior, and visual assets, sharing canonical design tokens bundled from `docs/prototypes/tokens.css`.
-- `handler.mjs` serves the built route manifest via Cloudflare Workers Static Assets (`env.ASSETS.fetch`), canonical `308` HTTPS/host and path redirects, and styled HTML 404 responses with `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Strict-Transport-Security` on HTTPS responses.
-- `build.mjs` emits all servable routes (including `404.html`, `robots.txt`, and `sitemap.xml`) into `dist/public/` and writes a compact route manifest into `dist/worker.mjs`, defaulting `{{docs}}` to live repository docs (overridable via `DOCS_BASE_URL`) and `{{walkthrough}}` to `/workbench/`.
+- `handler.mjs` serves the built route manifest via Cloudflare Workers Static Assets (`env.ASSETS.fetch`), canonical `308` HTTPS/host and path redirects, and styled HTML 404 responses with `Strict-Transport-Security: max-age=31536000; includeSubDomains` on HTTPS responses, route-aware `Content-Security-Policy` (strict `script-src 'self'` and `style-src 'self'` with build-time SHA-256 hashes for the inlined marketing `<script>` and `<style>` blocks by default, and `style-src 'self' 'unsafe-inline'` scoped to `/workbench` and `/workbench/*`), `Permissions-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Robots-Tag: noindex` on 404 responses, strong `ETag`/`304` revalidation, and tiered `Cache-Control` headers (`public, max-age=31536000, immutable` for content-hashed static assets, `public, max-age=3600` for redirects, `no-cache` for HTML, discovery files, and unhashed asset aliases, and `no-store` for 404/405 responses).
+- `build.mjs` emits all servable routes (including `404.html`, `robots.txt`, `sitemap.xml` with `<lastmod>` dates, `llms.txt`, and `llms-full.txt`) into `dist/public/` and writes a compact route manifest into `dist/worker.mjs`, defaulting `{{docs}}` to live repository docs (overridable via `DOCS_BASE_URL`) and `{{walkthrough}}` to `/workbench/`.
 - `site_audit.py`, `live_audit.py`, `test_site_audit.py`, `live_parity.mjs`, and `test_live_parity.py` validate the Worker build, preview/format parity, install coverage, repository docs links, mobile CSS cascade ordering, and 404 responses offline, with opt-in `--check-external-links`, `--check-links`, and `--check-live` network probes, plus live SHA-256 route parity against `https://ordinality.dev/`.
 
 ## Deployment and live parity
 
-Merges to `main` touching `site/**` or `docs/prototypes/**` (and manual `workflow_dispatch` runs) trigger `.github/workflows/site-deploy.yml`, which runs the offline audit gate, deploys `dist/worker.mjs` together with `dist/public/` via Wrangler 4 Static Assets inside the `production-site` GitHub Environment, and runs `node site/live_parity.mjs` with bounded retries. A daily scheduled run also checks live route parity without deploying.
+Merges to `main` touching `site/**`, `docs/prototypes/**`, or `.github/workflows/site-deploy.yml` (and manual `workflow_dispatch` runs) trigger `.github/workflows/site-deploy.yml`, which runs the offline audit gate, deploys `dist/worker.mjs` together with `dist/public/` via Wrangler 4 Static Assets inside the `production-site` GitHub Environment, and runs `node site/live_parity.mjs` with bounded retries followed by `python3 site/site_audit.py --check-live`. A daily scheduled run also checks live route parity without deploying.
+
+Manual `workflow_dispatch` runs accept a `dry_run` boolean input (default `false`). Setting `dry_run: true` skips the Wrangler deployment step while still executing offline validation and live parity checks against `https://ordinality.dev/`.
 
 Cloudflare account IDs, zone IDs, Worker bindings, DNS configuration, and deployment credentials are intentionally kept outside this repository in GitHub Environment secrets and variables.
+
+### `production-site` GitHub Environment setup
+
+Configure the `production-site` GitHub Environment in repository settings with:
+
+- **Deployment branch policy**: Restrict deployments to the `main` branch only (replace any auto-created unprotected state).
+- **Required secrets**:
+  - `CLOUDFLARE_API_TOKEN`: Scoped Cloudflare API token with minimum-privilege permissions for `ordinality.dev`:
+    - **Account — Workers Scripts: Edit** (scoped to the account hosting the site Worker)
+    - **Zone — Workers Routes: Edit** (`Zone Routes: Edit`, scoped to the `ordinality.dev` zone)
+  - `CLOUDFLARE_ACCOUNT_ID`: Target Cloudflare account ID.
+- **Optional environment variables**:
+  - `CLOUDFLARE_WORKER_NAME`: Overrides the default Worker name (`ordinality-site`).
+  - `CLOUDFLARE_ROUTE_PATTERN`: Optional route pattern passed to `wrangler deploy --route` when routes are managed from CI.
+
+### Credential rotation and verification
+
+1. Create a new Cloudflare API token scoped only to **Workers Scripts: Edit** (account) and **Zone Routes: Edit** (`ordinality.dev` zone).
+2. Update `CLOUDFLARE_API_TOKEN` (and `CLOUDFLARE_ACCOUNT_ID` if changing accounts) in the `production-site` GitHub Environment secrets.
+3. Run `.github/workflows/site-deploy.yml` via `workflow_dispatch` from `main` with `dry_run: false` and confirm that `validate`, Wrangler deployment, `node site/live_parity.mjs`, and `python3 site/site_audit.py --check-live` all succeed.
+4. Revoke the previous Cloudflare API token once the new deployment succeeds.
