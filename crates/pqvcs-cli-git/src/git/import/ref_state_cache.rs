@@ -362,7 +362,7 @@ pub(crate) fn refresh_after_write_with_settled(
         let _ = fs::remove_file(cache_path(repo));
         return;
     };
-    let Some((_, latest_sync_id)) = idx.git_sync_entries().last() else {
+    let Some(latest_sync_id) = idx.last_git_sync() else {
         return;
     };
     let Some(cache) = capture_cache(
@@ -402,7 +402,7 @@ pub(crate) fn refresh_if_needed(
     if repo.lock_mode() != LockMode::Write {
         return;
     }
-    let Some((_, latest_sync_id)) = idx.git_sync_entries().last() else {
+    let Some(latest_sync_id) = idx.last_git_sync() else {
         return;
     };
     if validate_inner(repo, latest_sync_id, object_format, git_dir, common_dir)

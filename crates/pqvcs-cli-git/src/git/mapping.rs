@@ -237,10 +237,10 @@ fn load_cached_sync_point_inner(
     idx: &OpIndex,
     known_config_format: Option<Option<ObjectFormat>>,
 ) -> Result<Option<GitSyncRecord>, CliError> {
-    let entries = idx.git_sync_entries();
-    let Some((_, last_sync_id)) = entries.last() else {
+    let Some(last_sync_id) = idx.last_git_sync() else {
         return Ok(None);
     };
+    let sync_count = idx.git_sync_count();
     let config_format = match known_config_format {
         Some(fmt) => fmt,
         None => colocate::read_config(repo)?.map(|bridge| bridge.object_format),
@@ -252,7 +252,7 @@ fn load_cached_sync_point_inner(
     if !format_matches_config {
         return Ok(None);
     }
-    if usize::try_from(cached.sync_count).ok() == Some(entries.len())
+    if usize::try_from(cached.sync_count).ok() == Some(sync_count)
         && &cached.last_sync_id == last_sync_id
     {
         Ok(Some(cached.sync_point))
@@ -272,10 +272,10 @@ pub fn open_cache_reader(
     idx: &OpIndex,
     known_config_format: Option<Option<ObjectFormat>>,
 ) -> Result<Option<MappingCacheReader>, CliError> {
-    let entries = idx.git_sync_entries();
-    let Some((_, last_sync_id)) = entries.last() else {
+    let Some(last_sync_id) = idx.last_git_sync() else {
         return Ok(None);
     };
+    let sync_count = idx.git_sync_count();
     let config_format = match known_config_format {
         Some(fmt) => fmt,
         None => colocate::read_config(repo)?.map(|bridge| bridge.object_format),
@@ -287,7 +287,7 @@ pub fn open_cache_reader(
     if !format_matches_config {
         return Ok(None);
     }
-    if usize::try_from(header.sync_count).ok() == Some(entries.len())
+    if usize::try_from(header.sync_count).ok() == Some(sync_count)
         && &header.last_sync_id == last_sync_id
     {
         Ok(Some(MappingCacheReader::from_parts(

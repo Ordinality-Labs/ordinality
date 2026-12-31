@@ -1283,7 +1283,7 @@ fn stage_import_impl(
     let mut mapping = ctx.as_deref_mut().and_then(|c| c.take_mapping(idx));
     let mut cached_sync: Option<GitSyncRecord> = None;
     if mapping.is_none() && baseline.is_none() {
-        if idx.git_sync_entries().is_empty() {
+        if idx.last_git_sync().is_none() {
             mapping = Some(Mapping::empty());
         } else {
             match load_cached_sync_point_with_bridge(repo, idx, bridge_config)? {

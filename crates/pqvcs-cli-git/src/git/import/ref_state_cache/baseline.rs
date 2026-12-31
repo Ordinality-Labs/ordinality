@@ -83,7 +83,7 @@ pub(crate) fn capture_or_load_pre_export_baseline(
     let touched = touched_managed_dirs(updates);
 
     // Fast path: reuse a settled cache from the current pre-export sync point.
-    if let Some((_, prev_sync_id)) = idx.git_sync_entries().last()
+    if let Some(prev_sync_id) = idx.last_git_sync()
         && let Ok(BoundedFile::Bytes(bytes)) =
             read_bounded(&cache_path(repo), MAX_REF_STATE_CACHE_BYTES)
         && let Some(cache) = super::codec::decode_cache(repo, &bytes)
@@ -176,7 +176,7 @@ pub(crate) fn refresh_after_export(
             if repo.lock_mode() != LockMode::Write {
                 return;
             }
-            let Some((_, latest_sync_id)) = idx.git_sync_entries().last() else {
+            let Some(latest_sync_id) = idx.last_git_sync() else {
                 return;
             };
             let Some(baseline) = baseline else {

@@ -42,7 +42,7 @@ impl<S: ObjectStore> Listing<'_, S> {
     /// Reads resolved remote-tracking branches from the v3 cache header when
     /// current, falling back to full read-only mapping replay otherwise.
     pub(super) fn git_remote_branches(&mut self) -> Result<BTreeMap<Vec<u8>, ObjectId>, CliError> {
-        if self.idx.git_sync_entries().is_empty() {
+        if self.idx.last_git_sync().is_none() {
             return Ok(BTreeMap::new());
         }
         if let Some(mapping) = &self.git_mapping {
@@ -59,7 +59,7 @@ impl<S: ObjectStore> Listing<'_, S> {
     /// Resolves the most recently recorded Git commit ID for `id` via the
     /// indexed v3 cache reader when current, falling back to full replay.
     pub(super) fn git_for_revision(&mut self, id: &ObjectId) -> Result<Option<GitId>, CliError> {
-        if self.idx.git_sync_entries().is_empty() {
+        if self.idx.last_git_sync().is_none() {
             return Ok(None);
         }
         if let Some(mapping) = &self.git_mapping {
