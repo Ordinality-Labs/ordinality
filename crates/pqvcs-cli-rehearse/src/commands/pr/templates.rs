@@ -24,7 +24,12 @@ pub(super) fn load_pr_template(repo_root: &Path, kind: ForgeKind) -> Option<Stri
     match kind {
         ForgeKind::GitLab => load_first_existing(repo_root, GITLAB_TEMPLATE_CANDIDATES)
             .or_else(|| load_first_md_in_dir(&repo_root.join(".gitlab/merge_request_templates"))),
-        ForgeKind::GitHub | ForgeKind::Gitea | ForgeKind::Forgejo | ForgeKind::AzureDevOps => {
+        ForgeKind::GitHub
+        | ForgeKind::Gitea
+        | ForgeKind::Forgejo
+        | ForgeKind::AzureDevOps
+        | ForgeKind::Bitbucket
+        | ForgeKind::BitbucketDataCenter => {
             load_first_existing(repo_root, GITHUB_TEMPLATE_CANDIDATES)
                 .or_else(|| load_first_md_in_dir(&repo_root.join(".github/PULL_REQUEST_TEMPLATE")))
         }
