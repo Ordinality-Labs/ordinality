@@ -50,7 +50,7 @@ after commercial license expiration.
    30-day evaluation license in explicit `self-hosted-local-evaluation` mode
    with enterprise writes unlocked and non-production banners in startup logs,
    `license-status`, and SIEM audit metadata. Production
-   `self-hosted-single-tenant` mode across `pqvcs-m8-production-service`,
+   `self-hosted-single-tenant` mode across the appliance's hosted service,
    enterprise daemons, IAM, and `license-status` verifies licenses strictly
    against the compiled-in Ordinality Labs ML-DSA-87 vendor root key set and
    rejects self-signed local keys with `ERR_LICENSE_ISSUER_MISMATCH`.
@@ -73,7 +73,7 @@ after commercial license expiration.
    Email **`enterprise@ordinality.dev`** with the following checklist:
    - [ ] **Organization name** and primary technical contact
    - [ ] **Target tier:** `Enterprise` (or custom Pilot/Team invoicing)
-   - [ ] **Deployment environment:** Single-tenant datacenter / Kubernetes / air-gapped requirements (multi-tenant hosted SaaS remains out of scope while M8 external rollout gates remain closed)
+   - [ ] **Deployment environment:** Single-tenant datacenter / Kubernetes / air-gapped requirements (multi-tenant hosted SaaS remains out of scope for the early developer preview)
    - [ ] **Target tenant ID (32-char lowercase hex):** From `iam-state.json` (`team_id_hex`) or your planned `--team-id`
    - [ ] **Estimated active OIDC seats (`max_seats`) and repositories (`max_repos`)**
    - [ ] **Contractual SLA / procurement requirements**
@@ -84,7 +84,7 @@ after commercial license expiration.
    - **Remote HTTPS hot reload (`PUT /v1/admin/license`):**
      `pqvcs-appliance license-install --license-file /path/to/license.txt --admin-endpoint https://127.0.0.1:8448 --ca-cert /var/lib/ordinality/tls/ca.der --admin-token-file /var/lib/ordinality/secrets/operator.secret`
    - **Atomic file swap / `SIGHUP`:** Replace `/var/lib/ordinality/license.txt`
-     atomically on disk (or send `SIGHUP`)—`pqvcs-m8-production-service` and all
+     atomically on disk (or send `SIGHUP`)—the appliance's hosted service and all
      three enterprise daemons (`witness-operator`, `backup-custody`, and
      `telemetry`) validate the ML-DSA-87 signature and atomically swap the active
      license with zero service restarts. Inspect status anytime via
