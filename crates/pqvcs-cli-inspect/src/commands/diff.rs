@@ -382,6 +382,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
                 w.object(|obj| {
                     obj.field_opt_str("from", from_id.as_ref().map(ObjectId::render).as_deref());
                     obj.field_str("to", &to_id.render());
+                    obj.field_str("to_tree", &to_change.tree.render());
                     let mut total_files = 0usize;
                     let mut total_ins = 0usize;
                     let mut total_del = 0usize;
@@ -432,6 +433,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
             w.object(|obj| {
                 obj.field_opt_str("from", from_id.as_ref().map(ObjectId::render).as_deref());
                 obj.field_str("to", &to_id.render());
+                obj.field_str("to_tree", &to_change.tree.render());
                 obj.field_array("files", |arr| write_diff_files(arr, &diffs, false));
                 obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
             });
