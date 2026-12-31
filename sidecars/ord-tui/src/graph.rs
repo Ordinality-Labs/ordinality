@@ -67,7 +67,7 @@ pub fn render_graph_prefixes(revisions: &[LogRevision]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{render_graph_prefixes, LogRevision};
 
     fn rev(id: &str, parents: &[&str], wc: bool, conflict: bool) -> LogRevision {
         LogRevision {
