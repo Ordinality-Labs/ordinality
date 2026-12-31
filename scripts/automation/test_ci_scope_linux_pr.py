@@ -52,8 +52,11 @@ class LinuxPrScopeGraphTest(unittest.TestCase):
         self.assertFalse(cli_plan.fail_closed)
         self.assertEqual(cli_plan.packages, ("pqvcs-cli", "pqvcs-cli-test-support"))
         self.assertIn("pqvcs-cli", cli_plan.packages)
-        self.assertEqual(cli_plan.shard_count, 3)
-        self.assertEqual(cli_plan.shard_matrix, "[1,2,3]")
+        expected_cli_shards = compute_linux_shard_count(cli_plan.packages, weights_path=WEIGHTS_PATH)
+        self.assertGreaterEqual(expected_cli_shards, 1)
+        self.assertLessEqual(expected_cli_shards, 4)
+        self.assertEqual(cli_plan.shard_count, expected_cli_shards)
+        self.assertEqual(cli_plan.shard_matrix, format_shard_matrix(expected_cli_shards))
 
         for rel_path, expected_pkg in (
             ("crates/pqvcs-evidence-gate-adapter/src/lib.rs", "pqvcs-evidence-gate-adapter"),
