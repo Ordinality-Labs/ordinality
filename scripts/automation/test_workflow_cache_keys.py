@@ -24,15 +24,13 @@ try:
         assert_verify_proof_source_hash_closure_and_pruning,
         assert_visual_tools_cache_and_ci_tools_contract,
     )
-    from scripts.automation.workflow_linker_hash_support import (
-        assert_target_cache_encodes_linker_rustflags_hash,
+    from scripts.automation.workflow_cache_pruner_test_support import (
+        assert_all_workflows_guard_live_cache_pruner_jobs,
+        assert_cache_pruner_validator_rejects_unguarded_live_jobs,
     )
+    from scripts.automation.workflow_linker_hash_support import assert_target_cache_encodes_linker_rustflags_hash
 except ModuleNotFoundError:
-    from harness_helpers import (
-        extract_indented_block,
-        extract_workflow_job_body,
-        strip_yaml_scalar,
-    )
+    from harness_helpers import extract_indented_block, extract_workflow_job_body, strip_yaml_scalar
     from workflow_cache_keys_support import (
         EXPECTED_ACTIONS_CACHE_SHA,
         EXPECTED_ACTIONS_CACHE_VERSION,
@@ -48,9 +46,11 @@ except ModuleNotFoundError:
         assert_verify_proof_source_hash_closure_and_pruning,
         assert_visual_tools_cache_and_ci_tools_contract,
     )
-    from workflow_linker_hash_support import (
-        assert_target_cache_encodes_linker_rustflags_hash,
+    from workflow_cache_pruner_test_support import (
+        assert_all_workflows_guard_live_cache_pruner_jobs,
+        assert_cache_pruner_validator_rejects_unguarded_live_jobs,
     )
+    from workflow_linker_hash_support import assert_target_cache_encodes_linker_rustflags_hash
 
 ROOT = Path(__file__).resolve().parents[2]
 SCAN_DIRS = (
@@ -958,24 +958,19 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                     self.assertNotIn("--max-age-days 1", body)
 
     def test_release_and_nightly_restore_shared_rust_caches_readonly(self) -> None:
-        assert_release_and_nightly_restore_shared_rust_caches_readonly(
-            self,
-            iter_workflow_and_action_files,
-            extract_steps,
-            strip_yaml_scalar,
-            CARGO_REGISTRY_CACHE_ACTION,
-        )
+        assert_release_and_nightly_restore_shared_rust_caches_readonly(self, iter_workflow_and_action_files, extract_steps, strip_yaml_scalar, CARGO_REGISTRY_CACHE_ACTION)
 
     def test_visual_tools_jobs_wire_setup_ci_tools_mold_readonly_target_and_ord_tui_cache(self) -> None:
         assert_visual_tools_cache_and_ci_tools_contract(self, extract_steps)
 
     def test_download_artifact_merge_multiple_requires_pattern(self) -> None:
-        assert_download_artifact_merge_multiple_requires_pattern(
-            self,
-            iter_workflow_and_action_files,
-            extract_steps,
-            strip_yaml_scalar,
-        )
+        assert_download_artifact_merge_multiple_requires_pattern(self, iter_workflow_and_action_files, extract_steps, strip_yaml_scalar)
+
+    def test_all_workflows_guard_live_cache_pruner_jobs(self) -> None:
+        assert_all_workflows_guard_live_cache_pruner_jobs(self, ROOT)
+
+    def test_cache_pruner_validator_rejects_unguarded_live_jobs_and_allows_dry_run(self) -> None:
+        assert_cache_pruner_validator_rejects_unguarded_live_jobs(self)
 
 
 if __name__ == "__main__":
