@@ -887,6 +887,8 @@ pub fn load_count() -> usize {
 }
 
 #[cfg(test)]
+mod staged_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_base_tree;

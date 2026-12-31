@@ -4,9 +4,9 @@ use std::io;
 use crate::error::CliError;
 use crate::ops::test_support::TestDir;
 
-use super::super::journal::{WcStateDelta, JOURNAL_FILE_NAME};
-use super::super::tests::populated_state;
-use super::super::{WcState, FILE_NAME};
+use super::journal::{WcStateDelta, JOURNAL_FILE_NAME};
+use super::tests::populated_state;
+use super::{WcState, FILE_NAME};
 
 #[test]
 fn staged_wc_state_sync_file_commit_nosync_and_drop_cleanup() {

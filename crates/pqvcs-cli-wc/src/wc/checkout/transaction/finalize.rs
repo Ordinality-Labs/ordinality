@@ -351,5 +351,4 @@ pub(in crate::wc::checkout) fn write_entries_with_prestaged(
 }
 
 #[cfg(all(test, target_os = "linux"))]
-#[path = "wc_state_tests.rs"]
 mod wc_state_tests;

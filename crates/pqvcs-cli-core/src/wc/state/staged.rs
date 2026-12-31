@@ -17,10 +17,6 @@ use crate::error::CliError;
 use crate::repo::{flush_dir, Repo};
 use crate::temp_name;
 
-#[cfg(test)]
-#[path = "staged_tests.rs"]
-mod staged_tests;
-
 use super::framing::encode_wc_state_bytes;
 use super::journal::{
     encode_frame, encode_header, resolve_base_crc32c, JournalMeta, WcStateDelta, JOURNAL_FILE_NAME,
