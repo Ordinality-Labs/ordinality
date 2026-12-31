@@ -17,11 +17,13 @@ ORDINALITY LABS COMMERCIAL OFFLINE APPLIANCE LICENSE
 2. Commercial License Requirement
    Production operation of the enterprise self-hosted single-tenant appliance
    requires a valid offline ML-DSA-87 signed license file issued by Ordinality
-   Labs (`enterprise@ordinality.dev`) and verified offline against the
-   compiled-in Ordinality Labs ML-DSA-87 issuer root key set. Seat counts,
-   repository counts, validity windows, and enterprise entitlements are governed
-   by the signed license payload and your executed commercial agreement with
-   Ordinality Labs.
+   Labs (via self-serve checkout at `https://ordinality.dev/pricing/`, the
+   customer license portal at `https://ordinality.dev/portal/`, or custom
+   Enterprise contracting at `enterprise@ordinality.dev`) and verified offline
+   against the compiled-in Ordinality Labs ML-DSA-87 issuer root key set. Seat
+   counts, repository counts, validity windows, and enterprise entitlements are
+   governed by the signed license payload and your executed commercial agreement
+   or self-serve subscription terms with Ordinality Labs.
 
 3. Non-Production Local Evaluation
    You may run `pqvcs-appliance bootstrap --local-evaluation-pilot` solely for
@@ -40,5 +42,7 @@ ORDINALITY LABS COMMERCIAL OFFLINE APPLIANCE LICENSE
    SIGNED BY ORDINALITY LABS, THE COMMERCIAL COMPONENTS ARE PROVIDED "AS IS",
    WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.
 
-For commercial licensing, offline trial issuance, renewals, and contractual SLA
-terms, see `SUPPORT.md` or contact `enterprise@ordinality.dev`.
+For self-serve Pilot/Team licensing and renewals, visit
+`https://ordinality.dev/pricing/` and `https://ordinality.dev/portal/`. For
+custom Enterprise contracts, air-gapped procurement, and contractual SLA terms,
+see `SUPPORT.md` or contact `enterprise@ordinality.dev`.
