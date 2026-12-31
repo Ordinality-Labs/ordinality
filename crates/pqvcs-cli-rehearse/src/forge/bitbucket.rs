@@ -51,7 +51,7 @@ impl BitbucketCloudAdapter {
 }
 
 impl ForgeAdapter for BitbucketCloudAdapter {
-    fn capabilities(&self) -> ForgeCapabilities {
+    fn capabilities(&self, _target: &ForgeTarget) -> ForgeCapabilities {
         ForgeCapabilities {
             checks: true,
             reviews: true,
@@ -458,7 +458,7 @@ impl ForgeAdapter for BitbucketCloudAdapter {
         op: PlannedForgeOp<'_>,
     ) -> Result<Vec<String>, CliError> {
         target.validate()?;
-        require_planned_op_capability(ForgeKind::Bitbucket, self.capabilities(), &op)?;
+        require_planned_op_capability(ForgeKind::Bitbucket, self.capabilities(target), &op)?;
         let base = Self::repo_base_url(target)?;
         let plan = match op {
             PlannedForgeOp::Create(_) => {

@@ -111,7 +111,7 @@ pub(super) fn split_azdo_repo(target: &ForgeTarget) -> Result<(String, String, S
 }
 
 impl ForgeAdapter for AzureDevOpsAdapter {
-    fn capabilities(&self) -> ForgeCapabilities {
+    fn capabilities(&self, _target: &ForgeTarget) -> ForgeCapabilities {
         ForgeCapabilities {
             checks: true,
             reviews: true,
@@ -510,7 +510,7 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         if options.queue {
             require_capability(
                 ForgeKind::AzureDevOps,
-                self.capabilities().merge_queue,
+                self.capabilities(target).merge_queue,
                 "merge queue",
             )?;
         }
@@ -524,7 +524,7 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         target: &ForgeTarget,
         op: PlannedForgeOp<'_>,
     ) -> Result<Vec<String>, CliError> {
-        require_planned_op_capability(ForgeKind::AzureDevOps, self.capabilities(), &op)?;
+        require_planned_op_capability(ForgeKind::AzureDevOps, self.capabilities(target), &op)?;
         let mut argv = vec!["az".to_owned()];
         let extra = match op {
             PlannedForgeOp::Create(req) => build_create_args(target, req)?,

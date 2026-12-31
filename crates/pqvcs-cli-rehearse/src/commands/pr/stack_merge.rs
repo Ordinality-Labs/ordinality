@@ -243,7 +243,7 @@ pub(super) fn merge_stack(
 
     // Phase 2: resolve linked PRs across the stack and slice `--upto`.
     let adapter = adapter_for(target.kind);
-    let caps = adapter.capabilities();
+    let caps = adapter.capabilities(&target);
     let lookup_results = run_bounded_parallel(&stack, DEFAULT_FORGE_CONCURRENCY, |entry| {
         adapter.find_by_head(&target, &entry.head_ref, "all")
     })?;

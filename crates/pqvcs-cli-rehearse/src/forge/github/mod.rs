@@ -75,7 +75,7 @@ impl GitHubAdapter {
 }
 
 impl ForgeAdapter for GitHubAdapter {
-    fn capabilities(&self) -> ForgeCapabilities {
+    fn capabilities(&self, _target: &ForgeTarget) -> ForgeCapabilities {
         ForgeCapabilities::full()
     }
 
@@ -613,7 +613,7 @@ impl ForgeAdapter for GitHubAdapter {
         target: &ForgeTarget,
         op: PlannedForgeOp<'_>,
     ) -> Result<Vec<String>, CliError> {
-        require_planned_op_capability(ForgeKind::GitHub, self.capabilities(), &op)?;
+        require_planned_op_capability(ForgeKind::GitHub, self.capabilities(target), &op)?;
         let mut argv = vec!["gh".to_owned()];
         argv.extend(match op {
             PlannedForgeOp::Create(req) => build_create_args(target, req),

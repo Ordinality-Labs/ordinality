@@ -522,8 +522,8 @@ use pqvcs_cli_runtime::RemoteActionApproval;
 /// Multi-forge adapter trait abstracting pull/merge request operations across
 /// GitHub (`gh`), GitLab (`glab`), Gitea/Forgejo (`tea`), and Azure DevOps (`az`).
 pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
-    /// Advertises optional workflows supported by this adapter.
-    fn capabilities(&self) -> ForgeCapabilities;
+    /// Advertises optional workflows supported by this adapter for `target`.
+    fn capabilities(&self, target: &ForgeTarget) -> ForgeCapabilities;
 
     /// Lists up to `limit` change requests in `state` (`open`, `closed`, `merged`, `all`).
     fn list(

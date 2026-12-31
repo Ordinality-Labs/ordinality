@@ -3,7 +3,7 @@
 use std::process::{Command, Stdio};
 
 use crate::error::CliError;
-use crate::forge::auth::{missing_auth_error, resolve_auth, ForgeAuth};
+use crate::forge::auth::{env_var_hint, resolve_auth, ForgeAuth};
 use crate::forge::gitea_http;
 use crate::forge::github::extract_trailing_number;
 use crate::forge::tea_parse::parse_tea_pr_view_json;
@@ -30,6 +30,14 @@ pub(crate) struct TeaAdapter {
 impl TeaAdapter {
     fn native_auth(&self, target: &ForgeTarget) -> Option<ForgeAuth> {
         resolve_auth(self.kind, gitea_http::host_for(self.kind, target))
+    }
+
+    fn cli_fallback_unsupported(&self, operation: &str) -> CliError {
+        CliError::Forge(format!(
+            "{operation} is not supported by the {} adapter in `tea` CLI fallback mode; set {} or configure Git credentials to use native HTTP",
+            self.kind.as_str(),
+            env_var_hint(self.kind),
+        ))
     }
 
     fn run(&self, args: &[String]) -> Result<String, CliError> {
@@ -59,16 +67,29 @@ impl TeaAdapter {
 }
 
 impl ForgeAdapter for TeaAdapter {
-    fn capabilities(&self) -> ForgeCapabilities {
-        ForgeCapabilities {
-            checks: true,
-            reviews: true,
-            inline_comments: true,
-            thread_actions: true,
-            merge_queue: false,
-            draft_toggle: true,
-            diff: true,
-            edit: true,
+    fn capabilities(&self, target: &ForgeTarget) -> ForgeCapabilities {
+        if self.native_auth(target).is_some() {
+            ForgeCapabilities {
+                checks: true,
+                reviews: true,
+                inline_comments: true,
+                thread_actions: true,
+                merge_queue: false,
+                draft_toggle: true,
+                diff: true,
+                edit: true,
+            }
+        } else {
+            ForgeCapabilities {
+                checks: false,
+                reviews: true,
+                inline_comments: false,
+                thread_actions: false,
+                merge_queue: false,
+                draft_toggle: false,
+                diff: false,
+                edit: false,
+            }
         }
     }
 
@@ -124,9 +145,9 @@ impl ForgeAdapter for TeaAdapter {
     }
 
     fn diff(&self, target: &ForgeTarget, number: u64) -> Result<String, CliError> {
-        let auth = self.native_auth(target).ok_or_else(|| {
-            missing_auth_error(self.kind, gitea_http::host_for(self.kind, target))
-        })?;
+        let Some(auth) = self.native_auth(target) else {
+            return Err(self.cli_fallback_unsupported("pr diff"));
+        };
         gitea_http::diff(self.kind, target, &auth, number)
     }
 
@@ -147,9 +168,9 @@ impl ForgeAdapter for TeaAdapter {
         number: u64,
         required_only: bool,
     ) -> Result<Vec<CheckStatus>, CliError> {
-        let auth = self.native_auth(target).ok_or_else(|| {
-            missing_auth_error(self.kind, gitea_http::host_for(self.kind, target))
-        })?;
+        let Some(auth) = self.native_auth(target) else {
+            return Err(self.cli_fallback_unsupported("pr checks"));
+        };
         gitea_http::checks(self.kind, target, &auth, number, required_only)
     }
 
@@ -208,9 +229,9 @@ impl ForgeAdapter for TeaAdapter {
         request: &EditChangeRequest,
         approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError> {
-        let auth = self.native_auth(target).ok_or_else(|| {
-            missing_auth_error(self.kind, gitea_http::host_for(self.kind, target))
-        })?;
+        let Some(auth) = self.native_auth(target) else {
+            return Err(self.cli_fallback_unsupported("pr edit"));
+        };
         gitea_http::edit(self.kind, target, &auth, request, approval)
     }
 
@@ -252,9 +273,9 @@ impl ForgeAdapter for TeaAdapter {
         request: &ReadyChangeRequest,
         approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
-        let auth = self.native_auth(target).ok_or_else(|| {
-            missing_auth_error(self.kind, gitea_http::host_for(self.kind, target))
-        })?;
+        let Some(auth) = self.native_auth(target) else {
+            return Err(self.cli_fallback_unsupported("pr ready"));
+        };
         gitea_http::ready(self.kind, target, &auth, request, approval)
     }
 
@@ -291,16 +312,11 @@ impl ForgeAdapter for TeaAdapter {
         }
         target.validate()?;
         validate_pr_number(request.number)?;
-        if request.path.is_some()
-            || request.line.is_some()
-            || request.reply_to.is_some()
-            || request.resolve.is_some()
-            || request.unresolve.is_some()
-        {
-            return Err(missing_auth_error(
-                self.kind,
-                gitea_http::host_for(self.kind, target),
-            ));
+        if request.path.is_some() || request.line.is_some() {
+            return Err(self.cli_fallback_unsupported("inline review comments"));
+        }
+        if request.reply_to.is_some() || request.resolve.is_some() || request.unresolve.is_some() {
+            return Err(self.cli_fallback_unsupported("review thread actions"));
         }
         let args = build_review_args(target, request);
         let _ = self.run(&args)?;
@@ -324,9 +340,9 @@ impl ForgeAdapter for TeaAdapter {
         request: &ThreadReplyRequest,
         approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
-        let auth = self.native_auth(target).ok_or_else(|| {
-            missing_auth_error(self.kind, gitea_http::host_for(self.kind, target))
-        })?;
+        let Some(auth) = self.native_auth(target) else {
+            return Err(self.cli_fallback_unsupported("pr reply"));
+        };
         gitea_http::reply_thread(self.kind, target, &auth, request, approval)
     }
 
@@ -336,9 +352,9 @@ impl ForgeAdapter for TeaAdapter {
         request: &ResolveThreadRequest,
         approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
-        let auth = self.native_auth(target).ok_or_else(|| {
-            missing_auth_error(self.kind, gitea_http::host_for(self.kind, target))
-        })?;
+        let Some(auth) = self.native_auth(target) else {
+            return Err(self.cli_fallback_unsupported("pr resolve-thread"));
+        };
         gitea_http::set_thread_resolved(self.kind, target, &auth, request, approval)
     }
 
@@ -369,7 +385,11 @@ impl ForgeAdapter for TeaAdapter {
         target.validate()?;
         validate_pr_number(options.number)?;
         if options.queue {
-            require_capability(self.kind, self.capabilities().merge_queue, "merge queue")?;
+            require_capability(
+                self.kind,
+                self.capabilities(target).merge_queue,
+                "merge queue",
+            )?;
         }
         let args = build_merge_args(target, options);
         let _ = self.run(&args)?;
@@ -381,7 +401,7 @@ impl ForgeAdapter for TeaAdapter {
         target: &ForgeTarget,
         op: PlannedForgeOp<'_>,
     ) -> Result<Vec<String>, CliError> {
-        require_planned_op_capability(self.kind, self.capabilities(), &op)?;
+        require_planned_op_capability(self.kind, self.capabilities(target), &op)?;
         let base = gitea_http::repo_api_base(self.kind, target);
         let mut argv = vec!["tea".to_owned()];
         match op {

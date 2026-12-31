@@ -148,7 +148,9 @@ if [ "${{1:-}}" = "devops" ] && [ "${{2:-}}" = "invoke" ]; then
       *) shift ;;
     esac
   done
-  if [ -n "$in_file" ] && [ -f "$in_file" ]; then
+  if [ "$in_file" = "-" ]; then
+    printf 'PAYLOAD:%s\n' "$(cat)" >> "$LOG_FILE"
+  elif [ -n "$in_file" ] && [ -f "$in_file" ]; then
     printf 'PAYLOAD:%s\n' "$(cat "$in_file")" >> "$LOG_FILE"
   fi
   case "$resource:$method" in
