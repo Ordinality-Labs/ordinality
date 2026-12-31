@@ -48,6 +48,7 @@ mod cli_local_metadata_unification;
 mod cli_local_metadata_workspace_root;
 mod cli_lock_timeout;
 mod cli_log_export;
+mod cli_log_json_schema;
 mod cli_log_template_presets;
 mod cli_log_who;
 mod cli_message_composer;
@@ -76,5 +77,6 @@ mod cli_workspace_mutations;
 mod cli_workspace_safety;
 mod common_tests;
 mod golden_wc_state;
+mod m9_schema;
 #[cfg(unix)]
 mod unix_pty;
