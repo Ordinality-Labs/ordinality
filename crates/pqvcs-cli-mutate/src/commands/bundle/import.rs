@@ -19,6 +19,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::refs::{find_ref_conflict, find_tag_conflict, BundleTagKind};
+use super::stage::stage_verified_objects;
 use super::verify::{signers_to_json, verify_bundle_file, VerifiedBundle};
 use super::BundleImportArgs;
 use crate::commands::branch::validate_branch_name;
@@ -142,21 +143,8 @@ pub(super) fn import(args: &BundleImportArgs, ctx: &RunContext) -> Result<(), Cl
         }
 
         // 7. Stage the verified object closure atomically via `repo.with_store_batch`.
-        let mut stored_objects: u64 = 0;
-        repo.with_store_batch(|batch| {
-            for (expected_id, raw) in &verified.payload.objects {
-                let written_id = batch.put(raw)?;
-                if written_id != *expected_id {
-                    return Err(CliError::Bundle(format!(
-                        "staged object digest mismatch: expected {}, got {}",
-                        expected_id.render(),
-                        written_id.render()
-                    )));
-                }
-                stored_objects = stored_objects.saturating_add(1);
-            }
-            Ok(())
-        })?;
+        let stored_objects = repo
+            .with_store_batch(|batch| stage_verified_objects(batch, &verified.payload.objects))?;
 
         // 8. Record one atomic local View update (keeping foreign LocalOperationRecord
         //    frames completely out of `.ord/oplog`).
