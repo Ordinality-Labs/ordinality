@@ -554,16 +554,17 @@ pub(super) fn view_with_command_name(
     let adapter = adapter_for(target.kind);
     let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
     let item = adapter.view(&target, number)?;
+    let caps = adapter.capabilities(&target);
     let diff = if args.no_diff {
         None
-    } else if adapter.capabilities().diff {
+    } else if caps.diff {
         Some(adapter.diff(&target, number)?)
     } else {
         None
     };
     let mut warnings: Vec<String> = Vec::new();
     let reviews = if args.comments {
-        if adapter.capabilities().reviews {
+        if caps.reviews {
             Some(adapter.reviews(&target, number)?)
         } else {
             warnings.push(format!(
@@ -770,19 +771,12 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
     let overrides = args.overrides.to_overrides();
     let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
     let adapter = adapter_for(target.kind);
+    let caps = adapter.capabilities(&target);
     if is_inline {
-        require_capability(
-            target.kind,
-            adapter.capabilities().inline_comments,
-            "inline review comments",
-        )?;
+        require_capability(target.kind, caps.inline_comments, "inline review comments")?;
     }
     if is_thread_action {
-        require_capability(
-            target.kind,
-            adapter.capabilities().thread_actions,
-            "review thread actions",
-        )?;
+        require_capability(target.kind, caps.thread_actions, "review thread actions")?;
     }
     let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
     let request = ReviewRequest {
@@ -896,7 +890,7 @@ fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.queue {
         require_capability(
             target.kind,
-            adapter.capabilities().merge_queue,
+            adapter.capabilities(&target).merge_queue,
             "merge queue",
         )?;
     }

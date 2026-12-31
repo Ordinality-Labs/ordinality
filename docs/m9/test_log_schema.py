@@ -33,6 +33,7 @@ def log_revision(with_stat: bool = False) -> dict:
         "signer": "alice",
         "signer_key_id": "sha384:" + "c" * 96,
         "agent_run": None,
+        "trust": {"status": "trusted", "revocation_reason": None},
         "tag": None,
         "description": "initial",
         "working_copy": True,
@@ -150,6 +151,183 @@ class LogSchema(unittest.TestCase):
             ),
             [],
         )
+
+    def test_trust_signature_and_line_ranges_pass(self) -> None:
+        for trust in (
+            {"status": "trusted", "revocation_reason": None},
+            {"status": "revoked", "revocation_reason": "key compromised"},
+            {"status": "revoked", "revocation_reason": None},
+            {"status": "untrusted", "revocation_reason": None},
+            {"status": "unknown", "revocation_reason": None},
+        ):
+            with self.subTest(trust=trust):
+                rev = {**log_revision(), "trust": trust}
+                self.assertEqual(self.errors(log_revisions([rev])), [])
+
+        for signature in (
+            {
+                "status": "verified",
+                "algorithm": "ml-dsa-87",
+                "key_id": "c" * 64,
+                "delegated_by": None,
+                "error": None,
+            },
+            {
+                "status": "verified",
+                "algorithm": "ml-dsa-87",
+                "key_id": "c" * 64,
+                "delegated_by": "d" * 64,
+                "error": None,
+            },
+            {
+                "status": "invalid",
+                "algorithm": None,
+                "key_id": None,
+                "delegated_by": None,
+                "error": "signature mismatch",
+            },
+            {
+                "status": "unsigned",
+                "algorithm": None,
+                "key_id": None,
+                "delegated_by": None,
+                "error": None,
+            },
+        ):
+            with self.subTest(signature=signature):
+                rev = {**log_revision(), "signature": signature}
+                self.assertEqual(self.errors(log_revisions([rev])), [])
+
+        line_ranges_rev = {
+            **log_revision(),
+            "line_ranges": [
+                {
+                    "path": "src/new.rs",
+                    "old_path": "src/old.rs",
+                    "similarity": 95,
+                    "ranges": [
+                        {
+                            "start_line": 1,
+                            "end_line": 3,
+                            "old_start_line": 1,
+                            "old_end_line": 2,
+                        },
+                        {
+                            "start_line": 10,
+                            "end_line": 10,
+                            "old_start_line": None,
+                            "old_end_line": None,
+                        },
+                    ],
+                    "hunks": [
+                        {
+                            "header": "@@ -0,0 +1,2 @@",
+                            "old_start": 0,
+                            "old_count": 0,
+                            "new_start": 1,
+                            "new_count": 2,
+                            "lines": [
+                                {"kind": "context", "content": "fn main() {", "has_newline": True},
+                                {"kind": "delete", "content": "    old();", "has_newline": True},
+                                {"kind": "add", "content": "    new();", "has_newline": False},
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+        self.assertEqual(self.errors(log_revisions([line_ranges_rev])), [])
+
+    def test_invalid_trust_signature_and_line_ranges_are_refused(self) -> None:
+        missing_trust = log_revisions([log_revision()])
+        del missing_trust["data"]["revisions"][0]["trust"]
+        self.assertTrue(self.errors(missing_trust))
+
+        bad_trust_status = log_revisions([log_revision()])
+        bad_trust_status["data"]["revisions"][0]["trust"]["status"] = "expired"
+        self.assertTrue(self.errors(bad_trust_status))
+
+        extra_trust = log_revisions([log_revision()])
+        extra_trust["data"]["revisions"][0]["trust"]["extra"] = True
+        self.assertTrue(self.errors(extra_trust))
+
+        bad_sig_status = log_revisions(
+            [
+                {
+                    **log_revision(),
+                    "signature": {
+                        "status": "forged",
+                        "algorithm": None,
+                        "key_id": None,
+                        "delegated_by": None,
+                        "error": None,
+                    },
+                }
+            ]
+        )
+        self.assertTrue(self.errors(bad_sig_status))
+
+        extra_sig = log_revisions(
+            [
+                {
+                    **log_revision(),
+                    "signature": {
+                        "status": "unsigned",
+                        "algorithm": None,
+                        "key_id": None,
+                        "delegated_by": None,
+                        "error": None,
+                        "extra": 1,
+                    },
+                }
+            ]
+        )
+        self.assertTrue(self.errors(extra_sig))
+
+        base_lr = {
+            "path": "hello.txt",
+            "ranges": [
+                {
+                    "start_line": 1,
+                    "end_line": 1,
+                    "old_start_line": None,
+                    "old_end_line": None,
+                }
+            ],
+            "hunks": [
+                {
+                    "header": "@@ -0,0 +1,1 @@",
+                    "old_start": 0,
+                    "old_count": 0,
+                    "new_start": 1,
+                    "new_count": 1,
+                    "lines": [
+                        {"kind": "add", "content": "hello", "has_newline": True},
+                    ],
+                }
+            ],
+        }
+
+        bad_kind = copy.deepcopy(base_lr)
+        bad_kind["hunks"][0]["lines"][0]["kind"] = "replace"
+        self.assertTrue(self.errors(log_revisions([{**log_revision(), "line_ranges": [bad_kind]}])))
+
+        bad_sim = copy.deepcopy(base_lr)
+        bad_sim["similarity"] = 101
+        self.assertTrue(self.errors(log_revisions([{**log_revision(), "line_ranges": [bad_sim]}])))
+
+        for label, mutator in (
+            ("file", lambda lr: lr.__setitem__("extra", 1)),
+            ("range", lambda lr: lr["ranges"][0].__setitem__("extra", 1)),
+            ("hunk", lambda lr: lr["hunks"][0].__setitem__("extra", 1)),
+            ("line", lambda lr: lr["hunks"][0]["lines"][0].__setitem__("extra", 1)),
+        ):
+            with self.subTest(extra_in=label):
+                mutated = copy.deepcopy(base_lr)
+                mutator(mutated)
+                self.assertTrue(
+                    self.errors(log_revisions([{**log_revision(), "line_ranges": [mutated]}]))
+                )
 
     def test_unknown_mode_status_and_extra_fields_are_refused(self) -> None:
         bad = log_revisions([log_revision()])
