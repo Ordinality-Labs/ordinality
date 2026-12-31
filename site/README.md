@@ -23,6 +23,29 @@ This writes the deployable Worker script to `dist/worker.mjs` and static assets 
 
 ## Deployment and live parity
 
-Merges to `main` touching `site/**` or `docs/prototypes/**` (and manual `workflow_dispatch` runs) trigger `.github/workflows/site-deploy.yml`, which runs the offline audit gate, deploys `dist/worker.mjs` together with `dist/public/` via Wrangler 4 Static Assets inside the `production-site` GitHub Environment, and runs `node site/live_parity.mjs` with bounded retries. A daily scheduled run also checks live route parity without deploying.
+Merges to `main` touching `site/**`, `docs/prototypes/**`, or `.github/workflows/site-deploy.yml` (and manual `workflow_dispatch` runs) trigger `.github/workflows/site-deploy.yml`, which runs the offline audit gate, deploys `dist/worker.mjs` together with `dist/public/` via Wrangler 4 Static Assets inside the `production-site` GitHub Environment, and runs `node site/live_parity.mjs` with bounded retries followed by `python3 site/site_audit.py --check-live`. A daily scheduled run also checks live route parity without deploying.
+
+Manual `workflow_dispatch` runs accept a `dry_run` boolean input (default `false`). Setting `dry_run: true` skips the Wrangler deployment step while still executing offline validation and live parity checks against `https://ordinality.dev/`.
 
 Cloudflare account IDs, zone IDs, Worker bindings, DNS configuration, and deployment credentials are intentionally kept outside this repository in GitHub Environment secrets and variables.
+
+### `production-site` GitHub Environment setup
+
+Configure the `production-site` GitHub Environment in repository settings with:
+
+- **Deployment branch policy**: Restrict deployments to the `main` branch only (replace any auto-created unprotected state).
+- **Required secrets**:
+  - `CLOUDFLARE_API_TOKEN`: Scoped Cloudflare API token with minimum-privilege permissions for `ordinality.dev`:
+    - **Account — Workers Scripts: Edit** (scoped to the account hosting the site Worker)
+    - **Zone — Workers Routes: Edit** (`Zone Routes: Edit`, scoped to the `ordinality.dev` zone)
+  - `CLOUDFLARE_ACCOUNT_ID`: Target Cloudflare account ID.
+- **Optional environment variables**:
+  - `CLOUDFLARE_WORKER_NAME`: Overrides the default Worker name (`ordinality-site`).
+  - `CLOUDFLARE_ROUTE_PATTERN`: Optional route pattern passed to `wrangler deploy --route` when routes are managed from CI.
+
+### Credential rotation and verification
+
+1. Create a new Cloudflare API token scoped only to **Workers Scripts: Edit** (account) and **Zone Routes: Edit** (`ordinality.dev` zone).
+2. Update `CLOUDFLARE_API_TOKEN` (and `CLOUDFLARE_ACCOUNT_ID` if changing accounts) in the `production-site` GitHub Environment secrets.
+3. Run `.github/workflows/site-deploy.yml` via `workflow_dispatch` from `main` with `dry_run: false` and confirm that `validate`, Wrangler deployment, `node site/live_parity.mjs`, and `python3 site/site_audit.py --check-live` all succeed.
+4. Revoke the previous Cloudflare API token once the new deployment succeeds.
