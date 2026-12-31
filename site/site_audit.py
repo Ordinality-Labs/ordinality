@@ -85,6 +85,8 @@ HTML_SOURCE_FILES = (
     "home.html",
     "workflow.html",
     "try.html",
+    "pricing.html",
+    "portal.html",
     "docs.html",
     "status.html",
     "404.html",
