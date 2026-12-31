@@ -339,6 +339,8 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
         message: Default::default(),
         force: false,
         patch: true,
+        hunks: Vec::new(),
+        expected_tree: None,
         dry_run: false,
         paths: Vec::new(),
     };
@@ -362,6 +364,8 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
         message: None,
         force: false,
         patch: true,
+        hunks: Vec::new(),
+        expected_tree: None,
         dry_run: false,
         paths: Vec::new(),
     };
@@ -385,6 +389,8 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
         force: false,
         dry_run: false,
         patch: true,
+        hunks: Vec::new(),
+        expected_tree: None,
         paths: Vec::new(),
     };
     for ctx_case in [
@@ -454,6 +460,8 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
         message: Default::default(),
         force: false,
         patch: false,
+        hunks: Vec::new(),
+        expected_tree: None,
         dry_run: false,
         paths: Vec::new(),
     };
