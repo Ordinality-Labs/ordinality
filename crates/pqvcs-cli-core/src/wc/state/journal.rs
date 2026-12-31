@@ -51,11 +51,15 @@ const FRAME_KIND_TIMESTAMP_ONLY: u8 = 1;
 const FRAME_KIND_RECORDS: u8 = 2;
 const FRAME_KIND_RECORDS_WITH_BASE: u8 = 3;
 const FRAME_KIND_RECORDS_WITH_BASE_STATS: u8 = 4;
+const FRAME_KIND_RECORDS_WITH_BASE_STATS_UPPER: u8 = 5;
 
 pub(super) fn encode_base_tree_stats(e: &mut Encoder, stats: TreeStats) {
     e.u64(stats.entries() as u64);
     e.u64(stats.path_bytes() as u64);
     e.u64(stats.max_depth() as u64);
+    if !stats.max_depth_exact() {
+        e.u64(0);
+    }
 }
 
 pub(super) fn decode_state(
@@ -99,7 +103,14 @@ pub(super) fn decode_base_tree_stats(d: &mut Decoder<'_>) -> Result<TreeStats, D
     let entries = usize::try_from(d.u64()?).map_err(|_| invalid("wc-state base_tree_stats"))?;
     let path_bytes = usize::try_from(d.u64()?).map_err(|_| invalid("wc-state base_tree_stats"))?;
     let max_depth = usize::try_from(d.u64()?).map_err(|_| invalid("wc-state base_tree_stats"))?;
-    TreeStats::from_verified_parts(entries, path_bytes, max_depth)
+    let max_depth_exact = if d.is_empty() {
+        true
+    } else if d.u64()? == 0 {
+        false
+    } else {
+        return Err(invalid("wc-state base_tree_stats"));
+    };
+    TreeStats::from_verified_parts_with_exact(entries, path_bytes, max_depth, max_depth_exact)
         .ok_or_else(|| invalid("wc-state base_tree_stats"))
 }
 
@@ -236,7 +247,10 @@ pub(super) fn encode_frame(delta: &WcStateDelta) -> Result<Vec<u8>, KernelError>
             base_tree_stats,
         } => {
             payload.push(match (base_tree, base_tree_stats) {
-                (Some(_), Some(_)) => FRAME_KIND_RECORDS_WITH_BASE_STATS,
+                (Some(_), Some(stats)) if stats.max_depth_exact() => {
+                    FRAME_KIND_RECORDS_WITH_BASE_STATS
+                }
+                (Some(_), Some(_)) => FRAME_KIND_RECORDS_WITH_BASE_STATS_UPPER,
                 (Some(_), None) => FRAME_KIND_RECORDS_WITH_BASE,
                 (None, _) => FRAME_KIND_RECORDS,
             });
@@ -457,7 +471,10 @@ fn apply_frame_payload(
             state.written_ms = written_ms;
             Ok(())
         }
-        FRAME_KIND_RECORDS | FRAME_KIND_RECORDS_WITH_BASE | FRAME_KIND_RECORDS_WITH_BASE_STATS => {
+        FRAME_KIND_RECORDS
+        | FRAME_KIND_RECORDS_WITH_BASE
+        | FRAME_KIND_RECORDS_WITH_BASE_STATS
+        | FRAME_KIND_RECORDS_WITH_BASE_STATS_UPPER => {
             let written_ms = r.u64()?;
             let upsert_count = r.count(MIN_JOURNAL_UPSERT_LEN)?;
             let mut upserts = Vec::new();
@@ -525,6 +542,7 @@ fn apply_frame_payload(
             let (base_tree, summary_flags, base_tree_stats) = if kind
                 == FRAME_KIND_RECORDS_WITH_BASE
                 || kind == FRAME_KIND_RECORDS_WITH_BASE_STATS
+                || kind == FRAME_KIND_RECORDS_WITH_BASE_STATS_UPPER
             {
                 let Some(tree_id) = r.opt_id()? else {
                     return Err(invalid("wc-state base_tree"));
@@ -533,16 +551,24 @@ fn apply_frame_payload(
                 if flags & !WcState::KNOWN_SUMMARY_FLAGS != 0 {
                     return Err(invalid("wc-state summary_flags"));
                 }
-                let stats = if kind == FRAME_KIND_RECORDS_WITH_BASE_STATS {
+                let stats = if kind == FRAME_KIND_RECORDS_WITH_BASE_STATS
+                    || kind == FRAME_KIND_RECORDS_WITH_BASE_STATS_UPPER
+                {
                     let entries = usize::try_from(r.u64()?)
                         .map_err(|_| invalid("wc-state base_tree_stats"))?;
                     let path_bytes = usize::try_from(r.u64()?)
                         .map_err(|_| invalid("wc-state base_tree_stats"))?;
                     let max_depth = usize::try_from(r.u64()?)
                         .map_err(|_| invalid("wc-state base_tree_stats"))?;
+                    let max_depth_exact = kind == FRAME_KIND_RECORDS_WITH_BASE_STATS;
                     Some(
-                        TreeStats::from_verified_parts(entries, path_bytes, max_depth)
-                            .ok_or_else(|| invalid("wc-state base_tree_stats"))?,
+                        TreeStats::from_verified_parts_with_exact(
+                            entries,
+                            path_bytes,
+                            max_depth,
+                            max_depth_exact,
+                        )
+                        .ok_or_else(|| invalid("wc-state base_tree_stats"))?,
                     )
                 } else {
                     None

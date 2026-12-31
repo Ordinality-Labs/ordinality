@@ -16,6 +16,7 @@ mod iam_license;
 mod iam_license_tests;
 mod iam_types;
 mod jwks_cache;
+mod license_status_api;
 mod observability;
 mod oidc;
 mod oidc_server;
@@ -29,6 +30,8 @@ mod saml_request_id;
 mod saml_tests;
 mod saml_xml;
 mod scim_api;
+#[cfg(test)]
+mod scim_api_tests;
 mod scim_discovery;
 mod scim_groups;
 mod siem_forwarder;

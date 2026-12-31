@@ -144,6 +144,8 @@
   function parseUndoArgs(args) {
     var list = Array.isArray(args) ? args : [];
     var dryRun = false;
+    var yes = false;
+    var json = false;
     var explicitTarget = false;
     var targetKind = null;
     var targetToken = null;
@@ -154,6 +156,16 @@
 
       if (arg === '--dry-run' || arg === '-n') {
         dryRun = true;
+        continue;
+      }
+
+      if (arg === '--yes' || arg === '-y') {
+        yes = true;
+        continue;
+      }
+
+      if (arg === '--json') {
+        json = true;
         continue;
       }
 
@@ -231,6 +243,8 @@
     return {
       ok: true,
       dryRun: dryRun,
+      yes: yes,
+      json: json,
       explicitTarget: explicitTarget,
       targetKind: targetKind,
       targetToken: targetToken
@@ -251,15 +265,19 @@
     var ctx = cliAdapter && typeof cliAdapter.getHelpContext === 'function' ? cliAdapter.getHelpContext() : {};
     var proofPath = ctx.proofPath || '.ord/proofs/pcc_8f2a9c41.ocp';
     var repoName = ctx.repoName || 'my-team/app-repo';
+    var sampleProofCmd =
+      global.OrdCliBuilders && typeof global.OrdCliBuilders.buildProofVerifyCommand === 'function'
+        ? global.OrdCliBuilders.buildProofVerifyCommand({ bundle: ctx.proofBundle || null, path: proofPath })
+        : 'ord proof verify --trust-anchors .ord/signers ' + proofPath;
     return [
       'Supported ord commands:',
       '  ord status | ord status --json',
       '  ord diff',
       '  ord save | ord save -p | ord split -p | ord squash -p | ord absorb --dry-run',
-      '  ord undo --dry-run --run 8f2a | ord undo --op op_91f4c2',
+      '  ord undo --dry-run --run 8f2a | ord undo --run 8f2a --yes | ord undo --op op_91f4c2',
       '  ord log [--author all|human|agent|bridge]',
-      '  ord proof verify ' + proofPath,
-      '  ord stash list | ord shelve show | ord git sparse list | ord bisect status | ord workspace list',
+      '  ' + sampleProofCmd,
+      '  ord stash list | ord shelve show wip-hunks | ord git sparse list | ord bisect status | ord workspace list',
       '  ord pr list | ord pr view 1786',
       '  ord clone https://github.com/' + repoName + '.git | ord pull --dry-run',
       '  help'
@@ -355,6 +373,11 @@
     } else if (PR_VERBS[parsed.verb]) {
       if (prAdapter && typeof prAdapter.execute === 'function') {
         rawResult = prAdapter.execute(parsed, { activeView: activeView, surface: surface });
+      } else if (global.OrdWorkbenchLoader) {
+        global.OrdWorkbenchLoader.loadChunk('pr-workbench').then(function () {
+          if (getAdapter('pr-workbench')) dispatch(rawInput, opts);
+        });
+        return normalizeResult({ output: 'Loading PR workbench...', exitCode: 0, announcement: false, isError: false, skipCliLog: true }, parsed);
       }
     } else if (SHELL_ONLY_VERBS[parsed.verb]) {
       if (cliAdapter && typeof cliAdapter.execute === 'function') {
@@ -363,9 +386,9 @@
     } else if (parsed.verb === 'status' || parsed.verb === 'log' || parsed.verb === 'proof') {
       var hasActionLogFilterFlag =
         parsed.verb === 'log' &&
-        (parsed.args.indexOf('--author') !== -1 ||
-          parsed.args.indexOf('--actor') !== -1 ||
-          parsed.args.indexOf('--node') !== -1);
+        parsed.args.some(function (a) {
+          return a === '--author' || a.indexOf('--author=') === 0 || a === '--actor' || a === '--node';
+        });
       if (isWorkingCopyContext && !hasActionLogFilterFlag && wcAdapter && typeof wcAdapter.execute === 'function') {
         rawResult = wcAdapter.execute(parsed, { activeView: activeView, surface: surface });
         if (rawResult) rawResult.syncWorkingCopy = true;
@@ -451,6 +474,16 @@
       if (targetIdx === -1) {
         var notFoundMsg = 'error: no revision or action log operation matched undo target "' + undoParsed.targetToken + '".';
         return { output: notFoundMsg, exitCode: 1, announcement: notFoundMsg, isError: true };
+      }
+    }
+    if (undoParsed && undoParsed.targetKind === 'run' && global.OrdCliBuilders) {
+      var undoCheck = global.OrdCliBuilders.evaluateUndoRunInvocation(cleaned);
+      if (!undoCheck.ok) {
+        var needsYesMsg = 'REFUSED (exit 1): ' + undoCheck.code + ' — ' + undoCheck.message;
+        return { output: needsYesMsg, exitCode: 1, announcement: needsYesMsg, isError: true };
+      }
+      if (undoCheck.requiresConfirmation) {
+        return { output: undoCheck.message, exitCode: 0, announcement: undoCheck.message, isError: false };
       }
     }
     var targetRev = ws.revisions[targetIdx];

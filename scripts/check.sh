@@ -410,7 +410,7 @@ for r in open(sys.argv[1],encoding="utf-8",errors="replace"):
         (( test_rc == 0 )) || return "$test_rc"
     done
 }
-run_adapter_lib_tests_rc() { run_recorded_cargo_tests_rc "adapter crates" 2 -p pqvcs-e5-test-adapter -p pqvcs-feature-qualification-adapter --lib ::; }
+run_adapter_lib_tests_rc() { local -a p=("$@"); (( ${#p[@]} > 0 )) || p=(pqvcs-e5-test-adapter pqvcs-feature-qualification-adapter); local -a a=(); local c; for c in "${p[@]}"; do a+=(-p "$c"); done; run_recorded_cargo_tests_rc "adapter crates" "${#p[@]}" "${a[@]}" --lib ::; }
 run_firewall_provenance_tests_rc() { run_recorded_cargo_tests_rc "pqvcs-build-firewall provenance" 1 -p pqvcs-build-firewall --features provenance --test integration :: -- at_c20_provenance provenance_bounded_reads; }
 
 # Swatinem/rust-cache removes config.json from sparse registry indices.
@@ -1028,8 +1028,8 @@ if [[ -n "$ci_static" ]]; then
             else printf '\033[36m==> cargo clippy (pqvcs-build-firewall provenance) (skipped; outside firewall_provenance closure)\033[0m\n'; fi
         fi
 
-        if [[ "$fg_rc" -eq 0 ]]; then run_adapter_lib_tests_rc || fg_rc=$?; fi
-        if [[ "$fg_rc" -eq 0 ]]; then run_firewall_provenance_tests_rc || fg_rc=$?; fi
+        if [[ "$fg_rc" -eq 0 ]]; then if [[ "${ci_static_clippy_pkg_args[0]}" == "--workspace" ]]; then run_adapter_lib_tests_rc || fg_rc=$?; else _adapter_pkgs=(); for _pkg in pqvcs-e5-test-adapter pqvcs-feature-qualification-adapter; do [[ ",${ci_static_scope_clippy_packages}," == *",${_pkg},"* ]] && _adapter_pkgs+=("$_pkg"); done; if (( ${#_adapter_pkgs[@]} > 0 )); then run_adapter_lib_tests_rc "${_adapter_pkgs[@]}" || fg_rc=$?; else printf '\033[36m==> cargo test (adapter crates) (skipped; outside clippy closure)\033[0m\n'; fi; fi; fi
+        if [[ "$fg_rc" -eq 0 ]]; then if [[ "$ci_static_scope_firewall_provenance" != "false" ]]; then run_firewall_provenance_tests_rc || fg_rc=$?; else printf '\033[36m==> cargo test (pqvcs-build-firewall provenance) (skipped; outside firewall_provenance closure)\033[0m\n'; fi; fi
     fi
 
     if [[ -n "$pid_metadata" ]]; then wait "$pid_metadata" || true; pid_metadata=""; fi
@@ -1504,7 +1504,7 @@ local_static_jobs="$(bg_job_limit)"
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/archive_bin_allowlist" "$python" scripts/check-archive-bin-allowlist.py
     if [[ -z "$compile_only" ]]; then
-        bg_pool_launch "$local_static_jobs" "$local_static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
+        bg_pool_launch "$local_static_jobs" "$local_static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py; bg_pool_launch "$local_static_jobs" "$local_static_tmp/third_party_notice" "$python" scripts/update-third-party-notice.py --check
     fi
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/firewall" "$firewall_bin" --metadata-path "$local_static_metadata_json" .; bg_pool_launch "$local_static_jobs" "$local_static_tmp/feature_parity" "$python" scripts/check-feature-parity.py --metadata-path "$local_static_metadata_json"
     bg_pool_wait_all
@@ -1542,7 +1542,7 @@ flush_bg_step "CLI mldsa-context cfg guard" "$local_static_tmp/cli_mldsa_cfg" ||
 flush_bg_step "archive binary allowlist" "$local_static_tmp/archive_bin_allowlist" || local_static_bg_rc=$?
 flush_bg_step "locked dependency qualification and build firewall" "$local_static_tmp/firewall" || local_static_bg_rc=$?; flush_bg_step "workspace feature parity" "$local_static_tmp/feature_parity" || local_static_bg_rc=$?
 if [[ -z "$compile_only" ]]; then
-    flush_bg_step "cargo deny check" "$local_static_tmp/deny" || local_static_bg_rc=$?
+    flush_bg_step "third-party NOTICE freshness" "$local_static_tmp/third_party_notice" || local_static_bg_rc=$?; flush_bg_step "cargo deny check" "$local_static_tmp/deny" || local_static_bg_rc=$?
 fi
 
 if [[ "$local_fg_rc" -ne 0 ]]; then exit "$local_fg_rc"; fi

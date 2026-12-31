@@ -102,6 +102,14 @@
           '".';
         return { output: notFoundMsg, exitCode: 1, announcement: notFoundMsg, isError: true };
       }
+      var cliBuilders = window.OrdCliBuilders;
+      var isRunUndo = Boolean(undoParsed && undoParsed.targetKind === 'run');
+      var undoCmdStr = (parsed && (parsed.normalizedCmd || parsed.cleaned)) || '';
+      var undoCheck = isRunUndo && cliBuilders ? cliBuilders.evaluateUndoRunInvocation(undoCmdStr) : null;
+      if (undoCheck && !undoCheck.ok) {
+        var needsYesMsg = 'REFUSED (EXIT 1): ' + undoCheck.code + ' — ' + undoCheck.message;
+        return { output: needsYesMsg, exitCode: 1, announcement: needsYesMsg, isError: true };
+      }
       syncSharedRevisionContext(targetOp.id, {});
       var isUndoTarget = undoCfg ? targetOp.id === undoCfg.targetRevId : targetOp.id === '4091';
       if (isUndoTarget) {
@@ -128,6 +136,17 @@
           preserved +
           ' preserved.';
         return { output: dryMsg, exitCode: 0, announcement: dryMsg, isError: false };
+      }
+      if (undoCheck && undoCheck.requiresConfirmation) {
+        renderActionLog();
+        var confirmPromptMsg =
+          'Confirmation required for #' +
+          targetOp.id +
+          ' (' +
+          targetOp.opId +
+          '): ' +
+          undoCheck.message;
+        return { output: confirmPromptMsg, exitCode: 0, announcement: confirmPromptMsg, isError: false };
       }
       targetOp.reverted = true;
       if (isUndoTarget) {
@@ -225,23 +244,47 @@
       }
 
       if (cmdHead === 'log') {
-        var authorIdx = args.indexOf('--author');
-        if (authorIdx === -1) {
-          authorIdx = args.indexOf('--actor');
+        var reqAuthor = null;
+        var unknownFlag = null;
+        var validValueFlags = ['--author', '-n', '-r', '--revision'];
+        var validBoolFlags = ['--all', '--ops', '--json', '--no-graph'];
+        for (var li = 0; li < args.length; li += 1) {
+          var tok = args[li];
+          if (tok === '--author') {
+            if (li + 1 >= args.length || args[li + 1].indexOf('-') === 0) {
+              var missingAuthorMsg =
+                'error: flag `--author` requires a value (use `--author all|human|agent|bridge`).';
+              return { output: missingAuthorMsg, exitCode: 1, announcement: missingAuthorMsg, isError: true };
+            }
+            reqAuthor = args[li + 1].toLowerCase();
+            li += 1;
+          } else if (tok.indexOf('--author=') === 0) {
+            reqAuthor = tok.slice('--author='.length).toLowerCase();
+          } else if (validValueFlags.indexOf(tok) !== -1) {
+            li += 1;
+          } else if (validBoolFlags.indexOf(tok) !== -1) {
+            // supported boolean flag
+          } else if (tok.indexOf('-') === 0) {
+            unknownFlag = tok;
+            break;
+          }
         }
-        var nodeIdx = args.indexOf('--node');
+        if (unknownFlag) {
+          var flagHint =
+            unknownFlag === '--actor' || unknownFlag === '--node'
+              ? ' Use `--author all|human|agent|bridge` instead.'
+              : '';
+          var unknownFlagMsg =
+            'error: unknown flag `' + unknownFlag + '` for `ord log`.' + flagHint;
+          return { output: unknownFlagMsg, exitCode: 1, announcement: unknownFlagMsg, isError: true };
+        }
         var hasExplicitFilter = false;
-        if (authorIdx !== -1 && args[authorIdx + 1]) {
-          var reqAuthor = args[authorIdx + 1].toLowerCase();
+        if (reqAuthor !== null) {
           if (['all', 'human', 'agent', 'bridge'].indexOf(reqAuthor) !== -1) {
             state.actionLogFilter = reqAuthor;
             state.actionLogNode = 'all';
             hasExplicitFilter = true;
           }
-        } else if (nodeIdx !== -1 && args[nodeIdx + 1]) {
-          state.actionLogNode = args[nodeIdx + 1];
-          state.actionLogFilter = 'all';
-          hasExplicitFilter = true;
         } else if (args.length === 0) {
           state.actionLogFilter = 'all';
           state.actionLogNode = 'all';
@@ -280,8 +323,23 @@
             return b.bundleId === bundleId;
           }) ||
           state.data.proofBundles[0];
+        var proofBuilders = window.OrdCliBuilders;
+        var proofCmdStr = (parsed && (parsed.normalizedCmd || parsed.cleaned)) || '';
+        var precondition = proofBuilders ? proofBuilders.validateProofVerifyInvocation(proofCmdStr, bundle) : null;
         var proofOut = 'repo: ' + repoLabel + ' | ACCEPTED (EXIT 0) | 0 network calls';
         var proofExitCode = 0;
+        if (precondition && !precondition.ok) {
+          var prePrefix = bundle ? 'repo: ' + repoLabel + ' | ' + bundle.bundleId + ' (' + bundle.changeId + '): ' : 'repo: ' + repoLabel + ' | ';
+          proofOut =
+            prePrefix +
+            'REFUSED (EXIT 1) | ' +
+            precondition.code +
+            ' (' +
+            precondition.field +
+            ') | ' +
+            precondition.hint;
+          return { output: proofOut, exitCode: 1, announcement: proofOut, isError: true };
+        }
         if (bundle) {
           var verification = evaluateProofBundle(bundle);
           state.proofVerifications[bundle.bundleId] = verification;
@@ -516,12 +574,10 @@
           return state.activeView || 'working-copy';
         }),
         getHelpContext: bind(function () {
+          var firstBundle = state.data.proofBundles && state.data.proofBundles[0];
           return {
-            proofPath:
-              (state.data.proofBundles &&
-                state.data.proofBundles[0] &&
-                state.data.proofBundles[0].filePath) ||
-              '.ord/proofs/pcc_8f2a9c41.ocp',
+            proofBundle: firstBundle || null,
+            proofPath: (firstBundle && firstBundle.filePath) || '.ord/proofs/pcc_8f2a9c41.ocp',
             repoName: (state.data.repo && state.data.repo.name) || 'my-team/app-repo'
           };
         })

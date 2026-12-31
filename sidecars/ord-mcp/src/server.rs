@@ -7,15 +7,17 @@ use std::thread::{self, JoinHandle};
 
 use serde_json::{json, Value};
 
-use crate::client::{ClientError, OrdClient, ProcessHandle};
+use crate::client::{ClientError, OrdClient, OrdSuccess, ProcessHandle};
 use crate::prompts::{self, PromptError};
 use crate::protocol::{
     negotiate_protocol_version, IncomingMessage, JsonRpcResponse, RequestId, ResourceContents,
-    ResourceDefinition, ResourceReadResult, ToolCallResult, INTERNAL_ERROR, INVALID_PARAMS,
-    INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND, PARSE_ERROR, RESOURCE_NOT_FOUND,
+    ResourceDefinition, ResourceReadResult, ResourceTemplate, ToolAnnotations, ToolCallResult,
+    INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND,
+    PARSE_ERROR, RESOURCE_NOT_FOUND,
 };
 use crate::resources;
-use crate::tools::{build_ord_args, catalog, ToolArgsError};
+use crate::tools::{build_tool_invocation, catalog, find_tool, ToolArgsError};
+use crate::workspace;
 
 /// Read-only MCP resource URI backed by `ord context --json`.
 pub const CONTEXT_RESOURCE_URI: &str = resources::URI_CONTEXT;
@@ -25,15 +27,58 @@ pub fn resource_catalog() -> Vec<ResourceDefinition> {
     resources::catalog()
 }
 
+/// Returns the catalog of workspace-scoped MCP resource templates exposed by `ord-mcp`.
+pub fn resource_template_catalog() -> Vec<ResourceTemplate> {
+    resources::template_catalog()
+}
+
+/// Server-level tool capability filter enforced across `tools/list` and `tools/call`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CapabilityPolicy {
+    /// When `true`, only tools with `read_only_hint == true` are exposed and allowed.
+    pub read_only: bool,
+    /// When `true`, only tools with `open_world_hint == false` are exposed and allowed.
+    pub local_only: bool,
+}
+
+impl CapabilityPolicy {
+    pub(crate) fn allows(self, annotations: &ToolAnnotations) -> bool {
+        (!self.read_only || annotations.read_only_hint)
+            && (!self.local_only || !annotations.open_world_hint)
+    }
+
+    pub(crate) fn block_reason(
+        self,
+        tool_name: &str,
+        annotations: &ToolAnnotations,
+    ) -> Option<String> {
+        let blocked_mutation = self.read_only && !annotations.read_only_hint;
+        let blocked_open_world = self.local_only && annotations.open_world_hint;
+        match (blocked_mutation, blocked_open_world) {
+            (true, true) => Some(format!(
+                "tool `{tool_name}` is blocked by active server mode (`--read-only --local-only`)"
+            )),
+            (true, false) => Some(format!(
+                "tool `{tool_name}` is blocked by active server mode (`--read-only`)"
+            )),
+            (false, true) => Some(format!(
+                "tool `{tool_name}` is blocked by active server mode (`--local-only`)"
+            )),
+            (false, false) => None,
+        }
+    }
+}
+
 /// Stateful MCP JSON-RPC 2.0 server backed by an [`OrdClient`].
 pub struct McpServer {
     client: OrdClient,
+    policy: CapabilityPolicy,
 }
 
 impl McpServer {
-    /// Creates a new MCP server using the provided `ord` subprocess client.
-    pub fn new(client: OrdClient) -> Self {
-        Self { client }
+    /// Creates a new MCP server using the provided `ord` subprocess client and capability policy.
+    pub fn new(client: OrdClient, policy: CapabilityPolicy) -> Self {
+        Self { client, policy }
     }
 
     /// Runs the line-delimited JSON-RPC 2.0 server loop until `reader` reaches EOF.
@@ -140,7 +185,11 @@ impl McpServer {
                 }
                 "tools/list" => {
                     if let Some(id) = msg.id {
-                        let result = json!({ "tools": catalog() });
+                        let tools: Vec<_> = catalog()
+                            .into_iter()
+                            .filter(|tool| self.policy.allows(&tool.annotations))
+                            .collect();
+                        let result = json!({ "tools": tools });
                         write_response(&writer, &JsonRpcResponse::ok(id, result))?;
                     }
                 }
@@ -159,6 +208,12 @@ impl McpServer {
                 "resources/list" => {
                     if let Some(id) = msg.id {
                         let result = json!({ "resources": resources::catalog() });
+                        write_response(&writer, &JsonRpcResponse::ok(id, result))?;
+                    }
+                }
+                "resources/templates/list" => {
+                    if let Some(id) = msg.id {
+                        let result = json!({ "resourceTemplates": resources::template_catalog() });
                         write_response(&writer, &JsonRpcResponse::ok(id, result))?;
                     }
                 }
@@ -241,8 +296,16 @@ impl McpServer {
             return Ok(None);
         };
 
-        let ord_args = match build_ord_args(tool_name, params_obj.get("arguments")) {
-            Ok(args) => args,
+        if let Some(tool_def) = find_tool(tool_name)
+            && let Some(reason) = self.policy.block_reason(tool_name, &tool_def.annotations)
+        {
+            let resp = JsonRpcResponse::err(Some(id), INVALID_PARAMS, reason);
+            write_response(writer, &resp)?;
+            return Ok(None);
+        }
+
+        let invocation = match build_tool_invocation(tool_name, params_obj.get("arguments")) {
+            Ok(inv) => inv,
             Err(ToolArgsError::UnknownTool(name)) => {
                 let resp = JsonRpcResponse::err(
                     Some(id),
@@ -270,7 +333,12 @@ impl McpServer {
         let writer_ref = Arc::clone(writer);
 
         let worker = thread::spawn(move || {
-            let outcome = client.call_json_cancellable(&ord_args, &handle);
+            let outcome = execute_with_optional_workspace(
+                &client,
+                invocation.workspace.as_deref(),
+                &invocation.args,
+                &handle,
+            );
 
             // Remove from active map before writing response.
             {
@@ -333,7 +401,7 @@ impl McpServer {
             return Ok(None);
         };
 
-        let Some(ord_args) = resources::resolve_uri_args(uri) else {
+        let Some(resolved) = resources::resolve_uri(uri) else {
             let resp = JsonRpcResponse::err_with_data(
                 Some(id),
                 RESOURCE_NOT_FOUND,
@@ -356,7 +424,12 @@ impl McpServer {
         let uri_owned = uri.to_owned();
 
         let worker = thread::spawn(move || {
-            let outcome = client.call_json_cancellable(&ord_args, &handle);
+            let outcome = execute_with_optional_workspace(
+                &client,
+                resolved.workspace.as_deref(),
+                &resolved.ord_args,
+                &handle,
+            );
 
             {
                 let mut guard = active_ref.lock().unwrap_or_else(|e| e.into_inner());
@@ -458,6 +531,30 @@ impl McpServer {
             }
         };
         write_response(writer, &resp)
+    }
+}
+
+fn execute_with_optional_workspace(
+    client: &OrdClient,
+    workspace_name: Option<&str>,
+    ord_args: &[String],
+    handle: &Arc<ProcessHandle>,
+) -> Result<OrdSuccess, ClientError> {
+    if let Some(ws_name) = workspace_name {
+        let target_cmd = ord_args.first().map(String::as_str).unwrap_or("ord");
+        let allow_stale =
+            ord_args.len() == 2 && ord_args[0] == "workspace" && ord_args[1] == "update-stale";
+        let resolved_dir = workspace::resolve_workspace_dir_with_options(
+            client,
+            ws_name,
+            handle,
+            target_cmd,
+            allow_stale,
+        )?;
+        let scoped_client = client.clone().with_repo_dir(resolved_dir);
+        scoped_client.call_json_cancellable(ord_args, handle)
+    } else {
+        client.call_json_cancellable(ord_args, handle)
     }
 }
 

@@ -13,7 +13,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::commands::diff_core::rename::resolve_rename_source;
+use crate::commands::diff_core::rename::{resolve_rename_source_cached, RenameDiffCache};
 use crate::commands::file_search::is_binary_content;
 use crate::commands::integrate::load_change;
 use crate::error::CliError;
@@ -377,6 +377,7 @@ pub fn blame_dag_runs_with_options(
     let target_key: BlameKey = (target_rev.clone(), target_path);
 
     let mut entry_cache: HashMap<BlameKey, TreeEntry> = HashMap::new();
+    let mut rename_diff_cache = RenameDiffCache::new();
     let mut nodes: HashMap<BlameKey, BlameNode> = HashMap::new();
     let mut popped: HashSet<BlameKey> = HashSet::new();
 
@@ -421,12 +422,9 @@ pub fn blame_dag_runs_with_options(
             break;
         }
 
-        let Some(mut pending) = active.remove(&key) else {
+        let Some(mut pending) = active.remove(&key).filter(|p| !p.is_empty()) else {
             continue;
         };
-        if pending.is_empty() {
-            continue;
-        }
 
         if !nodes.contains_key(&key) {
             let change = get_or_load_change(store, change_cache, &key.0)?;
@@ -452,6 +450,7 @@ pub fn blame_dag_runs_with_options(
                 change_cache,
                 tree_cache,
                 &mut entry_cache,
+                &mut rename_diff_cache,
                 &key,
                 &change.tree,
                 &child_entry,
@@ -793,24 +792,21 @@ fn is_cycle_edge(
             continue;
         }
         if let Some(node) = nodes.get(curr) {
-            for next in &node.parents {
-                stack.push(next);
-            }
+            stack.extend(&node.parents);
         }
     }
     false
 }
 
-/// Resolves the nearest ancestor `(revision, path)` pairs where the tracked
-/// file is a regular or executable file, bridging transparently through
-/// `EntryKind::Conflict` ancestors and optionally following renames on demand
-/// when a parent tree lacks the active path.
+/// Resolves nearest ancestor `(revision, path)` pairs for a regular file,
+/// bridging `EntryKind::Conflict` ancestors and optionally following renames.
 #[allow(clippy::too_many_arguments)]
 fn resolve_file_parents(
     store: &dyn ObjectStore,
     change_cache: &mut HashMap<ObjectId, Rc<Change>>,
     tree_cache: &mut TreeCache<'_>,
     entry_cache: &mut HashMap<BlameKey, TreeEntry>,
+    rename_diff_cache: &mut RenameDiffCache,
     child_key: &BlameKey,
     child_tree: &ObjectId,
     child_entry: &Entry,
@@ -840,9 +836,10 @@ fn resolve_file_parents(
         )?
         else {
             if let Some(threshold) = find_renames
-                && let Some(matched) = resolve_rename_source(
+                && let Some(matched) = resolve_rename_source_cached(
                     store,
                     tree_cache,
+                    rename_diff_cache,
                     &cand_change.tree,
                     child_tree,
                     child_entry,
@@ -851,10 +848,8 @@ fn resolve_file_parents(
             {
                 let renamed_key: BlameKey = (cand_key.0, matched.old_path);
                 if &renamed_key != child_key {
-                    entry_cache.insert(
-                        renamed_key.clone(),
-                        Some((matched.old_entry.kind, matched.old_entry.target)),
-                    );
+                    let old = Some((matched.old_entry.kind, matched.old_entry.target));
+                    entry_cache.insert(renamed_key.clone(), old);
                     if added_parents.insert(renamed_key.clone()) {
                         valid_parents.push(renamed_key);
                     }
