@@ -15,6 +15,7 @@ pub(crate) mod azure_parse;
 mod azure_tests;
 pub(crate) mod bitbucket;
 pub(crate) mod bitbucket_dc;
+mod bitbucket_dc_parse;
 pub(crate) mod capabilities;
 #[cfg(test)]
 mod failure_tests;
@@ -29,6 +30,9 @@ pub(crate) mod gitlab_reviews;
 mod gitlab_tests;
 pub(crate) mod http;
 mod http_tls;
+mod http_util;
+#[cfg(test)]
+mod native_http_bitbucket_tests;
 #[cfg(test)]
 mod native_http_tests;
 pub(crate) mod parallel;
