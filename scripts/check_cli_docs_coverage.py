@@ -21,9 +21,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 try:
-    from scripts.cli_docs_drift import (
-        check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope,
-    )
+    from scripts.cli_docs_drift import check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope, resolve_and_check_ord_tui_cli_flags
     from scripts.cli_docs_parity import (
         ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
         build_sign_surface, check_action_manifests_against_readmes, check_duplicate_guide_headings,
@@ -33,9 +31,7 @@ try:
         load_clap_cli_schema, load_clap_cli_schema_details,
     )
 except ModuleNotFoundError:
-    from cli_docs_drift import (  # type: ignore[import-not-found,no-redef]
-        check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope,
-    )
+    from cli_docs_drift import check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope, resolve_and_check_ord_tui_cli_flags  # type: ignore[import-not-found,no-redef]
     from cli_docs_parity import (  # type: ignore[import-not-found,no-redef]
         ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
         build_sign_surface, check_action_manifests_against_readmes, check_duplicate_guide_headings,
@@ -741,7 +737,7 @@ def check_coverage_details(
     onramp_readme: Path | None = None,
     extra_cli_docs: tuple[Path, ...] | None = None,
     include_onramp_and_actions: bool | None = None,
-    command_reference: Path | None = None, docs_readme: Path | None = None, docs_index: Path | None = None, changed_files: Sequence[str] | None = None,
+    command_reference: Path | None = None, docs_readme: Path | None = None, docs_index: Path | None = None, changed_files: Sequence[str] | None = None, ord_tui_cli: Path | None = None, ord_tui_readme: Path | None = None,
 ) -> CoverageResult:
     """Return (cli_commands, documented_map, visible_surface, hidden_commands, errors)."""
     scope = plan_cli_docs_scope(changed_files)
@@ -885,6 +881,9 @@ def check_coverage_details(
             resolved = override if override is not None else (root / rel)
             if override is not None or root.resolve() == ROOT.resolve() or resolved.is_file():
                 errors.extend(check_docs_readme_command_count(resolved, len(visible_surface), doc_label=label))
+
+    if scope.check_ord_tui:
+        errors.extend(resolve_and_check_ord_tui_cli_flags(root, ROOT, ord_tui_cli, ord_tui_readme))
 
     run_onramp_checks = root.resolve() == ROOT.resolve() if include_onramp_and_actions is None else include_onramp_and_actions
     if run_onramp_checks:
