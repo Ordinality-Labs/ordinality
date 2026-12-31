@@ -30,9 +30,10 @@ mod layered;
 mod template;
 mod template_preset;
 pub use agent::{
-    normalize_scope_pattern, parse_agent_hours, parse_agent_pattern_list, validate_agent_name,
-    validate_agent_pref_value, validate_agent_profile_name, AgentDuration, AgentProfileField,
-    RemoteActionsPolicy, ScopeViolationAction, AGENT_FINALIZATION_RESERVE_ENV,
+    normalize_scope_pattern, parse_agent_budget_limit, parse_agent_hours, parse_agent_pattern_list,
+    validate_agent_name, validate_agent_pref_value, validate_agent_profile_name, AgentDuration,
+    AgentProfileField, BlastRadiusBudget, RemoteActionsPolicy, ScopeViolationAction,
+    AGENT_FINALIZATION_RESERVE_ENV, AGENT_MAX_BYTES_VAR, AGENT_MAX_FILES_VAR, AGENT_MAX_LINES_VAR,
     AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
 };
 use agent::{
@@ -43,12 +44,13 @@ pub use conditional::{
     ScopeCondition,
 };
 pub use diff::{
-    parse_diff_layout, parse_diff_side_by_side_overflow, parse_diff_syntax, resolve_diff_layout,
-    resolve_diff_side_by_side_overflow, resolve_diff_syntax, DiffLayoutMode,
-    DiffSideBySideOverflowMode, DiffSyntaxMode,
+    parse_diff_context, parse_diff_layout, parse_diff_side_by_side_overflow, parse_diff_syntax,
+    resolve_diff_context, resolve_diff_layout, resolve_diff_side_by_side_overflow,
+    resolve_diff_syntax, DiffLayoutMode, DiffSideBySideOverflowMode, DiffSyntaxMode,
 };
 use diff::{
-    DEFAULT_DIFF_LAYOUT_STR, DEFAULT_DIFF_SIDE_BY_SIDE_OVERFLOW_STR, DEFAULT_DIFF_SYNTAX_STR,
+    DEFAULT_DIFF_CONTEXT_STR, DEFAULT_DIFF_LAYOUT_STR, DEFAULT_DIFF_SIDE_BY_SIDE_OVERFLOW_STR,
+    DEFAULT_DIFF_SYNTAX_STR,
 };
 use fix::validate_fix_tool_name;
 pub use fix::{validate_fix_pref_value, FixToolConfig, FixToolField};
@@ -83,12 +85,6 @@ const DEFAULT_UI_PAGER: &str = "auto";
 
 /// Built-in default timestamp format mode for `ui.time`.
 const DEFAULT_UI_TIME: &str = "auto";
-
-/// Built-in default unified diff context line count for `diff.context`.
-const DEFAULT_DIFF_CONTEXT: usize = 3;
-
-/// Built-in default unified diff context line count as a string.
-const DEFAULT_DIFF_CONTEXT_STR: &str = "3";
 
 /// Built-in default for `merge.reuse_resolutions`.
 const DEFAULT_MERGE_REUSE_RESOLUTIONS_STR: &str = "true";
@@ -295,6 +291,12 @@ pub enum PrefKey {
     AgentDefaultScope,
     /// Baseline denied repository-relative path globs (`agent.deny_paths`).
     AgentDenyPaths,
+    /// Default maximum changed files per agent run (`agent.default_max_files`).
+    AgentDefaultMaxFiles,
+    /// Default maximum added + deleted lines per agent run (`agent.default_max_lines`).
+    AgentDefaultMaxLines,
+    /// Default maximum diff byte size per agent run (`agent.default_max_bytes`).
+    AgentDefaultMaxBytes,
     /// Named agent profile field (`agent.profile.<name>.<field>`).
     AgentProfile {
         /// Validated profile identifier.
@@ -441,6 +443,18 @@ impl PrefKey {
             "preference: denied repository-relative path globs",
         ),
         (
+            "agent.default_max_files",
+            "preference: default maximum changed files per agent run",
+        ),
+        (
+            "agent.default_max_lines",
+            "preference: default maximum added and deleted lines per agent run",
+        ),
+        (
+            "agent.default_max_bytes",
+            "preference: default maximum diff byte size per agent run",
+        ),
+        (
             "fix.default_revset",
             "preference: default revset for ord fix",
         ),
@@ -481,6 +495,9 @@ impl PrefKey {
             "agent.remote_actions" => Ok(Self::AgentRemoteActions),
             "agent.default_scope" => Ok(Self::AgentDefaultScope),
             "agent.deny_paths" => Ok(Self::AgentDenyPaths),
+            "agent.default_max_files" => Ok(Self::AgentDefaultMaxFiles),
+            "agent.default_max_lines" => Ok(Self::AgentDefaultMaxLines),
+            "agent.default_max_bytes" => Ok(Self::AgentDefaultMaxBytes),
             "fix.default_revset" => Ok(Self::FixDefaultRevset),
             _ => {
                 if let Some(rest) = key.strip_prefix("agent.profile.") {
@@ -559,6 +576,9 @@ impl PrefKey {
             Self::AgentRemoteActions => "agent.remote_actions".to_owned(),
             Self::AgentDefaultScope => "agent.default_scope".to_owned(),
             Self::AgentDenyPaths => "agent.deny_paths".to_owned(),
+            Self::AgentDefaultMaxFiles => "agent.default_max_files".to_owned(),
+            Self::AgentDefaultMaxLines => "agent.default_max_lines".to_owned(),
+            Self::AgentDefaultMaxBytes => "agent.default_max_bytes".to_owned(),
             Self::AgentProfile { name, field } => {
                 format!("agent.profile.{name}.{}", field.as_str())
             }
@@ -672,34 +692,6 @@ pub fn validate_raw_value(key: &str, value: &str) -> Result<(), CliError> {
         return Err(bad(key, "value cannot contain newlines or NUL bytes"));
     }
     Ok(())
-}
-
-/// Parses and validates a `diff.context` preference value (non-negative integer).
-pub fn parse_diff_context(value: &str) -> Result<usize, CliError> {
-    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(bad(
-            "diff.context",
-            "expected a non-negative integer context line count",
-        ));
-    }
-    value
-        .parse::<usize>()
-        .map_err(|_| bad("diff.context", "context line count is too large"))
-}
-
-/// Resolves the effective unified diff context line count with precedence:
-/// explicit `-U`/`--context` > local/global `diff.context` > [`DEFAULT_DIFF_CONTEXT`].
-pub fn resolve_diff_context(
-    explicit: Option<usize>,
-    prefs: &LayeredPreferences,
-) -> Result<usize, CliError> {
-    if let Some(lines) = explicit {
-        return Ok(lines);
-    }
-    if let Some((raw, _)) = prefs.configured_get(&PrefKey::DiffContext) {
-        return parse_diff_context(raw);
-    }
-    Ok(DEFAULT_DIFF_CONTEXT)
 }
 
 /// Parsed contents of a single preferences file.

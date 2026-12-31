@@ -11,8 +11,8 @@ use crate::error::CliError;
 use crate::json;
 use crate::prefs::{
     parse_agent_hours, parse_agent_pattern_list, validate_agent_profile_name, AgentDuration,
-    AgentProfileField, LayeredPreferences, PrefKey, RemoteActionsPolicy, ScopeViolationAction,
-    DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
+    AgentProfileField, BlastRadiusBudget, LayeredPreferences, PrefKey, RemoteActionsPolicy,
+    ScopeViolationAction, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
 };
 use crate::repo::Repo;
 
@@ -21,12 +21,14 @@ use super::scope::normalize_scope_pattern;
 use super::AgentArgs;
 
 mod active;
+mod budget;
 #[cfg(test)]
 mod tests;
 
 use active::{
     evaluate_static_paths, run_active_agent_policy, write_path_checks_json, write_path_checks_text,
 };
+use budget::{resolve_budget_limit, write_budget_text};
 
 /// Arguments of `ord agent policy`.
 #[derive(Debug, Args)]
@@ -62,6 +64,21 @@ pub(super) fn check_args(args: &AgentArgs) -> Result<(), CliError> {
         && !(min_duration..=AgentDuration::MAX).contains(&timeout)
     {
         return Err(CliError::BadAgentArgs("--timeout must be from 1s to 168h"));
+    }
+    if args.max_files == Some(0) {
+        return Err(CliError::BadAgentArgs(
+            "--max-files must be a positive integer",
+        ));
+    }
+    if args.max_lines == Some(0) {
+        return Err(CliError::BadAgentArgs(
+            "--max-lines must be a positive integer",
+        ));
+    }
+    if args.max_bytes == Some(0) {
+        return Err(CliError::BadAgentArgs(
+            "--max-bytes must be a positive integer",
+        ));
     }
     if let Some(name) = args.name.as_deref()
         && (name.is_empty() || name.len() > 64 || !name.bytes().all(|b| (0x20..=0x7e).contains(&b)))
@@ -156,6 +173,12 @@ pub(super) struct ResolvedAgentPolicy {
     pub(super) on_scope_violation_source: PolicySource,
     pub(super) remote_actions: RemoteActionsPolicy,
     pub(super) remote_actions_source: PolicySource,
+    pub(super) max_files: Option<u64>,
+    pub(super) max_files_source: PolicySource,
+    pub(super) max_lines: Option<u64>,
+    pub(super) max_lines_source: PolicySource,
+    pub(super) max_bytes: Option<u64>,
+    pub(super) max_bytes_source: PolicySource,
     pub(super) scope: Vec<String>,
     pub(super) scope_source: PolicySource,
     pub(super) deny_rules: Vec<ResolvedDenyRule>,
@@ -171,6 +194,9 @@ pub(super) struct CliPolicyOverrides<'a> {
     pub(super) ttl: Option<Duration>,
     pub(super) timeout: Option<Duration>,
     pub(super) on_scope_violation: Option<ScopeViolationAction>,
+    pub(super) max_files: Option<u64>,
+    pub(super) max_lines: Option<u64>,
+    pub(super) max_bytes: Option<u64>,
     pub(super) scope: &'a [String],
     pub(super) deny_path: &'a [String],
     pub(super) no_default_deny: bool,
@@ -185,6 +211,9 @@ impl<'a> CliPolicyOverrides<'a> {
             ttl: args.ttl,
             timeout: args.timeout,
             on_scope_violation: args.on_scope_violation.map(Into::into),
+            max_files: args.max_files,
+            max_lines: args.max_lines,
+            max_bytes: args.max_bytes,
             scope: &args.scope,
             deny_path: &args.deny_path,
             no_default_deny: args.no_default_deny,
@@ -196,11 +225,74 @@ impl ResolvedAgentPolicy {
     pub(super) fn deny_paths(&self) -> Vec<String> {
         self.deny_rules.iter().map(|r| r.pattern.clone()).collect()
     }
+
+    pub(super) fn budget(&self) -> BlastRadiusBudget {
+        BlastRadiusBudget {
+            max_files: self.max_files,
+            max_lines: self.max_lines,
+            max_bytes: self.max_bytes,
+        }
+    }
+}
+
+fn resolve_layered_field<T, F>(
+    layered: &LayeredPreferences,
+    profile: Option<&str>,
+    default_key: &PrefKey,
+    profile_field: AgentProfileField,
+    initial: T,
+    mut parse: F,
+) -> Result<(T, PolicySource), CliError>
+where
+    F: FnMut(&str, &str) -> Result<T, CliError>,
+{
+    let mut value = initial;
+    let mut source = PolicySource::Default;
+    let default_key_str = default_key.as_key_string();
+    if let Some(val) = layered.global().get(default_key) {
+        value = parse(&default_key_str, val)?;
+        source = PolicySource::Global;
+    }
+    for block in layered.matching_conditionals() {
+        if let Some(val) = block.get(default_key) {
+            value = parse(&default_key_str, val)?;
+            source = PolicySource::Conditional(block.condition().label());
+        }
+    }
+    if let Some(val) = layered.local().get(default_key) {
+        value = parse(&default_key_str, val)?;
+        source = PolicySource::Local;
+    }
+    if let Some(prof_name) = profile {
+        let prof_key = PrefKey::AgentProfile {
+            name: prof_name.to_owned(),
+            field: profile_field,
+        };
+        let key_str = prof_key.as_key_string();
+        if let Some(val) = layered.global().get(&prof_key) {
+            value = parse(&key_str, val)?;
+            source = PolicySource::GlobalProfile(prof_name.to_owned());
+        }
+        for block in layered.matching_conditionals() {
+            if let Some(val) = block.get(&prof_key) {
+                value = parse(&key_str, val)?;
+                source = PolicySource::ConditionalProfile(
+                    prof_name.to_owned(),
+                    block.condition().label(),
+                );
+            }
+        }
+        if let Some(val) = layered.local().get(&prof_key) {
+            value = parse(&key_str, val)?;
+            source = PolicySource::LocalProfile(prof_name.to_owned());
+        }
+    }
+    Ok((value, source))
 }
 
 /// Resolves effective agent guardrails across built-in defaults, user-global
-/// preferences, repository-local preferences, an optional named profile, and
-/// explicit CLI flags.
+/// preferences, matching conditional blocks, repository-local preferences,
+/// an optional named profile, and explicit CLI flags.
 pub(super) fn resolve_agent_policy(
     layered: &LayeredPreferences,
     overrides: &CliPolicyOverrides<'_>,
@@ -215,44 +307,15 @@ pub(super) fn resolve_agent_policy(
         None
     };
 
-    // 1. Resolve name: default < global < conditional < local < global profile < conditional profile < local profile < CLI.
-    let mut name = DEFAULT_AGENT_NAME.to_owned();
-    let mut name_source = PolicySource::Default;
-    if let Some(val) = layered.global().get(&PrefKey::AgentDefaultName) {
-        name = val.to_owned();
-        name_source = PolicySource::Global;
-    }
-    for block in layered.matching_conditionals() {
-        if let Some(val) = block.get(&PrefKey::AgentDefaultName) {
-            name = val.to_owned();
-            name_source = PolicySource::Conditional(block.condition().label());
-        }
-    }
-    if let Some(val) = layered.local().get(&PrefKey::AgentDefaultName) {
-        name = val.to_owned();
-        name_source = PolicySource::Local;
-    }
-    if let Some(ref prof_name) = profile {
-        let prof_key = PrefKey::AgentProfile {
-            name: prof_name.clone(),
-            field: AgentProfileField::Name,
-        };
-        if let Some(val) = layered.global().get(&prof_key) {
-            name = val.to_owned();
-            name_source = PolicySource::GlobalProfile(prof_name.clone());
-        }
-        for block in layered.matching_conditionals() {
-            if let Some(val) = block.get(&prof_key) {
-                name = val.to_owned();
-                name_source =
-                    PolicySource::ConditionalProfile(prof_name.clone(), block.condition().label());
-            }
-        }
-        if let Some(val) = layered.local().get(&prof_key) {
-            name = val.to_owned();
-            name_source = PolicySource::LocalProfile(prof_name.clone());
-        }
-    }
+    // 1. Resolve name: default < global < conditional < local < profiles < CLI.
+    let (mut name, mut name_source) = resolve_layered_field(
+        layered,
+        profile.as_deref(),
+        &PrefKey::AgentDefaultName,
+        AgentProfileField::Name,
+        DEFAULT_AGENT_NAME.to_owned(),
+        |_, val| Ok(val.to_owned()),
+    )?;
     if let Some(val) = overrides.name {
         name = val.to_owned();
         name_source = PolicySource::Cli;
@@ -345,172 +408,78 @@ pub(super) fn resolve_agent_policy(
     let hours_source = ttl_source.clone();
 
     // 3. Resolve wall-clock timeout: default (none) < global < conditional < local < profiles < CLI.
-    let mut timeout: Option<Duration> = None;
-    let mut timeout_source = PolicySource::Default;
-    if let Some(val) = layered.global().get(&PrefKey::AgentDefaultTimeout) {
-        timeout = Some(AgentDuration::parse_timeout("agent.default_timeout", val)?);
-        timeout_source = PolicySource::Global;
-    }
-    for block in layered.matching_conditionals() {
-        if let Some(val) = block.get(&PrefKey::AgentDefaultTimeout) {
-            timeout = Some(AgentDuration::parse_timeout("agent.default_timeout", val)?);
-            timeout_source = PolicySource::Conditional(block.condition().label());
-        }
-    }
-    if let Some(val) = layered.local().get(&PrefKey::AgentDefaultTimeout) {
-        timeout = Some(AgentDuration::parse_timeout("agent.default_timeout", val)?);
-        timeout_source = PolicySource::Local;
-    }
-    if let Some(ref prof_name) = profile {
-        let prof_key = PrefKey::AgentProfile {
-            name: prof_name.clone(),
-            field: AgentProfileField::Timeout,
-        };
-        let key_str = prof_key.as_key_string();
-        if let Some(val) = layered.global().get(&prof_key) {
-            timeout = Some(AgentDuration::parse_timeout(&key_str, val)?);
-            timeout_source = PolicySource::GlobalProfile(prof_name.clone());
-        }
-        for block in layered.matching_conditionals() {
-            if let Some(val) = block.get(&prof_key) {
-                timeout = Some(AgentDuration::parse_timeout(&key_str, val)?);
-                timeout_source =
-                    PolicySource::ConditionalProfile(prof_name.clone(), block.condition().label());
-            }
-        }
-        if let Some(val) = layered.local().get(&prof_key) {
-            timeout = Some(AgentDuration::parse_timeout(&key_str, val)?);
-            timeout_source = PolicySource::LocalProfile(prof_name.clone());
-        }
-    }
+    let (mut timeout, mut timeout_source) = resolve_layered_field(
+        layered,
+        profile.as_deref(),
+        &PrefKey::AgentDefaultTimeout,
+        AgentProfileField::Timeout,
+        None,
+        |key, val| AgentDuration::parse_timeout(key, val).map(Some),
+    )?;
     if let Some(val) = overrides.timeout {
         timeout = Some(val);
         timeout_source = PolicySource::Cli;
     }
 
     // 4. Resolve on_scope_violation: default (revert) < global < conditional < local < profiles < CLI.
-    let mut on_scope_violation = ScopeViolationAction::DEFAULT;
-    let mut on_scope_violation_source = PolicySource::Default;
-    if let Some(val) = layered.global().get(&PrefKey::AgentOnScopeViolation) {
-        on_scope_violation = ScopeViolationAction::parse_pref("agent.on_scope_violation", val)?;
-        on_scope_violation_source = PolicySource::Global;
-    }
-    for block in layered.matching_conditionals() {
-        if let Some(val) = block.get(&PrefKey::AgentOnScopeViolation) {
-            on_scope_violation = ScopeViolationAction::parse_pref("agent.on_scope_violation", val)?;
-            on_scope_violation_source = PolicySource::Conditional(block.condition().label());
-        }
-    }
-    if let Some(val) = layered.local().get(&PrefKey::AgentOnScopeViolation) {
-        on_scope_violation = ScopeViolationAction::parse_pref("agent.on_scope_violation", val)?;
-        on_scope_violation_source = PolicySource::Local;
-    }
-    if let Some(ref prof_name) = profile {
-        let prof_key = PrefKey::AgentProfile {
-            name: prof_name.clone(),
-            field: AgentProfileField::OnScopeViolation,
-        };
-        let key_str = prof_key.as_key_string();
-        if let Some(val) = layered.global().get(&prof_key) {
-            on_scope_violation = ScopeViolationAction::parse_pref(&key_str, val)?;
-            on_scope_violation_source = PolicySource::GlobalProfile(prof_name.clone());
-        }
-        for block in layered.matching_conditionals() {
-            if let Some(val) = block.get(&prof_key) {
-                on_scope_violation = ScopeViolationAction::parse_pref(&key_str, val)?;
-                on_scope_violation_source =
-                    PolicySource::ConditionalProfile(prof_name.clone(), block.condition().label());
-            }
-        }
-        if let Some(val) = layered.local().get(&prof_key) {
-            on_scope_violation = ScopeViolationAction::parse_pref(&key_str, val)?;
-            on_scope_violation_source = PolicySource::LocalProfile(prof_name.clone());
-        }
-    }
+    let (mut on_scope_violation, mut on_scope_violation_source) = resolve_layered_field(
+        layered,
+        profile.as_deref(),
+        &PrefKey::AgentOnScopeViolation,
+        AgentProfileField::OnScopeViolation,
+        ScopeViolationAction::DEFAULT,
+        ScopeViolationAction::parse_pref,
+    )?;
     if let Some(val) = overrides.on_scope_violation {
         on_scope_violation = val;
         on_scope_violation_source = PolicySource::Cli;
     }
 
     // 4b. Resolve remote_actions: default (prompt) < global < conditional < local < profiles.
-    let mut remote_actions = RemoteActionsPolicy::DEFAULT;
-    let mut remote_actions_source = PolicySource::Default;
-    if let Some(val) = layered.global().get(&PrefKey::AgentRemoteActions) {
-        remote_actions = RemoteActionsPolicy::parse_pref("agent.remote_actions", val)?;
-        remote_actions_source = PolicySource::Global;
-    }
-    for block in layered.matching_conditionals() {
-        if let Some(val) = block.get(&PrefKey::AgentRemoteActions) {
-            remote_actions = RemoteActionsPolicy::parse_pref("agent.remote_actions", val)?;
-            remote_actions_source = PolicySource::Conditional(block.condition().label());
-        }
-    }
-    if let Some(val) = layered.local().get(&PrefKey::AgentRemoteActions) {
-        remote_actions = RemoteActionsPolicy::parse_pref("agent.remote_actions", val)?;
-        remote_actions_source = PolicySource::Local;
-    }
-    if let Some(ref prof_name) = profile {
-        let prof_key = PrefKey::AgentProfile {
-            name: prof_name.clone(),
-            field: AgentProfileField::RemoteActions,
-        };
-        let key_str = prof_key.as_key_string();
-        if let Some(val) = layered.global().get(&prof_key) {
-            remote_actions = RemoteActionsPolicy::parse_pref(&key_str, val)?;
-            remote_actions_source = PolicySource::GlobalProfile(prof_name.clone());
-        }
-        for block in layered.matching_conditionals() {
-            if let Some(val) = block.get(&prof_key) {
-                remote_actions = RemoteActionsPolicy::parse_pref(&key_str, val)?;
-                remote_actions_source =
-                    PolicySource::ConditionalProfile(prof_name.clone(), block.condition().label());
-            }
-        }
-        if let Some(val) = layered.local().get(&prof_key) {
-            remote_actions = RemoteActionsPolicy::parse_pref(&key_str, val)?;
-            remote_actions_source = PolicySource::LocalProfile(prof_name.clone());
-        }
-    }
+    let (remote_actions, remote_actions_source) = resolve_layered_field(
+        layered,
+        profile.as_deref(),
+        &PrefKey::AgentRemoteActions,
+        AgentProfileField::RemoteActions,
+        RemoteActionsPolicy::DEFAULT,
+        RemoteActionsPolicy::parse_pref,
+    )?;
+
+    // 4c. Resolve blast-radius budgets: default (unbounded) < global < conditional < local < profiles < CLI.
+    let (max_files, max_files_source) = resolve_budget_limit(
+        layered,
+        profile.as_deref(),
+        &PrefKey::AgentDefaultMaxFiles,
+        AgentProfileField::MaxFiles,
+        "max_files",
+        overrides.max_files,
+    )?;
+    let (max_lines, max_lines_source) = resolve_budget_limit(
+        layered,
+        profile.as_deref(),
+        &PrefKey::AgentDefaultMaxLines,
+        AgentProfileField::MaxLines,
+        "max_lines",
+        overrides.max_lines,
+    )?;
+    let (max_bytes, max_bytes_source) = resolve_budget_limit(
+        layered,
+        profile.as_deref(),
+        &PrefKey::AgentDefaultMaxBytes,
+        AgentProfileField::MaxBytes,
+        "max_bytes",
+        overrides.max_bytes,
+    )?;
 
     // 5. Resolve scope: default < global < conditional < local < profiles < CLI.
-    let mut scope = vec![DEFAULT_AGENT_SCOPE.to_owned()];
-    let mut scope_source = PolicySource::Default;
-    if let Some(val) = layered.global().get(&PrefKey::AgentDefaultScope) {
-        scope = parse_agent_pattern_list("agent.default_scope", val)?;
-        scope_source = PolicySource::Global;
-    }
-    for block in layered.matching_conditionals() {
-        if let Some(val) = block.get(&PrefKey::AgentDefaultScope) {
-            scope = parse_agent_pattern_list("agent.default_scope", val)?;
-            scope_source = PolicySource::Conditional(block.condition().label());
-        }
-    }
-    if let Some(val) = layered.local().get(&PrefKey::AgentDefaultScope) {
-        scope = parse_agent_pattern_list("agent.default_scope", val)?;
-        scope_source = PolicySource::Local;
-    }
-    if let Some(ref prof_name) = profile {
-        let prof_key = PrefKey::AgentProfile {
-            name: prof_name.clone(),
-            field: AgentProfileField::Scope,
-        };
-        let key_str = prof_key.as_key_string();
-        if let Some(val) = layered.global().get(&prof_key) {
-            scope = parse_agent_pattern_list(&key_str, val)?;
-            scope_source = PolicySource::GlobalProfile(prof_name.clone());
-        }
-        for block in layered.matching_conditionals() {
-            if let Some(val) = block.get(&prof_key) {
-                scope = parse_agent_pattern_list(&key_str, val)?;
-                scope_source =
-                    PolicySource::ConditionalProfile(prof_name.clone(), block.condition().label());
-            }
-        }
-        if let Some(val) = layered.local().get(&prof_key) {
-            scope = parse_agent_pattern_list(&key_str, val)?;
-            scope_source = PolicySource::LocalProfile(prof_name.clone());
-        }
-    }
+    let (mut scope, mut scope_source) = resolve_layered_field(
+        layered,
+        profile.as_deref(),
+        &PrefKey::AgentDefaultScope,
+        AgentProfileField::Scope,
+        vec![DEFAULT_AGENT_SCOPE.to_owned()],
+        parse_agent_pattern_list,
+    )?;
     if !overrides.scope.is_empty() {
         let mut normalized = Vec::new();
         for raw in overrides.scope {
@@ -603,6 +572,12 @@ pub(super) fn resolve_agent_policy(
         on_scope_violation_source,
         remote_actions,
         remote_actions_source,
+        max_files,
+        max_files_source,
+        max_lines,
+        max_lines_source,
+        max_bytes,
+        max_bytes_source,
         scope,
         scope_source,
         deny_rules,
@@ -661,6 +636,12 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
                     "remote_actions_source",
                     &policy.remote_actions_source.label(),
                 );
+                obj.field_opt_u64("max_files", policy.max_files);
+                obj.field_str("max_files_source", &policy.max_files_source.label());
+                obj.field_opt_u64("max_lines", policy.max_lines);
+                obj.field_str("max_lines_source", &policy.max_lines_source.label());
+                obj.field_opt_u64("max_bytes", policy.max_bytes);
+                obj.field_str("max_bytes_source", &policy.max_bytes_source.label());
                 obj.field_array("scope", |arr| {
                     for p in &policy.scope {
                         let p_esc = crate::display::escape_cow(p.as_bytes());
@@ -744,6 +725,7 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
         policy.remote_actions.as_str(),
         style.dim(&format!("({})", policy.remote_actions_source.label())),
     );
+    write_budget_text(&mut out, &policy, style);
     let scope_text = policy
         .scope
         .iter()
