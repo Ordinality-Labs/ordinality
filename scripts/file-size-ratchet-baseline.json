@@ -611,7 +611,7 @@
     "scripts/automation/test_naming_guard.py": 833,
     "scripts/automation/test_preview_release.py": 893,
     "scripts/automation/test_prune_gha_target_caches.py": 979,
-    "scripts/automation/test_prune_target_cache.py": 1850,
+    "scripts/automation/test_prune_target_cache.py": 1840,
     "scripts/automation/test_release_distribution.py": 977,
     "scripts/automation/test_stitch_loop_sync.py": 933,
     "scripts/automation/test_stitch_snapshot.py": 995,
