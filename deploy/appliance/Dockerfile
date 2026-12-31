@@ -6,7 +6,11 @@
 ARG RUST_IMAGE=docker.io/library/rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d
 ARG RUNTIME_IMAGE=docker.io/library/debian:12.11-slim@sha256:b1a741487078b369e78119849663d7f1a5341ef2768798f7b7406c4240f86aef
 
-FROM ${RUST_IMAGE} AS builder
+FROM ${RUST_IMAGE} AS builder-base
+
+ARG MOLD_VERSION=3.0.0
+ARG MOLD_SHA256_X86_64=6c90d4a474c7c0409dfb575be03a5345878ac14fdba18de8b40fa58c60121189
+ARG MOLD_SHA256_AARCH64=52c759d3689babaea4c42af2f31062a74ab83e17ffb5a8090232534c67b70577
 
 WORKDIR /src
 RUN rm -f /etc/apt/apt.conf.d/docker-clean \
@@ -18,6 +22,23 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     clang \
     pkg-config \
     libssl-dev
+RUN set -eu; \
+    arch="$(uname -m)"; \
+    case "$arch" in \
+      x86_64) expected_sha256="${MOLD_SHA256_X86_64}" ;; \
+      aarch64) expected_sha256="${MOLD_SHA256_AARCH64}" ;; \
+      *) echo "Unsupported architecture for mold: ${arch}" >&2; exit 1 ;; \
+    esac; \
+    tarball="mold-${MOLD_VERSION}-${arch}-linux.tar.gz"; \
+    tmp_tgz="$(mktemp /tmp/mold.XXXXXX.tar.gz)"; \
+    trap 'rm -f "$tmp_tgz"' EXIT; \
+    curl -fsSL "https://github.com/rui314/mold/releases/download/v${MOLD_VERSION}/${tarball}" -o "$tmp_tgz"; \
+    printf '%s  %s\n' "$expected_sha256" "$tmp_tgz" | sha256sum -c -; \
+    tar -xzf "$tmp_tgz" --strip-components=1 -C /usr/local; \
+    mold --version; \
+    ld.mold --version
+
+FROM builder-base AS builder
 
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY .cargo ./.cargo

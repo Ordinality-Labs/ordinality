@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Callable
+import tomllib
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 
@@ -235,3 +236,229 @@ def read_commit_blobs_batch(
             blobs[key] = raw
 
     return blobs
+
+
+def resolve_comparison_ref(
+    root: Path,
+    requested: str | None,
+    *,
+    label: str = "ratchet",
+) -> tuple[str | None, bool]:
+    """Return a Git comparison commit and whether a shallow checkout lacks one."""
+    if requested is not None:
+        args = ["rev-parse", "--verify", "--end-of-options", f"{requested}^{{commit}}"]
+        result = git_run(args, cwd=root, check=False)
+        if result.returncode:
+            raise ValueError(f"Cannot resolve {label} base ref {requested!r} in {root}")
+        return result.stdout.decode().strip(), False
+    if not (root / ".git").exists():
+        return None, False
+    for args in (
+        ["merge-base", "HEAD", "refs/remotes/origin/main"],
+        ["rev-parse", "--verify", "HEAD^1"],
+    ):
+        result = git_run(args, cwd=root, check=False)
+        if not result.returncode:
+            return result.stdout.decode().strip(), False
+    shallow = git_run(["rev-parse", "--is-shallow-repository"], cwd=root, check=False)
+    return None, shallow.stdout.strip() == b"true"
+
+
+def list_changed_files_against_ref(root: Path, base_ref: str) -> set[str] | None:
+    """Return normalized relative paths differing between `base_ref` and the working tree."""
+    diff_proc = git_run(["diff", "--name-only", "-z", base_ref, "--"], cwd=root, check=False)
+    if diff_proc.returncode != 0:
+        return None
+    changed = {
+        normalize_rel_path(entry)
+        for entry in diff_proc.stdout.decode("utf-8", errors="surrogateescape").split("\x00")
+        if entry
+    }
+    untracked_proc = git_run(
+        ["ls-files", "--others", "--exclude-standard", "-z"],
+        cwd=root,
+        check=False,
+    )
+    if untracked_proc.returncode == 0:
+        changed.update(
+            normalize_rel_path(entry)
+            for entry in untracked_proc.stdout.decode("utf-8", errors="surrogateescape").split("\x00")
+            if entry
+        )
+    return changed
+
+
+def materialize_commit_tree(
+    root: Path,
+    base_ref: str,
+    rel_paths: Sequence[str],
+    dest: Path,
+) -> None:
+    """Write selected file blobs from `base_ref` into `dest` using a single batch read."""
+    targets = [(base_ref, rel) for rel in sorted(set(rel_paths))]
+    blobs = read_commit_blobs_batch(root, targets)
+    for (_, rel), raw in blobs.items():
+        out_path = dest / rel
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(raw)
+
+
+def check_section_cap_increases(
+    section_name: str,
+    current: Mapping[str, int],
+    prior: Mapping[str, int],
+    base_ref: str,
+    *,
+    unit: str = "",
+) -> list[str]:
+    """Return violations for entries added or raised relative to `prior` at `base_ref`."""
+    suffix = f" {unit}" if unit else ""
+    violations: list[str] = []
+    for key, cap in sorted(current.items()):
+        if key not in prior:
+            violations.append(
+                f"{key}: new {section_name} entry (cap {cap}{suffix}) cannot be added relative to {base_ref}"
+            )
+        elif cap > prior[key]:
+            violations.append(
+                f"{key}: {section_name} cap increased from {prior[key]} to {cap}{suffix} relative to {base_ref}"
+            )
+    return violations
+
+
+def prepare_base_ref_workspace(
+    root: Path,
+    base_ref: str,
+    candidate_crates: set[str],
+    dest: Path,
+    extract_deps: Callable[[dict, dict[str, str]], set[str]],
+) -> tuple[set[str], list[str] | None]:
+    """Materialize the minimal `base_ref` Cargo workspace needed to audit `candidate_crates`.
+
+    Returns `(checked_crates, target_paths)` where `target_paths` is `None` for a full
+    workspace scan of `dest` or a list of scoped `Cargo.toml` paths for `audit_workspace`.
+    """
+    commit_files = list_commit_files(root, base_ref)
+    if not commit_files:
+        return set(), []
+    toml_paths = [p for p in commit_files if p == "Cargo.toml" or p.endswith("/Cargo.toml")]
+    toml_blobs = read_commit_blobs_batch(root, [(base_ref, p) for p in toml_paths])
+    root_raw = toml_blobs.get((base_ref, "Cargo.toml"))
+    if root_raw is None:
+        return set(), []
+    ws = tomllib.loads(root_raw.decode("utf-8")).get("workspace", {})
+    ws_deps = ws.get("dependencies", {})
+    ws_dep_map = {
+        k: v["package"]
+        for k, v in (ws_deps.items() if isinstance(ws_deps, dict) else ())
+        if isinstance(k, str) and isinstance(v, dict) and isinstance(v.get("package"), str)
+    }
+    member_dirs: dict[str, str] = {}
+    crate_deps: dict[str, set[str]] = {}
+    for member in ws.get("members", []):
+        m_raw = toml_blobs.get((base_ref, f"{member}/Cargo.toml"))
+        if m_raw is None:
+            continue
+        manifest = tomllib.loads(m_raw.decode("utf-8"))
+        name = manifest.get("package", {}).get("name")
+        if isinstance(name, str):
+            member_dirs[name] = member.rstrip("/")
+            crate_deps[name] = extract_deps(manifest, ws_dep_map)
+    changed = list_changed_files_against_ref(root, base_ref)
+    full_diff = (
+        changed is None
+        or "Cargo.toml" in changed
+        or any(p.startswith("examples/") for p in changed)
+    )
+    needed = set(candidate_crates)
+    if not full_diff and changed is not None:
+        affected: set[str] = set()
+        for rel in changed:
+            if not (rel.endswith(".rs") or rel.endswith("Cargo.toml")):
+                continue
+            for name, mdir in member_dirs.items():
+                if rel == f"{mdir}/Cargo.toml" or rel.startswith(f"{mdir}/"):
+                    affected.add(name)
+                    affected.update(crate_deps.get(name, ()))
+        needed &= affected
+    if not needed:
+        return set(), []
+    full_scan = len(member_dirs) <= 8
+    scan_crates = set(member_dirs) if full_scan else set(needed)
+    if not full_scan:
+        for name, deps in crate_deps.items():
+            if deps & needed:
+                scan_crates.add(name)
+    scan_prefixes = tuple(f"{member_dirs[n]}/" for n in scan_crates if n in member_dirs)
+    rel_paths = list(toml_paths)
+    for p in commit_files:
+        if p.endswith(".rs") and (p.startswith("examples/") or p.startswith(scan_prefixes)):
+            rel_paths.append(p)
+    materialize_commit_tree(root, base_ref, rel_paths, dest)
+    target_paths = (
+        None
+        if full_scan
+        else [f"{member_dirs[n]}/Cargo.toml" for n in needed if n in member_dirs]
+    )
+    return needed, target_paths
+
+
+def ratchet_visibility_caps(
+    root: Path,
+    baseline_path: Path,
+    base_ref: str,
+    baseline: Mapping[str, Mapping[str, int]],
+    audits: Mapping[str, object],
+    *,
+    parse_baseline: Callable[[bytes, Path], dict[str, dict[str, int]]],
+    extract_deps: Callable[[dict, dict[str, str]], set[str]],
+    audit_fn: Callable[..., dict[str, object]],
+    jobs: int | None = None,
+    explicit_base_ref: bool = True,
+) -> tuple[dict[str, dict[str, int]], list[str]]:
+    """Compute effective visibility caps against `base_ref` and reject cap increases."""
+    import tempfile
+
+    baseline_rel = baseline_path.relative_to(root).as_posix()
+    prior_data = read_commit_blob(root, base_ref, baseline_rel)
+    if prior_data is None:
+        if explicit_base_ref:
+            raise ValueError(f"Baseline {baseline_rel} not found at {base_ref}")
+        return {k: dict(v) for k, v in baseline.items()}, []
+    prior = parse_baseline(prior_data, baseline_path)
+    cap_violations: list[str] = []
+    for name, entry in sorted(baseline.items()):
+        prior_cap = prior.get(name, {}).get("unreferenced_pub", 0)
+        if entry["unreferenced_pub"] > prior_cap:
+            cap_violations.append(
+                f"{name}: visibility baseline cap increased from {prior_cap} to "
+                f"{entry['unreferenced_pub']} relative to {base_ref}"
+            )
+    effective = {k: dict(v) for k, v in baseline.items()}
+    candidates = {
+        name
+        for name, audit in audits.items()
+        if name in effective
+        and 0 < getattr(audit, "unreferenced_pub") <= effective[name]["unreferenced_pub"]
+    }
+    if candidates:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            checked, target_paths = prepare_base_ref_workspace(
+                root, base_ref, candidates, tmp_root, extract_deps
+            )
+            base_audits = (
+                {}
+                if target_paths == []
+                else audit_fn(tmp_root, jobs=jobs, paths=target_paths)
+            )
+            for name in checked:
+                base_unref = (
+                    getattr(base_audits[name], "unreferenced_pub")
+                    if name in base_audits
+                    else 0
+                )
+                effective[name]["unreferenced_pub"] = min(
+                    effective[name]["unreferenced_pub"], base_unref
+                )
+    return effective, cap_violations
