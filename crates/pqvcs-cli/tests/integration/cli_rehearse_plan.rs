@@ -15,7 +15,7 @@ use pqvcs_cli_test_support::git_in_process::{
     init_default_in_process, save_message_in_process, write_loose_branch,
 };
 use pqvcs_cli_test_support::m9_support::{digest_diff, tree_digest};
-use pqvcs_cli_test_support::{shared_keys, OrdHarness, TestDir};
+use pqvcs_cli_test_support::{OrdHarness, TestDir};
 
 fn stdout(out: &Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
@@ -47,16 +47,19 @@ static PLAN_BASE_REPO: OnceLock<(RepoTemplate, String)> = OnceLock::new();
 
 fn base_repo(name: &str) -> (OrdHarness, String) {
     let (template, base) = PLAN_BASE_REPO.get_or_init(|| {
-        let mut base = String::new();
-        let template = RepoTemplate::sharing_keys("m9-plan-template", shared_keys(), |ord| {
-            init_git(ord, "false");
-            init_default_in_process(ord);
-            fs::write(ord.work().join("a.txt"), lines(12, &[])).unwrap();
-            fs::write(ord.work().join("b.txt"), b"b\n").unwrap();
-            save_message_in_process(ord, "base", false);
-            base = git_text(ord, &["rev-parse", "HEAD"]);
-        });
-        (template, base)
+        RepoTemplate::cached_with_metadata(
+            "cli-rehearse-plan-base",
+            |ord| {
+                init_git(ord, "false");
+                init_default_in_process(ord);
+                fs::write(ord.work().join("a.txt"), lines(12, &[])).unwrap();
+                fs::write(ord.work().join("b.txt"), b"b\n").unwrap();
+                save_message_in_process(ord, "base", false);
+                git_text(ord, &["rev-parse", "HEAD"])
+            },
+            |base| base.as_bytes().to_vec(),
+            |bytes| String::from_utf8(bytes.to_vec()).unwrap(),
+        )
     });
     (template.instantiate(name), base.clone())
 }
