@@ -137,3 +137,4 @@ site/**/*.pdf
 site/**/*.woff
 site/**/*.woff2
 site/ordinality-icon.svg
+site/cli-fixtures.json
