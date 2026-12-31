@@ -565,6 +565,69 @@ class PublishShardWeightsPrTest(unittest.TestCase):
                         expected,
                     )
 
+    def test_publish_supports_multiple_manifests_in_single_pr(self) -> None:
+        calls: list[list[str]] = []
+        manifests = [
+            "scripts/file-size-ratchet-baseline.json",
+            "scripts/wildcard-ratchet-baseline.json",
+            "scripts/visibility-ratchet-baseline.json",
+        ]
+
+        def runner(
+            cmd: Sequence[str],
+            env: Mapping[str, str] | None,
+        ) -> subprocess.CompletedProcess[str]:
+            _ = env
+            cmd_list = list(cmd)
+            calls.append(cmd_list)
+            if cmd_list[:3] == ["git", "diff", "--quiet"]:
+                return _completed(cmd, returncode=1)
+            if cmd_list[:2] == ["git", "ls-remote"]:
+                return _completed(cmd, stdout="")
+            if cmd_list[:3] == ["gh", "pr", "list"]:
+                return _completed(cmd, stdout="")
+            return _completed(cmd)
+
+        action = mod.publish_shard_weights_pr(
+            manifest=manifests,
+            branch="chore/compact-ratchet-baselines",
+            commit_message="chore(ci): compact ratchet baselines",
+            pr_title="chore(ci): compact ratchet baselines",
+            pr_body="Automated compaction",
+            repo="Ordinality-Labs/ordinality",
+            app_token="ghs_app_token_123",
+            github_output=self.gh_output,
+            runner=runner,
+        )
+        self.assertEqual(action, "created")
+        self.assertIn(["git", "diff", "--quiet", "--", *manifests], calls)
+        self.assertIn(["git", "add", *manifests], calls)
+        self.assertEqual(self._parse_outputs()["pr_action"], "created")
+
+    def test_compact_ratchet_baselines_workflow_contract(self) -> None:
+        workflow_path = (
+            Path(__file__).resolve().parents[2]
+            / ".github"
+            / "workflows"
+            / "compact-ratchet-baselines.yml"
+        )
+        text = workflow_path.read_text(encoding="utf-8")
+        for expected in (
+            "schedule:",
+            "workflow_dispatch:",
+            "python3 scripts/check-file-size-ratchet.py --tighten-baseline",
+            "python3 scripts/check-wildcard-reexports.py --tighten-baseline",
+            "python3 scripts/check-visibility-ratchet.py --tighten-baseline",
+            "scripts/automation/publish_shard_weights_pr.py",
+            "--manifest scripts/file-size-ratchet-baseline.json",
+            "--manifest scripts/wildcard-ratchet-baseline.json",
+            "--manifest scripts/visibility-ratchet-baseline.json",
+            "--branch chore/compact-ratchet-baselines",
+            "id: app_credentials",
+            "steps.app_credentials.outputs.has_app_credentials == 'true'",
+        ):
+            self.assertIn(expected, text)
+
 
 if __name__ == "__main__":
     unittest.main()

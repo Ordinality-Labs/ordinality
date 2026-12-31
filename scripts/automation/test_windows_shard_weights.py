@@ -113,7 +113,7 @@ class WindowsShardWeightsManifestTest(unittest.TestCase):
             "Extracted crate pqvcs-kernel-store must have calibrated test weights",
         )
         self.assertIn(
-            "pqvcs-kernel-store::integration::prop_store::prop_6_store_round_trip_and_idempotence",
+            "pqvcs-kernel-store::unit::prop_store::prop_6_store_round_trip_and_idempotence",
             test_weights,
         )
 
