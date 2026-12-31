@@ -22,7 +22,7 @@ use crate::record::Signable;
 /// Exact length of a repository ID carried by the hosted-policy records.
 pub const HOSTED_POLICY_REPOSITORY_LEN: usize = 16;
 /// Exact length of the team ID carried by a hosted-policy release.
-pub const HOSTED_POLICY_TEAM_LEN: usize = 16;
+pub(crate) const HOSTED_POLICY_TEAM_LEN: usize = 16;
 /// Exact length of the SHA-384 policy identity and binding digests used by M5.
 pub const HOSTED_POLICY_DIGEST_LEN: usize = 48;
 /// Maximum branch or target-log name bytes.
