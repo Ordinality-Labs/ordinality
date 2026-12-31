@@ -60,7 +60,7 @@ pub(super) fn wizard_prompt(summary: &conflict::ConflictSummary) -> String {
     wizard_prompt_with_options(summary, true, false)
 }
 
-fn wizard_prompt_with_options(
+pub(super) fn wizard_prompt_with_options(
     summary: &conflict::ConflictSummary,
     allow_mark_resolved: bool,
     allow_hunks: bool,
@@ -93,10 +93,12 @@ fn wizard_prompt_with_options(
     }
 }
 
-fn unrecognized_action_message(
+pub(super) fn unrecognized_action_message(
     summary: &conflict::ConflictSummary,
     allow_mark_resolved: bool,
+    allow_hunks: bool,
 ) -> String {
+    let h_opt = if allow_hunks { "h, " } else { "" };
     let r_opt = if allow_mark_resolved { "r, " } else { "" };
     if summary.is_multi_sided() {
         let base_opt = match summary.bases.len() {
@@ -105,11 +107,11 @@ fn unrecognized_action_message(
             m => format!(", base-1..=base-{m}"),
         };
         return format!(
-            "unrecognized action; enter p, side-1..=side-{}{base_opt}, m, {r_opt}s, or q\n",
+            "unrecognized action; enter p, {h_opt}side-1..=side-{}{base_opt}, m, {r_opt}s, or q\n",
             summary.adds.len(),
         );
     }
-    format!("unrecognized action; enter p, o/c, b/a, t, m, {r_opt}s, or q\n")
+    format!("unrecognized action; enter p, {h_opt}o/c, b/a, t, m, {r_opt}s, or q\n")
 }
 
 pub(super) fn parse_wizard_side(choice: &str) -> Option<ConflictSideArg> {
@@ -253,7 +255,8 @@ pub(super) fn resolve_interactive_for_rev_in(
             } else {
                 0
             };
-            let prompt = wizard_prompt_with_options(&snapshot.summary, is_wc, disk_hunks > 1);
+            let allow_hunks = disk_hunks > 1;
+            let prompt = wizard_prompt_with_options(&snapshot.summary, is_wc, allow_hunks);
             write_out(output, &prompt)?;
             let mut line = String::new();
             let read_bytes = input.read_line(&mut line).map_err(|source| CliError::Io {
@@ -316,7 +319,7 @@ pub(super) fn resolve_interactive_for_rev_in(
                     if !is_wc {
                         write_out(
                             output,
-                            &unrecognized_action_message(&snapshot.summary, false),
+                            &unrecognized_action_message(&snapshot.summary, false, allow_hunks),
                         )?;
                         continue;
                     }
@@ -423,7 +426,7 @@ pub(super) fn resolve_interactive_for_rev_in(
                     } else {
                         write_out(
                             output,
-                            &unrecognized_action_message(&snapshot.summary, is_wc),
+                            &unrecognized_action_message(&snapshot.summary, is_wc, allow_hunks),
                         )?;
                     }
                 }

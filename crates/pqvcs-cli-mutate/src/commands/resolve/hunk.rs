@@ -148,12 +148,7 @@ pub(super) fn apply_hunk_resolution(
         hunk_index,
         side_arg_to_hunk_selector(side_arg),
     )
-    .map_err(|err: conflict_hunks::HunkError| {
-        CliError::Resolve(format!(
-            "cannot resolve hunk {hunk_index} of {}: {err}",
-            escape(&resolved)
-        ))
-    })?;
+    .map_err(|err| format_hunk_error(hunk_index, &resolved, err))?;
 
     if !dry_run {
         fs::write(&abs, &replacement.bytes).map_err(|source| CliError::Io {
@@ -203,6 +198,25 @@ pub(super) fn apply_hunk_resolution(
         ));
     }
     write_stdout(ctx, &text)
+}
+
+pub(super) fn format_hunk_error(
+    hunk_index: usize,
+    resolved: &[u8],
+    err: conflict_hunks::HunkError,
+) -> CliError {
+    let escaped = escape(resolved);
+    match err {
+        conflict_hunks::HunkError::HunkOutOfRange {
+            requested,
+            available: 0,
+        } if requested > 0 => CliError::Resolve(format!(
+            "cannot resolve hunk {hunk_index} of {escaped}: hunk {requested} is out of range: no conflict hunks remain on disk; refresh or run 'ord resolve --mark-resolved -- {escaped}'"
+        )),
+        other => CliError::Resolve(format!(
+            "cannot resolve hunk {hunk_index} of {escaped}: {other}"
+        )),
+    }
 }
 
 pub(super) fn read_regular_conflict_file(

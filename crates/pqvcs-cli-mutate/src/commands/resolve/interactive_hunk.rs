@@ -12,7 +12,7 @@ use crate::wc::conflict;
 use pqvcs_cli_core::wc::conflict::hunks as conflict_hunks;
 
 use super::super::RunContext;
-use super::hunk::{read_regular_conflict_file, side_arg_to_hunk_selector};
+use super::hunk::{format_hunk_error, read_regular_conflict_file, side_arg_to_hunk_selector};
 use super::interactive::{
     commit_wizard_resolution, parse_wizard_side, style_preview, verify_expected_conflict, write_out,
 };
@@ -243,12 +243,7 @@ fn apply_single_disk_hunk(
         hunk_index,
         side_arg_to_hunk_selector(side_arg),
     )
-    .map_err(|err| {
-        CliError::Resolve(format!(
-            "cannot resolve hunk {hunk_index} of {}: {err}",
-            escape(path)
-        ))
-    })?;
+    .map_err(|err| format_hunk_error(hunk_index, path, err))?;
     fs::write(&abs, &replacement.bytes).map_err(|source| CliError::Io { path: abs, source })?;
     Ok(replacement)
 }
