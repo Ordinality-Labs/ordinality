@@ -55,6 +55,18 @@ assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must inclu
 for (const bundledWorkbenchPath of [
   '/workbench/workbench-core.css',
   '/workbench/workbench-core.js',
+  '/workbench/chunks/pr-workbench.css',
+  '/workbench/chunks/workbench-views.css',
+  '/workbench/chunks/workbench-agent-rehearsal.css',
+  '/workbench/chunks/walkthrough-chrome.css',
+  '/workbench/chunks/hunk-patch-engine.js',
+  '/workbench/chunks/proof-eval.js',
+  '/workbench/chunks/view-conflict-resolver.js',
+  '/workbench/chunks/view-git-bridge.js',
+  '/workbench/chunks/view-offline-proofs.js',
+  '/workbench/chunks/view-action-log.js',
+  '/workbench/chunks/view-rehearsal-matrix.js',
+  '/workbench/chunks/workbench-extensions.js',
   '/workbench/chunks/pr-workbench.js',
   '/workbench/chunks/view-agent-ops.js',
   '/workbench/chunks/view-trust-hosted.js',
@@ -114,6 +126,8 @@ const expectedJsonLdTypes = {
   '/': ['Organization', 'WebSite', 'SoftwareApplication'],
   '/how-it-works/': ['HowTo', 'BreadcrumbList'],
   '/try/': ['HowTo', 'BreadcrumbList'],
+  '/pricing/': ['OfferCatalog', 'BreadcrumbList'],
+  '/portal/': ['WebPage', 'BreadcrumbList'],
   '/docs/': ['TechArticle', 'BreadcrumbList'],
   '/status/': ['FAQPage', 'BreadcrumbList'],
   '/workbench/': ['WebApplication', 'BreadcrumbList'],
@@ -388,7 +402,7 @@ const workbenchCoreJs = new TextDecoder().decode(unhashedBodies.get('/workbench/
 const fingerprintedRefs = new Set([
   ...[...homeHtml.matchAll(/\/assets\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
   ...[...workbenchHtml.matchAll(/\/(?:assets|workbench)\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
-  ...[...workbenchCoreJs.matchAll(/\/workbench\/chunks\/[a-z0-9-]+\.[0-9a-f]{16}\.js/g)].map(m => m[0]),
+  ...[...workbenchCoreJs.matchAll(/\/workbench\/chunks\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:js|css)/g)].map(m => m[0]),
 ]);
 assert.ok(fingerprintedRefs.size >= 14, `Expected fingerprinted static URLs in HTML and chunk loader, found ${fingerprintedRefs.size}`);
 assert.ok(

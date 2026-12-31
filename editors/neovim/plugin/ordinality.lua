@@ -59,13 +59,9 @@ vim.api.nvim_create_user_command("OrdUndo", function(opts)
 end, { nargs = "?", desc = "Preview and undo the last Ordinality operation (ord undo)" })
 
 vim.api.nvim_create_user_command("OrdPick", function()
-  ord().pickers.pick_revision_async(function(rev)
+  ord().pick_revision_async(function(rev)
     if rev and rev.revision then
       ord().switch_async(rev.revision, { detach = true })
     end
-  end, { prompt = "Switch to Ordinality Revision" }, function(ok, err)
-    if not ok and err and err ~= "stale" then
-      vim.notify(err, vim.log.levels.ERROR)
-    end
-  end)
+  end, { prompt = "Switch to Ordinality Revision" })
 end, { desc = "Pick a revision (Telescope / fzf-lua / vim.ui.select)" })
