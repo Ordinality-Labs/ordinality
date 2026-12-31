@@ -114,7 +114,7 @@ impl Keymap {
                     self.label(Action::SearchPrev),
                 ),
                 &format!(
-                    "Filter list (Log `{}`: `ord log -r`) | Right pane search / next / prev",
+                    "Filter (`{}`: `ord log -r`) | Right pane search / next / prev",
                     self.label(Action::LogRevset)
                 ),
             ),
