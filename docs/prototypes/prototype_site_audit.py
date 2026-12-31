@@ -182,6 +182,7 @@ def audit_site_assets(
 
     # Shared tokens.css bundling and ordering checks
     build_mjs = site_dir / "build.mjs"
+    build_text = ""
     if not build_mjs.is_file():
         errors.append("site/build.mjs: missing build script")
     else:
@@ -203,8 +204,20 @@ def audit_site_assets(
         tokens_pos = layout_text.find('href="/assets/tokens.css"')
         controls_pos = layout_text.find('href="/assets/control-states.css"')
         site_pos = layout_text.find('href="/assets/site.css"')
-        if tokens_pos == -1:
-            errors.append('site/layout.html: missing <link rel="stylesheet" href="/assets/tokens.css">')
+        if "{{styles}}" in layout_text:
+            if build_text:
+                inline_match = re.search(
+                    r"<style>\$\{[^\n]*tokensCss[^\n]*controlStatesCss[^\n]*siteCss[^\n]*\}</style>",
+                    build_text,
+                )
+                if not inline_match:
+                    errors.append(
+                        "site/build.mjs: inline {{styles}} must include tokens.css before control-states.css and site.css"
+                    )
+        elif tokens_pos == -1:
+            errors.append(
+                'site/layout.html: missing {{styles}} placeholder or <link rel="stylesheet" href="/assets/tokens.css">'
+            )
         elif controls_pos == -1:
             errors.append('site/layout.html: missing <link rel="stylesheet" href="/assets/control-states.css">')
         elif site_pos == -1:
