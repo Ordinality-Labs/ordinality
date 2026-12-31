@@ -406,9 +406,9 @@ class CiScopeWorkerPlanMixin:
             ("deploy/helm/ordinality-appliance/Chart.yaml", "automation", "false"),
             ("editors/vscode/package.json", "docs", "false"),
             ("sidecars/ord-tui/src/main.rs", "docs", "true"),
-            ("sidecars/ord-tui/Cargo.toml", "docs", "true"),
+            ("sidecars/ord-tui/Cargo.toml", "automation", "true"),
             ("sidecars/ord-tui/Cargo.lock", "docs", "true"),
-            ("sidecars/ord-tui/README.md", "docs", "false"),
+            ("sidecars/ord-tui/README.md", "automation", "false"),
         )
         for path, expected_tier, expected_codeql_rust in allowlisted_cases:
             with self.subTest(allowlisted_path=path):
