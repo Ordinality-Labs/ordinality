@@ -1,104 +1,22 @@
 //! End-to-end integration tests for `ord-tui --version --json` and `ord abandon` modal workflows.
 
+mod common;
+
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
 
+use common::input::key;
+use common::process::{run_ord, setup_repo_with_initial_commit};
+use common::render::render_safe;
 use ord_tui::app::{App, Tab};
 use ord_tui::client::OrdClient;
 use ord_tui::modal::ActiveModal;
-use ord_tui::sanitize::is_unsafe_display_char;
-use ord_tui::ui;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-fn ord_binary() -> PathBuf {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo_root = manifest_dir
-        .parent()
-        .and_then(Path::parent)
-        .expect("sidecars/ord-tui is two levels below repo root");
-    let exe_name = if cfg!(windows) { "ord.exe" } else { "ord" };
-    let debug_bin = repo_root.join("target").join("debug").join(exe_name);
-    assert!(
-        debug_bin.is_file(),
-        "expected built ord binary at {} (run `cargo build --locked -p pqvcs-cli --bin ord`)",
-        debug_bin.display()
-    );
-    debug_bin
-}
-
-fn run_ord(ord: &Path, cwd: &Path, key_dir: &Path, args: &[&str]) {
-    let out = Command::new(ord)
-        .current_dir(cwd)
-        .env("PQVCS_KEY_DIR", key_dir)
-        .args(args)
-        .output()
-        .expect("spawn ord");
-    assert!(
-        out.status.success(),
-        "ord {:?} failed:\nstdout: {}\nstderr: {}",
-        args,
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-fn key(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
-}
-
-fn render_safe(app: &App) -> String {
-    let backend = TestBackend::new(120, 32);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    terminal
-        .draw(|frame| ui::draw(frame, app))
-        .expect("draw frame");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            let sym = buffer[(x, y)].symbol();
-            assert!(
-                !sym.chars().any(is_unsafe_display_char),
-                "unsafe display char at ({x}, {y}): {sym:?}"
-            );
-            out.push_str(sym);
-        }
-        out.push('\n');
-    }
-    out
-}
-
-fn setup_repo(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
-    let ord = ord_binary();
-    let base = std::env::temp_dir().join(format!("ord-tui-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
-    let repo = base.join("repo");
-    let key_dir = base.join("keys");
-    fs::create_dir_all(&repo).expect("create repo dir");
-    fs::create_dir_all(&key_dir).expect("create key dir");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o700))
-            .expect("chmod 700 key_dir");
-    }
-    run_ord(&ord, &repo, &key_dir, &["init", "--no-git"]);
-    fs::write(repo.join("a.txt"), "base\n").expect("write a.txt");
-    run_ord(&ord, &repo, &key_dir, &["save", "-m", "base commit"]);
-    // SAFETY: serialized by ENV_LOCK across tests in this integration binary.
-    unsafe {
-        std::env::set_var("PQVCS_KEY_DIR", &key_dir);
-    }
-    (ord, base, repo, key_dir)
-}
 
 #[test]
 fn version_and_version_json_work_without_tty() {
@@ -147,7 +65,12 @@ fn version_and_version_json_work_without_tty() {
 #[test]
 fn abandon_modal_dry_run_cancel_confirm_and_ctrl_c_quit() {
     let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (ord, base, repo, key_dir) = setup_repo("abandon-modal");
+    let (ord, base, repo, key_dir) =
+        setup_repo_with_initial_commit("abandon-modal", "a.txt", "base\n", "base commit");
+    // SAFETY: serialized by ENV_LOCK across tests in this integration binary.
+    unsafe {
+        std::env::set_var("PQVCS_KEY_DIR", &key_dir);
+    }
 
     fs::write(repo.join("b.txt"), "to abandon\n").expect("write b.txt");
     run_ord(&ord, &repo, &key_dir, &["save", "-m", "to abandon"]);
