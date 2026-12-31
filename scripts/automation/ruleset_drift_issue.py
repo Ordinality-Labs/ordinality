@@ -18,11 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
-import subprocess
 import sys
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,14 +26,23 @@ from typing import Any
 
 try:
     from scripts.automation import ruleset_sync
+    from scripts.automation.github_api import (
+        github_api_get_paginated as _github_api_get_paginated,
+        github_api_request as _github_api_request,
+    )
+    from scripts.automation.github_token import resolve_github_token
 except ModuleNotFoundError:
     import ruleset_sync  # type: ignore[no-redef]
+    from github_api import (  # type: ignore[no-redef]
+        github_api_get_paginated as _github_api_get_paginated,
+        github_api_request as _github_api_request,
+    )
+    from github_token import resolve_github_token  # type: ignore[no-redef]
 
 DEFAULT_REPO = ruleset_sync.DEFAULT_REPO
 DEFAULT_RULESET_ID = ruleset_sync.DEFAULT_RULESET_ID
 DEFAULT_API_URL = ruleset_sync.DEFAULT_API_URL
 ISSUE_MARKER = "<!-- ordinality-ruleset-drift-tracker -->"
-_NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
 
 
 class RulesetDriftIssueError(RuntimeError):
@@ -174,33 +179,15 @@ def find_open_tracking_issues(
 
 def resolve_token(token_env: str | None = None) -> str:
     """Resolve a GitHub API token with issues: write permission."""
-    if token_env:
-        token = os.environ.get(token_env, "").strip()
-        if not token:
-            raise RulesetDriftIssueError(
-                f"Required environment variable {token_env} is not set or empty."
-            )
-        return token
-
-    for env_name in ("GITHUB_TOKEN", "GH_TOKEN"):
-        token = os.environ.get(env_name, "").strip()
-        if token:
-            return token
-
-    try:
-        output = subprocess.check_output(
-            ["gh", "auth", "token"],
-            stderr=subprocess.DEVNULL,
-            timeout=10,
-        )
-        token = output.decode("utf-8", errors="replace").strip()
-        if token:
-            return token
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-    raise RulesetDriftIssueError(
-        "No GitHub API token found. Set GITHUB_TOKEN or GH_TOKEN (or authenticate with `gh auth login`)."
+    return resolve_github_token(
+        token_env,
+        fallback_envs=("GITHUB_TOKEN", "GH_TOKEN"),
+        allow_anonymous=False,
+        error_cls=RulesetDriftIssueError,
+        missing_token_message=(
+            "No GitHub API token found. Set GITHUB_TOKEN or GH_TOKEN "
+            "(or authenticate with `gh auth login`)."
+        ),
     )
 
 
@@ -213,37 +200,16 @@ def github_api_request(
     timeout: int = 30,
 ) -> Any:
     """Perform an authenticated GitHub REST API request."""
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {token}",
-        "User-Agent": "ordinality-ruleset-drift-issue",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    data: bytes | None = None
-    if payload is not None:
-        headers["Content-Type"] = "application/json"
-        data = json.dumps(payload).encode("utf-8")
-
-    request = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            body = response.read().decode("utf-8")
-            return json.loads(body) if body.strip() else {}
-    except urllib.error.HTTPError as exc:
-        detail = ""
-        try:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            parsed = json.loads(err_body)
-            detail = parsed.get("message") or err_body
-        except Exception:
-            detail = exc.reason if isinstance(exc.reason, str) else str(exc)
-        raise RulesetDriftIssueError(
-            f"GitHub API {method} {url} failed with HTTP {exc.code}: {detail}"
-        ) from exc
-    except urllib.error.URLError as exc:
-        raise RulesetDriftIssueError(
-            f"GitHub API {method} {url} network error: {exc.reason}"
-        ) from exc
+    return _github_api_request(
+        method,
+        url,
+        token=token,
+        user_agent="ordinality-ruleset-drift-issue",
+        payload=payload,
+        timeout=timeout,
+        empty_response={},
+        error_cls=RulesetDriftIssueError,
+    )
 
 
 def github_api_get_paginated(
@@ -254,46 +220,15 @@ def github_api_get_paginated(
     timeout: int = 30,
 ) -> list[Any]:
     """Fetch all pages of a GitHub REST API list endpoint."""
-    items: list[Any] = []
-    next_url: str | None = url
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {token}",
-        "User-Agent": "ordinality-ruleset-drift-issue",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-
-    for _ in range(max_pages):
-        if not next_url:
-            break
-        request = urllib.request.Request(next_url, headers=headers, method="GET")
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                body = response.read().decode("utf-8")
-                page_data = json.loads(body) if body.strip() else []
-                link_header = response.headers.get("Link") or ""
-        except urllib.error.HTTPError as exc:
-            detail = ""
-            try:
-                err_body = exc.read().decode("utf-8", errors="replace")
-                parsed = json.loads(err_body)
-                detail = parsed.get("message") or err_body
-            except Exception:
-                detail = exc.reason if isinstance(exc.reason, str) else str(exc)
-            raise RulesetDriftIssueError(
-                f"GitHub API GET {next_url} failed with HTTP {exc.code}: {detail}"
-            ) from exc
-        except urllib.error.URLError as exc:
-            raise RulesetDriftIssueError(
-                f"GitHub API GET {next_url} network error: {exc.reason}"
-            ) from exc
-
-        if isinstance(page_data, list):
-            items.extend(page_data)
-        match = _NEXT_LINK_RE.search(link_header)
-        next_url = match.group(1) if match else None
-
-    return items
+    return _github_api_get_paginated(
+        url,
+        token=token,
+        user_agent="ordinality-ruleset-drift-issue",
+        max_pages=max_pages,
+        timeout=timeout,
+        require_list=False,
+        error_cls=RulesetDriftIssueError,
+    )
 
 
 def reconcile_drift_issue(
