@@ -335,13 +335,13 @@ def detect_compiler_version(target_os: str) -> str:
         parts = _detect_vs_from_instances()
         if not parts:
             parts = _detect_vs_from_vswhere()
+        if parts:
+            return "; ".join(parts)
         cl_exe = shutil.which("cl.exe") or shutil.which("cl")
         if cl_exe:
             cl_ver = _run_version_cmd([cl_exe])
             if cl_ver:
-                parts.append(f"cl={cl_ver}")
-        if parts:
-            return "; ".join(parts)
+                return f"cl={cl_ver}"
 
     cc_env = os.environ.get("CC", "").strip()
     if target_os == "macos" and not cc_env:
@@ -503,14 +503,10 @@ def find_universal_bindings(version: str, cargo_home: Path | None, repo_root: Pa
 
 
 def verify_prefix(
-    *,
-    prefix: Path,
-    cargo_lock: Path,
-    target_os: str,
-    target_arch: str,
-    fast: bool = False,
+    *, prefix: Path, cargo_lock: Path, target_os: str, target_arch: str,
+    fast: bool = False, version: str | None = None,
 ) -> tuple[bool, str]:
-    version = read_aws_lc_sys_version(cargo_lock)
+    version = (version or "").strip() or read_aws_lc_sys_version(cargo_lock)
     expected_symbol_prefix = symbol_prefix_for_version(version)
     _, install_archive = _archive_filenames(version, target_os)
 
@@ -725,6 +721,7 @@ def main(argv: list[str] | None = None) -> int:
     p_verify = sub.add_parser("verify", help="Verify an existing AWS-LC static prefix.")
     p_verify.add_argument("--prefix", required=True)
     p_verify.add_argument("--cargo-lock", default="Cargo.lock")
+    p_verify.add_argument("--version", default=None, help="Pre-resolved aws-lc-sys version (skips Cargo.lock parsing).")
     p_verify.add_argument("--os", dest="runner_os", default=platform.system())
     p_verify.add_argument("--arch", dest="runner_arch", default=platform.machine())
     p_verify.add_argument("--github-env", default=None)
@@ -785,11 +782,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "verify":
         prefix = Path(os.path.expanduser(args.prefix)).resolve()
         ok, msg = verify_prefix(
-            prefix=prefix,
-            cargo_lock=Path(args.cargo_lock),
-            target_os=normalize_os(args.runner_os),
-            target_arch=normalize_arch(args.runner_arch),
-            fast=args.fast,
+            prefix=prefix, cargo_lock=Path(args.cargo_lock),
+            target_os=normalize_os(args.runner_os), target_arch=normalize_arch(args.runner_arch),
+            fast=args.fast, version=args.version,
         )
         print(msg)
         if args.github_output:
