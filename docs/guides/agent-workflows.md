@@ -468,8 +468,11 @@ processes.
 
 Prebuilt binaries are published alongside `ord` for Linux, macOS, and Windows:
 
-- **Homebrew (macOS and Linux)** — `ord-mcp` is installed automatically with the
-  `ordinality` formula:
+- **Homebrew (macOS and Linux, numbered stable releases only)** — `ord-mcp` is
+  installed automatically with the `ordinality` formula on numbered stable
+  releases published by `.github/workflows/release.yml` (`Ordinality-Labs/tap`
+  is not populated for `v0.1.0-preview.N` prereleases; preview users should use
+  the installer scripts or GitHub Release archives below):
 
   ```console
   $ brew install Ordinality-Labs/tap/ordinality

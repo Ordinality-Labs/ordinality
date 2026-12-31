@@ -983,16 +983,15 @@ Identifies this binary as Ordinality's `ord` without opening or locking a reposi
 - Without `--json`, prints `ord <version> (<commit>, Ordinality)` (including the short build commit SHA, or `unknown` outside Git).
 - With `--json`, emits an `ordinality.cli.v1` JSON envelope containing `product`, `binary`, `version`, `package`, and `commit` (the short build commit SHA). Installers use this interface to avoid overwriting unrelated `ord` binaries on `PATH`.
 
-### `ord completions [--dynamic | --static] [--command-name <name>] <bash | zsh | fish | powershell> | --man-dir <dir>`
+### `ord completions [--dynamic | --static] [--command-name <name>] <bash | zsh | fish | powershell>`
 
-Generates a shell completion script for `bash`, `zsh`, `fish`, or `powershell` on standard output—or writes Unix manual pages (`*.1`) into `<dir>`—without opening or requiring a repository.
+Generates a shell completion script for `bash`, `zsh`, `fish`, or `powershell` on standard output without opening or requiring a repository.
 
 Flags and modes:
 
-- `--dynamic` (default): emits a dynamic completion registration script that queries `ord` at tab-completion time (mutually exclusive with `--static` and `--man-dir`).
-- `--static`: emits a static-only completion script without dynamic repository queries (mutually exclusive with `--dynamic` and `--man-dir`).
-- `--command-name <name>`: embeds `<name>` in generated completion scripts or man pages (defaults to the invoked binary name, e.g. `ord` or `ordinality`).
-- `--man-dir <dir>`: writes Unix manual pages (`*.1`) for the command and all visible subcommands into `<dir>` (mutually exclusive with `<shell>`, `--dynamic`, and `--static`).
+- `--dynamic` (default): emits a dynamic completion registration script that queries `ord` at tab-completion time (mutually exclusive with `--static`).
+- `--static`: emits a static-only completion script without dynamic repository queries (mutually exclusive with `--dynamic`).
+- `--command-name <name>`: embeds `<name>` in generated completion scripts (defaults to the invoked binary name, e.g. `ord` or `ordinality`).
 
 Shell examples:
 
