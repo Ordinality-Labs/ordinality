@@ -1,6 +1,6 @@
 //! Gitea and Forgejo forge adapter backed by the `tea` CLI (`ORD_TEA`).
 
-use std::process::{Command, Stdio};
+use std::path::Path;
 
 use pqvcs_kernel::json::JsonValue as Value;
 
@@ -28,28 +28,15 @@ pub(crate) struct TeaAdapter {
 
 impl TeaAdapter {
     fn run(&self, args: &[String]) -> Result<String, CliError> {
-        let exe = crate::env::var_os(TEA_ENV).unwrap_or_else(|| "tea".into());
-        let mut command = Command::new(exe);
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        crate::env::apply_to_command(&mut command);
-        let output = command.output().map_err(|error| {
-            CliError::Forge(format!(
-                "tea could not be started: {}",
-                crate::display::escape(error.to_string().as_bytes())
-            ))
-        })?;
-        if !output.status.success() {
-            return Err(crate::forge::format_forge_command_failure(
-                "tea",
-                output.status,
-                &output.stderr,
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        self.run_in_dir(args, None)
+    }
+
+    fn run_in_dir(&self, args: &[String], working_dir: Option<&Path>) -> Result<String, CliError> {
+        crate::forge::runner::run_forge_command_in_dir(
+            &crate::forge::runner::TEA_SPEC,
+            args,
+            working_dir,
+        )
     }
 }
 
@@ -116,11 +103,16 @@ impl ForgeAdapter for TeaAdapter {
         require_capability(self.kind, self.capabilities().diff, "pr diff").map(|()| String::new())
     }
 
-    fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError> {
+    fn checkout(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        working_dir: Option<&Path>,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(number)?;
         let args = build_checkout_args(target, number);
-        let _ = self.run(&args)?;
+        let _ = self.run_in_dir(&args, working_dir)?;
         Ok(())
     }
 

@@ -211,6 +211,9 @@ class MiniElement {
   }
 
   matches(selector) {
+    if (selector.includes(',')) {
+      return selector.split(',').some(s => this.matches(s));
+    }
     const parts = selector.trim().split(/\s+/);
     if (parts.length === 1) return this.matchesSimple(parts[0]);
     if (parts.length === 3 && parts[1] === '>') {

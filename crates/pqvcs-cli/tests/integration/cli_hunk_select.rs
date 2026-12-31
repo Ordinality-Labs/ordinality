@@ -181,6 +181,8 @@ fn split_patch_splits_revision_at_hunk_boundaries_and_replays_descendants() {
         revision: Some("@--".to_owned()),
         paths: Vec::new(),
         patch: true,
+        hunks: Vec::new(),
+        expected_tree: None,
         message: Some("part one".to_owned()),
         dry_run: false,
         force: false,
@@ -246,6 +248,8 @@ fn squash_patch_moves_only_selected_hunks_and_undo_restores() {
         into: None,
         paths: Vec::new(),
         patch: true,
+        hunks: Vec::new(),
+        expected_tree: None,
         message: (Some("destination + hunk 1".to_owned())).into(),
         dry_run: false,
         force: false,
@@ -448,6 +452,8 @@ fn crlf_manual_hunk_edit_succeeds_across_all_five_patch_commands() {
         let restore_args = RestoreArgs {
             from: None,
             patch: true,
+            hunks: Vec::new(),
+            expected_tree: None,
             force: false,
             dry_run: false,
             paths: vec![PathBuf::from("sample2.txt")],
@@ -480,6 +486,8 @@ fn crlf_manual_hunk_edit_succeeds_across_all_five_patch_commands() {
             force: false,
             dry_run: false,
             patch: true,
+            hunks: Vec::new(),
+            expected_tree: None,
             paths: vec![PathBuf::from("split.txt")],
         };
         let mut input = Cursor::new(b"e\nn\n".to_vec());
@@ -509,6 +517,8 @@ fn crlf_manual_hunk_edit_succeeds_across_all_five_patch_commands() {
             force: false,
             dry_run: false,
             patch: true,
+            hunks: Vec::new(),
+            expected_tree: None,
             paths: vec![PathBuf::from("split.txt")],
         };
         let mut input = Cursor::new(b"e\n".to_vec());
@@ -575,6 +585,8 @@ fn patch_selection_honors_colocated_git_core_editor_and_defers_missing_editor() 
         let restore_args = RestoreArgs {
             from: None,
             patch: true,
+            hunks: Vec::new(),
+            expected_tree: None,
             force: false,
             dry_run: false,
             paths: Vec::new(),

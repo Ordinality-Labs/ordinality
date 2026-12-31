@@ -3,39 +3,25 @@
 
 #[cfg(unix)]
 mod unix_pr_reviews_and_stack_tests {
+    use std::collections::BTreeMap;
     use std::ffi::OsStr;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use pqvcs_cli::term::strip_ansi;
+    use pqvcs_cli_test_support::forge::{arg_value, mock_forge_commands, ForgeCommandOutput};
     use pqvcs_cli_test_support::git::{
         colocated_with_bare_origin, colocated_with_remote, git_ok, run_ord_in_process,
-        run_ord_in_process_with_env,
+        run_ord_with_env_plain as run_ord_with_env,
     };
-    use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
+    use pqvcs_cli_test_support::{stderr, stdout, write_executable, OrdHarness, TestDir};
 
     use crate::unix_pty::run_ord_in_pty_with_env;
 
     fn run_ord(ord: &OrdHarness, args: &[&str]) -> std::process::Output {
         run_ord_in_process(ord, args)
-    }
-
-    fn run_ord_with_env(
-        ord: &OrdHarness,
-        args: &[&str],
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> std::process::Output {
-        let mut env = vec![("NO_COLOR", None), ("CLICOLOR_FORCE", None)];
-        env.extend_from_slice(extra_env);
-        run_ord_in_process_with_env(ord, &ord.work(), args, &env)
-    }
-
-    fn write_executable(dir: &TestDir, name: &str, script: &str) -> PathBuf {
-        let path = dir.path().join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
     }
 
     fn read_log(path: &Path) -> String {
@@ -46,145 +32,128 @@ mod unix_pr_reviews_and_stack_tests {
     fn cli_pr_comments_and_view_comments_work_for_github_and_gitlab() {
         // GitHub stand-in tests
         let gh_ord = colocated_with_remote("pr-comments-gh", "git@github.com:acme/widgets.git");
-        let gh_tools = TestDir::new_executable("pr-comments-gh-tools");
-        let gh_log = gh_tools.path().join("gh.log");
-        let gh = write_executable(
-            &gh_tools,
-            "fake-gh.sh",
-            &format!(
-                r#"#!/bin/sh
-set -eu
-printf '%s\n' "$*" >> "{log}"
-if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
-  case "$*" in
-    *reviewDecision*)
-      printf '%s\n' '{{"reviewDecision":"CHANGES_REQUESTED","reviews":[{{"author":{{"login":"alice"}},"state":"CHANGES_REQUESTED","body":"Add bounds check","submittedAt":"2026-12-20T10:00:00Z"}}],"comments":[{{"author":{{"login":"bob"}},"body":"Running tests","createdAt":"2026-12-20T09:00:00Z"}}]}}'
-      exit 0
-      ;;
-    *)
-      printf '42\tAdd parser\tOPEN\tdev\tmain\tfeat/parser\tabcd1234\thttps://github.com/acme/widgets/pull/42\tPR body\tfalse\n'
-      exit 0
-      ;;
-  esac
-fi
-if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
-  printf '%s\n' '{{"data":{{"repository":{{"pullRequest":{{"reviewThreads":{{"nodes":[{{"isResolved":true,"path":"src/done.rs","line":5,"comments":{{"nodes":[{{"author":{{"login":"alice"}},"body":"Resolved nit","createdAt":"2026-12-20T10:01:00Z"}}]}}}},{{"isResolved":false,"path":"src/lib.rs","line":42,"comments":{{"nodes":[{{"author":{{"login":"alice"}},"body":"Handle empty slice","createdAt":"2026-12-20T10:02:00Z"}}]}}}}]}}}}}}}}}}'
-  exit 0
-fi
-echo "unexpected gh args: $*" >&2
-exit 1
-"#,
-                log = gh_log.display()
-            ),
-        );
+        let gh_calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        {
+            let calls_hook = Arc::clone(&gh_calls);
+            let _forge = mock_forge_commands(move |tool, args| {
+                assert_eq!(tool, "gh");
+                let joined = args.join(" ");
+                calls_hook.lock().unwrap().push(joined.clone());
+                match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+                    (Some("pr"), Some("view")) if joined.contains("reviewDecision") => {
+                        ForgeCommandOutput::ok(
+                            r#"{"reviewDecision":"CHANGES_REQUESTED","reviews":[{"author":{"login":"alice"},"state":"CHANGES_REQUESTED","body":"Add bounds check","submittedAt":"2026-12-20T10:00:00Z"}],"comments":[{"author":{"login":"bob"},"body":"Running tests","createdAt":"2026-12-20T09:00:00Z"}]}"#,
+                        )
+                    }
+                    (Some("pr"), Some("view")) => ForgeCommandOutput::ok(
+                        "42\tAdd parser\tOPEN\tdev\tmain\tfeat/parser\tabcd1234\thttps://github.com/acme/widgets/pull/42\tPR body\tfalse\n",
+                    ),
+                    (Some("api"), Some("graphql")) => ForgeCommandOutput::ok(
+                        r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":true,"path":"src/done.rs","line":5,"comments":{"nodes":[{"author":{"login":"alice"},"body":"Resolved nit","createdAt":"2026-12-20T10:01:00Z"}]}},{"isResolved":false,"path":"src/lib.rs","line":42,"comments":{"nodes":[{"author":{"login":"alice"},"body":"Handle empty slice","createdAt":"2026-12-20T10:02:00Z"}]}}]}}}}}"#,
+                    ),
+                    _ => ForgeCommandOutput::err(1, format!("unexpected gh args: {joined}")),
+                }
+            });
 
-        // 1. Backward-compatible `ord pr view 42 --no-diff --json` must not query reviews.
-        let view_plain = run_ord_with_env(
-            &gh_ord,
-            &["pr", "view", "42", "--no-diff", "--json"],
-            &[("ORD_GH", Some(gh.as_os_str()))],
-        );
-        assert!(view_plain.status.success(), "{view_plain:?}");
-        let plain_json = stdout(&view_plain);
-        assert!(!plain_json.contains("review_decision"), "{plain_json}");
-        assert!(!read_log(&gh_log).contains("api graphql"));
+            // 1. Backward-compatible `ord pr view 42 --no-diff --json` must not query reviews.
+            let view_plain =
+                run_ord_with_env(&gh_ord, &["pr", "view", "42", "--no-diff", "--json"], &[]);
+            assert!(view_plain.status.success(), "{view_plain:?}");
+            let plain_json = stdout(&view_plain);
+            assert!(!plain_json.contains("review_decision"), "{plain_json}");
+            assert!(!gh_calls.lock().unwrap().join("\n").contains("api graphql"));
 
-        // 2. `ord pr comments 42` human output
-        let comments_human = run_ord_with_env(
-            &gh_ord,
-            &["pr", "comments", "42"],
-            &[("ORD_GH", Some(gh.as_os_str()))],
-        );
-        assert!(comments_human.status.success(), "{comments_human:?}");
-        let human_text = stdout(&comments_human);
-        assert!(
-            human_text.contains("Review decision: CHANGES_REQUESTED"),
-            "{human_text}"
-        );
-        assert!(
-            human_text.contains("src/done.rs:5 [resolved]"),
-            "{human_text}"
-        );
-        assert!(
-            human_text.contains("src/lib.rs:42 [unresolved]"),
-            "{human_text}"
-        );
+            // 2. `ord pr comments 42` human output
+            let comments_human = run_ord_with_env(&gh_ord, &["pr", "comments", "42"], &[]);
+            assert!(comments_human.status.success(), "{comments_human:?}");
+            let human_text = stdout(&comments_human);
+            assert!(
+                human_text.contains("Review decision: CHANGES_REQUESTED"),
+                "{human_text}"
+            );
+            assert!(
+                human_text.contains("src/done.rs:5 [resolved]"),
+                "{human_text}"
+            );
+            assert!(
+                human_text.contains("src/lib.rs:42 [unresolved]"),
+                "{human_text}"
+            );
 
-        // 3. `ord pr comments 42 --unresolved --json`
-        let comments_json_out = run_ord_with_env(
-            &gh_ord,
-            &["pr", "comments", "42", "--unresolved", "--json"],
-            &[("ORD_GH", Some(gh.as_os_str()))],
-        );
-        assert!(comments_json_out.status.success(), "{comments_json_out:?}");
-        let comments_json = stdout(&comments_json_out);
-        assert!(
-            comments_json.contains("\"command\":\"pr comments\""),
-            "{comments_json}"
-        );
-        assert!(
-            comments_json.contains("\"unresolved_only\":true"),
-            "{comments_json}"
-        );
-        assert!(comments_json.contains("src/lib.rs"), "{comments_json}");
-        assert!(!comments_json.contains("src/done.rs"), "{comments_json}");
+            // 3. `ord pr comments 42 --unresolved --json`
+            let comments_json_out = run_ord_with_env(
+                &gh_ord,
+                &["pr", "comments", "42", "--unresolved", "--json"],
+                &[],
+            );
+            assert!(comments_json_out.status.success(), "{comments_json_out:?}");
+            let comments_json = stdout(&comments_json_out);
+            assert!(
+                comments_json.contains("\"command\":\"pr comments\""),
+                "{comments_json}"
+            );
+            assert!(
+                comments_json.contains("\"unresolved_only\":true"),
+                "{comments_json}"
+            );
+            assert!(comments_json.contains("src/lib.rs"), "{comments_json}");
+            assert!(!comments_json.contains("src/done.rs"), "{comments_json}");
 
-        // 4. `ord pr view 42 --no-diff --comments --unresolved --json`
-        let view_comments = run_ord_with_env(
-            &gh_ord,
-            &[
-                "pr",
-                "view",
-                "42",
-                "--no-diff",
-                "--comments",
-                "--unresolved",
-                "--json",
-            ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
-        );
-        assert!(view_comments.status.success(), "{view_comments:?}");
-        let vc_json = stdout(&view_comments);
-        assert!(
-            vc_json.contains("\"review_decision\":\"CHANGES_REQUESTED\""),
-            "{vc_json}"
-        );
-        assert!(vc_json.contains("Handle empty slice"), "{vc_json}");
-        assert!(!vc_json.contains("Resolved nit"), "{vc_json}");
+            // 4. `ord pr view 42 --no-diff --comments --unresolved --json`
+            let view_comments = run_ord_with_env(
+                &gh_ord,
+                &[
+                    "pr",
+                    "view",
+                    "42",
+                    "--no-diff",
+                    "--comments",
+                    "--unresolved",
+                    "--json",
+                ],
+                &[],
+            );
+            assert!(view_comments.status.success(), "{view_comments:?}");
+            let vc_json = stdout(&view_comments);
+            assert!(
+                vc_json.contains("\"review_decision\":\"CHANGES_REQUESTED\""),
+                "{vc_json}"
+            );
+            assert!(vc_json.contains("Handle empty slice"), "{vc_json}");
+            assert!(!vc_json.contains("Resolved nit"), "{vc_json}");
+        }
 
         // GitLab stand-in tests
         let gl_ord = colocated_with_remote("pr-comments-gl", "git@gitlab.com:team/sub/app.git");
-        let gl_tools = TestDir::new_executable("pr-comments-gl-tools");
-        let glab = write_executable(
-            &gl_tools,
-            "fake-glab.sh",
-            r#"#!/bin/sh
-set -eu
-if [ "$1" = "mr" ] && [ "$2" = "view" ]; then
-  printf '%s\n' '{"iid":19,"title":"GitLab MR","state":"opened","author":{"username":"dev"},"target_branch":"main","source_branch":"feat/gl","sha":"1234abcd","web_url":"https://gitlab.com/team/sub/app/-/merge_requests/19","description":"MR desc","draft":false}'
-  exit 0
-fi
-if [ "$1" = "api" ]; then
-  case "$2" in
-    */approvals)
-      printf '%s\n' '{"approved":true,"approvals_left":0,"approved_by":[{"user":{"username":"carol"}}]}'
-      exit 0
-      ;;
-    */discussions)
-      printf '%s\n' '[{"id":"d1","notes":[{"system":true,"author":{"username":"gitlab"},"body":"approved"},{"system":false,"author":{"username":"dave"},"body":"Looks great","created_at":"2026-12-20T08:00:00Z"}]},{"id":"d2","notes":[{"system":false,"author":{"username":"carol"},"body":"Unresolved note","created_at":"2026-12-20T08:05:00Z","resolvable":true,"resolved":false,"position":{"new_path":"src/gl.rs","new_line":14}}]},{"id":"d3","notes":[{"system":false,"author":{"username":"carol"},"body":"Done note","created_at":"2026-12-20T08:06:00Z","resolvable":true,"resolved":true,"position":{"new_path":"src/old.rs","new_line":3}}]}]'
-      exit 0
-      ;;
-  esac
-fi
-echo "unexpected glab args: $*" >&2
-exit 1
-"#,
-        );
+        let _forge = mock_forge_commands(|tool, args| {
+            assert_eq!(tool, "glab");
+            match (
+                args.first().map(String::as_str),
+                args.get(1).map(String::as_str),
+            ) {
+                (Some("mr"), Some("view")) => ForgeCommandOutput::ok(
+                    r#"{"iid":19,"title":"GitLab MR","state":"opened","author":{"username":"dev"},"target_branch":"main","source_branch":"feat/gl","sha":"1234abcd","web_url":"https://gitlab.com/team/sub/app/-/merge_requests/19","description":"MR desc","draft":false}"#,
+                ),
+                (Some("api"), Some(endpoint)) if endpoint.ends_with("/approvals") => {
+                    ForgeCommandOutput::ok(
+                        r#"{"approved":true,"approvals_left":0,"approved_by":[{"user":{"username":"carol"}}]}"#,
+                    )
+                }
+                (Some("api"), Some(endpoint)) if endpoint.ends_with("/discussions") => {
+                    ForgeCommandOutput::ok(
+                        r#"[{"id":"d1","notes":[{"system":true,"author":{"username":"gitlab"},"body":"approved"},{"system":false,"author":{"username":"dave"},"body":"Looks great","created_at":"2026-12-20T08:00:00Z"}]},{"id":"d2","notes":[{"system":false,"author":{"username":"carol"},"body":"Unresolved note","created_at":"2026-12-20T08:05:00Z","resolvable":true,"resolved":false,"position":{"new_path":"src/gl.rs","new_line":14}}]},{"id":"d3","notes":[{"system":false,"author":{"username":"carol"},"body":"Done note","created_at":"2026-12-20T08:06:00Z","resolvable":true,"resolved":true,"position":{"new_path":"src/old.rs","new_line":3}}]}]"#,
+                    )
+                }
+                _ => {
+                    ForgeCommandOutput::err(1, format!("unexpected glab args: {}", args.join(" ")))
+                }
+            }
+        });
 
         let gl_comments = run_ord_with_env(
             &gl_ord,
             &["pr", "comments", "19", "--unresolved", "--json"],
-            &[("ORD_GLAB", Some(glab.as_os_str()))],
+            &[],
         );
         assert!(gl_comments.status.success(), "{gl_comments:?}");
         let gl_json = stdout(&gl_comments);
@@ -200,7 +169,7 @@ exit 1
         let gl_view = run_ord_with_env(
             &gl_ord,
             &["pr", "view", "19", "--no-diff", "--comments"],
-            &[("ORD_GLAB", Some(glab.as_os_str()))],
+            &[],
         );
         assert!(gl_view.status.success(), "{gl_view:?}");
         let gl_view_text = stdout(&gl_view);
@@ -248,64 +217,40 @@ exit 1
         // Simulate upstream merge of feat/one into origin/main.
         git_ok(&ord, &["push", "origin", "feat/one:main"]);
 
-        let tools = TestDir::new_executable("pr-sync-refresh-tools");
-        let log_file = tools.path().join("gh.log");
-        let edit_dir = tools.path().join("edits");
-        fs::create_dir_all(&edit_dir).unwrap();
-        let gh = write_executable(
-            &tools,
-            "fake-gh.sh",
-            &format!(
-                r#"#!/bin/sh
-set -eu
-printf '%s\n' "$*" >> "{log}"
-if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
-  head_arg=""
-  while [ "$#" -gt 0 ]; do
-    if [ "$1" = "--head" ]; then
-      head_arg="$2"
-      shift 2
-      continue
-    fi
-    shift
-  done
-  if [ "$head_arg" = "feat/one" ]; then
-    printf '10\tLayer one\tMERGED\talice\tmain\tfeat/one\taaaa\thttps://github.com/acme/widgets/pull/10\tOne\n'
-  elif [ "$head_arg" = "feat/two" ]; then
-    printf '11\tLayer two\tOPEN\talice\tfeat/one\tfeat/two\tbbbb\thttps://github.com/acme/widgets/pull/11\tTwo\\n\\n<!-- ord-stack:begin -->\\n### Stack\\n1. [#10](https://github.com/acme/widgets/pull/10) `feat/one` <- `main`\\n2. **[#11](https://github.com/acme/widgets/pull/11) `feat/two`** <- `feat/one` (this PR)\\n<!-- ord-stack:end -->\\n\\n<!-- ord-proof:begin -->\\n---\\nOrdinality Proof Receipt (.ocp)\\nProof Digest: sha384:stale\\n<!-- ord-proof:end -->\n'
-  elif [ "$head_arg" = "feat/three" ]; then
-    printf '12\tLayer three\tOPEN\talice\tfeat/two\tfeat/three\tcccc\thttps://github.com/acme/widgets/pull/12\tThree\\n\\n<!-- ord-stack:begin -->\\n### Stack\\n1. [#10](https://github.com/acme/widgets/pull/10) `feat/one` <- `main`\\n2. [#11](https://github.com/acme/widgets/pull/11) `feat/two` <- `feat/one`\\n3. **[#12](https://github.com/acme/widgets/pull/12) `feat/three`** <- `feat/two` (this PR)\\n<!-- ord-stack:end -->\n'
-  fi
-  exit 0
-fi
-if [ "$1" = "pr" ] && [ "$2" = "edit" ]; then
-  pr_num="$3"
-  shift 3
-  base_val=""
-  body_val=""
-  while [ "$#" -gt 0 ]; do
-    if [ "$1" = "--base" ]; then
-      base_val="$2"
-      shift 2
-      continue
-    fi
-    if [ "$1" = "--body" ]; then
-      body_val="$2"
-      shift 2
-      continue
-    fi
-    shift
-  done
-  printf 'BASE=%s\n%s' "$base_val" "$body_val" > "{edits}/pr_${{pr_num}}.txt"
-  exit 0
-fi
-echo "unexpected gh args: $*" >&2
-exit 1
-"#,
-                log = log_file.display(),
-                edits = edit_dir.display()
-            ),
-        );
+        let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let edits: Arc<Mutex<BTreeMap<String, String>>> = Arc::new(Mutex::new(BTreeMap::new()));
+        let calls_hook = Arc::clone(&calls);
+        let edits_hook = Arc::clone(&edits);
+        let _forge = mock_forge_commands(move |tool, args| {
+            assert_eq!(tool, "gh");
+            let joined = args.join(" ");
+            calls_hook.lock().unwrap().push(joined.clone());
+            match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+                (Some("pr"), Some("list")) => match arg_value(args, "--head") {
+                    Some("feat/one") => ForgeCommandOutput::ok(
+                        "10\tLayer one\tMERGED\talice\tmain\tfeat/one\taaaa\thttps://github.com/acme/widgets/pull/10\tOne\n",
+                    ),
+                    Some("feat/two") => ForgeCommandOutput::ok(
+                        "11\tLayer two\tOPEN\talice\tfeat/one\tfeat/two\tbbbb\thttps://github.com/acme/widgets/pull/11\tTwo\\n\\n<!-- ord-stack:begin -->\\n### Stack\\n1. [#10](https://github.com/acme/widgets/pull/10) `feat/one` <- `main`\\n2. **[#11](https://github.com/acme/widgets/pull/11) `feat/two`** <- `feat/one` (this PR)\\n<!-- ord-stack:end -->\\n\\n<!-- ord-proof:begin -->\\n---\\nOrdinality Proof Receipt (.ocp)\\nProof Digest: sha384:stale\\n<!-- ord-proof:end -->\n",
+                    ),
+                    Some("feat/three") => ForgeCommandOutput::ok(
+                        "12\tLayer three\tOPEN\talice\tfeat/two\tfeat/three\tcccc\thttps://github.com/acme/widgets/pull/12\tThree\\n\\n<!-- ord-stack:begin -->\\n### Stack\\n1. [#10](https://github.com/acme/widgets/pull/10) `feat/one` <- `main`\\n2. [#11](https://github.com/acme/widgets/pull/11) `feat/two` <- `feat/one`\\n3. **[#12](https://github.com/acme/widgets/pull/12) `feat/three`** <- `feat/two` (this PR)\\n<!-- ord-stack:end -->\n",
+                    ),
+                    _ => ForgeCommandOutput::ok(""),
+                },
+                (Some("pr"), Some("edit")) => {
+                    let pr_num = args.get(2).map(String::as_str).unwrap_or_default().to_owned();
+                    let base_val = arg_value(args, "--base").unwrap_or_default();
+                    let body_val = arg_value(args, "--body").unwrap_or_default();
+                    edits_hook
+                        .lock()
+                        .unwrap()
+                        .insert(pr_num, format!("BASE={base_val}\n{body_val}"));
+                    ForgeCommandOutput::ok("")
+                }
+                _ => ForgeCommandOutput::err(1, format!("unexpected gh args: {joined}")),
+            }
+        });
 
         let out = run_ord_with_env(
             &ord,
@@ -318,7 +263,7 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(
             out.status.success(),
@@ -342,7 +287,7 @@ exit 1
         );
 
         // PR #11 must have been edited ONCE (combining `--base main` and `--body`).
-        let log = read_log(&log_file);
+        let log = calls.lock().unwrap().join("\n");
         assert_eq!(
             log.lines().filter(|l| l.starts_with("pr edit 11 ")).count(),
             1,
@@ -354,7 +299,8 @@ exit 1
             "expected a single description refresh edit call for PR #12:\n{log}"
         );
 
-        let pr11 = fs::read_to_string(edit_dir.join("pr_11.txt")).unwrap();
+        let edits_map = edits.lock().unwrap();
+        let pr11 = edits_map.get("11").unwrap();
         assert!(pr11.starts_with("BASE=main\n"), "{pr11}");
         assert!(
             !pr11.contains("feat/one"),
@@ -368,7 +314,7 @@ exit 1
         );
         assert!(pr11.contains("Status: verified offline"), "{pr11}");
 
-        let pr12 = fs::read_to_string(edit_dir.join("pr_12.txt")).unwrap();
+        let pr12 = edits_map.get("12").unwrap();
         assert!(
             pr12.starts_with("BASE=\n"),
             "PR #12 base did not change:\n{pr12}"
@@ -392,75 +338,66 @@ exit 1
         fs::write(ord.work().join("two.txt"), "2\n").unwrap();
         assert!(run_ord(&ord, &["save", "-m", "Two"]).status.success());
 
-        let tools = TestDir::new_executable("pr-status-stack-tools");
-        let gh = write_executable(
-            &tools,
-            "fake-gh.sh",
-            r#"#!/bin/sh
-set -eu
-if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
-  case "$*" in
-    *"--head feat/one"*)
-      printf '10\tOne\tOPEN\talice\tmain\tfeat/one\taaaa\thttps://github.com/acme/widgets/pull/10\t\n'
-      ;;
-    *"--head feat/two"*)
-      printf '11\tTwo\tOPEN\talice\tfeat/one\tfeat/two\tbbbb\thttps://github.com/acme/widgets/pull/11\t\n'
-      ;;
-  esac
-  exit 0
-fi
-if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
-  num="$3"
-  case "$*" in
-    *reviewDecision*)
-      if [ "$num" = "10" ]; then
-        printf '%s\n' '{"reviewDecision":"APPROVED","reviews":[],"comments":[]}'
-      else
-        printf '%s\n' '{"reviewDecision":"CHANGES_REQUESTED","reviews":[],"comments":[]}'
-      fi
-      ;;
-    *)
-      if [ "$num" = "10" ]; then
-        printf '10\tOne\tOPEN\talice\tmain\tfeat/one\taaaa\thttps://github.com/acme/widgets/pull/10\tBody 1\tfalse\n'
-      else
-        printf '11\tTwo\tOPEN\talice\tfeat/one\tfeat/two\tbbbb\thttps://github.com/acme/widgets/pull/11\tBody 2\tfalse\n'
-      fi
-      ;;
-  esac
-  exit 0
-fi
-if [ "$1" = "pr" ] && [ "$2" = "checks" ]; then
-  if [ "$3" = "10" ]; then
-    printf '%s\n' '[{"name":"ci/test","state":"SUCCESS","bucket":"pass","link":""}]'
-  else
-    printf '%s\n' '[{"name":"ci/test","state":"FAILURE","bucket":"fail","link":""},{"name":"ci/lint","state":"PENDING","bucket":"pending","link":""}]'
-  fi
-  exit 0
-fi
-if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
-  printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}'
-  exit 0
-fi
-echo "unexpected gh args: $*" >&2
-exit 1
-"#,
-        );
+        let _forge = mock_forge_commands(|tool, args| {
+            assert_eq!(tool, "gh");
+            let joined = args.join(" ");
+            match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+                (Some("pr"), Some("list")) => match arg_value(args, "--head") {
+                    Some("feat/one") => ForgeCommandOutput::ok(
+                        "10\tOne\tOPEN\talice\tmain\tfeat/one\taaaa\thttps://github.com/acme/widgets/pull/10\t\n",
+                    ),
+                    Some("feat/two") => ForgeCommandOutput::ok(
+                        "11\tTwo\tOPEN\talice\tfeat/one\tfeat/two\tbbbb\thttps://github.com/acme/widgets/pull/11\t\n",
+                    ),
+                    _ => ForgeCommandOutput::ok(""),
+                },
+                (Some("pr"), Some("view")) => {
+                    let num = args.get(2).map(String::as_str).unwrap_or_default();
+                    if joined.contains("reviewDecision") {
+                        if num == "10" {
+                            ForgeCommandOutput::ok(
+                                r#"{"reviewDecision":"APPROVED","reviews":[],"comments":[]}"#,
+                            )
+                        } else {
+                            ForgeCommandOutput::ok(
+                                r#"{"reviewDecision":"CHANGES_REQUESTED","reviews":[],"comments":[]}"#,
+                            )
+                        }
+                    } else if num == "10" {
+                        ForgeCommandOutput::ok(
+                            "10\tOne\tOPEN\talice\tmain\tfeat/one\taaaa\thttps://github.com/acme/widgets/pull/10\tBody 1\tfalse\n",
+                        )
+                    } else {
+                        ForgeCommandOutput::ok(
+                            "11\tTwo\tOPEN\talice\tfeat/one\tfeat/two\tbbbb\thttps://github.com/acme/widgets/pull/11\tBody 2\tfalse\n",
+                        )
+                    }
+                }
+                (Some("pr"), Some("checks")) => {
+                    if args.get(2).map(String::as_str) == Some("10") {
+                        ForgeCommandOutput::ok(
+                            r#"[{"name":"ci/test","state":"SUCCESS","bucket":"pass","link":""}]"#,
+                        )
+                    } else {
+                        ForgeCommandOutput::ok(
+                            r#"[{"name":"ci/test","state":"FAILURE","bucket":"fail","link":""},{"name":"ci/lint","state":"PENDING","bucket":"pending","link":""}]"#,
+                        )
+                    }
+                }
+                (Some("api"), Some("graphql")) => ForgeCommandOutput::ok(
+                    r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}"#,
+                ),
+                _ => ForgeCommandOutput::err(1, format!("unexpected gh args: {joined}")),
+            }
+        });
 
-        let human = run_ord_with_env(
-            &ord,
-            &["pr", "status", "--stack"],
-            &[("ORD_GH", Some(gh.as_os_str()))],
-        );
+        let human = run_ord_with_env(&ord, &["pr", "status", "--stack"], &[]);
         assert!(human.status.success(), "{human:?}");
         let human_text = stdout(&human);
         assert!(human_text.contains("1. feat/one -> main | PR #10 [OPEN] One | checks: pass (pass=1 fail=0 pending=0) | review: APPROVED"), "{human_text}");
         assert!(human_text.contains("*2. feat/two -> feat/one | PR #11 [OPEN] Two | checks: fail (pass=0 fail=1 pending=1) | review: CHANGES_REQUESTED"), "{human_text}");
 
-        let json_out = run_ord_with_env(
-            &ord,
-            &["pr", "status", "--stack", "--json"],
-            &[("ORD_GH", Some(gh.as_os_str()))],
-        );
+        let json_out = run_ord_with_env(&ord, &["pr", "status", "--stack", "--json"], &[]);
         assert!(json_out.status.success(), "{json_out:?}");
         let json_text = stdout(&json_out);
         assert!(json_text.contains("\"stack\":true"), "{json_text}");
@@ -489,120 +426,99 @@ exit 1
         fs::write(ord.work().join("three.txt"), "3\n").unwrap();
         assert!(run_ord(&ord, &["save", "-m", "Three"]).status.success());
 
-        let tools = TestDir::new_executable("pr-merge-stack-tools");
-        let log_file = tools.path().join("gh.log");
-        let mode_file = tools.path().join("mode.txt");
-        fs::write(&mode_file, "blocked").unwrap();
-        let edit_dir = tools.path().join("edits");
-        fs::create_dir_all(&edit_dir).unwrap();
-
-        let gh = write_executable(
-            &tools,
-            "fake-gh.sh",
-            &format!(
-                r#"#!/bin/sh
-set -eu
-printf '%s\n' "$*" >> "{log}"
-mode="$(cat "{mode}")"
-if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
-  case "$*" in
-    *"--head feat/one"*)
-      printf '10\tOne\tOPEN\talice\tmain\tfeat/one\taaaa\thttps://github.com/acme/widgets/pull/10\t\n'
-      ;;
-    *"--head feat/two"*)
-      printf '11\tTwo\tOPEN\talice\tfeat/one\tfeat/two\tbbbb\thttps://github.com/acme/widgets/pull/11\t\n'
-      ;;
-    *"--head feat/three"*)
-      printf '12\tThree\tOPEN\talice\tfeat/two\tfeat/three\tcccc\thttps://github.com/acme/widgets/pull/12\t\n'
-      ;;
-  esac
-  exit 0
-fi
-if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
-  num="$3"
-  case "$*" in
-    *reviewDecision*)
-      if [ "$mode" = "blocked" ] && [ "$num" = "11" ]; then
-        printf '%s\n' '{{"reviewDecision":"REVIEW_REQUIRED","reviews":[],"comments":[]}}'
-      else
-        printf '%s\n' '{{"reviewDecision":"APPROVED","reviews":[],"comments":[]}}'
-      fi
-      ;;
-    *)
-      if [ "$num" = "10" ]; then
-        printf '10\tOne\tOPEN\talice\tmain\tfeat/one\taaaa\thttps://github.com/acme/widgets/pull/10\tBody 1\tfalse\n'
-      elif [ "$num" = "11" ]; then
-        draft="false"
-        if [ "$mode" = "blocked" ]; then draft="true"; fi
-        printf '11\tTwo\tOPEN\talice\tfeat/one\tfeat/two\tbbbb\thttps://github.com/acme/widgets/pull/11\tBody 2\t%s\n' "$draft"
-      else
-        printf '12\tThree\tOPEN\talice\tfeat/two\tfeat/three\tcccc\thttps://github.com/acme/widgets/pull/12\tBody 3\\n\\n<!-- ord-stack:begin -->\\n### Stack\\n1. [#10](https://github.com/acme/widgets/pull/10) `feat/one` <- `main`\\n2. [#11](https://github.com/acme/widgets/pull/11) `feat/two` <- `feat/one`\\n3. **[#12](https://github.com/acme/widgets/pull/12) `feat/three`** <- `feat/two` (this PR)\\n<!-- ord-stack:end -->\tfalse\n'
-      fi
-      ;;
-  esac
-  exit 0
-fi
-if [ "$1" = "pr" ] && [ "$2" = "checks" ]; then
-  if [ "$mode" = "blocked" ] && [ "$3" = "11" ]; then
-    printf '%s\n' '[{{"name":"ci/test","state":"FAILURE","bucket":"fail","link":""}}]'
-  else
-    printf '%s\n' '[{{"name":"ci/test","state":"SUCCESS","bucket":"pass","link":""}}]'
-  fi
-  exit 0
-fi
-if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
-  printf '%s\n' '{{"data":{{"repository":{{"pullRequest":{{"reviewThreads":{{"nodes":[]}}}}}}}}}}'
-  exit 0
-fi
-if [ "$1" = "pr" ] && [ "$2" = "merge" ]; then
-  exit 0
-fi
-if [ "$1" = "pr" ] && [ "$2" = "edit" ]; then
-  pr_num="$3"
-  shift 3
-  base_val=""
-  body_val=""
-  while [ "$#" -gt 0 ]; do
-    if [ "$1" = "--base" ]; then
-      base_val="$2"
-      shift 2
-      continue
-    fi
-    if [ "$1" = "--body" ]; then
-      body_val="$2"
-      shift 2
-      continue
-    fi
-    shift
-  done
-  printf 'BASE=%s\n%s' "$base_val" "$body_val" > "{edits}/pr_${{pr_num}}.txt"
-  exit 0
-fi
-echo "unexpected gh args: $*" >&2
-exit 1
-"#,
-                log = log_file.display(),
-                mode = mode_file.display(),
-                edits = edit_dir.display()
-            ),
-        );
+        let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let blocked_mode = Arc::new(AtomicBool::new(true));
+        let edits: Arc<Mutex<BTreeMap<String, String>>> = Arc::new(Mutex::new(BTreeMap::new()));
+        let calls_hook = Arc::clone(&calls);
+        let blocked_hook = Arc::clone(&blocked_mode);
+        let edits_hook = Arc::clone(&edits);
+        let _forge = mock_forge_commands(move |tool, args| {
+            assert_eq!(tool, "gh");
+            let joined = args.join(" ");
+            calls_hook.lock().unwrap().push(joined.clone());
+            let is_blocked = blocked_hook.load(Ordering::SeqCst);
+            match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+                (Some("pr"), Some("list")) => match arg_value(args, "--head") {
+                    Some("feat/one") => ForgeCommandOutput::ok(
+                        "10\tOne\tOPEN\talice\tmain\tfeat/one\taaaa\thttps://github.com/acme/widgets/pull/10\t\n",
+                    ),
+                    Some("feat/two") => ForgeCommandOutput::ok(
+                        "11\tTwo\tOPEN\talice\tfeat/one\tfeat/two\tbbbb\thttps://github.com/acme/widgets/pull/11\t\n",
+                    ),
+                    Some("feat/three") => ForgeCommandOutput::ok(
+                        "12\tThree\tOPEN\talice\tfeat/two\tfeat/three\tcccc\thttps://github.com/acme/widgets/pull/12\t\n",
+                    ),
+                    _ => ForgeCommandOutput::ok(""),
+                },
+                (Some("pr"), Some("view")) => {
+                    let num = args.get(2).map(String::as_str).unwrap_or_default();
+                    if joined.contains("reviewDecision") {
+                        if is_blocked && num == "11" {
+                            ForgeCommandOutput::ok(
+                                r#"{"reviewDecision":"REVIEW_REQUIRED","reviews":[],"comments":[]}"#,
+                            )
+                        } else {
+                            ForgeCommandOutput::ok(
+                                r#"{"reviewDecision":"APPROVED","reviews":[],"comments":[]}"#,
+                            )
+                        }
+                    } else if num == "10" {
+                        ForgeCommandOutput::ok(
+                            "10\tOne\tOPEN\talice\tmain\tfeat/one\taaaa\thttps://github.com/acme/widgets/pull/10\tBody 1\tfalse\n",
+                        )
+                    } else if num == "11" {
+                        let draft = if is_blocked { "true" } else { "false" };
+                        ForgeCommandOutput::ok(format!(
+                            "11\tTwo\tOPEN\talice\tfeat/one\tfeat/two\tbbbb\thttps://github.com/acme/widgets/pull/11\tBody 2\t{draft}\n"
+                        ))
+                    } else {
+                        ForgeCommandOutput::ok(
+                            "12\tThree\tOPEN\talice\tfeat/two\tfeat/three\tcccc\thttps://github.com/acme/widgets/pull/12\tBody 3\\n\\n<!-- ord-stack:begin -->\\n### Stack\\n1. [#10](https://github.com/acme/widgets/pull/10) `feat/one` <- `main`\\n2. [#11](https://github.com/acme/widgets/pull/11) `feat/two` <- `feat/one`\\n3. **[#12](https://github.com/acme/widgets/pull/12) `feat/three`** <- `feat/two` (this PR)\\n<!-- ord-stack:end -->\tfalse\n",
+                        )
+                    }
+                }
+                (Some("pr"), Some("checks")) => {
+                    if is_blocked && args.get(2).map(String::as_str) == Some("11") {
+                        ForgeCommandOutput::ok(
+                            r#"[{"name":"ci/test","state":"FAILURE","bucket":"fail","link":""}]"#,
+                        )
+                    } else {
+                        ForgeCommandOutput::ok(
+                            r#"[{"name":"ci/test","state":"SUCCESS","bucket":"pass","link":""}]"#,
+                        )
+                    }
+                }
+                (Some("api"), Some("graphql")) => ForgeCommandOutput::ok(
+                    r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}"#,
+                ),
+                (Some("pr"), Some("merge")) => ForgeCommandOutput::ok(""),
+                (Some("pr"), Some("edit")) => {
+                    let pr_num = args.get(2).map(String::as_str).unwrap_or_default().to_owned();
+                    let base_val = arg_value(args, "--base").unwrap_or_default();
+                    let body_val = arg_value(args, "--body").unwrap_or_default();
+                    edits_hook
+                        .lock()
+                        .unwrap()
+                        .insert(pr_num, format!("BASE={base_val}\n{body_val}"));
+                    ForgeCommandOutput::ok("")
+                }
+                _ => ForgeCommandOutput::err(1, format!("unexpected gh args: {joined}")),
+            }
+        });
 
         // 1. Preflight failure must refuse before executing ANY merge.
-        let blocked = run_ord_with_env(
-            &ord,
-            &["pr", "merge", "--stack", "--upto", "feat/two"],
-            &[("ORD_GH", Some(gh.as_os_str()))],
-        );
+        let blocked =
+            run_ord_with_env(&ord, &["pr", "merge", "--stack", "--upto", "feat/two"], &[]);
         assert!(!blocked.status.success());
         let err = String::from_utf8_lossy(&blocked.stderr);
         assert!(err.contains("stack merge preflight failed"), "{err}");
         assert!(err.contains("marked as draft"), "{err}");
         assert!(err.contains("failing CI checks"), "{err}");
-        assert!(!read_log(&log_file).contains("pr merge"));
+        assert!(!calls.lock().unwrap().join("\n").contains("pr merge"));
 
         // Switch stand-in to ready mode and reset log.
-        fs::write(&mode_file, "ready").unwrap();
-        fs::write(&log_file, "").unwrap();
+        blocked_mode.store(false, Ordering::SeqCst);
+        calls.lock().unwrap().clear();
 
         // 2. `--dry-run` plans all ordered merge, retarget, and refresh commands without executing them.
         let dry_run = run_ord_with_env(
@@ -618,7 +534,7 @@ exit 1
                 "--dry-run",
                 "--json",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(dry_run.status.success(), "{dry_run:?}");
         let dry_json = stdout(&dry_run);
@@ -639,11 +555,12 @@ exit 1
             dry_json.contains("\"action\":\"retarget-and-refresh\",\"number\":12"),
             "{dry_json}"
         );
-        assert!(!read_log(&log_file).contains("pr merge"));
-        assert!(!read_log(&log_file).contains("pr edit"));
+        let dry_log = calls.lock().unwrap().join("\n");
+        assert!(!dry_log.contains("pr merge"));
+        assert!(!dry_log.contains("pr edit"));
 
         // 3. Live execution merges bottom-to-top, retargets child to trunk, and refreshes surviving #12.
-        fs::write(&log_file, "").unwrap();
+        calls.lock().unwrap().clear();
         let live = run_ord_with_env(
             &ord,
             &[
@@ -656,7 +573,7 @@ exit 1
                 "--delete-branch",
                 "--json",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(
             live.status.success(),
@@ -668,7 +585,7 @@ exit 1
         assert!(live_json.contains("\"dry_run\":false"), "{live_json}");
         assert!(live_json.contains("\"merged\":[{\"number\":10,\"head_ref\":\"feat/one\"},{\"number\":11,\"head_ref\":\"feat/two\"}]"), "{live_json}");
 
-        let log_content = read_log(&log_file);
+        let log_content = calls.lock().unwrap().join("\n");
         let mut_ops: Vec<&str> = log_content
             .lines()
             .filter(|l| l.starts_with("pr merge ") || l.starts_with("pr edit "))
@@ -685,7 +602,8 @@ exit 1
             "{mut_ops:?}"
         );
 
-        let pr12 = fs::read_to_string(edit_dir.join("pr_12.txt")).unwrap();
+        let edits_map = edits.lock().unwrap();
+        let pr12 = edits_map.get("12").unwrap();
         assert!(pr12.starts_with("BASE=main\n"), "{pr12}");
         assert!(!pr12.contains("feat/one"), "{pr12}");
         assert!(!pr12.contains("feat/two"), "{pr12}");
@@ -698,140 +616,134 @@ exit 1
             "pr-comments-multiline-gh",
             "git@github.com:acme/widgets.git",
         );
-        let gh_tools = TestDir::new_executable("pr-comments-multiline-gh-tools");
-        let gh = write_executable(
-            &gh_tools,
-            "fake-gh-multiline.sh",
-            r#"#!/bin/sh
-set -eu
-case "$1:$2:$*" in
-  pr:view:*reviewDecision*)
-    printf '%s\n' '{"reviewDecision":"CHANGES_REQUESTED","reviews":[{"author":{"login":"alice"},"state":"CHANGES_REQUESTED","body":"Review line 1\r\n\tReview line 2\n\nReview para 2","submittedAt":"2026-12-20T10:00:00Z"}],"comments":[{"author":{"login":"bob"},"body":"Top line 1\r\nEsc \u001b[31mred\u001b[0m\rbare\nBidi \u202eend","createdAt":"2026-12-20T09:00:00Z"}]}'
-    ;;
-  pr:view:*)
-    printf '42\tAdd parser\tOPEN\tdev\tmain\tfeat/parser\tabcd1234\thttps://github.com/acme/widgets/pull/42\tPR body\tfalse\n'
-    ;;
-  api:graphql:*)
-    printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":true,"path":"src/done.rs","line":5,"comments":{"nodes":[{"author":{"login":"alice"},"body":"Resolved line 1\nResolved line 2","createdAt":"2026-12-20T10:01:00Z"}]}},{"isResolved":false,"path":"src/lib.rs","line":42,"comments":{"nodes":[{"author":{"login":"alice"},"body":"Inline line 1\r\n\tInline code\r\n\u001b[31mboom\rmid","createdAt":"2026-12-20T10:02:00Z"}]}}]}}}}}'
-    ;;
-  *) echo "unexpected gh args: $*" >&2; exit 1 ;;
-esac
-"#,
-        );
+        {
+            let _forge = mock_forge_commands(|tool, args| {
+                assert_eq!(tool, "gh");
+                let joined = args.join(" ");
+                match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+                    (Some("pr"), Some("view")) if joined.contains("reviewDecision") => {
+                        ForgeCommandOutput::ok(
+                            r#"{"reviewDecision":"CHANGES_REQUESTED","reviews":[{"author":{"login":"alice"},"state":"CHANGES_REQUESTED","body":"Review line 1\r\n\tReview line 2\n\nReview para 2","submittedAt":"2026-12-20T10:00:00Z"}],"comments":[{"author":{"login":"bob"},"body":"Top line 1\r\nEsc \u001b[31mred\u001b[0m\rbare\nBidi \u202eend","createdAt":"2026-12-20T09:00:00Z"}]}"#,
+                        )
+                    }
+                    (Some("pr"), Some("view")) => ForgeCommandOutput::ok(
+                        "42\tAdd parser\tOPEN\tdev\tmain\tfeat/parser\tabcd1234\thttps://github.com/acme/widgets/pull/42\tPR body\tfalse\n",
+                    ),
+                    (Some("api"), Some("graphql")) => ForgeCommandOutput::ok(
+                        r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":true,"path":"src/done.rs","line":5,"comments":{"nodes":[{"author":{"login":"alice"},"body":"Resolved line 1\nResolved line 2","createdAt":"2026-12-20T10:01:00Z"}]}},{"isResolved":false,"path":"src/lib.rs","line":42,"comments":{"nodes":[{"author":{"login":"alice"},"body":"Inline line 1\r\n\tInline code\r\n\u001b[31mboom\rmid","createdAt":"2026-12-20T10:02:00Z"}]}}]}}}}}"#,
+                    ),
+                    _ => ForgeCommandOutput::err(1, format!("unexpected gh args: {joined}")),
+                }
+            });
 
-        let gh_plain = run_ord_with_env(
-            &gh_ord,
-            &["--color=never", "pr", "comments", "42"],
-            &[("ORD_GH", Some(gh.as_os_str()))],
-        );
-        assert!(gh_plain.status.success(), "{}", stderr(&gh_plain));
-        let plain_text = stdout(&gh_plain);
-        assert!(!plain_text.as_bytes().contains(&0x1b), "{plain_text}");
-        assert!(!plain_text.contains("\\x0a"), "{plain_text}");
-        assert!(!plain_text.contains("Review line 1\\x0d"), "{plain_text}");
-        assert!(!plain_text.contains("Inline line 1\\x0d"), "{plain_text}");
-        assert!(
-            plain_text.contains(
-                "  [CHANGES_REQUESTED] @alice: Review line 1\n    \tReview line 2\n\n    Review para 2\n"
-            ),
-            "{plain_text}"
-        );
-        assert!(
-            plain_text.contains(
-                "  @bob: Top line 1\n    Esc \\x1b[31mred\\x1b[0m\\x0dbare\n    Bidi \\xe2\\x80\\xaeend\n"
-            ),
-            "{plain_text}"
-        );
-        assert!(
-            plain_text.contains(
-                "    @alice: Inline line 1\n      \tInline code\n      \\x1b[31mboom\\x0dmid\n"
-            ),
-            "{plain_text}"
-        );
+            let gh_plain =
+                run_ord_with_env(&gh_ord, &["--color=never", "pr", "comments", "42"], &[]);
+            assert!(gh_plain.status.success(), "{}", stderr(&gh_plain));
+            let plain_text = stdout(&gh_plain);
+            assert!(!plain_text.as_bytes().contains(&0x1b), "{plain_text}");
+            assert!(!plain_text.contains("\\x0a"), "{plain_text}");
+            assert!(!plain_text.contains("Review line 1\\x0d"), "{plain_text}");
+            assert!(!plain_text.contains("Inline line 1\\x0d"), "{plain_text}");
+            assert!(
+                plain_text.contains(
+                    "  [CHANGES_REQUESTED] @alice: Review line 1\n    \tReview line 2\n\n    Review para 2\n"
+                ),
+                "{plain_text}"
+            );
+            assert!(
+                plain_text.contains(
+                    "  @bob: Top line 1\n    Esc \\x1b[31mred\\x1b[0m\\x0dbare\n    Bidi \\xe2\\x80\\xaeend\n"
+                ),
+                "{plain_text}"
+            );
+            assert!(
+                plain_text.contains(
+                    "    @alice: Inline line 1\n      \tInline code\n      \\x1b[31mboom\\x0dmid\n"
+                ),
+                "{plain_text}"
+            );
 
-        let gh_colored = run_ord_with_env(
-            &gh_ord,
-            &["--color=always", "pr", "comments", "42"],
-            &[
-                ("ORD_GH", Some(gh.as_os_str())),
-                ("TERM", Some(OsStr::new("xterm-256color"))),
-            ],
-        );
-        assert!(gh_colored.status.success(), "{}", stderr(&gh_colored));
-        let colored_text = stdout(&gh_colored);
-        assert!(colored_text.as_bytes().contains(&0x1b), "{colored_text}");
-        assert_eq!(strip_ansi(&colored_text), plain_text);
-        assert!(colored_text.contains("\x1b[1;32m[resolved]\x1b[0m"));
-        assert!(colored_text.contains("\x1b[1;33m[unresolved]\x1b[0m"));
+            let gh_colored = run_ord_with_env(
+                &gh_ord,
+                &["--color=always", "pr", "comments", "42"],
+                &[("TERM", Some(OsStr::new("xterm-256color")))],
+            );
+            assert!(gh_colored.status.success(), "{}", stderr(&gh_colored));
+            let colored_text = stdout(&gh_colored);
+            assert!(colored_text.as_bytes().contains(&0x1b), "{colored_text}");
+            assert_eq!(strip_ansi(&colored_text), plain_text);
+            assert!(colored_text.contains("\x1b[1;32m[resolved]\x1b[0m"));
+            assert!(colored_text.contains("\x1b[1;33m[unresolved]\x1b[0m"));
 
-        let gh_no_color = run_ord_with_env(
-            &gh_ord,
-            &["pr", "comments", "42"],
-            &[
-                ("ORD_GH", Some(gh.as_os_str())),
-                ("NO_COLOR", Some(OsStr::new("1"))),
-                ("CLICOLOR_FORCE", Some(OsStr::new("1"))),
-            ],
-        );
-        assert!(gh_no_color.status.success(), "{}", stderr(&gh_no_color));
-        assert!(!gh_no_color.stdout.contains(&0x1b));
+            let gh_no_color = run_ord_with_env(
+                &gh_ord,
+                &["pr", "comments", "42"],
+                &[
+                    ("NO_COLOR", Some(OsStr::new("1"))),
+                    ("CLICOLOR_FORCE", Some(OsStr::new("1"))),
+                ],
+            );
+            assert!(gh_no_color.status.success(), "{}", stderr(&gh_no_color));
+            assert!(!gh_no_color.stdout.contains(&0x1b));
 
-        let view_plain = run_ord_with_env(
-            &gh_ord,
-            &[
-                "--color=never",
-                "pr",
-                "view",
-                "42",
-                "--no-diff",
-                "--comments",
-            ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
-        );
-        let view_colored = run_ord_with_env(
-            &gh_ord,
-            &[
-                "--color=always",
-                "pr",
-                "view",
-                "42",
-                "--no-diff",
-                "--comments",
-            ],
-            &[
-                ("ORD_GH", Some(gh.as_os_str())),
-                ("TERM", Some(OsStr::new("xterm-256color"))),
-            ],
-        );
-        assert!(view_plain.status.success() && view_colored.status.success());
-        let (vp, vc) = (stdout(&view_plain), stdout(&view_colored));
-        assert!(!vp.as_bytes().contains(&0x1b) && vc.as_bytes().contains(&0x1b));
-        assert!(vp.contains("Review line 1\n    \tReview line 2"));
-        assert_eq!(strip_ansi(&vc), vp);
+            let view_plain = run_ord_with_env(
+                &gh_ord,
+                &[
+                    "--color=never",
+                    "pr",
+                    "view",
+                    "42",
+                    "--no-diff",
+                    "--comments",
+                ],
+                &[],
+            );
+            let view_colored = run_ord_with_env(
+                &gh_ord,
+                &[
+                    "--color=always",
+                    "pr",
+                    "view",
+                    "42",
+                    "--no-diff",
+                    "--comments",
+                ],
+                &[("TERM", Some(OsStr::new("xterm-256color")))],
+            );
+            assert!(view_plain.status.success() && view_colored.status.success());
+            let (vp, vc) = (stdout(&view_plain), stdout(&view_colored));
+            assert!(!vp.as_bytes().contains(&0x1b) && vc.as_bytes().contains(&0x1b));
+            assert!(vp.contains("Review line 1\n    \tReview line 2"));
+            assert_eq!(strip_ansi(&vc), vp);
+        }
 
         let gl_ord = colocated_with_remote(
             "pr-comments-multiline-gl",
             "git@gitlab.com:team/sub/app.git",
         );
-        let gl_tools = TestDir::new_executable("pr-comments-multiline-gl-tools");
-        let glab = write_executable(
-            &gl_tools,
-            "fake-glab-multiline.sh",
-            r#"#!/bin/sh
-set -eu
-case "$1:$2" in
-  api:*/approvals) printf '%s\n' '{"approved":true,"approvals_left":0,"approved_by":[{"user":{"username":"carol"}}]}' ;;
-  api:*/discussions) printf '%s\n' '[{"id":"d1","notes":[{"system":false,"author":{"username":"dave"},"body":"GL top 1\r\nGL top 2","created_at":"2026-12-20T08:00:00Z"}]},{"id":"d2","notes":[{"system":false,"author":{"username":"carol"},"body":"GL inline 1\nGL inline 2","created_at":"2026-12-20T08:05:00Z","resolvable":true,"resolved":false,"position":{"new_path":"src/gl.rs","new_line":14}}]}]' ;;
-  *) echo "unexpected glab args: $*" >&2; exit 1 ;;
-esac
-"#,
-        );
+        let _forge = mock_forge_commands(|tool, args| {
+            assert_eq!(tool, "glab");
+            match (
+                args.first().map(String::as_str),
+                args.get(1).map(String::as_str),
+            ) {
+                (Some("api"), Some(endpoint)) if endpoint.ends_with("/approvals") => {
+                    ForgeCommandOutput::ok(
+                        r#"{"approved":true,"approvals_left":0,"approved_by":[{"user":{"username":"carol"}}]}"#,
+                    )
+                }
+                (Some("api"), Some(endpoint)) if endpoint.ends_with("/discussions") => {
+                    ForgeCommandOutput::ok(
+                        r#"[{"id":"d1","notes":[{"system":false,"author":{"username":"dave"},"body":"GL top 1\r\nGL top 2","created_at":"2026-12-20T08:00:00Z"}]},{"id":"d2","notes":[{"system":false,"author":{"username":"carol"},"body":"GL inline 1\nGL inline 2","created_at":"2026-12-20T08:05:00Z","resolvable":true,"resolved":false,"position":{"new_path":"src/gl.rs","new_line":14}}]}]"#,
+                    )
+                }
+                _ => {
+                    ForgeCommandOutput::err(1, format!("unexpected glab args: {}", args.join(" ")))
+                }
+            }
+        });
 
-        let gl_plain = run_ord_with_env(
-            &gl_ord,
-            &["--color=never", "pr", "comments", "19"],
-            &[("ORD_GLAB", Some(glab.as_os_str()))],
-        );
+        let gl_plain = run_ord_with_env(&gl_ord, &["--color=never", "pr", "comments", "19"], &[]);
         assert!(gl_plain.status.success(), "{}", stderr(&gl_plain));
         let gl_text = stdout(&gl_plain);
         assert!(!gl_text.contains("\\x0a") && !gl_text.contains("\\x0d"));
@@ -851,35 +763,39 @@ esac
             assert!(run_ord(&gl_ord, &["save", "-m", msg]).status.success());
         }
 
-        let tools = TestDir::new_executable("pr-stack-gl-tools");
-        let glab = write_executable(
-            &tools,
-            "fake-glab-stack.sh",
-            r#"#!/bin/sh
-set -eu
-case "$1:$2:$*" in
-  mr:list:*feat/one*) printf '%s\n' '[{"iid":7,"title":"Layer one","state":"opened","author":{"username":"carol"},"target_branch":"main","source_branch":"feat/one","sha":"aaaa","web_url":"https://gitlab.com/team/sub/app/-/merge_requests/7","draft":false}]' ;;
-  mr:list:*) printf '%s\n' '[]' ;;
-  mr:view:*) printf '%s\n' '{"iid":7,"title":"Layer one","state":"opened","author":{"username":"carol"},"target_branch":"main","source_branch":"feat/one","sha":"aaaa","web_url":"https://gitlab.com/team/sub/app/-/merge_requests/7","description":"desc","draft":false,"head_pipeline":{"id":101,"status":"success","web_url":"https://gitlab.com/p/101"}}' ;;
-  api:*/approvals:*) printf '%s\n' '{"approved":true,"approvals_left":0,"approved_by":[{"user":{"username":"carol"}}]}' ;;
-  api:*/discussions:*) printf '%s\n' '[]' ;;
-  *) echo "unexpected glab args: $*" >&2; exit 1 ;;
-esac
-"#,
-        );
+        let _forge = mock_forge_commands(|tool, args| {
+            assert_eq!(tool, "glab");
+            let joined = args.join(" ");
+            match (
+                args.first().map(String::as_str),
+                args.get(1).map(String::as_str),
+            ) {
+                (Some("mr"), Some("list")) if joined.contains("feat/one") => {
+                    ForgeCommandOutput::ok(
+                        r#"[{"iid":7,"title":"Layer one","state":"opened","author":{"username":"carol"},"target_branch":"main","source_branch":"feat/one","sha":"aaaa","web_url":"https://gitlab.com/team/sub/app/-/merge_requests/7","draft":false}]"#,
+                    )
+                }
+                (Some("mr"), Some("list")) => ForgeCommandOutput::ok("[]\n"),
+                (Some("mr"), Some("view")) => ForgeCommandOutput::ok(
+                    r#"{"iid":7,"title":"Layer one","state":"opened","author":{"username":"carol"},"target_branch":"main","source_branch":"feat/one","sha":"aaaa","web_url":"https://gitlab.com/team/sub/app/-/merge_requests/7","description":"desc","draft":false,"head_pipeline":{"id":101,"status":"success","web_url":"https://gitlab.com/p/101"}}"#,
+                ),
+                (Some("api"), Some(endpoint)) if endpoint.ends_with("/approvals") => {
+                    ForgeCommandOutput::ok(
+                        r#"{"approved":true,"approvals_left":0,"approved_by":[{"user":{"username":"carol"}}]}"#,
+                    )
+                }
+                (Some("api"), Some(endpoint)) if endpoint.ends_with("/discussions") => {
+                    ForgeCommandOutput::ok("[]\n")
+                }
+                _ => ForgeCommandOutput::err(1, format!("unexpected glab args: {joined}")),
+            }
+        });
 
-        let plain = run_ord_with_env(
-            &gl_ord,
-            &["--color=never", "pr", "status", "--stack"],
-            &[("ORD_GLAB", Some(glab.as_os_str()))],
-        );
+        let plain = run_ord_with_env(&gl_ord, &["--color=never", "pr", "status", "--stack"], &[]);
         let colored = run_ord_with_env(
             &gl_ord,
             &["--color=always", "pr", "status", "--stack"],
-            &[
-                ("ORD_GLAB", Some(glab.as_os_str())),
-                ("TERM", Some(OsStr::new("xterm-256color"))),
-            ],
+            &[("TERM", Some(OsStr::new("xterm-256color")))],
         );
         assert!(plain.status.success(), "{}", stderr(&plain));
         assert!(colored.status.success(), "{}", stderr(&colored));

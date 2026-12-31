@@ -152,6 +152,134 @@ class CliDocsGuideChecksTests(unittest.TestCase):
             self.assertTrue(any("`ord agent close`" in e for e in lock_errs), lock_errs)
             self.assertTrue(any("`ord agent review`" in e for e in lock_errs), lock_errs)
 
+    def test_reverse_primary_flag_parity_for_apply_verify_and_key_import(self) -> None:
+        for cmd in ("apply", "verify", "key import"):
+            self.assertIn(cmd, drift.REVERSE_FLAG_PARITY_COMMANDS)
+        apply_spec = parity.CommandFlagsSpec(
+            "apply", False, {"--include": True, "--exclude": True, "--directory": True}, {},
+            primary_longs=("--include", "--exclude", "--directory"),
+        )
+        verify_spec = parity.CommandFlagsSpec(
+            "verify", False, {"--trusted-only": False, "--fail-on-revoked": False}, {},
+            primary_longs=("--trusted-only", "--fail-on-revoked"),
+        )
+        key_import_spec = parity.CommandFlagsSpec(
+            "import", False, {"--check": False, "--prune": False}, {},
+            primary_longs=("--check", "--prune"),
+        )
+        key_spec = parity.CommandFlagsSpec("key", False, {}, {"import": key_import_spec})
+        commands = {"apply": apply_spec, "verify": verify_spec, "key": key_spec}
+        sections = {
+            "apply": ["### `ord apply`", "- `--include <glob>`", "- `--exclude <glob>`", "- `--directory <root>`"],
+            "verify": ["### `ord verify`", "- `--trusted-only`", "- `--fail-on-revoked`"],
+            "key": ["### `ord key`", "- `ord key import <MANIFEST> [--check] [--prune]`: import."],
+        }
+        self.assertEqual(
+            drift.check_reverse_primary_flags(sections, commands, checked_commands=("apply", "verify", "key import")),
+            [],
+        )
+        for cmd, key_name, flag in (
+            ("apply", "apply", "--include"),
+            ("apply", "apply", "--exclude"),
+            ("apply", "apply", "--directory"),
+            ("verify", "verify", "--fail-on-revoked"),
+            ("key import", "key", "--check"),
+            ("key import", "key", "--prune"),
+        ):
+            mutated = {k: list(v) for k, v in sections.items()}
+            mutated[key_name] = [line.replace(flag, "") for line in mutated[key_name]]
+            errs = drift.check_reverse_primary_flags(mutated, commands, checked_commands=(cmd,))
+            self.assertTrue(any(f"Primary flag `{flag}` for `ord {cmd}`" in e for e in errs), errs)
+
+    def test_agent_pref_keys_ord_mcp_and_editor_links_parity_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prefs_rs = root / "prefs.rs"
+            agent_rs = root / "agent.rs"
+            mcp_main_rs = root / "main.rs"
+            mcp_res_rs = root / "resources.rs"
+            guide_md = root / "agent-workflows.md"
+            index_md = root / "index.md"
+            readme_md = root / "README.md"
+
+            prefs_rs.write_text(
+                'pub const KNOWN_KEYS: &[(&str, &str)] = &[\n'
+                '    ("agent.default_name", "name"),\n'
+                '    ("agent.default_ttl", "ttl"),\n'
+                '];\n',
+                encoding="utf-8",
+            )
+            agent_rs.write_text(
+                'impl AgentProfileField {\n'
+                '    pub fn as_str(self) -> &\'static str {\n'
+                '        match self {\n'
+                '            Self::Name => "name",\n'
+                '            Self::Ttl => "ttl",\n'
+                '        }\n'
+                '    }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            mcp_main_rs.write_text(
+                'struct Args {\n'
+                '    #[arg(long = "read-only")]\n'
+                '    read_only: bool,\n'
+                '    #[arg(long = "local-only")]\n'
+                '    local_only: bool,\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            mcp_res_rs.write_text(
+                'pub const TEMPLATE_CONTEXT: &str = "ord://workspace/{workspace}/context";\n'
+                'pub const TEMPLATE_STATUS: &str = "ord://workspace/{workspace}/status";\n',
+                encoding="utf-8",
+            )
+            good_guide = (
+                "### Preference keys and resolution order\n\n"
+                "- Base: `agent.default_name`, `agent.default_ttl`.\n"
+                "- Profile: `agent.profile.<name>.name`, `agent.profile.<name>.ttl`.\n\n"
+                "## 5. Connecting MCP clients (`ord-mcp` stdio sidecar)\n\n"
+                "- `--read-only`, `--local-only`\n"
+                "- `ord://workspace/{workspace}/context`, `ord://workspace/{workspace}/status`\n"
+            )
+            guide_md.write_text(good_guide, encoding="utf-8")
+            index_md.write_text(
+                "- [VS Code](https://github.com/Ordinality-Labs/ordinality/blob/main/editors/vscode/README.md)\n"
+                "- [Neovim](https://github.com/Ordinality-Labs/ordinality/blob/main/editors/neovim/README.md)\n",
+                encoding="utf-8",
+            )
+            readme_md.write_text(
+                "- [VS Code](../editors/vscode/README.md)\n"
+                "- [Neovim](../editors/neovim/README.md)\n",
+                encoding="utf-8",
+            )
+
+            self.assertEqual(drift.check_agent_workflows_pref_keys(prefs_rs, agent_rs, guide_md), [])
+            self.assertEqual(drift.check_ord_mcp_guide_parity(mcp_main_rs, mcp_res_rs, guide_md), [])
+            self.assertEqual(drift.check_docs_editor_links_parity(index_md, readme_md), [])
+
+            guide_md.write_text(good_guide.replace("`agent.default_ttl`", "").replace("`agent.profile.<name>.ttl`", ""), encoding="utf-8")
+            pref_errs = drift.check_agent_workflows_pref_keys(prefs_rs, agent_rs, guide_md)
+            self.assertTrue(any("agent.default_ttl" in e for e in pref_errs), pref_errs)
+            self.assertTrue(any("agent.profile.<name>.ttl" in e for e in pref_errs), pref_errs)
+
+            guide_md.write_text(good_guide.replace("--local-only", "").replace("ord://workspace/{workspace}/status", ""), encoding="utf-8")
+            mcp_errs = drift.check_ord_mcp_guide_parity(mcp_main_rs, mcp_res_rs, guide_md)
+            self.assertTrue(any("--local-only" in e for e in mcp_errs), mcp_errs)
+            self.assertTrue(any("ord://workspace/{workspace}/status" in e for e in mcp_errs), mcp_errs)
+
+            readme_md.write_text("- [VS Code](../editors/vscode/README.md)\n", encoding="utf-8")
+            ed_errs = drift.check_docs_editor_links_parity(index_md, readme_md)
+            self.assertTrue(any("../editors/neovim/README.md" in e for e in ed_errs), ed_errs)
+
+    def test_plan_cli_docs_scope_triggers_guide_detail_for_ord_mcp_src(self) -> None:
+        scope = drift.plan_cli_docs_scope(["sidecars/ord-mcp/src/main.rs"])
+        self.assertTrue(scope.check_guide_detail)
+        self.assertTrue(scope.load_ord_full)
+        self.assertFalse(scope.check_pqvcs_sign)
+        self.assertFalse(scope.check_actions)
+        self.assertFalse(scope.check_readme)
+
 
 if __name__ == "__main__":
     unittest.main()

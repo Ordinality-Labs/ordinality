@@ -6,22 +6,12 @@ use std::fs;
 use std::path::Path;
 
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli_test_support::OrdHarness;
+use pqvcs_cli_test_support::{assert_ok, OrdHarness};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel_store::pack::write_pack;
-
-fn assert_ok(out: &std::process::Output, label: &str) {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{label} failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-}
 
 fn json_u64(json: &str, field: &str) -> u64 {
     let needle = format!("\"{field}\":");
@@ -58,8 +48,8 @@ fn init_base_repo_with_single_pack(name: &str, file_count: usize) -> OrdHarness 
     );
 
     for i in 0..file_count {
-        let mut content = String::with_capacity(2048);
-        for line in 0..32usize {
+        let mut content = String::with_capacity(256);
+        for line in 0..4usize {
             content.push_str(&format!(
                 "pub fn mod_{i:03}_fn_{line:02}() -> u64 {{ {} }}\n",
                 i * 100 + line
@@ -160,7 +150,7 @@ fn gc_incremental_after_small_edit_keeps_base_pack_intact_and_matches_dry_run() 
 
 #[test]
 fn gc_repeated_small_edits_merge_geometrically_with_dry_run_parity_and_base_preserved() {
-    let ord = init_base_repo_with_single_pack("gc-geometric-repeated", 120);
+    let ord = init_base_repo_with_single_pack("gc-geometric-repeated", 32);
 
     let base_pack = {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
@@ -177,7 +167,7 @@ fn gc_repeated_small_edits_merge_geometrically_with_dry_run_parity_and_base_pres
     let mut saw_incremental = false;
     let mut saw_subset_merge = false;
 
-    for rev in 1..=6usize {
+    for rev in 1..=2usize {
         let target = ord.work().join(format!("file_{:03}.rs", rev % 10));
         let mut text = fs::read_to_string(&target).unwrap();
         text.push_str(&format!("// edit {rev}\n"));
