@@ -93,6 +93,9 @@ pub(super) fn validate_pref_value(
         | PrefKey::AgentRemoteActions
         | PrefKey::AgentDefaultScope
         | PrefKey::AgentDenyPaths
+        | PrefKey::AgentDefaultMaxFiles
+        | PrefKey::AgentDefaultMaxLines
+        | PrefKey::AgentDefaultMaxBytes
         | PrefKey::AgentProfile { .. } => validate_agent_pref_value(key, value),
         PrefKey::FixDefaultRevset | PrefKey::FixTool { .. } => validate_fix_pref_value(key, value),
         PrefKey::Alias(_) => {
