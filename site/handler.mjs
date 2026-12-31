@@ -1,4 +1,4 @@
-// build.mjs passes { archive, text, blobs, binary } into createHandler(data).
+// build.mjs passes { archive, inlineStyle, text, blobs, binary } into createHandler(data).
 export const redirects = {
   '/Home.html': '/workbench/#working-copy',
   '/HowItWorks.html': '/how-it-works/',
@@ -83,6 +83,22 @@ function matchesIfNoneMatch(headerValue, etag) {
   return false;
 }
 
+function sliceTextRoute(archive, entry, inlineStyle) {
+  const [, offset, byteLength, , , styleSplit] = entry;
+  if (styleSplit === undefined) {
+    return archive.subarray(offset, offset + byteLength);
+  }
+  const [styleOffset, styleLength] = inlineStyle;
+  const body = new Uint8Array(byteLength);
+  body.set(archive.subarray(offset, offset + styleSplit), 0);
+  body.set(archive.subarray(styleOffset, styleOffset + styleLength), styleSplit);
+  body.set(
+    archive.subarray(offset + styleSplit, offset + byteLength - styleLength),
+    styleSplit + styleLength
+  );
+  return body;
+}
+
 export function createHandler(data) {
   const textRoutes = data.text ?? {};
   const binaryBlobs = data.blobs ?? {};
@@ -147,14 +163,16 @@ export function createHandler(data) {
       const found = assetKey !== '/404.html' && Object.hasOwn(textRoutes, assetKey);
       if (!found) headers.set('X-Robots-Tag', 'noindex');
       if (!found) {
-        const [type, offset, byteLength] = textRoutes['/404.html'];
+        const notFoundEntry = textRoutes['/404.html'];
+        const [type, , byteLength] = notFoundEntry;
         headers.set('Content-Type', type);
         headers.set('Cache-Control', 'no-store');
         headers.set('Content-Length', String(byteLength));
-        const body = head ? null : (await getTextArchive(data.archive)).subarray(offset, offset + byteLength);
+        const body = head ? null : sliceTextRoute(await getTextArchive(data.archive), notFoundEntry, data.inlineStyle);
         return new Response(body, { status: 404, headers });
       }
-      const [type, offset, byteLength, hash, immutable] = textRoutes[assetKey];
+      const entry = textRoutes[assetKey];
+      const [type, , byteLength, hash, immutable] = entry;
       const etag = `"${hash}"`;
       const cacheControl = immutable ? 'public, max-age=31536000, immutable' : 'no-cache';
       headers.set('ETag', etag);
@@ -164,7 +182,7 @@ export function createHandler(data) {
       }
       headers.set('Content-Type', type);
       headers.set('Content-Length', String(byteLength));
-      const body = head ? null : (await getTextArchive(data.archive)).subarray(offset, offset + byteLength);
+      const body = head ? null : sliceTextRoute(await getTextArchive(data.archive), entry, data.inlineStyle);
       return new Response(body, { status: 200, headers });
     }
   };

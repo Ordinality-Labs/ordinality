@@ -94,9 +94,9 @@ class PrototypeSiteAuditTest(unittest.TestCase):
             layout = site_copy / "layout.html"
             layout.write_text(
                 layout.read_text(encoding="utf-8").replace(
-                    '<link rel="stylesheet" href="/assets/tokens.css">',
+                    "{{styles}}",
                     '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">\n'
-                    '  <link rel="stylesheet" href="/assets/tokens.css">',
+                    "  {{styles}}",
                 ),
                 encoding="utf-8",
             )
@@ -111,10 +111,7 @@ class PrototypeSiteAuditTest(unittest.TestCase):
             site_copy = self._copy_site(tmp)
             layout = site_copy / "layout.html"
             layout.write_text(
-                layout.read_text(encoding="utf-8").replace(
-                    '  <link rel="stylesheet" href="/assets/tokens.css">\n',
-                    "",
-                ),
+                layout.read_text(encoding="utf-8").replace("{{styles}}", ""),
                 encoding="utf-8",
             )
             css = site_copy / "site.css"
