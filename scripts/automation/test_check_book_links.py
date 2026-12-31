@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -126,6 +127,25 @@ class CheckBookLinksTest(unittest.TestCase):
 
     def test_load_site_url_from_repo_book_toml(self) -> None:
         self.assertEqual(check_book_links.load_site_url(ROOT / "book.toml"), "/ordinality/")
+
+    def test_staged_repo_prototypes_have_no_broken_or_site_url_escaping_links(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book"
+            shutil.copytree(
+                ROOT / "docs" / "prototypes",
+                book / "prototypes",
+                ignore=shutil.ignore_patterns("__pycache__", "*.py", "*.pyc"),
+            )
+            site_url = check_book_links.load_site_url(ROOT / "book.toml")
+            files, links, errors = check_book_links.check_book_links(book, site_url=site_url)
+            self.assertGreater(files, 0)
+            self.assertGreater(links, 0)
+            self.assertEqual(
+                errors,
+                [],
+                "Staged docs/prototypes/ contains broken or site-url-escaping links:\n"
+                + "\n".join(e.format() for e in errors),
+            )
 
     def test_rewrite_frozen_repo_links_rewrites_existing_and_fails_on_missing(self) -> None:
         with tempfile.TemporaryDirectory() as td:

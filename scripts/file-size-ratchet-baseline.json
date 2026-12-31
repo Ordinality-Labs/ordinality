@@ -283,9 +283,9 @@
     "docs/prototypes/home-workbench.js": 1133,
     "docs/prototypes/index.html": 1322,
     "docs/prototypes/pr-workbench.js": 991,
-    "docs/prototypes/prototype_audit.py": 978,
+    "docs/prototypes/prototype_audit.py": 967,
     "docs/prototypes/prototype_audit_a11y.py": 864,
-    "docs/prototypes/prototype_content_audit.py": 954,
+    "docs/prototypes/prototype_content_audit.py": 951,
     "docs/prototypes/shell-bus.js": 984,
     "docs/prototypes/styles.css": 1427,
     "docs/prototypes/view-agent-ops.js": 961,
@@ -618,8 +618,7 @@
     "scripts/onramp-action-test.sh": 997,
     "scripts/test_artifact_schemas.py": 961,
     "scripts/test_check_fmt.py": 970,
-    "scripts/test_doc_honesty.py": 989,
-    "sidecars/ord-tui/tests/worker_pool.rs": 809
+    "scripts/test_doc_honesty.py": 989
   },
   "inline_test_allowlist": {
     "crates/pqvcs-bench/src/chunking.rs": 285,

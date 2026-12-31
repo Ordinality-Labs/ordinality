@@ -421,6 +421,8 @@ jobs:
           set -euo pipefail
           python3 -m unittest discover -s scripts -p 'test_doc_honesty.py'
           python3 scripts/check-cli-docs-coverage.py
+          python3 scripts/cli_contract_audit.py
+          python3 scripts/cli_contract_audit.py --json > /dev/null
           python3 docs/prototypes/prototype_audit.py
           python3 docs/prototypes/prototype_audit.py --json > /dev/null
           python3 -m unittest docs/prototypes/test_prototype_audit.py
@@ -489,6 +491,8 @@ jobs:
       - name: Run site parity, CSS, link, and ARIA audits
         run: |
           set -euo pipefail
+          python3 scripts/cli_contract_audit.py
+          python3 scripts/cli_contract_audit.py --json > /dev/null
           python3 site/site_audit.py
           python3 site/site_audit.py --json > /dev/null
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s site -p 'test_*.py'
@@ -1664,6 +1668,8 @@ jobs:
         run: python3 docs/prototypes/prototype_audit.py --exec-ord-bin "$ORD_BIN"
       - name: Run site try snippet smoke test
         run: python3 scripts/site_try_smoke.py --ord "$ORD_BIN"
+      - name: Verify site CLI sandbox fixtures against ord binary
+        run: python3 scripts/generate_cli_fixtures.py --ord "$ORD_BIN" --check
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true

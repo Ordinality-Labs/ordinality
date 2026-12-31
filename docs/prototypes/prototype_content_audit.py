@@ -104,7 +104,7 @@ _NON_COMMAND_ORD_SECOND_TOKENS = frozenset({
 _PROSE_ORD_STOP_RE = re.compile(
     r"\s+(?:or|and|to|for|with|from|into|below|above|in|on|at|as|if|when|while|before|after|"
     r"without|instead|then|that|which|completed|finished|succeeded|failed|"
-    r"output|command|commands|Resolve|to\s+clear)\b"
+    r"output|command|commands|Resolve|to\s+clear|does\s+not\s+support)\b"
     r"|\s+[\u2014(]|\s+--\s+|`|[.,;:?!)]+(?:\s|$)"
 )
 _DYNAMIC_SUBCMD_PARENTS = frozenset({
@@ -230,6 +230,7 @@ _WHITESPACE_RE = re.compile(r"\s+")
 _CMD_SUBCOMMAND_RE = re.compile(r"#\[command\([^)]*\bsubcommand\b")
 _CMD_HIDE_RE = re.compile(r"#\[command\([^)]*\bhide\s*=\s*true\b")
 _CMD_FLATTEN_RE = re.compile(r"#\[command\([^)]*\bflatten\b")
+_CMD_HIDE_RE = re.compile(r"#\[command\([^)]*\bhide\s*=\s*true\b")
 _CMD_NAME_RE = re.compile(r'#\[command\([^)]*\bname\s*=\s*"([^"]+)"')
 _CMD_ALIAS_RE = re.compile(r'#\[command\([^)]*\b(?:visible_)?alias\s*=\s*"([^"]+)"')
 _SUBCMD_TYPE_RE = re.compile(r"(?:Option\s*<\s*)?(?:Box\s*<\s*)?([A-Z][A-Za-z0-9_]*)")
@@ -705,17 +706,33 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
                 stripped_lit = raw_lit.strip()
                 if re.match(r"^(?:\$\s*)?ord\s+", stripped_lit):
                     candidate = raw_lit
+                    if lm.group(3) is not None and "${" in candidate:
+                        candidate = re.sub(r"\$\{[^}]*\}", "PLACEHOLDER", candidate)
                     if "<" in candidate and ">" in candidate:
                         candidate = re.sub(r"<[^>]+>", "", candidate)
                     tokens_so_far = re.sub(r"^\$\s*", "", candidate.strip()).split()
                     ends_with_flag = bool(tokens_so_far and tokens_so_far[-1].startswith("-"))
-                    if candidate.endswith(" ") and after.startswith("+"):
-                        if len(tokens_so_far) == 2 and tokens_so_far[1] in _DYNAMIC_SUBCMD_PARENTS:
+                    if after.startswith("+"):
+                        if (len(tokens_so_far) == 1 and tokens_so_far[0] == "ord") or (
+                            len(tokens_so_far) == 2 and tokens_so_far[1] in _DYNAMIC_SUBCMD_PARENTS and candidate.endswith(" ")
+                        ):
                             continue
-                        candidate = candidate + "PLACEHOLDER"
-                    elif candidate.endswith(" ") and ends_with_flag and (
-                        before.endswith("indexOf(") or before.endswith("startsWith(")
-                    ):
+                        parts, rest = [candidate], after
+                        while rest.startswith("+"):
+                            rest = rest[1:].lstrip()
+                            m_lit = js_str_re.match(rest)
+                            if m_lit:
+                                parts.append(next(g for g in m_lit.groups() if g is not None))
+                                rest = rest[m_lit.end() :].lstrip()
+                            else:
+                                m_end = re.search(r"[+;,)}\]]", rest)
+                                expr = rest[: m_end.start()] if m_end else rest
+                                rest = rest[m_end.start() :].lstrip() if m_end else ""
+                                if not expr.strip():
+                                    break
+                                parts.append("PLACEHOLDER")
+                        candidate = "".join(parts)
+                    elif candidate.endswith(" ") and ends_with_flag and (before.endswith("indexOf(") or before.endswith("startsWith(")):
                         candidate = candidate + "PLACEHOLDER"
                     record(line_no, candidate)
                 elif re.search(r"(?:commands|try|executed|usage)\s*:\s*(?:\$\s*)?ord\s+|\s\|\s+ord\s+", raw_lit, flags=re.IGNORECASE):
@@ -730,12 +747,14 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
                     clean_lit = re.sub(r"<[^>]+>", " ", raw_lit) if ("<" in raw_lit and ">" in raw_lit) else raw_lit
                     for pm in re.finditer(r"(?<![A-Za-z0-9_.-])(?:\$\s*)?(ord\s+[a-z][a-z0-9-]*[^\n]*)", clean_lit):
                         frag = pm.group(1)
+                        q = clean_lit[pm.start() - 1] if pm.start() > 0 and clean_lit[pm.start() - 1] in "'\"`" else ""
+                        frag = frag[: frag.index(q)] if q and q in frag else frag
                         stop = _PROSE_ORD_STOP_RE.search(frag)
-                        if stop:
-                            frag = frag[: stop.start()]
-                        frag = frag.strip()
-                        if frag and "[" not in frag and "<" not in frag:
-                            record(line_no, frag)
+                        frag = frag[: stop.start()] if stop else frag
+                        if re.match(r"""^[`'"]?\s+does\s+not\s+support\b""", clean_lit[pm.start(1) + len(frag) :]):
+                            continue
+                        if frag.strip() and "[" not in frag and "<" not in frag:
+                            record(line_no, frag.strip())
 
     elif ext == ".md":
         in_fence = False
@@ -769,13 +788,9 @@ def validate_ord_command(
     except ValueError:
         tokens = command.split()
 
-    if not tokens or tokens[0] != "ord":
+    if not tokens or tokens[0] != "ord" or len(tokens) < 2:
         return None
-    args = tokens[1:]
-    if not args:
-        return None
-
-    idx = 0
+    args, idx = tokens[1:], 0
     while idx < len(args) and args[idx].startswith("-"):
         tok = args[idx]
         if tok in ("-h", "--help", "-V", "--version"):
@@ -783,25 +798,21 @@ def validate_ord_command(
         flag_name = tok.split("=", 1)[0]
         if flag_name not in global_flags:
             return f"unknown global flag `{flag_name}` in `{command}`"
-        takes_value = global_flags[flag_name]
-        if takes_value and "=" not in tok:
+        if global_flags[flag_name] and "=" not in tok:
             if idx + 1 >= len(args):
                 return f"global flag `{flag_name}` requires a value in `{command}`"
             idx += 2
         else:
             idx += 1
-
     if idx >= len(args):
         return None
-
     sub_name = args[idx]
     if sub_name not in commands:
         return f"unknown `ord` subcommand `{sub_name}` in `{command}`"
     spec = commands[sub_name]
     if reject_hidden and spec.hidden:
         return f"hidden/deprecated `ord` subcommand `{sub_name}` in `{command}`"
-    idx += 1
-
+    cmd_path, idx = [sub_name], idx + 1
     if spec.subcommands and idx < len(args) and not args[idx].startswith("-"):
         child_name = args[idx]
         if child_name not in spec.subcommands:
@@ -809,16 +820,16 @@ def validate_ord_command(
         spec = spec.subcommands[child_name]
         if reject_hidden and spec.hidden:
             return f"hidden/deprecated `{sub_name}` subcommand `{child_name}` in `{command}`"
+        cmd_path.append(child_name)
         idx += 1
     elif spec.subcommands and not spec.flags and not spec.has_positional:
         if idx < len(args) and args[idx] not in ("-h", "--help"):
             return f"missing `{sub_name}` subcommand before `{args[idx]}` in `{command}`"
-
-    allowed_flags = dict(global_flags)
-    allowed_flags.update(spec.flags)
+        if idx >= len(args):
+            return f"missing required subcommand for `ord {sub_name}` in `{command}`"
+    allowed_flags = {**global_flags, **spec.flags}
     seen_flags: set[str] = set()
     positionals: list[str] = []
-
     while idx < len(args):
         tok = args[idx]
         if tok == "--":
@@ -829,8 +840,7 @@ def validate_ord_command(
             if flag_name not in allowed_flags:
                 return f"unknown flag `{flag_name}` for `ord {sub_name}` in `{command}`"
             seen_flags.add(flag_name)
-            takes_value = allowed_flags[flag_name]
-            if takes_value and "=" not in tok:
+            if allowed_flags[flag_name] and "=" not in tok:
                 if idx + 1 >= len(args) or args[idx + 1] == "--":
                     return f"flag `{flag_name}` requires a value in `{command}`"
                 idx += 2
@@ -841,41 +851,37 @@ def validate_ord_command(
             if flag_name not in allowed_flags:
                 return f"unknown short flag `{flag_name}` for `ord {sub_name}` in `{command}`"
             seen_flags.add(flag_name)
-            takes_value = allowed_flags[flag_name]
-            if takes_value and len(tok) == 2:
+            if allowed_flags[flag_name] and len(tok) == 2:
                 if idx + 1 >= len(args) or args[idx + 1] == "--":
                     return f"flag `{flag_name}` requires a value in `{command}`"
                 idx += 2
             else:
                 idx += 1
+        elif spec.subcommands and tok in spec.subcommands:
+            spec = spec.subcommands[tok]
+            if reject_hidden and spec.hidden:
+                return f"hidden/deprecated `{sub_name}` subcommand `{tok}` in `{command}`"
+            allowed_flags = {**global_flags, **spec.flags}
+            idx += 1
         else:
-            if spec.subcommands and tok in spec.subcommands:
-                spec = spec.subcommands[tok]
-                if reject_hidden and spec.hidden:
-                    return f"hidden/deprecated `{sub_name}` subcommand `{tok}` in `{command}`"
-                allowed_flags = dict(global_flags)
-                allowed_flags.update(spec.flags)
-                idx += 1
-                continue
             if not spec.has_positional:
                 return f"unexpected positional argument `{tok}` for `ord {sub_name}` in `{command}`"
             positionals.append(tok)
             idx += 1
-
     if positionals and spec.positional_requires and spec.positional_requires not in seen_flags:
-        return (
-            f"positional argument `{positionals[0]}` for `ord {sub_name}` requires "
-            f"`{spec.positional_requires}` in `{command}`"
-        )
-
-    if (seen_flags or positionals) and "-h" not in seen_flags and "--help" not in seen_flags:
+        return f"positional argument `{positionals[0]}` for `ord {sub_name}` requires `{spec.positional_requires}` in `{command}`"
+    if "-h" not in seen_flags and "--help" not in seen_flags:
         for req_group in spec.required_flags:
             if not (req_group & seen_flags):
-                flag_label = sorted(req_group)[0]
-                return f"missing required flag `{flag_label}` for `ord {sub_name}` in `{command}`"
+                return f"missing required flag `{sorted(req_group)[0]}` for `ord {' '.join(cmd_path)}` in `{command}`"
         if spec.requires_positional and not positionals:
-            return f"missing required positional argument for `ord {sub_name}` in `{command}`"
-
+            return f"missing required positional argument for `ord {' '.join(cmd_path)}` in `{command}`"
+        if cmd_path == ["proof", "verify"] and not ({"--trust-anchors", "--repo"} & seen_flags):
+            return f"`ord proof verify` requires `--trust-anchors` or `--repo` in `{command}`"
+        if cmd_path == ["undo"] and "--run" in seen_flags and "--json" in seen_flags and not ({"--yes", "-y"} & seen_flags):
+            return f"`ord undo --run --json` requires `--yes` in `{command}`"
+        if cmd_path == ["resolve"] and "--take" in seen_flags and re.search(r"#\s*(?:combined\s+)?hunk\b", command, re.IGNORECASE):
+            return f"`ord resolve --take` uses a shell comment instead of `--hunk` in `{command}`"
     return None
 
 
@@ -902,44 +908,37 @@ def audit_wire_constant_parity(builders_js: Path = ORD_CLI_BUILDERS_JS, wire_rs:
 
 
 def audit_cli_commands(
-    prototype_dir: Path = PROTOTYPE_DIR,
-    cli_rs: Path = CLI_RS,
-    commands_dir: Path | Sequence[Path] = CLI_COMMAND_DIRS,
-    exec_ord_bin: Path | None = None,
-    repo_root: Path = REPO_ROOT,
+    prototype_dir: Path = PROTOTYPE_DIR, cli_rs: Path = CLI_RS,
+    commands_dir: Path | Sequence[Path] = CLI_COMMAND_DIRS, exec_ord_bin: Path | None = None, repo_root: Path = REPO_ROOT,
 ) -> dict[str, object]:
     """Extract and validate all `ord` CLI invocations recursively across prototype files."""
-    global_flags, commands = load_ord_cli_schema(cli_rs, commands_dir)
-    errors: list[dict[str, object]] = []
-    checked_count = 0
-
-    for path in collect_prototype_files(prototype_dir, CLI_SCAN_EXTENSIONS):
-        rel = path.relative_to(prototype_dir).as_posix()
-        is_interactive = path.suffix.lower() != ".md" and path.name not in {"TryIt.html", "HowItWorks.html", "Home.html"}
-        text = path.read_text(encoding="utf-8")
-        for line_no, cmd in extract_ord_commands_from_text(path, text):
-            checked_count += 1
-            err = validate_ord_command(cmd, global_flags, commands, reject_hidden=is_interactive)
-            if err is not None:
-                errors.append({"file": rel, "line": line_no, "command": cmd, "error": err})
-
-    parity_report: dict[str, object] | None = None
+    if cli_rs == CLI_RS and commands_dir == CLI_COMMAND_DIRS:
+        try:
+            from docs.prototypes.prototype_site_audit import audit_prototype_cli_contract
+        except ModuleNotFoundError:
+            from prototype_site_audit import audit_prototype_cli_contract  # type: ignore[import-not-found,no-redef]
+        shared = audit_prototype_cli_contract(prototype_dir, repo_root=REPO_ROOT)
+        errors: list[dict[str, object]] = [{**e, "file": str(e["file"]).removeprefix("docs/prototypes/")} for e in shared.get("errors", []) if "command" in e and "flag" not in e]  # type: ignore[union-attr]
+        checked_count = int(shared.get("checked_command_count", 0))  # type: ignore[arg-type]
+    else:
+        global_flags, commands = load_ord_cli_schema(cli_rs, commands_dir)
+        errors, checked_count = [], 0
+        for path in collect_prototype_files(prototype_dir, CLI_SCAN_EXTENSIONS):
+            rel = path.relative_to(prototype_dir).as_posix()
+            is_interactive = path.suffix.lower() != ".md" and path.name not in {"TryIt.html", "HowItWorks.html", "Home.html"}
+            for line_no, cmd in extract_ord_commands_from_text(path, path.read_text(encoding="utf-8")):
+                checked_count += 1
+                err = validate_ord_command(cmd, global_flags, commands, reject_hidden=is_interactive)
+                if err is not None:
+                    errors.append({"file": rel, "line": line_no, "command": cmd, "error": err})
     builders_path, wire_path = prototype_dir / "ord-cli-builders.js", repo_root / "crates" / "pqvcs-wire-proofs" / "src" / "change_proof" / "mod.rs"
-    if builders_path.exists() and wire_path.exists():
-        parity_report = audit_wire_constant_parity(builders_path, wire_path)
-        errors.extend(parity_report["errors"])  # type: ignore[arg-type]
-
-    live_report: dict[str, object] | None = None
-    if exec_ord_bin is not None:
-        live_report = audit_live_prototype_execution(exec_ord_bin, prototype_dir=prototype_dir, repo_root=repo_root)
-        errors.extend(live_report["errors"])  # type: ignore[arg-type]
-
+    parity_report = audit_wire_constant_parity(builders_path, wire_path) if builders_path.exists() and wire_path.exists() else None
+    live_report = audit_live_prototype_execution(exec_ord_bin, prototype_dir=prototype_dir, repo_root=repo_root) if exec_ord_bin is not None else None
+    for extra in (parity_report, live_report):
+        if extra is not None:
+            errors.extend(extra["errors"])  # type: ignore[arg-type]
     report: dict[str, object] = {"passed": len(errors) == 0, "checked_command_count": checked_count, "error_count": len(errors), "errors": errors}
-    if parity_report is not None:
-        report["wire_constant_parity"] = parity_report
-    if live_report is not None:
-        report["live_execution"] = live_report
-    return report
+    return {**report, **({"wire_constant_parity": parity_report} if parity_report is not None else {}), **({"live_execution": live_report} if live_report is not None else {})}
 
 
 if __name__ == "__main__":

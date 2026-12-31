@@ -1,14 +1,15 @@
 //! Tests for background worker, lazy tabs, staleness discarding, and keyboard ergonomics.
 
-use std::path::PathBuf;
+mod common;
+
 use std::time::Duration;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
+use crossterm::event::KeyCode;
 
+use common::input::{ctrl, key};
+use common::process::dummy_client;
+use common::render::render_to_string;
 use ord_tui::app::{App, PaneFocus, Tab, TabLoadState};
-use ord_tui::client::OrdClient;
 use ord_tui::modal::{ActiveModal, ConfirmAction, ConfirmModal};
 use ord_tui::model::{
     AgentListData, AgentRunSummary, AgentShowData, BlameData, BlameLine, DiffData, DiffFile,
@@ -16,41 +17,7 @@ use ord_tui::model::{
     ResolveConflict, ResolveListData, ResolveShowData, ResolveShowEntry, ResolveSideSummary,
     StatusChange, UndoPlanData, VerifyData,
 };
-use ord_tui::ui;
 use ord_tui::worker::{WorkerPayload, WorkerResponse};
-
-fn dummy_client() -> OrdClient {
-    OrdClient::new(
-        PathBuf::from("ord-nonexistent-for-unit-test"),
-        PathBuf::from("/tmp/ord-tui-unit"),
-        "5s".to_owned(),
-    )
-}
-
-fn render_to_string(app: &App) -> String {
-    let backend = TestBackend::new(120, 32);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    terminal
-        .draw(|frame| ui::draw(frame, app))
-        .expect("draw frame");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
-
-fn key(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
-}
-
-fn ctrl(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
-}
 
 #[test]
 fn ctrl_c_exits_from_every_mode_and_modal() {
