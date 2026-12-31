@@ -123,6 +123,8 @@ HTML_SOURCE_FILES = (
     "home.html",
     "workflow.html",
     "try.html",
+    "pricing.html",
+    "portal.html",
     "docs.html",
     "status.html",
     "404.html",
@@ -194,6 +196,8 @@ def audit_status_and_honesty(site_dir: Path) -> list[str]:
         ("linux", "Linux platform mention"),
         ("macos", "macOS platform mention"),
         ("windows", "Windows platform mention"),
+        ("ord-mcp", "ord-mcp capability mention"),
+        ("sidecars/ord-mcp/readme.md", "ord-mcp sidecar link"),
     )
     for needle, label in required_status_markers:
         if needle not in status_text:
@@ -224,6 +228,7 @@ def audit_install_parity(site_dir: Path) -> list[str]:
         ("macos", "macOS platform coverage"),
         ("windows", "Windows platform coverage"),
         ("v0.1.0-preview.n", "prebuilt v0.1.0-preview.N archive mention"),
+        ("ord-mcp", "ord-mcp prebuilt archive mention"),
         ("aarch64-apple-darwin", "Apple Silicon macOS target"),
         ("x86_64-apple-darwin", "Intel macOS target"),
         ("ad-hoc signed", "macOS ad-hoc signing disclaimer"),
@@ -342,6 +347,7 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
         (f"{DOCS_URL}/m3/README.md", "Git colocation guide"),
         (f"{DOCS_URL}/format-spec/README.md", "Core format specification"),
         (f"{REPO_URL}/blob/main/sidecars/ord-tui/README.md", "ord-tui sidecar"),
+        (f"{REPO_URL}/blob/main/sidecars/ord-mcp/README.md", "ord-mcp sidecar"),
         (f"{REPO_URL}/blob/main/editors/vscode/README.md", "ordinality-vscode extension"),
         (WALKTHROUGH_URL, "built-in browser walkthrough"),
     )
@@ -386,9 +392,10 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
         return ["missing site/site.css"]
 
     css_text = css_path.read_text(encoding="utf-8")
-    sandbox_css_path = site_dir / "site-sandbox.css"
-    if sandbox_css_path.is_file():
-        css_text = f"{css_text}\n{sandbox_css_path.read_text(encoding='utf-8')}"
+    for extra_css in ("site-sandbox.css", "site-portal.css"):
+        extra_css_path = site_dir / extra_css
+        if extra_css_path.is_file():
+            css_text = f"{css_text}\n{extra_css_path.read_text(encoding='utf-8')}"
     cleaned = re.sub(r"/\*.*?\*/", "", css_text, flags=re.DOTALL)
     blocks = _extract_media_blocks(css_text)
     narrow_index: int | None = None
@@ -640,9 +647,10 @@ def audit_control_border_contrast_check(site_dir: Path) -> list[str]:
     from prototype_border_contrast_audit import audit_control_border_contrast  # type: ignore[import-not-found]
 
     css_sources = {"site/site.css": site_css_path.read_text(encoding="utf-8")}
-    sandbox_css_path = site_dir / "site-sandbox.css"
-    if sandbox_css_path.exists():
-        css_sources["site/site-sandbox.css"] = sandbox_css_path.read_text(encoding="utf-8")
+    for extra_css in ("site-sandbox.css", "site-portal.css"):
+        extra_css_path = site_dir / extra_css
+        if extra_css_path.exists():
+            css_sources[f"site/{extra_css}"] = extra_css_path.read_text(encoding="utf-8")
     return audit_control_border_contrast(
         tokens_path.read_text(encoding="utf-8"),
         css_sources,
