@@ -486,3 +486,45 @@ fn extended_summary_flags_round_trip_and_legacy_fallback() {
     assert!(long_path.has_extended_summary());
     assert!(long_path.may_have_portability_warnings(Path::new("/a")));
 }
+
+#[test]
+fn journal_replays_upper_bound_base_tree_stats_frame() {
+    use crate::wc::tree::TreeStats;
+
+    let dir = TestDir::new();
+    let base_path = dir.0.join(FILE_NAME);
+    let tree1 = id(11);
+    let tree2 = id(22);
+
+    // Populate enough records so the journal stays below the 10% compaction threshold.
+    let mut base = WcState::new(1_000);
+    for i in 0..80usize {
+        base.records.insert(
+            format!("dir/file_{i:04}.txt").into_bytes(),
+            normal_rec((i % 250) as u8, None),
+        );
+    }
+    base.set_base_tree(Some(tree1), 0);
+    base.save_to(&dir.0).unwrap();
+
+    let upper_stats = TreeStats::from_verified_parts_with_exact(80, 1200, 3, false).unwrap();
+    let mut loaded = WcState::load_from(&base_path).unwrap();
+    let delta = WcStateDelta::Records {
+        written_ms: 2_000,
+        upserts: vec![(b"dir/file_0000.txt".to_vec(), normal_rec(99, None))],
+        deletes: Vec::new(),
+        base_tree: Some(tree2.clone()),
+        summary_flags: 0,
+        base_tree_stats: Some(upper_stats),
+    };
+    loaded.written_ms = 2_000;
+    loaded.set_base_tree_with_stats(Some(tree2.clone()), 0, Some(upper_stats));
+    loaded.save_with_delta_to(&dir.0, Some(&delta)).unwrap();
+
+    assert!(dir.0.join(super::journal::JOURNAL_FILE_NAME).exists());
+    let replayed = WcState::load_from(&base_path).unwrap();
+    assert_eq!(replayed.written_ms, 2_000);
+    assert_eq!(replayed.base_tree, Some(tree2));
+    assert_eq!(replayed.base_tree_stats, Some(upper_stats));
+    assert!(!replayed.base_tree_stats.unwrap().max_depth_exact());
+}
