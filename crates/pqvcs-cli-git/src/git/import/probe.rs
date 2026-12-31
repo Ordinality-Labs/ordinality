@@ -51,7 +51,7 @@ pub fn take_conversion_dir_enters() -> usize {
 
 #[doc(hidden)]
 #[allow(missing_debug_implementations)]
-pub struct AttributeProbe {
+pub(crate) struct AttributeProbe {
     #[doc(hidden)]
     pub tree: Option<ObjectId>,
     #[doc(hidden)]
@@ -69,7 +69,7 @@ enum ProbeFrameOutcome {
 
 #[doc(hidden)]
 #[allow(missing_debug_implementations)]
-pub enum ProbeOutcome {
+pub(crate) enum ProbeOutcome {
     Tree(Option<ObjectId>),
     MissingParentTree,
 }
@@ -533,7 +533,7 @@ fn probe_attributes_inner(
 /// by Git tree ID in `cache`.
 #[allow(clippy::too_many_arguments)]
 #[doc(hidden)]
-pub fn probe_attributes(
+pub(crate) fn probe_attributes(
     repo: &Repo,
     object_store: &dyn ObjectStore,
     reader: &mut CatFile,
@@ -611,7 +611,7 @@ pub(in crate::git) fn probe_attributes_with_filter(
 /// [`Attributes::from_git_tree`](super::super::attributes::Attributes::from_git_tree).
 #[allow(clippy::too_many_arguments)]
 #[doc(hidden)]
-pub fn probe_attributes_for_rescue(
+pub(crate) fn probe_attributes_for_rescue(
     repo: &Repo,
     object_store: &dyn ObjectStore,
     reader: &mut CatFile,
@@ -686,7 +686,7 @@ pub(in crate::git) fn probe_attributes_for_rescue_with_filter(
 
 #[allow(clippy::too_many_arguments)]
 #[doc(hidden)]
-pub fn attribute_probe_tree_inner(
+pub(crate) fn attribute_probe_tree_inner(
     repo: &Repo,
     object_store: &dyn ObjectStore,
     reader: &mut CatFile,

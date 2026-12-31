@@ -104,7 +104,7 @@ pub(super) fn format_duration_ms(ms: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{format_bytes, format_duration_ms};
 
     #[test]
     fn format_bytes_covers_binary_unit_boundaries() {

@@ -38,16 +38,16 @@ use pqvcs_server_identity::sign::{
 use pqvcs_server_proofs_custody::floor_custody::FloorStorageFs;
 
 /// ML-DSA-87 public-key length.
-pub const COMPOSITE_MLDSA87_PUBLIC_KEY_LEN: usize = 2_592;
+pub(crate) const COMPOSITE_MLDSA87_PUBLIC_KEY_LEN: usize = 2_592;
 /// ECDSA P-384 uncompressed-point length.
-pub const COMPOSITE_ECDSA_P384_PUBLIC_KEY_LEN: usize = 97;
+pub(crate) const COMPOSITE_ECDSA_P384_PUBLIC_KEY_LEN: usize = 97;
 /// Concatenated composite public-key length.
 pub const COMPOSITE_PUBLIC_KEY_LEN: usize =
     COMPOSITE_MLDSA87_PUBLIC_KEY_LEN + COMPOSITE_ECDSA_P384_PUBLIC_KEY_LEN;
 /// ML-DSA-87 signature length.
 pub const COMPOSITE_MLDSA87_SIGNATURE_LEN: usize = 4_627;
 /// Maximum DER ECDSA P-384 signature length.
-pub const MAX_COMPOSITE_ECDSA_DER_LEN: usize = 104;
+pub(crate) const MAX_COMPOSITE_ECDSA_DER_LEN: usize = 104;
 /// RFC 10073 composite prefix.
 pub const COMPOSITE_PREFIX: &[u8; 32] = b"CompositeAlgorithmSignatures2025";
 /// RFC 10073 label for this composite pair.
@@ -76,7 +76,7 @@ fn invalid_config() -> DomainError {
 /// The interim algorithm uses this same message but signs it with an empty
 /// ML-DSA context. The distinct algorithm identifier prevents confusing it
 /// with the RFC-labelled signature.
-pub fn composite_message(payload: &[u8]) -> Vec<u8> {
+pub(crate) fn composite_message(payload: &[u8]) -> Vec<u8> {
     let hash = digest::digest(&digest::SHA512, payload);
     let mut out = Vec::with_capacity(
         COMPOSITE_PREFIX

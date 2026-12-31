@@ -627,7 +627,7 @@ pub(super) fn read_and_decode_frame(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{io, read_at_least_with, ENTRY_HEADER_LEN};
 
     #[test]
     fn read_at_least_with_retries_short_reads_and_interrupted() {

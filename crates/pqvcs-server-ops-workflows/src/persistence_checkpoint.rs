@@ -40,10 +40,10 @@ pub const REQUIRED_TERMINAL_RECYCLE_REFUSAL: &str = "ERR_UNPUBLISHED_TERMINAL_OB
 /// Exact refusal expected at the bounded history horizon.
 pub const REQUIRED_HISTORY_HORIZON_REFUSAL: &str = "ERR_HISTORY_HORIZON_REACHED";
 /// Number of frames in the canonical adjacent land/seal group.
-pub const REQUIRED_LAND_GROUP_FRAMES: u64 = 2;
+pub(crate) const REQUIRED_LAND_GROUP_FRAMES: u64 = 2;
 /// Minimum distinct crash positions accepted as a matrix. Normal simulation
 /// closures normally exceed it; this floor rejects empty, short, or one-sided evidence.
-pub const MIN_CRASH_POSITIONS: u64 = 20;
+pub(crate) const MIN_CRASH_POSITIONS: u64 = 20;
 
 /// One canonical persistence-checkpoint case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

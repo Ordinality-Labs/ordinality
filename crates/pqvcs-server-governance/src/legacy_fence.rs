@@ -44,7 +44,7 @@ pub const DELEGATION_V1_TAG: &[u8] = b"pqvcs/delegation/v1\0";
 pub const IDENTITY_V1_TAG: &[u8] = b"pqvcs/identity/v1\0";
 /// Exact v1 approval tag.
 #[doc(hidden)]
-pub const APPROVAL_V1_TAG: &[u8] = b"pqvcs/approval/v1\0";
+pub(crate) const APPROVAL_V1_TAG: &[u8] = b"pqvcs/approval/v1\0";
 /// Exact v1 envelope tag.
 #[doc(hidden)]
 pub const ENVELOPE_V1_TAG: &[u8] = b"pqvcs/envelope/v1\0";
@@ -56,25 +56,25 @@ pub const STORED_ENTRY_V1_TAG: &[u8] = b"pqvcs/storedentry/v1\0";
 pub const LOCAL_OP_V1_TAG: &[u8] = b"pqvcs/localop/v1\0";
 /// Exact v1 checkpoint tag.
 #[doc(hidden)]
-pub const CHECKPOINT_V1_TAG: &[u8] = b"pqvcs/checkpoint/v1\0";
+pub(crate) const CHECKPOINT_V1_TAG: &[u8] = b"pqvcs/checkpoint/v1\0";
 /// Exact v1 log-key certificate tag.
 #[doc(hidden)]
-pub const LOGKEYCERT_V1_TAG: &[u8] = b"pqvcs/logkeycert/v1\0";
+pub(crate) const LOGKEYCERT_V1_TAG: &[u8] = b"pqvcs/logkeycert/v1\0";
 /// Exact v1 root-digest tag.
 #[doc(hidden)]
-pub const ROOTDIGEST_V1_TAG: &[u8] = b"pqvcs/rootdigest/v1\0";
+pub(crate) const ROOTDIGEST_V1_TAG: &[u8] = b"pqvcs/rootdigest/v1\0";
 /// Exact unchanged v1 artifact-signature tag.
 #[doc(hidden)]
-pub const ARTIFACTSIG_V1_TAG: &[u8] = b"pqvcs/artifactsig/v1\0";
+pub(crate) const ARTIFACTSIG_V1_TAG: &[u8] = b"pqvcs/artifactsig/v1\0";
 /// Exact v1 artifact-signature-file tag.
 #[doc(hidden)]
-pub const ARTIFACTSIGFILE_V1_TAG: &[u8] = b"pqvcs/artifactsigfile/v1\0";
+pub(crate) const ARTIFACTSIGFILE_V1_TAG: &[u8] = b"pqvcs/artifactsigfile/v1\0";
 /// Prefix used by M2 local-only workload labels.
 #[doc(hidden)]
-pub const LOCAL_WORKLOAD_PREFIX: &[u8] = b"local:";
+pub(crate) const LOCAL_WORKLOAD_PREFIX: &[u8] = b"local:";
 /// Historical v1 maximum delegation window: seven days.
 #[doc(hidden)]
-pub const LEGACY_MAX_DELEGATION_MS: u64 = 604_800_000;
+pub(crate) const LEGACY_MAX_DELEGATION_MS: u64 = 604_800_000;
 
 /// Why the fence or legacy structural verifier failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -386,7 +386,7 @@ pub fn scan_frames(input: &[u8]) -> LegacyFrameScan<'_> {
 /// A decoded v1 server envelope. Hash fields stay byte-exact; widths are checked against the log hash later.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[doc(hidden)]
-pub struct LegacyEnvelope {
+pub(crate) struct LegacyEnvelope {
     /// Log index.
     pub index: u64,
     /// Previous encoded-envelope hash.
@@ -403,7 +403,7 @@ pub struct LegacyEnvelope {
 
 /// Decodes `pqvcs/envelope/v1`; any merge-record bytes remain invalid in v1.
 #[doc(hidden)]
-pub fn decode_envelope(bytes: &[u8], position: u64) -> Result<LegacyEnvelope, LegacyFenceError> {
+fn decode_envelope(bytes: &[u8], position: u64) -> Result<LegacyEnvelope, LegacyFenceError> {
     let mut r = Reader::new(bytes);
     r.tag(ENVELOPE_V1_TAG)
         .map_err(|e| LegacyFenceError::record(e, position))?;
@@ -909,7 +909,7 @@ pub fn decode_identity(bytes: &[u8], position: u64) -> Result<LegacyIdentityV1, 
 /// A decoded v1 approval record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[doc(hidden)]
-pub struct LegacyApprovalV1 {
+pub(crate) struct LegacyApprovalV1 {
     /// Signed header.
     pub header: SignedHeader,
     /// Approved Entry_ID bytes.
@@ -922,7 +922,7 @@ pub struct LegacyApprovalV1 {
 
 /// Decodes a v1 approval in its original field order.
 #[doc(hidden)]
-pub fn decode_approval(bytes: &[u8], position: u64) -> Result<LegacyApprovalV1, LegacyFenceError> {
+fn decode_approval(bytes: &[u8], position: u64) -> Result<LegacyApprovalV1, LegacyFenceError> {
     let (header, mut r) = header_and_reader(bytes, APPROVAL_V1_TAG, position)?;
     let approved = r
         .b()
@@ -1028,7 +1028,7 @@ fn key_id_input(algorithm: &[u8], parts: &[&[u8]]) -> Result<Vec<u8>, LegacyFenc
 /// repository hash; the caller supplies the hash implementation as with all
 /// other sans-I/O verification evidence.
 #[doc(hidden)]
-pub fn legacy_key_id<D: NativeDigest + ?Sized>(
+pub(crate) fn legacy_key_id<D: NativeDigest + ?Sized>(
     key: &LegacyTypedKey,
     digester: &D,
 ) -> Result<[u8; 48], LegacyFenceError> {
@@ -1049,7 +1049,7 @@ pub fn legacy_key_id<D: NativeDigest + ?Sized>(
 
 /// Original v1 component Key_IDs in signed-header order: ML-DSA first, then ECDSA for composite keys.
 #[doc(hidden)]
-pub fn legacy_component_key_ids<D: NativeDigest + ?Sized>(
+pub(crate) fn legacy_component_key_ids<D: NativeDigest + ?Sized>(
     key: &LegacyTypedKey,
     digester: &D,
 ) -> Result<Vec<[u8; 48]>, LegacyFenceError> {
@@ -1575,7 +1575,7 @@ pub fn classify_legacy_v1_format(bytes: &[u8]) -> Option<LegacyV1Format> {
 
 /// Whether bytes carry one of the four legacy authority-bearing record tags.
 #[doc(hidden)]
-pub fn is_legacy_v1_authority_payload(bytes: &[u8]) -> bool {
+pub(crate) fn is_legacy_v1_authority_payload(bytes: &[u8]) -> bool {
     bytes.starts_with(ACTION_V1_TAG)
         || bytes.starts_with(DELEGATION_V1_TAG)
         || bytes.starts_with(IDENTITY_V1_TAG)

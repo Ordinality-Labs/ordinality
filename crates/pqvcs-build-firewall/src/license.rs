@@ -261,7 +261,7 @@ pub(crate) fn validate_package_license(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::license_expression_is_approved;
 
     fn approved() -> std::collections::BTreeSet<String> {
         ["Apache-2.0", "MIT", "ISC", "Unicode-3.0"]

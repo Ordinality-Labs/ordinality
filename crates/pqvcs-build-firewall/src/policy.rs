@@ -915,7 +915,7 @@ pub(crate) fn parse_deny_license_allowlist(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{parse_approved_policy, parse_deny_license_allowlist, CRATES_IO_REGISTRY};
 
     fn policy() -> String {
         let checksum = "a".repeat(64);

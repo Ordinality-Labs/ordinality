@@ -45,6 +45,14 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BASELINE = ROOT / "scripts" / "wildcard-ratchet-baseline.json"
 DEFAULT_SCAN_ROOTS = ("crates", "sidecars")
 SKIP_DIRS = frozenset({".git", "target", "__pycache__", ".venv", "venv", "node_modules"})
+TS_JS_EXTENSIONS = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
+TS_JS_SKIP_DIRS = SKIP_DIRS | frozenset({"out", "out-test", "dist", "build", "coverage", ".opencode", ".pi", "prototypes"})
+TS_JS_STRIP_RE = re.compile(
+    r"//[^\n]*|/\*[\s\S]*?\*/|`(?:\\.|[^`\\])*`|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'"
+)
+TS_JS_WILDCARD_EXPORT_RE = re.compile(
+    r"\bexport\s+(?:type\s+)?\*(?:\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*)?\s+from\b"
+)
 RECEIPT_SCHEMA_VERSION = 1
 BASELINE_SCHEMA_VERSION = 1
 TEST_CFG_RE = re.compile(r"^cfg\s*\(\s*(?:test|all\s*\(\s*test\b)")
@@ -352,8 +360,58 @@ def scan_file(path: Path, *, root: Path | None = None) -> FileScanResult:
     return FileScanResult(errors=errors, test_wildcards=test_wildcards)
 
 
+def iter_ts_js_files(targets: list[Path], *, root: Path | None = None) -> list[Path]:
+    """Collect searchable TypeScript/JavaScript files from CLI targets or the repo tree."""
+    base_root = ROOT if root is None else root
+    resolved_targets: list[Path] = [base_root] if not targets else [
+        t if (t.is_absolute() or t.exists()) else (base_root / t)
+        for t in targets
+        if t.is_absolute() or t.exists() or (base_root / t).exists()
+    ]
+    files: list[Path] = []
+    seen: set[Path] = set()
+    for target in resolved_targets:
+        if target.is_file():
+            if target.suffix in TS_JS_EXTENSIONS:
+                key = target.resolve()
+                if key not in seen:
+                    seen.add(key)
+                    files.append(target)
+        elif target.is_dir():
+            for dirpath, dirnames, filenames in os.walk(target):
+                dirnames[:] = sorted(d for d in dirnames if d not in TS_JS_SKIP_DIRS)
+                dir_path = Path(dirpath)
+                for name in sorted(filenames):
+                    child = dir_path / name
+                    if child.suffix in TS_JS_EXTENSIONS and child.is_file():
+                        key = child.resolve()
+                        if key not in seen:
+                            seen.add(key)
+                            files.append(child)
+    return files
+
+
+def scan_ts_js_file(path: Path, *, root: Path | None = None) -> list[str]:
+    """Scan a TypeScript/JavaScript file for disallowed `export *` wildcard re-exports."""
+    source = path.read_text(encoding="utf-8", errors="ignore")
+    if "*" not in source or "export" not in source:
+        return []
+    stripped = TS_JS_STRIP_RE.sub(lambda m: "\n" * m.group(0).count("\n"), source)
+    rel = _rel_to_root(path, root)
+    errors: list[str] = []
+    for match in TS_JS_WILDCARD_EXPORT_RE.finditer(stripped):
+        lineno = stripped.count("\n", 0, match.start()) + 1
+        errors.append(
+            f"{rel}:{lineno}: wildcard re-export `export *` is disallowed in TypeScript/JavaScript "
+            "(use explicit named `export` or `export type` declarations)"
+        )
+    return errors
+
+
 def check_file(path: Path) -> list[str]:
     """Return a list of error strings for disallowed wildcard imports in `path`."""
+    if path.suffix in TS_JS_EXTENSIONS:
+        return scan_ts_js_file(path)
     return scan_file(path).errors
 
 
@@ -576,8 +634,10 @@ def main(argv: list[str] | None = None) -> int:
     targets = [Path(arg) for arg in parsed.paths]
     if root == ROOT:
         files = iter_rust_files(targets)
+        ts_js_files = iter_ts_js_files(targets)
     else:
         files = iter_rust_files(targets, root=root)
+        ts_js_files = iter_ts_js_files(targets, root=root)
 
     baseline: dict[str, int] | None = None
     require_baseline = not targets or parsed.baseline is not None or parsed.check_slack
@@ -599,6 +659,9 @@ def main(argv: list[str] | None = None) -> int:
     scanned_counts: dict[str, int] = {}
     ratcheted_files = 0
     total_test_wildcards = 0
+
+    for ts_js_path in ts_js_files:
+        all_errors.extend(scan_ts_js_file(ts_js_path, root=root))
 
     for path in files:
         scan = scan_file(path, root=root)
