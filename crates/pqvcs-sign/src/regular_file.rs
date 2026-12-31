@@ -43,6 +43,47 @@ pub(crate) fn open_regular_file_with_metadata(path: &Path) -> Result<(File, Meta
 }
 
 /// Opens `path` read-only without blocking on Unix FIFOs and verifies that the
+/// opened descriptor refers to a regular file, returning the descriptor, its
+/// metadata, and whether `path` itself was a symlink (or Windows reparse point).
+///
+/// For non-symlink regular files this issues a single non-following open and a
+/// single descriptor metadata query, avoiding an extra `symlink_metadata` stat.
+pub(crate) fn open_regular_file_with_symlink_flag(
+    path: &Path,
+) -> Result<(File, Metadata, bool), ToolError> {
+    match pqvcs_kernel::regular_file::open_with_metadata(path, false) {
+        Ok((file, meta)) => Ok((file, meta, false)),
+        Err(err) => {
+            #[cfg(windows)]
+            if err.kind() == io::ErrorKind::InvalidData {
+                let (file, meta) = open_regular_file_with_metadata(path)?;
+                return Ok((file, meta, true));
+            }
+            if err.kind() == io::ErrorKind::InvalidData {
+                return Err(ToolError::NotRegularFile(path.to_path_buf()));
+            }
+            if err.kind() == io::ErrorKind::PermissionDenied
+                && fs::metadata(path).is_ok_and(|meta| !meta.is_file())
+            {
+                return Err(ToolError::NotRegularFile(path.to_path_buf()));
+            }
+            #[cfg(unix)]
+            if err.kind() != io::ErrorKind::NotFound
+                && err.kind() != io::ErrorKind::PermissionDenied
+                && fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+            {
+                let (file, meta) = open_regular_file_with_metadata(path)?;
+                return Ok((file, meta, true));
+            }
+            Err(ToolError::Io {
+                path: path.to_path_buf(),
+                source: err,
+            })
+        }
+    }
+}
+
+/// Opens `path` read-only without blocking on Unix FIFOs and verifies that the
 /// opened descriptor refers to a regular file.
 pub(crate) fn open_regular_file(path: &Path) -> Result<File, ToolError> {
     open_regular_file_with_metadata(path).map(|(file, _)| file)
