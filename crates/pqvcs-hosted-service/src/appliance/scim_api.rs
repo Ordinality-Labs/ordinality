@@ -210,36 +210,40 @@ pub(super) fn handle_scim_request(req: &HttpRequestContext<'_>) -> HttpResponse 
     scim_error(404, "Not Found", "SCIM resource not found")
 }
 
-fn collect_scim_users_from_state(state: &ApplianceIamState, now_ms: u64) -> Vec<ScimUserView> {
-    let scim_index = ScimUserIdentityIndex::from_users(&state.scim_users);
-    let mut by_key: BTreeMap<String, ScimUserView> = state
-        .scim_users
-        .iter()
-        .map(|rec| (rec.id.clone(), ScimUserView::from_record(rec)))
-        .collect();
-    for cred in &state.issued_credentials {
-        if scim_index.matches_identity(&cred.subject, cred.email.as_deref()) {
-            continue;
-        }
-        let is_active = !cred.revoked && cred.expires_at_ms > now_ms;
-        let entry = by_key
-            .entry(cred.subject.clone())
-            .or_insert_with(|| ScimUserView {
-                id: cred.subject.clone(),
-                external_id: None,
-                user_name: cred.email.clone().unwrap_or_else(|| cred.subject.clone()),
-                display_name: None,
-                email: cred.email.clone(),
-                active: false,
-            });
-        if entry.email.is_none() && cred.email.is_some() {
-            entry.email = cred.email.clone();
-            if let Some(em) = &cred.email {
-                entry.user_name = em.clone();
+pub(super) fn collect_scim_users_from_state(
+    state: &ApplianceIamState,
+    now_ms: u64,
+) -> Vec<ScimUserView> {
+    let mut by_key: BTreeMap<String, ScimUserView> = BTreeMap::new();
+    for rec in &state.scim_users {
+        by_key.insert(rec.id.clone(), ScimUserView::from_record(rec));
+    }
+    if !state.issued_credentials.is_empty() {
+        let user_index = ScimUserIdentityIndex::from_records(&state.scim_users);
+        for cred in &state.issued_credentials {
+            if user_index.matches_identity(&cred.subject, cred.email.as_deref()) {
+                continue;
             }
-        }
-        if is_active {
-            entry.active = true;
+            let is_active = !cred.revoked && cred.expires_at_ms > now_ms;
+            let entry = by_key
+                .entry(cred.subject.clone())
+                .or_insert_with(|| ScimUserView {
+                    id: cred.subject.clone(),
+                    external_id: None,
+                    user_name: cred.email.clone().unwrap_or_else(|| cred.subject.clone()),
+                    display_name: None,
+                    email: cred.email.clone(),
+                    active: false,
+                });
+            if entry.email.is_none() && cred.email.is_some() {
+                entry.email = cred.email.clone();
+                if let Some(em) = &cred.email {
+                    entry.user_name = em.clone();
+                }
+            }
+            if is_active {
+                entry.active = true;
+            }
         }
     }
     by_key.into_values().collect()
@@ -379,7 +383,7 @@ fn handle_get_user(
         Ok(s) => s,
         Err(err) => return scim_error(500, "Internal Server Error", &err),
     };
-    let user = if let Some(rec) = state.scim_users.iter().find(|u| u.id == user_id) {
+    let user = if let Some(rec) = state.scim_users.iter().find(|rec| rec.id == user_id) {
         ScimUserView::from_record(rec)
     } else {
         let users = collect_scim_users_from_state(&state, now_ms);

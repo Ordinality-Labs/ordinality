@@ -83,23 +83,17 @@ pub use disk_cache::{colocated_repo, colocated_with_save_repo, DISABLE_TEMPLATE_
 pub use probe::GitProbe;
 pub use template_cache::SharedTemplateCache;
 
-pub use crate::git_in_process::init_default_in_process;
-pub use crate::git_in_process::isolate_git_env;
-pub use crate::git_in_process::read_loose_objects_in_process;
-pub use crate::git_in_process::read_refs_in_process_or_git;
-pub use crate::git_in_process::run_agent_in_process;
-pub use crate::git_in_process::save_in_process;
-pub use crate::git_in_process::save_message_in_process;
-pub use crate::git_in_process::status_in_process;
-pub use crate::git_in_process::status_output_in_process;
-pub use crate::git_in_process::try_git_sync_with_git_shim_in_process;
-pub use crate::git_in_process::try_save_with_git_shim_in_process;
-pub use crate::git_in_process::try_status_with_git_shim_in_process;
-pub use crate::git_in_process::undo_in_process;
-pub use crate::git_in_process::undo_run_in_process;
+pub use crate::git_in_process::{
+    init_default_in_process, isolate_git_env, read_loose_objects_in_process,
+    read_refs_in_process_or_git, run_agent_in_process, save_in_process, save_message_in_process,
+    status_in_process, status_output_in_process, try_git_sync_with_git_shim_in_process,
+    try_save_with_git_shim_in_process, try_status_with_git_shim_in_process, undo_in_process,
+    undo_run_in_process,
+};
 pub use remote::{
     bare_remote_with_seed, colocated_with_bare_origin, colocated_with_bare_remote,
-    colocated_with_remote, git_in_dir, rewrite_origin_url,
+    colocated_with_remote, colocated_with_three_branch_stack_bare_origin,
+    colocated_with_two_branch_stack_bare_origin, git_in_dir, rewrite_origin_url,
 };
 
 /// Writes a loose Git commit object through [`pqvcs_cli::git::objects::LooseWriter`]

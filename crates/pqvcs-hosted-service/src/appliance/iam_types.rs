@@ -291,13 +291,20 @@ pub(super) struct ScimUserIdentityIndex<'a> {
 }
 
 impl<'a> ScimUserIdentityIndex<'a> {
+    /// Builds an identity index in a single pass over `records`.
+    #[must_use]
+    pub(super) fn from_records(records: &'a [ScimUserRecord]) -> Self {
+        Self::from_users(records)
+    }
+
     /// Builds an identity index in a single pass over `users`.
     #[must_use]
     pub(super) fn from_users(users: impl IntoIterator<Item = &'a ScimUserRecord>) -> Self {
         let iter = users.into_iter();
         let (lower_bound, _) = iter.size_hint();
-        let mut exact_ids = HashSet::with_capacity(lower_bound);
-        let mut lower_identities = HashSet::with_capacity(lower_bound);
+        let cap = lower_bound.saturating_mul(2);
+        let mut exact_ids = HashSet::with_capacity(cap);
+        let mut lower_identities = HashSet::with_capacity(cap);
         for user in iter {
             exact_ids.insert(user.id.as_str());
             if let Some(ext) = user.external_id.as_deref() {
