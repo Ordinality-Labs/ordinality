@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Playwright runtime regression tests for workbench CLI commands, flags, and proof args."""
+"""Playwright E2E tests verifying workbench runtime CLI flags, hunk resolve, git sparse, and proof verify."""
 
 from __future__ import annotations
 
-from pathlib import Path
 import unittest
+from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
@@ -20,7 +20,7 @@ class TestWorkbenchCliRuntime(unittest.TestCase):
     def test_workbench_runtime_rejects_log_actor_and_emits_hunk_git_sparse_and_proof_args(self) -> None:
         with serve_prototypes(PROTOTYPE_DIR) as port:
             with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True)
+                browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
                 page = browser.new_page(viewport={"width": 1280, "height": 900})
                 page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
 
