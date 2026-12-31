@@ -51,11 +51,11 @@ pub(crate) const DEFAULT_PILOT_VALIDITY_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Default post-expiry grace window (7 days in milliseconds).
 pub(crate) const DEFAULT_GRACE_WINDOW_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// Actionable renewal guidance included in CLI inspection and expiry errors.
-pub(super) const RENEWAL_INSTRUCTIONS: &str =
-    "Obtain a renewed offline ML-DSA-87 license via the enterprise channel in \
-     SUPPORT.md, replace the mounted license.txt file (or send SIGHUP) for zero-downtime hot \
-     reload. Read-only audit inspection, `pqvcs-appliance export`, and offline `ord proof verify` \
-     remain permanently unlocked.";
+pub(crate) const RENEWAL_INSTRUCTIONS: &str =
+    "Renew or expand seats online at https://ordinality.dev/portal/ (or purchase a self-serve \
+     Pilot/Team license at https://ordinality.dev/pricing/; see SUPPORT.md or email \
+     enterprise@ordinality.dev for custom Enterprise contracts), then activate with zero downtime \
+     via `pqvcs-appliance license-install`, `PUT /v1/admin/license`, or by replacing license.txt (or sending SIGHUP). Read-only audit inspection, `pqvcs-appliance export`, and offline `ord proof verify` remain permanently unlocked.";
 
 /// Recognized deployment modes for `pqvcs-m8-production-service`, enterprise
 /// appliance daemons, IAM authorization, and `pqvcs-appliance license-status`.

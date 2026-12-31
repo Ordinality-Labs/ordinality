@@ -159,6 +159,23 @@ pub fn remote_export_audit(
     Ok(content)
 }
 
+/// Installs and hot-reloads an offline ML-DSA-87 license remotely via `PUT /v1/admin/license`.
+pub fn remote_install_license(
+    cfg: &RemoteAdminClientConfig,
+    license_text: &str,
+    promote_production: bool,
+) -> Result<Value, String> {
+    let payload = json!({
+        "license_text": license_text,
+        "promote_production": promote_production,
+    });
+    let (status, resp) = send_admin_json(cfg, "PUT", "/v1/admin/license", Some(&payload))?;
+    if status != 200 {
+        return Err(format_remote_error(status, &resp));
+    }
+    Ok(resp)
+}
+
 fn format_remote_error(status: u16, resp: &Value) -> String {
     if let Some(msg) = resp.get("error").and_then(Value::as_str) {
         format!("remote admin API returned HTTP {status}: {msg}")
