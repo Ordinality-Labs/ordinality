@@ -265,7 +265,8 @@ class SiteAuditTests(unittest.TestCase):
                 site_js.read_text(encoding="utf-8")
                 + "\nconst driftedCliFixtures = {\n"
                 + "  badFlag: { cmd: 'ord proof warrant --allow --json', out: '{\"schema_version\":\"ordinality.cli.v1\",\"command\":\"proof.warrant\",\"result\":{}}' },\n"
-                + "  badBundle: { cmd: 'ord proof protect --bundle out.ocp --json', out: '{\"schema\":\"ordinality.cli.v1\",\"command\":\"proof.protect\",\"ok\":true,\"data\":{}}' },\n"
+                + "  badBundle: { cmd: 'ord proof protect --bundle out.ocp --json', out: '{\"schema\":\"ordinality.cli.v1\",\"command\":\"proof protect\",\"ok\":true,\"data\":{}}' },\n"
+                + "  badJsonCmd: { cmd: 'ord file show README.md --json', out: '{\"schema\":\"ordinality.cli.v1\",\"command\":\"file show\",\"ok\":true,\"data\":{}}' },\n"
                 + "  bareVerify: { cmd: 'ord proof verify', out: '' },\n"
                 + "};\n",
                 encoding="utf-8",
@@ -275,7 +276,7 @@ class SiteAuditTests(unittest.TestCase):
             self.assertIn("--allow", joined)
             self.assertIn("--bundle", joined)
             self.assertIn("schema_version", joined)
-            self.assertIn("proof.protect", joined)
+            self.assertIn("file show", joined)
             self.assertIn("ord proof verify", joined)
 
     def test_copy_and_snippets_passes_on_repo(self) -> None:

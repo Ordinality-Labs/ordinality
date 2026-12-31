@@ -464,6 +464,10 @@ export async function runSandboxSmoke(worker, origin) {
 
     byCmd('agent').click();
     assert.equal(statusPill.textContent, 'ready · not run', 'Unrun agent must remain in ready state after running undo');
+    runCmdBtn.click();
+    assert.equal(jsonPill.textContent, 'no --json', 'agent must display no --json pill');
+    assert.ok(!jsonPill.classList.contains('is-ok'), 'agent pill must not have is-ok');
+    assert.match(jsonOutput.textContent, /Plain-text output only/, 'agent must display plain-text notice');
 
     // Switch back to History -> init preserves its executed output
     familyBtns[0].click();
@@ -479,14 +483,8 @@ export async function runSandboxSmoke(worker, origin) {
       runCmdBtn.click();
       assert.match(diffOutput.textContent, /--output\s+/, `${cmdName} fixture must print --output`);
       assert.ok(!/--out\s+/.test(diffOutput.textContent), `${cmdName} fixture must not print --out`);
-      if (cmdName === 'proof-protect') {
-        assert.equal(jsonPill.textContent, 'no --json', 'proof-protect must display no --json pill');
-        assert.ok(!jsonPill.classList.contains('is-ok'), 'proof-protect pill must not have is-ok');
-        assert.match(jsonOutput.textContent, /Plain-text output only/, 'proof-protect must display plain-text notice');
-      } else {
-        assert.equal(jsonPill.textContent, 'ok: true', `${cmdName} must display ok: true pill`);
-        assert.ok(jsonPill.classList.contains('is-ok'), `${cmdName} pill must have is-ok`);
-      }
+      assert.equal(jsonPill.textContent, 'ok: true', `${cmdName} must display ok: true pill`);
+      assert.ok(jsonPill.classList.contains('is-ok'), `${cmdName} pill must have is-ok`);
     }
     assert.match(byCmd('proof-warrant').dataset.note, /--output/, 'proof-warrant note must reference --output');
   }

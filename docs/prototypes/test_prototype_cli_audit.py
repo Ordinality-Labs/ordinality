@@ -368,7 +368,7 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
                 # Class 5: JSON envelope drift, unsupported --json command, draft inner proof schema, wrong wire constant
                 "const badEnv = '{\"schema_version\":\"ordinality.cli.v1\",\"command\":\"status\",\"result\":{}}';\n"
                 "const missingOkEnv = '{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"data\":{}}';\n"
-                "const unsupportedJsonEnv = '{\"schema\":\"ordinality.cli.v1\",\"command\":\"proof protect\",\"ok\":true,\"data\":{}}';\n"
+                "const unsupportedJsonEnv = '{\"schema\":\"ordinality.cli.v1\",\"command\":\"file show\",\"ok\":true,\"data\":{}}';\n"
                 "const draftProofSchema = 'ord/proof-show/v1-draft';\n"
                 "const wrongWireLimit = bundle.envelopeBytes <= 1048576;\n"
                 # Class 6: Runtime constraints & hidden commands
@@ -390,13 +390,48 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
             self.assertIn("imperative handler checks unknown flag `--node`", err_text)
             self.assertIn("schema_version", err_text)
             self.assertIn('missing `"ok"`', err_text)
-            self.assertIn("proof protect", err_text)
+            self.assertIn("file show", err_text)
             self.assertIn("ord/proof-show/v1-draft", err_text)
             self.assertIn("1,048,576", err_text)
             self.assertIn("requires `--trust-anchors <PATH>` or `--repo <PATH>`", err_text)
             self.assertIn("requires `--yes`", err_text)
             self.assertIn("hidden `ord` subcommand `sparse`", err_text)
             self.assertIn("hidden `rehearse` subcommand `pr`", err_text)
+
+    def test_key_list_json_support_matches_metadata_rs(self) -> None:
+        from scripts.cli_contract_audit import audit_directory
+        from scripts.cli_contract_json import JsonContract, command_supports_json, load_json_contract
+
+        contract = load_json_contract()
+        self.assertIsNone(contract.key_json_allowed_subcommands)
+        self.assertTrue(command_supports_json(("key", "list"), set(), contract))
+        self.assertTrue(command_supports_json(("key", "trust"), set(), contract))
+        self.assertFalse(command_supports_json(("file", "show"), set(), contract))
+
+        restricted = JsonContract(
+            envelope_schema=contract.envelope_schema,
+            unsupported_json_commands=frozenset(),
+            key_json_allowed_subcommands=frozenset({"list"}),
+            split_patch_rejects_json=True,
+            proof_schemas=contract.proof_schemas,
+            warrant_schema=contract.warrant_schema,
+            pcc_max_bytes=contract.pcc_max_bytes,
+            pcc_v2_max_bytes=contract.pcc_v2_max_bytes,
+        )
+        self.assertTrue(command_supports_json(("key", "list"), set(), restricted))
+        self.assertFalse(command_supports_json(("key", "trust"), set(), restricted))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "key_list.js").write_text(
+                "const cmd = '$ ord key list --json';\n"
+                "function buildKeyList(keys) {\n"
+                "  return cliEnvelope('key list', { keys: keys });\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            report = audit_directory(tmp)
+            self.assertTrue(report["passed"], report["errors"])
 
     def test_workbench_cli_syntax_for_log_hunk_resolve_git_sparse_and_proof_verify(self) -> None:
         global_flags, commands = load_ord_cli_schema()

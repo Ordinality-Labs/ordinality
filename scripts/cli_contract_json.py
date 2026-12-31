@@ -36,7 +36,7 @@ _ENVELOPE_BYTES_TEXT_RE = re.compile(r"\bbytes\s*<=\s*([0-9,]+)\s+limit\b")
 class JsonContract:
     envelope_schema: str
     unsupported_json_commands: frozenset[str]
-    key_json_allowed_subcommands: frozenset[str]
+    key_json_allowed_subcommands: frozenset[str] | None
     split_patch_rejects_json: bool
     proof_schemas: frozenset[str]
     warrant_schema: str
@@ -68,18 +68,18 @@ def _extract_brace_block(text: str, start_brace_idx: int) -> str:
     return ""
 
 
-def _parse_supports_json(metadata_rs: Path) -> tuple[frozenset[str], frozenset[str], bool]:
+def _parse_supports_json(metadata_rs: Path) -> tuple[frozenset[str], frozenset[str] | None, bool]:
     """Parse `supports_json` in crates/pqvcs-cli/src/cli/metadata.rs."""
     unsupported: set[str] = set()
-    key_allowed: set[str] = set()
+    key_allowed: frozenset[str] | None = None
     split_patch_rejects = False
     if not metadata_rs.is_file():
-        return frozenset(), frozenset({"list"}), True
+        return frozenset(), None, True
 
     text = _strip_rust_comments(metadata_rs.read_text(encoding="utf-8"))
     fn_match = re.search(r"fn\s+supports_json\s*\([^)]*\)\s*->\s*bool\s*\{", text)
     if not fn_match:
-        return frozenset(), frozenset({"list"}), True
+        return frozenset(), None, True
     body = _extract_brace_block(text, fn_match.end() - 1)
 
     if re.search(r"Command::Split\([^)]*\)\s*=>\s*!\s*[a-zA-Z0-9_]+\.patch\b", body):
@@ -96,6 +96,7 @@ def _parse_supports_json(metadata_rs: Path) -> tuple[frozenset[str], frozenset[s
     for fam, enum_name in (
         ("file", "FileCommand"),
         ("git", "GitCommand"),
+        ("key", "KeyCommand"),
         ("proof", "ProofCommand"),
     ):
         for arm in re.finditer(
@@ -115,10 +116,12 @@ def _parse_supports_json(metadata_rs: Path) -> tuple[frozenset[str], frozenset[s
 
     key_match = re.search(r"Command::Key\([^)]*\)\s*=>\s*matches!\([^,]+,\s*([^)]+)\)", body)
     if key_match:
-        for variant in re.findall(r"KeyCommand::([A-Z][A-Za-z0-9_]*)", key_match.group(1)):
-            key_allowed.add(_pascal_to_kebab(variant))
+        key_allowed = frozenset(
+            _pascal_to_kebab(variant)
+            for variant in re.findall(r"KeyCommand::([A-Z][A-Za-z0-9_]*)", key_match.group(1))
+        )
 
-    return frozenset(unsupported), frozenset(key_allowed), split_patch_rejects
+    return frozenset(unsupported), key_allowed, split_patch_rejects
 
 
 @lru_cache(maxsize=None)
@@ -183,7 +186,7 @@ def command_supports_json(
     if command_path[0] == "split" and contract.split_patch_rejects_json:
         if "--patch" in flags or "-p" in flags:
             return False
-    if command_path[0] == "key":
+    if command_path[0] == "key" and contract.key_json_allowed_subcommands is not None:
         if len(command_path) >= 2 and command_path[1] not in contract.key_json_allowed_subcommands:
             return False
     return True
