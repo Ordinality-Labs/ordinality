@@ -526,6 +526,7 @@ const workbenchCoreCssFiles = [
   'pr-workbench.css',
   'workbench-controls.css',
   'workbench-extensions.css',
+  'cli-drawer-autocomplete.css',
   'workbench-agent-rehearsal.css',
   'interactive-readouts.css'
 ];
@@ -537,6 +538,7 @@ const workbenchCoreJsFiles = [
   'focus-manager.js',
   'aria-state.js',
   'keyboard-widgets.js',
+  'command-router-help.js',
   'command-router.js',
   'home-fixtures.js',
   'hunk-patch-engine.js',
@@ -550,6 +552,7 @@ const workbenchCoreJsFiles = [
   'shell-state-cache.js',
   'resolver-receipt.js',
   'action-log-controls.js',
+  'app-view-adapters.js',
   'app.js',
   'workbench-extensions.js'
 ];
@@ -563,13 +566,16 @@ const workbenchLazyChunks = {
   ],
   'view-agent-ops': [
     'view-agent-controls.js',
+    'view-agent-cli.js',
     'view-agent-ops.js'
   ],
   'view-trust-hosted': [
     'view-trust-hosted-controls.js',
+    'view-trust-hosted-cli.js',
     'view-trust-hosted.js'
   ],
   'cli-drawer': [
+    'cli-drawer-autocomplete.js',
     'cli-drawer.js'
   ],
   'workbench-controls-cmds': [
