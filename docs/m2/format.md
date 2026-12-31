@@ -847,9 +847,9 @@ The two composite cases hold the same key bytes bound to different algorithm IDs
 
 `.ord/runs/<Run_ID hex>/delegation` is a Stored_Record (section 9) whose payload is an M1 Delegation record ([04-signed-records.md, 4.6](../format-spec/04-signed-records.md#46-delegation-record)), signed by a device key. Its repository ID is the config's `repository` (Requirement 5.6). The agent-signed Operations of that run name its Entry_ID in field 4.
 
-### Run metadata files (`ord/run-meta/v1` through `ord/run-meta/v6`)
+### Run metadata files (`ord/run-meta/v1` through `ord/run-meta/v7`)
 
-`.ord/runs/<Run_ID hex>/metadata` stores optional local, unsigned metadata for an agent run—its `-m` / `--message` task label, invoked command arguments, child process exit/timeout status, originating workspace name, local discarded and ephemeral-workspace flags, and optional blast-radius budget caps—without modifying signed `Local_Operation_Record` payloads. It is never exchanged, never hashed and never signed, and an independent verifier never needs it. Environment variables (including `ORD_AGENT_KEY`) are never written to this file.
+`.ord/runs/<Run_ID hex>/metadata` stores optional local, unsigned metadata for an agent run—its `-m` / `--message` task label, invoked command arguments, child process exit/timeout status, originating workspace name, local discarded and ephemeral-workspace flags, optional blast-radius budget caps, and OS sandbox metadata—without modifying signed `Local_Operation_Record` payloads. It is never exchanged, never hashed and never signed, and an independent verifier never needs it. Environment variables (including `ORD_AGENT_KEY`) are never written to this file.
 
 The layout implemented in `crates/pqvcs-cli-engine/src/commands/run_meta.rs` (re-exported by `crates/pqvcs-cli-agent/src/commands/agent/metadata.rs`) is a standalone bounded binary format (not an M1/M2 canonical record: presence tags and booleans are 1-byte `u8`, byte lengths and counts are 4-byte big-endian `u32`, `exit_code` is a 4-byte big-endian two's-complement `i32`, and `timeout_ms` / budget cap fields are 8-byte big-endian `u64`):
 
@@ -863,12 +863,13 @@ The layout implemented in `crates/pqvcs-cli-engine/src/commands/run_meta.rs` (re
 | `v4` | `METADATA_MAGIC_V4` | `"ord/run-meta/v4"` then `0x00` | 1–7 (adds `discarded`) |
 | `v5` | `METADATA_MAGIC_V5` | `"ord/run-meta/v5"` then `0x00` | 1–8 (adds `ephemeral_workspace`) |
 | `v6` | `METADATA_MAGIC_V6` | `"ord/run-meta/v6"` then `0x00` | 1–11 (adds `max_files`, `max_lines`, `max_bytes`) |
+| `v7` | `METADATA_MAGIC_V7` | `"ord/run-meta/v7"` then `0x00` | 1–14 (adds `sandbox_mode`, `sandbox_backend`, `network_policy`) |
 
 **Field layout:**
 
 | # | Field | Version | Encoding | Decoder checks |
 | --- | --- | --- | --- | --- |
-| — | magic header | `v1`–`v6` | `"ord/run-meta/v<N>"` then `0x00` (16 bytes) | exact match to `METADATA_MAGIC_V1`–`METADATA_MAGIC_V6` |
+| — | magic header | `v1`–`v7` | `"ord/run-meta/v<N>"` then `0x00` (16 bytes) | exact match to `METADATA_MAGIC_V1`–`METADATA_MAGIC_V7` |
 | 1 | `description` | `v1`+ | `u8` tag (`0` absent; `1` present, then `u32` byte length, then UTF-8 bytes) | tag `0` or `1`; length `<= 4,096` (`MAX_RUN_MESSAGE_BYTES`); valid UTF-8 |
 | 2 | `command` | `v1`+ | `u8` tag (`0` absent; `1` present, then `u32` arg count, then `count` items of (`u32` byte length, UTF-8 bytes)) | tag `0` or `1`; `count <= 1,024` (`MAX_COMMAND_ARGS`); each arg valid UTF-8 |
 | 3 | `exit_code` | `v1`+ | `u8` tag (`0` absent; `1` present, then `i32` big-endian) | tag `0` or `1`; EOF immediately after in `v1` |
@@ -880,29 +881,35 @@ The layout implemented in `crates/pqvcs-cli-engine/src/commands/run_meta.rs` (re
 | 9 | `max_files` | `v6`+ | `u8` tag (`0` absent; `1` present, then `u64` big-endian) | tag `0` or `1` (defaults to absent in `v1`–`v5`) |
 | 10 | `max_lines` | `v6`+ | `u8` tag (`0` absent; `1` present, then `u64` big-endian) | tag `0` or `1` (defaults to absent in `v1`–`v5`) |
 | 11 | `max_bytes` | `v6`+ | `u8` tag (`0` absent; `1` present, then `u64` big-endian) | tag `0` or `1`; EOF immediately after in `v6` (defaults to absent in `v1`–`v5`) |
+| 12 | `sandbox_mode` | `v7`+ | `u8` tag (`0` absent; `1` present, then `u32` byte length, then UTF-8 bytes) | tag `0` or `1`; length `<= 64` (`MAX_SANDBOX_TOKEN_BYTES`); valid UTF-8 (defaults to absent in `v1`–`v6`) |
+| 13 | `sandbox_backend` | `v7`+ | `u8` tag (`0` absent; `1` present, then `u32` byte length, then UTF-8 bytes) | tag `0` or `1`; length `<= 64` (`MAX_SANDBOX_TOKEN_BYTES`); valid UTF-8 (defaults to absent in `v1`–`v6`) |
+| 14 | `network_policy` | `v7`+ | `u8` tag (`0` absent; `1` present, then `u32` byte length, then UTF-8 bytes) | tag `0` or `1`; length `<= 64` (`MAX_SANDBOX_TOKEN_BYTES`); valid UTF-8; EOF immediately after in `v7` (defaults to absent in `v1`–`v6`) |
 
-After decoding the final field for the file's magic version (`exit_code` for `v1`, `timeout_ms` for `v2`, `workspace_name` for `v3`, `discarded` for `v4`, `ephemeral_workspace` for `v5`, or `max_bytes` for `v6`), the decoder enforces exact EOF and rejects any trailing bytes.
+After decoding the final field for the file's magic version (`exit_code` for `v1`, `timeout_ms` for `v2`, `workspace_name` for `v3`, `discarded` for `v4`, `ephemeral_workspace` for `v5`, `max_bytes` for `v6`, or `network_policy` for `v7`), the decoder enforces exact EOF and rejects any trailing bytes.
 
 **Lowest-version selection (`encode_run_metadata`):** writers emit the lowest format version that can represent the populated fields:
 
-1. `v6` if any of `max_files`, `max_lines`, or `max_bytes` is present;
-2. else `v5` if `ephemeral_workspace` is `true`;
-3. else `v4` if `discarded` is `true`;
-4. else `v3` if `workspace_name` is present;
-5. else `v2` if `timed_out` is `true` or `timeout_ms` is present;
-6. else `v1`.
+1. `v7` if any of `sandbox_mode`, `sandbox_backend`, or `network_policy` is present;
+2. else `v6` if any of `max_files`, `max_lines`, or `max_bytes` is present;
+3. else `v5` if `ephemeral_workspace` is `true`;
+4. else `v4` if `discarded` is `true`;
+5. else `v3` if `workspace_name` is present;
+6. else `v2` if `timed_out` is `true` or `timeout_ms` is present;
+7. else `v1`.
 
 Size limits, writing, and defensive reading:
 
-- **File size limit (`MAX_METADATA_FILE_BYTES`)**: `65,536` bytes (64 KiB). Readers bound reads to 64 KiB and reject larger files. When encoding `command` arguments, the writer reserves trailing space for all fields after field 2 so the encoded file never exceeds 64 KiB, truncating trailing arguments on UTF-8 character boundaries when needed so launching a command never fails due to metadata size limits. Letting `ws_reserve` be `1 + 4 + ws.len()` bytes when `workspace_name` is present (after truncating to `MAX_WORKSPACE_NAME_BYTES`) or `1` byte when absent, the versioned trailing reserve is:
+- **File size limit (`MAX_METADATA_FILE_BYTES`)**: `65,536` bytes (64 KiB). Readers bound reads to 64 KiB and reject larger files. When encoding `command` arguments, the writer reserves trailing space for all fields after field 2 so the encoded file never exceeds 64 KiB, truncating trailing arguments on UTF-8 character boundaries when needed so launching a command never fails due to metadata size limits. Letting `ws_reserve` be `1 + 4 + ws.len()` bytes when `workspace_name` is present (after truncating to `MAX_WORKSPACE_NAME_BYTES`) or `1` byte when absent, and `v7_reserve` be the sum of `1 + 4 + token.len()` (or `1` when absent) across `sandbox_mode`, `sandbox_backend`, and `network_policy` (each truncated to `MAX_SANDBOX_TOKEN_BYTES`), the versioned trailing reserve is:
   - `v1`: `5` bytes (`exit_code`);
   - `v2`: `15` bytes (`5` + `timed_out` + `timeout_ms`);
   - `v3`: `15 + ws_reserve` bytes;
   - `v4`: `15 + ws_reserve + 1` bytes (adds `discarded`);
   - `v5`: `15 + ws_reserve + 2` bytes (adds `ephemeral_workspace`);
-  - `v6`: `15 + ws_reserve + 2 + 27` bytes (adds `max_files`, `max_lines`, `max_bytes`: `3 * (1 + 8)` bytes).
+  - `v6`: `15 + ws_reserve + 2 + 27` bytes (adds `max_files`, `max_lines`, `max_bytes`: `3 * (1 + 8)` bytes);
+  - `v7`: `15 + ws_reserve + 2 + 27 + v7_reserve` bytes (adds `sandbox_mode`, `sandbox_backend`, `network_policy`).
 - **Description limit (`MAX_RUN_MESSAGE_BYTES`)**: `4,096` UTF-8 bytes (truncated on a UTF-8 character boundary on write; rejected on decode if exceeded).
 - **Workspace name limit (`MAX_WORKSPACE_NAME_BYTES`)**: `256` UTF-8 bytes (truncated on a UTF-8 character boundary on write; rejected on decode if exceeded).
+- **Sandbox metadata token limit (`MAX_SANDBOX_TOKEN_BYTES`)**: `64` UTF-8 bytes (truncated on a UTF-8 character boundary on write; rejected on decode if exceeded).
 - **Command argument limit (`MAX_COMMAND_ARGS`)**: `1,024` arguments.
 - **Exit code**: preserves the child's signed `i32` exit code when available; on Unix signal termination, records `128 + signal`.
 - **Atomic writes**: written to a sibling temporary file (`metadata.tmp-<suffix>`), synced (`sync_all`), renamed into place, and the parent directory flushed.
