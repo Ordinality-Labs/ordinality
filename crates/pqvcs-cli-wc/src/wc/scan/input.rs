@@ -13,7 +13,7 @@ use crate::wc::portable::NameFolding;
 use crate::wc::state::{PathState, WcRecord, WcState};
 
 use super::old_tree::OldTree;
-use super::paths::{folded_path_key, under};
+use super::paths::under;
 
 /// Result of looking up a single path across `ScanInput::old` and
 /// `ScanInput::old_state.records`.
@@ -79,7 +79,7 @@ impl<'a> ScanInput<'a> {
             return ScopeMatch::InScope;
         }
         if self.folding.any() {
-            let folded = folded_path_key(self.folding, path);
+            let folded = self.folding.path_key(path);
             let mut ancestor = false;
             for scope in &self.scope_folded {
                 if under(&folded, scope) {
@@ -125,10 +125,7 @@ impl<'a> ScanInput<'a> {
         if self.skip_paths.contains(path) {
             return true;
         }
-        self.folding.any()
-            && self
-                .skip_folded
-                .contains(&folded_path_key(self.folding, path))
+        self.folding.any() && self.skip_folded.contains(&self.folding.path_key(path))
     }
 
     /// Whether the Working_Copy_Change's Tree has a non-directory entry at
