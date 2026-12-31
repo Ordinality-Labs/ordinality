@@ -58,11 +58,13 @@ import argparse
 import html as html_lib
 import importlib.util
 import json
+import os
 import re
 import shlex
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -1155,10 +1157,10 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
                 if not isinstance(data.get("entries"), list):
                     errors.append(f"{label}: ord git mapping must emit data.entries list")
             elif key == "restore":
-                default_source = data.get("default_source")
-                if default_source is not None and default_source != "@-":
+                restore_from = data.get("from")
+                if restore_from is not None and restore_from != "@-":
                     errors.append(
-                        f"{label}: restore default_source must be '@-', got {default_source!r}"
+                        f"{label}: restore from must be '@-', got {restore_from!r}"
                     )
             elif key == "agent":
                 scopes = data.get("scope")
@@ -1321,9 +1323,12 @@ def _build_worker_bundle(site_dir: Path) -> tuple[Path | None, str, list[str]]:
     if not build_script.is_file():
         return None, "", ["missing site/build.mjs"]
 
+    env = dict(os.environ)
+    env["ORD_SKIP_STANDALONE_WRITE"] = "1"
     build_proc = subprocess.run(
         ["node", str(build_script)],
         cwd=str(site_dir.parent),
+        env=env,
         capture_output=True,
         text=True,
         check=False,
@@ -2533,11 +2538,11 @@ def audit_cli_fixtures_and_scopes(site_dir: Path) -> list[str]:
     if restore_block is None:
         errors.append(f"{fixtures_source}: missing 'restore' fixture")
     else:
-        if re.search(r"""['"]?default_source['"]?\s*:\s*['"]HEAD['"]""", restore_block):
-            errors.append(f"{fixtures_source}: restore fixture sets default_source to 'HEAD' instead of '@-'")
-        if re.search(r"""['"]?default_source['"]?\s*:""", restore_block):
-            if not re.search(r"""['"]?default_source['"]?\s*:\s*['"]@-['"]""", restore_block):
-                errors.append(f"{fixtures_source}: restore fixture missing default_source: '@-'")
+        if re.search(r"""['"]?from['"]?\s*:\s*['"]HEAD['"]""", restore_block):
+            errors.append(f"{fixtures_source}: restore fixture sets from to 'HEAD' instead of '@-'")
+        if re.search(r"""['"]?from['"]?\s*:""", restore_block):
+            if not re.search(r"""['"]?from['"]?\s*:\s*['"]@-['"]""", restore_block):
+                errors.append(f"{fixtures_source}: restore fixture missing from: '@-'")
         elif "@-" not in restore_block:
             errors.append(f"{fixtures_source}: restore fixture missing '@-' default source")
         if re.search(r"(?<!\[)<path>\.\.\.", restore_block, re.IGNORECASE):
@@ -2826,6 +2831,287 @@ _VALID_PARKED_REF_RE = re.compile(
 )
 _ORD_REF_TOKEN_RE = re.compile(r"refs/ord/[^\s'\",)\]]+")
 _LONG_FLAG_RE = re.compile(r"(?<![A-Za-z0-9_-])--[a-z][a-z0-9-]*\b")
+_SITE_JS_PROOF_CODE_RE = re.compile(r"""\bcode:\s*(?:"([^"]+)"|'([^']+)')""")
+
+
+def _extract_json_object_fields(
+    rust_block: str,
+    receiver: str = "obj",
+    *,
+    include_helper_calls: bool = False,
+) -> set[str]:
+    """Extract top-level JSON field names written on a specific JsonObject receiver."""
+    fields = set(
+        re.findall(
+            rf"\b{re.escape(receiver)}\.field_[a-z0-9_]+\(\s*\"([^\"]+)\"",
+            rust_block,
+        )
+    )
+    if include_helper_calls:
+        fields.update(
+            re.findall(
+                rf"\bwrite_[a-z0-9_]+_field\(\s*{re.escape(receiver)}\s*,\s*\"([^\"]+)\"",
+                rust_block,
+            )
+        )
+    return fields
+
+
+def _extract_rust_emitter_fields(
+    repo_root: Path,
+    fixture_name: str,
+    sources: tuple[tuple[str, str, str, bool, bool], ...],
+) -> tuple[set[str], list[str]]:
+    """Parse allowed top-level JSON `data` fields from Rust emitter functions.
+
+    Each source tuple is `(rel_path, start_pattern, receiver, include_helpers, match_all)`.
+    """
+    fields: set[str] = set()
+    errors: list[str] = []
+    for rel_path, start_pattern, receiver, include_helpers, match_all in sources:
+        rust_path = repo_root / rel_path
+        if not rust_path.is_file():
+            errors.append(f"{rust_path}: missing Rust CLI JSON emitter source for fixture '{fixture_name}'")
+            continue
+        text = rust_path.read_text(encoding="utf-8")
+        matches = list(re.finditer(start_pattern, text))
+        if not matches:
+            errors.append(
+                f"{rust_path}: could not locate JSON emitter block for fixture '{fixture_name}'"
+            )
+            continue
+        selected = matches if match_all else matches[:1]
+        extracted_here: set[str] = set()
+        for match in selected:
+            body = _extract_rust_brace_block(text, match.end() - 1)
+            if body is None:
+                errors.append(
+                    f"{rust_path}: unterminated JSON emitter block for fixture '{fixture_name}'"
+                )
+                continue
+            extracted_here.update(
+                _extract_json_object_fields(
+                    body,
+                    receiver=receiver,
+                    include_helper_calls=include_helpers,
+                )
+            )
+        if not extracted_here:
+            errors.append(
+                f"{rust_path}: extracted zero JSON fields for fixture '{fixture_name}'"
+            )
+        fields.update(extracted_here)
+    return fields, errors
+
+
+_FIXTURE_RUST_FIELD_SPECS: dict[str, tuple[tuple[str, str, str, bool, bool], ...]] = {
+    "init": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/init.rs",
+            r'json::success_stream\(\s*"init"[^{]*\{',
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "init-no-git": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/init.rs",
+            r'json::success_stream\(\s*"init"[^{]*\{',
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "status": (
+        (
+            "crates/pqvcs-cli-inspect/src/commands/status/status_json.rs",
+            r"fn\s+write_status_data\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "save": (
+        (
+            "crates/pqvcs-cli-proof/src/commands/save/format.rs",
+            r"fn\s+format_save_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "restore": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/restore.rs",
+            r'json::success_stream\(\s*"restore"[^{]*\{',
+            "obj",
+            False,
+            True,
+        ),
+        (
+            "crates/pqvcs-cli-engine/src/commands/dry_run.rs",
+            r"fn\s+write_wc_diff_fields\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "log": (
+        (
+            "crates/pqvcs-cli-inspect/src/commands/log/json_output.rs",
+            r"fn\s+render_revisions_json\b[^{]*\{",
+            "data",
+            False,
+            False,
+        ),
+    ),
+    "who": (
+        (
+            "crates/pqvcs-cli-inspect/src/commands/who.rs",
+            r"fn\s+path_report_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "verify": (
+        (
+            "crates/pqvcs-cli-inspect/src/commands/verify_output.rs",
+            r"fn\s+write_summary_fields\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "agent-list": (
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent.rs",
+            r'json::print_success_stream\(\s*ctx\s*,\s*"agent list"[^{]*\{',
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "agent-show": (
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent.rs",
+            r'json::print_success_stream\(\s*ctx\s*,\s*"agent show"[^{]*\{',
+            "obj",
+            False,
+            False,
+        ),
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent.rs",
+            r"fn\s+write_run_summary_fields\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent/metadata.rs",
+            r"fn\s+write_metadata_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+        (
+            "crates/pqvcs-cli-engine/src/commands/agent_scope.rs",
+            r"fn\s+write_scope_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent/checkpoint.rs",
+            r"fn\s+write_checkpoints_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "undo": (
+        (
+            "crates/pqvcs-cli-engine/src/commands/undo_engine.rs",
+            r"fn\s+render_plan_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "resolve": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/resolve/json_output.rs",
+            r"fn\s+format_list_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "proof-warrant": (
+        (
+            "crates/pqvcs-cli-proof/src/commands/proof_output/mod.rs",
+            r"fn\s+format_warrant_created\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "proof-create": (
+        (
+            "crates/pqvcs-cli-proof/src/commands/proof_output/mod.rs",
+            r"fn\s+format_create_accepted\b[\s\S]*?let\s+write_fields\s*=\s*\|obj[^|]*\|\s*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "proof-verify": (
+        (
+            "crates/pqvcs-cli-proof/src/commands/proof_output/mod.rs",
+            r"fn\s+format_verify_accepted_styled\b[\s\S]*?let\s+write_fields\s*=\s*\|obj[^|]*\|\s*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "proof-show": (
+        (
+            "crates/pqvcs-cli-proof/src/commands/proof_show.rs",
+            r"fn\s+write_projection_json\b[^{]*\{",
+            "w",
+            True,
+            False,
+        ),
+    ),
+    "git-colocate": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/git/json_output.rs",
+            r"fn\s+format_colocate_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "git-sync": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/git/json_output.rs",
+            r"fn\s+format_sync_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "git-mapping": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/git/json_output.rs",
+            r"fn\s+print_mapping_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+}
 
 
 def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
@@ -2940,6 +3226,31 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             valid_config_keys = set(re.findall(r'Self::\w+\s*=>\s*"([^"]+)"', as_str_body))
             if not valid_config_keys:
                 errors.append(f"{as_str_source}: extracted zero config keys from `ConfigKey::as_str`")
+
+    refusal_rs = repo_root / "crates/pqvcs-wire-proofs/src/change_proof/refusal.rs"
+    valid_refusal_codes: set[str] = set()
+    if not refusal_rs.is_file():
+        errors.append(f"{refusal_rs}: missing Rust proof refusal source for site/site.js")
+    else:
+        refusal_text = refusal_rs.read_text(encoding="utf-8")
+        refusal_match = re.search(
+            r"pub\s+const\s+fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{",
+            refusal_text,
+        )
+        if not refusal_match:
+            errors.append(f"{refusal_rs}: could not parse `RefusalCode::as_str` for site/site.js")
+        else:
+            refusal_body = _extract_rust_brace_block(refusal_text, refusal_match.end() - 1) or ""
+            valid_refusal_codes = set(re.findall(r'Self::\w+\s*=>\s*"([^"]+)"', refusal_body))
+            if not valid_refusal_codes:
+                errors.append(f"{refusal_rs}: extracted zero refusal codes from `RefusalCode::as_str`")
+
+    expected_fixture_fields: dict[str, set[str]] = {}
+    for fx_name, fx_sources in _FIXTURE_RUST_FIELD_SPECS.items():
+        fx_fields, fx_errs = _extract_rust_emitter_fields(repo_root, fx_name, fx_sources)
+        errors.extend(fx_errs)
+        if fx_fields:
+            expected_fixture_fields[fx_name] = fx_fields
 
     version_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/version.rs"
     expected_version_fields: set[str] = set()
@@ -3118,15 +3429,15 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
                         f"(not in {struct_name})"
                     )
 
-    # 7. Validate restore default_source against RestoreArgs.
+    # 7. Validate restore `from` against RestoreArgs.
     restore_fx = fixtures.get("restore")
     if restore_default and isinstance(restore_fx, dict) and isinstance(restore_fx.get("json"), dict):
         restore_data = restore_fx["json"].get("data")
         if isinstance(restore_data, dict):
-            actual_default = restore_data.get("default_source")
-            if actual_default != restore_default:
+            actual_from = restore_data.get("from")
+            if actual_from != restore_default:
                 errors.append(
-                    f"site/site.js: fixture 'restore' default_source={actual_default!r}, "
+                    f"site/site.js: fixture 'restore' from={actual_from!r}, "
                     f"expected {restore_default!r}"
                 )
 
@@ -3163,6 +3474,33 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             if extra:
                 errors.append(
                     f"site/site.js: fixture 'version' has fabricated fields not in version.rs: {', '.join(extra)}"
+                )
+
+    # 10. Validate fixture `data` keys against Rust CLI `--json` emitters.
+    for cmd, allowed_fields in expected_fixture_fields.items():
+        fx = fixtures.get(cmd)
+        if not isinstance(fx, dict):
+            continue
+        fx_json = fx.get("json")
+        if not isinstance(fx_json, dict) or not isinstance(fx_json.get("data"), dict):
+            continue
+        for key in fx_json["data"]:
+            if key not in allowed_fields:
+                errors.append(
+                    f"site/cli-fixtures.json: fixture '{cmd}' data key {key!r} "
+                    "not emitted by Rust CLI --json handler"
+                )
+
+    # 11. Validate proof refusal codes in site/site.js against RefusalCode::as_str.
+    if valid_refusal_codes:
+        allowed_codes = valid_refusal_codes | {"OK"}
+        site_js_text = site_js_path.read_text(encoding="utf-8")
+        for match in _SITE_JS_PROOF_CODE_RE.finditer(site_js_text):
+            code = match.group(1) or match.group(2)
+            if code not in allowed_codes:
+                errors.append(
+                    f"site/site.js: unknown proof refusal code {code!r} "
+                    "(not in RefusalCode::as_str or 'OK')"
                 )
 
     return errors
@@ -3295,6 +3633,124 @@ def audit_external_links(
     return errors
 
 
+def _extract_element_text_by_id(html_text: str, element_id: str) -> str | None:
+    pattern = re.compile(
+        rf'<(?P<tag>[a-z0-9-]+)\b[^>]*\bid=["\']{re.escape(element_id)}["\'][^>]*>(?P<body>[\s\S]*?)</(?P=tag)>',
+        re.IGNORECASE,
+    )
+    match = pattern.search(html_text)
+    if not match:
+        return None
+    return html_lib.unescape(re.sub(r"<[^>]+>", "", match.group("body"))).strip()
+
+
+def audit_standalone_prototypes(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
+    errors: list[str] = []
+    proto_dir = site_dir.parent / "docs" / "prototypes"
+    if not proto_dir.is_dir():
+        if site_dir.resolve() == SITE_DIR.resolve():
+            return ["missing docs/prototypes directory for standalone prototype audit"]
+        return []
+
+    build_script = site_dir / "build.mjs"
+    if not build_script.is_file():
+        return ["missing site/build.mjs"]
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_out = Path(tmpdir)
+        env = dict(os.environ)
+        env["ORD_STANDALONE_OUT_DIR"] = str(tmp_out)
+        env["ORD_SKIP_WORKER_WRITE"] = "1"
+        proc = subprocess.run(
+            ["node", str(build_script)],
+            cwd=str(site_dir.parent),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip()
+            return [f"standalone prototype build failed (exit {proc.returncode}): {detail}"]
+
+        for file_name in ("HowItWorks.html", "TryIt.html"):
+            expected_path = tmp_out / file_name
+            committed_path = proto_dir / file_name
+            if not expected_path.is_file():
+                errors.append(f"site/build.mjs did not generate standalone {file_name}")
+                continue
+            if not committed_path.is_file():
+                errors.append(f"missing committed docs/prototypes/{file_name}")
+                continue
+            expected_text = expected_path.read_text(encoding="utf-8")
+            committed_text = committed_path.read_text(encoding="utf-8")
+            if committed_text != expected_text:
+                errors.append(
+                    f"docs/prototypes/{file_name}: out of sync with site/build.mjs standalone output (run `node site/build.mjs`)"
+                )
+
+            for bad_ref in ('href="/assets/', 'src="/assets/', 'href="/workbench/'):
+                if bad_ref in committed_text:
+                    errors.append(
+                        f"docs/prototypes/{file_name}: contains non-relative worker path {bad_ref!r}"
+                    )
+
+            if file_name == "TryIt.html":
+                lower = committed_text.lower()
+                for label, pattern in FORBIDDEN_TRY_PATTERNS:
+                    if pattern.search(committed_text):
+                        errors.append(f"docs/prototypes/TryIt.html: {label}")
+                if "homebrew" in lower and "numbered stable releases" not in lower:
+                    errors.append(
+                        "docs/prototypes/TryIt.html: Homebrew mention must be scoped to numbered stable releases"
+                    )
+                if "ghcr.io/ordinality-labs/ordinality:preview" not in lower:
+                    errors.append(
+                        "docs/prototypes/TryIt.html: missing GHCR evaluation container command"
+                    )
+                init_json_raw = _extract_element_text_by_id(committed_text, "cmd-json-output")
+                if not init_json_raw:
+                    errors.append("docs/prototypes/TryIt.html: missing initial #cmd-json-output payload")
+                else:
+                    try:
+                        init_payload = json.loads(init_json_raw)
+                    except json.JSONDecodeError as exc:
+                        errors.append(f"docs/prototypes/TryIt.html: invalid JSON in #cmd-json-output: {exc}")
+                    else:
+                        errors.extend(
+                            _validate_cli_v1_envelope(init_payload, "docs/prototypes/TryIt.html#cmd-json-output")
+                        )
+            elif file_name == "HowItWorks.html":
+                for required_marker in (
+                    "charts/Sales.tsx",
+                    "Tamper digest",
+                    "Scope mismatch",
+                    "Composite Hybrid",
+                    "ML-DSA-87 Strict",
+                ):
+                    if required_marker not in committed_text:
+                        errors.append(
+                            f"docs/prototypes/HowItWorks.html: missing required workflow control {required_marker!r}"
+                        )
+                proof_json_raw = _extract_element_text_by_id(committed_text, "wf-proof-json")
+                if not proof_json_raw:
+                    errors.append("docs/prototypes/HowItWorks.html: missing initial #wf-proof-json payload")
+                else:
+                    try:
+                        proof_payload = json.loads(proof_json_raw)
+                    except json.JSONDecodeError as exc:
+                        errors.append(
+                            f"docs/prototypes/HowItWorks.html: invalid JSON in #wf-proof-json: {exc}"
+                        )
+                    else:
+                        errors.extend(
+                            _validate_cli_v1_envelope(
+                                proof_payload, "docs/prototypes/HowItWorks.html#wf-proof-json"
+                            )
+                        )
+    return errors
+
+
 def extract_wire_proof_refusal_codes(repo_root: Path = REPO_ROOT) -> tuple[set[str], list[str]]:
     """Extract canonical wire proof refusal code strings from refusal.rs (`as_str`)."""
     refusal_rs = repo_root / "crates/pqvcs-wire-proofs/src/change_proof/refusal.rs"
@@ -3367,6 +3823,7 @@ def run_audit(
         checks["try_cli_sandbox"] = audit_try_cli_sandbox(site_dir, repo_root)
         checks["cli_sandbox_parity"] = audit_cli_sandbox_parity(site_dir, repo_root)
         checks["cli_fixtures_and_scopes"] = audit_cli_fixtures_and_scopes(site_dir)
+        checks["standalone_prototypes"] = audit_standalone_prototypes(site_dir, repo_root)
         checks["proof_refusal_codes"] = audit_proof_refusal_codes(site_dir, repo_root)
         checks["build_and_worker"] = audit_build_and_worker(site_dir)
         checks["metadata_and_social"] = audit_metadata_and_social(site_dir)
