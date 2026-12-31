@@ -3,20 +3,57 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::model::{BlameLine, BlameProvenance};
+use crate::app::App;
+use crate::model::{short_id, BlameData, BlameLine, BlameProvenance};
 use crate::sanitize::{sanitize_code_line, sanitize_display};
 use crate::theme::Theme;
+use crate::ui_syntax::{detect_language, highlight_code_spans, Language};
+
+/// Renders all blamed lines for a file, detecting syntax language once from
+/// `blame.path`.
+pub(crate) fn render_blame_lines(blame: &BlameData, theme: &Theme) -> Vec<Line<'static>> {
+    let language = detect_language(blame.path.as_bytes());
+    blame
+        .lines
+        .iter()
+        .map(|l| {
+            render_blame_line(
+                l,
+                short_id(&l.change_id, 8),
+                short_id(&l.signer, 16),
+                language,
+                theme,
+            )
+        })
+        .collect()
+}
+
+/// Builds all sanitized lines for the `Tab::Blame` right-hand code pane.
+pub(crate) fn build_blame_lines<'a>(app: &'a App, theme: &Theme) -> Vec<Line<'a>> {
+    if app.blame.lines.is_empty() {
+        let msg = if app.is_blame_loading() {
+            "Loading blame..."
+        } else {
+            "Select a file to inspect blame."
+        };
+        vec![Line::from(msg)]
+    } else {
+        render_blame_lines(&app.blame, theme)
+    }
+}
 
 /// Formats one blamed line with change ID, color-coded provenance indicator,
-/// signer, line number, and code content.
-pub(crate) fn render_blame_line<'a>(
-    l: &'a BlameLine,
+/// signer, line number, and syntax-highlighted code content.
+pub(crate) fn render_blame_line(
+    l: &BlameLine,
     short_change: &str,
     short_signer: &str,
+    language: Option<Language>,
     theme: &Theme,
-) -> Line<'a> {
+) -> Line<'static> {
     let (badge, badge_style, signer_style) = blame_provenance_badge(l.provenance.as_ref(), theme);
-    Line::from(vec![
+    let sanitized = sanitize_code_line(&l.content);
+    let mut spans = vec![
         Span::styled(
             format!("{} ", sanitize_display(short_change)),
             Style::default().fg(theme.accent),
@@ -30,8 +67,9 @@ pub(crate) fn render_blame_line<'a>(
             format!("{:>4}: ", l.line_number),
             Style::default().fg(theme.muted),
         ),
-        Span::raw(sanitize_code_line(&l.content)),
-    ])
+    ];
+    spans.extend(highlight_code_spans(&sanitized, language, theme));
+    Line::from(spans)
 }
 
 /// Returns `(compact_badge, badge_style, signer_style)` for one blamed line.

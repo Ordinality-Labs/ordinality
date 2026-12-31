@@ -17,6 +17,10 @@ use pqvcs_kernel_store::PackIndexSnapshot;
 #[cfg(unix)]
 use rustix::fs::{statat, AtFlags, FileType};
 
+#[cfg(windows)]
+use super::dir_cache::note_file_read;
+#[cfg(windows)]
+use super::dir_cache::probe::{note_windows_inspect_metadata_open, note_windows_inspect_read_open};
 #[cfg(any(unix, windows))]
 use super::dir_cache::{note_recheck_hit, note_settled_prepass_hit, FileFingerprint, PrepassFile};
 #[cfg(unix)]
@@ -24,7 +28,7 @@ use super::dir_cache::{stat_exec_bit, stat_of_unix, DirLookup};
 #[cfg(unix)]
 use super::os_name;
 #[cfg(windows)]
-use super::{abs_path, Stat};
+use super::{abs_path, is_busy, Stat};
 #[cfg(any(unix, windows))]
 use super::{split_last, EntryKind, PathState, Repo, WcFingerprint};
 use super::{Action, CliError, Ctx, Disk, EmptyDirs, Entry, Mode, WcState};
@@ -60,6 +64,30 @@ impl<R: io::Read> io::Read for FallibleReader<R> {
                 Err(io::Error::new(kind, "checkout file read failed"))
             }
         }
+    }
+}
+
+/// In-memory settled-prepass eligibility record for a Windows regular file.
+#[cfg(windows)]
+struct WindowsSettledCandidate<'a> {
+    volume_serial: u32,
+    file_index: u64,
+    size: u64,
+    mtime_ns: u64,
+    creation_time_ns: u64,
+    file_attributes: u32,
+    recorded_id: &'a ObjectId,
+}
+
+#[cfg(windows)]
+impl WindowsSettledCandidate<'_> {
+    fn matches(&self, info: &pqvcs_cli_core::windows_file_info::WindowsFileInfo) -> bool {
+        info.volume_serial == self.volume_serial
+            && info.file_index == self.file_index
+            && info.size == self.size
+            && info.mtime_ns == self.mtime_ns
+            && info.creation_time_ns == self.creation_time_ns
+            && info.file_attributes == self.file_attributes
     }
 }
 
@@ -187,25 +215,15 @@ impl<'a> Ctx<'a> {
         Ok(Some(disk))
     }
 
-    /// Attempts to satisfy Step 3 regular-file inspection on Windows by
-    /// checking `.ord/wc-state` settled fingerprint eligibility in memory and
-    /// querying metadata via [`pqvcs_cli_core::windows_file_info::regular_file_info_for_path`]
-    /// (`access_mode(0)`, without following reparse points or requesting
-    /// data-read access) when the recorded object exists in the store.
+    /// Checks `.ord/wc-state` settled-prepass eligibility for a Windows regular
+    /// file purely in memory before opening the path.
     #[cfg(windows)]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn try_settled_prepass_windows(
-        repo: &Repo,
-        pack_snapshot: Option<&PackIndexSnapshot>,
-        old: &WcState,
+    fn windows_settled_candidate<'b>(
+        old: &'b WcState,
         observed_ns: u64,
-        prepass_files: &mut HashMap<Vec<u8>, PrepassFile>,
-        abs: &Path,
         path: &[u8],
-    ) -> Result<Option<Disk>, CliError> {
-        let Some(rec) = old.records.get(path) else {
-            return Ok(None);
-        };
+    ) -> Option<WindowsSettledCandidate<'b>> {
+        let rec = old.records.get(path)?;
         if matches!(
             rec.state,
             PathState::Normal(Entry {
@@ -213,7 +231,7 @@ impl<'a> Ctx<'a> {
                 ..
             })
         ) {
-            return Ok(None);
+            return None;
         }
         let Some(WcFingerprint::Windows {
             volume_serial,
@@ -222,16 +240,14 @@ impl<'a> Ctx<'a> {
             file_attributes,
         }) = rec.fingerprint
         else {
-            return Ok(None);
+            return None;
         };
         if !pqvcs_cli_core::windows_file_info::is_regular_file_attributes(file_attributes) {
-            return Ok(None);
+            return None;
         }
-        let Some(recorded_id) = rec.state.disk_content() else {
-            return Ok(None);
-        };
+        let recorded_id = rec.state.disk_content()?;
         if rec.mtime_ns == 0 || creation_time_ns == 0 {
-            return Ok(None);
+            return None;
         }
         let latest_ts = rec.mtime_ns.max(creation_time_ns);
         let old_written_ns = old.written_ms.checked_mul(1_000_000);
@@ -240,23 +256,35 @@ impl<'a> Ctx<'a> {
             (threshold, old_written_ns),
             (Some(t), Some(w)) if t < w && t < observed_ns
         );
-        if !settled {
+        settled.then_some(WindowsSettledCandidate {
+            volume_serial,
+            file_index,
+            size: rec.size,
+            mtime_ns: rec.mtime_ns,
+            creation_time_ns,
+            file_attributes,
+            recorded_id,
+        })
+    }
+
+    /// Compares `info` against an in-memory [`WindowsSettledCandidate`] and,
+    /// when the fingerprint matches and the recorded object exists in the
+    /// store, records the settled prepass hit without reading file bytes.
+    #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
+    fn try_match_settled_windows(
+        repo: &Repo,
+        pack_snapshot: Option<&PackIndexSnapshot>,
+        observed_ns: u64,
+        prepass_files: &mut HashMap<Vec<u8>, PrepassFile>,
+        path: &[u8],
+        candidate: &WindowsSettledCandidate<'_>,
+        info: &pqvcs_cli_core::windows_file_info::WindowsFileInfo,
+    ) -> Result<Option<Disk>, CliError> {
+        if !candidate.matches(info) {
             return Ok(None);
         }
-        let Ok(Some(info)) = pqvcs_cli_core::windows_file_info::regular_file_info_for_path(abs)
-        else {
-            return Ok(None);
-        };
-        if info.volume_serial != volume_serial
-            || info.file_index != file_index
-            || info.size != rec.size
-            || info.mtime_ns != rec.mtime_ns
-            || info.creation_time_ns != creation_time_ns
-            || info.file_attributes != file_attributes
-        {
-            return Ok(None);
-        }
-        let recorded_id = recorded_id.clone();
+        let recorded_id = candidate.recorded_id.clone();
         let exists = match pack_snapshot {
             Some(snapshot) => repo
                 .store()
@@ -272,7 +300,7 @@ impl<'a> Ctx<'a> {
             mtime: info.mtime_ns,
             readonly: info.is_readonly(),
         };
-        let fp = FileFingerprint::from_windows_info(&info);
+        let fp = FileFingerprint::from_windows_info(info);
         let disk = Disk::File {
             stat,
             content: Some(recorded_id),
@@ -288,6 +316,115 @@ impl<'a> Ctx<'a> {
         );
         note_settled_prepass_hit();
         Ok(Some(disk))
+    }
+
+    /// Inspects a Windows regular file in a single no-follow handle open via
+    /// [`pqvcs_cli_core::windows_file_info::open_regular_file_read_nofollow`].
+    ///
+    /// Evaluates settled-prepass eligibility in memory before opening; on a
+    /// settled match, returns the recorded `ObjectId` without reading file
+    /// bytes; on a mismatch or store miss, streams bytes from the already-open
+    /// handle; on a sharing or permission error for a settled-eligible file,
+    /// falls back to metadata-only `access_mode(0)` inspection to preserve
+    /// exclusively locked settled hits.
+    #[cfg(windows)]
+    pub(super) fn try_inspect_windows_regular_file_with_store(
+        &mut self,
+        store: &dyn ObjectStore,
+        abs: &Path,
+        path: &[u8],
+        allow_settled: bool,
+    ) -> Result<Option<Disk>, CliError> {
+        const ERROR_LOCK_VIOLATION: i32 = 33;
+        let settled_candidate = if allow_settled {
+            Self::windows_settled_candidate(&self.old, self.observed_ns, path)
+        } else {
+            None
+        };
+        note_windows_inspect_read_open();
+        match pqvcs_cli_core::windows_file_info::open_regular_file_read_nofollow(abs) {
+            Ok(Some((file, info))) => {
+                if let Some(candidate) = settled_candidate.as_ref()
+                    && let Some(disk) = Self::try_match_settled_windows(
+                        self.repo,
+                        self.prepass_pack_snapshot.as_ref(),
+                        self.observed_ns,
+                        &mut self.prepass_files,
+                        path,
+                        candidate,
+                        &info,
+                    )?
+                {
+                    drop(file);
+                    return Ok(Some(disk));
+                }
+                let stat = Stat {
+                    kind: 1,
+                    len: info.size,
+                    mtime: info.mtime_ns,
+                    readonly: info.is_readonly(),
+                };
+                let fp = FileFingerprint::from_windows_info(&info);
+                note_file_read();
+                let content = Self::store_regular_file_reader(
+                    store,
+                    self.repo.config().hash,
+                    &self.params,
+                    &self.old,
+                    path,
+                    stat.len,
+                    stat.mtime,
+                    file,
+                )?;
+                let disk = Disk::File {
+                    stat,
+                    content,
+                    exec: false,
+                };
+                if matches!(
+                    disk,
+                    Disk::File {
+                        content: Some(_),
+                        ..
+                    }
+                ) {
+                    let observed_ns = self.observed_ns;
+                    self.prepass_files.insert(
+                        path.to_vec(),
+                        PrepassFile {
+                            fingerprint: fp,
+                            observed_ns,
+                            disk: disk.clone(),
+                        },
+                    );
+                }
+                Ok(Some(disk))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Some(Disk::Absent)),
+            Err(e) => {
+                if (is_busy(&e) || e.raw_os_error() == Some(ERROR_LOCK_VIOLATION))
+                    && let Some(candidate) = settled_candidate.as_ref()
+                {
+                    note_windows_inspect_metadata_open();
+                    if let Ok(Some(info)) =
+                        pqvcs_cli_core::windows_file_info::regular_file_info_for_path(abs)
+                        && let Some(disk) = Self::try_match_settled_windows(
+                            self.repo,
+                            self.prepass_pack_snapshot.as_ref(),
+                            self.observed_ns,
+                            &mut self.prepass_files,
+                            path,
+                            candidate,
+                            &info,
+                        )?
+                    {
+                        return Ok(Some(disk));
+                    }
+                }
+                Ok(None)
+            }
+            Ok(None) => Ok(None),
+        }
     }
 
     /// Attempts to reuse the Step 3 regular-file inspection result via
