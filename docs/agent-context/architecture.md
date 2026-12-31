@@ -33,6 +33,7 @@
 - `crates/pqvcs-server-admission/` - sans-I/O server admission, object transfer, status routing, fault runners, and release closure.
 - `crates/pqvcs-server-concealment/` - sans-I/O server concealment ACL and borrow-checked `ScopePermit`.
 - `crates/pqvcs-server-foundation/` - sans-I/O server foundation types: identities, time, record codec, wire constants, config, seams, and storage.
+- `crates/pqvcs-server-foundation-test-support/` - dev-only shared in-memory `StorageFs` and `FloorStorageFs` test double (`MockFloorFs`) for server crate tests.
 - `crates/pqvcs-server-governance/` - sans-I/O server governance workflows: reviews, carry-forward, holds, conflict resolution, detectors, and harnesses.
 - `crates/pqvcs-server-hosted/` - sans-I/O server hosted facade re-exporting `hosted-runtime`, `hosted-lifecycle`, and `hosted-types`.
 - `crates/pqvcs-server-hosted-lifecycle/` - sans-I/O server hosted lifecycle: artifact ingest/export, backup, disposal, tombstones, and stop observation.
