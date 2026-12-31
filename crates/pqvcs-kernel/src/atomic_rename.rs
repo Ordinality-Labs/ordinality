@@ -104,6 +104,19 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
     }
 }
 
+/// Returns `true` when `err` indicates that Linux `syncfs(2)` is unsupported or
+/// disallowed in the current environment (`ENOSYS` or `EPERM`, such as under
+/// restrictive seccomp filters or older kernels).
+#[cfg(target_os = "linux")]
+pub fn is_syncfs_unsupported(err: &io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(code)
+            if code == rustix::io::Errno::NOSYS.raw_os_error()
+                || code == rustix::io::Errno::PERM.raw_os_error()
+    )
+}
+
 /// File durability barrier used by [`atomic_publish_file`] before renaming
 /// the temporary staging file onto the target path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
