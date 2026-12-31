@@ -55,6 +55,10 @@ pub(super) const WORKFLOW_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
         "`ord agent -- ...` child runs for run inspection and metadata",
     ),
     (
+        "cli_agent_sandbox.rs",
+        "real-OS `ord agent -- ...` sandbox enforcement checks",
+    ),
+    (
         "cli_apply.rs",
         "`ord agent -- ...` delegation scope and `--no-verify` refusal checks",
     ),
@@ -125,6 +129,10 @@ pub(super) const GIT_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
         "cross-process `ord` fetch/push/lock subprocess checks",
     ),
     (
+        "git_common/agent_helpers.rs",
+        "shared `ord agent -- ...` helper builder for colocated Git agent tests",
+    ),
+    (
         "git_windows.rs",
         "Windows-only colocated Git subprocess suite",
     ),
@@ -146,6 +154,10 @@ pub(super) const BACKEND_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
     (
         "backend_agent.rs",
         "backend agent subprocess suite (pending dedicated backend-agent migration)",
+    ),
+    (
+        "backend_agent_sandbox_helpers.rs",
+        "shared `ord agent -- ...` sandbox helper builders for backend agent tests",
     ),
     (
         "backend_agent_scope.rs",
@@ -229,10 +241,16 @@ pub(super) const CORE_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[
 
 /// Explicit allowlist of `cli_workflow_integration` module files permitted to
 /// allocate unshared key directories via `OrdHarness::new`.
-pub(super) const WORKFLOW_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[(
-    "cli_pr_trust.rs",
-    "tests `ord pr check` signer trust-gating with an isolated device keystore",
-)];
+pub(super) const WORKFLOW_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[
+    (
+        "cli_agent_sandbox.rs",
+        "writes a sentinel file into an isolated device keystore to verify OS sandbox read denial",
+    ),
+    (
+        "cli_pr_trust.rs",
+        "tests `ord pr check` signer trust-gating with an isolated device keystore",
+    ),
+];
 
 /// Explicit allowlist of `cli_git_integration` module files permitted to
 /// allocate unshared key directories via `OrdHarness::new`.
