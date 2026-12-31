@@ -101,6 +101,20 @@ class SiteAuditTests(unittest.TestCase):
             errors = site_audit.audit_mobile_css(site_copy)
             self.assertTrue(any("overriding narrow mobile navigation" in e for e in errors))
 
+    def test_rejects_duplicate_control_states_import_in_site_css(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            css.write_text(
+                '@import "./control-states.css";\n' + css.read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_control_states_completeness(site_copy)
+            self.assertTrue(
+                any("site/site.css" in e and "must not @import control-states.css" in e for e in errors),
+                errors,
+            )
+
     def test_rejects_workbench_mobile_css_missing_file_tree_height_reservation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
