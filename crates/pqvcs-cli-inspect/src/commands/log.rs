@@ -88,7 +88,7 @@ pub(crate) use crate::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 const MAX_STAT_BLOB_BYTES: usize = 1024 * 1024;
 
 /// Arguments of `ord log`.
-#[derive(Debug, Args)]
+#[derive(Debug, Default, Args)]
 #[command(after_help = LOG_AFTER_HELP)]
 pub struct LogArgs {
     /// Show at most this many entries.
