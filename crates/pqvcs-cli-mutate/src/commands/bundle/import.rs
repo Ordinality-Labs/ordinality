@@ -141,22 +141,9 @@ pub(super) fn import(args: &BundleImportArgs, ctx: &RunContext) -> Result<(), Cl
     .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
 
     // 6. Stage the verified object closure atomically via `repo.with_store_batch`.
-    let mut stored_objects: u64 = 0;
-    repo.with_store_batch(|batch| {
-        for (expected_id, raw) in &verified.payload.objects {
-            let written_id = batch.put(raw)?;
-            if written_id != *expected_id {
-                return Err(CliError::Bundle(format!(
-                    "staged object digest mismatch: expected {}, got {}",
-                    expected_id.render(),
-                    written_id.render()
-                )));
-            }
-            stored_objects = stored_objects.saturating_add(1);
-        }
-        Ok(())
-    })
-    .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
+    let stored_objects = repo
+        .with_store_batch(|batch| stage_verified_objects(batch, &verified.payload.objects))
+        .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
 
     // 7. Record one atomic local View update (keeping foreign LocalOperationRecord
     //    frames completely out of `.ord/oplog`).
@@ -767,4 +754,38 @@ fn write_provenance_receipt(
     .map_err(|e| CliError::io(&receipt_path, e.into()))?;
     flush_dir(&dir)?;
     Ok(receipt_path)
+}
+
+pub(super) fn stage_verified_objects(
+    batch: &dyn ObjectStore,
+    objects: &[(ObjectId, Vec<u8>)],
+) -> Result<u64, CliError> {
+    let expected_objects = u64::try_from(objects.len()).unwrap_or(u64::MAX);
+    let expected_bytes = objects.iter().fold(0u64, |acc, (_, raw)| {
+        acc.saturating_add(u64::try_from(raw.len()).unwrap_or(u64::MAX))
+    });
+    batch.hint_expected_size(expected_objects, expected_bytes);
+
+    let raw_slices: Vec<&[u8]> = objects.iter().map(|(_, raw)| raw.as_slice()).collect();
+    let written_ids = batch.put_batch(&raw_slices)?;
+    if written_ids.len() != objects.len() {
+        return Err(CliError::Bundle(format!(
+            "staged object count mismatch: expected {}, got {}",
+            objects.len(),
+            written_ids.len()
+        )));
+    }
+
+    let mut stored_objects: u64 = 0;
+    for ((expected_id, _), written_id) in objects.iter().zip(written_ids) {
+        if written_id != *expected_id {
+            return Err(CliError::Bundle(format!(
+                "staged object digest mismatch: expected {}, got {}",
+                expected_id.render(),
+                written_id.render()
+            )));
+        }
+        stored_objects = stored_objects.saturating_add(1);
+    }
+    Ok(stored_objects)
 }
