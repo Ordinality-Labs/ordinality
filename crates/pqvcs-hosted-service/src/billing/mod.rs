@@ -1,0 +1,342 @@
+//! Isolated self-serve billing, Stripe webhook verification, automated Pilot
+//! trial issuance, and ML-DSA-87 offline license-signing service.
+//!
+//! Security boundary:
+//! - Runs strictly outside the `ordinality.dev` Cloudflare Worker and outside
+//!   customer self-hosted appliances.
+//! - Holds the ML-DSA-87 vendor license issuer private key (loaded from a
+//!   KMS/HSM-backed secret file) and mints canonical `pqvcs/appliance-license/v1`
+//!   files via [`crate::license::SignedApplianceLicense::sign`].
+//! - Customer appliances remain 100% offline with zero phone-home calls.
+
+mod http;
+mod service;
+mod store;
+mod stripe;
+
+use std::fmt;
+use std::path::PathBuf;
+
+pub use http::BillingHttpServer;
+pub use service::BillingService;
+pub use stripe::{compute_stripe_signature, HttpStripeClient, StripeCheckoutParams, StripeClient};
+
+/// List price per seat per month for the self-serve Team tier (billed annually).
+pub const TEAM_PRICE_PER_SEAT_MONTHLY_USD: u64 = 49;
+/// Maximum seats configurable in self-serve Team checkout.
+pub(crate) const TEAM_MAX_SEATS: u64 = 50;
+/// Maximum repositories configurable in self-serve Team checkout.
+pub(crate) const TEAM_MAX_REPOS: u64 = 50;
+/// Maximum seats granted by an automated 30-day Pilot license.
+pub(crate) const PILOT_MAX_SEATS: u64 = 25;
+/// Maximum repositories granted by an automated 30-day Pilot license.
+pub(crate) const PILOT_MAX_REPOS: u64 = 25;
+/// Default annual validity window for paid Team licenses (365 days in ms).
+pub(crate) const TEAM_VALIDITY_MS: u64 = 365 * 24 * 60 * 60 * 1000;
+/// Default Stripe webhook timestamp replay tolerance (5 minutes).
+pub(crate) const DEFAULT_STRIPE_WEBHOOK_TOLERANCE_SECS: u64 = 300;
+/// Default rate-limit cooldown between Pilot issuances per email or tenant (30 days in ms).
+pub(crate) const DEFAULT_PILOT_RATE_LIMIT_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+/// Default lifetime of a signed customer portal bearer session token (1 hour).
+pub(crate) const DEFAULT_PORTAL_TOKEN_TTL_SECS: u64 = 3600;
+
+/// Free/consumer email domains rejected for automated Pilot work-email issuance.
+const CONSUMER_EMAIL_DOMAINS: &[&str] = &[
+    "gmail.com",
+    "googlemail.com",
+    "yahoo.com",
+    "hotmail.com",
+    "outlook.com",
+    "live.com",
+    "icloud.com",
+    "me.com",
+    "aol.com",
+    "proton.me",
+    "protonmail.com",
+    "mailinator.com",
+    "tempmail.com",
+    "guerrillamail.com",
+];
+
+/// Configuration for [`BillingService`].
+#[derive(Debug, Clone)]
+pub struct BillingConfig {
+    /// Stripe webhook signing secret (`whsec_...`).
+    pub stripe_webhook_secret: String,
+    /// Stripe Price ID for the Team annual per-seat subscription.
+    pub stripe_team_price_id: String,
+    /// HMAC-SHA256 secret used to sign customer portal bearer session tokens.
+    pub portal_token_secret: String,
+    /// Base URL of the public storefront (e.g. `https://ordinality.dev`).
+    pub public_site_origin: String,
+    /// Optional path to persist billing state JSON atomically.
+    pub state_file: Option<PathBuf>,
+    /// Webhook replay tolerance in seconds.
+    pub webhook_tolerance_secs: u64,
+    /// Cooldown in ms for repeated Pilot trial requests per email or tenant.
+    pub pilot_rate_limit_ms: u64,
+    /// Portal session token TTL in seconds.
+    pub portal_token_ttl_secs: u64,
+}
+
+impl BillingConfig {
+    /// Creates a configuration with sensible defaults for production or testing.
+    pub fn new(
+        stripe_webhook_secret: impl Into<String>,
+        stripe_team_price_id: impl Into<String>,
+        portal_token_secret: impl Into<String>,
+    ) -> Self {
+        Self {
+            stripe_webhook_secret: stripe_webhook_secret.into(),
+            stripe_team_price_id: stripe_team_price_id.into(),
+            portal_token_secret: portal_token_secret.into(),
+            public_site_origin: "https://ordinality.dev".to_owned(),
+            state_file: None,
+            webhook_tolerance_secs: DEFAULT_STRIPE_WEBHOOK_TOLERANCE_SECS,
+            pilot_rate_limit_ms: DEFAULT_PILOT_RATE_LIMIT_MS,
+            portal_token_ttl_secs: DEFAULT_PORTAL_TOKEN_TTL_SECS,
+        }
+    }
+}
+
+/// Errors returned by billing, webhook, pilot issuance, and portal operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BillingError {
+    /// Invalid request parameter or validation error (HTTP 400).
+    InvalidRequest(String),
+    /// Authentication or Stripe webhook signature failure (HTTP 401).
+    Unauthorized(String),
+    /// Resource not found or not owned by caller (HTTP 404).
+    NotFound(String),
+    /// Pilot rate limit exceeded (HTTP 429).
+    RateLimited(String),
+    /// Upstream Stripe API or internal signing/persistence failure (HTTP 502/500).
+    Upstream(String),
+}
+
+impl BillingError {
+    /// HTTP status code corresponding to this error.
+    pub const fn http_status(&self) -> (u16, &'static str) {
+        match self {
+            Self::InvalidRequest(_) => (400, "Bad Request"),
+            Self::Unauthorized(_) => (401, "Unauthorized"),
+            Self::NotFound(_) => (404, "Not Found"),
+            Self::RateLimited(_) => (429, "Too Many Requests"),
+            Self::Upstream(_) => (502, "Bad Gateway"),
+        }
+    }
+
+    /// Stable machine-readable error code.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidRequest(_) => "ERR_BILLING_INVALID_REQUEST",
+            Self::Unauthorized(_) => "ERR_BILLING_UNAUTHORIZED",
+            Self::NotFound(_) => "ERR_BILLING_NOT_FOUND",
+            Self::RateLimited(_) => "ERR_BILLING_RATE_LIMITED",
+            Self::Upstream(_) => "ERR_BILLING_UPSTREAM",
+        }
+    }
+}
+
+impl fmt::Display for BillingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidRequest(msg)
+            | Self::Unauthorized(msg)
+            | Self::NotFound(msg)
+            | Self::RateLimited(msg)
+            | Self::Upstream(msg) => write!(f, "{}: {msg}", self.code()),
+        }
+    }
+}
+
+impl std::error::Error for BillingError {}
+
+/// Request payload to create a Stripe Checkout session for the Team tier.
+#[derive(Debug, Clone)]
+pub struct CheckoutRequest {
+    /// Billing owner work email address.
+    pub email: String,
+    /// 32-char lowercase hex tenant ID (`team_id_hex` from `iam-state.json`).
+    pub tenant_id_hex: String,
+    /// Requested seat count (`1..=50`).
+    pub max_seats: u64,
+    /// Requested repository count (`1..=50`).
+    pub max_repos: u64,
+    /// Optional success redirect URL override.
+    pub success_url: Option<String>,
+    /// Optional cancel redirect URL override.
+    pub cancel_url: Option<String>,
+}
+
+/// Result returned after creating a Stripe Checkout session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckoutSessionResult {
+    /// Stripe Checkout Session ID (`cs_...`).
+    pub session_id: String,
+    /// Hosted Stripe Checkout URL.
+    pub checkout_url: String,
+    /// Annual total in USD (`max_seats * 49 * 12`).
+    pub annual_total_usd: u64,
+}
+
+/// Request payload for automated 30-day Pilot trial license issuance.
+#[derive(Debug, Clone)]
+pub struct PilotTrialRequest {
+    /// Verified work email address.
+    pub work_email: String,
+    /// 32-char lowercase hex tenant ID (`team_id_hex`).
+    pub tenant_id_hex: String,
+    /// Requested seat limit (capped at 25).
+    pub max_seats: u64,
+    /// Requested repository limit (capped at 25).
+    pub max_repos: u64,
+    /// Organization name for audit records.
+    pub organization: String,
+}
+
+/// Stored customer/subscription binding for portal lookups and renewals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CustomerSubscriptionRecord {
+    /// 32-char lowercase hex tenant ID.
+    pub tenant_id_hex: String,
+    /// Normalized lowercase billing owner email.
+    pub billing_email: String,
+    /// Stripe customer ID (`cus_...`), if provisioned through Stripe.
+    pub stripe_customer_id: Option<String>,
+    /// Stripe subscription ID (`sub_...`), if active.
+    pub stripe_subscription_id: Option<String>,
+    /// Active tier name (`enterprise-pilot` or `team`).
+    pub tier: String,
+    /// Current licensed seat limit.
+    pub max_seats: u64,
+    /// Current licensed repository limit.
+    pub max_repos: u64,
+    /// Most recent license ID issued for this tenant.
+    pub latest_license_id: String,
+}
+
+/// Signed offline `license.txt` artifact stored for customer portal download.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuedLicenseRecord {
+    /// Unique artifact identifier.
+    pub license_id: String,
+    /// 32-char lowercase hex tenant ID.
+    pub tenant_id_hex: String,
+    /// Billing owner email address.
+    pub billing_email: String,
+    /// Canonical tier (`enterprise-pilot` or `team`).
+    pub tier: String,
+    /// Licensed seat count.
+    pub max_seats: u64,
+    /// Licensed repository count.
+    pub max_repos: u64,
+    /// Issued timestamp in UTC epoch milliseconds.
+    pub issued_at_ms: u64,
+    /// Expiry timestamp in UTC epoch milliseconds.
+    pub expires_at_ms: u64,
+    /// Source trigger (`pilot-trial`, `checkout.session.completed`, etc.).
+    pub source_event: String,
+    /// Canonical ML-DSA-87 signed `pqvcs/appliance-license/v1` text file.
+    pub license_text: String,
+}
+
+/// Outcome of handling a verified Stripe webhook event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebhookOutcome {
+    /// New license was signed and stored for the event.
+    Issued(IssuedLicenseRecord),
+    /// Event ID was already processed previously (idempotent no-op).
+    Duplicate {
+        /// Original Stripe event ID.
+        event_id: String,
+        /// Existing license ID associated with the event.
+        license_id: String,
+    },
+    /// Valid signed event type that does not require license issuance.
+    Ignored {
+        /// Stripe event type.
+        event_type: String,
+    },
+}
+
+/// Request to authenticate a billing owner for the customer license portal.
+#[derive(Debug, Clone)]
+pub struct PortalAuthRequest {
+    /// Billing owner email address.
+    pub email: String,
+    /// 32-char lowercase hex tenant ID.
+    pub tenant_id_hex: String,
+}
+
+/// Authenticated customer portal session token response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortalAuthResult {
+    /// Signed HMAC-SHA256 bearer token for subsequent portal API calls.
+    pub access_token: String,
+    /// Token expiration timestamp in Unix epoch seconds.
+    pub expires_at_secs: u64,
+    /// Authenticated tenant ID.
+    pub tenant_id_hex: String,
+    /// Authenticated billing owner email.
+    pub email: String,
+}
+
+/// Result of creating a Stripe Customer Portal session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortalSessionResult {
+    /// Hosted Stripe Customer Portal redirect URL.
+    pub portal_url: String,
+}
+
+/// Validates and decodes a 32-char lowercase hex nonzero tenant ID.
+pub(crate) fn parse_tenant_id_hex(raw: &str) -> Result<([u8; 16], String), BillingError> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.len() != 32
+        || !trimmed
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(BillingError::InvalidRequest(
+            "tenant_id_hex must be exactly 32 lowercase hex characters".to_owned(),
+        ));
+    }
+    let bytes = hex::decode(&trimmed)
+        .map_err(|_| BillingError::InvalidRequest("invalid tenant_id_hex".to_owned()))?;
+    let arr: [u8; 16] = bytes.try_into().map_err(|_| {
+        BillingError::InvalidRequest("tenant_id_hex must decode to 16 bytes".to_owned())
+    })?;
+    if arr == [0u8; 16] {
+        return Err(BillingError::InvalidRequest(
+            "tenant_id_hex must be nonzero".to_owned(),
+        ));
+    }
+    Ok((arr, trimmed))
+}
+
+/// Validates an email address and optionally requires a non-consumer work domain.
+pub(crate) fn validate_email(raw: &str, require_work_domain: bool) -> Result<String, BillingError> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    let Some((local, domain)) = normalized.split_once('@') else {
+        return Err(BillingError::InvalidRequest(
+            "email must be a valid address containing `@`".to_owned(),
+        ));
+    };
+    if local.is_empty()
+        || domain.is_empty()
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || normalized.chars().any(char::is_whitespace)
+    {
+        return Err(BillingError::InvalidRequest(
+            "email address format is invalid".to_owned(),
+        ));
+    }
+    if require_work_domain && CONSUMER_EMAIL_DOMAINS.contains(&domain) {
+        return Err(BillingError::InvalidRequest(
+            "automated 30-day Pilot trials require a verified work email domain".to_owned(),
+        ));
+    }
+    Ok(normalized)
+}
