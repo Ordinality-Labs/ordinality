@@ -18,6 +18,53 @@ local function assert_ok(cond, label)
   end
 end
 
+local function trigger_buf_keymap(bufnr, lhs)
+  local maps = vim.api.nvim_buf_get_keymap(bufnr, "n")
+  for _, m in ipairs(maps) do
+    if m.lhs == lhs and type(m.callback) == "function" then
+      m.callback()
+      return
+    end
+  end
+  fail("buffer keymap not found: " .. tostring(lhs))
+end
+
+local function find_line_matching(bufnr, pattern)
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  for idx, line in ipairs(lines) do
+    if line:find(pattern, 1, true) then
+      return idx, line
+    end
+  end
+  return nil, nil
+end
+
+local function assert_has_ordinality_extmarks(bufnr, ns, label)
+  local marks = vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, { details = true })
+  assert_ok(#marks > 0, (label or "window") .. ": expected non-empty highlight extmarks")
+  local found_ord_hl = false
+  for _, m in ipairs(marks) do
+    local hl = m[4] and m[4].hl_group
+    if type(hl) == "string" and hl:sub(1, 10) == "Ordinality" then
+      found_ord_hl = true
+      break
+    end
+  end
+  assert_ok(found_ord_hl, (label or "window") .. ": expected Ordinality* highlight group on extmarks")
+end
+
+local function with_input_stub(value, fn)
+  local orig_input = vim.ui.input
+  vim.ui.input = function(_, on_confirm)
+    on_confirm(value)
+  end
+  local ok, err = pcall(fn)
+  vim.ui.input = orig_input
+  if not ok then
+    error(err)
+  end
+end
+
 -- Locate repository root and plugin directory relative to this script.
 local script_path = debug.getinfo(1, "S").source:sub(2)
 local tests_dir = vim.fs.dirname(vim.fs.normalize(script_path))
@@ -46,6 +93,8 @@ local test_env = {
 local function cleanup()
   pcall(vim.fn.delete, tmp_base, "rf")
 end
+
+local run_inspection_hardening_tests
 
 local function run_suite()
   -- Initialize repository.
@@ -380,16 +429,222 @@ local function run_suite()
   assert_eq(ord.current_change(bbuf), nil, "BufWipeout cleared statusline cache")
   assert_eq(ord.blame.get_state(bbuf), nil, "BufWipeout cleared blame cache")
 
-  -- Helper to find <CR> callback on a scratch buffer.
-  local function find_cr_callback(buf)
-    for _, km in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
-      if km.lhs == "<CR>" then
-        return km.callback
-      end
-    end
-    return nil
+  -- 13. Linkable default Ordinality* highlight groups (and user override preservation).
+  for _, group in ipairs({
+    "OrdinalityHeader",
+    "OrdinalityWorkingCopy",
+    "OrdinalityConflict",
+    "OrdinalityAdded",
+    "OrdinalityModified",
+    "OrdinalityDeleted",
+    "OrdinalityRef",
+    "OrdinalityTag",
+    "OrdinalityFooter",
+  }) do
+    local hl = vim.api.nvim_get_hl(0, { name = group, link = true })
+    assert_ok(hl and hl.link ~= nil, "expected default link for highlight group " .. group)
   end
+  vim.api.nvim_set_hl(0, "OrdinalityHeader", { bold = true, fg = 0x112233 })
+  ord.highlights.setup()
+  local overridden = vim.api.nvim_get_hl(0, { name = "OrdinalityHeader", link = true })
+  assert_eq(overridden.fg, 0x112233, "default=true must preserve user highlight override")
 
+  -- 14. Side-by-side diff filetype detection (known, nil, single-sided) and `q` tab close.
+  local lua_file = test_repo .. "/sample.lua"
+  vim.fn.writefile({ "local x = 1", "return x" }, lua_file)
+  local _, lua_save1_err = ord.save("add sample.lua", { repo_root = test_repo, env = test_env })
+  assert_eq(lua_save1_err, nil, "save sample.lua error")
+
+  vim.fn.writefile({ "local x = 2", "return x" }, lua_file)
+  local tabs_before = #vim.api.nvim_list_tabpages()
+  local left_buf, right_buf = ord.ui.open_file_diff(test_repo, "sample.lua", "@-", nil, { env = test_env })
+  assert_eq(#vim.api.nvim_list_tabpages(), tabs_before + 1, "diff opened in a new tabpage")
+  assert_eq(vim.bo[left_buf].filetype, "lua", "diff left buffer filetype detected as lua")
+  assert_eq(vim.bo[right_buf].filetype, "lua", "diff right buffer filetype detected as lua")
+
+  -- Closing from right_buf via `q` closes the diff tab and wipes both scratch buffers.
+  trigger_buf_keymap(right_buf, "q")
+  assert_eq(#vim.api.nvim_list_tabpages(), tabs_before, "diff tab closed on q from right buffer")
+  assert_eq(vim.api.nvim_buf_is_valid(left_buf), false, "left diff buffer wiped on q")
+  assert_eq(vim.api.nvim_buf_is_valid(right_buf), false, "right diff buffer wiped on q")
+
+  -- Diff with unknown extension (vim.filetype.match -> nil) and single-sided (from_rev = nil) stays safe and closes from left_buf.
+  local unknown_file = test_repo .. "/blob.zzzzunknown"
+  vim.fn.writefile({ "opaque content" }, unknown_file)
+  local u_left, u_right = ord.ui.open_file_diff(test_repo, "blob.zzzzunknown", nil, nil, { env = test_env })
+  assert_ok(vim.api.nvim_buf_is_valid(u_left) and vim.api.nvim_buf_is_valid(u_right), "unknown-ext diff buffers valid")
+  trigger_buf_keymap(u_left, "q")
+  assert_eq(#vim.api.nvim_list_tabpages(), tabs_before, "diff tab closed on q from left buffer")
+  assert_eq(vim.api.nvim_buf_is_valid(u_left), false, "unknown-ext left buffer wiped")
+  assert_eq(vim.api.nvim_buf_is_valid(u_right), false, "unknown-ext right buffer wiped")
+
+  -- 15. :OrdStatus highlights + interactive keymaps (y, ?, r, o, w, d, u).
+  vim.cmd("enew")
+  local orig_edit_win = vim.api.nvim_get_current_win()
+  local s_buf, s_win, s_err = ord.status({ repo_root = test_repo, env = test_env })
+  assert_eq(s_err, nil, "status open error")
+  assert_has_ordinality_extmarks(s_buf, ord.ui.namespace, "OrdStatus")
+
+  -- `?` toggles compact keymap legend on and off.
+  trigger_buf_keymap(s_buf, "?")
+  assert_ok(find_line_matching(s_buf, "Keymap Legend") ~= nil, "? toggles keymap legend on")
+  trigger_buf_keymap(s_buf, "?")
+  assert_eq(find_line_matching(s_buf, "Keymap Legend"), nil, "? toggles keymap legend off")
+
+  -- `y` yanks file path on a file line and working-copy ID on header line.
+  local sample_row = find_line_matching(s_buf, "sample.lua")
+  assert_ok(sample_row ~= nil, "status lists sample.lua")
+  vim.api.nvim_win_set_cursor(s_win, { sample_row, 0 })
+  trigger_buf_keymap(s_buf, "y")
+  assert_eq(vim.fn.getreg('"'), "sample.lua", "y in status yanks selected file path")
+
+  vim.api.nvim_win_set_cursor(s_win, { 1, 0 })
+  trigger_buf_keymap(s_buf, "y")
+  assert_ok(#vim.fn.getreg('"') > 0, "y on status header yanks working-copy change ID")
+
+  -- `r` refreshes status asynchronously in place.
+  local extra_file = test_repo .. "/fresh_refresh.lua"
+  vim.fn.writefile({ "return true" }, extra_file)
+  trigger_buf_keymap(s_buf, "r")
+  local refreshed = vim.wait(5000, function()
+    return find_line_matching(s_buf, "fresh_refresh.lua") ~= nil
+  end, 25)
+  assert_ok(refreshed, "r in status refreshed buffer asynchronously in place")
+
+  -- `o` opens target file in previous editing window.
+  local fresh_row = find_line_matching(s_buf, "fresh_refresh.lua")
+  assert_ok(fresh_row ~= nil, "fresh_refresh.lua present after refresh")
+  vim.api.nvim_win_set_cursor(s_win, { fresh_row, 0 })
+  trigger_buf_keymap(s_buf, "o")
+  assert_eq(vim.api.nvim_get_current_win(), orig_edit_win, "o returned focus to previous editing window")
+  assert_eq(vim.fs.normalize(vim.api.nvim_buf_get_name(0)), vim.fs.normalize(extra_file), "o opened target file")
+
+  -- Re-open status to test `w` (save), `d` (describe), and `u` (undo) with in-place refresh.
+  local s2_buf, s2_win, s2_err = ord.status({ repo_root = test_repo, env = test_env })
+  assert_eq(s2_err, nil, "status reopen error")
+  with_input_stub("save via status keymap", function()
+    trigger_buf_keymap(s2_buf, "w")
+  end)
+  local saved_clean = vim.wait(5000, function()
+    return find_line_matching(s2_buf, "(working copy clean)") ~= nil
+  end, 25)
+  assert_ok(saved_clean, "w in status saved working copy and refreshed to clean")
+
+  with_input_stub("describe via status keymap", function()
+    trigger_buf_keymap(s2_buf, "d")
+  end)
+  local described = vim.wait(5000, function()
+    local log_res = ord.cli.log({ revision = "@", all = false, limit = 1 }, { repo_root = test_repo, env = test_env })
+    return log_res and log_res.revisions and log_res.revisions[1]
+      and log_res.revisions[1].description == "describe via status keymap"
+  end, 25)
+  assert_ok(described, "d in status updated working copy description")
+
+  trigger_buf_keymap(s2_buf, "u")
+  local undone = vim.wait(5000, function()
+    local log_res = ord.cli.log({ revision = "@", all = false, limit = 1 }, { repo_root = test_repo, env = test_env })
+    return log_res and log_res.revisions and log_res.revisions[1]
+      and log_res.revisions[1].description ~= "describe via status keymap"
+  end, 25)
+  assert_ok(undone, "u in status undid last operation")
+  vim.api.nvim_win_close(s2_win, true)
+
+  -- 16. :OrdHistory highlights + y/r keymaps.
+  local h_buf, h_win, h_err = ord.file_history(lua_file, { repo_root = test_repo, env = test_env })
+  assert_eq(h_err, nil, "file_history lua_file error")
+  assert_has_ordinality_extmarks(h_buf, ord.ui.namespace, "OrdHistory")
+  local h_row = find_line_matching(h_buf, "add sample.lua")
+  assert_ok(h_row ~= nil, "file_history lists add sample.lua commit")
+  vim.api.nvim_win_set_cursor(h_win, { h_row, 0 })
+  trigger_buf_keymap(h_buf, "y")
+  assert_ok(#vim.fn.getreg('"') >= 8, "y in file_history yanks change ID")
+  trigger_buf_keymap(h_buf, "r")
+  vim.wait(200, function() return false end)
+  assert_ok(find_line_matching(h_buf, "add sample.lua") ~= nil, "r in file_history preserves content after async refresh")
+  vim.api.nvim_win_close(h_win, true)
+
+  -- 17. :OrdLog highlights + `<CR>` Revision Details -> `<CR>` syntax diff drill-down + d/s/y keymaps.
+  local l_buf, l_win, l_err = ord.log({ repo_root = test_repo, env = test_env })
+  assert_eq(l_err, nil, "log reopen error")
+  assert_has_ordinality_extmarks(l_buf, ord.ui.namespace, "OrdLog")
+
+  local lua_commit_row = find_line_matching(l_buf, "add sample.lua")
+  assert_ok(lua_commit_row ~= nil, "log lists add sample.lua revision")
+  vim.api.nvim_win_set_cursor(l_win, { lua_commit_row, 0 })
+
+  -- `y` yanks change ID from log.
+  trigger_buf_keymap(l_buf, "y")
+  local yanked_chg = vim.fn.getreg('"')
+  assert_ok(#yanked_chg >= 8, "y in log yanks change ID")
+
+  -- `<CR>` opens Revision Details popup with highlights and line-to-file mapping.
+  trigger_buf_keymap(l_buf, "<CR>")
+  local detail_win = vim.api.nvim_get_current_win()
+  local detail_buf = vim.api.nvim_win_get_buf(detail_win)
+  assert_ok(detail_win ~= l_win, "<CR> in log opened Revision Details window")
+  assert_eq(vim.bo[detail_buf].filetype, "ordinality-show", "Revision Details filetype")
+  assert_has_ordinality_extmarks(detail_buf, ord.ui.namespace, "Revision Details")
+
+  local detail_file_row = find_line_matching(detail_buf, "  A sample.lua")
+  assert_ok(detail_file_row ~= nil, "Revision Details lists added sample.lua with A tag")
+  vim.api.nvim_win_set_cursor(detail_win, { detail_file_row, 0 })
+
+  -- `<CR>` on file line in Revision Details opens syntax-highlighted side-by-side diff tab.
+  local tabs_before_drill = #vim.api.nvim_list_tabpages()
+  trigger_buf_keymap(detail_buf, "<CR>")
+  assert_eq(#vim.api.nvim_list_tabpages(), tabs_before_drill + 1, "<CR> in Revision Details opened diff tab")
+  local drill_wins = vim.api.nvim_tabpage_list_wins(0)
+  assert_eq(#drill_wins, 2, "side-by-side diff has 2 windows")
+  local drill_buf_1 = vim.api.nvim_win_get_buf(drill_wins[1])
+  local drill_buf_2 = vim.api.nvim_win_get_buf(drill_wins[2])
+  assert_eq(vim.bo[drill_buf_1].filetype, "lua", "drill-down diff buffer 1 has lua filetype")
+  assert_eq(vim.bo[drill_buf_2].filetype, "lua", "drill-down diff buffer 2 has lua filetype")
+  trigger_buf_keymap(drill_buf_2, "q")
+  assert_eq(#vim.api.nvim_list_tabpages(), tabs_before_drill, "q closed drill-down diff tab")
+  assert_eq(vim.api.nvim_buf_is_valid(drill_buf_1), false, "drill-down diff buffer 1 wiped")
+  assert_eq(vim.api.nvim_buf_is_valid(drill_buf_2), false, "drill-down diff buffer 2 wiped")
+
+  -- Close Revision Details and test `d` (describe) and `s` (switch) in :OrdLog.
+  if vim.api.nvim_win_is_valid(detail_win) then
+    vim.api.nvim_win_close(detail_win, true)
+  end
+  vim.api.nvim_set_current_win(l_win)
+  vim.api.nvim_win_set_cursor(l_win, { lua_commit_row, 0 })
+  with_input_stub("add sample.lua (edited)", function()
+    trigger_buf_keymap(l_buf, "d")
+  end)
+  local log_described = vim.wait(5000, function()
+    return find_line_matching(l_buf, "add sample.lua (edited)") ~= nil
+  end, 25)
+  assert_ok(log_described, "d in log updated description and refreshed log in place")
+
+  -- `s` switches to selected revision (detached) and refreshes log in place.
+  local before_wc = ord.cli.status({ repo_root = test_repo, env = test_env })
+  local switch_row = find_line_matching(l_buf, "add sample.lua (edited)")
+  assert_ok(switch_row ~= nil, "edited revision visible in log")
+  vim.api.nvim_win_set_cursor(l_win, { switch_row, 0 })
+  trigger_buf_keymap(l_buf, "s")
+  local switched = vim.wait(5000, function()
+    local after_wc = ord.cli.status({ repo_root = test_repo, env = test_env })
+    return after_wc and before_wc and after_wc.working_copy ~= before_wc.working_copy
+  end, 25)
+  assert_ok(switched, "s in log switched working copy and refreshed log")
+  vim.api.nvim_win_close(l_win, true)
+
+  -- 18. Async loading (`async = true`) and safe cancellation when window closes early.
+  local a_buf, a_win, a_err = ord.status({ repo_root = test_repo, env = test_env, async = true })
+  assert_eq(a_err, nil, "async status open error")
+  assert_ok(a_buf and a_win, "async status opened immediately")
+  vim.api.nvim_win_close(a_win, true)
+  vim.wait(300, function() return false end)
+  assert_eq(vim.api.nvim_buf_is_valid(a_buf), false, "closed async status buffer wiped cleanly")
+
+  run_inspection_hardening_tests(ord)
+
+  io.stdout:write("OK: all editors/neovim headless tests passed\n")
+end
+
+run_inspection_hardening_tests = function(ord)
   -- Helper to capture vim.notify calls.
   local function with_captured_notify(fn)
     local notices = {}
@@ -405,7 +660,7 @@ local function run_suite()
     return notices
   end
 
-  -- 13. Multi-line commit description in :OrdLog and embedded newlines in open_scratch_window.
+  -- 19. Multi-line commit description in :OrdLog and embedded newlines in open_scratch_window.
   local scratch_buf, scratch_win = ord.ui.open_scratch_window("Scratch Test", { "line one\nline two", "line three" })
   assert_ok(scratch_buf and scratch_win, "open_scratch_window handled embedded newlines")
   local scratch_lines = vim.api.nvim_buf_get_lines(scratch_buf, 0, -1, false)
@@ -425,33 +680,24 @@ local function run_suite()
 
   local ml_log_buf, ml_log_win, ml_log_err = ord.log({ repo_root = test_repo, env = test_env })
   assert_eq(ml_log_err, nil, "multiline log error")
-  local ml_log_lines = vim.api.nvim_buf_get_lines(ml_log_buf, 0, -1, false)
-  local ml_row = nil
-  for i, line in ipairs(ml_log_lines) do
-    if line:find("multiline subject", 1, true) then
-      ml_row = i
-      break
-    end
-  end
+  local ml_row = find_line_matching(ml_log_buf, "multiline subject")
   assert_ok(ml_row ~= nil, "found multiline commit row in :OrdLog")
   vim.api.nvim_win_set_cursor(ml_log_win, { ml_row, 0 })
-  local ml_cr = find_cr_callback(ml_log_buf)
-  assert_ok(type(ml_cr) == "function", ":OrdLog registered <CR> keymap")
   local ml_notices = with_captured_notify(function()
-    ml_cr()
+    trigger_buf_keymap(ml_log_buf, "<CR>")
   end)
   assert_eq(#ml_notices, 0, ":OrdLog <CR> on multiline commit produced no errors")
-  local detail_buf = vim.api.nvim_get_current_buf()
-  local detail_win = vim.api.nvim_get_current_win()
-  assert_eq(vim.bo[detail_buf].filetype, "ordinality-show", "Revision Details window opened")
-  local detail_text = table.concat(vim.api.nvim_buf_get_lines(detail_buf, 0, -1, false), "\n")
-  assert_ok(detail_text:find("multiline subject", 1, true) ~= nil, "detail contains subject")
-  assert_ok(detail_text:find("body line two", 1, true) ~= nil, "detail contains body line two")
-  assert_ok(detail_text:find("body line three", 1, true) ~= nil, "detail contains body line three")
-  vim.api.nvim_win_close(detail_win, true)
+  local ml_detail_buf = vim.api.nvim_get_current_buf()
+  local ml_detail_win = vim.api.nvim_get_current_win()
+  assert_eq(vim.bo[ml_detail_buf].filetype, "ordinality-show", "Revision Details window opened")
+  local ml_detail_text = table.concat(vim.api.nvim_buf_get_lines(ml_detail_buf, 0, -1, false), "\n")
+  assert_ok(ml_detail_text:find("multiline subject", 1, true) ~= nil, "detail contains subject")
+  assert_ok(ml_detail_text:find("body line two", 1, true) ~= nil, "detail contains body line two")
+  assert_ok(ml_detail_text:find("body line three", 1, true) ~= nil, "detail contains body line three")
+  vim.api.nvim_win_close(ml_detail_win, true)
   vim.api.nvim_win_close(ml_log_win, true)
 
-  -- 14. Rename-aware :OrdHistory diffs (added, pre-rename modified, and rename commits).
+  -- 20. Rename-aware :OrdHistory diffs (added, pre-rename modified, and rename commits).
   local hist_old = test_repo .. "/hist_old.txt"
   local hist_new = test_repo .. "/hist_new.txt"
   vim.fn.writefile({ "v1 line 1", "v1 line 2" }, hist_old)
@@ -469,25 +715,13 @@ local function run_suite()
 
   local rh_buf, rh_win, rh_err = ord.file_history(hist_new, { repo_root = test_repo, env = test_env })
   assert_eq(rh_err, nil, "rename file_history error")
-  local rh_lines = vim.api.nvim_buf_get_lines(rh_buf, 0, -1, false)
-  local rh_cr = find_cr_callback(rh_buf)
-  assert_ok(type(rh_cr) == "function", ":OrdHistory registered <CR> keymap")
 
-  local function find_row(lines_tbl, needle)
-    for i, line in ipairs(lines_tbl) do
-      if line:find(needle, 1, true) then
-        return i
-      end
-    end
-    return nil
-  end
-
-  -- 14a. Rename commit: left has hist_old v2, right has hist_new v3.
-  local rename_row = find_row(rh_lines, "hist rename old to new")
+  -- 20a. Rename commit: left has hist_old v2, right has hist_new v3.
+  local rename_row = find_line_matching(rh_buf, "hist rename old to new")
   assert_ok(rename_row ~= nil, "found rename commit row in :OrdHistory")
   vim.api.nvim_win_set_cursor(rh_win, { rename_row, 0 })
   local rename_notices = with_captured_notify(function()
-    rh_cr()
+    trigger_buf_keymap(rh_buf, "<CR>")
   end)
   assert_eq(#rename_notices, 0, "rename commit diff produced no error notifications")
   local diff_wins = vim.api.nvim_tabpage_list_wins(0)
@@ -498,13 +732,13 @@ local function run_suite()
   assert_ok(right_content:find("v3 renamed line", 1, true) ~= nil, "rename diff right has post-rename v3 content")
   vim.cmd("tabclose")
 
-  -- 14b. Pre-rename modified commit: left has hist_old v1, right has hist_old v2.
-  local edit_row = find_row(rh_lines, "hist edit old")
+  -- 20b. Pre-rename modified commit: left has hist_old v1, right has hist_old v2.
+  local edit_row = find_line_matching(rh_buf, "hist edit old")
   assert_ok(edit_row ~= nil, "found pre-rename edit commit row in :OrdHistory")
   vim.api.nvim_set_current_win(rh_win)
   vim.api.nvim_win_set_cursor(rh_win, { edit_row, 0 })
   local edit_notices = with_captured_notify(function()
-    rh_cr()
+    trigger_buf_keymap(rh_buf, "<CR>")
   end)
   assert_eq(#edit_notices, 0, "pre-rename edit diff produced no error notifications")
   local edit_wins = vim.api.nvim_tabpage_list_wins(0)
@@ -515,13 +749,13 @@ local function run_suite()
   assert_ok(edit_right:find("v2 line 2", 1, true) ~= nil, "pre-rename edit diff right has v2 content")
   vim.cmd("tabclose")
 
-  -- 14c. Pre-rename added commit: left is empty, right has hist_old v1, zero errors.
-  local add_row = find_row(rh_lines, "hist add old")
+  -- 20c. Pre-rename added commit: left is empty, right has hist_old v1, zero errors.
+  local add_row = find_line_matching(rh_buf, "hist add old")
   assert_ok(add_row ~= nil, "found pre-rename add commit row in :OrdHistory")
   vim.api.nvim_set_current_win(rh_win)
   vim.api.nvim_win_set_cursor(rh_win, { add_row, 0 })
   local add_notices = with_captured_notify(function()
-    rh_cr()
+    trigger_buf_keymap(rh_buf, "<CR>")
   end)
   assert_eq(#add_notices, 0, "pre-rename add diff produced no error notifications")
   local add_wins = vim.api.nvim_tabpage_list_wins(0)
@@ -533,8 +767,8 @@ local function run_suite()
   vim.cmd("tabclose")
   vim.api.nvim_win_close(rh_win, true)
 
-  -- 15. cli.file_show error handling, empty tracked file, :OrdStatus added/deleted diffs, and open_file_diff abort.
-  -- 15a. Empty tracked file (exit 0, empty stdout) returns {}, nil.
+  -- 21. cli.file_show error handling, empty tracked file, :OrdStatus added/deleted diffs, and open_file_diff abort.
+  -- 21a. Empty tracked file (exit 0, empty stdout) returns {}, nil.
   local empty_file = test_repo .. "/empty.txt"
   vim.fn.writefile({}, empty_file)
   local _, empty_save_err = ord.save("add empty file", { repo_root = test_repo, env = test_env })
@@ -543,17 +777,17 @@ local function run_suite()
   assert_eq(empty_show_err, nil, "empty tracked file must not return error")
   assert_ok(type(empty_lines) == "table" and #empty_lines == 0, "empty tracked file returns empty table")
 
-  -- 15b. Missing path at valid revision returns nil, err.
+  -- 21b. Missing path at valid revision returns nil, err.
   local miss_lines, miss_err = ord.cli.file_show("does_not_exist.txt", "@-", { repo_root = test_repo, env = test_env })
   assert_eq(miss_lines, nil, "missing path returns nil lines")
   assert_ok(type(miss_err) == "string" and miss_err ~= "", "missing path returns non-empty error")
 
-  -- 15c. Invalid revision returns nil, err.
+  -- 21c. Invalid revision returns nil, err.
   local badrev_lines, badrev_err = ord.cli.file_show("empty.txt", "nonexistent_rev_xyz", { repo_root = test_repo, env = test_env })
   assert_eq(badrev_lines, nil, "invalid revision returns nil lines")
   assert_ok(type(badrev_err) == "string" and badrev_err ~= "", "invalid revision returns non-empty error")
 
-  -- 15d. Missing executable returns nil, err via pcall.
+  -- 21d. Missing executable returns nil, err via pcall.
   local orig_exec = ord.config.values.executable
   ord.config.values.executable = "/nonexistent/ord-does-not-exist"
   local noexec_lines, noexec_err = ord.cli.file_show("empty.txt", "@-", { repo_root = test_repo, env = test_env })
@@ -561,8 +795,8 @@ local function run_suite()
   assert_eq(noexec_lines, nil, "missing executable returns nil lines")
   assert_ok(type(noexec_err) == "string" and noexec_err ~= "", "missing executable returns non-empty error")
 
-  -- 15e. open_file_diff aborts tab creation and notifies on CLI error.
-  local tabs_before = #vim.api.nvim_list_tabpages()
+  -- 21e. open_file_diff aborts tab creation and notifies on CLI error.
+  local err_tabs_before = #vim.api.nvim_list_tabpages()
   local diff_err_l, diff_err_r, diff_err_msg
   local diff_err_notices = with_captured_notify(function()
     diff_err_l, diff_err_r, diff_err_msg = ord.ui.open_file_diff(
@@ -576,25 +810,22 @@ local function run_suite()
   assert_eq(diff_err_l, nil, "open_file_diff returns nil left_buf on error")
   assert_eq(diff_err_r, nil, "open_file_diff returns nil right_buf on error")
   assert_ok(type(diff_err_msg) == "string" and diff_err_msg ~= "", "open_file_diff returns error message")
-  assert_eq(#vim.api.nvim_list_tabpages(), tabs_before, "open_file_diff did not open empty tab on error")
+  assert_eq(#vim.api.nvim_list_tabpages(), err_tabs_before, "open_file_diff did not open empty tab on error")
   assert_ok(#diff_err_notices >= 1 and diff_err_notices[1].level == vim.log.levels.ERROR, "open_file_diff notified at ERROR level")
 
-  -- 15f. :OrdStatus <CR> on added and deleted files renders existing side vs empty side with zero errors.
+  -- 21f. :OrdStatus <CR> on added and deleted files renders existing side vs empty side with zero errors.
   local status_added = test_repo .. "/status_added.txt"
   vim.fn.writefile({ "brand new added line" }, status_added)
   vim.fn.delete(ml_file)
 
   local st2_buf, st2_win, st2_err = ord.status({ repo_root = test_repo, env = test_env })
   assert_eq(st2_err, nil, "status for added/deleted error")
-  local st2_lines = vim.api.nvim_buf_get_lines(st2_buf, 0, -1, false)
-  local st2_cr = find_cr_callback(st2_buf)
-  assert_ok(type(st2_cr) == "function", ":OrdStatus registered <CR> keymap")
 
-  local added_row = find_row(st2_lines, "status_added.txt")
+  local added_row = find_line_matching(st2_buf, "status_added.txt")
   assert_ok(added_row ~= nil, "found added file row in :OrdStatus")
   vim.api.nvim_win_set_cursor(st2_win, { added_row, 0 })
   local st_add_notices = with_captured_notify(function()
-    st2_cr()
+    trigger_buf_keymap(st2_buf, "<CR>")
   end)
   assert_eq(#st_add_notices, 0, ":OrdStatus <CR> on added file produced no errors")
   local st_add_wins = vim.api.nvim_tabpage_list_wins(0)
@@ -603,12 +834,12 @@ local function run_suite()
   assert_ok(table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(st_add_wins[2]), 0, -1, false), "\n"):find("brand new added line", 1, true) ~= nil, "added file right buffer has new content")
   vim.cmd("tabclose")
 
-  local deleted_row = find_row(st2_lines, "multiline.txt")
+  local deleted_row = find_line_matching(st2_buf, "multiline.txt")
   assert_ok(deleted_row ~= nil, "found deleted file row in :OrdStatus")
   vim.api.nvim_set_current_win(st2_win)
   vim.api.nvim_win_set_cursor(st2_win, { deleted_row, 0 })
   local st_del_notices = with_captured_notify(function()
-    st2_cr()
+    trigger_buf_keymap(st2_buf, "<CR>")
   end)
   assert_eq(#st_del_notices, 0, ":OrdStatus <CR> on deleted file produced no errors")
   local st_del_wins = vim.api.nvim_tabpage_list_wins(0)
@@ -618,7 +849,7 @@ local function run_suite()
   vim.cmd("tabclose")
   vim.api.nvim_win_close(st2_win, true)
 
-  -- 16. :OrdPick error notifications outside a repository and on empty revision lists.
+  -- 22. :OrdPick error notifications outside a repository and on empty revision lists.
   local outside_dir = tmp_base .. "/outside_repo"
   vim.fn.mkdir(outside_dir, "p")
   local prev_cwd = vim.fn.getcwd()
@@ -654,8 +885,6 @@ local function run_suite()
       and pick_empty_notices[1].msg == "No revisions found.",
     ":OrdPick / pick_revision notifies ERROR on empty revisions"
   )
-
-  io.stdout:write("OK: all editors/neovim headless tests passed\n")
 end
 
 local ok, err = pcall(run_suite)

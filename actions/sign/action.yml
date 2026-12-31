@@ -251,7 +251,7 @@ runs:
           bin="${bin}.exe"
         fi
         stamp_file="$target/$build_profile/pqvcs-sign.cache-stamp"
-        build_stamp="${build_profile}:https-transport:${toolchain_hash}:${cargo_lock_hash}:${source_hash}"
+        build_stamp="${build_profile}:https-transport:${toolchain_hash}:${cargo_lock_hash}:${source_hash}:${deps_env_hash}"
         local_bin_hit="false"
         if [[ -x "$bin" && -f "$stamp_file" && "$(cat "$stamp_file")" == "$build_stamp" ]]; then
           local_bin_hit="true"
@@ -273,7 +273,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/${{ steps.cache_keys.outputs.bin-name }}
-        key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-https-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
+        key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-https-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.deps-env-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
 
     - name: Restore pqvcs-sign dependency cache (opt-in)
       id: deps_cache
