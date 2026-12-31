@@ -1,9 +1,10 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { showMutationToast } from "./dialogFormatting";
+import { showError } from "./errors";
 import type { RepoClientResolver } from "./extension";
 import { InlineBlameController } from "./inlineBlame";
-import { OrdClient, OrdClientError } from "./ordClient";
+import { OrdClient } from "./ordClient";
 import { pickRevision } from "./pickers";
 import {
   CONFLICT_SCHEME,
@@ -22,16 +23,6 @@ export interface ScmCommandsDeps {
   resolveRepoClient: RepoClientResolver;
   refreshAll: (repoRoot?: string) => void;
   inlineBlame: InlineBlameController;
-}
-
-function showError(err: unknown): void {
-  const message =
-    err instanceof OrdClientError
-      ? err.formatForUser()
-      : err instanceof Error
-        ? err.message
-        : String(err);
-  void vscode.window.showErrorMessage(message);
 }
 
 function resolveFileTarget(
