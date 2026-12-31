@@ -475,11 +475,18 @@ def _serve_site_try_page():
         .replace("{{docs}}", "https://ordinality-labs.github.io/ordinality")
         .replace("{{walkthrough}}", "https://ordinality-labs.github.io/ordinality/prototypes/")
     )
+    tokens_css = (prototypes_dir / "tokens.css").read_text(encoding="utf-8")
+    control_states_css = (prototypes_dir / "control-states.css").read_text(encoding="utf-8")
+    site_css = (site_dir / "site.css").read_text(encoding="utf-8").replace('@import "./control-states.css";', "")
     try_html = (
         layout_html.replace("{{id}}", "try")
         .replace("{{nav}}", nav_html)
         .replace("{{title}}", "Try Ordinality")
         .replace("{{description}}", "Try Ordinality")
+        .replace("{{seoHead}}", "")
+        .replace("{{styles}}", f"<style>{tokens_css}\n{control_states_css}\n{site_css}</style>")
+        .replace("{{scripts}}", '\n  <script defer src="/assets/site.js"></script>')
+        .replace("{{jsonld}}", "")
         .replace("{{path}}", "/try/")
         .replace("{{origin}}", "https://ordinality.dev")
         .replace("{{repo}}", "https://github.com/Ordinality-Labs/ordinality")
@@ -488,6 +495,10 @@ def _serve_site_try_page():
     routes: dict[str, tuple[str, bytes]] = {
         "/try/": ("text/html; charset=utf-8", try_html.encode("utf-8")),
         "/assets/tokens.css": ("text/css; charset=utf-8", (prototypes_dir / "tokens.css").read_bytes()),
+        "/assets/control-states.css": (
+            "text/css; charset=utf-8",
+            (prototypes_dir / "control-states.css").read_bytes(),
+        ),
         "/assets/site.css": ("text/css; charset=utf-8", (site_dir / "site.css").read_bytes()),
         "/assets/site.js": ("text/javascript; charset=utf-8", (site_dir / "site.js").read_bytes()),
         "/assets/ordinality-icon.svg": ("image/svg+xml", (site_dir / "ordinality-icon.svg").read_bytes()),
