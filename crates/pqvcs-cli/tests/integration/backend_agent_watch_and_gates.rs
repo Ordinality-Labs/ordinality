@@ -17,7 +17,7 @@ use crate::backend_agent::{indexed_ops, init_repository, ord_with_private_key_di
 
 fn watch_child_command(ord: &OrdHarness, mode: &str, extra_args: &[&str]) -> Command {
     let test_exe = std::env::current_exe().unwrap();
-    let mut cmd = ord.command(["agent"]);
+    let mut cmd = crate::backend_agent_sandbox_helpers::watch_agent_command(ord);
     cmd.args(extra_args);
     cmd.args([
         "--",
@@ -540,34 +540,20 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
         "expected agent_no_verify even when remote_actions = allow, got: {nv_err}"
     );
 
-    let push_allowed = ord
-        .command(["agent", "--", ord_bin.to_str().unwrap(), "git", "push"])
-        .env("ORD_NON_INTERACTIVE", "1")
-        .output()
-        .unwrap();
+    let push_allowed =
+        crate::backend_agent_sandbox_helpers::remote_push_cmd(&ord, remote_dir.path(), &ord_bin)
+            .output()
+            .unwrap();
     assert!(
         push_allowed.status.success(),
         "git push should succeed when remote_actions = allow: {}",
         stderr(&push_allowed)
     );
 
-    let merge_allowed = ord
-        .command([
-            "agent",
-            "--",
-            ord_bin.to_str().unwrap(),
-            "pr",
-            "merge",
-            "42",
-            "--forge",
-            "github",
-            "--repo",
-            "acme/widgets",
-        ])
-        .env("ORD_GH", &gh)
-        .env("ORD_NON_INTERACTIVE", "1")
-        .output()
-        .unwrap();
+    let merge_allowed =
+        crate::backend_agent_sandbox_helpers::remote_merge_cmd(&ord, tools.path(), &gh, &ord_bin)
+            .output()
+            .unwrap();
     assert!(
         merge_allowed.status.success(),
         "pr merge should succeed when remote_actions = allow: {}",
@@ -699,7 +685,10 @@ exec "{real_git}" "$@"
 
     let ord_bin = pqvcs_cli_test_support::binary();
     let run_agent = |subargs: &[&str], with_forge: bool| {
-        let mut cmd_args = vec!["agent", "--", ord_bin.to_str().unwrap()];
+        let mut cmd_args = crate::backend_agent_sandbox_helpers::remote_agent_prefix(
+            tools.path().to_str().unwrap(),
+            ord_bin.to_str().unwrap(),
+        );
         cmd_args.extend_from_slice(subargs);
         if with_forge {
             cmd_args.extend_from_slice(&["--forge", "github", "--repo", "acme/widgets"]);

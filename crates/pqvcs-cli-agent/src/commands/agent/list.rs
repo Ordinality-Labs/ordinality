@@ -174,13 +174,19 @@ pub(super) fn render_agent_list_table(runs: &[RunSummary], ctx: &RunContext) -> 
         } else {
             String::new()
         };
+        let sandbox_badge = match run.sandbox_mode.as_deref() {
+            Some("off") => format!("  {}", style.warning("[sandbox:off]")),
+            Some(mode) => format!("  {}", style.dim(&format!("[sandbox:{mode}]"))),
+            None => String::new(),
+        };
         let summary_suffix =
             match format_list_summary(run.description.as_deref(), run.command.as_deref()) {
                 Some((text, true)) => format!("  {}", style.dim(&text)),
                 Some((text, false)) => format!("  {text}"),
                 None => String::new(),
             };
-        let has_trailing = !undone.is_empty() || !summary_suffix.is_empty();
+        let has_trailing =
+            !undone.is_empty() || !sandbox_badge.is_empty() || !summary_suffix.is_empty();
         let workload_cell = if has_trailing {
             format!("{workload_text:<workload_w$}")
         } else {
@@ -193,7 +199,7 @@ pub(super) fn render_agent_list_table(runs: &[RunSummary], ctx: &RunContext) -> 
         };
         let _ = writeln!(
             out,
-            "{prefix_styled}  {status_styled}  {started_styled}  {ended_styled}  {duration_styled}  {ops_padded}  {workload_styled}{undone}{summary_suffix}",
+            "{prefix_styled}  {status_styled}  {started_styled}  {ended_styled}  {duration_styled}  {ops_padded}  {workload_styled}{undone}{sandbox_badge}{summary_suffix}",
         );
     }
 

@@ -92,6 +92,12 @@ pub(super) fn validate_pref_value(
         | PrefKey::AgentRemoteActions
         | PrefKey::AgentDefaultScope
         | PrefKey::AgentDenyPaths
+        | PrefKey::AgentSandbox
+        | PrefKey::AgentNetwork
+        | PrefKey::AgentNetworkAllowlist
+        | PrefKey::AgentAllowRead
+        | PrefKey::AgentAllowWrite
+        | PrefKey::AgentAllowEnv
         | PrefKey::AgentProfile { .. } => validate_agent_pref_value(key, value),
         PrefKey::FixDefaultRevset | PrefKey::FixTool { .. } => validate_fix_pref_value(key, value),
         PrefKey::Alias(_) => {

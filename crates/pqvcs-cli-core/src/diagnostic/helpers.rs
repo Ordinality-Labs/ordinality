@@ -71,3 +71,23 @@ pub(super) fn io_recovery_hint(source: &std::io::Error) -> &'static str {
         _ => "check filesystem permissions, available disk space, and path validity, then retry",
     }
 }
+
+pub(super) fn is_corrupt_shelf_message(msg: &str) -> bool {
+    msg.contains("damaged shelf")
+        || msg.contains("unsupported shelf manifest")
+        || msg.contains("is not valid UTF-8")
+        || msg.contains("exceeds maximum size")
+        || msg.contains("unexpected non-file entry in shelves")
+        || msg.contains("unexpected non-directory shelves path")
+}
+
+pub(super) fn untrusted_signer_hint(key_ids: &[String]) -> String {
+    match key_ids.first() {
+        Some(first) if key_ids.len() == 1 => {
+            format!("verify the key ID out of band, then run 'ord key trust {first}'")
+        }
+        _ => {
+            "verify each key ID out of band, then trust it with 'ord key trust <key-id>'".to_owned()
+        }
+    }
+}

@@ -15,7 +15,6 @@
 //!
 //! File formats in Ordinality are early preview drafts.
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use crate::error::CliError;
 use crate::repo::bad;
@@ -26,17 +25,17 @@ mod diff;
 mod fix;
 mod io;
 mod layered;
+mod sandbox;
 mod template;
 mod template_preset;
-use agent::{
-    merge_additive_deny, DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR, DEFAULT_AGENT_REMOTE_ACTIONS_STR,
-    DEFAULT_AGENT_TTL_STR,
-};
 pub use agent::{
     normalize_scope_pattern, parse_agent_hours, parse_agent_pattern_list, validate_agent_name,
     validate_agent_pref_value, validate_agent_profile_name, AgentDuration, AgentProfileField,
     RemoteActionsPolicy, ScopeViolationAction, AGENT_FINALIZATION_RESERVE_ENV,
     AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
+};
+use agent::{
+    DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR, DEFAULT_AGENT_REMOTE_ACTIONS_STR, DEFAULT_AGENT_TTL_STR,
 };
 pub use diff::{
     parse_diff_layout, parse_diff_side_by_side_overflow, parse_diff_syntax, resolve_diff_layout,
@@ -51,6 +50,11 @@ pub use fix::{validate_fix_pref_value, FixToolConfig, FixToolField};
 pub use io::{
     global_preferences_path, local_preferences_path, read_preferences_if_exists, write_preferences,
 };
+pub use sandbox::{
+    parse_agent_env_list, parse_agent_host_list, parse_agent_path_list, validate_env_var_name,
+    validate_network_host_entry, validate_sandbox_path_entry, NetworkPolicy, SandboxMode,
+};
+use sandbox::{DEFAULT_AGENT_NETWORK_STR, DEFAULT_AGENT_SANDBOX_STR};
 pub use template::{
     LogPlaceholder, LogTemplate, TemplateExpr, TemplateSegment, TemplateStyle,
     ALL_LOG_PLACEHOLDER_NAMES,
@@ -268,6 +272,18 @@ pub enum PrefKey {
     AgentDefaultScope,
     /// Baseline denied repository-relative path globs (`agent.deny_paths`).
     AgentDenyPaths,
+    /// Default OS sandbox mode (`agent.sandbox`: `strict`, `workspace`, or `off`).
+    AgentSandbox,
+    /// Default outbound network policy (`agent.network`: `off`, `allowlist`, or `host`).
+    AgentNetwork,
+    /// Allowed outbound hosts for `allowlist` network mode (`agent.network_allowlist`).
+    AgentNetworkAllowlist,
+    /// Additional readable host paths for sandboxed runs (`agent.allow_read`).
+    AgentAllowRead,
+    /// Additional writable host paths for sandboxed runs (`agent.allow_write`).
+    AgentAllowWrite,
+    /// Additional inherited environment variable names for sandboxed runs (`agent.allow_env`).
+    AgentAllowEnv,
     /// Named agent profile field (`agent.profile.<name>.<field>`).
     AgentProfile {
         /// Validated profile identifier.
@@ -413,6 +429,30 @@ impl PrefKey {
             "preference: denied repository-relative path globs",
         ),
         (
+            "agent.sandbox",
+            "preference: default OS sandbox mode (strict, workspace, or off)",
+        ),
+        (
+            "agent.network",
+            "preference: default outbound network policy (off, allowlist, or host)",
+        ),
+        (
+            "agent.network_allowlist",
+            "preference: allowed outbound hosts for allowlist network mode",
+        ),
+        (
+            "agent.allow_read",
+            "preference: extra readable host paths for sandboxed agent runs",
+        ),
+        (
+            "agent.allow_write",
+            "preference: extra writable host paths for sandboxed agent runs",
+        ),
+        (
+            "agent.allow_env",
+            "preference: extra inherited environment variables for sandboxed agent runs",
+        ),
+        (
             "fix.default_revset",
             "preference: default revset for ord fix",
         ),
@@ -452,6 +492,12 @@ impl PrefKey {
             "agent.remote_actions" => Ok(Self::AgentRemoteActions),
             "agent.default_scope" => Ok(Self::AgentDefaultScope),
             "agent.deny_paths" => Ok(Self::AgentDenyPaths),
+            "agent.sandbox" => Ok(Self::AgentSandbox),
+            "agent.network" => Ok(Self::AgentNetwork),
+            "agent.network_allowlist" => Ok(Self::AgentNetworkAllowlist),
+            "agent.allow_read" => Ok(Self::AgentAllowRead),
+            "agent.allow_write" => Ok(Self::AgentAllowWrite),
+            "agent.allow_env" => Ok(Self::AgentAllowEnv),
             "fix.default_revset" => Ok(Self::FixDefaultRevset),
             _ => {
                 if let Some(rest) = key.strip_prefix("agent.profile.") {
@@ -529,6 +575,12 @@ impl PrefKey {
             Self::AgentRemoteActions => "agent.remote_actions".to_owned(),
             Self::AgentDefaultScope => "agent.default_scope".to_owned(),
             Self::AgentDenyPaths => "agent.deny_paths".to_owned(),
+            Self::AgentSandbox => "agent.sandbox".to_owned(),
+            Self::AgentNetwork => "agent.network".to_owned(),
+            Self::AgentNetworkAllowlist => "agent.network_allowlist".to_owned(),
+            Self::AgentAllowRead => "agent.allow_read".to_owned(),
+            Self::AgentAllowWrite => "agent.allow_write".to_owned(),
+            Self::AgentAllowEnv => "agent.allow_env".to_owned(),
             Self::AgentProfile { name, field } => {
                 format!("agent.profile.{name}.{}", field.as_str())
             }
@@ -561,6 +613,8 @@ impl PrefKey {
             Self::AgentOnScopeViolation => Some(DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR),
             Self::AgentRemoteActions => Some(DEFAULT_AGENT_REMOTE_ACTIONS_STR),
             Self::AgentDefaultScope => Some(DEFAULT_AGENT_SCOPE),
+            Self::AgentSandbox => Some(DEFAULT_AGENT_SANDBOX_STR),
+            Self::AgentNetwork => Some(DEFAULT_AGENT_NETWORK_STR),
             _ => None,
         }
     }
@@ -766,81 +820,7 @@ impl Preferences {
     }
 }
 
-/// Merged view of user-global and repository-local preferences.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LayeredPreferences {
-    global: Preferences,
-    local: Preferences,
-}
-
-impl LayeredPreferences {
-    /// Builds a layered view from preloaded global and local preferences.
-    pub fn from_layers(global: Preferences, local: Preferences) -> Self {
-        Self { global, local }
-    }
-
-    /// Loads global preferences and, if `repo_dir` is `Some`, repository-local
-    /// preferences from `<repo_dir>/preferences`. Missing files load as empty.
-    pub fn load(repo_dir: Option<&Path>) -> Result<Self, CliError> {
-        let global = match global_preferences_path() {
-            Ok(path) => read_preferences_if_exists(&path)?,
-            Err(_) => Preferences::new(),
-        };
-        let local = match repo_dir {
-            Some(dir) => read_preferences_if_exists(&local_preferences_path(dir))?,
-            None => Preferences::new(),
-        };
-        Ok(Self { global, local })
-    }
-
-    /// The user-global layer.
-    pub fn global(&self) -> &Preferences {
-        &self.global
-    }
-
-    /// The repository-local layer.
-    pub fn local(&self) -> &Preferences {
-        &self.local
-    }
-
-    /// Resolves `key` with precedence: Local > Global > Built-in Default.
-    ///
-    /// Additive deny-path keys (`agent.deny_paths` and
-    /// `agent.profile.<name>.deny_paths`) merge global and local values
-    /// additively with [`PrefScope::Merged`] when both layers define the key.
-    pub fn effective_get(&self, key: &PrefKey) -> Option<(String, PrefScope)> {
-        if key.is_additive_deny() {
-            return match (self.global.get(key), self.local.get(key)) {
-                (Some(global), Some(local)) => {
-                    Some((merge_additive_deny(key, global, local), PrefScope::Merged))
-                }
-                (None, Some(local)) => Some((local.to_owned(), PrefScope::Local)),
-                (Some(global), None) => Some((global.to_owned(), PrefScope::Global)),
-                (None, None) => None,
-            };
-        }
-        if let Some(value) = self.local.get(key) {
-            return Some((value.to_owned(), PrefScope::Local));
-        }
-        if let Some(value) = self.global.get(key) {
-            return Some((value.to_owned(), PrefScope::Global));
-        }
-        key.builtin_default()
-            .map(|default| (default.to_owned(), PrefScope::Default))
-    }
-
-    /// Resolves `key` from explicit layers only (Local > Global), ignoring
-    /// built-in defaults.
-    pub fn configured_get(&self, key: &PrefKey) -> Option<(&str, PrefScope)> {
-        if let Some(value) = self.local.get(key) {
-            return Some((value, PrefScope::Local));
-        }
-        if let Some(value) = self.global.get(key) {
-            return Some((value, PrefScope::Global));
-        }
-        None
-    }
-}
+pub use layered::LayeredPreferences;
 
 /// Splits a command alias value into `ord` argument tokens without invoking a
 /// shell, using the target OS's quoting rules.

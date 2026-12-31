@@ -20,7 +20,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::path::Path;
-use std::process::{Child, ExitStatus};
+use std::process::ExitStatus;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -244,6 +244,12 @@ mod imp {
     }
 }
 
+/// Terminates the supervised Unix child's process group (or PID fallback).
+#[cfg(unix)]
+pub(crate) fn terminate_unix_process_group(child_pid: u32, force: bool) {
+    imp::terminate_child_group(child_pid, force);
+}
+
 /// Polling interval while supervising a child process against a wall-clock deadline.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
@@ -386,7 +392,7 @@ fn compute_supervision_plan(
 /// before delegation `expiry` (minus a short finalization reserve so
 /// `Agent_Key` can still sign `RUN_END`).
 pub(crate) fn wait_for_agent_child(
-    child: &mut Child,
+    child: &mut crate::sandbox::SandboxedChild,
     delegation: DelegationBudget,
     timeout: Option<Duration>,
     program: &OsStr,
@@ -411,13 +417,14 @@ pub(crate) fn wait_for_agent_child(
 /// on Windows), waits up to `grace` for a clean exit, escalates to `SIGKILL`
 /// if needed, and reaps the child before returning.
 pub(crate) fn wait_for_child_with_deadline(
-    child: &mut Child,
+    child: &mut crate::sandbox::SandboxedChild,
     deadline: Instant,
     grace: Duration,
     program: &OsStr,
 ) -> Result<ChildWaitOutcome, CliError> {
     loop {
         if let Some(status) = child
+            .child
             .try_wait()
             .map_err(|e| CliError::io(Path::new(program), e))?
         {
@@ -438,21 +445,16 @@ pub(crate) fn wait_for_child_with_deadline(
         thread::sleep(remaining.min(POLL_INTERVAL));
     }
 
-    // Deadline expired: request graceful termination first on Unix, or terminate on Windows.
-    let child_pid = child.id();
-    #[cfg(unix)]
-    imp::terminate_child_group(child_pid, false);
-    #[cfg(not(unix))]
-    {
-        let _ = child_pid;
-        let _ = child.kill();
-    }
+    // Deadline expired: request graceful termination of the entire process
+    // tree (Unix process group or Windows Job Object).
+    child.terminate_tree(false);
 
     let kill_at = Instant::now()
         .checked_add(grace)
         .unwrap_or_else(Instant::now);
     loop {
         if let Some(status) = child
+            .child
             .try_wait()
             .map_err(|e| CliError::io(Path::new(program), e))?
         {
@@ -473,11 +475,10 @@ pub(crate) fn wait_for_child_with_deadline(
         thread::sleep(remaining.min(POLL_INTERVAL));
     }
 
-    // Grace period elapsed: escalate to SIGKILL / hard kill and reap.
-    #[cfg(unix)]
-    imp::terminate_child_group(child_pid, true);
-    let _ = child.kill();
+    // Grace period elapsed: escalate to SIGKILL / TerminateJobObject and reap.
+    child.terminate_tree(true);
     let status = child
+        .child
         .wait()
         .map_err(|e| CliError::io(Path::new(program), e))?;
     Ok(ChildWaitOutcome {

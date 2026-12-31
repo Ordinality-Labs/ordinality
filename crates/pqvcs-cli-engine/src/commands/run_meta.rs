@@ -35,6 +35,12 @@ const METADATA_MAGIC_V4: &[u8] = b"ord/run-meta/v4\0";
 /// Magic header and version tag for v5 local run metadata (includes ephemeral isolated workspace ownership flag).
 const METADATA_MAGIC_V5: &[u8] = b"ord/run-meta/v5\0";
 
+/// Magic header and version tag for v6 local run metadata (includes OS sandbox mode, backend, and network policy).
+const METADATA_MAGIC_V6: &[u8] = b"ord/run-meta/v6\0";
+
+/// Maximum UTF-8 byte length allowed for a sandbox metadata token stored in local run metadata.
+const MAX_SANDBOX_TOKEN_BYTES: usize = 64;
+
 /// Maximum UTF-8 byte length allowed for `ord agent -m / --message`.
 pub const MAX_RUN_MESSAGE_BYTES: usize = 4_096;
 
@@ -66,6 +72,12 @@ pub struct RunMetadata {
     pub discarded: bool,
     /// Whether the workspace named in `workspace_name` was provisioned as an ephemeral isolated workspace by `ord agent --isolated` (recorded in v5).
     pub ephemeral_workspace: bool,
+    /// Effective OS sandbox mode (`strict`, `workspace`, or `off`; recorded in v6).
+    pub sandbox_mode: Option<String>,
+    /// Active OS sandbox backend name (e.g. `linux-landlock-userns`, `macos-seatbelt`, `windows-appcontainer`, `none`; recorded in v6).
+    pub sandbox_backend: Option<String>,
+    /// Effective outbound network policy (`off`, `allowlist`, or `host`; recorded in v6).
+    pub network_policy: Option<String>,
 }
 
 /// Path to `.ord/runs/<run_id>/metadata`.
@@ -152,7 +164,22 @@ pub fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
         .workspace_name
         .as_deref()
         .map(|ws| truncate_utf8_bytes(ws, MAX_WORKSPACE_NAME_BYTES));
-    let version: u8 = if meta.ephemeral_workspace {
+    let sb_mode = meta
+        .sandbox_mode
+        .as_deref()
+        .map(|s| truncate_utf8_bytes(s, MAX_SANDBOX_TOKEN_BYTES));
+    let sb_backend = meta
+        .sandbox_backend
+        .as_deref()
+        .map(|s| truncate_utf8_bytes(s, MAX_SANDBOX_TOKEN_BYTES));
+    let net_policy = meta
+        .network_policy
+        .as_deref()
+        .map(|s| truncate_utf8_bytes(s, MAX_SANDBOX_TOKEN_BYTES));
+    let has_v6 = sb_mode.is_some() || sb_backend.is_some() || net_policy.is_some();
+    let version: u8 = if has_v6 {
+        6
+    } else if meta.ephemeral_workspace {
         5
     } else if meta.discarded {
         4
@@ -166,6 +193,7 @@ pub fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
 
     let mut out = Vec::with_capacity(128);
     out.extend_from_slice(match version {
+        6 => METADATA_MAGIC_V6,
         5 => METADATA_MAGIC_V5,
         4 => METADATA_MAGIC_V4,
         3 => METADATA_MAGIC_V3,
@@ -175,12 +203,24 @@ pub fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
 
     // Reserve space for trailing exit_code (5 bytes), optional v2 timeout fields
     // (1 + 1 + 8 = 10 bytes), optional v3 workspace_name (1 byte tag + optional 4 + len bytes),
-    // optional v4 discarded marker (1 byte), and optional v5 ephemeral_workspace flag (1 byte).
+    // optional v4 discarded marker (1 byte), optional v5 ephemeral_workspace flag (1 byte),
+    // and optional v6 sandbox fields.
     let ws_reserve = match ws_slice {
         Some(ws) => 1usize.saturating_add(4).saturating_add(ws.len()),
         None => 1,
     };
+    let opt_str_reserve = |s: Option<&str>| match s {
+        Some(v) => 1usize.saturating_add(4).saturating_add(v.len()),
+        None => 1,
+    };
+    let v6_reserve = opt_str_reserve(sb_mode)
+        .saturating_add(opt_str_reserve(sb_backend))
+        .saturating_add(opt_str_reserve(net_policy));
     let trailing_reserve: usize = match version {
+        6 => 15usize
+            .saturating_add(ws_reserve)
+            .saturating_add(2)
+            .saturating_add(v6_reserve),
         5 => 15usize.saturating_add(ws_reserve).saturating_add(2),
         4 => 15usize.saturating_add(ws_reserve).saturating_add(1),
         3 => 15usize.saturating_add(ws_reserve),
@@ -272,16 +312,32 @@ pub fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
         out.push(u8::from(meta.ephemeral_workspace));
     }
 
+    if version >= 6 {
+        for field in [sb_mode, sb_backend, net_policy] {
+            match field {
+                Some(val) => {
+                    out.push(1);
+                    let len = u32::try_from(val.len()).unwrap_or(u32::MAX);
+                    out.extend_from_slice(&len.to_be_bytes());
+                    out.extend_from_slice(val.as_bytes());
+                }
+                None => out.push(0),
+            }
+        }
+    }
+
     out
 }
 
-/// Decodes bytes produced by [`encode_run_metadata`] (v1, v2, v3, v4, or v5),
+/// Decodes bytes produced by [`encode_run_metadata`] (v1..v6),
 /// rejecting any malformed, truncated, oversized, or trailing-garbage input.
 pub fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
     if bytes.len() > MAX_METADATA_FILE_BYTES {
         return None;
     }
-    let (mut rest, version) = if let Some(tail) = bytes.strip_prefix(METADATA_MAGIC_V5) {
+    let (mut rest, version) = if let Some(tail) = bytes.strip_prefix(METADATA_MAGIC_V6) {
+        (tail, 6u8)
+    } else if let Some(tail) = bytes.strip_prefix(METADATA_MAGIC_V5) {
         (tail, 5u8)
     } else if let Some(tail) = bytes.strip_prefix(METADATA_MAGIC_V4) {
         (tail, 4u8)
@@ -387,6 +443,15 @@ pub fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
         false
     };
 
+    let (sandbox_mode, sandbox_backend, network_policy) = if version >= 6 {
+        let mode = take_opt_token(&mut rest)?;
+        let backend = take_opt_token(&mut rest)?;
+        let network = take_opt_token(&mut rest)?;
+        (mode, backend, network)
+    } else {
+        (None, None, None)
+    };
+
     if !rest.is_empty() {
         return None;
     }
@@ -400,7 +465,25 @@ pub fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
         workspace_name,
         discarded,
         ephemeral_workspace,
+        sandbox_mode,
+        sandbox_backend,
+        network_policy,
     })
+}
+
+fn take_opt_token(rest: &mut &[u8]) -> Option<Option<String>> {
+    match take_u8(rest)? {
+        0 => Some(None),
+        1 => {
+            let len = usize::try_from(take_u32(rest)?).ok()?;
+            if len > MAX_SANDBOX_TOKEN_BYTES {
+                return None;
+            }
+            let raw = take_bytes(rest, len)?;
+            Some(Some(std::str::from_utf8(raw).ok()?.to_owned()))
+        }
+        _ => None,
+    }
 }
 
 fn take_u8(rest: &mut &[u8]) -> Option<u8> {

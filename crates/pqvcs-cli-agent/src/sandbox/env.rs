@@ -1,0 +1,163 @@
+//! Environment scrubbing for sandboxed `ord agent` child processes.
+//!
+//! By default in sandboxed modes (`strict` and `workspace`), all inherited host
+//! environment variables are cleared before child launch. Only minimal OS
+//! runtime variables, explicitly allowlisted names (`--allow-env` /
+//! `agent.allow_env`), the approved temporary directory, and the three run
+//! variables (`ORD_AGENT_RUN`, `ORD_AGENT_KEY`, `ORD_AGENT_ON_SCOPE_VIOLATION`)
+//! are passed to the child.
+
+use std::ffi::OsString;
+use std::path::Path;
+use std::process::Command;
+
+use pqvcs_cli_core::prefs::SandboxMode;
+use pqvcs_kernel::crypto::SecretKey;
+
+use crate::error::CliError;
+use crate::keys::{AGENT_KEY_VAR, AGENT_ON_SCOPE_VIOLATION_VAR, AGENT_RUN_VAR};
+use crate::prefs::ScopeViolationAction;
+
+/// Minimal non-secret runtime variables preserved on Unix in sandboxed runs.
+#[cfg(unix)]
+const MINIMAL_RUNTIME_VARS: &[&str] = &[
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "TZ",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "ORD_NON_INTERACTIVE",
+    "ORD_GIT_BIN",
+];
+
+/// Minimal non-secret runtime variables preserved on Windows in sandboxed runs.
+#[cfg(windows)]
+const MINIMAL_RUNTIME_VARS: &[&str] = &[
+    "PATH",
+    "Path",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "SystemRoot",
+    "WINDIR",
+    "windir",
+    "COMSPEC",
+    "ComSpec",
+    "OS",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "ORD_NON_INTERACTIVE",
+    "ORD_GIT_BIN",
+];
+
+/// Fallback minimal runtime variables for other platforms.
+#[cfg(not(any(unix, windows)))]
+const MINIMAL_RUNTIME_VARS: &[&str] = &["PATH", "LANG", "TERM", "TZ"];
+
+/// Applies only the three `ORD_AGENT_*` run variables on top of an unconfined
+/// command's inherited environment (`--sandbox off`).
+pub(crate) fn apply_unconfined_run_env(
+    cmd: &mut Command,
+    run: &[u8; 16],
+    secret: &SecretKey,
+    on_scope_violation: ScopeViolationAction,
+) -> Result<(), CliError> {
+    cmd.env(AGENT_RUN_VAR, hex::encode(run))
+        .env(AGENT_KEY_VAR, secret.to_text()?.as_str())
+        .env(AGENT_ON_SCOPE_VIOLATION_VAR, on_scope_violation.as_str());
+    Ok(())
+}
+
+/// Computes the scrubbed environment key/value pairs for a sandboxed child
+/// process, consulting [`pqvcs_cli_core::env::var_os`] so test overlays are
+/// respected without reading host secrets.
+pub(crate) fn build_scrubbed_env(
+    mode: SandboxMode,
+    allow_env: &[String],
+    temp_dir: &Path,
+    workspace_root: &Path,
+    proxy_addr: Option<&str>,
+) -> Vec<(String, OsString)> {
+    let mut pairs: Vec<(String, OsString)> = Vec::new();
+    let mut push_unique = |name: &str, value: OsString| {
+        if let Some((_, existing)) = pairs.iter_mut().find(|(k, _)| k == name) {
+            *existing = value;
+        } else {
+            pairs.push((name.to_owned(), value));
+        }
+    };
+
+    for &var in MINIMAL_RUNTIME_VARS {
+        if let Some(val) = pqvcs_cli_core::env::var_os(var) {
+            push_unique(var, val);
+        }
+    }
+
+    // Set HOME / USERPROFILE to a safe non-secret location in strict mode, or
+    // preserve HOME in workspace mode (the OS sandbox still blocks key store reads).
+    #[cfg(unix)]
+    {
+        if mode == SandboxMode::Strict {
+            push_unique("HOME", workspace_root.as_os_str().to_os_string());
+        } else if let Some(home) = pqvcs_cli_core::env::var_os("HOME") {
+            push_unique("HOME", home);
+        }
+        push_unique("TMPDIR", temp_dir.as_os_str().to_os_string());
+    }
+    #[cfg(windows)]
+    {
+        if mode == SandboxMode::Strict {
+            push_unique("USERPROFILE", workspace_root.as_os_str().to_os_string());
+        } else if let Some(profile) = pqvcs_cli_core::env::var_os("USERPROFILE") {
+            push_unique("USERPROFILE", profile);
+        }
+        push_unique("TEMP", temp_dir.as_os_str().to_os_string());
+        push_unique("TMP", temp_dir.as_os_str().to_os_string());
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (mode, workspace_root);
+        push_unique("TMPDIR", temp_dir.as_os_str().to_os_string());
+    }
+
+    if let Some(addr) = proxy_addr {
+        let url = OsString::from(format!("http://{addr}"));
+        push_unique("HTTP_PROXY", url.clone());
+        push_unique("HTTPS_PROXY", url.clone());
+        push_unique("http_proxy", url.clone());
+        push_unique("https_proxy", url);
+    }
+
+    for name in allow_env {
+        if let Some(val) = pqvcs_cli_core::env::var_os(name) {
+            push_unique(name, val);
+        }
+    }
+
+    pairs
+}
+
+/// Clears `cmd`'s inherited environment and applies the scrubbed environment
+/// together with `ORD_AGENT_RUN`, `ORD_AGENT_KEY`, and
+/// `ORD_AGENT_ON_SCOPE_VIOLATION`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_sandboxed_env(
+    cmd: &mut Command,
+    mode: SandboxMode,
+    allow_env: &[String],
+    temp_dir: &Path,
+    workspace_root: &Path,
+    proxy_addr: Option<&str>,
+    run: &[u8; 16],
+    secret: &SecretKey,
+    on_scope_violation: ScopeViolationAction,
+) -> Result<(), CliError> {
+    cmd.env_clear();
+    for (name, val) in build_scrubbed_env(mode, allow_env, temp_dir, workspace_root, proxy_addr) {
+        cmd.env(name, val);
+    }
+    apply_unconfined_run_env(cmd, run, secret, on_scope_violation)
+}

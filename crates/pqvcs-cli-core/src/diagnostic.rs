@@ -491,6 +491,14 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format!("unknown agent profile '{}'", escape(profile.as_bytes())),
             "run 'ord agent policy' to inspect configured agent profiles and guardrails",
         ),
+        CliError::SandboxUnavailable {
+            mode,
+            reason,
+            remediation,
+        } => CliDiagnostic::with_hint(
+            format!("OS sandbox ({mode}) is unavailable on this host: {reason}"),
+            remediation.clone(),
+        ),
         CliError::NeedsYes => CliDiagnostic::with_hint(
             "refusing to apply without confirmation",
             "pass --yes to confirm non-interactive execution",
@@ -943,28 +951,9 @@ fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
     }
 }
 
-fn is_corrupt_shelf_message(msg: &str) -> bool {
-    msg.contains("damaged shelf")
-        || msg.contains("unsupported shelf manifest")
-        || msg.contains("is not valid UTF-8")
-        || msg.contains("exceeds maximum size")
-        || msg.contains("unexpected non-file entry in shelves")
-        || msg.contains("unexpected non-directory shelves path")
-}
-
-fn untrusted_signer_hint(key_ids: &[String]) -> String {
-    match key_ids.first() {
-        Some(first) if key_ids.len() == 1 => {
-            format!("verify the key ID out of band, then run 'ord key trust {first}'")
-        }
-        _ => {
-            "verify each key ID out of band, then trust it with 'ord key trust <key-id>'".to_owned()
-        }
-    }
-}
-
 use helpers::{
     format_agent_scope_hint, format_agent_scope_summary, format_io_summary, io_recovery_hint,
+    is_corrupt_shelf_message, untrusted_signer_hint,
 };
 
 mod artifact;

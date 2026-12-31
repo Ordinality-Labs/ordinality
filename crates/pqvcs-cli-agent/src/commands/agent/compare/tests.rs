@@ -12,6 +12,7 @@ fn metadata_v4_round_trips_discarded_and_workspace() {
         workspace_name: Some("agent-b".to_owned()),
         discarded: true,
         ephemeral_workspace: false,
+        ..RunMetadata::default()
     };
     let encoded = encode_run_metadata(&meta);
     assert!(encoded.starts_with(b"ord/run-meta/v4\0"));

@@ -55,7 +55,17 @@ fn scoped_agent_command(
     deny_paths: &[&str],
 ) -> Command {
     let test_exe = std::env::current_exe().unwrap();
-    let mut cmd = ord.command(["agent", "--name", "scoped-tester", "--hours", "1"]);
+    let mut cmd = ord.command([
+        "agent",
+        "--name",
+        "scoped-tester",
+        "--hours",
+        "1",
+        "--allow-env",
+        "ORD_AGENT_CHILD_MODE",
+        "--allow-env",
+        "ORD_AGENT_CHILD_WORK",
+    ]);
     for scope in scopes {
         cmd.args(["--scope", scope]);
     }

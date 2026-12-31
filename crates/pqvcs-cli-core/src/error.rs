@@ -442,6 +442,16 @@ pub enum CliError {
     /// `ord agent --profile` or `ord agent policy --profile` named an undefined profile.
     #[error("unknown agent profile '{}'", crate::display::escape(.0.as_bytes()))]
     UnknownAgentProfile(String),
+    /// Requested OS sandbox mode cannot be enforced on this host (fail closed).
+    #[error("OS sandbox ({mode}) is unavailable on this host: {reason}; {remediation}")]
+    SandboxUnavailable {
+        /// Requested sandbox mode (`strict` or `workspace`).
+        mode: &'static str,
+        /// Specific kernel or OS prerequisite that failed.
+        reason: String,
+        /// Actionable remediation guidance (including explicit `--sandbox off` opt-out).
+        remediation: String,
+    },
     /// Standard input is not a terminal and `--yes` was not given.
     #[error("refusing to apply without confirmation: pass --yes")]
     NeedsYes,
@@ -713,6 +723,7 @@ impl CliError {
             Self::AgentScopeViolation { .. } => "agent_scope_violation",
             Self::BadAgentArgs(_) => "invalid_agent_arguments",
             Self::UnknownAgentProfile(_) => "unknown_agent_profile",
+            Self::SandboxUnavailable { .. } => "sandbox_unavailable",
             Self::NeedsYes => "confirmation_required",
             Self::Verify { .. } | Self::VerifyUnrepairable { .. } => "verification_failed",
             Self::ProofShowInvalid(_) => "invalid_proof_bundle",
@@ -797,46 +808,8 @@ fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
     }
 }
 
-fn format_agent_scope_violation(
-    paths: &[String],
-    allow_patterns: &[String],
-    deny_patterns: &[String],
-    disposition: ScopeViolationDisposition,
-) -> String {
-    let rejected = if paths.is_empty() {
-        "(unknown path)".to_owned()
-    } else {
-        paths.join(", ")
-    };
-    let allow = if allow_patterns.is_empty() {
-        "(none)".to_owned()
-    } else {
-        allow_patterns.join(", ")
-    };
-    let mut details = format!("allowed: {allow}");
-    if !deny_patterns.is_empty() {
-        details.push_str("; denied: ");
-        details.push_str(&deny_patterns.join(", "));
-    }
-    let hint = match disposition {
-        ScopeViolationDisposition::Reverted => {
-            "rejected path(s) were automatically reverted to their pre-run state; pass '--on-scope-violation keep' to inspect them".to_owned()
-        }
-        ScopeViolationDisposition::PendingRevert => {
-            "ord agent will automatically revert rejected path(s) when this run closes; pass '--on-scope-violation keep' to inspect them".to_owned()
-        }
-        ScopeViolationDisposition::Kept => match paths.first() {
-            Some(first) if paths.len() == 1 => {
-                format!("rejected path(s) kept on disk; run 'ord restore {first}'")
-            }
-            Some(first) => format!(
-                "rejected path(s) kept on disk; run 'ord restore {first}' (or restore each out-of-scope path)"
-            ),
-            None => "rejected path(s) kept on disk; run 'ord restore <path>'".to_owned(),
-        },
-    };
-    format!("path(s) out of delegation scope: {rejected} ({details}; hint: {hint})")
-}
+mod format;
+use format::format_agent_scope_violation;
 
 #[cfg(test)]
 mod tests;
