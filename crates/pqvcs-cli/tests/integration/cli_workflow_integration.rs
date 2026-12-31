@@ -37,6 +37,7 @@ mod cli_pr_lifecycle;
 mod cli_pr_lifecycle_warnings;
 mod cli_pr_multi_forge_stacks;
 mod cli_pr_presentation;
+mod cli_pr_proof_security;
 mod cli_pr_provenance;
 mod cli_pr_reviews_and_stack;
 mod cli_pr_stack_batching;
