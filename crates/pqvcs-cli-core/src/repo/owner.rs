@@ -2,8 +2,9 @@
 
 #[cfg(unix)]
 use std::fs;
+use std::fs::File;
 #[cfg(windows)]
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 #[cfg(any(windows, test))]
 use std::io;
 use std::path::Path;
@@ -158,34 +159,102 @@ impl WindowsOwnerChecker {
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn set_owner_with<H, S: PartialEq>(
+pub(super) fn set_handle_owner_with<H, S: PartialEq>(
     path: &Path,
+    handle: &H,
     user: &S,
-    mut open_rw: impl FnMut(&Path) -> io::Result<H>,
-    mut open_read: impl FnMut(&Path) -> io::Result<H>,
     mut get_owner: impl FnMut(&H) -> io::Result<Option<S>>,
     mut write_owner: impl FnMut(&H, &S) -> io::Result<()>,
 ) -> Result<(), CliError> {
-    let handle = match open_rw(path) {
-        Ok(handle) => handle,
-        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
-            let matched = open_read(path)
-                .and_then(|ro_handle| get_owner(&ro_handle))
-                .is_ok_and(|owner| owner.is_some_and(|sid| sid == *user));
-            if matched {
-                return Ok(());
-            }
-            return Err(CliError::io(path, err));
-        }
-        Err(err) => return Err(CliError::io(path, err)),
-    };
-    if get_owner(&handle)
+    if get_owner(handle)
         .map_err(|e| CliError::io(path, e))?
         .is_some_and(|owner| owner == *user)
     {
         return Ok(());
     }
-    write_owner(&handle, user).map_err(|e| CliError::io(path, e))
+    write_owner(handle, user).map_err(|e| CliError::io(path, e))
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn open_and_set_owner_with<H, S: PartialEq>(
+    path: &Path,
+    user: &S,
+    mut open_rw: impl FnMut(&Path) -> io::Result<H>,
+    mut open_read: impl FnMut(&Path) -> io::Result<H>,
+    mut get_owner: impl FnMut(&H) -> io::Result<Option<S>>,
+    write_owner: impl FnMut(&H, &S) -> io::Result<()>,
+) -> Result<H, CliError> {
+    let handle = match open_rw(path) {
+        Ok(handle) => handle,
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+            let ro_handle = match open_read(path) {
+                Ok(handle) => handle,
+                Err(ro_err) if ro_err.kind() == io::ErrorKind::AlreadyExists => {
+                    return Err(CliError::io(path, ro_err));
+                }
+                Err(_) => return Err(CliError::io(path, err)),
+            };
+            let matched =
+                get_owner(&ro_handle).is_ok_and(|owner| owner.is_some_and(|sid| sid == *user));
+            if matched {
+                return Ok(ro_handle);
+            }
+            return Err(CliError::io(path, err));
+        }
+        Err(err) => return Err(CliError::io(path, err)),
+    };
+    set_handle_owner_with(path, &handle, user, get_owner, write_owner)?;
+    Ok(handle)
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn set_owner_with<H, S: PartialEq>(
+    path: &Path,
+    user: &S,
+    open_rw: impl FnMut(&Path) -> io::Result<H>,
+    open_read: impl FnMut(&Path) -> io::Result<H>,
+    get_owner: impl FnMut(&H) -> io::Result<Option<S>>,
+    write_owner: impl FnMut(&H, &S) -> io::Result<()>,
+) -> Result<(), CliError> {
+    open_and_set_owner_with(path, user, open_rw, open_read, get_owner, write_owner).map(|_| ())
+}
+
+#[cfg(windows)]
+fn create_new_handle(path: &Path, access: u32) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    options.access_mode(access);
+    options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    options.open(path)
+}
+
+/// Creates a new regular file at `path` (failing with `AlreadyExists` if it
+/// already exists) and normalizes its Windows owner SID on the newly created
+/// handle without reopening `path` or its parent directory.
+#[cfg(windows)]
+pub(crate) fn create_new_file_with_owner(path: &Path) -> Result<File, CliError> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_GENERIC_READ, FILE_GENERIC_WRITE, READ_CONTROL, WRITE_OWNER,
+    };
+
+    let user = crate::windows_owner::current_process_sid().map_err(|e| CliError::io(path, e))?;
+    let base_access = FILE_GENERIC_READ | FILE_GENERIC_WRITE | READ_CONTROL;
+    open_and_set_owner_with(
+        path,
+        user,
+        |p| create_new_handle(p, base_access | WRITE_OWNER),
+        |p| create_new_handle(p, base_access),
+        crate::windows_owner::file_owner_sid,
+        crate::windows_owner::set_file_owner_sid,
+    )
+}
+
+#[cfg(not(windows))]
+pub(crate) fn create_new_file_with_owner(path: &Path) -> Result<File, CliError> {
+    File::create_new(path).map_err(|e| CliError::io(path, e))
 }
 
 #[cfg(windows)]
