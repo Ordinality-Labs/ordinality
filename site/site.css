@@ -813,16 +813,16 @@ p + .textlink { margin-top: var(--space-3) }
   text-align: left;
   padding: var(--space-2-5) var(--space-3-5);
   border-radius: var(--radius-md);
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--control-border);
   border-left: 3px solid transparent;
   background: var(--panel);
   display: grid;
   gap: var(--space-0-5);
 }
-.history-item:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--control-hover-bg); border-color: var(--control-border) }
+.history-item:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--control-hover-bg); border-color: var(--control-border-hover) }
 .history-item.is-selected, .history-item[aria-pressed="true"] {
   background: var(--cobalt-tint);
-  border-color: var(--cobalt-border);
+  border-color: var(--accent-border);
   border-left-color: var(--cobalt);
 }
 .history-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3) }
