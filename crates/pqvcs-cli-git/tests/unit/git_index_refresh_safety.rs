@@ -11,10 +11,10 @@ use pqvcs_cli_git::git::config::{AutoCrlf, Eol, GitConfig, RefStorage};
 use pqvcs_cli_git::git::index::dirc::{self, StatFields};
 use pqvcs_cli_git::git::index::refresh::{refresh_zeroed_entries, TargetedRefresh};
 
-struct Scratch {
-    root: PathBuf,
+pub(crate) struct Scratch {
+    pub(crate) root: PathBuf,
     home: PathBuf,
-    work: PathBuf,
+    pub(crate) work: PathBuf,
 }
 
 impl Scratch {
@@ -34,7 +34,7 @@ impl Scratch {
         Self { root, home, work }
     }
 
-    fn git_dir(&self) -> PathBuf {
+    pub(crate) fn git_dir(&self) -> PathBuf {
         self.work.join(".git")
     }
 }
@@ -79,13 +79,13 @@ fn run_git(scratch: &Scratch, args: &[&str]) -> Output {
     command.output().unwrap()
 }
 
-fn git_ok(scratch: &Scratch, args: &[&str]) -> Output {
+pub(crate) fn git_ok(scratch: &Scratch, args: &[&str]) -> Output {
     let out = run_git(scratch, args);
     assert!(out.status.success(), "git {args:?}: {out:?}");
     out
 }
 
-fn init_scratch(name: &str) -> Option<(Scratch, Git)> {
+pub(crate) fn init_scratch(name: &str) -> Option<(Scratch, Git)> {
     let scratch = Scratch::new(name);
     let init = run_git(&scratch, &["init", "--quiet", "--template=", "-b", "main"]);
     if !init.status.success() {
@@ -96,7 +96,7 @@ fn init_scratch(name: &str) -> Option<(Scratch, Git)> {
     Some((scratch, git))
 }
 
-fn commit_bytes(scratch: &Scratch, rel: &str, bytes: &[u8]) {
+pub(crate) fn commit_bytes(scratch: &Scratch, rel: &str, bytes: &[u8]) {
     let target = scratch.work.join(rel);
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).unwrap();
@@ -106,12 +106,12 @@ fn commit_bytes(scratch: &Scratch, rel: &str, bytes: &[u8]) {
     git_ok(scratch, &["commit", "-q", "-m", "commit"]);
 }
 
-fn head_hex(scratch: &Scratch) -> String {
+pub(crate) fn head_hex(scratch: &Scratch) -> String {
     let out = git_ok(scratch, &["rev-parse", "HEAD"]);
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-fn make_cfg() -> GitConfig {
+pub(crate) fn make_cfg() -> GitConfig {
     GitConfig {
         autocrlf: AutoCrlf::False,
         eol: Eol::Native,
@@ -144,7 +144,7 @@ fn make_cfg() -> GitConfig {
     }
 }
 
-fn prepare_zeroed_index(scratch: &Scratch, base_rev: &str, target_rev: &str) -> Vec<u8> {
+pub(crate) fn prepare_zeroed_index(scratch: &Scratch, base_rev: &str, target_rev: &str) -> Vec<u8> {
     git_ok(scratch, &["read-tree", "--reset", base_rev]);
     git_ok(scratch, &["read-tree", "--reset", target_rev]);
     fs::read(scratch.git_dir().join("index")).unwrap()
