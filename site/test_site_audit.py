@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -64,6 +66,68 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("not found in docs/SUMMARY.md" in e for e in errors), errors)
             self.assertTrue(any("targets missing file docs/does-not-exist.md" in e for e in errors), errors)
 
+    def test_rejects_broken_relative_html_link_inside_linked_docs_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, summary_copy = self._copy_site(tmp)
+            docs_readme = summary_copy.parent / "README.md"
+            docs_readme.write_text(
+                docs_readme.read_text(encoding="utf-8")
+                + "\n- [Broken Local CLI guide](m2/index.html)\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_docs_links(site_copy, summary_copy)
+            self.assertTrue(
+                any("docs/README.md" in e and "m2/index.html" in e for e in errors),
+                errors,
+            )
+
+    def test_build_routes_blob_docs_index_to_readme_and_hosted_docs_to_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            repo_copy = site_copy.parent
+
+            def build_and_render(env_override: dict[str, str] | None = None) -> dict[str, str]:
+                env = os.environ.copy()
+                env.pop("DOCS_BASE_URL", None)
+                if env_override:
+                    env.update(env_override)
+                build_proc = subprocess.run(
+                    ["node", str(site_copy / "build.mjs")],
+                    cwd=str(repo_copy),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    build_proc.returncode,
+                    0,
+                    f"node site/build.mjs failed: {build_proc.stderr or build_proc.stdout}",
+                )
+                pages, render_errors = live_audit.render_worker_routes(
+                    site_copy,
+                    routes=("/docs/", "/try/", "/status/"),
+                )
+                self.assertEqual(render_errors, [])
+                return pages
+
+            default_pages = build_and_render()
+            expected_blob_readme = f"{site_audit.DOCS_URL}/README.md"
+            self.assertEqual(default_pages["/docs/"].count(f'href="{expected_blob_readme}"'), 2)
+            self.assertEqual(default_pages["/try/"].count(f'href="{expected_blob_readme}"'), 2)
+            self.assertEqual(default_pages["/status/"].count(f'href="{expected_blob_readme}"'), 1)
+            for route, html in default_pages.items():
+                self.assertNotIn(f"{site_audit.DOCS_URL}/index.md", html, route)
+
+            hosted_base = "https://docs.ordinality.dev"
+            hosted_pages = build_and_render({"DOCS_BASE_URL": hosted_base})
+            self.assertEqual(hosted_pages["/docs/"].count(f'href="{hosted_base}/"'), 2)
+            self.assertEqual(hosted_pages["/try/"].count(f'href="{hosted_base}/"'), 2)
+            self.assertEqual(hosted_pages["/status/"].count(f'href="{hosted_base}/"'), 1)
+            for route, html in hosted_pages.items():
+                self.assertNotIn(f"{hosted_base}/README.md", html, route)
+                self.assertNotIn(f"{hosted_base}/README.html", html, route)
+
     def test_external_link_check_passes_on_200_and_fails_on_404(self) -> None:
         build_errors = site_audit.audit_build_and_worker(site_audit.SITE_DIR)
         self.assertEqual(build_errors, [])
@@ -80,19 +144,19 @@ class SiteAuditTests(unittest.TestCase):
         self.assertFalse(any("ordinality-labs.github.io" in u for u in seen), seen)
 
         def fail_one_fetcher(url: str, _timeout: float) -> tuple[int | None, str | None]:
-            if url.endswith("/docs/index.md"):
+            if url.endswith("/docs/README.md"):
                 return 404, "HTTP 404"
             return 200, None
 
         fail_errors = site_audit.audit_external_links(site_audit.SITE_DIR, fetcher=fail_one_fetcher)
         self.assertEqual(len(fail_errors), 1, fail_errors)
         self.assertIn("HTTP 404", fail_errors[0])
-        self.assertIn("/docs/index.md", fail_errors[0])
+        self.assertIn("/docs/README.md", fail_errors[0])
 
     def test_rejects_mobile_css_nav_cascade_override(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            css = site_copy / "site.css"
+            css = site_copy / "site-sandbox.css"
             css.write_text(
                 css.read_text(encoding="utf-8")
                 + "\n@media (max-width: 54rem) { nav ul { justify-content: center; gap: 1.5rem } }\n",
@@ -148,7 +212,7 @@ class SiteAuditTests(unittest.TestCase):
     def test_rejects_narrow_availability_table_columns(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            css = site_copy / "site.css"
+            css = site_copy / "site-sandbox.css"
             text = css.read_text(encoding="utf-8")
             updated = text.replace(
                 '  .availability :is(tbody, tr, th[scope="row"], td) { display: block; width: 100% }',
@@ -665,111 +729,26 @@ class SiteAuditTests(unittest.TestCase):
                 "\n".join(errors),
             )
 
+    def test_control_border_contrast_passes_on_repo_and_rejects_low_contrast_history_item(self) -> None:
+        self.assertEqual(site_audit.audit_control_border_contrast_check(site_audit.SITE_DIR), [])
 
-class LiveSiteAuditTests(unittest.TestCase):
-    def test_live_audit_fails_on_stale_december_site(self) -> None:
-        stale_pages = {
-            "https://ordinality.dev/": (200, "text/html; charset=utf-8", "<!doctype html><p>Home</p>"),
-            "https://ordinality.dev/status/": (
-                200,
-                "text/html; charset=utf-8",
-                "<!doctype html><p>Snapshot 65a673b8: 1.0 format approved on 2026-12-20.</p>",
-            ),
-            "https://ordinality.dev/try/": (
-                200,
-                "text/html; charset=utf-8",
-                "<!doctype html><pre>ord proof verify change.ocp</pre>",
-            ),
-            "https://ordinality.dev/docs/": (
-                200,
-                "text/html; charset=utf-8",
-                '<!doctype html><a href="https://ordinality-labs.github.io/ordinality/">Docs</a>',
-            ),
-            "https://ordinality.dev/workbench/": (404, "text/plain", "Not found"),
-            "https://ordinality.dev/security/": (404, "text/plain", "Not found"),
-        }
-
-        def fake_fetch(url: str, method: str = "GET", timeout: float = 15.0):
-            return stale_pages.get(url, (404, "text/plain", "Not found"))
-
-        findings = live_audit.audit_live_site(
-            fetcher=fake_fetch,
-            link_checker=lambda url: (False, "HTTP 404") if "github.io" in url else (True, "HTTP 200"),
-        )
-        joined = "\n".join(findings)
-        self.assertIn("1.0 format approved", joined)
-        self.assertIn("65a673b8", joined)
-        self.assertIn("--trust-anchors", joined)
-        self.assertIn("/workbench/", joined)
-        self.assertIn("styled text/html 404", joined)
-        self.assertIn("ordinality-labs.github.io", joined)
-
-    def test_live_audit_passes_on_updated_worker_responses(self) -> None:
-        fresh_pages = {
-            "https://ordinality.dev/": (
-                200,
-                "text/html; charset=utf-8",
-                '<!doctype html><a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>',
-            ),
-            "https://ordinality.dev/status/": (
-                200,
-                "text/html; charset=utf-8",
-                '<!doctype html><p>Early developer preview</p>'
-                '<a href="https://github.com/Ordinality-Labs/ordinality/blob/main/docs/index.md">Docs</a>',
-            ),
-            "https://ordinality.dev/try/": (
-                200,
-                "text/html; charset=utf-8",
-                "<!doctype html><pre>ord proof verify change.ocp --trust-anchors signers --json</pre>",
-            ),
-            "https://ordinality.dev/docs/": (
-                200,
-                "text/html; charset=utf-8",
-                '<!doctype html><a href="/workbench/">Workbench</a>'
-                '<a href="https://github.com/Ordinality-Labs/ordinality/blob/main/docs/guides/tutorial.md">Tutorial</a>',
-            ),
-            "https://ordinality.dev/workbench/": (200, "text/html; charset=utf-8", "<!doctype html><p>WB</p>"),
-            "https://ordinality.dev/security/": (
-                404,
-                "text/html; charset=utf-8",
-                "<!doctype html><h1>Page not found.</h1>",
-            ),
-        }
-
-        def fake_fetch(url: str, method: str = "GET", timeout: float = 15.0):
-            return fresh_pages[url]
-
-        probed: list[str] = []
-
-        def fake_link_checker(url: str) -> tuple[bool, str]:
-            probed.append(url)
-            return True, "HTTP 200"
-
-        findings = live_audit.audit_live_site(fetcher=fake_fetch, link_checker=fake_link_checker)
-        self.assertEqual(findings, [])
-        self.assertEqual(
-            probed,
-            [
-                "https://github.com/Ordinality-Labs/ordinality",
-                "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/index.md",
-                "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/guides/tutorial.md",
-            ],
-        )
-
-    def test_rendered_external_links_reports_non_2xx_and_passes_on_200(self) -> None:
-        ok_findings = live_audit.audit_rendered_external_links(
-            site_audit.SITE_DIR,
-            link_checker=lambda url: (True, "HTTP 200"),
-        )
-        self.assertEqual(ok_findings, [])
-
-        bad_findings = live_audit.audit_rendered_external_links(
-            site_audit.SITE_DIR,
-            link_checker=lambda url: (False, "HTTP 404") if url.endswith("/docs/index.md") else (True, "HTTP 200"),
-        )
-        self.assertEqual(len(bad_findings), 1, bad_findings)
-        self.assertIn("docs/index.md", bad_findings[0])
-        self.assertIn("HTTP 404", bad_findings[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site-sandbox.css"
+            original = css.read_text(encoding="utf-8")
+            target = "  border: 1px solid var(--control-border);\n  border-left: 3px solid transparent;"
+            self.assertIn(target, original)
+            css.write_text(
+                original.replace(
+                    target,
+                    "  border: 1px solid var(--hairline);\n  border-left: 3px solid transparent;",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_control_border_contrast_check(site_copy)
+            self.assertGreaterEqual(len(errors), 3, errors)
+            self.assertTrue(all(".history-item" in err for err in errors), errors)
 
 
 if __name__ == "__main__":

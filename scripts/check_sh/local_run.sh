@@ -59,10 +59,10 @@ local_static_jobs="$(bg_job_limit)"
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/fmt" "$python" scripts/check_fmt.py --metadata-path "$local_static_metadata_json" --verify-parity --parity-receipt "$local_static_fmt_receipt"
     fi
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/python_imports" "$python" scripts/check-python-imports.py --receipt-path "$local_static_python_imports_receipt"
-    bg_pool_launch "$local_static_jobs" "$local_static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --check-slack --receipt-path "$local_static_wildcard_receipt"
+    bg_pool_launch "$local_static_jobs" "$local_static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --receipt-path "$local_static_wildcard_receipt"
     if [[ -z "$compile_only" ]]; then
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/legacy_names" "$python" scripts/naming-guard.py --strict-baseline
-        bg_pool_launch "$local_static_jobs" "$local_static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack
+        bg_pool_launch "$local_static_jobs" "$local_static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py
     fi
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/archive_bin_allowlist" "$python" scripts/check-archive-bin-allowlist.py

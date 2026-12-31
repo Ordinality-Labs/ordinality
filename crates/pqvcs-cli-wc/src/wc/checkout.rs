@@ -353,9 +353,11 @@ struct Ctx<'a> {
     temp_seq: u64,
     /// Working-copy directories whose entries this checkout changed. They are
     /// flushed before WC_State and marker removal may commit the checkout.
+    #[cfg_attr(all(not(unix), not(test)), allow(dead_code))]
     dirty_dirs: BTreeSet<PathBuf>,
     /// Active `.ord/checkout-pending` marker while Step 4 runs, so a directory
     /// recreated after planning persists its parent before `create_dir`.
+    #[cfg_attr(all(not(unix), not(test)), allow(dead_code))]
     marker: Option<Marker>,
     #[cfg(test)]
     listing_reads: usize,

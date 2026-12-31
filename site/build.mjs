@@ -47,11 +47,18 @@ if (!initFixture || typeof initFixture !== 'object') {
   throw new Error('site/cli-fixtures.json must define an "init" fixture');
 }
 function expandDocsLinks(html) {
-  if (docsIsRepoBlob) return html.replaceAll('{{docs}}', docs);
+  if (docsIsRepoBlob) {
+    return html.replace(/\{\{docs\}\}\/([^\s"'<>]*)/g, (_, relPath) => {
+      const [, pathPart, suffix] = relPath.match(/^([^#?]*)(.*)$/);
+      if (!pathPart || pathPart === 'index.md') return `${docs}/README.md${suffix}`;
+      return `${docs}/${relPath}`;
+    }).replaceAll('{{docs}}', docs);
+  }
   return html.replace(/\{\{docs\}\}\/([^\s"'<>]*)/g, (_, relPath) => {
-    if (!relPath || relPath === 'index.md') return `${docs}/`;
-    if (relPath.endsWith('/README.md')) return `${docs}/${relPath.slice(0, -'README.md'.length)}index.html`;
-    if (relPath.endsWith('.md')) return `${docs}/${relPath.slice(0, -3)}.html`;
+    const [, pathPart, suffix] = relPath.match(/^([^#?]*)(.*)$/);
+    if (!pathPart || pathPart === 'index.md' || pathPart === 'README.md') return `${docs}/${suffix}`;
+    if (pathPart.endsWith('/README.md')) return `${docs}/${pathPart.slice(0, -'README.md'.length)}index.html${suffix}`;
+    if (pathPart.endsWith('.md')) return `${docs}/${pathPart.slice(0, -3)}.html${suffix}`;
     return `${docs}/${relPath}`;
   }).replaceAll('{{docs}}', docs);
 }
@@ -373,7 +380,7 @@ function addStaticBinary(path, type, content, urlMap) {
 addStaticText('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'), assetUrls);
 addStaticText('/assets/control-states.css', 'text/css', read('../docs/prototypes/control-states.css'), assetUrls);
 addStaticText('/assets/site.css', 'text/css', `${read('site.css')}\n${read('site-sandbox.css')}`, assetUrls);
-const siteJsSource = read('site.js');
+const siteJsSource = `${read('site.js')}\n${read('site-pages.js')}`;
 const fixturePlaceholder = '/*__CLI_FIXTURES__*/ {}';
 if (!siteJsSource.includes(fixturePlaceholder)) {
   throw new Error('site/site.js missing /*__CLI_FIXTURES__*/ {} placeholder');

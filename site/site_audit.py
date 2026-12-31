@@ -67,9 +67,13 @@ from site_audit_links import (
     DEFAULT_EXTERNAL_LINK_TIMEOUT,
     MAX_WORKER_BUNDLE_BYTES,
     _AnchorHrefParser,
+    _audit_markdown_relative_links,
     _build_worker_bundle,
+    _expand_docs_links,
+    _extract_markdown_link_targets,
     _extract_status_limitations_pairs,
     _probe_external_url,
+    _strip_markdown_code,
     audit_build_and_worker,
     audit_external_links,
     extract_worker_external_links,
@@ -144,8 +148,8 @@ FORBIDDEN_TRY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 def _expand_templates(text: str) -> str:
     return (
-        text.replace("{{repo}}", REPO_URL)
-        .replace("{{docs}}", DOCS_URL)
+        _expand_docs_links(text, DOCS_URL)
+        .replace("{{repo}}", REPO_URL)
         .replace("{{walkthrough}}", WALKTHROUGH_URL)
     )
 
@@ -266,7 +270,11 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
                 )
 
     summary_docs = parse_summary_docs_paths(summary_md)
-    docs_tree_present = (summary_md.parent / "index.md").is_file()
+    allowed_docs = summary_docs | {"README.md"} if summary_docs else set()
+    docs_tree_present = (summary_md.parent / "README.md").is_file() or (
+        summary_md.parent / "index.md"
+    ).is_file()
+    linked_docs_files: set[str] = set()
 
     for page_name in ("docs.html", "status.html", "try.html"):
         page_path = site_dir / page_name
@@ -295,7 +303,7 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
                     f"site/{page_name}: links to disabled GitHub Pages URL {expanded_href}"
                 )
             elif expanded_href.startswith(DOCS_URL + "/"):
-                rel_path = expanded_href[len(DOCS_URL) + 1 :].split("#", 1)[0]
+                rel_path = expanded_href[len(DOCS_URL) + 1 :].split("#", 1)[0].split("?", 1)[0]
                 if not rel_path:
                     errors.append(
                         f"site/{page_name}: docs link {raw_href} must target a Markdown file in docs/SUMMARY.md"
@@ -303,22 +311,30 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
                     continue
                 if (
                     (raw_href.startswith("{{docs}}/") or raw_href.startswith(DOCS_URL + "/"))
-                    and summary_docs
-                    and rel_path not in summary_docs
+                    and allowed_docs
+                    and rel_path not in allowed_docs
                 ):
                     errors.append(
                         f"site/{page_name}: repository docs link {expanded_href} not found in docs/SUMMARY.md"
                     )
-                if docs_tree_present and not (summary_md.parent / rel_path).is_file():
-                    errors.append(
-                        f"site/{page_name}: repository docs link {expanded_href} targets missing file docs/{rel_path}"
-                    )
+                if docs_tree_present:
+                    doc_file = summary_md.parent / rel_path
+                    if not doc_file.is_file():
+                        errors.append(
+                            f"site/{page_name}: repository docs link {expanded_href} targets missing file docs/{rel_path}"
+                        )
+                    elif doc_file.suffix.lower() == ".md":
+                        linked_docs_files.add(rel_path)
+
+    if docs_tree_present:
+        for rel_doc in sorted(linked_docs_files):
+            errors.extend(_audit_markdown_relative_links(summary_md.parent, rel_doc))
 
     docs_expanded = _expand_templates(docs_path.read_text(encoding="utf-8"))
     docs_href_set = set(re.findall(r'href="([^"]+)"', docs_expanded))
 
     required_hrefs = (
-        (f"{DOCS_URL}/index.md", "documentation index"),
+        (f"{DOCS_URL}/README.md", "documentation index"),
         (f"{DOCS_URL}/guides/tutorial.md", "onboarding tutorial"),
         (f"{DOCS_URL}/guides/five-minute-demo.md", "five-minute proof demo"),
         (f"{DOCS_URL}/reference/cli-commands.md", "CLI command reference"),
@@ -610,6 +626,30 @@ def audit_control_states_completeness(site_dir: Path) -> list[str]:
     report = audit_control_states(prototype_dir=prototype_dir, site_dir=site_dir)
     return list(report["errors"])
 
+
+def audit_control_border_contrast_check(site_dir: Path) -> list[str]:
+    prototype_dir = site_dir.parent / "docs" / "prototypes"
+    tokens_path = prototype_dir / "tokens.css"
+    site_css_path = site_dir / "site.css"
+    if not tokens_path.exists():
+        return [f"control border contrast check: missing {tokens_path}"]
+    if not site_css_path.exists():
+        return [f"control border contrast check: missing {site_css_path}"]
+    if str(prototype_dir) not in sys.path:
+        sys.path.insert(0, str(prototype_dir))
+    from prototype_border_contrast_audit import audit_control_border_contrast  # type: ignore[import-not-found]
+
+    css_sources = {"site/site.css": site_css_path.read_text(encoding="utf-8")}
+    sandbox_css_path = site_dir / "site-sandbox.css"
+    if sandbox_css_path.exists():
+        css_sources["site/site-sandbox.css"] = sandbox_css_path.read_text(encoding="utf-8")
+    return audit_control_border_contrast(
+        tokens_path.read_text(encoding="utf-8"),
+        css_sources,
+        required_selectors=(".history-item",),
+    )
+
+
 def run_audit(
     site_dir: Path = SITE_DIR,
     summary_md: Path | None = None,
@@ -634,6 +674,7 @@ def run_audit(
         "tablist_aria": audit_tablist_aria(site_dir),
         "copy_and_snippets": audit_copy_and_snippets(site_dir),
         "control_states": audit_control_states_completeness(site_dir),
+        "control_border_contrast": audit_control_border_contrast_check(site_dir),
         "try_cli_sandbox": audit_try_cli_sandbox(site_dir, repo_root),
         "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
         "cli_fixtures_and_scopes": audit_cli_fixtures_and_scopes(site_dir),

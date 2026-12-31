@@ -465,6 +465,7 @@ impl<'a> Ctx<'a> {
     /// planned writes, plus parents of write ancestors that do not currently
     /// exist as real directories on disk. Deduplicates ancestor checks across
     /// sibling writes and reuses `dir_cache`.
+    #[cfg(any(unix, test))]
     pub(super) fn planned_dirty_dirs(
         &mut self,
         removals: &[Vec<u8>],
@@ -525,7 +526,7 @@ pub(super) fn run_with_coalesced(
     from: &ObjectId,
     to: &ObjectId,
     mode: Mode,
-    mut marker: Option<Marker>,
+    #[cfg_attr(all(not(unix), not(test)), allow(unused_mut))] mut marker: Option<Marker>,
     preloaded_state: Option<WcState>,
     cached_trees: Option<CachedTrees>,
     mut coalesced: Option<transaction::CoalescedRun<'_>>,
@@ -612,6 +613,7 @@ pub(super) fn run_with_coalesced(
 
     // Persist the parent directories of planned Step 4 mutations before
     // touching the working copy so recovery flushes only changed directories.
+    #[cfg(any(unix, test))]
     if let Some(ref mut m) = marker {
         match &m.dirty {
             MarkerDirty::Legacy if mode == Mode::Resume => {}
@@ -694,6 +696,7 @@ pub(super) fn run_with_coalesced(
             ctx.next_remove(&p);
         }
     }
+    #[cfg(any(unix, test))]
     if mode == Mode::Resume {
         transaction::note_resume_dirty_dirs(&mut ctx, &removals, &empty_dirs, &writes)?;
     }

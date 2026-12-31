@@ -1,4 +1,5 @@
 const byId = id => document.getElementById(id);
+const cliFixtures = /*__CLI_FIXTURES__*/ {};
 
 function selector(container, select) {
   const group = document.querySelector(container);
@@ -214,6 +215,8 @@ if (byId('workflow-sandbox')) {
   const openFullLink = byId('wf-open-full');
   const applyUndoBtn = byId('wf-apply-undo');
   const verifyProofBtn = byId('wf-verify-proof');
+  const proofCardVerifyBtn = byId('wf-proof-verify');
+  const verifyProofBtns = [verifyProofBtn, proofCardVerifyBtn].filter(Boolean);
   const step4Title = byId('wf-step4-title');
   const step4Badge = byId('wf-step4-badge');
   const proofCard = byId('wf-proof-card');
@@ -262,16 +265,16 @@ if (byId('workflow-sandbox')) {
           : '<b>Pending offline verification</b> Click <code>Verify change.ocp</code> to check signatures and permission scope offline.';
       }
     }
-    if (verifyProofBtn) {
-      const verifiedValid = proofVerified && proofMode === 'valid';
-      verifyProofBtn.disabled = verifiedValid;
-      verifyProofBtn.textContent = verifiedValid ? 'change.ocp Verified ✓' : 'Verify change.ocp';
+    const verifiedValid = proofVerified && proofMode === 'valid';
+    for (const btn of verifyProofBtns) {
+      btn.disabled = verifiedValid;
+      btn.textContent = verifiedValid ? 'change.ocp Verified ✓' : 'Verify change.ocp';
     }
   }
 
   function renderWorkflow() {
     const step = steps[currentStep];
-    const isBars = step.chart === 'bar';
+    const isBars = currentStep === 3 ? undoApplied : step.chart === 'bar';
     barsGroup.toggleAttribute('hidden', !isBars);
     lineGroup.toggleAttribute('hidden', isBars);
     salesSvg.setAttribute(
@@ -302,14 +305,20 @@ if (byId('workflow-sandbox')) {
     const cmdText = currentStep === 3 && undoApplied
       ? '$ ord undo --run 8f2a --yes  # applied as op_94c1a8'
       : step.cmd;
-    const proofText = proofVerified ? 'Verified' : 'Pending offline check';
+    const [proofCls, proofText] = proofMode === 'tamper'
+      ? ['cli-error', 'Rejected (DIGEST_MISMATCH)']
+      : proofMode === 'scope'
+        ? ['cli-error', 'Rejected (SCOPE_VIOLATION)']
+        : proofVerified
+          ? ['cli-ok', 'Verified']
+          : ['cli-pending', 'Pending offline check'];
 
     cliOutput.innerHTML = '';
     const lines = [
       ['cli-cmd', cmdText, ''],
       ['cli-val', step.reverts, 'Reverts: '],
       ['cli-val', step.preserves, 'Preserves: '],
-      [proofVerified ? 'cli-ok' : 'cli-pending', proofText, 'Proof change.ocp: ']
+      [proofCls, proofText, 'Proof change.ocp: ']
     ];
     for (const [cls, value, prefix] of lines) {
       const row = document.createElement('div');
@@ -414,7 +423,7 @@ if (byId('workflow-sandbox')) {
     renderWorkflow();
   });
 
-  verifyProofBtn.addEventListener('click', () => {
+  function verifyProof() {
     if (proofVerified && proofMode === 'valid') return;
     proofMode = 'valid';
     proofVerified = true;
@@ -425,7 +434,11 @@ if (byId('workflow-sandbox')) {
       currentView = 'offline-proofs';
       renderWorkflow();
     }
-  });
+  }
+
+  for (const btn of verifyProofBtns) {
+    btn.addEventListener('click', verifyProof);
+  }
 
   proofToggles.forEach(btn => {
     btn.addEventListener('click', () => {
@@ -462,8 +475,6 @@ if (byId('commands')) {
     button.closest('.system-picker').hidden = false;
     button.addEventListener('click', () => selectSystem(button.value));
   }
-
-  const cliFixtures = /*__CLI_FIXTURES__*/ {};
 
   const groups = document.querySelectorAll('.commands > div');
   const commands = [...document.querySelectorAll('.commands button')];
@@ -546,7 +557,7 @@ if (byId('commands')) {
 
 for (const button of document.querySelectorAll('.copy')) {
   const targetId = button.dataset.copyTarget;
-  const block = button.closest('.snippet, .reference-example, .try-output-pane, .example');
+  const block = button.closest('.snippet, .fixture-card, .reference-example, .try-output-pane, .example');
   const code = targetId ? byId(targetId) : block?.querySelector('code');
   const statusId = button.dataset.copyStatus;
   const note = statusId ? byId(statusId) : block?.querySelector('[role="status"]');

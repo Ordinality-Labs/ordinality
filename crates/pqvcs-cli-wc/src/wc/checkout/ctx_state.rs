@@ -27,9 +27,12 @@ use super::dir_cache;
 #[cfg(unix)]
 use super::dir_cache::configured_dir_fd_cache_cap;
 use super::fault::{self, Point};
+#[cfg(any(unix, test))]
 use super::marker::{write_marker, MarkerDirty};
+#[cfg(test)]
+use super::path_helpers::os_name;
 use super::path_helpers::{
-    abs_path, ancestors, is_real_dir, os_name, random_hex, same_entry, split_last, temp_path_with,
+    abs_path, ancestors, random_hex, same_entry, split_last, temp_path_with,
 };
 #[cfg(any(test, not(unix)))]
 use super::path_helpers::{has_short_name_pattern, listing_has_folded_name};
@@ -123,6 +126,11 @@ impl<'a> Ctx<'a> {
 
     /// Notes that the directory entry `path` was created, renamed or removed.
     pub(super) fn note_dirty_parent(&mut self, path: &Path) {
+        #[cfg(all(not(unix), not(test)))]
+        {
+            let _ = path;
+        }
+        #[cfg(any(unix, test))]
         if let Some(parent) = path.parent() {
             self.dirty_dirs.insert(parent.to_path_buf());
         }
@@ -132,81 +140,24 @@ impl<'a> Ctx<'a> {
     /// marker before Step 4 creates or replaces `rel` (for example, when an
     /// empty directory disappeared after `planned_dirty_dirs` ran).
     pub(super) fn persist_dirty_parent(&mut self, rel: &[u8]) -> Result<(), CliError> {
-        let Some(marker) = self.marker.as_mut() else {
-            return Ok(());
-        };
-        if let MarkerDirty::Planned(dirs) = &mut marker.dirty {
-            let parent = split_last(rel).0.to_vec();
-            if dirs.insert(parent) {
-                write_marker(self.repo, marker)?;
-            }
+        #[cfg(all(not(unix), not(test)))]
+        {
+            let _ = rel;
+            Ok(())
         }
-        Ok(())
-    }
-
-    /// Notes `rel` (`b""` for the working-copy root) if it and every ancestor
-    /// along it are still real directories on disk (never following a symlink).
-    pub(super) fn note_surviving_dir(&mut self, rel: &[u8]) -> Result<(), CliError> {
-        let mut cur = self.root().to_path_buf();
-        if rel.is_empty() {
-            self.dirty_dirs.insert(cur);
-            return Ok(());
-        }
-        for comp in rel.split(|&b| b == b'/') {
-            let Some(os) = os_name(comp) else {
+        #[cfg(any(unix, test))]
+        {
+            let Some(marker) = self.marker.as_mut() else {
                 return Ok(());
             };
-            cur.push(os);
-            match fs::symlink_metadata(&cur) {
-                Ok(metadata) if is_real_dir(&metadata) => {}
-                Ok(_) => return Ok(()),
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                    ) =>
-                {
-                    return Ok(());
+            if let MarkerDirty::Planned(dirs) = &mut marker.dirty {
+                let parent = split_last(rel).0.to_vec();
+                if dirs.insert(parent) {
+                    write_marker(self.repo, marker)?;
                 }
-                Err(e) => return Err(CliError::io(cur.as_path(), e)),
             }
+            Ok(())
         }
-        self.dirty_dirs.insert(cur);
-        Ok(())
-    }
-
-    /// Notes the working-copy root and every surviving real ancestor directory
-    /// of `rel`. Legacy fallback on resume when a marker predates persisted
-    /// planned dirty directories.
-    pub(super) fn note_surviving_ancestors(&mut self, rel: &[u8]) -> Result<(), CliError> {
-        let (parent, _) = split_last(rel);
-        let mut cur = self.root().to_path_buf();
-        self.dirty_dirs.insert(cur.clone());
-        if parent.is_empty() {
-            return Ok(());
-        }
-        for comp in parent.split(|&b| b == b'/') {
-            let Some(os) = os_name(comp) else {
-                break;
-            };
-            cur.push(os);
-            match fs::symlink_metadata(&cur) {
-                Ok(metadata) if is_real_dir(&metadata) => {
-                    self.dirty_dirs.insert(cur.clone());
-                }
-                Ok(_) => break,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                    ) =>
-                {
-                    break;
-                }
-                Err(e) => return Err(CliError::io(cur.as_path(), e)),
-            }
-        }
-        Ok(())
     }
 
     /// Returns the cached directory listing for `parent`, reading it from disk

@@ -7,56 +7,58 @@ import sys
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    import argparse
-    import threading
     from collections.abc import Callable, Mapping, Sequence
     from typing import Any
 
-_HTTP_MODULE: Any = None
-_HTTP_EXPORTS = frozenset(
-    {
-        "KeepAliveConnectionPool",
-        "_should_use_urllib_fallback",
-        "compute_retry_delay",
-        "get_http_pool",
-        "http_json_request",
-        "is_retryable_http_status",
-        "parse_retry_after",
-    }
-)
+if __package__:
+    from . import stitch_module_loader as _LOADER
+else:
+    try:
+        from automation import stitch_module_loader as _LOADER
+    except ModuleNotFoundError:
+        try:
+            from scripts.automation import stitch_module_loader as _LOADER
+        except ModuleNotFoundError:
+            import stitch_module_loader as _LOADER
+
+TELEMETRY_SCHEMA = "ordinality.stitch.sync.telemetry.v1"
+PLACEHOLDER_API_KEYS = frozenset({"PASTE_STITCH_API_KEY_HERE", "YOUR_STITCH_API_KEY"})
+PLACEHOLDER_URL_HOSTS = frozenset({"example", "example.com", "example.net", "example.org"})
+PLACEHOLDER_URL_HOST_SUFFIXES = (".example", ".example.com", ".example.net", ".example.org")
+REQUIRED_SPANNERCG_ENV = ("SPANNERCG_PROJECT", "SPANNERCG_INSTANCE", "SPANNERCG_REPO_ID")
+CANONICAL_SPANNERCG_REPO = "Ordinality-Labs/ordinality"
+
+_HTTP_EXPORTS = frozenset({
+    "KeepAliveConnectionPool", "_should_use_urllib_fallback", "compute_retry_delay",
+    "exchange_github_oidc_for_gcp_token", "get_http_pool", "has_live_spannercg_auth",
+    "http_json_request", "is_placeholder_url", "is_retryable_http_status",
+    "parse_retry_after", "publish_snapshot_to_stitch", "validate_live_spannercg_env",
+    "validate_stitch_api_url",
+})
+_CLI_EXPORTS = frozenset({
+    "_ParsedArgs", "_CLI_FLAG_SPECS", "_resolve_flag_default", "fast_parse_args", "build_parser",
+})
 
 
 def _import_http() -> Any:
-    global _HTTP_MODULE
-    if _HTTP_MODULE is not None:
-        return _HTTP_MODULE
-    if not __package__:
-        try:
-            from automation import stitch_loop_sync_http
-        except ModuleNotFoundError:
-            pass
-        else:
-            _HTTP_MODULE = stitch_loop_sync_http
-            return _HTTP_MODULE
-    try:
-        from scripts.automation import stitch_loop_sync_http
-    except ModuleNotFoundError:
-        try:
-            from automation import stitch_loop_sync_http
-        except ModuleNotFoundError:
-            import stitch_loop_sync_http
-    _HTTP_MODULE = stitch_loop_sync_http
-    return _HTTP_MODULE
+    return _LOADER.load_stitch_module("stitch_loop_sync_http", package=__package__)
+
+
+def _import_cli() -> Any:
+    return _LOADER.load_stitch_module("stitch_loop_sync_cli", package=__package__)
 
 
 def close_http_pool() -> None:
-    if _HTTP_MODULE is not None:
-        _HTTP_MODULE.close_http_pool()
+    mod = _LOADER.get_loaded_stitch_module("stitch_loop_sync_http")
+    if mod is not None:
+        mod.close_http_pool()
 
 
 def __getattr__(name: str) -> Any:
     if name in _HTTP_EXPORTS:
         return getattr(_import_http(), name)
+    if name in _CLI_EXPORTS:
+        return getattr(_import_cli(), name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -231,89 +233,129 @@ def write_telemetry_and_summary(
     sys.stdout.write(line + "\n")
 
 
-def is_placeholder_url(
-    url: str,
-    *,
-    hosts: frozenset[str],
-    suffixes: tuple[str, ...],
-) -> bool:
-    from urllib.parse import urlparse
-
-    host = (urlparse(url).hostname or "").rstrip(".").lower()
-    if not host:
-        return False
-    return host in hosts or any(host.endswith(suffix) for suffix in suffixes)
-
-
-def has_live_spannercg_auth(env: Mapping[str, str]) -> bool:
-    """Return True when bearer token or full GitHub OIDC credentials are present."""
-    if env.get("SPANNERCG_ACCESS_TOKEN", "").strip() or env.get("GOOGLE_OAUTH_ACCESS_TOKEN", "").strip():
-        return True
-    return all(
-        env.get(key, "").strip()
-        for key in (
-            "GCP_WIF_PROVIDER",
-            "GCP_WIF_SERVICE_ACCOUNT",
-            "ACTIONS_ID_TOKEN_REQUEST_URL",
-            "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
-        )
-    )
-
-
-def validate_live_spannercg_env(
+def validate_required_env(
     env: Mapping[str, str],
-    spannercg_url: str,
     *,
-    hosts: frozenset[str],
-    suffixes: tuple[str, ...],
+    dry_run: bool,
+    using_spannercg_file: bool,
     error_cls: type[Exception],
-) -> None:
-    """Validate live SpannerCG endpoint URL and authentication credentials."""
-    if not spannercg_url:
+) -> dict[str, str]:
+    """Validate required environment variables and fail fast with actionable guidance."""
+    missing: list[str] = []
+    config: dict[str, str] = {}
+
+    for key in REQUIRED_SPANNERCG_ENV:
+        val = env.get(key, "").strip()
+        config[key] = val
+        if not using_spannercg_file and not val:
+            missing.append(key)
+
+    stitch_key = env.get("STITCH_API_KEY", "").strip()
+    if not dry_run:
+        if not stitch_key:
+            missing.append("STITCH_API_KEY")
+        elif stitch_key in PLACEHOLDER_API_KEYS:
+            raise error_cls(
+                "STITCH_API_KEY is still set to a placeholder value; configure a real "
+                "secret in Pulumi ESC (infra/pulumi/esc/ordinality-dev.yaml) or GitHub "
+                "Actions secrets before running --update."
+            )
+    config["STITCH_API_KEY"] = stitch_key
+
+    if missing:
         raise error_cls(
-            "missing SPANNERCG_API_URL for live SpannerCG status query. "
-            "Set SPANNERCG_API_URL or pass --spannercg-json <path> for offline verification."
-        )
-    if is_placeholder_url(spannercg_url, hosts=hosts, suffixes=suffixes):
-        raise error_cls(
-            f"SPANNERCG_API_URL is still set to a placeholder host ({spannercg_url}); "
-            "configure a real endpoint in Pulumi ESC (infra/pulumi/esc/ordinality-dev.yaml) "
-            "or GitHub Actions secrets/variables, or pass --spannercg-json <path> for offline verification."
-        )
-    if not has_live_spannercg_auth(env):
-        raise error_cls(
-            "missing live SpannerCG authentication credentials for SPANNERCG_API_URL: "
-            "set SPANNERCG_ACCESS_TOKEN, GOOGLE_OAUTH_ACCESS_TOKEN, or full GitHub OIDC "
-            "credentials (GCP_WIF_PROVIDER, GCP_WIF_SERVICE_ACCOUNT, "
-            "ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN), "
-            "or pass --spannercg-json <path> for offline verification."
+            "missing required environment variable(s): "
+            + ", ".join(missing)
+            + ". Run via `pulumi env run ordinality/dev -- python3 scripts/stitch_loop_sync.py "
+            + ("--dry-run`" if dry_run else "--update`")
+            + " or export them in CI (see infra/pulumi/README.md)."
         )
 
+    spannercg_url = env.get("SPANNERCG_API_URL", "").strip()
+    if not using_spannercg_file:
+        _import_http().validate_live_spannercg_env(env, spannercg_url, error_cls=error_cls)
 
-def validate_stitch_api_url(
-    stitch_url: str, *, hosts: frozenset[str], suffixes: tuple[str, ...], error_cls: type[Exception]
-) -> None:
-    """Validate that STITCH_API_URL is a non-empty, non-placeholder https:// endpoint."""
-    from urllib.parse import urlparse
+    stitch_url = env.get("STITCH_API_URL", "").strip()
+    if not dry_run:
+        _import_http().validate_stitch_api_url(stitch_url, error_cls=error_cls)
+    config["STITCH_API_URL"] = stitch_url
 
-    cleaned = stitch_url.strip()
-    try:
-        parsed = urlparse(cleaned)
-    except ValueError:
-        parsed = None
-    if not cleaned:
-        reason = "missing STITCH_API_URL for --update publishing"
-    elif parsed is None or parsed.scheme.lower() != "https" or not parsed.hostname:
-        reason = "STITCH_API_URL must be a valid https:// URL with a hostname"
-    elif is_placeholder_url(cleaned, hosts=hosts, suffixes=suffixes):
-        reason = "STITCH_API_URL is still set to a placeholder host"
-    else:
-        return
-    raise error_cls(
-        f"{reason}; configure a verified https:// endpoint in Pulumi ESC "
-        "(infra/pulumi/esc/ordinality-dev.yaml) or GitHub Actions secrets/variables "
-        "(see infra/pulumi/README.md)."
-    )
+    return config
+
+
+def build_initial_telemetry(
+    env: Mapping[str, str],
+    *,
+    mode: str,
+    explicit_sha: str,
+    compact: bool,
+) -> dict[str, Any]:
+    return {
+        "schema": TELEMETRY_SCHEMA,
+        "mode": mode,
+        "status": "error",
+        "commit_sha": explicit_sha,
+        "indexed_commit_sha": None,
+        "repo": env.get("SPANNERCG_REPO_ID", "").strip() or None,
+        "project": env.get("SPANNERCG_PROJECT", "").strip() or None,
+        "instance": env.get("SPANNERCG_INSTANCE", "").strip() or None,
+        "published": False,
+        "compact": compact,
+        "payload_bytes": 0,
+        "references_resolved_pct": None,
+        "compiler_verified_pct": None,
+        "scip_coverage_pct": None,
+        "unresolved_refs": None,
+        "top_unresolved_refs": [],
+        "spannercg_status": None,
+        "spannercg_poll_attempts": 0,
+        "spannercg_wait_s": 0.0,
+        "spannercg_s": 0.0,
+        "snapshot_build_s": 0.0,
+        "snapshot_validate_s": 0.0,
+        "overlap_wall_s": 0.0,
+        "stitch_upload_s": 0.0,
+        "http_retries": 0,
+        "total_turnaround_s": 0.0,
+    }
+
+
+def apply_spannercg_telemetry(telemetry: dict[str, Any], spannercg_data: Mapping[str, Any]) -> None:
+    telemetry["repo"] = spannercg_data.get("repo") or telemetry["repo"]
+    telemetry["project"] = spannercg_data.get("project") or telemetry["project"]
+    telemetry["instance"] = spannercg_data.get("instance") or telemetry["instance"]
+    indexed_sha = spannercg_data.get("indexed_commit_sha") or spannercg_data.get("commit_sha")
+    if isinstance(indexed_sha, str) and indexed_sha.strip():
+        telemetry["indexed_commit_sha"] = indexed_sha.strip()
+    telemetry["spannercg_status"] = spannercg_data.get("status")
+    telemetry["references_resolved_pct"] = extract_references_resolved_pct(spannercg_data)
+    quality_metrics = extract_spannercg_quality_metrics(spannercg_data)
+    telemetry["compiler_verified_pct"] = quality_metrics["compiler_verified_pct"]
+    telemetry["scip_coverage_pct"] = quality_metrics["scip_coverage_pct"]
+    telemetry["unresolved_refs"] = quality_metrics["unresolved_refs"]
+    telemetry["top_unresolved_refs"] = quality_metrics["top_unresolved_refs"]
+
+
+def serialize_and_write_snapshot(
+    payload: Mapping[str, Any],
+    *,
+    compact: bool,
+    snapshot_out: str | os.PathLike[str] | None,
+) -> bytes:
+    import json
+
+    rendered = (
+        json.dumps(payload, separators=(",", ":")) if compact else json.dumps(payload, indent=2)
+    ) + "\n"
+    snapshot_bytes = rendered.encode("utf-8")
+    if snapshot_out is not None:
+        snap_path = os.fspath(snapshot_out)
+        parent = os.path.dirname(snap_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(snap_path, "wb") as handle:
+            handle.write(snapshot_bytes)
+    return snapshot_bytes
 
 
 def is_pollable_spannercg_errors(errors: Sequence[str], spannercg: Any) -> bool:
@@ -338,126 +380,6 @@ def is_pollable_spannercg_errors(errors: Sequence[str], spannercg: Any) -> bool:
         or err.startswith("spannercg.commit_sha mismatch")
         or err.startswith("spannercg.indexed_commit_sha mismatch")
         for err in errors
-    )
-
-
-def exchange_github_oidc_for_gcp_token(
-    env: Mapping[str, str],
-    *,
-    timeout: float,
-    secrets: list[str],
-    secrets_lock: threading.Lock | None = None,
-    max_retries: int,
-    on_retry: Callable[[], None] | None = None,
-    http_request_fn: Callable[..., dict[str, Any]],
-    add_secret_fn: Callable[[list[str], str, threading.Lock | None], None],
-    sync_error_cls: type[RuntimeError],
-) -> str | None:
-    """Exchange GitHub Actions OIDC JWT for a short-lived GCP access token if configured."""
-    wif_provider = env.get("GCP_WIF_PROVIDER", "").strip()
-    service_account = env.get("GCP_WIF_SERVICE_ACCOUNT", "").strip()
-    req_url = env.get("ACTIONS_ID_TOKEN_REQUEST_URL", "").strip()
-    req_token = env.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "").strip()
-    if not (wif_provider and service_account and req_url and req_token):
-        return None
-
-    import json
-    from urllib.parse import quote
-
-    audience = f"https://iam.googleapis.com/{wif_provider.lstrip('/')}"
-    sep = "&" if "?" in req_url else "?"
-    oidc_resp = http_request_fn(
-        f"{req_url}{sep}audience={quote(audience, safe='')}",
-        payload=None,
-        headers={"Authorization": f"Bearer {req_token}"},
-        method="GET",
-        timeout=timeout,
-        secrets=secrets,
-        secrets_lock=secrets_lock,
-        max_retries=max_retries,
-        on_retry=on_retry,
-    )
-    subject_token = str(oidc_resp.get("value", "")).strip()
-    if not subject_token:
-        raise sync_error_cls("GitHub OIDC endpoint returned an empty token")
-    add_secret_fn(secrets, subject_token, secrets_lock)
-
-    sts_body = json.dumps(
-        {
-            "audience": f"//iam.googleapis.com/{wif_provider.lstrip('/')}",
-            "grantType": "urn:ietf:params:oauth:grant-type:token-exchange",
-            "requestedTokenType": "urn:ietf:params:oauth:token-type:access_token",
-            "scope": "https://www.googleapis.com/auth/cloud-platform",
-            "subjectTokenType": "urn:ietf:params:oauth:token-type:jwt",
-            "subjectToken": subject_token,
-        }
-    ).encode("utf-8")
-    sts_resp = http_request_fn(
-        "https://sts.googleapis.com/v1/token",
-        payload=sts_body,
-        timeout=timeout,
-        secrets=secrets,
-        secrets_lock=secrets_lock,
-        max_retries=max_retries,
-        on_retry=on_retry,
-    )
-    fed_token = str(sts_resp.get("access_token", "")).strip()
-    if not fed_token:
-        raise sync_error_cls("GCP STS token exchange returned no access_token")
-    add_secret_fn(secrets, fed_token, secrets_lock)
-
-    iam_url = (
-        f"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"
-        f"{service_account}:generateAccessToken"
-    )
-    iam_body = json.dumps(
-        {"scope": ["https://www.googleapis.com/auth/cloud-platform"]}
-    ).encode("utf-8")
-    iam_resp = http_request_fn(
-        iam_url,
-        payload=iam_body,
-        headers={"Authorization": f"Bearer {fed_token}"},
-        timeout=timeout,
-        secrets=secrets,
-        secrets_lock=secrets_lock,
-        max_retries=max_retries,
-        on_retry=on_retry,
-    )
-    access_token = str(iam_resp.get("accessToken", "")).strip()
-    if not access_token:
-        raise sync_error_cls("GCP IAM Credentials API returned no accessToken")
-    add_secret_fn(secrets, access_token, secrets_lock)
-    return access_token
-
-
-def publish_snapshot_to_stitch(
-    snapshot_bytes: bytes,
-    *,
-    api_url: str,
-    api_key: str,
-    commit_sha: str,
-    timeout: float,
-    secrets: Sequence[str],
-    secrets_lock: threading.Lock | None = None,
-    max_retries: int,
-    on_retry: Callable[[], None] | None = None,
-    http_request_fn: Callable[..., dict[str, Any]],
-) -> dict[str, Any]:
-    """Upload the validated compact snapshot payload to Stitch."""
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "X-Ordinality-Commit-Sha": commit_sha,
-    }
-    return http_request_fn(
-        api_url,
-        payload=snapshot_bytes,
-        headers=headers,
-        method="POST",
-        timeout=timeout,
-        secrets=secrets,
-        secrets_lock=secrets_lock,
-        max_retries=max_retries,
-        on_retry=on_retry,
     )
 
 
@@ -517,21 +439,136 @@ def render_step_summary(telemetry: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-try:
-    from scripts.automation import stitch_loop_sync_cli as _cli
-except ModuleNotFoundError:
+def load_spannercg_ignore_file(
+    repo_root: str | os.PathLike[str],
+    env: Mapping[str, str],
+    *,
+    sync_error_cls: type[RuntimeError],
+) -> tuple[str, list[str]] | None:
+    """Validate and load `SPANNERCG_IGNORE_FILE` from `repo_root` when configured."""
+    raw_path = env.get("SPANNERCG_IGNORE_FILE", "").strip()
+    if not raw_path:
+        return None
+    resolved_root = os.path.realpath(os.fspath(repo_root))
+    candidate = os.path.realpath(os.path.join(resolved_root, raw_path))
     try:
-        from automation import stitch_loop_sync_cli as _cli  # type: ignore[no-redef]
-    except ModuleNotFoundError:
-        import stitch_loop_sync_cli as _cli  # type: ignore[no-redef]
+        inside = os.path.commonpath([candidate, resolved_root]) == resolved_root
+    except ValueError:
+        inside = False
+    if not inside:
+        raise sync_error_cls(
+            f"SPANNERCG_IGNORE_FILE must stay inside repository root ({resolved_root}): {raw_path!r}"
+        ) from None
+    if candidate == resolved_root or not os.path.isfile(candidate):
+        raise sync_error_cls(f"SPANNERCG_IGNORE_FILE not found: {raw_path!r}")
+    rel_path = os.path.relpath(candidate, resolved_root).replace("\\", "/")
+    with open(candidate, encoding="utf-8") as handle:
+        patterns = [
+            line.strip()
+            for line in handle.read().splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+    return rel_path, patterns
 
-_CLI_FLAG_SPECS = _cli._CLI_FLAG_SPECS
-_ParsedArgs = _cli._ParsedArgs
-_resolve_flag_default = _cli._resolve_flag_default
-build_parser = _cli.build_parser
-fast_parse_args = _cli.fast_parse_args
-fetch_spannercg_status_impl = _cli.fetch_spannercg_status_impl
-load_spannercg_ignore_file = _cli.load_spannercg_ignore_file
-load_spannercg_project_config = _cli.load_spannercg_project_config
-normalize_spannercg_cli_status = _cli.normalize_spannercg_cli_status
-validate_required_env_impl = _cli.validate_required_env_impl
+
+def load_spannercg_project_config(
+    repo_root: str | os.PathLike[str],
+    *,
+    sync_error_cls: type[RuntimeError],
+) -> tuple[str, list[str]]:
+    """Validate and load root `spannercg.json` `exclude` patterns for CLI-mode sync."""
+    import json
+
+    resolved_root = os.path.realpath(os.fspath(repo_root))
+    config_path = os.path.join(resolved_root, "spannercg.json")
+    if not os.path.isfile(config_path):
+        raise sync_error_cls(f"root spannercg.json not found: {config_path}")
+    try:
+        with open(config_path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except json.JSONDecodeError as exc:
+        raise sync_error_cls(f"invalid JSON in spannercg.json: {exc.msg}") from None
+    if not isinstance(payload, dict):
+        raise sync_error_cls("spannercg.json must contain a JSON object")
+    exclude = payload.get("exclude")
+    if not isinstance(exclude, list) or not exclude:
+        raise sync_error_cls("spannercg.json must define a non-empty 'exclude' array of strings")
+    patterns: list[str] = []
+    for idx, entry in enumerate(exclude):
+        if not isinstance(entry, str) or not entry.strip():
+            raise sync_error_cls(
+                f"spannercg.json 'exclude'[{idx}] must be a non-empty pattern string"
+            )
+        patterns.append(entry.strip())
+    return "spannercg.json", patterns
+
+
+def normalize_spannercg_cli_status(
+    data: Mapping[str, Any],
+    *,
+    env: Mapping[str, str],
+    canonical_repo: str = CANONICAL_SPANNERCG_REPO,
+) -> dict[str, Any]:
+    """Normalize `spannercg status --json --repo ...` CLI output to the snapshot schema.
+
+    Already-normalized status objects (where `repo` is a string) are returned as-is.
+    """
+    repo_block = data.get("repo")
+    if not isinstance(repo_block, dict):
+        return dict(data)
+
+    identity = repo_block.get("identity") if isinstance(repo_block.get("identity"), dict) else {}
+    scale = repo_block.get("scale") if isinstance(repo_block.get("scale"), dict) else {}
+    quality = repo_block.get("quality") if isinstance(repo_block.get("quality"), dict) else {}
+    freshness = repo_block.get("freshness") if isinstance(repo_block.get("freshness"), dict) else {}
+
+    repo_id = (
+        identity.get("repoId")
+        if isinstance(identity.get("repoId"), str) and identity.get("repoId").strip()
+        else env.get("SPANNERCG_REPO_ID", "").strip() or canonical_repo
+    )
+    project = (
+        env.get("SPANNERCG_PROJECT", "").strip()
+        or env.get("SPANNERCG_SPANNER_PROJECT", "").strip()
+        or "ordinality-spannercg"
+    )
+    instance = (
+        env.get("SPANNERCG_INSTANCE", "").strip()
+        or env.get("SPANNERCG_SPANNER_INSTANCE", "").strip()
+        or "spannercg-free"
+    )
+    status = repo_block.get("status") if isinstance(repo_block.get("status"), str) else ""
+
+    normalized: dict[str, Any] = {
+        "repo": repo_id,
+        "project": project,
+        "instance": instance,
+        "status": status,
+    }
+    for key in ("files", "nodes", "edges"):
+        val = scale.get(key)
+        if isinstance(val, int) and not isinstance(val, bool):
+            normalized[key] = val
+    ref_pct = _coerce_finite_number(quality.get("refResolutionPct"))
+    if ref_pct is not None:
+        normalized["references_resolved_pct"] = ref_pct
+    compiler_verified_pct = _coerce_finite_number(quality.get("compilerVerifiedPct"))
+    if compiler_verified_pct is not None:
+        normalized["compiler_verified_pct"] = compiler_verified_pct
+    scip_coverage_pct = _coerce_finite_number(quality.get("scipCoveragePct"))
+    if scip_coverage_pct is not None:
+        normalized["scip_coverage_pct"] = scip_coverage_pct
+    unresolved_refs = _coerce_non_negative_int(quality.get("unresolvedRefs"))
+    if unresolved_refs is not None:
+        normalized["unresolved_refs"] = unresolved_refs
+    if isinstance(quality.get("topUnresolvedRefs"), list):
+        normalized["top_unresolved_refs"] = _normalize_top_unresolved_refs(quality.get("topUnresolvedRefs"))
+    head_sha = freshness.get("headShaFull")
+    if isinstance(head_sha, str):
+        cleaned_sha = head_sha.strip()
+        normalized["commit_sha"] = cleaned_sha
+        normalized["indexed_commit_sha"] = cleaned_sha
+    graph_db = identity.get("graphDatabase")
+    if isinstance(graph_db, str) and graph_db.strip():
+        normalized["graph_database"] = graph_db.strip()
+    return normalized
