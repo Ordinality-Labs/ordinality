@@ -483,6 +483,23 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format_agent_scope_summary(paths, allow_patterns, deny_patterns),
             format_agent_scope_hint(paths, *disposition),
         ),
+        CliError::AgentBlastRadiusViolation {
+            changed_files,
+            max_files,
+            changed_lines,
+            max_lines,
+            diff_bytes,
+            max_bytes,
+            disposition,
+        } => helpers::agent_blast_radius_diagnostic(
+            *changed_files,
+            *max_files,
+            *changed_lines,
+            *max_lines,
+            *diff_bytes,
+            *max_bytes,
+            *disposition,
+        ),
         CliError::BadAgentArgs(msg) => CliDiagnostic::with_hint(
             format!("invalid agent arguments: {msg}"),
             "run 'ord agent --help' to see valid options",
@@ -932,17 +949,6 @@ fn containing_dir(path: &Path) -> &Path {
     path.parent().unwrap_or(path)
 }
 
-fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
-    if conflicted.is_empty() {
-        format!("{path} is not conflicted (there are no conflicted paths)")
-    } else {
-        format!(
-            "{path} is not conflicted; conflicted paths: {}",
-            conflicted.join(", ")
-        )
-    }
-}
-
 fn is_corrupt_shelf_message(msg: &str) -> bool {
     msg.contains("damaged shelf")
         || msg.contains("unsupported shelf manifest")
@@ -952,26 +958,16 @@ fn is_corrupt_shelf_message(msg: &str) -> bool {
         || msg.contains("unexpected non-directory shelves path")
 }
 
-fn untrusted_signer_hint(key_ids: &[String]) -> String {
-    match key_ids.first() {
-        Some(first) if key_ids.len() == 1 => {
-            format!("verify the key ID out of band, then run 'ord key trust {first}'")
-        }
-        _ => {
-            "verify each key ID out of band, then trust it with 'ord key trust <key-id>'".to_owned()
-        }
-    }
-}
-
 use helpers::{
-    format_agent_scope_hint, format_agent_scope_summary, format_io_summary, io_recovery_hint,
+    format_agent_scope_hint, format_agent_scope_summary, format_io_summary, format_not_conflicted,
+    io_recovery_hint, untrusted_signer_hint,
 };
 
 mod artifact;
 #[cfg(test)]
 mod extra_tests;
 mod forge;
-mod helpers;
+pub(crate) mod helpers;
 mod metadata_hint;
 #[cfg(test)]
 mod tests;
