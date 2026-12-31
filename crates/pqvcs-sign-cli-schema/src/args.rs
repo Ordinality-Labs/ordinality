@@ -11,7 +11,7 @@ use crate::types::{
 };
 
 /// Flags for `pqvcs-sign sign`.
-#[derive(Debug, Args)]
+#[derive(Debug, PartialEq, Eq, Args)]
 pub struct SignArgs {
     /// The files to sign.
     #[arg(required = true, value_name = "FILES")]

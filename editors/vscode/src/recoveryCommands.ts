@@ -3,6 +3,7 @@ import * as vscode from "vscode";
 import { showMutationToast } from "./dialogFormatting";
 import type { RepoClientResolver } from "./extension";
 import { OrdClient } from "./ordClient";
+import { toPosixRepoRelative } from "./paths";
 import { pickOperation } from "./pickers";
 import {
   ConflictTreeItem,
@@ -137,22 +138,6 @@ function formatBranchDeltasPreview(branches: BranchDelta[]): string[] {
     lines.push(`  ... and ${branches.length - shown.length} more branch(es)`);
   }
   return lines;
-}
-
-function toPosixRepoRelative(
-  repoRoot: string,
-  fsPath: string
-): string | undefined {
-  const relNative = path.relative(repoRoot, fsPath);
-  if (
-    !relNative ||
-    relNative === "." ||
-    relNative.startsWith("..") ||
-    path.isAbsolute(relNative)
-  ) {
-    return undefined;
-  }
-  return relNative.split(path.sep).join("/");
 }
 
 async function resolveFileTarget(
