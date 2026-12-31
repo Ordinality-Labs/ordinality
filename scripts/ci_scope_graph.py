@@ -234,7 +234,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "examples/ci/*",
     "examples/parallel-agents-demo/*",
     "actions/compare-repro-records/*",
-    "actions/fetch-preview-binary.sh",
+    "actions/fetch-preview-binary.sh", "actions/resolve-source-build-cache-keys.sh",
     "actions/push-and-attest-ghcr/*",
     "actions/sign/*", "actions/verify-proof/*",
     "actions/verify-provenance/*",
