@@ -4,7 +4,6 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Child;
 
 use pqvcs_cli_engine::commands::workspace::{
     create_workspace, isolated_workspace_root, remove_workspace, CreateWorkspaceOptions,
@@ -17,16 +16,11 @@ use super::{current_view, prepare_start, AgentArgs};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::write_warning;
-use crate::keys::{
-    ensure_key_store_outside_repo, Signer, VerifiedKeyStore, AGENT_KEY_VAR,
-    AGENT_ON_SCOPE_VIOLATION_VAR, AGENT_RUN_VAR,
-};
+use crate::keys::{ensure_key_store_outside_repo, Signer, VerifiedKeyStore};
 use crate::ops::OpIndex;
-use crate::prefs::{
-    BlastRadiusBudget, ScopeViolationAction, AGENT_MAX_BYTES_VAR, AGENT_MAX_FILES_VAR,
-    AGENT_MAX_LINES_VAR,
-};
+use crate::prefs::ScopeViolationAction;
 use crate::repo::{flush_dir, LockMode, Repo};
+use crate::sandbox::{SandboxBackend, SandboxConfig, SandboxedChild};
 
 #[cfg(test)]
 mod tests;
@@ -201,43 +195,75 @@ fn flush_dir_io(dir: &Path) -> io::Result<()> {
     })
 }
 
-/// Spawns the child with the run's environment variables (`secret` and its text drop on return; Requirement 13.5).
+/// Spawns the child under the resolved OS sandbox configuration (`secret` and its text drop on return; Requirement 13.5).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_child(
     program: impl AsRef<OsStr>,
     operands: &[OsString],
     run: &[u8; 16],
     secret: SecretKey,
     on_scope_violation: ScopeViolationAction,
-    budget: BlastRadiusBudget,
     child_dir: Option<&Path>,
-) -> Result<Child, CliError> {
-    let program = program.as_ref();
-    let mut cmd = crate::executable::command_for_script(program, child_dir)
-        .map_err(|e| CliError::io(Path::new(program), e))?;
-    cmd.args(operands)
-        .env(AGENT_RUN_VAR, hex::encode(run))
-        .env(AGENT_KEY_VAR, secret.to_text()?.as_str())
-        .env(AGENT_ON_SCOPE_VIOLATION_VAR, on_scope_violation.as_str());
-    for (var, limit) in [
-        (AGENT_MAX_FILES_VAR, budget.max_files),
-        (AGENT_MAX_LINES_VAR, budget.max_lines),
-        (AGENT_MAX_BYTES_VAR, budget.max_bytes),
-    ] {
-        match limit {
-            Some(value) => {
-                cmd.env(var, value.to_string());
-            }
-            None => {
-                cmd.env_remove(var);
-            }
-        }
+    sandbox_config: &SandboxConfig,
+    sandbox_backend: SandboxBackend,
+) -> Result<SandboxedChild, CliError> {
+    crate::sandbox::spawn_sandboxed(
+        program.as_ref(),
+        operands,
+        run,
+        secret,
+        on_scope_violation,
+        child_dir,
+        sandbox_config,
+        sandbox_backend,
+    )
+}
+
+#[cfg(test)]
+pub(super) fn spawn_off(
+    program: &str,
+    args: &[OsString],
+    run: &[u8; 16],
+    secret: SecretKey,
+    act: ScopeViolationAction,
+) -> Result<SandboxedChild, CliError> {
+    let cfg = SandboxConfig::off_for_tests();
+    spawn_child(
+        OsStr::new(program),
+        args,
+        run,
+        secret,
+        act,
+        None,
+        &cfg,
+        SandboxBackend::None,
+    )
+}
+
+/// Resolves the colocated Git common directory when `workspace_root/.git` is a
+/// linked-worktree gitfile pointing outside `workspace_root` (as in `--isolated`).
+pub(super) fn resolve_colocated_git_dir(workspace_root: &Path) -> Option<PathBuf> {
+    let dot_git = workspace_root.join(".git");
+    if dot_git.is_dir() {
+        return None;
     }
-    #[cfg(unix)]
+    let content = fs::read_to_string(&dot_git).ok()?;
+    let gitdir_raw = content.trim().strip_prefix("gitdir:")?.trim();
+    let gitdir = if Path::new(gitdir_raw).is_absolute() {
+        PathBuf::from(gitdir_raw)
+    } else {
+        workspace_root.join(gitdir_raw)
+    };
+    let canonical = fs::canonicalize(&gitdir).unwrap_or(gitdir);
+    // Linked worktree gitdir is `<common_git>/worktrees/<name>`; allow the
+    // common `.git` directory so Git operations work inside `--isolated`.
+    if let Some(parent) = canonical.parent()
+        && parent.file_name().is_some_and(|n| n == "worktrees")
+        && let Some(common) = parent.parent()
     {
-        use std::os::unix::process::CommandExt as _;
-        cmd.process_group(0);
+        return Some(common.to_path_buf());
     }
-    cmd.spawn().map_err(|e| CliError::io(Path::new(program), e))
+    Some(canonical)
 }
 
 /// Generates a deterministic workspace name (`agent-<8-hex-prefix>`) for an
