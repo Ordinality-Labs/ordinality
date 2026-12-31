@@ -671,6 +671,8 @@ PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("deploy/helm/", ("test_appliance_helm_chart",)),
     ("docs/agent-context/", ("test_stitch_snapshot",)),
     ("packaging/homebrew/", ("test_release_distribution",)),
+    ("scripts/check_ps1/", EXACT_PATH_MODULES["scripts/check.ps1"]),
+    ("scripts/check_sh/", EXACT_PATH_MODULES["scripts/check.sh"]),
     ("scripts/ci-runner/", ("test_ci_runner",)),
     ("site/", ("test_site_audit",)),
 )

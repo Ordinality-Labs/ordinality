@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from scripts.automation.harness_helpers import read_check_ps1_text, read_check_sh_text
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_SH = ROOT / "scripts" / "check.sh"
@@ -49,7 +50,7 @@ class RestoreSparseRegistryConfigBashTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.tmp_root = Path(self.tmp.name)
         self.func_src = extract_bash_function(
-            CHECK_SH.read_text(encoding="utf-8"),
+            read_check_sh_text(CHECK_SH),
             "restore_sparse_registry_config",
         )
 
@@ -135,7 +136,7 @@ class RestoreSparseRegistryConfigBashTest(unittest.TestCase):
 
 class SparseRegistryConfigParityTest(unittest.TestCase):
     def test_bash_script_invokes_helper_before_all_ci_modes_and_deduplicates_shard(self):
-        sh_text = CHECK_SH.read_text(encoding="utf-8")
+        sh_text = read_check_sh_text(CHECK_SH)
         helper = extract_bash_function(sh_text, "restore_sparse_registry_config")
         self.assertIn('index.crates.io-*', helper)
         self.assertIn('config.json', helper)
@@ -169,7 +170,7 @@ class SparseRegistryConfigParityTest(unittest.TestCase):
         self.assertIn("cargo metadata --format-version 1 --locked --all-features --offline", sh_text)
 
     def test_powershell_script_matches_bash_parity(self):
-        ps_text = CHECK_PS1.read_text(encoding="utf-8")
+        ps_text = read_check_ps1_text(CHECK_PS1)
         helper = extract_ps_function(ps_text, "Restore-SparseRegistryConfig")
         self.assertIn("$env:CARGO_HOME", helper)
         self.assertIn("$env:USERPROFILE", helper)

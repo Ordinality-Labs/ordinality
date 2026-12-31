@@ -121,6 +121,8 @@ docs/harness_common.py
 **/harness_helpers.py
 scripts/*-smoke.sh
 scripts/site_try_smoke.py
+site/smoke.mjs
+site/sandbox_smoke.mjs
 **/*.test.ts
 **/*.spec.ts
 
