@@ -170,112 +170,24 @@
   }
 
   function parseUndoArgs(args) {
-    var list = Array.isArray(args) ? args : [];
-    var dryRun = false;
-    var yes = false;
-    var json = false;
-    var explicitTarget = false;
-    var targetKind = null;
-    var targetToken = null;
-
-    for (var i = 0; i < list.length; i += 1) {
-      var arg = list[i];
-      if (!arg) continue;
-
-      if (arg === '--dry-run' || arg === '-n') {
-        dryRun = true;
-        continue;
-      }
-
-      if (arg === '--yes' || arg === '-y') {
-        yes = true;
-        continue;
-      }
-
-      if (arg === '--json') {
-        json = true;
-        continue;
-      }
-
-      if (arg === '--run' || arg === '--op') {
-        var next = list[i + 1];
-        if (!next || next.charAt(0) === '-') {
-          return {
-            ok: false,
-            error: 'error: missing value for ' + arg + ' in ord undo.'
-          };
-        }
-        if (explicitTarget) {
-          return {
-            ok: false,
-            error:
-              'error: multiple undo targets specified ("' +
-              targetToken +
-              '" and "' +
-              next +
-              '").'
-          };
-        }
-        explicitTarget = true;
-        targetKind = arg === '--run' ? 'run' : 'op';
-        targetToken = next;
-        i += 1;
-        continue;
-      }
-
-      if (arg.indexOf('--run=') === 0 || arg.indexOf('--op=') === 0) {
-        var eqIdx = arg.indexOf('=');
-        var flagName = arg.slice(0, eqIdx);
-        var val = arg.slice(eqIdx + 1).trim();
-        if (!val) {
-          return {
-            ok: false,
-            error: 'error: missing value for ' + flagName + ' in ord undo.'
-          };
-        }
-        if (explicitTarget) {
-          return {
-            ok: false,
-            error:
-              'error: multiple undo targets specified ("' +
-              targetToken +
-              '" and "' +
-              val +
-              '").'
-          };
-        }
-        explicitTarget = true;
-        targetKind = flagName === '--run' ? 'run' : 'op';
-        targetToken = val;
-        continue;
-      }
-
-      if (arg.charAt(0) === '-') {
-        return {
-          ok: false,
-          error: 'error: unknown option "' + arg + '" for ord undo.'
-        };
-      }
-
-      if (explicitTarget) {
-        return {
-          ok: false,
-          error: 'error: unexpected extra argument "' + arg + '" for ord undo.'
-        };
-      }
-      explicitTarget = true;
-      targetKind = 'positional';
-      targetToken = arg;
+    if (global.OrdCommandRouterHelp && typeof global.OrdCommandRouterHelp.parseUndoArgs === 'function') {
+      return global.OrdCommandRouterHelp.parseUndoArgs(args);
     }
-
     return {
       ok: true,
-      dryRun: dryRun,
-      yes: yes,
-      json: json,
-      explicitTarget: explicitTarget,
-      targetKind: targetKind,
-      targetToken: targetToken
+      dryRun: false,
+      yes: false,
+      selective: false,
+      force: false,
+      stat: false,
+      patch: false,
+      json: false,
+      parent: null,
+      exclude: [],
+      paths: [],
+      explicitTarget: false,
+      targetKind: null,
+      targetToken: null
     };
   }
 
@@ -397,7 +309,11 @@
         : 'ord proof verify --trust-anchors .ord/signers ' + proofPath;
     return [
       'Supported ord commands:',
-      '  ord status | ord status --json | ord diff',
+      '  ord status | ord status --json',
+      '  ord diff',
+      '  ord save | ord save -p | ord split -p | ord squash -p | ord absorb --dry-run',
+      '  ord undo --dry-run --run 8f2a | ord undo --run 8f2a --yes | ord undo --op op_91f4c2',
+      '  ord log [--author <TEXT>]',
       '  ' + sampleProofCmd,
       '  ord stash list | ord shelve show wip-hunks | ord git sparse list | ord bisect status | ord workspace list',
       '  ord clone https://github.com/' + repoName + '.git | ord pull --dry-run',
@@ -508,12 +424,38 @@
         if (rawResult) rawResult.syncWorkingCopy = true;
       }
     } else if (parsed.verb === 'status' || parsed.verb === 'log' || parsed.verb === 'proof') {
-      var hasActionLogFilterFlag =
-        parsed.verb === 'log' &&
-        parsed.args.some(function (a) {
-          return a === '--author' || a.indexOf('--author=') === 0 || a === '--actor' || a === '--node';
-        });
-      if (isWorkingCopyContext && !hasActionLogFilterFlag && wcAdapter && typeof wcAdapter.execute === 'function') {
+      var routeLogToCli = false;
+      if (parsed.verb === 'log') {
+        var knownLogValueFlags = { '-n': true, '-r': true, '--revision': true };
+        var knownLogBoolFlags = { '--all': true, '--ops': true, '--json': true, '--no-graph': true };
+        for (var li = 0; li < parsed.args.length; li += 1) {
+          var logArg = parsed.args[li];
+          if (logArg === '--author' || logArg.indexOf('--author=') === 0) {
+            routeLogToCli = true;
+            break;
+          }
+          if (logArg.charAt(0) !== '-') {
+            continue;
+          }
+          if (knownLogBoolFlags[logArg]) {
+            continue;
+          }
+          if (knownLogValueFlags[logArg]) {
+            li += 1;
+            continue;
+          }
+          if (
+            logArg.indexOf('--revision=') === 0 ||
+            logArg.indexOf('-r=') === 0 ||
+            logArg.indexOf('-n=') === 0
+          ) {
+            continue;
+          }
+          routeLogToCli = true;
+          break;
+        }
+      }
+      if (isWorkingCopyContext && !routeLogToCli && wcAdapter && typeof wcAdapter.execute === 'function') {
         matchedAdapterName = 'working-copy';
         matchedAdapterLabel = wcAdapter.label || 'Working Copy';
         rawResult = wcAdapter.execute(parsed, { activeView: activeView, surface: surface });
@@ -536,7 +478,7 @@
         matchedAdapterName = route.name;
         matchedAdapterLabel = route.adapter.label || route.name;
         rawResult = route.adapter.execute(parsed, { activeView: activeView, surface: surface, route: route });
-        if (rawResult && route.name === 'working-copy') {
+        if (rawResult && (route.name === 'working-copy' || route.name === 'pr-workbench')) {
           rawResult.syncWorkingCopy = true;
         }
       } else if (
@@ -548,18 +490,23 @@
           var loaded = getAdapter('pr-workbench');
           if (loaded && typeof loaded.execute === 'function') dispatch(rawInput, opts);
         });
-        return normalizeResult(
+        var loadingResult = normalizeResult(
           {
             output: 'Loading PR workbench...',
             exitCode: 0,
             announcement: false,
             isError: false,
             skipCliLog: true,
+            syncWorkingCopy: activeView === 'working-copy',
             adapterName: 'pr-workbench',
             adapterLabel: parsed.verb === 'rehearse' ? 'Rehearsal Matrix' : 'Pull Requests'
           },
           parsed
         );
+        if (loadingResult.syncWorkingCopy && wcAdapter && typeof wcAdapter.syncOutput === 'function') {
+          wcAdapter.syncOutput(loadingResult.output, loadingResult.exitCode, parsed.normalizedCmd);
+        }
+        return loadingResult;
       }
     }
 

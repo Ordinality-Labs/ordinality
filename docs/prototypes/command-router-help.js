@@ -91,7 +91,7 @@
         '  ord diff',
         '  ord save | ord save -p | ord split -p | ord squash -p | ord absorb --dry-run',
         '  ord undo --dry-run --run 8f2a | ord undo --run 8f2a --yes | ord undo --op op_91f4c2',
-        '  ord log [--author all|human|agent|bridge]',
+        '  ord log [--author <TEXT>]',
         '  ' + sampleProofCmd,
         '  ord stash list | ord shelve show wip-hunks | ord git sparse list | ord bisect status | ord workspace list',
         '  ord pr list | ord pr view 1786',
@@ -167,10 +167,275 @@
     return filtered.slice(0, maxItems);
   }
 
+  function parseUndoArgs(args) {
+    var list = Array.isArray(args) ? args : [];
+    var dryRun = false;
+    var yes = false;
+    var selective = false;
+    var force = false;
+    var stat = false;
+    var patch = false;
+    var json = false;
+    var parent = null;
+    var exclude = [];
+    var paths = [];
+    var explicitTarget = false;
+    var targetKind = null;
+    var targetToken = null;
+    var afterDoubleDash = false;
+
+    function setTarget(kind, val) {
+      if (explicitTarget) {
+        return {
+          ok: false,
+          error:
+            'error: multiple undo targets specified ("' +
+            targetToken +
+            '" and "' +
+            val +
+            '").'
+        };
+      }
+      explicitTarget = true;
+      targetKind = kind;
+      targetToken = val;
+      return null;
+    }
+
+    function parseParentValue(rawVal) {
+      var trimmed = String(rawVal || '').trim();
+      if (!/^[1-9]\d*$/.test(trimmed)) {
+        return {
+          ok: false,
+          error:
+            'error: invalid value "' +
+            rawVal +
+            '" for --parent in ord undo (expected positive integer >= 1).'
+        };
+      }
+      parent = parseInt(trimmed, 10);
+      return null;
+    }
+
+    for (var i = 0; i < list.length; i += 1) {
+      var arg = list[i];
+      if (!arg) continue;
+
+      if (afterDoubleDash) {
+        paths.push(arg);
+        continue;
+      }
+
+      if (arg === '--') {
+        afterDoubleDash = true;
+        continue;
+      }
+
+      if (arg === '--dry-run' || arg === '-n') {
+        dryRun = true;
+        continue;
+      }
+
+      if (arg === '--yes' || arg === '-y') {
+        yes = true;
+        continue;
+      }
+
+      if (arg === '--selective') {
+        selective = true;
+        continue;
+      }
+
+      if (arg === '--force' || arg === '-f') {
+        force = true;
+        continue;
+      }
+
+      if (arg === '--stat') {
+        stat = true;
+        continue;
+      }
+
+      if (arg === '--patch' || arg === '-p') {
+        patch = true;
+        continue;
+      }
+
+      if (arg === '--json') {
+        json = true;
+        continue;
+      }
+
+      if (arg === '--run' || arg === '--op' || arg === '--revision' || arg === '-r') {
+        var next = list[i + 1];
+        if (!next || next.charAt(0) === '-') {
+          return {
+            ok: false,
+            error: 'error: missing value for ' + arg + ' in ord undo.'
+          };
+        }
+        var kind = arg === '--run' ? 'run' : arg === '--op' ? 'op' : 'revision';
+        var targetErr = setTarget(kind, next);
+        if (targetErr) return targetErr;
+        i += 1;
+        continue;
+      }
+
+      if (
+        arg.indexOf('--run=') === 0 ||
+        arg.indexOf('--op=') === 0 ||
+        arg.indexOf('--revision=') === 0 ||
+        arg.indexOf('-r=') === 0
+      ) {
+        var eqIdx = arg.indexOf('=');
+        var flagName = arg.slice(0, eqIdx);
+        var val = arg.slice(eqIdx + 1).trim();
+        if (!val) {
+          return {
+            ok: false,
+            error: 'error: missing value for ' + flagName + ' in ord undo.'
+          };
+        }
+        var eqKind = flagName === '--run' ? 'run' : flagName === '--op' ? 'op' : 'revision';
+        var eqTargetErr = setTarget(eqKind, val);
+        if (eqTargetErr) return eqTargetErr;
+        continue;
+      }
+
+      if (arg === '--parent') {
+        var nextParent = list[i + 1];
+        if (!nextParent || nextParent.charAt(0) === '-') {
+          return {
+            ok: false,
+            error: 'error: missing value for --parent in ord undo.'
+          };
+        }
+        var parentErr = parseParentValue(nextParent);
+        if (parentErr) return parentErr;
+        i += 1;
+        continue;
+      }
+
+      if (arg.indexOf('--parent=') === 0) {
+        var eqParentVal = arg.slice('--parent='.length).trim();
+        if (!eqParentVal) {
+          return {
+            ok: false,
+            error: 'error: missing value for --parent in ord undo.'
+          };
+        }
+        var eqParentErr = parseParentValue(eqParentVal);
+        if (eqParentErr) return eqParentErr;
+        continue;
+      }
+
+      if (arg === '--exclude') {
+        var nextExclude = list[i + 1];
+        if (!nextExclude || nextExclude.charAt(0) === '-') {
+          return {
+            ok: false,
+            error: 'error: missing value for --exclude in ord undo.'
+          };
+        }
+        exclude.push(nextExclude);
+        i += 1;
+        continue;
+      }
+
+      if (arg.indexOf('--exclude=') === 0) {
+        var eqExcludeVal = arg.slice('--exclude='.length).trim();
+        if (!eqExcludeVal) {
+          return {
+            ok: false,
+            error: 'error: missing value for --exclude in ord undo.'
+          };
+        }
+        exclude.push(eqExcludeVal);
+        continue;
+      }
+
+      if (arg.charAt(0) === '-') {
+        return {
+          ok: false,
+          error: 'error: unknown option "' + arg + '" for ord undo.'
+        };
+      }
+
+      paths.push(arg);
+    }
+
+    if (selective && targetKind !== 'op') {
+      return {
+        ok: false,
+        error:
+          targetKind === 'run' || targetKind === 'revision'
+            ? 'error: --selective cannot be combined with --' + targetKind + ' in ord undo.'
+            : 'error: --selective requires --op <OP> in ord undo.'
+      };
+    }
+
+    if (parent !== null && targetKind !== 'revision') {
+      return {
+        ok: false,
+        error:
+          targetKind === 'op' || targetKind === 'run'
+            ? 'error: --parent cannot be combined with --' + targetKind + ' in ord undo.'
+            : 'error: --parent requires --revision <REV> in ord undo.'
+      };
+    }
+
+    if (yes && !selective && targetKind !== 'run' && targetKind !== 'revision') {
+      return {
+        ok: false,
+        error: 'error: --yes requires --run, --revision, or --selective in ord undo.'
+      };
+    }
+
+    if (exclude.length > 0 && targetKind !== 'run' && targetKind !== 'revision') {
+      return {
+        ok: false,
+        error:
+          targetKind === 'op'
+            ? 'error: --exclude cannot be combined with --op in ord undo.'
+            : 'error: --exclude requires --run or --revision in ord undo.'
+      };
+    }
+
+    if (paths.length > 0 && targetKind !== 'run' && targetKind !== 'revision') {
+      return {
+        ok: false,
+        error:
+          targetKind === 'op'
+            ? 'error: positional path arguments cannot be combined with --op in ord undo.'
+            : 'error: positional path "' +
+              paths[0] +
+              '" requires --run or --revision in ord undo (use --op, --run, or --revision to select an undo target).'
+      };
+    }
+
+    return {
+      ok: true,
+      dryRun: dryRun,
+      yes: yes,
+      selective: selective,
+      force: force,
+      stat: stat,
+      patch: patch,
+      json: json,
+      parent: parent,
+      exclude: exclude,
+      paths: paths,
+      explicitTarget: explicitTarget,
+      targetKind: targetKind,
+      targetToken: targetToken
+    };
+  }
+
   global.OrdCommandRouterHelp = {
     WORKING_COPY_META: WORKING_COPY_META,
     PR_WORKBENCH_META: PR_WORKBENCH_META,
     buildHelpOutput: buildHelpOutput,
-    getAutocompleteSuggestions: getAutocompleteSuggestions
+    getAutocompleteSuggestions: getAutocompleteSuggestions,
+    parseUndoArgs: parseUndoArgs
   };
 })(window);
