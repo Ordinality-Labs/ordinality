@@ -14,56 +14,32 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-try:
-    from scripts.automation.githooks_test_support import (
-        GitHooksTestBase,
-        ROOT,
-        ZERO_OID,
-        assert_shared_deps_metadata,
-        cargo_stub_script,
-        git,
-        link_tool,
-        resolve_preinstalled_rustup_toolchain,
-        shell_path,
-        write_executable,
-        write_text,
-    )
-except ModuleNotFoundError:
-    from githooks_test_support import (
-        GitHooksTestBase,
-        ROOT,
-        ZERO_OID,
-        assert_shared_deps_metadata,
-        cargo_stub_script,
-        git,
-        link_tool,
-        resolve_preinstalled_rustup_toolchain,
-        shell_path,
-        write_executable,
-        write_text,
-    )
+if not __package__:
+    site.addsitedir(str(Path(__file__).resolve().parents[2]))
 
-try:
-    from scripts import ci_scope_graph as _ci_scope_graph
-    from scripts.ci_scope_graph_cache import (
-        CI_SCOPE_GRAPH_CACHE_ENV,
-        serialize_workspace_graph,
-    )
-    from scripts.ci_scope_helper import (
-        WorkerPlanTcpHelper as _WorkerPlanTcpHelper,
-        format_worker_plan_stdout as _format_worker_plan_stdout,
-    )
-except ModuleNotFoundError:
-    site.addsitedir(str(ROOT))
-    from scripts import ci_scope_graph as _ci_scope_graph
-    from scripts.ci_scope_graph_cache import (
-        CI_SCOPE_GRAPH_CACHE_ENV,
-        serialize_workspace_graph,
-    )
-    from scripts.ci_scope_helper import (
-        WorkerPlanTcpHelper as _WorkerPlanTcpHelper,
-        format_worker_plan_stdout as _format_worker_plan_stdout,
-    )
+from scripts import ci_scope_graph as _ci_scope_graph
+from scripts.automation import githooks_test_support as support
+from scripts.automation.githooks_test_support import (
+    GitHooksTestBase,
+    ROOT,
+    ZERO_OID,
+    assert_shared_deps_metadata,
+    cargo_stub_script,
+    git,
+    link_tool,
+    resolve_preinstalled_rustup_toolchain,
+    shell_path,
+    write_executable,
+    write_text,
+)
+from scripts.ci_scope_graph_cache import (
+    CI_SCOPE_GRAPH_CACHE_ENV,
+    serialize_workspace_graph,
+)
+from scripts.ci_scope_helper import (
+    WorkerPlanTcpHelper as _WorkerPlanTcpHelper,
+    format_worker_plan_stdout as _format_worker_plan_stdout,
+)
 
 
 class CheckShWorkerHooksTest(GitHooksTestBase):
@@ -668,11 +644,6 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         self.assertTrue(shared_meta.is_file(), "parent-owned shared metadata file must not be deleted")
 
     def test_resolve_preinstalled_rustup_toolchain_memoizes_and_invalidates(self):
-        try:
-            from scripts.automation import githooks_test_support as support
-        except ModuleNotFoundError:
-            import githooks_test_support as support
-
         rustup_a = str(self.tmp_root / "rustup_a")
         rustup_b = str(self.tmp_root / "rustup_b")
         home_a = str(self.tmp_root / "rustup_home_a")
