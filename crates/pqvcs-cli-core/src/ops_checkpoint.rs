@@ -48,6 +48,19 @@ pub enum CheckpointPolicy {
     Defer,
 }
 
+/// Removes the derived `.ord/opindex.cache` file if present so subsequent opens
+/// rebuild from the compacted `.ord/oplog`.
+pub fn invalidate_checkpoint_cache(repo: &Repo) -> Result<(), CliError> {
+    let path = repo
+        .dir()
+        .join(crate::ops_checkpoint_codec::CHECKPOINT_FILE);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(CliError::Io { path, source }),
+    }
+}
+
 /// Signed operation ready to be applied to [`OpIndex`] after oplog append.
 type PreparedOp = (
     ObjectId,
@@ -56,6 +69,41 @@ type PreparedOp = (
 );
 
 impl OpIndex {
+    /// Returns `true` if `id` names either a surviving operation in this index
+    /// or a pruned operation explicitly carried across the leading `CHECKPOINT`
+    /// boundary (active stash, open agent run, or referenced pruned operation).
+    pub(crate) fn knows_second_input(&self, id: &ObjectId) -> bool {
+        if self.by_id(id).is_some() {
+            return true;
+        }
+        let Ok(Some(ckpt)) = self.checkpoint_state() else {
+            return false;
+        };
+        ckpt.active_stashes.iter().any(|s| &s.push_op_id == id)
+            || ckpt.open_agent_runs.iter().any(|r| &r.start_op_id == id)
+            || ckpt.referenced_pruned_ops.iter().any(|p| &p.op_id == id)
+    }
+
+    /// Returns `true` if `start` names an open agent run carried across the
+    /// leading `CHECKPOINT` boundary that has not yet been ended or closed in
+    /// the surviving log.
+    pub(crate) fn checkpoint_run_is_open(&self, start: &ObjectId) -> bool {
+        let Ok(Some(ckpt)) = self.checkpoint_state() else {
+            return false;
+        };
+        let Some(entry) = ckpt
+            .open_agent_runs
+            .iter()
+            .find(|r| &r.start_op_id == start)
+        else {
+            return false;
+        };
+        !self.ops().iter().any(|op| {
+            (op.op_type == op_type::RUN_END && op.run.as_deref() == Some(entry.run_id.as_slice()))
+                || (op.op_type == op_type::RUN_CLOSED && op.second_input.as_ref() == Some(start))
+        })
+    }
+
     /// Persists `.ord/opindex.cache` for the current eager index state and
     /// clears `needs_settle` on the chain digest state.
     pub fn write_checkpoint(&mut self, repo: &Repo) {

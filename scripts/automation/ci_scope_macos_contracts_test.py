@@ -251,8 +251,8 @@ class CiScopeMacosContractsMixin:
             "scripts/cargo-tee-active-units.sh",
             "ORD_REAL_CARGO",
             "ORD_ACTIVE_UNITS_FILE",
-            'cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level 6 --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"',
-            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level 6 --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"',
+            'cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"',
+            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"',
             "macos-pr-core-list.json",
             "name: macos-pr-core-archive",
             "name: macos-ord-binary",
@@ -302,11 +302,11 @@ class CiScopeMacosContractsMixin:
         self.assertNotIn("--examples", macos_build_body)
         self.assertIn("macos_target_args=(--tests)", macos_build_body)
         self.assertIn(
-            'cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
+            'cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
             macos_build_body,
         )
         self.assertIn(
-            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
+            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
             macos_build_body,
         )
         self.assertNotIn(
@@ -347,11 +347,12 @@ class CiScopeMacosContractsMixin:
             macos_build_body,
         )
         upload_shared_step = macos_build_body[
-            macos_build_body.index("- name: Upload macOS nextest archive"):
+            macos_build_body.index("- name: Upload macOS nextest helpers"):
             macos_build_body.index("- name: Prune stale target artifacts")
         ]
         for shared_path in (
-            "${{ runner.temp }}/macos-nextest-archive.tar.zst",
+            "${{ runner.temp }}/partitioned-archives/macos-nextest-archive-shard-1.tar.zst",
+            "${{ runner.temp }}/partitioned-archives/macos-nextest-archive-shard-4.tar.zst",
             "${{ runner.temp }}/macos-nextest-list.json",
             "${{ runner.temp }}/cargo-nextest",
         ):
@@ -366,31 +367,30 @@ class CiScopeMacosContractsMixin:
             "- name: Package macOS default-feature nextest archive",
             macos_build_body,
         )
+        self.assertIn(
+            "- name: Partition macOS nextest archives per shard",
+            macos_build_body,
+        )
         self.assertLess(
             macos_build_body.index("- name: Package macOS default-feature nextest archive"),
-            macos_build_body.index("- name: Upload macOS nextest archive"),
-        )
-        between_pkg_and_upload = macos_build_body[
-            macos_build_body.index("- name: Package macOS default-feature nextest archive"):
-            macos_build_body.index("- name: Upload macOS nextest archive")
-        ]
-        self.assertEqual(
-            between_pkg_and_upload.count("- name: "),
-            1,
-            "macos_build must upload archive and test list immediately after packaging",
+            macos_build_body.index("- name: Partition macOS nextest archives per shard"),
         )
         self.assertLess(
-            macos_build_body.index("- name: Upload macOS nextest archive"),
+            macos_build_body.index("- name: Partition macOS nextest archives per shard"),
+            macos_build_body.index("- name: Upload macOS nextest helpers"),
+        )
+        self.assertLess(
+            macos_build_body.index("- name: Upload macOS nextest archive (shard 4)"),
             macos_build_body.index("- name: Prune stale target artifacts"),
         )
         between_upload_and_prune = macos_build_body[
-            macos_build_body.index("- name: Upload macOS nextest archive"):
+            macos_build_body.index("- name: Upload macOS nextest archive (shard 4)"):
             macos_build_body.index("- name: Prune stale target artifacts")
         ]
         self.assertEqual(
             between_upload_and_prune.count("- name: "),
             1,
-            "macos_build must proceed directly to target cache pruning after uploading shared archive",
+            "macos_build must proceed directly to target cache pruning after uploading partitioned archives",
         )
         self.assertLess(
             macos_build_body.index("- name: Prune stale target artifacts"),

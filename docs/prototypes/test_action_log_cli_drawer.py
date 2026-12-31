@@ -4,9 +4,15 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+import subprocess
 
 from playwright.sync_api import sync_playwright
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+WORKER_BUNDLE = REPO_ROOT / "site" / "dist" / "worker.mjs"
 
 try:
     from docs.prototypes.browser_test_harness import (
@@ -237,9 +243,242 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 page_errors,
                 screenshots_dir=screenshots_dir,
             )
+            _verify_bundled_workbench_action_log_fresh_load(
+                browser,
+                console_errors,
+                page_errors,
+                screenshots_dir=screenshots_dir,
+            )
             assert not console_errors, f"Console errors: {console_errors}"
             assert not page_errors, f"Page errors: {page_errors}"
             browser.close()
+
+
+@contextmanager
+def _serve_bundled_worker() -> Iterator[int]:
+    """Build site/dist/worker.mjs and serve it on an ephemeral localhost port via Node."""
+    subprocess.run(
+        ["node", str(REPO_ROOT / "site" / "build.mjs")],
+        cwd=REPO_ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    server_script = """
+import http from 'node:http';
+import { pathToFileURL } from 'node:url';
+
+const workerUrl = pathToFileURL(process.argv[1]).href;
+const shimUrl = pathToFileURL(process.argv[2]).href;
+const publicDir = process.argv[3];
+const { default: worker } = await import(workerUrl);
+const { createLocalAssetsEnv } = await import(shimUrl);
+const assetsEnv = createLocalAssetsEnv(publicDir);
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const reqUrl = new URL(req.url || '/', 'https://ordinality.dev');
+    const workerReq = new Request(reqUrl.toString(), {
+      method: req.method || 'GET',
+      headers: req.headers,
+    });
+    const workerRes = await worker.fetch(workerReq, assetsEnv);
+    const headers = {};
+    for (const [k, v] of workerRes.headers.entries()) {
+      headers[k] = v;
+    }
+    res.writeHead(workerRes.status, headers);
+    const buf = Buffer.from(await workerRes.arrayBuffer());
+    res.end(buf);
+  } catch (err) {
+    res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end(String(err));
+  }
+});
+
+server.listen(0, '127.0.0.1', () => {
+  const addr = server.address();
+  process.stdout.write(`${addr.port}\\n`);
+});
+"""
+    proc = subprocess.Popen(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            server_script,
+            str(WORKER_BUNDLE),
+            str(REPO_ROOT / "site" / "assets_shim.mjs"),
+            str(REPO_ROOT / "site" / "dist" / "public"),
+        ],
+        cwd=REPO_ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        port_line = proc.stdout.readline().strip()
+        if not port_line:
+            stderr = proc.stderr.read() if proc.stderr is not None else ""
+            raise RuntimeError(f"Failed to start bundled worker HTTP server: {stderr}")
+        yield int(port_line)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5.0)
+
+
+def _evaluate_author_filter_matrix(page) -> dict[str, list[bool]]:
+    """Evaluate OrdActionLogView.matchesActionLogFilters across actor kinds and free-text substrings."""
+    return page.evaluate(
+        """() => {
+            const entries = [
+                {
+                    id: 'e-human',
+                    actorType: 'human',
+                    delegationNode: 'human:dan',
+                    author: 'Dan Reviewer',
+                    signer: 'key-dan-01',
+                    cardActorLabel: 'Human #4092',
+                    subtitle: 'clock skew patch'
+                },
+                {
+                    id: 'e-agent',
+                    actorType: 'agent',
+                    delegationNode: 'agent:refactor-bot',
+                    author: 'refactor-bot',
+                    signer: 'key-agent-8f2a',
+                    cardActorLabel: 'Agent Run #8f2a',
+                    warrant: { assignee: 'bot-assignee-77' },
+                    subtitle: 'sliding ttl window'
+                },
+                {
+                    id: 'e-bridge',
+                    actorType: 'bridge',
+                    delegationNode: 'root',
+                    author: 'git-bridge',
+                    signer: 'key-bridge-09',
+                    cardActorLabel: 'Git Bridge',
+                    subtitle: 'export refs/ord/heads/main'
+                }
+            ];
+            const filters = [
+                'all',
+                '',
+                'human',
+                'agent',
+                'bridge',
+                'refactor-bot',
+                'Dan Reviewer',
+                'key-bridge-09',
+                'Human #4092',
+                'bot-assignee-77',
+                'sliding ttl',
+                'no-such-author'
+            ];
+            const results = {};
+            for (const f of filters) {
+                const fakeState = { actionLogFilter: f, actionLogNode: 'all', data: { actionLog: entries } };
+                const view = window.OrdActionLogView.create({
+                    getState: () => fakeState,
+                    proofEval: { evaluateProofBundle: () => null, getProofContextForAction: () => null }
+                });
+                results[f] = entries.map((entry) => view.matchesActionLogFilters(entry));
+            }
+            return results;
+        }"""
+    )
+
+
+def _verify_bundled_workbench_action_log_fresh_load(
+    browser,
+    console_errors: list[str],
+    page_errors: list[str],
+    screenshots_dir: Path | None = None,
+) -> None:
+    """Verify fresh /workbench/#action-log loads in site/dist/worker.mjs without cli-drawer loaded."""
+    with _serve_bundled_worker() as worker_port:
+        for width, height in ((320, 568), (375, 812), (768, 1024), (1280, 800)):
+            context = browser.new_context(viewport={"width": width, "height": height})
+            page = context.new_page()
+            page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+            page.goto(f"http://127.0.0.1:{worker_port}/workbench/#action-log", wait_until="load")
+            page.locator("#action-cards .action-card").first.wait_for(state="visible", timeout=10000)
+
+            assert page.locator("#view-action-log").is_visible(), (
+                f"Expected #view-action-log to be visible at {width}x{height}"
+            )
+            assert page.locator("#action-cards .action-card").count() == 3, (
+                f"Expected 3 rendered #action-cards at {width}x{height}"
+            )
+            cli_drawer_state = page.evaluate(
+                """() => ({
+                    hasGlobal: typeof window.OrdCliDrawer !== 'undefined',
+                    chunkLoaded: Boolean(window.OrdWorkbenchLoader && window.OrdWorkbenchLoader.isLoaded('cli-drawer'))
+                })"""
+            )
+            assert not cli_drawer_state["hasGlobal"] and not cli_drawer_state["chunkLoaded"], (
+                f"Expected cli-drawer to remain lazy on fresh /workbench/#action-log load ({width}x{height}): "
+                f"{cli_drawer_state}"
+            )
+
+            if screenshots_dir is not None and (width, height) in ((375, 812), (1280, 800)):
+                screenshots_dir.mkdir(parents=True, exist_ok=True)
+                page.screenshot(
+                    path=str(screenshots_dir / f"action-log-fresh-load-{width}x{height}.png"),
+                    full_page=False,
+                )
+
+            if (width, height) == (1280, 800):
+                # Exercise actor filter pills before cli-drawer lazy-loads
+                for actor_filter, expected_visible in (("human", 1), ("agent", 1), ("bridge", 1), ("all", 3)):
+                    page.locator(f'#view-action-log .filter-pill[data-filter="{actor_filter}"]').click()
+                    visible_count = page.locator("#action-cards .action-card:not(.is-hidden)").count()
+                    assert visible_count == expected_visible, (
+                        f"Before cli-drawer load: filter={actor_filter!r} expected {expected_visible} cards, "
+                        f"got {visible_count}"
+                    )
+
+                before_matrix = _evaluate_author_filter_matrix(page)
+                assert before_matrix["all"] == [True, True, True]
+                assert before_matrix[""] == [True, True, True]
+                assert before_matrix["human"] == [True, False, False]
+                assert before_matrix["agent"] == [False, True, False]
+                assert before_matrix["bridge"] == [False, False, True]
+                assert before_matrix["refactor-bot"] == [False, True, False]
+                assert before_matrix["Dan Reviewer"] == [True, False, False]
+                assert before_matrix["key-bridge-09"] == [False, False, True]
+                assert before_matrix["Human #4092"] == [True, False, False]
+                assert before_matrix["bot-assignee-77"] == [False, True, False]
+                assert before_matrix["sliding ttl"] == [False, True, False]
+                assert before_matrix["no-such-author"] == [False, False, False]
+
+                # Now lazy-load cli-drawer via #toggle-cli-btn and verify identical filter behavior
+                page.locator("#toggle-cli-btn").click()
+                page.wait_for_function(
+                    "() => Boolean(window.OrdCliDrawer && typeof window.OrdCliDrawer.matchesAuthorFilter === 'function')",
+                    timeout=10000,
+                )
+                after_matrix = _evaluate_author_filter_matrix(page)
+                assert before_matrix == after_matrix, (
+                    f"Filter mismatch before vs after cli-drawer load:\n"
+                    f"before={before_matrix}\nafter={after_matrix}"
+                )
+
+                page.locator("#cli-command-input").fill("ord log --author refactor-bot")
+                page.locator("#cli-run-btn").click()
+                assert page.locator("#action-cards .action-card:not(.is-hidden)").count() == 1
+                page.locator("#cli-command-input").fill("ord log --author all")
+                page.locator("#cli-run-btn").click()
+                assert page.locator("#action-cards .action-card:not(.is-hidden)").count() == 3
+
+            context.close()
 
 
 def _assert_mobile_cli_drawer_geometry(

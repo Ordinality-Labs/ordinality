@@ -14,6 +14,16 @@ function withSearch(target, search) {
   return hash === -1 ? target + search : target.slice(0, hash) + search + target.slice(hash);
 }
 
+const STRICT_TRANSPORT_SECURITY = 'max-age=31536000; includeSubDomains';
+const PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
+const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+
+function buildDefaultCsp(cspHashes = {}) {
+  const scriptSrc = cspHashes.scriptHash ? `'self' ${cspHashes.scriptHash}` : "'self'";
+  const styleSrc = cspHashes.styleHash ? `'self' ${cspHashes.styleHash}` : "'self'";
+  return `default-src 'self'; script-src ${scriptSrc}; style-src ${styleSrc}; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
+}
+
 function matchesIfNoneMatch(headerValue, etag) {
   if (!headerValue) return false;
   const trimmed = headerValue.trim();
@@ -36,30 +46,27 @@ async function fetchStaticAsset(env, requestUrl, assetPath) {
   return assetRes.body;
 }
 
-export function createHandler(manifest) {
+export function createHandler(manifest, cspHashes = {}) {
   const routes = manifest ?? {};
+  const defaultCsp = buildDefaultCsp(cspHashes);
   return {
     async fetch(request, env) {
       const { protocol, hostname, pathname, search } = new URL(request.url);
+      const isWorkbench = pathname === '/workbench' || pathname.startsWith('/workbench/');
       const headers = new Headers({
+        'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : defaultCsp,
+        'Permissions-Policy': PERMISSIONS_POLICY,
+        'X-Frame-Options': 'DENY',
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'strict-origin-when-cross-origin'
       });
       if (protocol === 'https:') {
-        headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+        headers.set('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY);
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         headers.set('Allow', 'GET, HEAD');
         headers.set('Cache-Control', 'no-store');
         return new Response(null, { status: 405, headers });
-      }
-      if (
-        (protocol === 'http:' && (hostname === 'ordinality.dev' || hostname === 'www.ordinality.dev')) ||
-        (protocol === 'https:' && hostname === 'www.ordinality.dev')
-      ) {
-        headers.set('Location', `https://ordinality.dev${pathname}${search}`);
-        headers.set('Cache-Control', 'public, max-age=3600');
-        return new Response(null, { status: 308, headers });
       }
       const indexTarget = pathname.endsWith('/index.html')
         ? pathname.slice(0, -'index.html'.length)
@@ -72,6 +79,14 @@ export function createHandler(manifest) {
           : hasRoute(pathname + '/')
             ? pathname + '/'
             : null;
+      if (
+        (protocol === 'http:' && (hostname === 'ordinality.dev' || hostname === 'www.ordinality.dev')) ||
+        (protocol === 'https:' && hostname === 'www.ordinality.dev')
+      ) {
+        headers.set('Location', `https://ordinality.dev${withSearch(redirectTarget ?? pathname, search)}`);
+        headers.set('Cache-Control', 'public, max-age=3600');
+        return new Response(null, { status: 308, headers });
+      }
       if (redirectTarget) {
         headers.set('Location', withSearch(redirectTarget, search));
         headers.set('Cache-Control', 'public, max-age=3600');
