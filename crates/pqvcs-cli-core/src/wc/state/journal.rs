@@ -471,7 +471,10 @@ fn apply_frame_payload(
             state.written_ms = written_ms;
             Ok(())
         }
-        FRAME_KIND_RECORDS | FRAME_KIND_RECORDS_WITH_BASE | FRAME_KIND_RECORDS_WITH_BASE_STATS => {
+        FRAME_KIND_RECORDS
+        | FRAME_KIND_RECORDS_WITH_BASE
+        | FRAME_KIND_RECORDS_WITH_BASE_STATS
+        | FRAME_KIND_RECORDS_WITH_BASE_STATS_UPPER => {
             let written_ms = r.u64()?;
             let upsert_count = r.count(MIN_JOURNAL_UPSERT_LEN)?;
             let mut upserts = Vec::new();
