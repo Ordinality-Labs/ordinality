@@ -8,6 +8,32 @@ use std::time::Duration;
 use crate::https_pool::is_stale_io_error;
 use crate::post_https_json;
 
+fn read_http_request<R: Read>(tls: &mut R) -> Vec<u8> {
+    let mut req_bytes = Vec::new();
+    let mut req_buf = [0u8; 1024];
+    loop {
+        let n = tls.read(&mut req_buf).unwrap();
+        assert!(n > 0);
+        req_bytes.extend_from_slice(&req_buf[..n]);
+        if let Some(pos) = req_bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = std::str::from_utf8(&req_bytes[..pos]).unwrap();
+            let cl = head
+                .lines()
+                .skip(1)
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.trim()
+                        .eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().unwrap())
+                })
+                .unwrap_or(0);
+            if req_bytes.len() >= pos + 4 + cl {
+                return req_bytes;
+            }
+        }
+    }
+}
+
 #[test]
 fn stale_io_error_predicate_recognizes_windows_connection_aborted() {
     use std::io::ErrorKind;
@@ -132,29 +158,7 @@ fn https_client_reuses_pooled_tls13_stream_handles_chunked_and_retries_stale_soc
             let conn = ServerConnection::new(Arc::clone(&server_cfg)).unwrap();
             let mut tls = StreamOwned::new(conn, stream);
             for idx in 0..2 {
-                let mut req_bytes = Vec::new();
-                let mut req_buf = [0u8; 1024];
-                loop {
-                    let n = tls.read(&mut req_buf).unwrap();
-                    assert!(n > 0);
-                    req_bytes.extend_from_slice(&req_buf[..n]);
-                    if let Some(pos) = req_bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-                        let head = std::str::from_utf8(&req_bytes[..pos]).unwrap();
-                        let cl = head
-                            .lines()
-                            .skip(1)
-                            .find_map(|l| {
-                                let (k, v) = l.split_once(':')?;
-                                k.trim()
-                                    .eq_ignore_ascii_case("content-length")
-                                    .then(|| v.trim().parse::<usize>().unwrap())
-                            })
-                            .unwrap_or(0);
-                        if req_bytes.len() >= pos + 4 + cl {
-                            break;
-                        }
-                    }
-                }
+                let req_bytes = read_http_request(&mut tls);
                 let req_str = std::str::from_utf8(&req_bytes).unwrap();
                 assert!(
                     req_str
@@ -186,8 +190,7 @@ fn https_client_reuses_pooled_tls13_stream_handles_chunked_and_retries_stale_soc
             accepted_bg.fetch_add(1, Ordering::SeqCst);
             let conn = ServerConnection::new(Arc::clone(&server_cfg)).unwrap();
             let mut tls = StreamOwned::new(conn, stream);
-            let mut req_buf = [0u8; 1024];
-            let _ = tls.read(&mut req_buf).unwrap();
+            let _ = read_http_request(&mut tls);
             let body = b"{\"step\":3}";
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -343,12 +346,12 @@ fn https_client_chunked_extensions_trailers_pipelined_bytes_and_size_cap() {
         // chunked with trailing pipelined bytes (must NOT be reused).
         {
             let (stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
             accepted_bg.fetch_add(1, Ordering::SeqCst);
             let conn = ServerConnection::new(Arc::clone(&server_cfg)).unwrap();
             let mut tls = StreamOwned::new(conn, stream);
-            let mut req_buf = [0u8; 1024];
 
-            let _ = tls.read(&mut req_buf).unwrap();
+            let _ = read_http_request(&mut tls);
             tls.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n3;ext=1\r\n{\"a")
                 .unwrap();
             tls.flush().unwrap();
@@ -356,27 +359,31 @@ fn https_client_chunked_extensions_trailers_pipelined_bytes_and_size_cap() {
                 .unwrap();
             tls.flush().unwrap();
 
-            let _ = tls.read(&mut req_buf).unwrap();
+            let _ = read_http_request(&mut tls);
             tls.write_all(
                 b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n2\r\n{}\r\n0\r\n\r\nEXTRA",
             )
             .unwrap();
             tls.flush().unwrap();
+            let mut eof_buf = [0u8; 16];
+            let _ = tls.read(&mut eof_buf);
         }
 
         // Connection 2: oversized chunked response exceeding max_bytes.
         {
             let (stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
             accepted_bg.fetch_add(1, Ordering::SeqCst);
             let conn = ServerConnection::new(Arc::clone(&server_cfg)).unwrap();
             let mut tls = StreamOwned::new(conn, stream);
-            let mut req_buf = [0u8; 1024];
-            let _ = tls.read(&mut req_buf).unwrap();
+            let _ = read_http_request(&mut tls);
             tls.write_all(
                 b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n0123456789abcdef\r\n0\r\n\r\n",
             )
             .unwrap();
             tls.flush().unwrap();
+            let mut eof_buf = [0u8; 16];
+            let _ = tls.read(&mut eof_buf);
         }
     });
 
