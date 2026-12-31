@@ -51,18 +51,6 @@ pub(crate) fn watch_agent_command(ord: &OrdHarness) -> Command {
     ])
 }
 
-pub(crate) fn remote_agent_prefix<'a>(tools_dir: &'a str, ord_bin: &'a str) -> Vec<&'a str> {
-    vec![
-        "agent",
-        "--allow-env=ORD_GH",
-        "--allow-env=ORD_GIT",
-        "--allow-write",
-        tools_dir,
-        "--",
-        ord_bin,
-    ]
-}
-
 pub(crate) fn remote_push_cmd(ord: &OrdHarness, remote_dir: &Path, ord_bin: &Path) -> Command {
     let mut cmd = ord.command([
         "agent",
@@ -74,31 +62,6 @@ pub(crate) fn remote_push_cmd(ord: &OrdHarness, remote_dir: &Path, ord_bin: &Pat
         "push",
     ]);
     cmd.env("ORD_NON_INTERACTIVE", "1");
-    cmd
-}
-
-pub(crate) fn remote_merge_cmd(
-    ord: &OrdHarness,
-    tools_dir: &Path,
-    gh: &Path,
-    ord_bin: &Path,
-) -> Command {
-    let mut cmd = ord.command([
-        "agent",
-        "--allow-env=ORD_GH",
-        "--allow-write",
-        tools_dir.to_str().unwrap(),
-        "--",
-        ord_bin.to_str().unwrap(),
-        "pr",
-        "merge",
-        "42",
-        "--forge",
-        "github",
-        "--repo",
-        "acme/widgets",
-    ]);
-    cmd.env("ORD_GH", gh).env("ORD_NON_INTERACTIVE", "1");
     cmd
 }
 
