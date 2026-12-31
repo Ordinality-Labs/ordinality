@@ -36,7 +36,7 @@ fn main() {
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map_or_else(|| "unknown".to_string(), |s| s.trim().to_string());
-    println!("cargo:rustc-env=PQVCS_RUSTC_VERSION={rustc_version}");
+    println!("cargo::rustc-env=PQVCS_RUSTC_VERSION={rustc_version}");
 
     let lock_path = std::env::var_os("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)
@@ -49,8 +49,8 @@ fn main() {
         ("PQVCS_AWS_LC_RS_VERSION", "aws-lc-rs"),
         ("PQVCS_AWS_LC_SYS_VERSION", "aws-lc-sys"),
     ] {
-        println!("cargo:rustc-env={var}={}", locked_version(&lock, name));
+        println!("cargo::rustc-env={var}={}", locked_version(&lock, name));
     }
-    println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=../../Cargo.lock");
+    println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rerun-if-changed=../../Cargo.lock");
 }
