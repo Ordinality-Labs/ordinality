@@ -451,7 +451,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertEqual(len(invocations), 2, invocations)
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
         self.assertIn("--zstd-level", invocations[0])
-        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "6")
+        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
         self.assertIn("--lib", invocations[0])
         self.assertIn("--tests", invocations[0])
         self.assertIn("ord", invocations[0])

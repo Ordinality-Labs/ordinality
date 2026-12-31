@@ -217,7 +217,7 @@ class CheckPs1ActiveUnitsTest(
         self.assertEqual(len(invocations), 3, invocations)
         self.assertEqual(invocations[0][:1], ["metadata"])
         self.assertEqual(invocations[1][:3], ["test", "--no-run", "--message-format=json"])
-        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "6")
+        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "1")
         self.assertIn("--lib", invocations[1])
         self.assertIn("--tests", invocations[1])
         self.assertIn("ord", invocations[1])
@@ -291,7 +291,7 @@ class CheckPs1ActiveUnitsTest(
         self.assertEqual(invocations[0][:1], ["metadata"])
         self.assertEqual(invocations[1][:3], ["test", "--no-run", "--message-format=json"])
         self.assertIn("--zstd-level", invocations[1])
-        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "6")
+        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "1")
         self.assertEqual(invocations[2], ["build", "--locked", "--message-format=json", "-p", "pqvcs-e5-test-adapter"])
         self.assertEqual(len([c for c in invocations if c[:1] == ["test"]]), 1, invocations)
 
@@ -360,7 +360,7 @@ class CheckPs1ActiveUnitsTest(
         self.assertEqual(invocations[0][:1], ["metadata"])
         self.assertEqual(invocations[1][:3], ["test", "--no-run", "--message-format=json"])
         self.assertIn("--zstd-level", invocations[1])
-        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "6")
+        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "1")
         self.assertIn("fault-injection", invocations[1])
         self.assertEqual(len([c for c in invocations if c[:1] == ["test"]]), 1, invocations)
 
@@ -393,7 +393,7 @@ class CheckPs1ActiveUnitsTest(
         self.assertEqual(len(invocations), 2, invocations)
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
         self.assertIn("--zstd-level", invocations[0])
-        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "6")
+        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
         self.assertEqual(invocations[1], ["build", "--locked", "-p", "pqvcs-e5-test-adapter"])
         self.assertTrue(all("--message-format=json" not in cmd for cmd in invocations), invocations)
 
