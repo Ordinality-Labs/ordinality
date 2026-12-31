@@ -16,10 +16,10 @@ import zipfile
 from pathlib import Path
 
 try:
-    from scripts.automation import release_workflow_test_support as wf_support
+    from scripts.automation import release_workflow_test_support as wf_support, workflow_npm_pins_support as npm_pins
     from scripts.automation.harness_helpers import serve_directory
 except ModuleNotFoundError:
-    import release_workflow_test_support as wf_support
+    import release_workflow_test_support as wf_support, workflow_npm_pins_support as npm_pins
     from harness_helpers import serve_directory
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -814,10 +814,8 @@ exit 1
             out = tmp_path / "ordinality.rb"
 
             brew_targets = (
-                "x86_64-apple-darwin",
-                "aarch64-apple-darwin",
-                "x86_64-unknown-linux-gnu",
-                "aarch64-unknown-linux-gnu",
+                "x86_64-apple-darwin", "aarch64-apple-darwin",
+                "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
             )
             brew_tools = ("ord", "pqvcs-sign", "ord-tui", "ord-mcp")
             sums.write_text(
@@ -882,6 +880,8 @@ exit 1
         wf_support.assert_release_workflow_publish_isolation(self, release_text)
         wf_support.assert_workflows_have_no_step_local_env_in_if(self, workflows_dir)
         wf_support.assert_release_contract_guards_catch_regressions(self, release_text, preview_text)
+        npm_pins.assert_workflows_forbid_unpinned_npm_installs(self, workflows_dir)
+        npm_pins.assert_vscode_publish_uses_locked_ovsx(self, release_text, "publish_vscode", prerelease=False)
         self.assertNotIn("outputs.digest != ''", release_text)
         targets = (
             "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin",

@@ -828,6 +828,7 @@
     "@types/node": "^22.0.0",
     "@types/vscode": "^1.85.0",
     "@vscode/vsce": "^4.1.1",
+    "ovsx": "0.10.10",
     "typescript": "^5.7.0"
   }
 }
