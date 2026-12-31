@@ -182,7 +182,7 @@ extension) are validated by required Linux CI lanes (`linux_ord_tui` and
 for their integration tests:
 
 ```console
-# Build the local ord binary once (shared by ord-tui and editors/vscode tests)
+# Build the local ord binary once (shared by ord-tui, ord-mcp, and editors/vscode tests)
 cargo build --locked -p pqvcs-cli --bin ord
 
 # ord-tui standalone workspace
@@ -194,6 +194,20 @@ cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
 # VS Code extension (install Node.js/npm dependencies once with `npm ci`)
 (cd editors/vscode && npm ci && npm test && npm run package)
 python3 -m zipfile -t editors/vscode/ordinality-vscode-*.vsix
+```
+
+### Standalone `ord-mcp` checks
+
+`sidecars/ord-mcp` (standalone Cargo workspace for the MCP stdio server) is
+validated by the required Linux CI lane `linux_ord_mcp` and requires a locally
+built `target/debug/ord` binary for its integration tests (tracked Git hooks in
+`.githooks/` do not run `sidecars/ord-mcp` checks automatically):
+
+```console
+cargo build --locked -p pqvcs-cli --bin ord
+cargo fmt --manifest-path sidecars/ord-mcp/Cargo.toml -- --check
+cargo clippy --locked --manifest-path sidecars/ord-mcp/Cargo.toml --all-targets -- -D warnings
+cargo nextest run --locked --manifest-path sidecars/ord-mcp/Cargo.toml
 ```
 
 ### Tracked Git hooks
