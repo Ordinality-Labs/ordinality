@@ -6,6 +6,7 @@ use pqvcs_cli_core::ops::test_support::TestDir;
 use pqvcs_cli_core::wc::{GitWcRules, MAX_EXCLUDE_FILE_BYTES};
 
 use crate::wc::overlay::ScanOverlayStore;
+use crate::wc::scan::input::{ExplicitView, ScanTimestamp};
 use crate::wc::scan::{
     scan_revision_with_store_and_rules_configured, verify_wc_matches_state, RevisionScan, Warning,
 };
@@ -19,12 +20,12 @@ fn run_scan(f: &Fixture, workers: usize) -> RevisionScan {
     scan_revision_with_store_and_rules_configured(
         &f.repo,
         &f.idx,
-        None,
+        ExplicitView::LoadCurrent,
         &[],
         &[],
         &[],
         &overlay,
-        Some(FIXED_CHANGE_TIME),
+        ScanTimestamp::Explicit(FIXED_CHANGE_TIME),
         GitWcRules::default(),
         None,
         true,
