@@ -274,6 +274,7 @@
   letter-spacing: -0.02em;
   line-height: var(--target-size-min);
   overflow-x: auto;
+  scrollbar-width: thin;
 }
 
 .diff-code:focus-visible {
