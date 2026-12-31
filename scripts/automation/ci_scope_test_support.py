@@ -1,6 +1,7 @@
 import ast
 import atexit
 import json
+import multiprocessing.util
 import os
 import re
 import secrets
@@ -205,6 +206,7 @@ class _SharedCiScopeFixtures:
         self._workspace_graph: Any = None
         self._root_cargo_bytes: bytes | None = None
         self._reset_process_local()
+        multiprocessing.util.Finalize(None, self.cleanup, exitpriority=10)
 
     def _reset_process_local(self) -> None:
         self._tmp: tempfile.TemporaryDirectory[str] | None = None
@@ -232,8 +234,11 @@ class _SharedCiScopeFixtures:
         pid = os.getpid()
         if pid != self._owner_pid:
             # Forked child process: never reuse or clean up parent's temp dir or pipes.
+            if self._tmp is not None:
+                self._tmp._finalizer.detach()
             self._owner_pid = pid
             self._reset_process_local()
+            multiprocessing.util.Finalize(None, self.cleanup, exitpriority=10)
 
     def _ensure_tmp_dir(self) -> Path:
         self._ensure_pid()
@@ -445,11 +450,7 @@ class _SharedCiScopeFixtures:
 
     def get_workspace_docs_template_repo(self) -> tuple[Path, str, str]:
         self._ensure_pid()
-        if (
-            self._workspace_docs_template_repo is None
-            or self._workspace_docs_failed_sha is None
-            or self._workspace_docs_head_sha is None
-        ):
+        if self._workspace_docs_template_repo is None or self._workspace_docs_failed_sha is None or self._workspace_docs_head_sha is None:
             ws_repo, _ = self.get_workspace_template_repo()
             docs_repo = self._ensure_tmp_dir() / "workspace_docs_repo"
             shutil.copytree(ws_repo, docs_repo, ignore=shutil.ignore_patterns("*.lock"))
@@ -465,11 +466,7 @@ class _SharedCiScopeFixtures:
             self._workspace_docs_template_repo = docs_repo
             self._workspace_docs_failed_sha = failed_sha
             self._workspace_docs_head_sha = head_sha
-        return (
-            self._workspace_docs_template_repo,
-            self._workspace_docs_failed_sha,
-            self._workspace_docs_head_sha,
-        )
+        return self._workspace_docs_template_repo, self._workspace_docs_failed_sha, self._workspace_docs_head_sha
 
     @staticmethod
     def _close_worker(worker: subprocess.Popen[bytes] | None) -> None:
