@@ -365,3 +365,142 @@ fn diff_tool_and_tool_cmd_preferences_launch_tool_and_respect_bypass_flags() {
     let recorded = fs::read_to_string(&marker).unwrap();
     assert!(recorded.contains('|'), "{recorded}");
 }
+
+#[test]
+fn diff_lazy_preferences_validation_json_context_and_revset_aliases() {
+    let ord = OrdHarness::shared("prefs-diff-lazy");
+    let config_home = TestDir::new("prefs-diff-lazy-home");
+    let config_home_str = config_home.path().to_str().unwrap();
+
+    let run_cfg = |args: &[&str]| {
+        ord.run_in_process_with_env(
+            &ord.work(),
+            args,
+            &[
+                ("ORD_CONFIG_HOME", Some(OsStr::new(config_home_str))),
+                ("NO_COLOR", Some(OsStr::new("1"))),
+                ("ORD_PAGER", None),
+                ("PAGER", None),
+                ("ORD_DIFFTOOL", None),
+            ],
+        )
+    };
+
+    assert_eq!(run_cfg(&["init", "--no-git"]).status.code(), Some(0));
+    let initial: String = (1..=15).map(|i| format!("line-{i:02}\n")).collect();
+    fs::write(ord.work().join("big.txt"), &initial).unwrap();
+    assert_eq!(run_cfg(&["save", "-m", "base"]).status.code(), Some(0));
+    let edited = initial.replace("line-08\n", "line-08-edited\n");
+    fs::write(ord.work().join("big.txt"), &edited).unwrap();
+
+    // 1. `--width` and `--overflow` fail without `--side-by-side` or `diff.layout=side-by-side`.
+    for bad_args in [
+        &["diff", "--width", "100"][..],
+        &["diff", "--overflow", "truncate"][..],
+        &["diff", "--json", "--width", "100"][..],
+        &["diff", "--json", "--overflow", "truncate"][..],
+    ] {
+        let out = run_cfg(bad_args);
+        assert_ne!(
+            out.status.code(),
+            Some(0),
+            "expected {bad_args:?} to fail without side-by-side layout"
+        );
+    }
+
+    // Setting `diff.layout = side-by-side` allows `--width` and `--overflow` without `--side-by-side`.
+    assert_eq!(
+        run_cfg(&["config", "set", "--local", "diff.layout", "side-by-side"])
+            .status
+            .code(),
+        Some(0)
+    );
+    for ok_args in [
+        &["diff", "--width", "100"][..],
+        &["diff", "--overflow", "truncate"][..],
+        &["diff", "--json", "--width", "100"][..],
+        &["diff", "--json", "--overflow", "truncate"][..],
+    ] {
+        let out = run_cfg(ok_args);
+        assert_eq!(out.status.code(), Some(0), "{ok_args:?}: {}", stderr(&out));
+    }
+    assert_eq!(
+        run_cfg(&["config", "unset", "--local", "diff.layout"])
+            .status
+            .code(),
+        Some(0)
+    );
+
+    // 2. `diff.context = 5` still controls JSON hunk context lines when `-U` is omitted,
+    //    and explicit `-U 1` overrides it.
+    assert_eq!(
+        run_cfg(&["config", "set", "--local", "diff.context", "5"])
+            .status
+            .code(),
+        Some(0)
+    );
+    let json_pref = run_cfg(&["diff", "--json"]);
+    assert_eq!(json_pref.status.code(), Some(0), "{}", stderr(&json_pref));
+    let json_pref_out = stdout(&json_pref);
+    assert!(
+        json_pref_out.contains(" line-03\\n") && json_pref_out.contains(" line-13\\n"),
+        "expected diff.context=5 in `ord diff --json`:\n{json_pref_out}"
+    );
+    let json_u1 = run_cfg(&["diff", "--json", "-U", "1"]);
+    assert_eq!(json_u1.status.code(), Some(0), "{}", stderr(&json_u1));
+    let json_u1_out = stdout(&json_u1);
+    assert!(
+        json_u1_out.contains(" line-07\\n") && !json_u1_out.contains(" line-03\\n"),
+        "expected `-U 1` to override diff.context in `ord diff --json`:\n{json_u1_out}"
+    );
+
+    // 3. Revset aliases in preferences still resolve under `--json` with `-r`, `--from`, `--to`.
+    assert_eq!(
+        run_cfg(&["config", "set", "--local", "revset-alias.cur", "@"])
+            .status
+            .code(),
+        Some(0)
+    );
+    let json_alias = run_cfg(&["diff", "--stat", "--json", "-r", "cur"]);
+    assert_eq!(json_alias.status.code(), Some(0), "{}", stderr(&json_alias));
+    assert!(
+        stdout(&json_alias).contains("\"path\":\"big.txt\""),
+        "{}",
+        stdout(&json_alias)
+    );
+
+    // 4. Write an invalid local preferences file: JSON fast paths that need no
+    //    preference keys must succeed without reading it, whereas paths that
+    //    consult `diff.context`, `diff.layout`, or revset aliases must load it
+    //    and report the error.
+    let local_prefs_path = ord.work().join(".ord").join("preferences");
+    fs::write(&local_prefs_path, "not a valid preference line\n").unwrap();
+
+    for skip_args in [
+        &["diff", "--stat", "--json"][..],
+        &["diff", "--name-only", "--json"][..],
+        &["diff", "--name-status", "--json"][..],
+        &["diff", "--json", "-U", "3"][..],
+    ] {
+        let out = run_cfg(skip_args);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{skip_args:?} should skip preference loading, got stderr: {}",
+            stderr(&out)
+        );
+    }
+
+    for load_args in [
+        &["diff", "--json"][..],
+        &["diff", "--stat", "--json", "-r", "@"][..],
+        &["diff", "--json", "--width", "100"][..],
+    ] {
+        let out = run_cfg(load_args);
+        assert_ne!(
+            out.status.code(),
+            Some(0),
+            "{load_args:?} must load preferences and fail on corrupt preferences file"
+        );
+    }
+}
