@@ -56,7 +56,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord doctor` | Check local environment, repository health, stranded local work, interrupted operations, and stale locks (read-only by default; supports `--strict`, `--fix`, `-n`/`--dry-run`, and `--yes`). |
 | `ord config` | Inspect or update repository configuration and preferences (`list`, `get`, `set`, `unset`, `path`). |
 | `ord version` | Identify this Ordinality binary (supports `--json`). |
-| `ord completions` | Generate static or dynamic shell completion scripts (`bash`, `zsh`, `fish`, `powershell`) and Unix man pages (`--man-dir`) for `ord` or `ordinality`. |
+| `ord completions` | Generate static or dynamic shell completion scripts (`bash`, `zsh`, `fish`, `powershell`) for `ord` or `ordinality`. |
 | `ord bugreport` | Generate a sanitized diagnostic bundle for bug reports (read-only). |
 
 ### History editing and conflict resolution
