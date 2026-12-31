@@ -4,79 +4,22 @@
 //! concurrent ProofAndWaves execution with incremental rendering,
 //! and superseded in-flight child cancellation.
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::{backend::TestBackend, Terminal};
+use crossterm::event::KeyCode;
 
+use common::input::{ctrl, key};
+#[cfg(unix)]
+use common::process::{is_process_alive, wait_for_pid_file, write_executable};
+use common::render::render_to_string;
 use ord_tui::app::{App, Tab, TabLoadState, SELECTION_DEBOUNCE};
 use ord_tui::client::OrdClient;
 use ord_tui::model::{ProofIds, ProofShowData, RehearsePlanData, RehearseTotals, VerifyData};
-use ord_tui::ui;
 use ord_tui::worker::{WorkerPayload, WorkerResponse};
-
-fn key(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
-}
-
-fn ctrl(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
-}
-
-fn render_to_string(app: &App) -> String {
-    let backend = TestBackend::new(120, 32);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    terminal
-        .draw(|frame| ui::draw(frame, app))
-        .expect("draw frame");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
-
-#[cfg(unix)]
-fn write_executable(path: &std::path::Path, content: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::write(path, content).expect("write stub script");
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod stub script");
-}
-
-#[cfg(unix)]
-fn wait_for_pid_file(path: &std::path::Path, timeout: Duration) -> u32 {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Ok(raw) = fs::read_to_string(path)
-            && let Ok(pid) = raw.trim().parse::<u32>()
-        {
-            return pid;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for pid file {}",
-            path.display()
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-#[cfg(unix)]
-fn is_process_alive(pid: u32) -> bool {
-    std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
 
 #[cfg(unix)]
 #[test]
