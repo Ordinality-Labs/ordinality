@@ -585,3 +585,81 @@ fn batch_sign_32_composite_artifacts_in_shared_out_dir() {
     }
     assert!(temporaries(&out_dir).is_empty());
 }
+
+#[test]
+fn single_file_force_overwrites_and_without_force_refuses_existing() {
+    let tool = Tool::new("sign-single-force");
+    let (id, key) = new_key(Profile::Default);
+    let f = write(&tool, "app.bin", b"payload-v1");
+    let sig = tool.dir().join("app.bin.pqsig");
+
+    let first = sign(&tool, &key, &["app.bin"]);
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    verify(&sig, &f, id, b"app.bin", None);
+    assert!(temporaries(tool.dir()).is_empty());
+
+    // Without --force, existing signature is refused and preserved.
+    let existing_bytes = std::fs::read(&sig).unwrap();
+    let refused = sign(&tool, &key, &["app.bin"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(stderr(&refused).contains("app.bin.pqsig already exists"));
+    assert_eq!(std::fs::read(&sig).unwrap(), existing_bytes);
+
+    // With --force, existing signature is atomically replaced with no leftover tmp.
+    std::fs::write(&f, b"payload-v2").unwrap();
+    let forced = sign(&tool, &key, &["--force", "app.bin"]);
+    assert_eq!(forced.status.code(), Some(0), "{}", stderr(&forced));
+    verify(&sig, &f, id, b"app.bin", None);
+    assert!(temporaries(tool.dir()).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_pointing_to_output_path_is_refused_as_collision() {
+    use std::os::unix::fs::symlink;
+
+    let tool = Tool::new("sign-symlink-collision");
+    let (_, key) = new_key(Profile::Strict);
+
+    // 1. Single-file symlink `self.bin -> self.bin.pqsig` without --out-dir.
+    write(&tool, "self.bin.pqsig", b"original-target");
+    symlink(
+        tool.dir().join("self.bin.pqsig"),
+        tool.dir().join("self.bin"),
+    )
+    .unwrap();
+    let out = sign(&tool, &key, &["--force", "self.bin"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("two inputs would write the same signature file"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(
+        std::fs::read(tool.dir().join("self.bin.pqsig")).unwrap(),
+        b"original-target"
+    );
+
+    // 2. Batch symlink whose target is another input's output path.
+    write(&tool, "a.bin", b"a-bytes");
+    write(&tool, "a.bin.pqsig", b"keep-me");
+    symlink(tool.dir().join("a.bin.pqsig"), tool.dir().join("b.bin")).unwrap();
+    let out = sign(&tool, &key, &["--force", "a.bin", "b.bin"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(
+        std::fs::read(tool.dir().join("a.bin.pqsig")).unwrap(),
+        b"keep-me"
+    );
+
+    // 3. Symlink input pointing into --out-dir output path.
+    let out_dir = tool.dir().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    write(&tool, "out/c.bin.pqsig", b"out-target");
+    symlink(out_dir.join("c.bin.pqsig"), tool.dir().join("c.bin")).unwrap();
+    let out = sign(&tool, &key, &["--force", "--out-dir", "out", "c.bin"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(
+        std::fs::read(out_dir.join("c.bin.pqsig")).unwrap(),
+        b"out-target"
+    );
+}
