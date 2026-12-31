@@ -45,7 +45,7 @@ use crate::error::KeyStoreError;
 
 mod advapi32;
 
-use self::advapi32::{advapi32, Advapi32Api};
+use self::advapi32::{advapi32_read, advapi32_write, Advapi32WriteApi};
 
 const SECURITY_DESCRIPTOR_REVISION_1: u32 = 1;
 // Standard Win32 ACE_HEADER.AceType values (from `winnt.h`).
@@ -61,7 +61,7 @@ struct OwnedHandle(HANDLE);
 
 impl OwnedHandle {
     fn open_current_process_token(access: u32) -> io::Result<Self> {
-        let api = advapi32()?;
+        let api = advapi32_read()?;
         let mut handle: HANDLE = ptr::null_mut();
         // SAFETY: `GetCurrentProcess` returns a pseudo-handle valid for the
         // calling process (which must not be closed). `handle` is a valid
@@ -156,7 +156,7 @@ impl Sid {
     }
 
     fn copy_from_raw(source: PSID) -> io::Result<Self> {
-        let api = advapi32()?;
+        let api = advapi32_read()?;
         if source.is_null() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -190,7 +190,7 @@ impl PartialEq for Sid {
         if self.len != other.len {
             return false;
         }
-        let Ok(api) = advapi32() else {
+        let Ok(api) = advapi32_read() else {
             return false;
         };
         // SAFETY: Both `self` and `other` hold valid, initialized, 4-byte
@@ -202,15 +202,16 @@ impl PartialEq for Sid {
 impl Eq for Sid {}
 
 /// Extracts the SID `GetTokenInformation` wrote at the start of `buf` for
-/// `class`, whose record layout is described by `read_sid`.
+/// `class` using the open process token `token`, whose record layout is
+/// described by `read_sid`.
 fn token_information_sid(
+    token: &OwnedHandle,
     class: TOKEN_INFORMATION_CLASS,
     record_size: usize,
     record_name: &str,
     read_sid: fn(&[u64]) -> PSID,
 ) -> io::Result<Sid> {
-    let api = advapi32()?;
-    let token = OwnedHandle::open_current_process_token(TOKEN_QUERY)?;
+    let api = advapi32_read()?;
     let mut stack_buf = [0u64; 16];
     let stack_bytes = u32::try_from(size_of_val(&stack_buf))
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "token buffer length overflow"))?;
@@ -292,63 +293,71 @@ fn sid_from_token_buf(
     Sid::copy_from_raw(read_sid(buf))
 }
 
-static CURRENT_PROCESS_SID: OnceLock<Sid> = OnceLock::new();
-static CURRENT_PROCESS_SID_INIT: Mutex<()> = Mutex::new(());
-static CURRENT_TOKEN_OWNER_SID: OnceLock<Sid> = OnceLock::new();
-static CURRENT_TOKEN_OWNER_SID_INIT: Mutex<()> = Mutex::new(());
+/// Process owner SIDs queried once from the current process token.
+///
+/// `user` is `TokenUser`. `token_owner` is `TokenOwner` when it differs from
+/// `user` (for example `BUILTIN\Administrators` on an elevated administrator
+/// token), and `None` when both SIDs are equal.
+#[derive(Debug)]
+struct ProcessOwnerSids {
+    user: Sid,
+    token_owner: Option<Sid>,
+}
+
+impl ProcessOwnerSids {
+    fn from_pair(user: Sid, token_owner: Sid) -> Self {
+        let token_owner = (token_owner != user).then_some(token_owner);
+        Self { user, token_owner }
+    }
+}
+
+static CURRENT_PROCESS_OWNERS: OnceLock<ProcessOwnerSids> = OnceLock::new();
+static CURRENT_PROCESS_OWNERS_INIT: Mutex<()> = Mutex::new(());
+
+fn current_process_owners() -> io::Result<&'static ProcessOwnerSids> {
+    if let Some(owners) = CURRENT_PROCESS_OWNERS.get() {
+        return Ok(owners);
+    }
+    let _guard = CURRENT_PROCESS_OWNERS_INIT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(owners) = CURRENT_PROCESS_OWNERS.get() {
+        return Ok(owners);
+    }
+    let owners = query_current_process_owners()?;
+    Ok(CURRENT_PROCESS_OWNERS.get_or_init(|| owners))
+}
 
 /// The SID of the user this process runs as (`TokenUser`).
 fn current_process_sid() -> io::Result<&'static Sid> {
-    if let Some(sid) = CURRENT_PROCESS_SID.get() {
-        return Ok(sid);
-    }
-    let _guard = CURRENT_PROCESS_SID_INIT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(sid) = CURRENT_PROCESS_SID.get() {
-        return Ok(sid);
-    }
-    let sid = query_current_process_sid()?;
-    Ok(CURRENT_PROCESS_SID.get_or_init(|| sid))
+    Ok(&current_process_owners()?.user)
 }
 
-/// The SID Windows assigns as the owner of an object this process creates
-/// (`TokenOwner`).
-///
-/// For an ordinary user token this equals [`current_process_sid`]. For a token
-/// whose owner defaults to a group, such as an elevated administrator token
-/// (whose default owner is `BUILTIN\Administrators`), Windows ignores the owner
-/// in a creation-time security descriptor and stores the token default owner
-/// instead, so both SIDs name the process's own identity and both must be
-/// accepted when verifying ownership of an existing file.
-fn current_token_owner_sid() -> io::Result<&'static Sid> {
-    if let Some(sid) = CURRENT_TOKEN_OWNER_SID.get() {
-        return Ok(sid);
-    }
-    let _guard = CURRENT_TOKEN_OWNER_SID_INIT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(sid) = CURRENT_TOKEN_OWNER_SID.get() {
-        return Ok(sid);
-    }
-    let sid = query_current_token_owner_sid()?;
-    Ok(CURRENT_TOKEN_OWNER_SID.get_or_init(|| sid))
-}
-
-fn query_current_process_sid() -> io::Result<Sid> {
-    token_information_sid(TokenUser, size_of::<TOKEN_USER>(), "TOKEN_USER", |buf| {
-        // SAFETY: `GetTokenInformation` succeeded with `TokenUser`, initializing
-        // a `TOKEN_USER` at the start of `buf` (8-byte aligned).
-        unsafe { (&*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid }
-    })
-}
-
-fn query_current_token_owner_sid() -> io::Result<Sid> {
-    token_information_sid(TokenOwner, size_of::<TOKEN_OWNER>(), "TOKEN_OWNER", |buf| {
-        // SAFETY: `GetTokenInformation` succeeded with `TokenOwner`,
-        // initializing a `TOKEN_OWNER` at the start of `buf` (8-byte aligned).
-        unsafe { (&*buf.as_ptr().cast::<TOKEN_OWNER>()).Owner }
-    })
+fn query_current_process_owners() -> io::Result<ProcessOwnerSids> {
+    let token = OwnedHandle::open_current_process_token(TOKEN_QUERY)?;
+    let user = token_information_sid(
+        &token,
+        TokenUser,
+        size_of::<TOKEN_USER>(),
+        "TOKEN_USER",
+        |buf| {
+            // SAFETY: `GetTokenInformation` succeeded with `TokenUser`, initializing
+            // a `TOKEN_USER` at the start of `buf` (8-byte aligned).
+            unsafe { (&*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+        },
+    )?;
+    let token_owner = token_information_sid(
+        &token,
+        TokenOwner,
+        size_of::<TOKEN_OWNER>(),
+        "TOKEN_OWNER",
+        |buf| {
+            // SAFETY: `GetTokenInformation` succeeded with `TokenOwner`,
+            // initializing a `TOKEN_OWNER` at the start of `buf` (8-byte aligned).
+            unsafe { (&*buf.as_ptr().cast::<TOKEN_OWNER>()).Owner }
+        },
+    )?;
+    Ok(ProcessOwnerSids::from_pair(user, token_owner))
 }
 
 fn encode_wide_nul(path: &Path) -> io::Result<Vec<u16>> {
@@ -378,7 +387,7 @@ const _: () = assert!(
 
 /// Builds a 1-ACE DACL granting `FILE_ALL_ACCESS` solely to `user_sid`.
 fn build_single_user_dacl(
-    api: &Advapi32Api,
+    api: &Advapi32WriteApi,
     user_sid: &Sid,
 ) -> io::Result<[u32; SINGLE_ACE_ACL_WORDS]> {
     let mut acl_words = [0u32; SINGLE_ACE_ACL_WORDS];
@@ -411,7 +420,7 @@ fn build_single_user_dacl(
 /// user SID, and grants access exclusively to the current user SID before any
 /// key bytes are written.
 pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
-    let api = advapi32()?;
+    let api = advapi32_write()?;
     let user_sid = current_process_sid()?;
     let wide = encode_wide_nul(path)?;
     let dacl_words = build_single_user_dacl(api, user_sid)?;
@@ -497,34 +506,48 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+fn check_private_with_current_owners<F>(path: &Path, check: F) -> Result<(), KeyStoreError>
+where
+    F: FnOnce(&[&Sid]) -> Result<(), KeyStoreError>,
+{
+    let owners = current_process_owners().map_err(|source| KeyStoreError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    match &owners.token_owner {
+        Some(token_owner) => check(&[&owners.user, token_owner]),
+        None => check(&[&owners.user]),
+    }
+}
+
 /// Verifies that the file at `path` is owned by the current process identity
 /// and that no ACE written on the file itself grants access to any other
 /// principal.
 ///
 /// Both SIDs the process's own identity can appear under are accepted as the
-/// owner ([`current_process_sid`] and the token default owner,
-/// [`current_token_owner_sid`]), because Windows stores the latter when it
-/// creates an object for a token whose owner defaults to a group.
+/// owner (`TokenUser` and, when distinct, `TokenOwner`), because Windows stores
+/// the latter when it creates an object for a token whose owner defaults to a
+/// group.
 pub(crate) fn check_private_file(path: &Path) -> Result<(), KeyStoreError> {
-    let user_sid = current_process_sid().map_err(|source| KeyStoreError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let token_owner_sid = current_token_owner_sid().map_err(|source| KeyStoreError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    check_private_file_for_owners(path, &[user_sid, token_owner_sid])
+    check_private_with_current_owners(path, |owners| check_private_file_for_owners(path, owners))
+}
+
+/// Verifies that the already-open file handle `file` (at `path`) is owned by
+/// the current process identity and that no ACE written on the file itself
+/// grants access to any other principal.
+///
+/// Callers must ensure `file` was opened with at least `READ_CONTROL` access
+/// (which `GENERIC_READ` / `OpenOptions::read(true)` includes).
+pub(crate) fn check_private_handle(path: &Path, file: &File) -> Result<(), KeyStoreError> {
+    check_private_with_current_owners(path, |owners| {
+        check_private_handle_for_owners(path, file, owners)
+    })
 }
 
 /// [`check_private_file`] with the accepted owner SIDs passed explicitly so
 /// tests can verify owner mismatch rejection without changing process
 /// credentials.
 fn check_private_file_for_owners(path: &Path, owners: &[&Sid]) -> Result<(), KeyStoreError> {
-    let api = advapi32().map_err(|source| KeyStoreError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
     let file = OpenOptions::new()
         .access_mode(READ_CONTROL)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
@@ -534,6 +557,19 @@ fn check_private_file_for_owners(path: &Path, owners: &[&Sid]) -> Result<(), Key
             path: path.to_path_buf(),
             source,
         })?;
+    check_private_handle_for_owners(path, &file, owners)
+}
+
+/// [`check_private_handle`] with the accepted owner SIDs passed explicitly.
+fn check_private_handle_for_owners(
+    path: &Path,
+    file: &File,
+    owners: &[&Sid],
+) -> Result<(), KeyStoreError> {
+    let api = advapi32_read().map_err(|source| KeyStoreError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
 
     let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
     // SAFETY: `file.as_raw_handle()` is a valid open handle with `READ_CONTROL`.
@@ -667,6 +703,15 @@ fn check_private_file_for_owners(path: &Path, owners: &[&Sid]) -> Result<(), Key
                         path: path.to_path_buf(),
                     });
                 }
+                // An ACE copied in by inheritance expresses the containing
+                // directory's policy, which this file's own ACL does not
+                // control: `%LOCALAPPDATA%` and `%TEMP%` carry `SYSTEM` and
+                // `Administrators` ACEs that any file created there inherits.
+                // Only an ACE written on the file itself can widen this file's
+                // access beyond what the user profile already grants.
+                if header.AceFlags & INHERITED_ACE != 0 {
+                    continue;
+                }
                 // SAFETY: `header.AceType == ACCESS_ALLOWED_ACE_TYPE` and
                 // `header.AceSize >= size_of::<ACCESS_ALLOWED_ACE>()`.
                 let ace = unsafe { &*ace_ptr.cast::<ACCESS_ALLOWED_ACE>() };
@@ -678,16 +723,6 @@ fn check_private_file_for_owners(path: &Path, owners: &[&Sid]) -> Result<(), Key
                             source,
                         })?;
                     if !owners.iter().any(|expected| ace_sid == **expected) {
-                        // An ACE copied in by inheritance expresses the
-                        // containing directory's policy, which this file's
-                        // own ACL does not control: `%LOCALAPPDATA%` and
-                        // `%TEMP%` carry `SYSTEM` and `Administrators` ACEs
-                        // that any file created there inherits. Only an ACE
-                        // written on the file itself can widen this file's
-                        // access beyond what the user profile already grants.
-                        if header.AceFlags & INHERITED_ACE != 0 {
-                            continue;
-                        }
                         return Err(KeyStoreError::Permissions {
                             path: path.to_path_buf(),
                         });

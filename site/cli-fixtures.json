@@ -278,9 +278,9 @@
       "command": "proof protect",
       "ok": true,
       "data": {
-        "output_path": "change.v2.ocp",
-        "bytes_written": 4820,
-        "evaluation_time": 1735603200000,
+        "output_path": "protected.ocp",
+        "bytes_written": 4096,
+        "evaluation_time": 1735689600000,
         "strict_witness": true
       }
     }
