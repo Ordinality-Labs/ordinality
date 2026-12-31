@@ -92,13 +92,13 @@ pub(crate) fn render_oplog(frame: &mut Frame<'_>, app: &App, area: Rect) {
     };
     render_detail_paragraph(
         frame,
+        app,
+        PaneFocus::Right,
         panes[1],
         detail_title,
         detail_lines,
         app.oplog_scroll,
-        app.focused_pane == PaneFocus::Right,
         Some(app.pane_search(Tab::Oplog)),
-        theme,
     );
 }
 

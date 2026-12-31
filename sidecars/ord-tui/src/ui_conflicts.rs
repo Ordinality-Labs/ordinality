@@ -139,13 +139,13 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
     };
     render_detail_paragraph(
         frame,
+        app,
+        PaneFocus::Right,
         panes[1],
         preview_title,
         preview_lines,
         app.conflict_scroll,
-        app.focused_pane == PaneFocus::Right,
         Some(app.pane_search(Tab::Conflicts)),
-        theme,
     );
 }
 

@@ -213,10 +213,13 @@ pub(crate) fn pane_block<'a>(
         .title(title)
 }
 
-pub(crate) fn clamp_scroll_offset(scroll: u16, content_len: usize, area: Rect) -> u16 {
+pub(crate) fn pane_max_scroll(content_len: usize, area: Rect) -> u16 {
     let viewport = usize::from(area.height.saturating_sub(2).max(1));
-    let max_scroll = u16::try_from(content_len.saturating_sub(viewport)).unwrap_or(u16::MAX);
-    scroll.min(max_scroll)
+    u16::try_from(content_len.saturating_sub(viewport)).unwrap_or(u16::MAX)
+}
+
+pub(crate) fn clamp_scroll_offset(scroll: u16, content_len: usize, area: Rect) -> u16 {
+    scroll.min(pane_max_scroll(content_len, area))
 }
 
 pub(crate) fn render_vertical_scrollbar(
@@ -258,17 +261,22 @@ pub(crate) fn render_vertical_scrollbar(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_detail_paragraph<'a>(
     frame: &mut Frame<'_>,
+    app: &App,
+    pane: PaneFocus,
     area: Rect,
     title: impl Into<Line<'a>>,
     lines: Vec<Line<'a>>,
     scroll: u16,
-    focused: bool,
     search: Option<&PaneSearchState>,
-    theme: &Theme,
 ) {
+    let focused = app.focused_pane == pane;
+    let theme = &app.theme;
     let lines = highlight_lines_for_search(lines, search, theme);
     let title = append_search_title(title, search, theme);
-    let content_len = lines.len();
+    let inner_width = area.width.saturating_sub(2).max(1);
+    let content_len = wrapped_lines_rows(&lines, inner_width);
+    let max_scroll = pane_max_scroll(content_len, area);
+    app.set_cached_pane_max_scroll(pane, max_scroll);
     let clamped = clamp_scroll_offset(scroll, content_len, area);
     let widget = Paragraph::new(lines)
         .block(pane_block(title, focused, theme))

@@ -620,6 +620,7 @@ impl App {
                     self.watch_filter_selected = !self.watch_filter_selected;
                     self.watch_scroll = 0;
                     self.refresh_pane_search_on_content_change(Tab::Workspaces);
+                    self.clear_cached_pane_scroll_bounds();
                 }
             }
             Action::WatchClear => {
@@ -627,6 +628,7 @@ impl App {
                     self.watch_events.clear();
                     self.watch_scroll = 0;
                     self.refresh_pane_search_on_content_change(Tab::Workspaces);
+                    self.clear_cached_pane_scroll_bounds();
                 }
             }
             Action::RemoteFetch => self.request_remote_fetch(),

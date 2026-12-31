@@ -118,13 +118,13 @@ fn render_pr_detail_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let lines = build_pr_detail_lines(app, theme);
     render_detail_paragraph(
         frame,
+        app,
+        PaneFocus::Right,
         area,
         " PR Details / Stack / Checks / Comments ",
         lines,
         app.pr_scroll,
-        app.focused_pane == PaneFocus::Right,
         Some(app.pane_search(Tab::PullRequests)),
-        theme,
     );
 }
 

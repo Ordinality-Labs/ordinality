@@ -267,6 +267,7 @@ impl App {
 
     pub(crate) fn toggle_wrap_code(&mut self) {
         self.wrap_code = !self.wrap_code;
+        self.clear_cached_pane_scroll_bounds();
     }
 
     fn active_block_offsets(&self) -> Vec<u16> {

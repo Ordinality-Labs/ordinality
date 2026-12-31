@@ -584,6 +584,7 @@ impl App {
         self.focused_pane = PaneFocus::Left;
         self.filter_editing = false;
         self.stop_pane_search_editing();
+        self.clear_cached_pane_scroll_bounds();
         self.ensure_tab_loaded(tab);
     }
 
