@@ -248,7 +248,7 @@ impl McpServer {
                 }
                 "prompts/list" => {
                     if let Some(id) = msg.id {
-                        let result = json!({ "prompts": prompts::catalog() });
+                        let result = json!({ "prompts": prompts::catalog(self.policy) });
                         write_response(&writer, &JsonRpcResponse::ok(id, result))?;
                     }
                 }
@@ -536,7 +536,7 @@ impl McpServer {
             return write_response(writer, &resp);
         };
 
-        let resp = match prompts::get_prompt(name, params_obj.get("arguments")) {
+        let resp = match prompts::get_prompt(name, params_obj.get("arguments"), self.policy) {
             Ok(result) => match serde_json::to_value(&result) {
                 Ok(val) => JsonRpcResponse::ok(id, val),
                 Err(err) => JsonRpcResponse::err(

@@ -83,6 +83,8 @@ pub const INSPECT_TOOLS: &[&str] = &[
     "ord_proof_show",
     "ord_resolve_list",
     "ord_resolve_show",
+    "ord_stash_list",
+    "ord_stash_show",
     "ord_bisect_status",
     "ord_workspace_list",
 ];

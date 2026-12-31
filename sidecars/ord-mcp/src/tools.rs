@@ -305,6 +305,7 @@ pub fn catalog() -> Vec<ToolDefinition> {
     tools.extend(resolve::read_only_tools());
     tools.extend(workspace_pr::read_only_tools());
     tools.extend(file::read_only_tools());
+    tools.extend(history::read_only_tools());
     tools.extend(branch::mutation_tools());
     tools.extend(bisect::mutation_tools());
     tools.extend(agent::mutation_tools());
@@ -383,8 +384,8 @@ pub fn build_tool_invocation(
         "ord_bisect_run" => bisect::build_bisect_run_args(args),
         "ord_bisect_reset" => bisect::build_bisect_reset_args(args),
         "ord_doctor" => build_doctor_args(args),
-        "ord_verify" => build_verify_args(args),
-        "ord_proof_show" => build_proof_show_args(args),
+        "ord_verify" => inspect::build_verify_args(args),
+        "ord_proof_show" => inspect::build_proof_show_args(args),
         "ord_resolve_list" => resolve::build_resolve_list_args(args),
         "ord_resolve_show" => resolve::build_resolve_show_args(args),
         "ord_workspace_list" => workspace_pr::build_workspace_list_args(args),
@@ -410,6 +411,8 @@ pub fn build_tool_invocation(
         "ord_squash" => history::build_squash_args(args),
         "ord_absorb" => history::build_absorb_args(args),
         "ord_merge" => history::build_merge_args(args),
+        "ord_stash_list" => history::build_stash_list_args(args),
+        "ord_stash_show" => history::build_stash_show_args(args),
         "ord_stash" => history::build_stash_args(args),
         "ord_restore" => history::build_restore_args(args),
         "ord_save" => build_save_args(args),
@@ -620,27 +623,6 @@ fn build_doctor_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsEr
         out.push("--strict".to_owned());
     }
     Ok(out)
-}
-
-fn build_verify_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
-    let mut out = vec!["verify".to_owned()];
-    if opt_bool(map, "trusted_only")? {
-        out.push("--trusted-only".to_owned());
-    }
-    if opt_bool(map, "local_trust_only")? {
-        out.push("--local-trust-only".to_owned());
-    }
-    Ok(out)
-}
-
-fn build_proof_show_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
-    let path = req_non_empty_str(map, "path")?;
-    Ok(vec![
-        "proof".to_owned(),
-        "show".to_owned(),
-        "--".to_owned(),
-        path.to_owned(),
-    ])
 }
 
 fn build_save_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
