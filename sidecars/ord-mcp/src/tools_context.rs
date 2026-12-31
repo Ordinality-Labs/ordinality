@@ -61,6 +61,14 @@ pub(crate) fn context_tool_definition() -> ToolDefinition {
                     "type": "string",
                     "minLength": 1,
                     "description": "Optional named agent profile to resolve guardrails with."
+                },
+                "paths": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "description": "Optional repository-relative file or directory paths to scope status and diffstat."
                 }
             },
             "additionalProperties": false
@@ -112,6 +120,15 @@ pub(crate) fn build_context_args(map: &Map<String, Value>) -> Result<Vec<String>
         }
         out.push("--profile".to_owned());
         out.push(profile.to_owned());
+    }
+    for path in opt_str_list(map, "paths")? {
+        if path.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`paths` elements must be non-empty strings".to_owned(),
+            ));
+        }
+        out.push("--path".to_owned());
+        out.push(path);
     }
     Ok(out)
 }
