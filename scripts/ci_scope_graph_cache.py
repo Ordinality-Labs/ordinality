@@ -221,3 +221,45 @@ def load_workspace_graph_from_cache(
 ) -> WorkspaceGraph | None:
     loaded = load_workspace_graph_from_cache_with_fingerprint(repo_root, cache_path)
     return None if loaded is None else loaded[0]
+
+
+class LinuxTestPlan(NamedTuple):
+    fail_closed: bool
+    packages: tuple[str, ...]
+    shard_count: int
+    shard_matrix: str
+
+
+def load_linux_shard_package_weights(weights_path: Path | None) -> dict[str, float]:
+    if weights_path is None or not weights_path.is_file():
+        return {}
+    try:
+        raw = json.loads(weights_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    mod_weights = raw.get("module_weights_secs") if isinstance(raw, dict) else None
+    if not isinstance(mod_weights, dict):
+        return {}
+    totals: dict[str, float] = {}
+    for key, val in mod_weights.items():
+        if isinstance(key, str) and isinstance(val, (int, float)) and val > 0:
+            pkg = key.split("::", 1)[0]
+            totals[pkg] = totals.get(pkg, 0.0) + float(val)
+    return totals
+
+
+def compute_linux_shard_count(packages: Iterable[str], *, weights_path: Path | None = None) -> int:
+    pkg_set = set(packages)
+    count = len(pkg_set)
+    if count == 0:
+        return 4
+    count_shards = 1 if count <= 8 else (2 if count <= 20 else (3 if count <= 40 else 4))
+    pkg_weights = load_linux_shard_package_weights(weights_path)
+    total_weight = sum(pkg_weights.get(pkg, 0.0) for pkg in pkg_set)
+    weight_shards = 1 if total_weight < 15.0 else (2 if total_weight < 60.0 else (3 if total_weight < 120.0 else 4))
+    return max(count_shards, weight_shards)
+
+
+def format_shard_matrix(shard_count: int) -> str:
+    clamped = max(1, min(4, int(shard_count)))
+    return "[" + ",".join(str(i) for i in range(1, clamped + 1)) + "]"

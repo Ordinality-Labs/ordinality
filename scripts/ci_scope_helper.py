@@ -203,6 +203,18 @@ class HelperDispatcher:
             if (static_clippy.fail_closed or not static_clippy.packages)
             else ",".join(static_clippy.packages)
         )
+        linux_test = _graph_mod.compute_linux_test_plan_for_graph(
+            graph,
+            paths,
+            check_workflow_scoped=scoped,
+            e5_active=bool(lanes["e5"]),
+            weights_path=Path(repo_root) / ".config" / "linux-shard-weights.json",
+        )
+        linux_pkgs = (
+            "workspace"
+            if (linux_test.fail_closed or not linux_test.packages)
+            else ",".join(linux_test.packages)
+        )
         return {
             "ok": True,
             "fault": bool(lanes["fault"]),
@@ -221,6 +233,9 @@ class HelperDispatcher:
             "firewall_provenance_clippy": bool(
                 static_clippy.firewall_provenance_clippy
             ),
+            "linux_test_packages": linux_pkgs,
+            "linux_shard_matrix": linux_test.shard_matrix,
+            "linux_shard_count": str(linux_test.shard_count),
         }
 
     @staticmethod

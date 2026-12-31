@@ -23,28 +23,18 @@ from typing import NamedTuple
 
 try:
     from scripts.ci_scope_graph_cache import (
-        CI_SCOPE_GRAPH_CACHE_ENV,
-        GRAPH_CACHE_VERSION,
-        WorkspaceGraph,
-        _extract_workspace_deps,
-        _has_doctests,
-        _load_toml,
-        compute_workspace_manifest_fingerprint,
-        load_workspace_graph_from_cache,
-        serialize_workspace_graph,
+        CI_SCOPE_GRAPH_CACHE_ENV, GRAPH_CACHE_VERSION, LinuxTestPlan, WorkspaceGraph,
+        _extract_workspace_deps, _has_doctests, _load_toml, compute_linux_shard_count,
+        compute_workspace_manifest_fingerprint, format_shard_matrix,
+        load_workspace_graph_from_cache, serialize_workspace_graph,
     )
     from scripts import ci_scope_fixture_patterns as _fixture_patterns
 except ModuleNotFoundError:
     from ci_scope_graph_cache import (
-        CI_SCOPE_GRAPH_CACHE_ENV,
-        GRAPH_CACHE_VERSION,
-        WorkspaceGraph,
-        _extract_workspace_deps,
-        _has_doctests,
-        _load_toml,
-        compute_workspace_manifest_fingerprint,
-        load_workspace_graph_from_cache,
-        serialize_workspace_graph,
+        CI_SCOPE_GRAPH_CACHE_ENV, GRAPH_CACHE_VERSION, LinuxTestPlan, WorkspaceGraph,
+        _extract_workspace_deps, _has_doctests, _load_toml, compute_linux_shard_count,
+        compute_workspace_manifest_fingerprint, format_shard_matrix,
+        load_workspace_graph_from_cache, serialize_workspace_graph,
     )
     import ci_scope_fixture_patterns as _fixture_patterns
 
@@ -688,64 +678,75 @@ class StaticClippyPlan(NamedTuple):
     firewall_provenance_clippy: bool
 
 
-def compute_static_clippy_plan_for_graph(
-    graph: WorkspaceGraph, paths: Iterable[str], *, check_workflow_scoped: bool = False
-) -> StaticClippyPlan:
+def _collect_scoped_reverse_closure(
+    graph: WorkspaceGraph, paths: Iterable[str], *, check_workflow_scoped: bool = False, include_runtime_fixtures: bool = False,
+) -> tuple[bool, tuple[str, ...], list[str]]:
     cleaned = _normalize_unique_paths(paths)
     if not cleaned:
-        return StaticClippyPlan(True, (), True, True, True)
+        return True, (), []
     seed_crates: set[str] = set()
     compile_paths: list[str] = []
     for path in cleaned:
-        if check_workflow_scoped and path == CHECK_WORKFLOW_PATH:
-            continue
-        if _matches_any(path, FAIL_CLOSED_PATTERNS) or _matches_any(path, WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS):
-            return StaticClippyPlan(True, (), True, True, True)
-        if _matches_any(path, E5_BINARY_REPLAY_PATTERNS):
-            continue
+        if check_workflow_scoped and path == CHECK_WORKFLOW_PATH: continue
+        if _matches_any(path, FAIL_CLOSED_PATTERNS) or _matches_any(path, WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS): return True, (), []
+        if _matches_any(path, E5_BINARY_REPLAY_PATTERNS): continue
         fixture_crates = _match_fixture_crates(path)
         if fixture_crates:
             is_embedded = _is_compile_embedded_fixture(path)
             for fc in fixture_crates:
                 pkg = graph.member_dir_to_pkg.get(f"crates/{fc}")
-                if pkg is None:
-                    return StaticClippyPlan(True, (), True, True, True)
-                if is_embedded:
-                    seed_crates.add(pkg)
-            if is_embedded:
-                compile_paths.append(path)
+                if pkg is None: return True, (), []
+                if is_embedded or include_runtime_fixtures: seed_crates.add(pkg)
+            if is_embedded: compile_paths.append(path)
             continue
-        if _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS) or _matches_any(path, NON_SECONDARY_CI_CONFIG_PATTERNS):
-            continue
+        if _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS) or _matches_any(path, NON_SECONDARY_CI_CONFIG_PATTERNS): continue
         parts = path.split("/")
         if len(parts) >= 3 and parts[0] == "crates":
             pkg = graph.member_dir_to_pkg.get(f"crates/{parts[1]}")
-            if pkg is None:
-                return StaticClippyPlan(True, (), True, True, True)
+            if pkg is None: return True, (), []
             seed_crates.add(pkg)
+            if include_runtime_fixtures:
+                for consumer in _match_cross_crate_vector_consumers(path):
+                    c_pkg = graph.member_dir_to_pkg.get(f"crates/{consumer}")
+                    if c_pkg is None: return True, (), []
+                    seed_crates.add(c_pkg)
             compile_paths.append(path)
             continue
-        return StaticClippyPlan(True, (), True, True, True)
-    if not seed_crates:
-        return StaticClippyPlan(True, (), True, True, True)
+        return True, (), []
+    if not seed_crates: return True, (), []
     closure: set[str] = set(seed_crates)
     stack = list(seed_crates)
     while stack:
         cur = stack.pop()
         for rdep in graph.reverse_deps_with_dev.get(cur, ()):
-            if rdep not in closure:
-                closure.add(rdep)
-                stack.append(rdep)
-    flags = _classify_lanes_for_graph(
-        graph, compile_paths, ("no_default_clippy", "sign_https_clippy", "firewall_provenance_clippy"), check_workflow_scoped=check_workflow_scoped
-    )
-    return StaticClippyPlan(False, tuple(sorted(closure)), flags["no_default_clippy"], flags["sign_https_clippy"], flags["firewall_provenance_clippy"])
+            if rdep not in closure: closure.add(rdep); stack.append(rdep)
+    return False, tuple(sorted(closure)), compile_paths
 
 
-def compute_static_clippy_plan(
-    repo_root: Path, paths: Iterable[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False
-) -> StaticClippyPlan:
+def compute_static_clippy_plan_for_graph(graph: WorkspaceGraph, paths: Iterable[str], *, check_workflow_scoped: bool = False) -> StaticClippyPlan:
+    fail_closed, packages, compile_paths = _collect_scoped_reverse_closure(graph, paths, check_workflow_scoped=check_workflow_scoped, include_runtime_fixtures=False)
+    if fail_closed or not packages: return StaticClippyPlan(True, (), True, True, True)
+    flags = _classify_lanes_for_graph(graph, compile_paths, ("no_default_clippy", "sign_https_clippy", "firewall_provenance_clippy"), check_workflow_scoped=check_workflow_scoped)
+    return StaticClippyPlan(False, packages, flags["no_default_clippy"], flags["sign_https_clippy"], flags["firewall_provenance_clippy"])
+
+
+def compute_static_clippy_plan(repo_root: Path, paths: Iterable[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False) -> StaticClippyPlan:
     return compute_static_clippy_plan_for_graph(load_workspace_graph(repo_root) if graph is None else graph, paths, check_workflow_scoped=check_workflow_scoped)
+
+
+def compute_linux_test_plan_for_graph(graph: WorkspaceGraph, paths: Iterable[str], *, check_workflow_scoped: bool = False, e5_active: bool = False, weights_path: Path | None = None) -> LinuxTestPlan:
+    if e5_active: return LinuxTestPlan(True, (), 4, "[1,2,3,4]")
+    fail_closed, packages, _ = _collect_scoped_reverse_closure(graph, paths, check_workflow_scoped=check_workflow_scoped, include_runtime_fixtures=True)
+    if fail_closed or not packages: return LinuxTestPlan(True, (), 4, "[1,2,3,4]")
+    shard_count = compute_linux_shard_count(packages, weights_path=weights_path)
+    return LinuxTestPlan(False, packages, shard_count, format_shard_matrix(shard_count))
+
+
+def compute_linux_test_plan(repo_root: Path, paths: Iterable[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False) -> LinuxTestPlan:
+    resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
+    path_list = list(paths)
+    lanes = classify_secondary_lanes_for_graph(resolved_graph, path_list, check_workflow_scoped=check_workflow_scoped)
+    return compute_linux_test_plan_for_graph(resolved_graph, path_list, check_workflow_scoped=check_workflow_scoped, e5_active=bool(lanes["e5"]), weights_path=repo_root / ".config" / "linux-shard-weights.json")
 
 
 class WorkerPlan(NamedTuple):
@@ -887,15 +888,14 @@ def main(argv: list[str] | None = None) -> int:
     visual_tool_lanes = classify_visual_tool_lanes_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
     appliance_container = classify_appliance_container_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
     for mapping, keys in ((lanes, ("fault", "no_default", "e5", "doctest")), (action_lanes, ("sign_action", "verify_proof_action")), (visual_tool_lanes, ("ord_tui", "ord_mcp", "vscode_extension"))):
-        for key in keys:
-            print(f"{key}={'true' if mapping[key] else 'false'}")
+        for key in keys: print(f"{key}={'true' if mapping[key] else 'false'}")
     print(f"appliance_container={'true' if appliance_container else 'false'}")
     static_clippy = compute_static_clippy_plan_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
     static_pkgs = "workspace" if (static_clippy.fail_closed or not static_clippy.packages) else ",".join(static_clippy.packages)
-    print(f"static_clippy_packages={static_pkgs}")
-    print(f"no_default_clippy={'true' if static_clippy.no_default_clippy else 'false'}")
-    print(f"sign_https_clippy={'true' if static_clippy.sign_https_clippy else 'false'}")
-    print(f"firewall_provenance_clippy={'true' if static_clippy.firewall_provenance_clippy else 'false'}")
+    print(f"static_clippy_packages={static_pkgs}\nno_default_clippy={'true' if static_clippy.no_default_clippy else 'false'}\nsign_https_clippy={'true' if static_clippy.sign_https_clippy else 'false'}\nfirewall_provenance_clippy={'true' if static_clippy.firewall_provenance_clippy else 'false'}")
+    linux_test = compute_linux_test_plan_for_graph(graph, raw_paths, check_workflow_scoped=scoped, e5_active=bool(lanes["e5"]), weights_path=repo_root / ".config" / "linux-shard-weights.json")
+    linux_pkgs = "workspace" if (linux_test.fail_closed or not linux_test.packages) else ",".join(linux_test.packages)
+    print(f"linux_test_packages={linux_pkgs}\nlinux_shard_matrix={linux_test.shard_matrix}\nlinux_shard_count={linux_test.shard_count}")
     if args.worker_plan:
         plan = compute_worker_plan(repo_root, raw_paths, check_workflow_scoped=scoped)
         print(f"FAIL_CLOSED={int(plan.fail_closed)}")
