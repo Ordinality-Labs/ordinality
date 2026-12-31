@@ -14,7 +14,7 @@ The byte formats and sidecar verification contracts are in [format.md](format.md
 ## Install
 
 - **Prebuilt binaries (Linux `x86_64`/`aarch64`, macOS Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin`, Windows `x86_64`/`aarch64`):** Download `pqvcs-sign-<tag>-<target>.tar.gz` (or `.zip` on Windows) and `SHA256SUMS` from the latest tagged release or `v0.1.0-preview.N` GitHub Prerelease on [`Ordinality-Labs/ordinality/releases`](https://github.com/Ordinality-Labs/ordinality/releases), verify the archive checksum with `sha256sum -c SHA256SUMS --ignore-missing` (or `shasum -a 256 -c SHA256SUMS --ignore-missing` on macOS, or `Get-FileHash` on Windows), and extract `pqvcs-sign`.
-- **Homebrew (macOS Apple Silicon/Intel and Linux `x86_64`/ARM64):** Run `brew tap Ordinality-Labs/tap && brew install ordinality` (installs `ord`, `ordinality`, and `pqvcs-sign`).
+- **Homebrew (macOS Apple Silicon/Intel and Linux `x86_64`/ARM64, numbered stable releases only):** Run `brew tap Ordinality-Labs/tap && brew install ordinality` (installs `ord`, `ordinality`, and `pqvcs-sign`). `Ordinality-Labs/tap` is reserved for numbered stable releases published by `.github/workflows/release.yml` and is not populated for `v0.1.0-preview.N` prereleases; for the preview, use the prebuilt GitHub Release archives above, the GHCR container, or Cargo source builds.
 - **Evaluation container (GHCR):** Run `docker run --rm -it ghcr.io/ordinality-labs/ordinality:preview` (no repository clone or local Rust toolchain required).
 - **From source (default, offline-only for HTTPS):** `cargo install --locked --path crates/pqvcs-sign`.
 - **From source with online HTTPS transport (opt-in):** `cargo install --locked --path crates/pqvcs-sign --features https-transport`.
