@@ -152,9 +152,9 @@ class PostprocessBookSeoTest(unittest.TestCase):
 
     def test_all_summary_chapters_receive_unique_descriptions_and_seo_metadata(self) -> None:
         chapters = _summary_chapter_pairs()
+        self.assertGreaterEqual(len(chapters), 24, "Expected at least 24 chapters in docs/SUMMARY.md")
         prototype_chapters = sum(1 for _, rel_md in chapters if rel_md.startswith("prototypes/"))
         non_prototype_chapters = len(chapters) - prototype_chapters
-        self.assertGreater(len(chapters), 0, "Expected at least one chapter in docs/SUMMARY.md")
         self.assertGreater(
             non_prototype_chapters,
             0,
@@ -164,6 +164,7 @@ class PostprocessBookSeoTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             book_dir = self._build_synthetic_book(Path(td), stage_prototypes=False)
             summary = postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
+            # All non-prototype SUMMARY.md chapters + staged prototypes/index.html
             self.assertEqual(summary.chapter_pages, non_prototype_chapters)
             self.assertEqual(summary.prototype_pages, prototype_chapters)
             self.assertEqual(summary.sitemap_urls, non_prototype_chapters)
@@ -199,9 +200,9 @@ class PostprocessBookSeoTest(unittest.TestCase):
 
     def test_staged_book_generates_robots_sitemap_noindex_and_prototype_canonicals(self) -> None:
         chapters = _summary_chapter_pairs()
+        self.assertGreaterEqual(len(chapters), 24, "Expected at least 24 chapters in docs/SUMMARY.md")
         prototype_chapters = sum(1 for _, rel_md in chapters if rel_md.startswith("prototypes/"))
         non_prototype_chapters = len(chapters) - prototype_chapters
-        self.assertGreater(len(chapters), 0, "Expected at least one chapter in docs/SUMMARY.md")
         self.assertGreater(
             non_prototype_chapters,
             0,
