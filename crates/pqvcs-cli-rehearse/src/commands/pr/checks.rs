@@ -24,7 +24,7 @@ use crate::forge::{
     adapter_for, validate_branch_name, validate_remote_name, CheckStatus, ForgeAdapter, ForgeTarget,
 };
 use crate::git::binary::Git;
-use crate::json::{self, Json};
+use crate::json::{self, JsonObject, JsonSink};
 use crate::repo::LockMode;
 
 /// Default polling interval in seconds for `ord pr checks --watch`.
@@ -186,20 +186,25 @@ fn checks_single(args: &PrChecksArgs, ctx: &RunContext) -> Result<(), CliError> 
     );
 
     if ctx.is_json() {
-        let rows = enriched.iter().map(check_with_log_to_json).collect();
-        let mut fields = vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(number)),
-            ("summary", summary.to_json()),
-            ("checks", Json::Array(rows)),
-        ];
-        if watch_outcome.watched {
-            fields.push(("watched", Json::Bool(true)));
-            fields.push(("timed_out", Json::Bool(watch_outcome.timed_out)));
-            fields.push(("polls", Json::Number(watch_outcome.polls)));
-        }
-        ctx.print_stdout(&json::success("pr checks", Json::Object(fields)))?;
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr checks", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_u64("number", number);
+                obj.field_object("summary", |s| summary.write_json(s));
+                obj.field_array("checks", |arr| {
+                    for item in &enriched {
+                        arr.object(|o| write_check_with_log_json(o, item));
+                    }
+                });
+                if watch_outcome.watched {
+                    obj.field_bool("watched", true);
+                    obj.field_bool("timed_out", watch_outcome.timed_out);
+                    obj.field_u64("polls", watch_outcome.polls);
+                }
+            });
+        })?;
     } else {
         let style = ctx.presentation().style();
         let mut out = String::new();
@@ -321,41 +326,39 @@ fn checks_stack(args: &PrChecksArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     if ctx.is_json() {
-        let entries_json: Vec<Json> = rows
-            .iter()
-            .map(|row| {
-                Json::Object(vec![
-                    ("position", Json::Number(row.position as u64)),
-                    ("head_ref", Json::text(&row.entry.head_ref)),
-                    ("base_ref", Json::text(&row.entry.base_ref)),
-                    ("is_current", Json::Bool(row.is_current)),
-                    ("number", row.number.map_or(Json::Null, Json::Number)),
-                    ("summary", row.summary.to_json()),
-                    (
-                        "checks",
-                        Json::Array(row.checks.iter().map(check_with_log_to_json).collect()),
-                    ),
-                ])
-            })
-            .collect();
-        let mut fields = vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("trunk", Json::text(&trunk)),
-            (
-                "branch",
-                current_branch.as_deref().map_or(Json::Null, Json::text),
-            ),
-            ("stack", Json::Bool(true)),
-            ("summary", aggregate.to_json()),
-            ("entries", Json::Array(entries_json)),
-        ];
-        if watch_outcome.watched {
-            fields.push(("watched", Json::Bool(true)));
-            fields.push(("timed_out", Json::Bool(watch_outcome.timed_out)));
-            fields.push(("polls", Json::Number(watch_outcome.polls)));
-        }
-        ctx.print_stdout(&json::success("pr checks", Json::Object(fields)))?;
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr checks", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_str("trunk", &trunk);
+                obj.field_opt_str("branch", current_branch.as_deref());
+                obj.field_bool("stack", true);
+                obj.field_object("summary", |s| aggregate.write_json(s));
+                obj.field_array("entries", |arr| {
+                    for row in &rows {
+                        arr.object(|o| {
+                            o.field_u64("position", row.position as u64);
+                            o.field_str("head_ref", &row.entry.head_ref);
+                            o.field_str("base_ref", &row.entry.base_ref);
+                            o.field_bool("is_current", row.is_current);
+                            o.field_opt_u64("number", row.number);
+                            o.field_object("summary", |s| row.summary.write_json(s));
+                            o.field_array("checks", |checks_arr| {
+                                for item in &row.checks {
+                                    checks_arr.object(|c| write_check_with_log_json(c, item));
+                                }
+                            });
+                        });
+                    }
+                });
+                if watch_outcome.watched {
+                    obj.field_bool("watched", true);
+                    obj.field_bool("timed_out", watch_outcome.timed_out);
+                    obj.field_u64("polls", watch_outcome.polls);
+                }
+            });
+        })?;
     } else {
         let style = ctx.presentation().style();
         let label = target.kind.short_label();
@@ -648,32 +651,20 @@ fn render_check_line(
     }
 }
 
-fn check_with_log_to_json(item: &CheckWithLog) -> Json {
-    let mut fields = vec![
-        ("name", Json::text(&item.check.name)),
-        ("state", Json::text(&item.check.state)),
-        ("bucket", Json::text(&item.check.bucket)),
-        ("url", Json::text(&item.check.url)),
-        (
-            "job_id",
-            item.check.job_id.as_deref().map_or(Json::Null, Json::text),
-        ),
-        (
-            "run_id",
-            item.check.run_id.as_deref().map_or(Json::Null, Json::text),
-        ),
-    ];
+fn write_check_with_log_json<S: JsonSink>(obj: &mut JsonObject<'_, S>, item: &CheckWithLog) {
+    obj.field_str("name", &item.check.name);
+    obj.field_str("state", &item.check.state);
+    obj.field_str("bucket", &item.check.bucket);
+    obj.field_str("url", &item.check.url);
+    obj.field_opt_str("job_id", item.check.job_id.as_deref());
+    obj.field_opt_str("run_id", item.check.run_id.as_deref());
     if let Some(log) = &item.log {
-        fields.push((
-            "failed_log",
-            Json::Object(vec![
-                ("content", Json::text(&log.content)),
-                ("truncated", Json::Bool(log.truncated)),
-                ("original_bytes", Json::Number(log.original_bytes as u64)),
-                ("returned_bytes", Json::Number(log.returned_bytes as u64)),
-                ("error", log.error.as_deref().map_or(Json::Null, Json::text)),
-            ]),
-        ));
+        obj.field_object("failed_log", |f| {
+            f.field_str("content", &log.content);
+            f.field_bool("truncated", log.truncated);
+            f.field_u64("original_bytes", log.original_bytes as u64);
+            f.field_u64("returned_bytes", log.returned_bytes as u64);
+            f.field_opt_str("error", log.error.as_deref());
+        });
     }
-    Json::Object(fields)
 }
