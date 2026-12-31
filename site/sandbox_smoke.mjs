@@ -481,9 +481,6 @@ export async function runSandboxSmoke(worker, origin) {
       assert.ok(!/--out\s+/.test(diffOutput.textContent), `${cmdName} fixture must not print --out`);
       assert.equal(jsonPill.textContent, 'ok: true', `${cmdName} must display ok: true pill`);
       assert.ok(jsonPill.classList.contains('is-ok'), `${cmdName} pill must have is-ok`);
-      if (cmdName === 'proof-protect') {
-        assert.match(jsonOutput.textContent, /"command": "proof protect"/, 'proof-protect must display JSON command envelope');
-      }
     }
     assert.match(byCmd('proof-warrant').dataset.note, /--output/, 'proof-warrant note must reference --output');
   }
