@@ -307,6 +307,46 @@ def audit_install_parity(site_dir: Path) -> list[str]:
     return errors
 
 
+class _DirectoryLinkParser(HTMLParser):
+    """Find `.directory li a` links that place `<code>` directly inside `<a>`."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._stack: list[tuple[str, frozenset[str], str]] = []
+        self.unwrapped_code_hrefs: list[str] = []
+        self._recorded_anchors: set[int] = set()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        classes = frozenset(attr_map.get("class", "").split())
+        href = attr_map.get("href", "").strip()
+
+        if tag == "code" and self._stack and self._stack[-1][0] == "a":
+            anchor_depth = len(self._stack) - 1
+            in_li = any(t == "li" for t, _, _ in self._stack[:anchor_depth])
+            in_directory = any("directory" in cls for _, cls, _ in self._stack[:anchor_depth])
+            if in_li and in_directory and anchor_depth not in self._recorded_anchors:
+                self._recorded_anchors.add(anchor_depth)
+                self.unwrapped_code_hrefs.append(self._stack[anchor_depth][2] or "<missing href>")
+
+        if tag not in _HTML_VOID_ELEMENTS:
+            self._stack.append((tag, classes, href))
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+        if tag not in _HTML_VOID_ELEMENTS and self._stack and self._stack[-1][0] == tag:
+            self._stack.pop()
+
+    def handle_endtag(self, tag: str) -> None:
+        for i in range(len(self._stack) - 1, -1, -1):
+            if self._stack[i][0] == tag:
+                for depth in list(self._recorded_anchors):
+                    if depth >= i:
+                        self._recorded_anchors.discard(depth)
+                del self._stack[i:]
+                break
+
+
 def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
     errors: list[str] = []
     docs_path = site_dir / "docs.html"
@@ -383,8 +423,18 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
         for rel_doc in sorted(linked_docs_files):
             errors.extend(_audit_markdown_relative_links(summary_md.parent, rel_doc))
 
-    docs_expanded = _expand_templates(docs_path.read_text(encoding="utf-8"))
+    docs_raw = docs_path.read_text(encoding="utf-8")
+    docs_expanded = _expand_templates(docs_raw)
     docs_href_set = set(re.findall(r'href="([^"]+)"', docs_expanded))
+
+    dir_parser = _DirectoryLinkParser()
+    dir_parser.feed(docs_raw)
+    dir_parser.close()
+    for bad_href in dir_parser.unwrapped_code_hrefs:
+        errors.append(
+            f"site/docs.html: .directory li a ({bad_href}) contains direct <code> child; "
+            'wrap label text and inline code in <span class="dir-label">'
+        )
 
     required_hrefs = (
         (f"{DOCS_URL}/README.md", "documentation index"),
@@ -492,6 +542,34 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
             errors.append("site/site.css: .try-status-pill must not set flex-shrink: 0")
         if not re.search(r"\bmax-width\s*:\s*100%(?:\s*;|\s*$)", pill_decls):
             errors.append("site/site.css: .try-status-pill must set max-width: 100%")
+
+    if re.search(r"\.directory\s+li\s+a\s+span\s*\{", cleaned):
+        errors.append(
+            'site/site.css: .directory li a span must be scoped to .directory li a > span[aria-hidden="true"]'
+        )
+
+    dir_arrow_match = re.search(
+        r"""\.directory\s+li\s+a\s*>\s*span\[aria-hidden=["']true["']\]\s*\{([^}]*)\}""",
+        cleaned,
+    )
+    if not dir_arrow_match:
+        errors.append('site/site.css: missing scoped .directory li a > span[aria-hidden="true"] arrow rule')
+    else:
+        arrow_decls = re.sub(r"\s+", " ", dir_arrow_match.group(1)).strip()
+        if not re.search(r"\bflex-shrink\s*:\s*0(?:\s*;|\s*$)", arrow_decls):
+            errors.append(
+                'site/site.css: .directory li a > span[aria-hidden="true"] must set flex-shrink: 0'
+            )
+
+    dir_label_match = re.search(r"\.directory\s+li\s+a\s+\.dir-label\s*\{([^}]*)\}", cleaned)
+    if not dir_label_match:
+        errors.append("site/site.css: missing .directory li a .dir-label rule")
+    else:
+        label_decls = re.sub(r"\s+", " ", dir_label_match.group(1)).strip()
+        if not re.search(r"\bmin-width\s*:\s*0(?:\s*;|\s*$)", label_decls):
+            errors.append("site/site.css: .directory li a .dir-label must set min-width: 0")
+        if not re.search(r"\boverflow-wrap\s*:\s*break-word(?:\s*;|\s*$)", label_decls):
+            errors.append("site/site.css: .directory li a .dir-label must set overflow-wrap: break-word")
 
     switch_match = re.search(r"(?:^|[\s}])\.switch\s*\{([^}]*)\}", cleaned)
     if not switch_match:
