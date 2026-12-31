@@ -96,9 +96,11 @@ pub use self::marker::{
     retry_pending_report, retry_pending_with_state, validate_marker,
 };
 use self::marker::{remove_marker, write_marker, Marker, MarkerDirty};
+#[cfg(any(unix, test))]
+use self::path_helpers::dirs_of;
 #[cfg(not(target_os = "linux"))]
 use self::path_helpers::is_dir_link;
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 pub(crate) use self::path_helpers::os_name;
 #[cfg(all(test, unix))]
 use self::path_helpers::os_name_for_unix;
@@ -106,8 +108,7 @@ use self::path_helpers::os_name_for_unix;
 use self::path_helpers::temp_path_with;
 pub(crate) use self::path_helpers::{abs_path, ancestors, clash_losers, split_last};
 use self::path_helpers::{
-    depth, descendant_bounds, dirs_of, is_busy, is_real_dir, random_hex, reason_of, remove_entry,
-    set_exec,
+    depth, descendant_bounds, is_busy, is_real_dir, random_hex, reason_of, remove_entry, set_exec,
 };
 #[cfg(test)]
 use self::path_helpers::{

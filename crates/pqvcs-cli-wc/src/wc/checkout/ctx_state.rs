@@ -29,7 +29,7 @@ use super::dir_cache::configured_dir_fd_cache_cap;
 use super::fault::{self, Point};
 #[cfg(any(unix, test))]
 use super::marker::{write_marker, MarkerDirty};
-#[cfg(test)]
+#[cfg(any(windows, test))]
 use super::path_helpers::os_name;
 use super::path_helpers::{
     abs_path, ancestors, random_hex, same_entry, split_last, temp_path_with,

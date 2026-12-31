@@ -1,4 +1,6 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+#[cfg(any(unix, test))]
+use std::collections::HashMap;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -7,7 +9,9 @@ use std::rc::Rc;
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::Signer;
 use pqvcs_cli_core::ops::OpIndex;
-use pqvcs_cli_core::repo::{flush_dir, Repo};
+#[cfg(any(unix, test))]
+use pqvcs_cli_core::repo::flush_dir;
+use pqvcs_cli_core::repo::Repo;
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
@@ -22,7 +26,9 @@ use super::dir_cache;
 #[cfg(unix)]
 use super::dir_cache::DirLookup;
 use super::fault::{self, Point};
-use super::marker::{remove_marker, write_marker, Marker, MarkerDirty};
+use super::marker::{remove_marker, Marker};
+#[cfg(any(unix, test))]
+use super::marker::{write_marker, MarkerDirty};
 #[cfg(unix)]
 use super::path_helpers::os_name;
 use super::path_helpers::{abs_path, ancestors, depth, dirs_of, is_busy, reason_of, split_last};
