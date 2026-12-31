@@ -601,25 +601,26 @@ fn cached_lookup(
     Ok(entry)
 }
 
-struct StreamPlanner<'a> {
+struct StreamPlanner<'a, 'r, 'b> {
     store: &'a dyn ObjectStore,
     hash: pqvcs_kernel::hash::HashAlgorithm,
     workspace_name: &'a [u8],
     idx: &'a OpIndex,
     view: Option<&'a View>,
-    remotes: &'a BTreeMap<Vec<u8>, ObjectId>,
+    remotes: &'r mut alias_source::RemoteBranchSource<'b>,
     aliases: &'a BTreeMap<String, String>,
     now_ms: u64,
 }
 
-impl StreamPlanner<'_> {
-    fn all_roots(&self) -> Vec<ObjectId> {
-        self.view
-            .map_or_else(Vec::new, |v| collect_all_roots(v, self.remotes))
+impl StreamPlanner<'_, '_, '_> {
+    fn all_roots(&mut self) -> Result<Vec<ObjectId>, CliError> {
+        self.view.map_or(Ok(Vec::new()), |v| {
+            Ok(collect_all_roots(v, self.remotes.get_or_load()?))
+        })
     }
 
     fn resolve_symbol(
-        &self,
+        &mut self,
         sym: &str,
         changes: &mut HashMap<ObjectId, Change>,
     ) -> Result<ObjectId, CliError> {
@@ -631,7 +632,7 @@ impl StreamPlanner<'_> {
             self.workspace_name,
             self.idx,
             self.view,
-            &mut alias_source::RemoteBranchesSource::from_map(self.remotes),
+            self.remotes,
             sym,
             &mut aliases,
             &mut seen,
@@ -642,7 +643,7 @@ impl StreamPlanner<'_> {
     }
 
     fn try_plan(
-        &self,
+        &mut self,
         expr: &RevsetExpr,
         changes: &mut HashMap<ObjectId, Change>,
     ) -> Result<Option<PlannedExpr>, CliError> {
@@ -658,7 +659,7 @@ impl StreamPlanner<'_> {
                 }))
             }
             RevsetExpr::All => Ok(Some(PlannedExpr {
-                roots: self.all_roots(),
+                roots: self.all_roots()?,
                 excluded: Vec::new(),
                 walk_ancestors: true,
                 pred: StreamPredicate::Always,
@@ -705,7 +706,7 @@ impl StreamPlanner<'_> {
             }
             RevsetExpr::Range { from, to } => {
                 let (upper_roots, upper_is_all) = match to {
-                    None => (self.all_roots(), true),
+                    None => (self.all_roots()?, true),
                     Some(sub) => {
                         let Some(planned) = self.try_plan(sub, changes)? else {
                             return Ok(None);
@@ -740,36 +741,36 @@ impl StreamPlanner<'_> {
                 }))
             }
             RevsetExpr::Description(q) => Ok(Some(
-                self.all_with(StreamPredicate::Description(q.to_lowercase())),
+                self.all_with(StreamPredicate::Description(q.to_lowercase()))?,
             )),
             RevsetExpr::Author(q) => Ok(Some(
-                self.all_with(StreamPredicate::Author(q.to_lowercase())),
+                self.all_with(StreamPredicate::Author(q.to_lowercase()))?,
             )),
             RevsetExpr::Files(path) => {
-                Ok(Some(self.all_with(StreamPredicate::Files(path.clone()))))
+                Ok(Some(self.all_with(StreamPredicate::Files(path.clone()))?))
             }
             RevsetExpr::DiffContains { pattern, path } => {
                 let filter = DiffFilter::from_regex(pattern)?;
                 Ok(Some(self.all_with(StreamPredicate::DiffContains {
                     filter,
                     path: path.clone(),
-                })))
+                })?))
             }
             RevsetExpr::After(spec) => {
                 let threshold = spec.to_millis(self.now_ms, DateBound::Start);
-                Ok(Some(self.all_with(StreamPredicate::After(threshold))))
+                Ok(Some(self.all_with(StreamPredicate::After(threshold))?))
             }
             RevsetExpr::Before(spec) => {
                 let threshold = spec.to_millis(self.now_ms, DateBound::Start);
-                Ok(Some(self.all_with(StreamPredicate::Before(threshold))))
+                Ok(Some(self.all_with(StreamPredicate::Before(threshold))?))
             }
-            RevsetExpr::Merges => Ok(Some(self.all_with(StreamPredicate::Merges))),
-            RevsetExpr::Empty => Ok(Some(self.all_with(StreamPredicate::Empty))),
-            RevsetExpr::Conflicts => Ok(Some(self.all_with(StreamPredicate::Conflicts))),
+            RevsetExpr::Merges => Ok(Some(self.all_with(StreamPredicate::Merges)?)),
+            RevsetExpr::Empty => Ok(Some(self.all_with(StreamPredicate::Empty)?)),
+            RevsetExpr::Conflicts => Ok(Some(self.all_with(StreamPredicate::Conflicts)?)),
             RevsetExpr::Agent(q) => Ok(Some(
-                self.all_with(StreamPredicate::Agent(q.as_ref().map(|s| s.to_lowercase()))),
+                self.all_with(StreamPredicate::Agent(q.as_ref().map(|s| s.to_lowercase())))?,
             )),
-            RevsetExpr::Mine => Ok(Some(self.all_with(StreamPredicate::Mine))),
+            RevsetExpr::Mine => Ok(Some(self.all_with(StreamPredicate::Mine)?)),
             RevsetExpr::Union(lhs, rhs) => {
                 let (Some(mut left), Some(right)) =
                     (self.try_plan(lhs, changes)?, self.try_plan(rhs, changes)?)
@@ -852,14 +853,14 @@ impl StreamPlanner<'_> {
         }
     }
 
-    fn all_with(&self, pred: StreamPredicate) -> PlannedExpr {
-        PlannedExpr {
-            roots: self.all_roots(),
+    fn all_with(&mut self, pred: StreamPredicate) -> Result<PlannedExpr, CliError> {
+        Ok(PlannedExpr {
+            roots: self.all_roots()?,
             excluded: Vec::new(),
             walk_ancestors: true,
             pred,
             is_all_universe: true,
-        }
+        })
     }
 }
 
@@ -931,16 +932,15 @@ pub fn plan_log_stream<'a>(
     }
 
     let raw_expr = expr.unwrap_or_default();
-    let owned_view;
-    let effective_view = if let Some(v) = view {
-        Some(v)
+    let owned_view = if view.is_none() {
+        current_view_from(store, idx)?
     } else {
-        owned_view = current_view_from(store, idx)?;
-        owned_view.as_ref()
+        None
     };
-    let remotes = current_remote_branches(repo, store, idx)?;
+    let view = view.or(owned_view.as_ref());
+    let mut remotes = alias_source::RemoteBranchSource::lazy(repo, store, idx);
     let mut seen = BTreeSet::new();
-    let ast = parse_revset_with_aliases(raw_expr, effective_view, &remotes, aliases, &mut seen, 0)?;
+    let ast = parse_revset_with_aliases(raw_expr, view, &mut remotes, aliases, &mut seen, 0)?;
     let log_ast = match ast {
         RevsetExpr::Symbol(sym) => RevsetExpr::Ancestors(Box::new(RevsetExpr::Symbol(sym))),
         other => other,
@@ -952,13 +952,13 @@ pub fn plan_log_stream<'a>(
     };
 
     let now_ms = SystemClock.now();
-    let planner = StreamPlanner {
+    let mut planner = StreamPlanner {
         store,
         hash: repo.config().hash,
         workspace_name: repo.workspace_name().as_bytes(),
         idx,
-        view: effective_view,
-        remotes: &remotes,
+        view,
+        remotes: &mut remotes,
         aliases,
         now_ms,
     };
@@ -981,8 +981,8 @@ pub fn plan_log_stream<'a>(
         folding: repo.config().name_folding(),
         workspace_name: repo.workspace_name().as_bytes(),
         idx,
-        view: effective_view,
-        remotes: &remotes,
+        view,
+        remotes: &mut remotes,
         ctx,
         aliases,
         revset_prefs,

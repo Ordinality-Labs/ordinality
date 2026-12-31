@@ -70,6 +70,10 @@ for installation, quickstart commands, and preview limitations.
 - [Interactive TUI (`ord-tui`)](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/ord-tui/README.md) —
   opt-in standalone Ratatui terminal UI backed by `ord --json`, with release
   download, `SHA256SUMS` verification, and quickstart instructions.
+- [MCP stdio server (`ord-mcp`)](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/ord-mcp/README.md) —
+  opt-in standalone local-first Model Context Protocol (MCP) JSON-RPC 2.0
+  server over `stdio` backed by `ord --json` (see
+  [agent workflows](guides/agent-workflows.md) for client configuration).
 - [VS Code extension (`ordinality-vscode`)](https://github.com/Ordinality-Labs/ordinality/blob/main/editors/vscode/README.md) —
   native multi-root VS Code Source Control provider, per-file Timeline
   (`ord log --follow --json`), Source Control Graph, interactive Commit Graph

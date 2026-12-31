@@ -25,7 +25,7 @@ use crate::rehearse::pairs_types::{Completion, PairClass};
 use crate::rehearse::plan::{self, PlanRequest};
 use crate::rehearse::plan_render;
 use crate::rehearse::plan_types::{GroupBudget, GroupClass};
-use crate::rehearse::{pairs_export, pairs_matrix, pairs_render, render};
+use crate::rehearse::{html_export, pairs_export, pairs_matrix, pairs_render, render};
 use crate::repo::LockMode;
 use pqvcs_cli_runtime::term::ProgressReporter;
 
@@ -107,6 +107,18 @@ pub enum PairsFormat {
     Dot,
     /// Mermaid flowchart export.
     Mermaid,
+    /// Interactive self-contained offline HTML viewer.
+    Html,
+}
+
+/// Output format for `ord rehearse plan`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub(crate) enum PlanFormat {
+    /// Human-readable summary, group simulations, and verified waves.
+    #[default]
+    Text,
+    /// Interactive self-contained offline HTML viewer.
+    Html,
 }
 
 /// Arguments of `ord rehearse pairs`.
@@ -143,7 +155,7 @@ pub struct PairsArgs {
     /// Stop with an incomplete result after this many MiB of new objects.
     #[arg(long, value_name = "MIB", default_value_t = DEFAULT_CAP_BYTES >> 20, value_parser = clap::value_parser!(u32).range(1..=65536).map(u64::from))]
     pub overlay_cap_mib: u64,
-    /// Output format (`text`, `matrix`, `dot`, or `mermaid`).
+    /// Output format (`text`, `matrix`, `dot`, `mermaid`, or `html`).
     #[arg(
         long = "format",
         value_enum,
@@ -215,6 +227,14 @@ pub struct PlanArgs {
         value_parser = clap::value_parser!(u16).range(1..=10000).map(usize::from)
     )]
     pub max_groups: usize,
+    /// Output format (`text` or `html`).
+    #[arg(
+        long = "format",
+        value_enum,
+        default_value_t = PlanFormat::Text,
+        conflicts_with = "json"
+    )]
+    pub(crate) format: PlanFormat,
 }
 
 /// Arguments of `ord rehearse package`.
@@ -466,6 +486,10 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
                 let body = pairs_export::render_mermaid(&result);
                 ctx.print_stdout(&body)?;
             }
+            PairsFormat::Html => {
+                let body = html_export::render_html(&result);
+                ctx.print_stdout(&body)?;
+            }
         }
     }
     rehearsal_exit(&result)
@@ -509,7 +533,10 @@ fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() {
         ctx.print_stdout(&plan_render::json(&result))?;
     } else {
-        ctx.print_human(&plan_render::text(&result))?;
+        match args.format {
+            PlanFormat::Text => ctx.print_human(&plan_render::text(&result))?,
+            PlanFormat::Html => ctx.print_stdout(&html_export::render_html(&result))?,
+        }
     }
     rehearsal_exit(&result)
 }
