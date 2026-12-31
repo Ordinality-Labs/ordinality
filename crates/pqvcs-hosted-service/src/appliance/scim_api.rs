@@ -3,7 +3,7 @@
 //! `/scim/v2/Groups`) for automated enterprise IdP lifecycle management
 //! (Okta, Microsoft Entra ID, etc.).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::{json, Value};
@@ -21,7 +21,7 @@ use super::iam_helpers::{
     decode_fixed_hex, delete_expired_secret_files, revoke_matching_credentials_in_state,
 };
 use super::iam_license::{active_oidc_subjects, load_and_authorize_appliance_license};
-use super::iam_types::{ApplianceIamState, ScimUserRecord};
+use super::iam_types::{ApplianceIamState, ScimUserIdentityIndex, ScimUserRecord};
 use super::random_bytes;
 use super::scim_discovery::{
     apply_user_patch_op, extract_primary_email, group_resource_type_json, group_schema_json,
@@ -211,29 +211,14 @@ pub(super) fn handle_scim_request(req: &HttpRequestContext<'_>) -> HttpResponse 
 }
 
 fn collect_scim_users_from_state(state: &ApplianceIamState, now_ms: u64) -> Vec<ScimUserView> {
-    let mut by_key: BTreeMap<String, ScimUserView> = BTreeMap::new();
-    let mut exact_ids: HashSet<&str> = HashSet::with_capacity(state.scim_users.len());
-    let mut lower_identities: HashSet<String> = HashSet::with_capacity(state.scim_users.len());
-    for rec in &state.scim_users {
-        exact_ids.insert(rec.id.as_str());
-        if let Some(ext) = rec.external_id.as_deref() {
-            exact_ids.insert(ext);
-        }
-        lower_identities.insert(rec.user_name.to_ascii_lowercase());
-        if let Some(em) = rec.email.as_deref() {
-            lower_identities.insert(em.to_ascii_lowercase());
-        }
-        by_key.insert(rec.id.clone(), ScimUserView::from_record(rec));
-    }
+    let scim_index = ScimUserIdentityIndex::from_users(&state.scim_users);
+    let mut by_key: BTreeMap<String, ScimUserView> = state
+        .scim_users
+        .iter()
+        .map(|rec| (rec.id.clone(), ScimUserView::from_record(rec)))
+        .collect();
     for cred in &state.issued_credentials {
-        let matched = exact_ids.contains(cred.subject.as_str())
-            || (!lower_identities.is_empty()
-                && (lower_identities.contains(&cred.subject.to_ascii_lowercase())
-                    || cred
-                        .email
-                        .as_deref()
-                        .is_some_and(|em| lower_identities.contains(&em.to_ascii_lowercase()))));
-        if matched {
+        if scim_index.matches_identity(&cred.subject, cred.email.as_deref()) {
             continue;
         }
         let is_active = !cred.revoked && cred.expires_at_ms > now_ms;
