@@ -1,6 +1,38 @@
-//! Manual `clap` trait implementations for `save`.
+//! CLI argument definition for `ord save`.
 
-use super::{MessageArgs, SaveArgs};
+use std::path::PathBuf;
+
+use pqvcs_cli_engine::commands::message::MessageArgs;
+
+/// Arguments of `ord save`.
+#[derive(Debug, Default)]
+pub struct SaveArgs {
+    /// Message input (`-m`/`--message`, `-F`/`--file`) and trailers (`--trailer`, `-s`/`--signoff`).
+    pub message: MessageArgs,
+    /// Add these files whatever their size.
+    pub include: Vec<PathBuf>,
+    /// Save even when nothing changed.
+    pub allow_empty: bool,
+    /// Skip pre-save hooks (allowed for human device signers only; refused in `ord agent` runs).
+    pub no_verify: bool,
+    /// Amend the previous saved change (`@-`) instead of creating a new one.
+    pub amend: bool,
+    /// Create a fixup commit targeting REV (`fixup! <subject>`) for `ord rebase --autosquash`.
+    pub fixup: Option<String>,
+    /// Create a squash commit targeting REV (`squash! <subject>`) for `ord rebase --autosquash`.
+    pub squash: Option<String>,
+    /// When amending, skip replaying descendant revisions onto the amended change.
+    pub no_rebase: bool,
+    /// Show the unified diff in the interactive save editor buffer
+    /// (populated from the global `-v`/`--verbose` flag on the CLI or set directly in tests).
+    pub verbose: bool,
+    /// Interactively select hunks to save (alias: `-i`/`--interactive`).
+    pub patch: bool,
+    /// Preview the save without writing to `.ord/`, running hooks, or opening an editor.
+    pub dry_run: bool,
+    /// Save only changes under these paths (default: all working-copy changes).
+    pub paths: Vec<PathBuf>,
+}
 
 impl clap::Args for SaveArgs {
     fn augment_args(cmd: clap::Command) -> clap::Command {
@@ -23,6 +55,20 @@ impl clap::Args for SaveArgs {
             pqvcs_cli_runtime::cli_args::flag("amend")
                 .long("amend")
                 .help("Amend the previous saved change (`@-`) instead of creating a new one"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("fixup")
+                .long("fixup")
+                .value_name("REV")
+                .conflicts_with_all(["squash", "amend"])
+                .help("Create a fixup commit targeting REV (`fixup! <subject>`) for `ord rebase --autosquash`"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("squash")
+                .long("squash")
+                .value_name("REV")
+                .conflicts_with_all(["fixup", "amend"])
+                .help("Create a squash commit targeting REV (`squash! <subject>`) for `ord rebase --autosquash`"),
         );
         cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::flag("no_rebase")
@@ -65,6 +111,8 @@ impl clap::FromArgMatches for SaveArgs {
             allow_empty: pqvcs_cli_runtime::cli_args::take_flag(matches, "allow_empty"),
             no_verify: pqvcs_cli_runtime::cli_args::take_flag(matches, "no_verify"),
             amend: pqvcs_cli_runtime::cli_args::take_flag(matches, "amend"),
+            fixup: pqvcs_cli_runtime::cli_args::take_opt(matches, "fixup")?,
+            squash: pqvcs_cli_runtime::cli_args::take_opt(matches, "squash")?,
             no_rebase: pqvcs_cli_runtime::cli_args::take_flag(matches, "no_rebase"),
             verbose: Default::default(),
             patch: pqvcs_cli_runtime::cli_args::take_flag(matches, "patch"),

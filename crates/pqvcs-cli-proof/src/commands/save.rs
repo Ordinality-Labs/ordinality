@@ -1,5 +1,5 @@
 //! `ord save [-m M] [--include P...] [--allow-empty]` (Requirements 11.1 to 11.3).
-use pqvcs_cli_engine::commands::message::{self, MessageArgs};
+use pqvcs_cli_engine::commands::message;
 use pqvcs_cli_wc::wc::overlay::{DetachedOverlay, ScanOverlayStore};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::ObjectId;
@@ -11,7 +11,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 use std::io::{self, BufRead};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 mod agent_proof;
 
@@ -28,12 +28,16 @@ use crate::wc::scan::RevisionScan;
 use crate::wc::tree::TreeCache;
 
 mod amend;
+mod args;
 mod dry_run;
+mod fixup;
 mod format;
 mod hooks;
 mod patch;
 mod paths;
 mod template;
+
+pub use args::SaveArgs;
 
 use hooks::{
     maybe_compute_pre_save_changes, pre_save_changes_for_trees, resolve_signer_kind,
@@ -56,32 +60,6 @@ const CHANGE_PREFIX_CHARS: usize = 8;
 
 /// Stable schema tag for `ord save --json` payloads.
 pub(crate) const SAVE_JSON_SCHEMA: &str = "pqvcs/save/v1";
-
-/// Arguments of `ord save`.
-#[derive(Debug)]
-pub struct SaveArgs {
-    /// Message input (`-m`/`--message`, `-F`/`--file`) and trailers (`--trailer`, `-s`/`--signoff`).
-    pub message: MessageArgs,
-    /// Add these files whatever their size.
-    pub include: Vec<PathBuf>,
-    /// Save even when nothing changed.
-    pub allow_empty: bool,
-    /// Skip pre-save hooks (allowed for human device signers only; refused in `ord agent` runs).
-    pub no_verify: bool,
-    /// Amend the previous saved change (`@-`) instead of creating a new one.
-    pub amend: bool,
-    /// When amending, skip replaying descendant revisions onto the amended change.
-    pub no_rebase: bool,
-    /// Show the unified diff in the interactive save editor buffer
-    /// (populated from the global `-v`/`--verbose` flag on the CLI or set directly in tests).
-    pub verbose: bool,
-    /// Interactively select hunks to save (alias: `-i`/`--interactive`).
-    pub patch: bool,
-    /// Preview the save without writing to `.ord/`, running hooks, or opening an editor.
-    pub dry_run: bool,
-    /// Save only changes under these paths (default: all working-copy changes).
-    pub paths: Vec<PathBuf>,
-}
 
 /// Describes the working-copy change and starts a new one.
 pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -152,6 +130,7 @@ fn save_with_terminal_and_input(
     if args.no_rebase && !args.amend {
         return Err(KernelError::InvalidParams("--no-rebase requires --amend").into());
     }
+    let fixup_target = fixup::validate_fixup_args(args)?;
     args.message.validate(args.patch, "ord save -p/--patch")?;
     if args.dry_run {
         if args.patch {
@@ -173,9 +152,10 @@ fn save_with_terminal_and_input(
             "omit '-p'/'--patch' or pass explicit file paths to save non-interactively",
         )?;
     }
-    if ctx.is_json() && !args.message.has_explicit_source() && !args.amend {
+    if ctx.is_json() && !args.message.has_explicit_source() && !args.amend && fixup_target.is_none()
+    {
         return Err(CliError::Editor(
-            "ord save --json requires -m/--message or -F/--file (cannot launch interactive editor)"
+            "ord save --json requires -m/--message, -F/--file, --fixup, or --squash (cannot launch interactive editor)"
                 .to_owned(),
         ));
     }
@@ -187,8 +167,13 @@ fn save_with_terminal_and_input(
         (None, None, None, None)
     };
 
+    let skip_editor_for_fixup = matches!(fixup_target, Some((fixup::FixupKind::Fixup, _)));
     let (message, trailers, repo, draft_guard, signer_kind, pre_editor_scan, verified_key_store) =
-        if !args.message.has_explicit_source() && !args.amend && ctx.is_interactive(is_terminal) {
+        if !args.message.has_explicit_source()
+            && !args.amend
+            && !skip_editor_for_fixup
+            && ctx.is_interactive(is_terminal)
+        {
             let (
                 editor_spec,
                 template,
@@ -281,14 +266,23 @@ fn save_with_terminal_and_input(
                 } else {
                     None
                 };
-                let commit_template = if current.description.is_empty() {
-                    message::resolve_commit_template_for_repo(&repo)?
+                let (existing_description_owned, commit_template) = if let Some((kind, rev_expr)) =
+                    fixup_target
+                {
+                    let header =
+                        fixup::resolve_target_header(&repo, &overlay, &idx, &view, kind, rev_expr)?;
+                    (header.into_bytes(), None)
                 } else {
-                    None
+                    let tmpl = if current.description.is_empty() {
+                        message::resolve_commit_template_for_repo(&repo)?
+                    } else {
+                        None
+                    };
+                    (current.description.clone(), tmpl)
                 };
                 let template = save_editor_template(&SaveTemplateContext {
                     diff: &diff,
-                    existing_description: &current.description,
+                    existing_description: &existing_description_owned,
                     commit_template: commit_template.as_deref(),
                     target_branch,
                     parent: parent_change.as_ref().map(ParentDisplay::from_change),
@@ -397,12 +391,33 @@ fn save_with_terminal_and_input(
             let trailers = message::resolve_trailers(&args.message, &repo)?;
             let (signer_kind, verified_key_store) =
                 resolve_signer_kind_with_cached(ctx, &repo, key_store, patch_verified_key_store)?;
-            let mut resolved_message = match explicit_message {
-                Some(msg) => Some(message::compose_message(&msg, &trailers)),
-                None if !args.amend && !trailers.is_empty() => {
-                    Some(message::compose_message("", &trailers))
+            let mut resolved_message = if let Some((kind, rev_expr)) = fixup_target {
+                let ro_idx = super::open_index_read_only(&repo)?;
+                let view_id = ro_idx.current_view().ok_or(KernelError::InvalidParams(
+                    "save needs the init operation first",
+                ))?;
+                let ro_view = load_view(repo.store(), view_id)?;
+                let header = fixup::resolve_target_header(
+                    &repo,
+                    repo.store(),
+                    &ro_idx,
+                    &ro_view,
+                    kind,
+                    rev_expr,
+                )?;
+                Some(fixup::compose_fixup_message(
+                    &header,
+                    explicit_message.as_deref(),
+                    &trailers,
+                ))
+            } else {
+                match explicit_message {
+                    Some(msg) => Some(message::compose_message(&msg, &trailers)),
+                    None if !args.amend && !trailers.is_empty() => {
+                        Some(message::compose_message("", &trailers))
+                    }
+                    None => None,
                 }
-                None => None,
             };
             let mut hooks_ran = false;
             if args.no_verify {
@@ -970,5 +985,3 @@ pub use pqvcs_cli_engine::commands::save_helpers::{
 
 #[cfg(test)]
 mod tests;
-
-mod cli_args;

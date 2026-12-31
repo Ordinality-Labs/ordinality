@@ -1,6 +1,8 @@
 //! Manual `clap` trait implementations for `rebase`.
 
-use super::{ArgAction, ArgGroup, RebaseArgs};
+use clap::{ArgAction, ArgGroup};
+
+use super::RebaseArgs;
 
 impl clap::Args for RebaseArgs {
     fn augment_args(cmd: clap::Command) -> clap::Command {
@@ -12,12 +14,18 @@ impl clap::Args for RebaseArgs {
             "insert_before",
         ]));
         cmd = cmd.group(
+            ArgGroup::new("base_mode")
+                .args(["interactive", "autosquash"])
+                .multiple(true),
+        );
+        cmd = cmd.group(
             ArgGroup::new("mode")
                 .args([
                     "destination",
                     "insert_after",
                     "insert_before",
                     "interactive",
+                    "autosquash",
                     "exec",
                     "continue_rebase",
                     "abort",
@@ -75,8 +83,29 @@ impl clap::Args for RebaseArgs {
         cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::string("base")
                 .value_name("BASE")
-                .requires("interactive")
-                .help("Base revision for interactive rebase (`ord rebase -i <BASE>`)"),
+                .requires("base_mode")
+                .help("Base revision for interactive or `--autosquash` rebase (`ord rebase -i <BASE>` / `ord rebase --autosquash <BASE>`)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("autosquash")
+                .long("autosquash")
+                .conflicts_with_all([
+                    "no_autosquash",
+                    "insert_after",
+                    "insert_before",
+                    "continue_rebase",
+                    "abort",
+                    "dry_run",
+                ])
+                .help(
+                    "Automatically reorder and mark `fixup!`/`squash!` commits below their targets",
+                ),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("no_autosquash")
+                .long("no-autosquash")
+                .conflicts_with("autosquash")
+                .help("Disable automatic reordering of `fixup!`/`squash!` commits (overrides `rebase.auto_squash`)"),
         );
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::strings("exec").long("exec").action(ArgAction::Append).value_name("CMD").conflicts_with_all(["insert_after", "insert_before", "continue_rebase", "abort", "dry_run"]).help("Run a shell command after each rebased commit (may be repeated); pauses on failure"));
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("continue_rebase").long("continue").conflicts_with_all(["abort", "destination", "insert_after", "insert_before", "revision", "source", "branch", "dry_run"]).help("Resume a paused interactive or `--exec` rebase after editing or resolving conflicts"));
@@ -123,6 +152,8 @@ impl clap::FromArgMatches for RebaseArgs {
             insert_before: pqvcs_cli_runtime::cli_args::take_opt(matches, "insert_before")?,
             interactive: pqvcs_cli_runtime::cli_args::take_flag(matches, "interactive"),
             base: pqvcs_cli_runtime::cli_args::take_opt(matches, "base")?,
+            autosquash: pqvcs_cli_runtime::cli_args::take_flag(matches, "autosquash"),
+            no_autosquash: pqvcs_cli_runtime::cli_args::take_flag(matches, "no_autosquash"),
             exec: pqvcs_cli_runtime::cli_args::take_vec(matches, "exec")?,
             continue_rebase: pqvcs_cli_runtime::cli_args::take_flag(matches, "continue_rebase"),
             abort: pqvcs_cli_runtime::cli_args::take_flag(matches, "abort"),
