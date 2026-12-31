@@ -641,7 +641,7 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     assert.ok(!jsonPill.classList.contains('is-ok'), 'agent pill must not have is-ok');
     assert.match(jsonOutput.textContent, /Plain-text output only/, 'agent must display plain-text notice');
 
-    // Proofs family -> proof-warrant and proof-protect use --output, never --out
+    // Proofs family -> proof-warrant and proof-protect use --output, never --out, and emit plain-text help only
     familyBtns[2].click();
     for (const cmdName of ['proof-warrant', 'proof-protect']) {
       const btn = byCmd(cmdName);
@@ -650,18 +650,21 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
       runCmdBtn.click();
       assert.match(diffOutput.textContent, /--output\s+/, `${cmdName} fixture must print --output`);
       assert.ok(!/--out\s+/.test(diffOutput.textContent), `${cmdName} fixture must not print --out`);
-      assert.equal(jsonPill.textContent, 'ok: true', `${cmdName} must display ok: true pill`);
-      assert.ok(jsonPill.classList.contains('is-ok'), `${cmdName} pill must have is-ok`);
+      assert.equal(jsonPill.textContent, 'no --json', `${cmdName} must display no --json pill`);
+      assert.ok(!jsonPill.classList.contains('is-ok'), `${cmdName} pill must not have is-ok`);
+      assert.match(jsonOutput.textContent, /Plain-text output only/, `${cmdName} must display plain-text notice`);
     }
     assert.match(byCmd('proof-warrant').dataset.note, /--output/, 'proof-warrant note must reference --output');
 
-    // Non-JSON command (bare `ord agent`) displays no --json pill and plain-text notice
-    familyBtns[1].click();
-    byCmd('agent').click();
+    // History family -> restore --help emits plain-text notice only (no --json)
+    familyBtns[0].click();
+    const restoreBtn = byCmd('restore');
+    assert.ok(restoreBtn, 'Missing command button for restore');
+    restoreBtn.click();
     runCmdBtn.click();
-    assert.equal(jsonPill.textContent, 'no --json', 'agent must display no --json pill');
-    assert.ok(!jsonPill.classList.contains('is-ok'), 'agent pill must not have is-ok');
-    assert.match(jsonOutput.textContent, /Plain-text output only/, 'agent must display plain-text notice');
+    assert.equal(jsonPill.textContent, 'no --json', 'restore must display no --json pill');
+    assert.ok(!jsonPill.classList.contains('is-ok'), 'restore pill must not have is-ok');
+    assert.match(jsonOutput.textContent, /Plain-text output only/, 'restore must display plain-text notice');
   }
 
   // 3. /try/ clipboard fallback error class & 4-second reset handling

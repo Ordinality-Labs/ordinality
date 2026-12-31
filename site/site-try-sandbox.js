@@ -197,12 +197,8 @@ function createTrySandboxEvaluator() {
           diff: execute
             ? `Restored working copy to ${state.head} (cleared ${cleared} uncommitted file(s))\n${workingCopySummary()}`
             : `Usage: ord restore [--from <REV>] [--force] [--dry-run] [--patch] [<PATH>...]\nRun command to restore ${cleared} pending working-copy file(s) back to ${state.head} (default --from @-).`,
-          json: {
-            schema: 'ordinality.cli.v1',
-            command: 'restore',
-            ok: true,
-            data: { head: state.head, restored_count: execute ? cleared : 0, dry_run_supported: true, default_source: '@-' }
-          }
+          json: null,
+          jsonNotice: cliFixtures.restore?.jsonNotice
         };
       }
       case 'log': {
@@ -404,12 +400,8 @@ function createTrySandboxEvaluator() {
           diff: execute
             ? `ord proof warrant --run ${activeWarrant.runId} --output ${activeWarrant.file}\nIssued device-signed warrant ${activeWarrant.file} for run ${activeWarrant.runId}\n  Allowed scope: ${activeWarrant.scope.join(', ')}\n  Total warrants: ${state.warrants.length}`
             : `Usage: ord proof warrant (--run <RUN_ID> | --latest) --output <PATH>\nActive warrant: ${activeWarrant.file} (run ${activeWarrant.runId})`,
-          json: {
-            schema: 'ordinality.cli.v1',
-            command: 'proof warrant',
-            ok: true,
-            data: { output: activeWarrant.file, run_id: activeWarrant.runId, scope_globs: activeWarrant.scope, total_warrants: state.warrants.length }
-          }
+          json: null,
+          jsonNotice: cliFixtures['proof-warrant']?.jsonNotice
         };
       }
       case 'proof-create': {
@@ -466,23 +458,14 @@ function createTrySandboxEvaluator() {
       }
       case 'proof-protect': {
         if (execute) latestProof.protected = true;
-        const outputPath = execute ? `${latestProof.file}.protected` : cliFixtures['proof-protect'].json.data.output_path;
+        const outputPath = `${latestProof.file}.protected`;
         return {
           status: latestProof.protected ? `protected · ${latestProof.file}` : 'read-only · help',
           diff: execute
             ? `ord proof protect ${latestProof.file} --descriptor policy.json --reconciliation witness.json --evaluation-time 1735689600000 --trust-anchors signers --output ${outputPath}\nWrapped ${latestProof.file} (${latestProof.id}) as policy-checked protected v2 proof.\nLocal-only composition complete (0 network calls).`
             : cliFixtures['proof-protect'].diff,
-          json: {
-            schema: 'ordinality.cli.v1',
-            command: 'proof protect',
-            ok: true,
-            data: {
-              output_path: outputPath,
-              bytes_written: 4096,
-              evaluation_time: 1735689600000,
-              strict_witness: true
-            }
-          }
+          json: null,
+          jsonNotice: cliFixtures['proof-protect']?.jsonNotice
         };
       }
       case 'config': {

@@ -389,3 +389,74 @@ def audit_fixture_fields_and_refusal_codes(
                 )
 
     return errors
+
+
+def _glob_matches(path: str, pattern: str) -> bool:
+    """Match a POSIX repo path against a glob pattern supporting **, *, and ?."""
+    parts: list[str] = ["^"]
+    i = 0
+    n = len(pattern)
+    while i < n:
+        if pattern[i : i + 3] == "**/":
+            parts.append("(?:.*/)?")
+            i += 3
+        elif pattern[i : i + 2] == "**":
+            parts.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            parts.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            parts.append("[^/]")
+            i += 1
+        else:
+            parts.append(re.escape(pattern[i]))
+            i += 1
+    parts.append("$")
+    return re.match("".join(parts), path) is not None
+
+
+def _extract_js_object(text: str, key_pattern: str) -> str | None:
+    """Return the brace-balanced JS object literal following key_pattern."""
+    match = re.search(key_pattern + r"\s*\{", text)
+    if not match:
+        return None
+    start = match.end() - 1
+    depth = 0
+    quote: str | None = None
+    escaped = False
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : idx + 1]
+    return None
+
+
+def _extract_js_string_list(block: str, field: str) -> list[str]:
+    match = re.search(rf"""(?:['"]?{re.escape(field)}['"]?)\s*:\s*\[([^\]]*)\]""", block)
+    if not match:
+        return []
+    return re.findall(r"""['"]([^'"]+)['"]""", match.group(1))
+
+
+def _extract_scope_globs(cmd: str) -> list[str]:
+    globs: list[str] = []
+    for match in re.finditer(r"""--scope\s+(?:"([^"]+)"|'([^']+)'|(\S+))""", cmd):
+        val = match.group(1) or match.group(2) or match.group(3)
+        if val:
+            globs.append(val)
+    return globs

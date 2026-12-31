@@ -516,9 +516,19 @@ class SiteAuditMetadataTests(unittest.TestCase):
             fixtures_path = site_copy / "cli-fixtures.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
             fixtures["init"]["json"]["data"]["repo_root"] = ".ord"
-            fixtures["restore"]["json"]["data"]["default_source"] = "@-"
+            fixtures["restore"]["json"] = {
+                "schema": "ordinality.cli.v1",
+                "command": "restore",
+                "ok": True,
+                "data": {"default_source": "@-"},
+            }
             fixtures["proof-verify"]["json"]["data"]["scope_match"] = True
-            fixtures["proof-warrant"]["json"]["data"]["scope_globs"] = ["charts/**"]
+            fixtures["proof-warrant"]["json"] = {
+                "schema": "ordinality.cli.v1",
+                "command": "proof warrant",
+                "ok": True,
+                "data": {"scope_globs": ["charts/**"]},
+            }
             fixtures["proof-create"]["json"]["data"]["bundle"] = "change.ocp"
             fixtures["git-colocate"]["json"]["data"]["tracked_refs"] = ["refs/heads/main"]
             fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
@@ -561,18 +571,9 @@ class SiteAuditMetadataTests(unittest.TestCase):
             config_rs.write_text("mod nested;\n", encoding="utf-8")
             nested_rs = fake_repo / "crates/pqvcs-cli-inspect/src/commands/config/nested/storage.rs"
             nested_rs.parent.mkdir(parents=True, exist_ok=True)
-            nested_rs.write_text(
-                'impl ConfigKey {\n'
-                '    pub(super) fn as_str(self) -> &\'static str {\n'
-                '        match self {\n'
-                '            Self::Format => "format",\n'
-                '            Self::Hash => "hash",\n'
-                '            Self::Profile => "profile",\n'
-                '            Self::GitProvenanceTrailers => "git_provenance_trailers",\n'
-                '        }\n'
-                '    }\n'
-                '}\n',
-                encoding="utf-8",
+            shutil.copy2(
+                site_audit.REPO_ROOT / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs",
+                nested_rs,
             )
 
             self.assertEqual(site_audit.audit_cli_sandbox_parity(site_copy, fake_repo), [])
@@ -584,6 +585,55 @@ class SiteAuditMetadataTests(unittest.TestCase):
             errors = site_audit.audit_cli_sandbox_parity(site_copy, fake_repo)
             self.assertTrue(
                 any("fixture 'config'" in e and "unknown_key" in e for e in errors),
+                errors,
+            )
+
+    def test_cli_contract_passes_on_repo(self) -> None:
+        errors = site_audit.audit_cli_contract(site_audit.SITE_DIR)
+        self.assertEqual(errors, [])
+
+    def test_rejects_drifted_cli_flags_and_json_envelopes_in_site(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            site_js = site_copy / "site.js"
+            site_js.write_text(
+                site_js.read_text(encoding="utf-8")
+                + "\nconst driftedCliFixtures = {\n"
+                + "  badFlag: { cmd: 'ord proof warrant --allow --json', out: '{\"schema_version\":\"ordinality.cli.v1\",\"command\":\"proof.warrant\",\"result\":{}}' },\n"
+                + "  badBundle: { cmd: 'ord proof protect --bundle out.ocp --json', out: '{\"schema\":\"ordinality.cli.v1\",\"command\":\"proof protect\",\"ok\":true,\"data\":{}}' },\n"
+                + "  badJsonCmd: { cmd: 'ord completions bash --json', out: '{\"schema\":\"ordinality.cli.v1\",\"command\":\"completions\",\"ok\":true,\"data\":{}}' },\n"
+                + "  bareVerify: { cmd: 'ord proof verify', out: '' },\n"
+                + "};\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_cli_contract(site_copy)
+            joined = "\n".join(errors)
+            self.assertIn("--allow", joined)
+            self.assertIn("--bundle", joined)
+            self.assertIn("schema_version", joined)
+            self.assertIn("completions", joined)
+            self.assertIn("ord proof verify", joined)
+
+    def test_rejects_json_envelope_on_help_command(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            for cmd in ("restore", "proof-warrant"):
+                fixtures[cmd]["json"] = {
+                    "schema": "ordinality.cli.v1",
+                    "command": cmd.replace("-", " "),
+                    "ok": True,
+                    "data": {},
+                }
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
+            self.assertTrue(
+                any("fixture 'restore'" in e and "--help" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("fixture 'proof-warrant'" in e and "--help" in e for e in errors),
                 errors,
             )
 

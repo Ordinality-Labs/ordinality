@@ -89,6 +89,7 @@ from site_audit_metadata import (
     _HeadMetadataParser,
     _TablistAriaParser,
     _read_jpeg_dimensions,
+    audit_cli_contract,
     audit_metadata_and_social,
     audit_tablist_aria,
 )
@@ -718,6 +719,7 @@ def run_audit(
         "docs_links": audit_docs_links(site_dir, summary_md),
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
+        "cli_contract": audit_cli_contract(site_dir, repo_root),
     }
     if not skip_build:
         checks["copy_and_snippets"] = audit_copy_and_snippets(site_dir)

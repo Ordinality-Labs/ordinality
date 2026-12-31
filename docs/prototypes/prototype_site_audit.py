@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -83,6 +84,61 @@ def _collect_site_source_files(site_dir: Path) -> list[Path]:
         if path.suffix.lower() in {".html", ".css", ".js", ".mjs"}:
             files.append(path)
     return files
+
+
+def _run_cli_contract_audit(
+    scope: str,
+    target_dir: Path,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, object]:
+    rel_prefix = "site/" if scope == "site" else "docs/prototypes/"
+    try:
+        from scripts.cli_contract_audit import audit_directory
+
+        return audit_directory(target_dir, repo_root=repo_root, rel_prefix=rel_prefix)
+    except ModuleNotFoundError:
+        verifier = repo_root / "scripts" / "cli_contract_audit.py"
+        if not verifier.is_file():
+            return {
+                "passed": False,
+                "error_count": 1,
+                "errors": [{"file": "scripts/cli_contract_audit.py", "line": 1, "error": f"missing shared verifier: {verifier}"}],
+            }
+        dir_flag = "--site-dir" if scope == "site" else "--prototype-dir"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(verifier),
+                "--scope",
+                scope,
+                dir_flag,
+                str(target_dir),
+                "--repo-root",
+                str(repo_root),
+                "--json",
+            ],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        try:
+            payload = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            return {
+                "passed": False,
+                "error_count": 1,
+                "errors": [{"file": rel_prefix, "line": 1, "error": f"cli_contract_audit failed (exit {proc.returncode}): {exc}"}],
+            }
+        return payload.get("targets", {}).get(scope, payload)
+
+
+def _run_site_cli_contract_audit(site_dir: Path, repo_root: Path = REPO_ROOT) -> dict[str, object]:
+    return _run_cli_contract_audit("site", site_dir, repo_root=repo_root)
+
+
+def audit_prototype_cli_contract(prototype_dir: Path, repo_root: Path = REPO_ROOT) -> dict[str, object]:
+    return _run_cli_contract_audit("prototypes", prototype_dir, repo_root=repo_root)
 
 
 def _extract_element_text_by_id(html_text: str, element_id: str) -> str | None:
@@ -316,6 +372,10 @@ def audit_site_assets(
                 + ", ".join(duplicated)
             )
 
+    cli_contract_report = _run_site_cli_contract_audit(site_dir)
+    for err in cli_contract_report.get("errors", []):  # type: ignore[union-attr]
+        errors.append(f"{err['file']}:{err['line']}: {err['error']}")
+
     errors.extend(
         audit_standalone_prototypes(
             site_dir=site_dir,
@@ -330,6 +390,7 @@ def audit_site_assets(
         "error_count": len(errors),
         "errors": errors,
         "hits": hits,
+        "cli_contract": cli_contract_report,
     }
 
 

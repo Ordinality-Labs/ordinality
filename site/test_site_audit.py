@@ -543,7 +543,12 @@ class SiteAuditTests(unittest.TestCase):
             site_copy, _ = self._copy_site(tmp)
             fixtures_path = site_copy / "cli-fixtures.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
-            fixtures["restore"]["json"]["data"]["from"] = "HEAD"
+            fixtures["restore"]["json"] = {
+                "schema": "ordinality.cli.v1",
+                "command": "restore",
+                "ok": True,
+                "data": {"from": "HEAD"},
+            }
             fixtures["git-mapping"]["json"]["data"] = {
                 "mappings": [{"ord_ref": "refs/ord/heads/main", "git_ref": "refs/heads/main"}]
             }
@@ -582,7 +587,12 @@ class SiteAuditTests(unittest.TestCase):
             site_copy, _ = self._copy_site(tmp)
             fixtures_path = site_copy / "cli-fixtures.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
-            fixtures["restore"]["json"]["data"]["from"] = "HEAD"
+            fixtures["restore"]["json"] = {
+                "schema": "ordinality.cli.v1",
+                "command": "restore",
+                "ok": True,
+                "data": {"from": "HEAD"},
+            }
             fixtures["restore"]["diff"] = fixtures["restore"]["diff"].replace("[<PATH>...]", "<path>...", 1)
             fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
             errors = site_audit.audit_cli_fixtures_and_scopes(site_copy)

@@ -11,83 +11,16 @@ from typing import Any
 
 from site_audit_fixture_specs import (
     _FIXTURE_RUST_FIELD_SPECS,
+    _extract_js_object,
+    _extract_js_string_list,
+    _extract_scope_globs,
+    _glob_matches,
     _parse_manual_clap_args_flags,
     audit_fixture_fields_and_refusal_codes,
 )
 
 SITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SITE_DIR.parent
-
-
-def _glob_matches(path: str, pattern: str) -> bool:
-    """Match a POSIX repo path against a glob pattern supporting **, *, and ?."""
-    parts: list[str] = ["^"]
-    i = 0
-    n = len(pattern)
-    while i < n:
-        if pattern[i : i + 3] == "**/":
-            parts.append("(?:.*/)?")
-            i += 3
-        elif pattern[i : i + 2] == "**":
-            parts.append(".*")
-            i += 2
-        elif pattern[i] == "*":
-            parts.append("[^/]*")
-            i += 1
-        elif pattern[i] == "?":
-            parts.append("[^/]")
-            i += 1
-        else:
-            parts.append(re.escape(pattern[i]))
-            i += 1
-    parts.append("$")
-    return re.match("".join(parts), path) is not None
-
-
-def _extract_js_object(text: str, key_pattern: str) -> str | None:
-    """Return the brace-balanced JS object literal following key_pattern."""
-    match = re.search(key_pattern + r"\s*\{", text)
-    if not match:
-        return None
-    start = match.end() - 1
-    depth = 0
-    quote: str | None = None
-    escaped = False
-    for idx in range(start, len(text)):
-        ch = text[idx]
-        if quote is not None:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == quote:
-                quote = None
-            continue
-        if ch in ("'", '"', "`"):
-            quote = ch
-        elif ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return text[start : idx + 1]
-    return None
-
-
-def _extract_js_string_list(block: str, field: str) -> list[str]:
-    match = re.search(rf"""(?:['"]?{re.escape(field)}['"]?)\s*:\s*\[([^\]]*)\]""", block)
-    if not match:
-        return []
-    return re.findall(r"""['"]([^'"]+)['"]""", match.group(1))
-
-
-def _extract_scope_globs(cmd: str) -> list[str]:
-    globs: list[str] = []
-    for match in re.finditer(r"""--scope\s+(?:"([^"]+)"|'([^']+)'|(\S+))""", cmd):
-        val = match.group(1) or match.group(2) or match.group(3)
-        if val:
-            globs.append(val)
-    return globs
 
 
 class _TryCommandsParser(HTMLParser):
@@ -164,8 +97,11 @@ def audit_cli_fixtures_and_scopes(site_dir: Path) -> list[str]:
     else:
         if re.search(r"""['"]?from['"]?\s*:\s*['"]HEAD['"]""", restore_block):
             errors.append(f"{fixtures_source}: restore fixture sets from to 'HEAD' instead of '@-'")
-        if not re.search(r"""['"]?from['"]?\s*:\s*['"]@-['"]""", restore_block):
-            errors.append(f"{fixtures_source}: restore fixture missing from: '@-'")
+        if re.search(r"""['"]?from['"]?\s*:""", restore_block):
+            if not re.search(r"""['"]?from['"]?\s*:\s*['"]@-['"]""", restore_block):
+                errors.append(f"{fixtures_source}: restore fixture missing from: '@-'")
+        elif "@-" not in restore_block:
+            errors.append(f"{fixtures_source}: restore fixture missing '@-' default source")
         if re.search(r"(?<!\[)<path>\.\.\.", restore_block, re.IGNORECASE):
             errors.append(f"{fixtures_source}: restore fixture marks <path>... required instead of optional [<PATH>...]")
         elif not re.search(r"\[<path>\.\.\.\]", restore_block, re.IGNORECASE):
@@ -646,6 +582,11 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
                         f"expected {expected_schema!r}"
                     )
 
+    help_cmds: set[str] = set()
+    for cmd_name, btn in try_parser.buttons.items():
+        if re.search(r"(?:^|\s)--help(?=$|\s)", btn.get("example", "")):
+            help_cmds.add(cmd_name)
+
     # 5. Validate every fixture in cliFixtures.
     for cmd, fx in fixtures.items():
         if not isinstance(fx, dict):
@@ -653,11 +594,16 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             continue
 
         fx_json = fx.get("json")
-        if cmd in non_json_cmds:
+        if cmd in non_json_cmds or cmd in help_cmds:
             if fx_json is not None:
-                errors.append(
-                    f"site/site.js: fixture '{cmd}' must omit JSON envelope because supports_json is false"
-                )
+                if cmd in non_json_cmds:
+                    errors.append(
+                        f"site/site.js: fixture '{cmd}' must omit JSON envelope because supports_json is false"
+                    )
+                else:
+                    errors.append(
+                        f"site/site.js: fixture '{cmd}' must omit JSON envelope because data-example uses --help"
+                    )
             notice = fx.get("jsonNotice")
             if not isinstance(notice, str) or not notice.strip():
                 errors.append(
@@ -751,10 +697,11 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
 
     # 8. Validate config fixture keys against ConfigKey::as_str.
     config_fx = fixtures.get("config")
+    config_meta_keys = {"entries", "scope"}
     if valid_config_keys and isinstance(config_fx, dict):
         if isinstance(config_fx.get("json"), dict) and isinstance(config_fx["json"].get("data"), dict):
             for key in config_fx["json"]["data"]:
-                if key not in valid_config_keys:
+                if key not in valid_config_keys and key not in config_meta_keys:
                     errors.append(
                         f"site/site.js: fixture 'config' JSON uses unknown config key {key!r}"
                     )

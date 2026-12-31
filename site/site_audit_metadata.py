@@ -6,12 +6,15 @@ import json
 import re
 import struct
 import subprocess
+import sys
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
 from site_audit_links import _build_worker_bundle
 from site_audit_try import _HTML_VOID_ELEMENTS
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 HTML_SOURCE_FILES = (
     "home.html",
@@ -402,4 +405,45 @@ def audit_tablist_aria(site_dir: Path) -> list[str]:
                             "does not match any element id"
                         )
 
+    return errors
+
+
+def audit_cli_contract(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
+    """Run the shared static CLI and JSON contract verifier against site/."""
+    report: dict[str, Any] | None = None
+    try:
+        from scripts.cli_contract_audit import audit_directory
+
+        report = audit_directory(site_dir, repo_root=repo_root, rel_prefix="site/")
+    except ModuleNotFoundError:
+        verifier = repo_root / "scripts" / "cli_contract_audit.py"
+        if not verifier.is_file():
+            return [f"missing shared verifier: {verifier}"]
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(verifier),
+                "--scope",
+                "site",
+                "--site-dir",
+                str(site_dir),
+                "--repo-root",
+                str(repo_root),
+                "--json",
+            ],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        try:
+            payload = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            detail = (proc.stderr or proc.stdout).strip()
+            return [f"cli_contract_audit failed (exit {proc.returncode}): {exc} {detail}"]
+        report = payload.get("targets", {}).get("site", payload)
+
+    errors: list[str] = []
+    for err in report.get("errors", []):
+        errors.append(f"{err['file']}:{err['line']}: {err['error']}")
     return errors
