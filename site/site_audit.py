@@ -67,6 +67,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from html.parser import HTMLParser
@@ -109,12 +110,96 @@ FORBIDDEN_TRY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+def _expand_docs_links(text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        rel_path = match.group(1)
+        path_match = re.match(r"^([^#?]*)(.*)$", rel_path)
+        assert path_match is not None
+        path_part, suffix = path_match.group(1), path_match.group(2)
+        if not path_part or path_part == "index.md":
+            return f"{DOCS_URL}/README.md{suffix}"
+        return f"{DOCS_URL}/{rel_path}"
+
+    return re.sub(r"\{\{docs\}\}/([^\s\"'<>]*)", _replace, text).replace("{{docs}}", DOCS_URL)
+
+
 def _expand_templates(text: str) -> str:
     return (
-        text.replace("{{repo}}", REPO_URL)
-        .replace("{{docs}}", DOCS_URL)
+        _expand_docs_links(text)
+        .replace("{{repo}}", REPO_URL)
         .replace("{{walkthrough}}", WALKTHROUGH_URL)
     )
+
+
+def _strip_markdown_code(content: str) -> str:
+    """Remove fenced code blocks and inline code spans before scanning Markdown links."""
+    cleaned = re.sub(r"```.*?```", "", content, flags=re.DOTALL)
+    cleaned = re.sub(r"~~~.*?~~~", "", cleaned, flags=re.DOTALL)
+    cleaned = re.sub(r"``[^`]*``|`[^`\n]*`", "", cleaned)
+    return cleaned
+
+
+def _extract_markdown_link_targets(content: str) -> list[str]:
+    """Return raw link targets from Markdown inline links/images and reference definitions."""
+    cleaned = _strip_markdown_code(content)
+    targets: list[str] = []
+    for match in re.finditer(r"!?\[[^\]]*\]\(([^)\n]+)\)", cleaned):
+        raw = match.group(1).strip()
+        if not raw:
+            continue
+        if raw.startswith("<") and ">" in raw:
+            target = raw[1 : raw.index(">")].strip()
+        else:
+            target = raw.split()[0].strip()
+        if target:
+            targets.append(target)
+    for match in re.finditer(r"^\s*\[[^\]]+\]:\s*(\S+)", cleaned, flags=re.MULTILINE):
+        raw = match.group(1).strip()
+        if raw.startswith("<") and raw.endswith(">"):
+            raw = raw[1:-1].strip()
+        if raw:
+            targets.append(raw)
+    return targets
+
+
+def _audit_markdown_relative_links(docs_dir: Path, rel_doc: str) -> list[str]:
+    """Verify every relative link inside docs/<rel_doc> targets an existing path on disk."""
+    errors: list[str] = []
+    docs_root = docs_dir.resolve()
+    repo_root = docs_root.parent
+    repo_tree_present = (repo_root / "Cargo.toml").is_file() or (repo_root / "README.md").is_file()
+    md_path = docs_root / rel_doc
+    if not md_path.is_file():
+        return errors
+
+    content = md_path.read_text(encoding="utf-8")
+    for raw_target in _extract_markdown_link_targets(content):
+        if raw_target.startswith("#") or raw_target.startswith("//"):
+            continue
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", raw_target):
+            continue
+        target_path = urllib.parse.unquote(raw_target.split("#", 1)[0].split("?", 1)[0]).strip()
+        if not target_path or target_path.startswith("/"):
+            continue
+
+        resolved = (md_path.parent / target_path).resolve()
+        if resolved.is_relative_to(docs_root):
+            if not resolved.exists():
+                missing_rel = resolved.relative_to(repo_root).as_posix()
+                errors.append(
+                    f"docs/{rel_doc}: broken relative link {raw_target!r} (missing {missing_rel})"
+                )
+        elif resolved.is_relative_to(repo_root):
+            if repo_tree_present and not resolved.exists():
+                missing_rel = resolved.relative_to(repo_root).as_posix()
+                errors.append(
+                    f"docs/{rel_doc}: broken relative link {raw_target!r} (missing {missing_rel})"
+                )
+        else:
+            errors.append(
+                f"docs/{rel_doc}: relative link {raw_target!r} escapes repository root"
+            )
+    return errors
 
 
 def parse_summary_docs_paths(summary_md: Path) -> set[str]:
@@ -233,7 +318,11 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
                 )
 
     summary_docs = parse_summary_docs_paths(summary_md)
-    docs_tree_present = (summary_md.parent / "index.md").is_file()
+    allowed_docs = summary_docs | {"README.md"} if summary_docs else set()
+    docs_tree_present = (summary_md.parent / "README.md").is_file() or (
+        summary_md.parent / "index.md"
+    ).is_file()
+    linked_docs_files: set[str] = set()
 
     for page_name in ("docs.html", "status.html", "try.html"):
         page_path = site_dir / page_name
@@ -262,7 +351,7 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
                     f"site/{page_name}: links to disabled GitHub Pages URL {expanded_href}"
                 )
             elif expanded_href.startswith(DOCS_URL + "/"):
-                rel_path = expanded_href[len(DOCS_URL) + 1 :].split("#", 1)[0]
+                rel_path = expanded_href[len(DOCS_URL) + 1 :].split("#", 1)[0].split("?", 1)[0]
                 if not rel_path:
                     errors.append(
                         f"site/{page_name}: docs link {raw_href} must target a Markdown file in docs/SUMMARY.md"
@@ -270,22 +359,30 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
                     continue
                 if (
                     (raw_href.startswith("{{docs}}/") or raw_href.startswith(DOCS_URL + "/"))
-                    and summary_docs
-                    and rel_path not in summary_docs
+                    and allowed_docs
+                    and rel_path not in allowed_docs
                 ):
                     errors.append(
                         f"site/{page_name}: repository docs link {expanded_href} not found in docs/SUMMARY.md"
                     )
-                if docs_tree_present and not (summary_md.parent / rel_path).is_file():
-                    errors.append(
-                        f"site/{page_name}: repository docs link {expanded_href} targets missing file docs/{rel_path}"
-                    )
+                if docs_tree_present:
+                    doc_file = summary_md.parent / rel_path
+                    if not doc_file.is_file():
+                        errors.append(
+                            f"site/{page_name}: repository docs link {expanded_href} targets missing file docs/{rel_path}"
+                        )
+                    elif doc_file.suffix.lower() == ".md":
+                        linked_docs_files.add(rel_path)
+
+    if docs_tree_present:
+        for rel_doc in sorted(linked_docs_files):
+            errors.extend(_audit_markdown_relative_links(summary_md.parent, rel_doc))
 
     docs_expanded = _expand_templates(docs_path.read_text(encoding="utf-8"))
     docs_href_set = set(re.findall(r'href="([^"]+)"', docs_expanded))
 
     required_hrefs = (
-        (f"{DOCS_URL}/index.md", "documentation index"),
+        (f"{DOCS_URL}/README.md", "documentation index"),
         (f"{DOCS_URL}/guides/tutorial.md", "onboarding tutorial"),
         (f"{DOCS_URL}/guides/five-minute-demo.md", "five-minute proof demo"),
         (f"{DOCS_URL}/reference/cli-commands.md", "CLI command reference"),
