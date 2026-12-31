@@ -42,10 +42,21 @@ def _load_worker_assets() -> dict[str, tuple[str, bytes]]:
     raw = json.loads(source[start:end])
     if isinstance(raw, dict) and "archive" in raw and "text" in raw:
         archive_bytes = gzip.decompress(base64.b64decode(raw["archive"])) if raw["archive"] else b""
-        assets: dict[str, tuple[str, bytes]] = {
-            route: (entry[0], archive_bytes[entry[1] : entry[1] + entry[2]])
-            for route, entry in raw["text"].items()
-        }
+        inline_style = raw.get("inlineStyle")
+        assets: dict[str, tuple[str, bytes]] = {}
+        for route, entry in raw["text"].items():
+            offset, byte_length = entry[1], entry[2]
+            if len(entry) > 5 and entry[5] is not None and inline_style is not None:
+                style_split = entry[5]
+                style_offset, style_length = inline_style
+                body = (
+                    archive_bytes[offset : offset + style_split]
+                    + archive_bytes[style_offset : style_offset + style_length]
+                    + archive_bytes[offset + style_split : offset + byte_length - style_length]
+                )
+            else:
+                body = archive_bytes[offset : offset + byte_length]
+            assets[route] = (entry[0], body)
         binary_blobs = {
             digest: base64.b64decode(payload)
             for digest, payload in raw.get("blobs", {}).items()
@@ -58,8 +69,12 @@ def _load_worker_assets() -> dict[str, tuple[str, bytes]]:
             digest: gzip.decompress(base64.b64decode(entry[0]))
             for digest, entry in raw["blobs"].items()
         }
+        mimes = raw.get("mimes")
         return {
-            route: (entry[0], blobs[entry[1]])
+            route: (
+                mimes[entry[0]] if isinstance(mimes, list) and isinstance(entry[0], int) else entry[0],
+                blobs[entry[1]],
+            )
             for route, entry in raw["routes"].items()
         }
     return {

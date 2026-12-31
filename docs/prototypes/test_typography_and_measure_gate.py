@@ -74,6 +74,12 @@ def _build_site_route_map() -> dict[str, tuple[str, bytes]]:
     docs = "https://ordinality-labs.github.io/ordinality"
     walkthrough = "https://ordinality-labs.github.io/ordinality/prototypes/"
     layout = (SITE_DIR / "layout.html").read_text(encoding="utf-8")
+    tokens_css = (PROTOTYPES_DIR / "tokens.css").read_text(encoding="utf-8")
+    control_states_css = (PROTOTYPES_DIR / "control-states.css").read_text(encoding="utf-8")
+    site_css = (SITE_DIR / "site.css").read_text(encoding="utf-8").replace(
+        '@import "./control-states.css";', ""
+    )
+    inline_styles = f"<style>{tokens_css}\n{control_states_css}\n{site_css}</style>"
 
     routes: dict[str, tuple[str, bytes]] = {}
     for path, page_id, title, description in MARKETING_PAGES:
@@ -100,6 +106,9 @@ def _build_site_route_map() -> dict[str, tuple[str, bytes]]:
             "docs": docs,
             "walkthrough": walkthrough,
             "seoHead": "",
+            "styles": inline_styles,
+            "scripts": '\n  <script defer src="/assets/site.js"></script>',
+            "jsonld": "",
             "main": main_html,
         }
         rendered = re.sub(r"\{\{(\w+)\}\}", lambda m: parts.get(m.group(1), ""), layout)
