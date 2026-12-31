@@ -15,25 +15,25 @@ from unittest import mock
 try:
     from scripts.automation.prune_target_cache_clippy_test import (
         PruneTargetCacheClippyMixin,
-        _build_single_crate_template,
-        _build_workspace_template,
         _copy_git_template,
         _git_commit_all,
-        _init_git_template,
         _restore_snapshot,
         _touch_all_tracked,
+        get_git_template,
+        get_single_crate_template,
+        get_workspace_template,
     )
     from scripts.automation.prune_target_cache_macos_test import PruneTargetCacheMacosMixin
 except ModuleNotFoundError:
     from prune_target_cache_clippy_test import (
         PruneTargetCacheClippyMixin,
-        _build_single_crate_template,
-        _build_workspace_template,
         _copy_git_template,
         _git_commit_all,
-        _init_git_template,
         _restore_snapshot,
         _touch_all_tracked,
+        get_git_template,
+        get_single_crate_template,
+        get_workspace_template,
     )
     from prune_target_cache_macos_test import PruneTargetCacheMacosMixin
 
@@ -48,8 +48,6 @@ def _load_prune_module():
 
 
 class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMixin, unittest.TestCase):
-    _class_tmp: tempfile.TemporaryDirectory[str]
-    _class_root: Path
     _git_template: Path | None = None
     _single_crate_ws: Path | None = None
     _single_crate_snapshot: Path | None = None
@@ -61,29 +59,13 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
     @classmethod
     def setUpClass(cls) -> None:
         super().setUpClass()
-        cls._class_tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(cls._class_tmp.cleanup)
-        cls._class_root = Path(cls._class_tmp.name)
-
-        has_git = bool(shutil.which("git"))
-        has_cargo = bool(shutil.which("cargo"))
-
-        if has_git:
-            cls._git_template = _init_git_template(cls._class_root)
-        if has_cargo:
-            cls._single_crate_ws, cls._single_crate_snapshot = _build_single_crate_template(cls._class_root)
-        if has_cargo and has_git and cls._git_template is not None:
-            (
-                cls._workspace_ws,
-                cls._workspace_snapshot,
-                cls._workspace_cold_check_stderr,
-                cls._workspace_cold_clippy_stderr,
-            ) = _build_workspace_template(cls._class_root, cls._git_template)
 
     @classmethod
     def init_git_repo(cls, repo: Path) -> None:
-        assert cls._git_template is not None, "git template unavailable"
-        _copy_git_template(cls._git_template, repo)
+        assert shutil.which("git"), "git template unavailable"
+        git_template = get_git_template()
+        cls._git_template = git_template
+        _copy_git_template(git_template, repo)
 
     @staticmethod
     def git_commit_all(repo: Path, message: str) -> None:
@@ -91,13 +73,21 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
 
     @classmethod
     def restore_single_crate_workspace(cls) -> Path:
-        assert cls._single_crate_ws is not None and cls._single_crate_snapshot is not None
-        return _restore_snapshot(cls._single_crate_snapshot, cls._single_crate_ws)
+        assert shutil.which("cargo"), "cargo unavailable"
+        ws, snapshot = get_single_crate_template()
+        cls._single_crate_ws = ws
+        cls._single_crate_snapshot = snapshot
+        return _restore_snapshot(snapshot, ws)
 
     @classmethod
     def restore_workspace_template(cls) -> Path:
-        assert cls._workspace_ws is not None and cls._workspace_snapshot is not None
-        return _restore_snapshot(cls._workspace_snapshot, cls._workspace_ws)
+        assert shutil.which("cargo") and shutil.which("git"), "cargo or git unavailable"
+        ws, snapshot, cold_check_stderr, cold_clippy_stderr = get_workspace_template()
+        cls._workspace_ws = ws
+        cls._workspace_snapshot = snapshot
+        cls._workspace_cold_check_stderr = cold_check_stderr
+        cls._workspace_cold_clippy_stderr = cold_clippy_stderr
+        return _restore_snapshot(snapshot, ws)
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
