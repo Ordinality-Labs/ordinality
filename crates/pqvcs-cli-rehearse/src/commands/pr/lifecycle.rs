@@ -1,13 +1,10 @@
 //! Daily pull/merge request lifecycle subcommands for `ord pr`:
-//! `checkout`, `checks`, `edit`, `close`, `reopen`, `ready`, standalone `diff`,
-//! and `status`.
+//! `checks`, `edit`, `close`, `reopen`, `ready`, standalone `diff`, and `status`.
 
 use std::fmt::Write as _;
 
 use clap::Args;
 use pqvcs_cli_engine::commands::diff_core::render::{render_unified_patch_styled, PatchRenderMode};
-use pqvcs_cli_git::git::GitUnavailablePolicy;
-use pqvcs_kernel::clock::{Clock, SystemClock};
 
 use super::render::{escape_command, style_pr_id, style_refs_left, style_state_badge};
 use super::resolve::{detect_status_branch, resolve_pr_number};
@@ -16,25 +13,10 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::forge::{
     adapter_for, require_capability, validate_branch_name, validate_handle, validate_label_name,
-    validate_milestone, validate_pr_number, CloseChangeRequest, EditChangeRequest, PlannedForgeOp,
-    ReadyChangeRequest, ReopenChangeRequest,
+    validate_milestone, CloseChangeRequest, EditChangeRequest, PlannedForgeOp, ReadyChangeRequest,
+    ReopenChangeRequest,
 };
 use crate::json::{self, Json};
-use crate::repo::LockMode;
-
-/// Arguments of `ord pr checkout`.
-#[derive(Debug, Args)]
-pub struct PrCheckoutArgs {
-    /// Pull request or merge request number.
-    #[arg(value_name = "NUMBER")]
-    pub number: u64,
-    /// Print the planned forge command without contacting the network or mutating local state.
-    #[arg(short = 'n', long)]
-    pub dry_run: bool,
-    /// Shared forge overrides.
-    #[command(flatten)]
-    pub overrides: ForgeOverrideArgs,
-}
 
 /// Arguments of `ord pr edit`.
 #[derive(Debug, Args)]
@@ -160,110 +142,6 @@ pub struct PrStatusArgs {
     /// Shared forge overrides.
     #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
-}
-
-pub(super) fn checkout(args: &PrCheckoutArgs, ctx: &RunContext) -> Result<(), CliError> {
-    validate_pr_number(args.number)?;
-    let overrides = args.overrides.to_overrides();
-    let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
-    let adapter = adapter_for(target.kind);
-    let planned_cmd = adapter.plan_command(
-        &target,
-        PlannedForgeOp::Checkout {
-            number: args.number,
-        },
-    )?;
-
-    let mut colocated_synced = false;
-    let mut warnings: Vec<String> = Vec::new();
-    if !args.dry_run {
-        adapter.checkout(&target, args.number)?;
-        match sync_colocated_after_checkout(ctx) {
-            Ok(synced) => colocated_synced = synced,
-            Err(err) => {
-                warnings.push(format!(
-                    "colocated Ordinality sync failed after checkout ({err}); run 'ord git sync' to synchronize"
-                ));
-            }
-        }
-    }
-
-    if ctx.is_json() {
-        let mut fields = vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(args.number)),
-            ("dry_run", Json::Bool(args.dry_run)),
-            ("colocated_synced", Json::Bool(colocated_synced)),
-            (
-                "warnings",
-                Json::Array(warnings.iter().map(Json::text).collect()),
-            ),
-        ];
-        if args.dry_run {
-            fields.push((
-                "command",
-                Json::Array(planned_cmd.iter().map(Json::text).collect()),
-            ));
-        }
-        ctx.print_stdout(&json::success("pr checkout", Json::Object(fields)))
-    } else if args.dry_run {
-        let style = ctx.presentation().style();
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "{} {} in {}.",
-            style.warning("Would check out"),
-            style_pr_id(style, target.kind.short_label(), args.number),
-            escape(target.repo_arg().as_bytes())
-        );
-        let _ = writeln!(
-            out,
-            "{}",
-            style.dim(&format!("  command: {}", escape_command(&planned_cmd)))
-        );
-        ctx.print_human(&out)
-    } else {
-        if !ctx.presentation().is_quiet() {
-            for warning in &warnings {
-                ctx.write_warning(warning);
-            }
-        }
-        let style = ctx.presentation().style();
-        ctx.print_human(&format!(
-            "{} {} in {}.\n",
-            style.ok("Checked out"),
-            style_pr_id(style, target.kind.short_label(), args.number),
-            escape(target.repo_arg().as_bytes())
-        ))
-    }
-}
-
-/// Attempts to import checked-out Git state back into a colocated Ordinality
-/// repository. Returns `Ok(true)` when a colocated repository was synced,
-/// `Ok(false)` when outside an Ordinality repository or not colocated, and
-/// `Err(err)` when opening or synchronizing failed.
-fn sync_colocated_after_checkout(ctx: &RunContext) -> Result<bool, CliError> {
-    let repo = match ctx.open_repo(LockMode::Write) {
-        Ok(repo) => repo,
-        Err(CliError::NoRepository) => return Ok(false),
-        Err(err) => return Err(err),
-    };
-    if !crate::git::colocate::is_colocated(&repo) {
-        return Ok(false);
-    }
-    let mut idx = pqvcs_cli_engine::commands::open_index_write(&repo)?;
-    let key_store = ctx.key_store()?;
-    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
-    let mut bridge = pqvcs_cli_engine::commands::BridgeContext::default();
-    let _ = crate::git::sync::import_before_snapshot_with_context_and_policy(
-        &repo,
-        &mut idx,
-        &signer,
-        &mut bridge,
-        GitUnavailablePolicy::Fail,
-    )?;
-    Ok(true)
 }
 
 pub(super) fn edit(args: &PrEditArgs, ctx: &RunContext) -> Result<(), CliError> {

@@ -400,8 +400,12 @@ fn update_stale(_args: &WorkspaceUpdateStaleArgs, ctx: &RunContext) -> Result<()
             None => empty_tree,
         };
         let to_tree = load_change(&repo, &target_rev)?.tree;
-        checkout::begin(&repo, &from_tree, &to_tree)?;
-        checkout::checkout(&repo, &mut idx, &signer, &from_tree, &to_tree)?;
+        if from_tree != to_tree {
+            checkout::begin(&repo, &from_tree, &to_tree)?;
+            let _ = checkout::checkout_with_state(
+                &repo, &mut idx, &signer, &from_tree, &to_tree, None, None,
+            )?;
+        }
         repo.write_wc_rev(&target_rev)?;
     }
 

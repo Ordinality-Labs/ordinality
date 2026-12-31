@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pqvcs_kernel::chunk::{read_file, read_file_prefix, store_file, ChunkerParams};
+use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -323,21 +323,11 @@ fn try_merge_text_entries(
     {
         return Ok(None);
     }
-    for id in [&cur.target, &aft.target, &bef.target] {
-        let prefix = read_file_prefix(store, id, merge::MERGE_BINARY_SNIFF_LEN)?;
-        if !merge::is_utf8_text_prefix(&prefix, prefix.len() == merge::MERGE_BINARY_SNIFF_LEN) {
-            return Ok(None);
-        }
-    }
-    let cur_bytes = read_file(store, &cur.target)?;
-    let aft_bytes = read_file(store, &aft.target)?;
-    let bef_bytes = read_file(store, &bef.target)?;
-    if !(merge::is_utf8_text(&cur_bytes)
-        && merge::is_utf8_text(&aft_bytes)
-        && merge::is_utf8_text(&bef_bytes))
-    {
+    let Some([cur_bytes, aft_bytes, bef_bytes]) =
+        merge::load_text_merge_inputs(store, [&cur.target, &aft.target, &bef.target])?
+    else {
         return Ok(None);
-    }
+    };
     match merge::merge_text(&cur_bytes, &aft_bytes, &bef_bytes) {
         MergeOutcome::Clean(merged) => Ok(Some(merged)),
         MergeOutcome::Conflict { .. } => Ok(None),
