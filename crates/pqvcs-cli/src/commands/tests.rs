@@ -483,15 +483,8 @@ fn status_json_and_save_allow_empty_validate_key_store_once() {
     save::save_with_terminal_for_test(
         &save::SaveArgs {
             message: (Some("x".to_owned())).into(),
-            include: Vec::new(),
             allow_empty: true,
-            no_verify: false,
-            amend: false,
-            no_rebase: false,
-            verbose: false,
-            patch: false,
-            dry_run: false,
-            paths: Vec::new(),
+            ..Default::default()
         },
         &ctx,
         &key_store,
