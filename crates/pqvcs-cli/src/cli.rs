@@ -207,7 +207,7 @@ enum Command {
     Absorb(AbsorbArgs),
     /// Format matching files across mutable revisions in one signed operation.
     Fix(FixArgs),
-    /// Partition a revision into two sequential revisions by path.
+    /// Partition a revision into two sequential revisions by path or hunk.
     Split(SplitArgs),
     /// Remove revisions from the active history and reparent their children.
     Abandon(AbandonArgs),

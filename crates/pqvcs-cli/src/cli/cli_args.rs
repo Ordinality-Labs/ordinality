@@ -232,7 +232,7 @@ impl clap::Subcommand for Command {
         ));
         cmd = cmd.subcommand(<SplitArgs as clap::Args>::augment_args(
             clap::Command::new("split")
-                .about("Partition a revision into two sequential revisions by path"),
+                .about("Partition a revision into two sequential revisions by path or hunk"),
         ));
         cmd = cmd.subcommand(<AbandonArgs as clap::Args>::augment_args(
             clap::Command::new("abandon")
