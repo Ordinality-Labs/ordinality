@@ -36,13 +36,18 @@ declarative, idempotent tool:
 # 1. Read-only dry-run preview (default mode; performs zero mutations).
 python3 scripts/automation/storefront_sync.py --dry-run
 
-# 2. Apply repository settings (GitHub Pages build_type=workflow, pages.yml
+# 2. Targeted homepage-only update (verifies https://ordinality.dev/ returns
+#    HTTP 2xx and sends only PATCH /repos/{repo} without touching Pages, PRs,
+#    or branches; clears a broken 404 homepage to "" if the target is down).
+python3 scripts/automation/storefront_sync.py --apply --homepage-only
+
+# 3. Apply full repository settings (GitHub Pages build_type=workflow, pages.yml
 #    dispatch, HTTP 200 walkthrough verification, agent-first description,
 #    curated preview-honest topics, homepage update only after HTTP 200,
 #    Discussions, and delete_branch_on_merge).
 python3 scripts/automation/storefront_sync.py --apply
 
-# 3. Optional: also close stale/superseded bot PRs and prune approved safe
+# 4. Optional: also close stale/superseded bot PRs and prune approved safe
 #    merged/closed-PR stale-prefix branches (never touches main, protected
 #    branches, open PR refs, stitch/pr-assets, gh-pages, or entire/*).
 python3 scripts/automation/storefront_sync.py --apply \
@@ -67,6 +72,12 @@ daily `schedule` runs with conservative caps and manual `workflow_dispatch`):
    GitHub Environment and validates `STOREFRONT_SYNC_TOKEN` before any
    mutation, then runs `scripts/automation/storefront_audit.py` to verify zero
    remaining drift.
+3. For a targeted homepage-only fix on `workflow_dispatch`, select
+   `apply: true` and `homepage_only: true` (leaving `prune_branches` and
+   `close_stale_bot_prs` set to `false`). Both `plan` and `apply` pass
+   `--homepage-only`, skip Pages/branch/PR calls, and verify that `homepage`
+   matches `https://ordinality.dev/` with HTTP 2xx instead of failing on
+   unrelated storefront drift.
 
 ---
 
@@ -165,6 +176,22 @@ project website `https://ordinality.dev/` (keeping GitHub Pages at
 `https://ordinality-labs.github.io/ordinality/` for hosted documentation and
 the `/prototypes/` walkthrough; if the target homepage is unreachable, set
 `homepage` to `""`).
+
+To update only the repository homepage without triggering GitHub Pages,
+branch pruning, or PR triage, run `python3 scripts/automation/storefront_sync.py --apply --homepage-only`
+locally, dispatch `.github/workflows/storefront-sync.yml` with `apply: true`
+and `homepage_only: true`, or apply the direct `gh api` fallback with
+maintainer `administration: write` credentials:
+
+```bash
+# Preferred declarative CLI (probes HTTP 2xx before patching):
+python3 scripts/automation/storefront_sync.py --apply --homepage-only
+
+# Direct gh api fallback (after confirming HTTP 200 on https://ordinality.dev/):
+gh api --method PATCH repos/Ordinality-Labs/ordinality \
+  -H "Accept: application/vnd.github+json" \
+  -f homepage="https://ordinality.dev/"
+```
 
 ### Apply settings
 
