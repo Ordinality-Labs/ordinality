@@ -16,6 +16,32 @@ use crate::error::CliError;
 use crate::repo::bad;
 
 impl Preferences {
+    /// Renders top-level entries in deterministic sorted `key = value\n` format,
+    /// followed by any conditional `[when.*]` blocks in file order.
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        for (key, value) in &self.entries {
+            out.push_str(&key.as_key_string());
+            out.push_str(" = ");
+            out.push_str(value);
+            out.push('\n');
+        }
+        for block in &self.conditionals {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&block.condition().render_header());
+            out.push('\n');
+            for (key, value) in block.iter() {
+                out.push_str(&key.as_key_string());
+                out.push_str(" = ");
+                out.push_str(value);
+                out.push('\n');
+            }
+        }
+        out
+    }
+
     /// Strictly parses repository-local preferences bytes, rejecting any
     /// `[when.*]` conditional sections.
     pub fn parse_local(bytes: &[u8]) -> Result<Self, CliError> {
@@ -246,6 +272,7 @@ impl LayeredPreferences {
         }
         None
     }
+
     /// Returns all effective entries sorted by key with their winning scope
     /// (Local overrides Matching Conditional overrides Global, except additive
     /// deny-path keys which combine into `Merged` when 2+ layers define them).
@@ -376,6 +403,14 @@ impl LayeredPreferences {
             Some((raw, _)) => crate::repo::parse_bool_setting(raw).unwrap_or(true),
             None => true,
         }
+    }
+
+    /// Whether interactive rebase automatically reorders `fixup!`/`squash!`
+    /// commits below their targets (Local > Global > built-in default `false`).
+    pub fn rebase_auto_squash(&self) -> bool {
+        self.configured_get(&PrefKey::RebaseAutoSquash)
+            .and_then(|(raw, _)| crate::repo::parse_bool_setting(raw))
+            .unwrap_or(false)
     }
 
     /// Opt-in automatic `git lfs pull` after `ord switch` and `ord pull` (default `false`).
