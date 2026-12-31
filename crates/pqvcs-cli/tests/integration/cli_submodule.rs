@@ -11,9 +11,9 @@ mod tests {
 
     use pqvcs_cli_test_support::git::{
         colocated_repo, disable_git_maintenance_at, git, git_executable, init_git, isolate_git,
-        ok_ord_in_process, RepoTemplate,
+        ok_ord_in_process, RepoTemplate, SharedTemplateCache,
     };
-    use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness};
+    use pqvcs_cli_test_support::{stdout, OrdHarness};
 
     fn git_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> String {
         let mut command = Command::new(git_executable());
@@ -33,38 +33,47 @@ mod tests {
     /// Ord initialised on top. Returns the harness and the submodule's first commit.
     fn super_with_submodule(name: &str) -> (OrdHarness, String) {
         let (template, first) = SUPER_WITH_SUBMODULE.get_or_init(|| {
-            let mut first = String::new();
-            let template = RepoTemplate::sharing_keys("submodule-template", shared_keys(), |ord| {
-                let source = ord.dir().join("subsrc");
-                fs::create_dir_all(&source).unwrap();
-                git_in(
-                    ord,
-                    &source,
-                    &["init", "--quiet", "--template=", "-b", "main"],
-                );
-                disable_git_maintenance_at(&source);
-                fs::write(source.join("f.txt"), b"sub\n").unwrap();
-                git_in(ord, &source, &["add", "f.txt"]);
-                git_in(ord, &source, &["commit", "--quiet", "-m", "sub one"]);
-                first = git_in(ord, &source, &["rev-parse", "HEAD"]);
+            RepoTemplate::cached_with_metadata(
+                "cli-submodule-super",
+                |ord| {
+                    let source = SharedTemplateCache::global()
+                        .scope_dir()
+                        .join("cli-submodule-super-subsrc");
+                    if source.exists() {
+                        let _ = fs::remove_dir_all(&source);
+                    }
+                    fs::create_dir_all(&source).unwrap();
+                    git_in(
+                        ord,
+                        &source,
+                        &["init", "--quiet", "--template=", "-b", "main"],
+                    );
+                    disable_git_maintenance_at(&source);
+                    fs::write(source.join("f.txt"), b"sub\n").unwrap();
+                    git_in(ord, &source, &["add", "f.txt"]);
+                    git_in(ord, &source, &["commit", "--quiet", "-m", "sub one"]);
+                    let first = git_in(ord, &source, &["rev-parse", "HEAD"]);
 
-                init_git(ord, "true");
-                fs::write(ord.work().join("top.txt"), b"top\n").unwrap();
-                let url = source.to_string_lossy().into_owned();
-                git_in(
-                    ord,
-                    &ord.work(),
-                    &["submodule", "add", "--quiet", &url, "libs/sub"],
-                );
-                git_in(ord, &ord.work(), &["add", "-A"]);
-                git_in(
-                    ord,
-                    &ord.work(),
-                    &["commit", "--quiet", "-m", "add submodule"],
-                );
-                pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
-            });
-            (template, first)
+                    init_git(ord, "true");
+                    fs::write(ord.work().join("top.txt"), b"top\n").unwrap();
+                    let url = source.to_string_lossy().into_owned();
+                    git_in(
+                        ord,
+                        &ord.work(),
+                        &["submodule", "add", "--quiet", &url, "libs/sub"],
+                    );
+                    git_in(ord, &ord.work(), &["add", "-A"]);
+                    git_in(
+                        ord,
+                        &ord.work(),
+                        &["commit", "--quiet", "-m", "add submodule"],
+                    );
+                    pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
+                    first
+                },
+                |first| first.as_bytes().to_vec(),
+                |bytes| String::from_utf8(bytes.to_vec()).unwrap(),
+            )
         });
         (template.instantiate(name), first.clone())
     }
@@ -161,10 +170,14 @@ mod tests {
     /// committed, with Ord initialized on top.
     fn super_with_nested_submodule(name: &str) -> (OrdHarness, String) {
         let (template, outer_head) = NESTED_SUBMODULE.get_or_init(|| {
-            let mut outer_head = String::new();
-            let template =
-                RepoTemplate::sharing_keys("submodule-nested-template", shared_keys(), |ord| {
-                    let inner = ord.dir().join("innersrc");
+            RepoTemplate::cached_with_metadata(
+                "cli-submodule-nested",
+                |ord| {
+                    let scope_dir = SharedTemplateCache::global().scope_dir();
+                    let inner = scope_dir.join("cli-submodule-nested-innersrc");
+                    if inner.exists() {
+                        let _ = fs::remove_dir_all(&inner);
+                    }
                     fs::create_dir_all(&inner).unwrap();
                     git_in(
                         ord,
@@ -175,7 +188,10 @@ mod tests {
                     fs::write(inner.join("i.txt"), b"inner\n").unwrap();
                     git_in(ord, &inner, &["add", "i.txt"]);
                     git_in(ord, &inner, &["commit", "--quiet", "-m", "inner"]);
-                    let outer = ord.dir().join("subsrc");
+                    let outer = scope_dir.join("cli-submodule-nested-subsrc");
+                    if outer.exists() {
+                        let _ = fs::remove_dir_all(&outer);
+                    }
                     fs::create_dir_all(&outer).unwrap();
                     git_in(
                         ord,
@@ -190,7 +206,7 @@ mod tests {
                         &["submodule", "add", "--quiet", &inner_url, "deep"],
                     );
                     git_in(ord, &outer, &["commit", "--quiet", "-m", "outer"]);
-                    outer_head = git_in(ord, &outer, &["rev-parse", "HEAD"]);
+                    let outer_head = git_in(ord, &outer, &["rev-parse", "HEAD"]);
 
                     init_git(ord, "true");
                     let url = outer.to_string_lossy().into_owned();
@@ -207,8 +223,11 @@ mod tests {
                     git_in(ord, &ord.work(), &["add", "-A"]);
                     git_in(ord, &ord.work(), &["commit", "--quiet", "-m", "nested"]);
                     ok_ord_in_process(ord, &["init"]);
-                });
-            (template, outer_head)
+                    outer_head
+                },
+                |outer_head| outer_head.as_bytes().to_vec(),
+                |bytes| String::from_utf8(bytes.to_vec()).unwrap(),
+            )
         });
         (template.instantiate(name), outer_head.clone())
     }
@@ -423,8 +442,13 @@ mod tests {
     fn repo_with_submodule_and_lfs_uninit(name: &str) -> OrdHarness {
         SUBMODULE_AND_LFS_UNINIT
             .get_or_init(|| {
-                RepoTemplate::sharing_keys("submodule-lfs-uninit-template", shared_keys(), |ord| {
-                    let sub_src = ord.dir().join("subsrc");
+                RepoTemplate::cached("cli-submodule-lfs-uninit", |ord| {
+                    let sub_src = SharedTemplateCache::global()
+                        .scope_dir()
+                        .join("cli-submodule-lfs-uninit-subsrc");
+                    if sub_src.exists() {
+                        let _ = fs::remove_dir_all(&sub_src);
+                    }
                     fs::create_dir_all(&sub_src).unwrap();
                     git_in(
                         ord,
