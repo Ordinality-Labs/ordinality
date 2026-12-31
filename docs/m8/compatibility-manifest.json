@@ -508,7 +508,7 @@
       "role": "legacy-fixture",
       "required": true,
       "bytes": 4536,
-      "sha384": "sha384:4a6c553c23f2ee893d2777245fd6795c34c99ba596101bdf70f8f9d48eb0d7f39ab76dc79038c4a1be72f81a1830a10d",
+      "sha384": "sha384:cdbbb365a9558903dd94ceecb5cea9899a3b36fb1c86b68d1354e67670cd849bf4339519be45366f07ddb4faa34efc68",
       "notes": "M4 standalone-format replay input"
     },
     {
