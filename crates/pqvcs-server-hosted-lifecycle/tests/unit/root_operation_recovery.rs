@@ -4,6 +4,7 @@ use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64};
 use pqvcs_server_foundation::storage::{
     FenceToken, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
 };
+use pqvcs_server_foundation_test_support::MockFloorFs;
 use pqvcs_server_hosted_lifecycle::root_operation_recovery::{
     decode_head, encode_head, encode_result, head_path, key_code, leaf_code, purpose_code,
     result_path, BeginRootOperation, Head, HeadState, LeafBurnEvidence, LeafSpan, LeafState,
@@ -205,101 +206,6 @@ fn encode_v1_head(
     out
 }
 
-#[derive(Default)]
-struct MemStorage {
-    objects: std::collections::BTreeMap<StoragePath, (Vec<u8>, u64, FenceToken)>,
-    next_gen: u64,
-}
-
-impl StorageFs for MemStorage {
-    fn read_at(
-        &mut self,
-        path: &StoragePath,
-        offset: u64,
-        buf: &mut [u8],
-    ) -> Result<usize, StorageFailure> {
-        let Some((bytes, _, _)) = self.objects.get(path) else {
-            return Err(StorageFailure::NotFound);
-        };
-        let offset = usize::try_from(offset)
-            .expect("test offset")
-            .min(bytes.len());
-        let count = buf.len().min(bytes.len() - offset);
-        buf[..count].copy_from_slice(&bytes[offset..offset + count]);
-        Ok(count)
-    }
-
-    fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
-        let (generation, fence) = self.object_metadata(path)?;
-        Ok(StorageObjectMetadata { generation, fence })
-    }
-
-    fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
-        if self.objects.contains_key(path) {
-            return Err(StorageFailure::AlreadyExists);
-        }
-        self.next_gen += 1;
-        self.objects.insert(
-            path.clone(),
-            (bytes.to_vec(), self.next_gen, FenceToken::new(1)),
-        );
-        Ok(())
-    }
-
-    fn publish(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-        mode: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        match mode {
-            PublishMode::NoReplace => {
-                if self.objects.contains_key(path) {
-                    return Err(StorageFailure::AlreadyExists);
-                }
-            }
-            PublishMode::ReplaceExpected { generation, fence } => {
-                let Some((_, cur_gen, cur_fence)) = self.objects.get(path) else {
-                    return Err(StorageFailure::NotFound);
-                };
-                if *cur_gen != generation {
-                    return Err(StorageFailure::GenerationMismatch {
-                        expected: generation,
-                        actual: *cur_gen,
-                    });
-                }
-                if *cur_fence != fence {
-                    return Err(StorageFailure::FenceMismatch {
-                        expected: fence.get(),
-                        actual: cur_fence.get(),
-                    });
-                }
-            }
-        }
-        self.next_gen += 1;
-        let fence = FenceToken::new(1);
-        self.objects
-            .insert(path.clone(), (bytes.to_vec(), self.next_gen, fence));
-        Ok(PublishReceipt {
-            generation: self.next_gen,
-            fence,
-        })
-    }
-
-    fn sync_dir(&mut self, _: &StoragePath) -> Result<(), StorageFailure> {
-        Ok(())
-    }
-}
-
-impl FloorStorageFs for MemStorage {
-    fn object_metadata(&self, path: &StoragePath) -> Result<(u64, FenceToken), StorageFailure> {
-        self.objects
-            .get(path)
-            .map(|(_, generation, fence)| (*generation, *fence))
-            .ok_or(StorageFailure::NotFound)
-    }
-}
-
 struct AcceptAllBurn;
 impl RootBurnEvidenceVerifier for AcceptAllBurn {
     fn verify_leaf_burn(&self, _: &LeafBurnEvidence) -> bool {
@@ -375,7 +281,7 @@ fn head_v1_decodes_into_spans_and_upgrades_to_head_v2_on_publish() {
     let v1_bytes = encode_v1_head(&root, RootKeyType::HssL1, HeadState::Idle, 4, &v1_entries);
     assert!(v1_bytes.starts_with(HEAD_TAG));
 
-    let mut storage = MemStorage::default();
+    let mut storage = MockFloorFs::new();
     let path = head_path(&root).expect("head path");
     storage
         .publish(&path, &v1_bytes, PublishMode::NoReplace)
@@ -569,7 +475,7 @@ fn recover_inflight_burned_matches_direct_reconcile_burned() {
 
     // Direct reconcile_burned path.
     let mut direct = RootOperationRecovery::open_unqualified_for_simulation(
-        MemStorage::default(),
+        MockFloorFs::new(),
         root,
         RootKeyType::HssL1,
         RootOperationPolicy {
@@ -596,7 +502,7 @@ fn recover_inflight_burned_matches_direct_reconcile_burned() {
 
     // Crash recovery path: result persisted before head transition.
     let mut crashed = RootOperationRecovery::open_unqualified_for_simulation(
-        MemStorage::default(),
+        MockFloorFs::new(),
         root,
         RootKeyType::HssL1,
         RootOperationPolicy {

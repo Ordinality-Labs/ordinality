@@ -10,10 +10,17 @@ on:
       - '.cargo/**'
       - 'sidecars/**'
       - 'scripts/**'
+      - 'docs/**/*.py'
+      - 'pyproject.toml'
       - 'editors/vscode/**'
+      - 'infra/pulumi/**'
+      - 'site/**'
+      - 'actions/export-gha-cache-env/**'
       - 'rust-toolchain.toml'
       - '.spannercgignore'
       - 'spannercg.json'
+      - '.github/npm-tools/package-lock.json'
+      - '.github/scip/**'
       - '.github/workflows/spannercg-scip-index.yml'
   workflow_run:
     workflows: ['SpannerCG SCIP Index']
