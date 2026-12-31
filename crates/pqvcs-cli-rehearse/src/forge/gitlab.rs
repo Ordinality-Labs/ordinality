@@ -16,6 +16,7 @@ use crate::forge::gitlab_reviews::{
     build_discussions_api_args, build_job_trace_args, build_note_args, build_reply_thread_args,
     build_resolve_thread_args, parse_gitlab_reviews,
 };
+use crate::forge::runner::{run_forge_command, run_forge_command_in_dir, GLAB_SPEC};
 use crate::forge::{
     require_planned_op_capability, validate_branch_name, validate_handle, validate_label_name,
     validate_line_number, validate_list_state, validate_milestone, validate_numeric_id,
@@ -40,14 +41,7 @@ impl GitLabAdapter {
     }
 
     fn run(&self, args: &[String]) -> Result<String, CliError> {
-        const SPEC: crate::forge::runner::ForgeCommandSpec<'static> =
-            crate::forge::runner::ForgeCommandSpec {
-                tool: "glab",
-                env_var: GLAB_ENV,
-                default_exe: "glab",
-                extra_env: &[("GLAB_NO_PROMPT", "1"), ("NO_PROMPT", "1")],
-            };
-        crate::forge::runner::run_forge_command(&SPEC, args)
+        run_forge_command(&GLAB_SPEC, args)
     }
 }
 
@@ -155,14 +149,19 @@ impl ForgeAdapter for GitLabAdapter {
         self.run(&args)
     }
 
-    fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError> {
+    fn checkout(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        working_dir: Option<&std::path::Path>,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(number)?;
         if let Some(auth) = Self::native_auth(target) {
-            return gitlab_http::checkout(target, &auth, number);
+            return gitlab_http::checkout(target, &auth, number, working_dir);
         }
         let args = build_checkout_args(target, number);
-        let _ = self.run(&args)?;
+        let _ = run_forge_command_in_dir(&GLAB_SPEC, &args, working_dir)?;
         Ok(())
     }
 

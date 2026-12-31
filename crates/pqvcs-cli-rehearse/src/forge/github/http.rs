@@ -119,9 +119,10 @@ pub(crate) fn checkout(
     target: &ForgeTarget,
     auth: &ForgeAuth,
     number: u64,
+    working_dir: Option<&std::path::Path>,
 ) -> Result<(), CliError> {
     let pr = view(target, auth, number)?;
-    git_checkout_head_branch(&pr.head_ref)
+    git_checkout_head_branch(&pr.head_ref, working_dir)
 }
 
 pub(crate) fn checks(

@@ -67,10 +67,11 @@ pub(crate) use self::validate::{
     validate_branch_name, validate_handle, validate_host, validate_label_name,
     validate_line_number, validate_list_state, validate_milestone, validate_numeric_id,
     validate_remote_name, validate_repo_path, validate_review_path, validate_search_query,
-    validate_thread_id, MAX_FORGE_STDERR_BYTES,
+    validate_thread_id,
 };
 
 use clap::ValueEnum;
+use pqvcs_cli_runtime::RemoteActionApproval;
 use pqvcs_kernel::json::{
     parse_with_options, DuplicateKeyPolicy, JsonValue, LeadingZeroPolicy, NumberMode, ParseOptions,
     SurrogatePolicy,
@@ -522,8 +523,6 @@ pub(crate) enum PlannedForgeOp<'a> {
     Merge(&'a MergeRequestOptions),
 }
 
-use pqvcs_cli_runtime::RemoteActionApproval;
-
 /// Multi-forge adapter trait abstracting pull/merge request operations across
 /// GitHub (`gh`), GitLab (`glab`), Gitea/Forgejo (`tea`), and Azure DevOps (`az`).
 pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
@@ -553,8 +552,13 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
     /// Fetches the unified diff for a single change request.
     fn diff(&self, target: &ForgeTarget, number: u64) -> Result<String, CliError>;
 
-    /// Checks out the source branch of a pull/merge request locally.
-    fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError>;
+    /// Checks out the source branch of a pull/merge request locally (optionally in `working_dir`).
+    fn checkout(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        working_dir: Option<&std::path::Path>,
+    ) -> Result<(), CliError>;
 
     /// Fetches CI check / pipeline statuses for a pull/merge request.
     fn checks(

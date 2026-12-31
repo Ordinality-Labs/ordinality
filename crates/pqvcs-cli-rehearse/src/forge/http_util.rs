@@ -1,6 +1,7 @@
 //! Encoding, JSON lookup, and local Git branch checkout helpers for native forge HTTP adapters.
 
 use std::fmt::Write as _;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use pqvcs_kernel::json::JsonValue;
@@ -54,7 +55,10 @@ pub(crate) fn url_encode(input: &str) -> String {
 }
 
 /// Checks out a pull/merge request head branch locally using `git fetch` + `git checkout`.
-pub(crate) fn git_checkout_head_branch(head_ref: &str) -> Result<(), CliError> {
+pub(crate) fn git_checkout_head_branch(
+    head_ref: &str,
+    working_dir: Option<&Path>,
+) -> Result<(), CliError> {
     if head_ref.is_empty() || head_ref.starts_with('-') {
         return Err(CliError::Forge(
             "cannot check out pull request: source branch name is missing or invalid".to_owned(),
@@ -68,6 +72,9 @@ pub(crate) fn git_checkout_head_branch(head_ref: &str) -> Result<(), CliError> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     crate::env::apply_to_command(&mut fetch);
+    if let Some(dir) = working_dir {
+        fetch.current_dir(dir);
+    }
     let fetch_out = fetch.output().map_err(|e| {
         CliError::Forge(format!(
             "git fetch failed to start: {}",
@@ -89,6 +96,9 @@ pub(crate) fn git_checkout_head_branch(head_ref: &str) -> Result<(), CliError> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     crate::env::apply_to_command(&mut checkout);
+    if let Some(dir) = working_dir {
+        checkout.current_dir(dir);
+    }
     let co_out = checkout.output().map_err(|e| {
         CliError::Forge(format!(
             "git checkout failed to start: {}",

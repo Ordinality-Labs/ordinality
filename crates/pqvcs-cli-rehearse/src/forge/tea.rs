@@ -1,5 +1,7 @@
 //! Gitea and Forgejo forge adapter (native REST v1 HTTP with `tea` CLI fallback).
 
+use std::path::Path;
+
 use crate::error::CliError;
 use crate::forge::auth::{env_var_hint, resolve_auth, ForgeAuth};
 use crate::forge::gitea_http;
@@ -39,14 +41,15 @@ impl TeaAdapter {
     }
 
     fn run(&self, args: &[String]) -> Result<String, CliError> {
-        const SPEC: crate::forge::runner::ForgeCommandSpec<'static> =
-            crate::forge::runner::ForgeCommandSpec {
-                tool: "tea",
-                env_var: TEA_ENV,
-                default_exe: "tea",
-                extra_env: &[],
-            };
-        crate::forge::runner::run_forge_command(&SPEC, args)
+        self.run_in_dir(args, None)
+    }
+
+    fn run_in_dir(&self, args: &[String], working_dir: Option<&Path>) -> Result<String, CliError> {
+        crate::forge::runner::run_forge_command_in_dir(
+            &crate::forge::runner::TEA_SPEC,
+            args,
+            working_dir,
+        )
     }
 }
 
@@ -135,14 +138,19 @@ impl ForgeAdapter for TeaAdapter {
         gitea_http::diff(self.kind, target, &auth, number)
     }
 
-    fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError> {
+    fn checkout(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        working_dir: Option<&Path>,
+    ) -> Result<(), CliError> {
         if let Some(auth) = self.native_auth(target) {
-            return gitea_http::checkout(self.kind, target, &auth, number);
+            return gitea_http::checkout(self.kind, target, &auth, number, working_dir);
         }
         target.validate()?;
         validate_pr_number(number)?;
         let args = build_checkout_args(target, number);
-        let _ = self.run(&args)?;
+        let _ = self.run_in_dir(&args, working_dir)?;
         Ok(())
     }
 

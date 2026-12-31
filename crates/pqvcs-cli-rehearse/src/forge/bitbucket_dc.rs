@@ -154,9 +154,14 @@ impl ForgeAdapter for BitbucketDataCenterAdapter {
         Self::client().get_text(&url, Some(&auth), "text/plain", &[], "bitbucket-dc")
     }
 
-    fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError> {
+    fn checkout(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        working_dir: Option<&std::path::Path>,
+    ) -> Result<(), CliError> {
         let view = self.view(target, number)?;
-        git_checkout_head_branch(&view.head_ref)
+        git_checkout_head_branch(&view.head_ref, working_dir)
     }
 
     fn checks(

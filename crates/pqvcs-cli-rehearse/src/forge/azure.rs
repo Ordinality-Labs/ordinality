@@ -1,5 +1,7 @@
 //! Azure DevOps Repos forge adapter (native REST 7.1 HTTP with `az` CLI fallback).
 
+use std::path::Path;
+
 use crate::error::CliError;
 use crate::forge::auth::{resolve_auth, ForgeAuth};
 use crate::forge::azure_api::{
@@ -47,17 +49,19 @@ impl AzureDevOpsAdapter {
         args: &[String],
         stdin_payload: Option<&str>,
     ) -> Result<String, CliError> {
-        const SPEC: crate::forge::runner::ForgeCommandSpec<'static> =
-            crate::forge::runner::ForgeCommandSpec {
-                tool: "az",
-                env_var: AZ_ENV,
-                default_exe: "az",
-                extra_env: &[
-                    ("AZURE_CORE_NO_COLOR", "1"),
-                    ("AZURE_CORE_ONLY_SHOW_ERRORS", "true"),
-                ],
-            };
-        crate::forge::runner::run_forge_command_with_stdin(&SPEC, args, stdin_payload)
+        crate::forge::runner::run_forge_command_with_stdin(
+            &crate::forge::runner::AZ_SPEC,
+            args,
+            stdin_payload,
+        )
+    }
+
+    fn run_in_dir(&self, args: &[String], working_dir: Option<&Path>) -> Result<String, CliError> {
+        crate::forge::runner::run_forge_command_in_dir(
+            &crate::forge::runner::AZ_SPEC,
+            args,
+            working_dir,
+        )
     }
 }
 
@@ -156,14 +160,19 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         parse_az_iteration_changes_to_diff(&changes_stdout)
     }
 
-    fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError> {
+    fn checkout(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        working_dir: Option<&Path>,
+    ) -> Result<(), CliError> {
         if let Some(auth) = Self::native_auth(target) {
-            return azure_http::checkout(target, &auth, number);
+            return azure_http::checkout(target, &auth, number, working_dir);
         }
         target.validate()?;
         validate_pr_number(number)?;
         let args = build_checkout_args(target, number)?;
-        let _ = self.run(&args)?;
+        let _ = self.run_in_dir(&args, working_dir)?;
         Ok(())
     }
 

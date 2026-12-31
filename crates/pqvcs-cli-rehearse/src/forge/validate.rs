@@ -256,6 +256,3 @@ pub(crate) fn validate_numeric_id(kind: &str, id: &str) -> Result<(), CliError> 
         )))
     }
 }
-
-/// Maximum number of raw stderr bytes preserved from a failed forge CLI invocation.
-pub(crate) const MAX_FORGE_STDERR_BYTES: usize = 4096;
