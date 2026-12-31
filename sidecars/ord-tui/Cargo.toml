@@ -20,3 +20,27 @@ crossterm = "=0.28.1"
 ratatui = { version = "=0.29.0", default-features = false, features = ["crossterm"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 1
+
+[profile.dev]
+debug = "line-tables-only"
+codegen-units = 16
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.build-override]
+codegen-units = 16
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.test]
+debug = "line-tables-only"
+codegen-units = 16
+
+[profile.test.build-override]
+codegen-units = 16
