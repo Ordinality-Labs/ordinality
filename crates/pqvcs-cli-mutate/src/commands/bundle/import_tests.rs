@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_kernel::artifact::ArtifactDigest;
 use pqvcs_kernel::crypto::{KeyId, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -221,8 +222,14 @@ fn multi_branch_fast_forward_shares_ancestors_and_caches_decodes() {
         ],
     )
     .expect("ff view");
-    let plan = build_import_plan(&store, &ff_view, &verified, &default_import_args(false))
-        .expect("ff import plan");
+    let plan = build_import_plan(
+        &store,
+        &ff_view,
+        &verified,
+        &default_import_args(false),
+        NameFolding::default(),
+    )
+    .expect("ff import plan");
     assert_eq!(plan.branches.len(), 2);
     assert!(plan.branches.iter().all(|b| !b.created));
 
@@ -234,12 +241,24 @@ fn multi_branch_fast_forward_shares_ancestors_and_caches_decodes() {
         ],
     )
     .expect("non-ff view");
-    let err = build_import_plan(&store, &non_ff_view, &verified, &default_import_args(false))
-        .err()
-        .expect("non-ff should fail without --force");
+    let err = build_import_plan(
+        &store,
+        &non_ff_view,
+        &verified,
+        &default_import_args(false),
+        NameFolding::default(),
+    )
+    .err()
+    .expect("non-ff should fail without --force");
     assert!(err.to_string().contains("is not an ancestor"), "got: {err}");
-    let forced = build_import_plan(&store, &non_ff_view, &verified, &default_import_args(true))
-        .expect("forced import plan");
+    let forced = build_import_plan(
+        &store,
+        &non_ff_view,
+        &verified,
+        &default_import_args(true),
+        NameFolding::default(),
+    )
+    .expect("forced import plan");
     assert_eq!(forced.branches.len(), 2);
 }
 
@@ -329,8 +348,14 @@ fn synthetic_v2_bundle_scaling_check() {
         get_calls: AtomicUsize::new(0),
         contains_calls: AtomicUsize::new(0),
     };
-    let plan = build_import_plan(&store, &view, &verified, &default_import_args(false))
-        .expect("import plan");
+    let plan = build_import_plan(
+        &store,
+        &view,
+        &verified,
+        &default_import_args(false),
+        NameFolding::default(),
+    )
+    .expect("import plan");
     assert_eq!(plan.branches.len(), num_refs);
     assert_eq!(plan.tags.len(), num_refs);
     // Each of the 50 store commits in the shared chain must be fetched at most once across all 300 branches.
