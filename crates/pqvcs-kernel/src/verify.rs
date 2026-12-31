@@ -754,4 +754,4 @@ impl Verifier {
     }
 }
 mod batch;
-pub use batch::BorrowedLocalOp;
+pub use batch::{BorrowedLocalOp, LocalOpChainAnchor};

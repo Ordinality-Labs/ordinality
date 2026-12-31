@@ -20,6 +20,7 @@ try:
     from scripts.automation import check_pages_enabled
     from scripts.automation import storefront_audit
     from scripts.automation import storefront_sync
+    from scripts.automation.test_storefront_sync_homepage import StorefrontSyncHomepageOnlyTests
     from scripts.automation import test_workflow_concurrency as wf_concurrency
     from scripts.automation import test_workflow_permissions as wf_permissions
     from scripts.automation.harness_helpers import serve_http_server
@@ -27,6 +28,7 @@ except ModuleNotFoundError:
     import check_pages_enabled  # type: ignore[no-redef]
     import storefront_audit  # type: ignore[no-redef]
     import storefront_sync  # type: ignore[no-redef]
+    from test_storefront_sync_homepage import StorefrontSyncHomepageOnlyTests  # type: ignore[no-redef]
     import test_workflow_concurrency as wf_concurrency  # type: ignore[no-redef]
     import test_workflow_permissions as wf_permissions  # type: ignore[no-redef]
     from harness_helpers import serve_http_server  # type: ignore[no-redef]

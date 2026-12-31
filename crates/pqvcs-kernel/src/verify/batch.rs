@@ -14,6 +14,19 @@ use super::{
     MIN_VERIFY_BATCH_SIZE,
 };
 
+/// Expected `previous` hash anchor(s) for a signer's local operation chain in a
+/// checkpointed operation log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalOpChainAnchor<'a> {
+    /// Expected `previous` hash for the signer's first record (position 0 in
+    /// the signer's chain), overriding the default all-zero hash.
+    pub first_previous: &'a [u8],
+    /// Optional alternative `previous` hash accepted for the signer's second
+    /// record (position 1 in the signer's chain) when position 0 is a
+    /// `CHECKPOINT` operation and position 1 is a pre-compaction surviving op.
+    pub post_checkpoint_previous: Option<&'a [u8]>,
+}
+
 /// A borrowed signed local operation paired with its already-decoded header
 /// and record, allowing [`Verifier::verify_local_ops_batches_decoded`] and
 /// [`Verifier::verify_local_ops_decoded`] to verify signer chains without
@@ -173,6 +186,7 @@ impl Verifier {
             .collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_local_op_phase1(
         &self,
         signed: &SignedRecord<LocalOperationRecord>,
@@ -181,8 +195,19 @@ impl Verifier {
         previous: Option<&SignedRecord<LocalOperationRecord>>,
         position: u64,
         parsed_key: &ParsedVerifyKey,
+        anchor: Option<&LocalOpChainAnchor<'_>>,
     ) -> Result<(), KernelError> {
-        if record.previous != previous_operation_hash(previous, self.alg) {
+        let prev_ok = match (position, anchor) {
+            (0, Some(anchor)) => record.previous.as_slice() == anchor.first_previous,
+            (1, Some(anchor)) => {
+                record.previous == previous_operation_hash(previous, self.alg)
+                    || anchor
+                        .post_checkpoint_previous
+                        .is_some_and(|alt| record.previous.as_slice() == alt)
+            }
+            _ => record.previous == previous_operation_hash(previous, self.alg),
+        };
+        if !prev_ok {
             return Err(KernelError::BrokenChain { position });
         }
         if record.signer != parsed_key.key_id() {
@@ -252,6 +277,7 @@ impl Verifier {
                     previous,
                     position,
                     &parsed_key,
+                    None,
                 ) {
                     phase1_errs.push((batch_idx, position, err));
                     break;
@@ -298,6 +324,25 @@ impl Verifier {
         &self,
         batches: &[(&[BorrowedLocalOp<'_>], &PublicKey)],
     ) -> Vec<Result<(), (u64, KernelError)>> {
+        let anchored: Vec<(
+            &[BorrowedLocalOp<'_>],
+            &PublicKey,
+            Option<LocalOpChainAnchor<'_>>,
+        )> = batches.iter().map(|&(ops, key)| (ops, key, None)).collect();
+        self.verify_local_ops_batches_decoded_with_anchors(&anchored)
+    }
+
+    /// Like [`verify_local_ops_batches_decoded`](Self::verify_local_ops_batches_decoded),
+    /// accepting an optional [`LocalOpChainAnchor`] per signer chain for
+    /// checkpoint-compacted operation logs.
+    pub fn verify_local_ops_batches_decoded_with_anchors(
+        &self,
+        batches: &[(
+            &[BorrowedLocalOp<'_>],
+            &PublicKey,
+            Option<LocalOpChainAnchor<'_>>,
+        )],
+    ) -> Vec<Result<(), (u64, KernelError)>> {
         if batches.is_empty() {
             return Vec::new();
         }
@@ -315,7 +360,7 @@ impl Verifier {
         let mut pending: Vec<PendingLocalOp<'_>> = Vec::with_capacity(total_ops.min(batch_size));
         let mut phase1_errs: Vec<(usize, u64, KernelError)> = Vec::new();
 
-        for (batch_idx, &(ops, signer_key)) in batches.iter().enumerate() {
+        for (batch_idx, (ops, signer_key, anchor)) in batches.iter().enumerate() {
             if ops.is_empty() {
                 continue;
             }
@@ -327,7 +372,7 @@ impl Verifier {
             let mut previous: Option<&SignedRecord<LocalOperationRecord>> = None;
             let mut position: u64 = 0;
 
-            for op in ops {
+            for op in *ops {
                 if let Err(err) = self.check_local_op_phase1(
                     op.signed,
                     op.header,
@@ -335,6 +380,7 @@ impl Verifier {
                     previous,
                     position,
                     &parsed_key,
+                    anchor.as_ref(),
                 ) {
                     phase1_errs.push((batch_idx, position, err));
                     break;
