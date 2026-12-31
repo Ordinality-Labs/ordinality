@@ -6,14 +6,15 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use super::refs::{branches_to_json, tags_to_json};
+use pqvcs_kernel::json::{JsonObject, JsonSink};
+
+use super::refs::{write_branches_json, write_tags_json};
 use super::verify::{verify_bundle_file, VerifiedBundle};
 use super::BundleListRefsArgs;
-use crate::commands::save::write_stdout;
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::repo::LockMode;
 
 pub(super) fn list_refs(args: &BundleListRefsArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -32,36 +33,32 @@ pub(super) fn list_refs(args: &BundleListRefsArgs, ctx: &RunContext) -> Result<(
     }
 
     if ctx.is_json() {
-        let out = json::success("bundle list-refs", list_refs_json(&bundle_path, &verified));
-        write_stdout(ctx, &out)
+        json::print_success_stream(ctx, "bundle list-refs", |w| {
+            w.object(|o| write_list_refs_json(o, &bundle_path, &verified));
+        })
     } else {
         let msg = render_list_refs_human(&verified, ctx.presentation().style());
         ctx.print_human(&msg)
     }
 }
 
-fn list_refs_json(path: &Path, verified: &VerifiedBundle) -> Json {
-    Json::Object(vec![
-        ("version", Json::text(verified.version.as_str())),
-        (
-            "path",
-            Json::text(escape(path.as_os_str().as_encoded_bytes())),
-        ),
-        ("digest", Json::text(verified.payload_digest.render())),
-        ("branches", branches_to_json(&verified.payload.branches)),
-        ("tags", tags_to_json(&verified.verified_tags)),
-        (
-            "tips",
-            Json::Array(
-                verified
-                    .payload
-                    .tips
-                    .iter()
-                    .map(|id| Json::text(id.render()))
-                    .collect(),
-            ),
-        ),
-    ])
+fn write_list_refs_json<S: JsonSink>(
+    obj: &mut JsonObject<'_, S>,
+    path: &Path,
+    verified: &VerifiedBundle,
+) {
+    obj.field_str("version", verified.version.as_str());
+    obj.field_str("path", &escape(path.as_os_str().as_encoded_bytes()));
+    obj.field_str("digest", &verified.payload_digest.render());
+    obj.field_array("branches", |a| {
+        write_branches_json(a, &verified.payload.branches)
+    });
+    obj.field_array("tags", |a| write_tags_json(a, &verified.verified_tags));
+    obj.field_array("tips", |a| {
+        for id in &verified.payload.tips {
+            a.str(&id.render());
+        }
+    });
 }
 
 fn render_list_refs_human(verified: &VerifiedBundle, style: crate::term::Style) -> String {

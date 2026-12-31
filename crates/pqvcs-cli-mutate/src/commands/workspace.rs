@@ -20,7 +20,7 @@ use super::save::print_snapshot_warnings;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
 use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
@@ -147,21 +147,20 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
     let new_rev = created.revision;
     let op = created.op;
     let rev_hex = hex::encode(new_rev.digest());
-    let output = if ctx.is_json() {
-        json::success(
-            "workspace add",
-            Json::Object(vec![
-                ("name", Json::text(created.name)),
-                ("path", Json::text(created.root.display().to_string())),
-                ("change_id", Json::text(change_id)),
-                ("revision", Json::text(format_object_id(&new_rev))),
-                ("git_worktree", Json::Bool(created.git_worktree)),
-                ("operation", Json::text(format_object_id(&op))),
-            ]),
-        )
+    let write_res = if ctx.is_json() {
+        json::print_success_stream(ctx, "workspace add", |w| {
+            w.object(|o| {
+                o.field_str("name", &created.name);
+                o.field_str("path", &created.root.display().to_string());
+                o.field_str("change_id", &change_id);
+                o.field_str("revision", &format_object_id(&new_rev));
+                o.field_bool("git_worktree", created.git_worktree);
+                o.field_str("operation", &format_object_id(&op));
+            });
+        })
     } else {
         let style = ctx.presentation().style();
-        format!(
+        let output = format!(
             "{} workspace {} at {} ({} {})\n",
             style.ok("added"),
             style.branch_badge(&escape(created.name.as_bytes())),
@@ -176,11 +175,7 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
                 MIN_UNIQUE_PREFIX,
                 Style::revision_id_unique,
             ),
-        )
-    };
-    let write_res = if ctx.is_json() {
-        ctx.write_stdout(&output)
-    } else {
+        );
         ctx.print_human(&output)
     };
     write_res
@@ -196,10 +191,11 @@ fn list(args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let idx = super::open_index_read_only(&repo)?;
     let Some(view_id) = idx.current_view() else {
         if ctx.is_json() {
-            return ctx.write_stdout(&json::success(
-                "workspace list",
-                Json::Object(vec![("workspaces", Json::Array(Vec::new()))]),
-            ));
+            return json::print_success_stream(ctx, "workspace list", |w| {
+                w.object(|o| {
+                    o.field_array("workspaces", |_| {});
+                });
+            });
         }
         return Ok(());
     };
@@ -227,18 +223,23 @@ fn list(args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
         let mut items = Vec::with_capacity(entries.len());
         for (name, rev, current) in &entries {
             let change = load_change(&repo, rev)?;
-            items.push(Json::Object(vec![
-                ("name", Json::text(name.clone())),
-                ("current", Json::Bool(*current)),
-                ("change_id", Json::text(change.id.render())),
-                ("revision", Json::text(format_object_id(rev))),
-                ("description", Json::text(escape(&change.description))),
-            ]));
+            items.push((name.as_str(), *current, change, rev));
         }
-        return ctx.write_stdout(&json::success(
-            "workspace list",
-            Json::Object(vec![("workspaces", Json::Array(items))]),
-        ));
+        return json::print_success_stream(ctx, "workspace list", |w| {
+            w.object(|o| {
+                o.field_array("workspaces", |a| {
+                    for (name, current, change, rev) in &items {
+                        a.object(|item| {
+                            item.field_str("name", name);
+                            item.field_bool("current", *current);
+                            item.field_str("change_id", &change.id.render());
+                            item.field_str("revision", &format_object_id(rev));
+                            item.field_str("description", &escape(&change.description));
+                        });
+                    }
+                });
+            });
+        });
     }
 
     let mut rows = Vec::with_capacity(entries.len());
@@ -339,25 +340,20 @@ fn forget(args: &WorkspaceForgetArgs, ctx: &RunContext) -> Result<(), CliError> 
     )?;
     let _ = workspace_registry::remove_workspace_root(repo.dir(), &args.name);
 
-    let output = if ctx.is_json() {
-        json::success(
-            "workspace forget",
-            Json::Object(vec![
-                ("name", Json::text(args.name.clone())),
-                ("operation", Json::text(format_object_id(&op))),
-            ]),
-        )
+    let write_res = if ctx.is_json() {
+        json::print_success_stream(ctx, "workspace forget", |w| {
+            w.object(|o| {
+                o.field_str("name", &args.name);
+                o.field_str("operation", &format_object_id(&op));
+            });
+        })
     } else {
         let style = ctx.presentation().style();
-        format!(
+        let output = format!(
             "{} workspace {}\n",
             style.ok("forgot"),
             style.branch_badge(&escape(args.name.as_bytes())),
-        )
-    };
-    let write_res = if ctx.is_json() {
-        ctx.write_stdout(&output)
-    } else {
+        );
         ctx.print_human(&output)
     };
     write_res
@@ -410,21 +406,20 @@ fn update_stale(_args: &WorkspaceUpdateStaleArgs, ctx: &RunContext) -> Result<()
     }
 
     let target_change = load_change(&repo, &target_rev)?;
-    let output = if ctx.is_json() {
-        json::success(
-            "workspace update-stale",
-            Json::Object(vec![
-                ("workspace", Json::text(repo.workspace_name().to_owned())),
-                ("updated", Json::Bool(updated)),
-                ("change_id", Json::text(target_change.id.render())),
-                ("revision", Json::text(format_object_id(&target_rev))),
-            ]),
-        )
+    if ctx.is_json() {
+        json::print_success_stream(ctx, "workspace update-stale", |w| {
+            w.object(|o| {
+                o.field_str("workspace", repo.workspace_name());
+                o.field_bool("updated", updated);
+                o.field_str("change_id", &target_change.id.render());
+                o.field_str("revision", &format_object_id(&target_rev));
+            });
+        })
     } else if updated {
         let style = ctx.presentation().style();
         let change_id = target_change.id.render();
         let rev_hex = hex::encode(target_rev.digest());
-        format!(
+        let output = format!(
             "{} workspace {} to {} {}\n",
             style.ok("updated"),
             style.branch_badge(&escape(repo.workspace_name().as_bytes())),
@@ -438,18 +433,15 @@ fn update_stale(_args: &WorkspaceUpdateStaleArgs, ctx: &RunContext) -> Result<()
                 MIN_UNIQUE_PREFIX,
                 Style::revision_id_unique,
             ),
-        )
+        );
+        ctx.print_human(&output)
     } else {
         let style = ctx.presentation().style();
-        format!(
+        let output = format!(
             "workspace {} is {}\n",
             style.branch_badge(&escape(repo.workspace_name().as_bytes())),
             style.dim("already up to date"),
-        )
-    };
-    if ctx.is_json() {
-        ctx.write_stdout(&output)
-    } else {
+        );
         ctx.print_human(&output)
     }
 }

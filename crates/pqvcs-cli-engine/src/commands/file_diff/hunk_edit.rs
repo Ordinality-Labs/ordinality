@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use super::hunk_select::SelectedFile;
 use crate::commands::apply_core::hunk::apply_hunks_exact;
 use crate::commands::apply_core::parser::{Hunk, HunkLine, HunkLineKind};
-use crate::commands::editor::{prompt_raw_with, EditorCommand};
+use crate::commands::editor::{prompt_raw_with, InteractiveEditor};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::term::Style;
@@ -200,7 +200,7 @@ pub(super) fn edit_hunk_in_editor(
     path: &[u8],
     hunk: &Hunk,
     base_bytes: &[u8],
-    editor: &Result<EditorCommand, CliError>,
+    editor: &Result<InteractiveEditor, CliError>,
 ) -> Result<Hunk, CliError> {
     let spec = match editor {
         Ok(spec) => spec,
