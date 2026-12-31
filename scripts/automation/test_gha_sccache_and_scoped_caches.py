@@ -378,11 +378,11 @@ cat "{caches_file.as_posix()}"
             )
             if job_name == "windows_e5":
                 expected_export_if = (
-                    f"if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && "
+                    f"if: needs.windows_build.result != 'success' && "
                     f"runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
                 )
                 expected_sccache_if = (
-                    f"if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && "
+                    f"if: needs.windows_build.result != 'success' && "
                     f"(runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
                 )
             elif job_name in ("linux_verify_proof_action", "linux_verify_provenance_action"):
