@@ -165,6 +165,20 @@ class SiteAuditTests(unittest.TestCase):
             errors = site_audit.audit_mobile_css(site_copy)
             self.assertTrue(any("overriding narrow mobile navigation" in e for e in errors))
 
+    def test_rejects_duplicate_control_states_import_in_site_css(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            css.write_text(
+                '@import "./control-states.css";\n' + css.read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_control_states_completeness(site_copy)
+            self.assertTrue(
+                any("site/site.css" in e and "must not @import control-states.css" in e for e in errors),
+                errors,
+            )
+
     def test_rejects_workbench_mobile_css_missing_file_tree_height_reservation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
@@ -225,6 +239,38 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("narrow th:first-child percentage width" in e for e in errors), errors)
             self.assertTrue(any("stack .availability table rows with display: block" in e for e in errors), errors)
 
+    def test_rejects_unwrapped_switch_control(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                ".switch {\n  display: inline-flex;\n  flex-wrap: wrap;",
+                ".switch {\n  display: inline-flex;",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any(".switch must set flex-wrap: wrap" in e for e in errors), errors)
+
+    def test_rejects_missing_mobile_system_picker_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                "  .system-picker { display: flex; width: 100%; gap: var(--space-1) }\n"
+                "  .system-picker button { flex: 1 1 auto; padding: var(--space-2) var(--space-2-5); font-size: var(--text-md); min-height: 2.75rem }\n",
+                "",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any("missing .system-picker responsive rule" in e for e in errors), errors)
+            self.assertTrue(any("missing .system-picker button responsive rule" in e for e in errors), errors)
+
     def test_rejects_missing_install_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
@@ -235,6 +281,25 @@ class SiteAuditTests(unittest.TestCase):
             )
             errors = site_audit.audit_install_parity(site_copy)
             self.assertTrue(any("POSIX collision-aware installer script" in e for e in errors), errors)
+
+    def test_rejects_missing_ord_mcp_across_try_docs_and_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, summary_copy = self._copy_site(tmp)
+            for page in ("try.html", "docs.html", "status.html"):
+                path = site_copy / page
+                path.write_text(
+                    path.read_text(encoding="utf-8")
+                    .replace("sidecars/ord-mcp/README.md", "sidecars/removed/README.md")
+                    .replace("ord-mcp", "ord-removed"),
+                    encoding="utf-8",
+                )
+            try_errors = site_audit.audit_install_parity(site_copy)
+            self.assertTrue(any("ord-mcp" in e for e in try_errors), try_errors)
+            docs_errors = site_audit.audit_docs_links(site_copy, summary_copy)
+            self.assertTrue(any("sidecars/ord-mcp/README.md" in e for e in docs_errors), docs_errors)
+            status_errors = site_audit.audit_status_and_honesty(site_copy)
+            self.assertTrue(any("ord-mcp" in e for e in status_errors), status_errors)
+            self.assertTrue(any("sidecars/ord-mcp/readme.md" in e for e in status_errors), status_errors)
 
     def test_rejects_preview_homebrew_snippet_and_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -743,6 +808,57 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("fixture 'version'" in e and "commit" in e for e in errors), errors)
             self.assertTrue(any("fixture 'version'" in e and "formats_frozen" in e for e in errors), errors)
 
+    def test_cli_sandbox_parity_discovers_config_keys_in_config_module_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fake_repo = Path(tmp) / "repo"
+            for rel in (
+                "crates/pqvcs-cli-runtime/src/json.rs",
+                "crates/pqvcs-cli/src/cli/metadata.rs",
+                "crates/pqvcs-cli-proof/src/commands/proof_create.rs",
+                "crates/pqvcs-cli-proof/src/commands/proof_protect.rs",
+                "crates/pqvcs-cli-mutate/src/commands/restore.rs",
+                "crates/pqvcs-cli-inspect/src/commands/version.rs",
+                "crates/pqvcs-kernel/src/git.rs",
+                "crates/pqvcs-cli-git/src/git/drift.rs",
+            ):
+                dst = fake_repo / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(site_audit.REPO_ROOT / rel, dst)
+
+            # Place a stub config.rs without ConfigKey::as_str and put ConfigKey::as_str
+            # in a nested submodule under crates/pqvcs-cli-inspect/src/commands/config/.
+            config_rs = fake_repo / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+            config_rs.parent.mkdir(parents=True, exist_ok=True)
+            config_rs.write_text("mod nested;\n", encoding="utf-8")
+            nested_rs = fake_repo / "crates/pqvcs-cli-inspect/src/commands/config/nested/storage.rs"
+            nested_rs.parent.mkdir(parents=True, exist_ok=True)
+            nested_rs.write_text(
+                'impl ConfigKey {\n'
+                '    pub(super) fn as_str(self) -> &\'static str {\n'
+                '        match self {\n'
+                '            Self::Format => "format",\n'
+                '            Self::Hash => "hash",\n'
+                '            Self::Profile => "profile",\n'
+                '            Self::GitProvenanceTrailers => "git_provenance_trailers",\n'
+                '        }\n'
+                '    }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+
+            self.assertEqual(site_audit.audit_cli_sandbox_parity(site_copy, fake_repo), [])
+
+            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures["config"]["json"]["data"]["unknown_key"] = True
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, fake_repo)
+            self.assertTrue(
+                any("fixture 'config'" in e and "unknown_key" in e for e in errors),
+                errors,
+            )
+
     def test_cli_sandbox_parity_reports_missing_rust_source_clearly(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
@@ -799,6 +915,27 @@ class SiteAuditTests(unittest.TestCase):
                 "missing expected route https://ordinality.dev/workbench/",
                 "\n".join(errors),
             )
+
+    def test_control_border_contrast_passes_on_repo_and_rejects_low_contrast_history_item(self) -> None:
+        self.assertEqual(site_audit.audit_control_border_contrast_check(site_audit.SITE_DIR), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            original = css.read_text(encoding="utf-8")
+            target = "  border: 1px solid var(--control-border);\n  border-left: 3px solid transparent;"
+            self.assertIn(target, original)
+            css.write_text(
+                original.replace(
+                    target,
+                    "  border: 1px solid var(--hairline);\n  border-left: 3px solid transparent;",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_control_border_contrast_check(site_copy)
+            self.assertGreaterEqual(len(errors), 3, errors)
+            self.assertTrue(all(".history-item" in err for err in errors), errors)
 
 
 class LiveSiteAuditTests(unittest.TestCase):
