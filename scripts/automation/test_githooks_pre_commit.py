@@ -26,6 +26,8 @@ try:
         git,
         link_tool,
         make_standalone_minimal_path,
+        posix_guard_stub,
+        posix_unittest_stub,
         setup_standalone_packages,
         shell_path,
         with_hook_git_env,
@@ -50,6 +52,8 @@ except ModuleNotFoundError:
         git,
         link_tool,
         make_standalone_minimal_path,
+        posix_guard_stub,
+        posix_unittest_stub,
         setup_standalone_packages,
         shell_path,
         with_hook_git_env,
@@ -86,16 +90,17 @@ class PreCommitHooksTest(
         self.assertNotIn("clippy", log_text)
 
     def test_pre_commit_automation_only_passes_and_fails_without_cargo(self):
-        self.init_hook_repo(cargo_env_fails=True, real_automation_runner=True)
+        self.init_hook_repo(cargo_env_fails=True)
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "cargo.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+        write_text(
+            self.repo / "scripts" / "automation" / "run_tests.py",
+            posix_guard_stub(rc_env="HOOK_TEST_AUTOMATION_RC", stderr_on_fail="automation stub failure"),
+        )
 
         # Passing automation test passes and skips Cargo.
-        write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
-            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
-        )
+        write_text(self.repo / "scripts" / "automation" / "test_sample.py", "# staged automation change\n")
         git(self.repo, "add", "scripts/automation/test_sample.py")
         passed = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
@@ -105,18 +110,13 @@ class PreCommitHooksTest(
         self.assertFalse(cargo_log.exists())
 
         # Failing automation test fails pre-commit and skips Cargo.
-        write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
-            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_broken_automation_case(self):\n        self.assertEqual(1, 2)\n",
-        )
-        git(self.repo, "add", "scripts/automation/test_sample.py")
-        failed = self.run_hook(".githooks/pre-commit", env)
+        failed = self.run_hook(".githooks/pre-commit", {**env, "HOOK_TEST_AUTOMATION_RC": "1"})
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("FAILED [pre-commit]: automation unit tests", failed.stderr)
         self.assertFalse(cargo_log.exists())
 
     def test_pre_commit_m8_lab_only_passes_and_fails_without_cargo(self):
-        self.init_hook_repo(cargo_env_fails=True, real_m8_lab=True)
+        self.init_hook_repo(cargo_env_fails=True)
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "cargo.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
@@ -124,7 +124,7 @@ class PreCommitHooksTest(
         # Passing m8-lab edit runs m8-lab tests and skips Cargo.
         write_text(
             self.repo / "scripts" / "m8_lab" / "test_sample.py",
-            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n",
+            posix_unittest_stub(rc_env="HOOK_TEST_M8_LAB_RC", fail_message="m8 lab stub failure"),
         )
         git(self.repo, "add", "scripts/m8_lab/test_sample.py")
         passed = self.run_hook(".githooks/pre-commit", env)
@@ -135,21 +135,20 @@ class PreCommitHooksTest(
         self.assertFalse(cargo_log.exists())
 
         # Failing m8-lab test fails pre-commit and skips Cargo.
-        write_text(
-            self.repo / "scripts" / "m8_lab" / "test_sample.py",
-            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_broken_m8_lab_case(self):\n        self.assertEqual(1, 2)\n",
-        )
-        git(self.repo, "add", "scripts/m8_lab/test_sample.py")
-        failed = self.run_hook(".githooks/pre-commit", env)
+        failed = self.run_hook(".githooks/pre-commit", {**env, "HOOK_TEST_M8_LAB_RC": "1"})
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("FAILED [pre-commit]: M8 lab unit tests", failed.stderr)
         self.assertFalse(cargo_log.exists())
 
     def test_pre_commit_ci_runner_only_runs_automation_tests_without_cargo(self):
-        self.init_hook_repo(cargo_env_fails=True, real_automation_runner=True)
+        self.init_hook_repo(cargo_env_fails=True)
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "cargo.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+        write_text(
+            self.repo / "scripts" / "automation" / "run_tests.py",
+            posix_guard_stub(rc_env="HOOK_TEST_AUTOMATION_RC", stderr_on_fail="automation stub failure"),
+        )
 
         # Passing ci-runner edit runs automation unit tests and skips Cargo.
         write_text(
@@ -164,12 +163,7 @@ class PreCommitHooksTest(
         self.assertFalse(cargo_log.exists())
 
         # Failing automation test fails pre-commit on a ci-runner-only diff without invoking Cargo.
-        write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
-            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_broken_ci_runner_case(self):\n        self.assertEqual(1, 2)\n",
-        )
-        git(self.repo, "add", "scripts/automation/test_sample.py")
-        failed = self.run_hook(".githooks/pre-commit", env)
+        failed = self.run_hook(".githooks/pre-commit", {**env, "HOOK_TEST_AUTOMATION_RC": "1"})
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("FAILED [pre-commit]: automation unit tests", failed.stderr)
         self.assertFalse(cargo_log.exists())

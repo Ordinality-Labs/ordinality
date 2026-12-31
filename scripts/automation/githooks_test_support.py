@@ -12,12 +12,32 @@ import unittest
 from pathlib import Path
 
 try:
+    from scripts.automation.githooks_posix_shim import (
+        NOOP_STUB_MARKER,
+        NOOP_UNITTEST_STUB,
+        POSIX_STUB_END_MARKER,
+        POSIX_STUB_MARKER,
+        posix_arg_log_stub,
+        posix_guard_stub,
+        posix_unittest_stub,
+        python3_noop_shim_script,
+    )
     from scripts.automation.harness_helpers import (
         git,
         write_executable as _write_executable,
         write_text,
     )
 except ModuleNotFoundError:
+    from githooks_posix_shim import (
+        NOOP_STUB_MARKER,
+        NOOP_UNITTEST_STUB,
+        POSIX_STUB_END_MARKER,
+        POSIX_STUB_MARKER,
+        posix_arg_log_stub,
+        posix_guard_stub,
+        posix_unittest_stub,
+        python3_noop_shim_script,
+    )
     from harness_helpers import (
         git,
         write_executable as _write_executable,
@@ -33,14 +53,6 @@ BAD_LINUX_HOME = "/" + "home" + "/" + "jdoe/work"
 LEGACY_WORD = "s" + "or"
 LEGACY_DOT = "." + LEGACY_WORD
 LEGACY_BRAND = "successor-" + "ordinal"
-NOOP_STUB_MARKER = "# no-op test stub"
-NOOP_UNITTEST_STUB = (
-    f"{NOOP_STUB_MARKER}\n"
-    "import unittest\n"
-    "class NoopStubTest(unittest.TestCase):\n"
-    "    def test_ok(self):\n"
-    "        self.assertTrue(True)\n"
-)
 REAL_AUTOMATION_SAMPLE_TEST = (
     "import unittest\n\n\n"
     "class SampleTest(unittest.TestCase):\n"
@@ -162,105 +174,6 @@ def shell_path(path: Path | str) -> str:
     return str(path).replace("\\", "/")
 
 
-def python3_noop_shim_script() -> str:
-    """Return a POSIX sh wrapper that short-circuits `# no-op test stub` scripts and discovery."""
-    return (
-        "#!/bin/sh\n"
-        "_is_noop_stub_file() {\n"
-        '  [ -f "$1" ] || return 1\n'
-        '  _line=""\n'
-        "  {\n"
-        "    IFS= read -r _line || return 1\n"
-        f'    [ "$_line" = "{NOOP_STUB_MARKER}" ] || return 1\n'
-        '    while IFS= read -r _line || [ -n "$_line" ]; do\n'
-        '      [ -z "$_line" ] || return 1\n'
-        "    done\n"
-        '  } < "$1" 2>/dev/null || return 1\n'
-        "  return 0\n"
-        "}\n"
-        "_is_noop_unittest_stub_file() {\n"
-        '  _is_noop_stub_file "$1" && return 0\n'
-        '  [ -f "$1" ] || return 1\n'
-        '  _l1="" _l2="" _l3="" _l4="" _l5="" _extra=""\n'
-        "  {\n"
-        "    IFS= read -r _l1 || return 1\n"
-        f'    [ "$_l1" = "{NOOP_STUB_MARKER}" ] || return 1\n'
-        "    IFS= read -r _l2 || return 1\n"
-        '    [ "$_l2" = "import unittest" ] || return 1\n'
-        "    IFS= read -r _l3 || return 1\n"
-        '    [ "$_l3" = "class NoopStubTest(unittest.TestCase):" ] || return 1\n'
-        "    IFS= read -r _l4 || return 1\n"
-        '    [ "$_l4" = "    def test_ok(self):" ] || return 1\n'
-        "    IFS= read -r _l5 || return 1\n"
-        '    [ "$_l5" = "        self.assertTrue(True)" ] || return 1\n'
-        '    while IFS= read -r _extra || [ -n "$_extra" ]; do\n'
-        '      [ -z "$_extra" ] || return 1\n'
-        "    done\n"
-        '  } < "$1" 2>/dev/null || return 1\n'
-        "  return 0\n"
-        "}\n"
-        "_maybe_noop_discover() {\n"
-        "  shift 3\n"
-        '  _dir=""\n'
-        '  _pattern="test*.py"\n'
-        '  while [ "$#" -gt 0 ]; do\n'
-        '    case "$1" in\n'
-        "      -s)\n"
-        '        [ "$#" -ge 2 ] || return 1\n'
-        '        _dir="$2"\n'
-        "        shift 2\n"
-        "        ;;\n"
-        "      -p)\n"
-        '        [ "$#" -ge 2 ] || return 1\n'
-        '        _pattern="$2"\n'
-        "        shift 2\n"
-        "        ;;\n"
-        "      *)\n"
-        "        return 1\n"
-        "        ;;\n"
-        "    esac\n"
-        "  done\n"
-        '  [ -n "$_dir" ] && [ -d "$_dir" ] || return 1\n'
-        '  case "$_pattern" in\n'
-        '    ""|.*|*"/"*|*"|"*) return 1 ;;\n'
-        "  esac\n"
-        '  for _sub in "$_dir"/*; do\n'
-        '    if [ -d "$_sub" ] && [ -f "$_sub/__init__.py" ]; then\n'
-        "      return 1\n"
-        "    fi\n"
-        "  done\n"
-        "  _matched=0\n"
-        '  for _entry in "$_dir"/*; do\n'
-        '    [ -e "$_entry" ] || continue\n'
-        '    _base="${_entry##*/}"\n'
-        '    case "$_base" in\n'
-        "      $_pattern)\n"
-        "        _matched=1\n"
-        '        _is_noop_unittest_stub_file "$_entry" || return 1\n'
-        "        ;;\n"
-        "    esac\n"
-        "  done\n"
-        '  [ "$_matched" -eq 1 ] || return 1\n'
-        "  return 0\n"
-        "}\n"
-        'if [ "${1:-}" = "-m" ] && [ "${2:-}" = "unittest" ] && [ "${3:-}" = "discover" ]; then\n'
-        '  if _maybe_noop_discover "$@"; then\n'
-        "    exit 0\n"
-        "  fi\n"
-        "else\n"
-        '  case "${1:-}" in\n'
-        '    ""|-*) ;;\n'
-        "    *)\n"
-        '      if _is_noop_stub_file "$1"; then\n'
-        "        exit 0\n"
-        "      fi\n"
-        "      ;;\n"
-        "  esac\n"
-        "fi\n"
-        f'exec "{shell_path(sys.executable)}" "$@"\n'
-    )
-
-
 def copy_hook_support_into(
     repo: Path,
     *,
@@ -276,6 +189,7 @@ def copy_hook_support_into(
         "scripts/ci-scope.sh",
         "scripts/ci_scope_workflow_diff.py", "scripts/ci_scope_workflow_subjob.py",
         "scripts/cargo-env.sh",
+        "scripts/staged_rustfmt.py",
     ):
         source = ROOT / relative
         target = repo / relative
