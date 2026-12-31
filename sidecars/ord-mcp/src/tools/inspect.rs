@@ -6,8 +6,8 @@ use serde_json::{json, Map, Value};
 use crate::protocol::ToolDefinition;
 
 use super::{
-    ensure_known_keys, opt_bool, opt_str, opt_str_list, opt_u64, read_only_annotations,
-    req_non_empty_str, ToolArgsError,
+    opt_bool, opt_str, opt_str_list, opt_u64, read_only_annotations, req_non_empty_str,
+    ToolArgsError,
 };
 
 /// Read-only local inspection and repair-packaging tools.
@@ -139,20 +139,6 @@ pub(super) fn read_only_tools() -> Vec<ToolDefinition> {
 pub(super) fn build_range_diff_args(
     map: &Map<String, Value>,
 ) -> Result<Vec<String>, ToolArgsError> {
-    ensure_known_keys(
-        map,
-        &[
-            "revision",
-            "specs",
-            "stat",
-            "no_patch",
-            "context",
-            "ignore_all_space",
-            "ignore_space_change",
-            "ignore_blank_lines",
-        ],
-    )?;
-
     let revision = opt_str(map, "revision")?;
     if let Some(rev) = revision
         && rev.is_empty()
@@ -213,16 +199,6 @@ pub(super) fn build_range_diff_args(
 pub(super) fn build_provenance_args(
     map: &Map<String, Value>,
 ) -> Result<Vec<String>, ToolArgsError> {
-    ensure_known_keys(
-        map,
-        &[
-            "revset",
-            "require_trusted",
-            "fail_on_revoked",
-            "local_trust_only",
-        ],
-    )?;
-
     let revset = req_non_empty_str(map, "revset")?;
     let mut out = vec!["provenance".to_owned()];
     if opt_bool(map, "require_trusted")? {
@@ -242,21 +218,6 @@ pub(super) fn build_provenance_args(
 pub(super) fn build_rehearse_package_args(
     map: &Map<String, Value>,
 ) -> Result<Vec<String>, ToolArgsError> {
-    ensure_known_keys(
-        map,
-        &[
-            "candidate",
-            "from_rehearsal",
-            "checks",
-            "base",
-            "limit",
-            "overlay_cap_mib",
-            "group_size",
-            "orders",
-            "max_groups",
-        ],
-    )?;
-
     let candidate = req_non_empty_str(map, "candidate")?;
     let mut out = vec![
         "rehearse".to_owned(),

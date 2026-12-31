@@ -11,7 +11,7 @@ use pqvcs_kernel::store::ObjectStore;
 
 use super::RewritePlan;
 use crate::commands::integrate::{
-    dedup_preserving_order, descendants_of_target_cached, load_change, load_change_cached,
+    dedup_preserving_order, descendants_of_target_in_repo_cached, load_change, load_change_cached,
     replay_revision_with_cache, topo_sort_cached,
 };
 use crate::error::CliError;
@@ -30,7 +30,8 @@ pub(super) fn rewrite_and_replay_in(
     let mut changes = HashMap::from([(target_rev.clone(), target_change.clone())]);
     let old_wc = load_change_cached(store, repo.workspace_working_copy(view)?, &mut changes)?;
     let old_wc_tree = old_wc.tree.clone();
-    let descendants = descendants_of_target_cached(store, view, target_rev, &mut changes)?;
+    let descendants =
+        descendants_of_target_in_repo_cached(repo, store, view, target_rev, &mut changes)?;
     let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
 
     let hash_alg = repo.config().hash;

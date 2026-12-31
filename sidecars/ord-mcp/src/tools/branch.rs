@@ -4,9 +4,7 @@ use serde_json::{json, Map, Value};
 
 use crate::protocol::ToolDefinition;
 
-use super::{
-    ensure_known_keys, mutation_annotations, opt_bool, opt_str, req_non_empty_str, ToolArgsError,
-};
+use super::{mutation_annotations, opt_bool, opt_str, req_non_empty_str, ToolArgsError};
 
 /// Mutating local branch management tools.
 pub(super) fn mutation_tools() -> Vec<ToolDefinition> {
@@ -115,8 +113,6 @@ pub(super) fn build_branch_create_args(
 pub(super) fn build_branch_set_args(
     map: &Map<String, Value>,
 ) -> Result<Vec<String>, ToolArgsError> {
-    ensure_known_keys(map, &["name", "revision", "force"])?;
-
     let name = req_non_empty_str(map, "name")?;
     let mut out = vec!["branch".to_owned(), "set".to_owned()];
     if let Some(rev) = opt_str(map, "revision")? {
@@ -139,8 +135,6 @@ pub(super) fn build_branch_set_args(
 pub(super) fn build_branch_rename_args(
     map: &Map<String, Value>,
 ) -> Result<Vec<String>, ToolArgsError> {
-    ensure_known_keys(map, &["old", "new", "force"])?;
-
     let old = opt_str(map, "old")?;
     if let Some(o) = old
         && o.is_empty()
@@ -166,8 +160,6 @@ pub(super) fn build_branch_rename_args(
 pub(super) fn build_branch_track_args(
     map: &Map<String, Value>,
 ) -> Result<Vec<String>, ToolArgsError> {
-    ensure_known_keys(map, &["upstream", "branch"])?;
-
     let upstream = req_non_empty_str(map, "upstream")?;
     let branch = opt_str(map, "branch")?;
     if let Some(b) = branch
@@ -189,8 +181,6 @@ pub(super) fn build_branch_track_args(
 pub(super) fn build_branch_untrack_args(
     map: &Map<String, Value>,
 ) -> Result<Vec<String>, ToolArgsError> {
-    ensure_known_keys(map, &["branch"])?;
-
     let branch = opt_str(map, "branch")?;
     if let Some(b) = branch
         && b.is_empty()
@@ -211,8 +201,6 @@ pub(super) fn build_branch_untrack_args(
 pub(super) fn build_branch_delete_args(
     map: &Map<String, Value>,
 ) -> Result<Vec<String>, ToolArgsError> {
-    ensure_known_keys(map, &["name", "force"])?;
-
     let name = req_non_empty_str(map, "name")?;
     let mut out = vec!["branch".to_owned(), "delete".to_owned()];
     if opt_bool(map, "force")? {

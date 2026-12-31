@@ -5,8 +5,7 @@ use serde_json::{json, Map, Value};
 use crate::protocol::ToolDefinition;
 
 use super::{
-    ensure_known_keys, mutation_annotations, opt_bool, opt_str, opt_str_list,
-    read_only_annotations, ToolArgsError,
+    mutation_annotations, opt_bool, opt_str, opt_str_list, read_only_annotations, ToolArgsError,
 };
 
 /// Read-only bisect inspection tools.
@@ -142,17 +141,14 @@ pub(super) fn mutation_tools() -> Vec<ToolDefinition> {
 }
 
 pub(super) fn build_bisect_status_args(
-    map: &Map<String, Value>,
+    _map: &Map<String, Value>,
 ) -> Result<Vec<String>, ToolArgsError> {
-    ensure_known_keys(map, &[])?;
     Ok(vec!["bisect".to_owned(), "status".to_owned()])
 }
 
 pub(super) fn build_bisect_start_args(
     map: &Map<String, Value>,
 ) -> Result<Vec<String>, ToolArgsError> {
-    ensure_known_keys(map, &["good", "bad", "no_checkout"])?;
-
     let good = opt_str_list(map, "good")?;
     if good.is_empty() || good.iter().any(String::is_empty) {
         return Err(ToolArgsError::InvalidParams(
@@ -184,8 +180,6 @@ pub(super) fn build_bisect_mark_args(
     subcommand: &str,
     map: &Map<String, Value>,
 ) -> Result<Vec<String>, ToolArgsError> {
-    ensure_known_keys(map, &["revision"])?;
-
     let mut out = vec!["bisect".to_owned(), subcommand.to_owned()];
     if let Some(rev) = opt_str(map, "revision")? {
         if rev.is_empty() {
@@ -202,8 +196,6 @@ pub(super) fn build_bisect_mark_args(
 pub(super) fn build_bisect_skip_args(
     map: &Map<String, Value>,
 ) -> Result<Vec<String>, ToolArgsError> {
-    ensure_known_keys(map, &["revisions"])?;
-
     let revisions = opt_str_list(map, "revisions")?;
     if revisions.iter().any(String::is_empty) {
         return Err(ToolArgsError::InvalidParams(
@@ -222,8 +214,6 @@ pub(super) fn build_bisect_skip_args(
 pub(super) fn build_bisect_run_args(
     map: &Map<String, Value>,
 ) -> Result<Vec<String>, ToolArgsError> {
-    ensure_known_keys(map, &["command", "isolated"])?;
-
     let command = opt_str_list(map, "command")?;
     if command.is_empty() || command[0].is_empty() {
         return Err(ToolArgsError::InvalidParams(
@@ -243,8 +233,6 @@ pub(super) fn build_bisect_run_args(
 pub(super) fn build_bisect_reset_args(
     map: &Map<String, Value>,
 ) -> Result<Vec<String>, ToolArgsError> {
-    ensure_known_keys(map, &["force"])?;
-
     let mut out = vec!["bisect".to_owned(), "reset".to_owned()];
     if opt_bool(map, "force")? {
         out.push("--force".to_owned());

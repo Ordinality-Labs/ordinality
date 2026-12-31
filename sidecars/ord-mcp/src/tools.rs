@@ -26,6 +26,13 @@ pub enum ToolArgsError {
     InvalidParams(String),
 }
 
+/// Validated MCP tool invocation: `ord` CLI arguments plus optional workspace target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolInvocation {
+    pub args: Vec<String>,
+    pub workspace: Option<String>,
+}
+
 fn read_only_annotations(title: &str) -> ToolAnnotations {
     ToolAnnotations {
         title: title.to_owned(),
@@ -306,6 +313,7 @@ pub fn catalog() -> Vec<ToolDefinition> {
     tools.extend(remote::mutation_tools());
     tools.extend(history::mutation_tools());
     tools.extend(workspace_pr::mutation_tools());
+    crate::workspace::attach_workspace_schema(&mut tools);
     tools
 }
 
@@ -316,6 +324,15 @@ pub(crate) fn find_tool(name: &str) -> Option<ToolDefinition> {
 
 /// Converts a tool name and JSON arguments object into `ord` CLI arguments.
 pub fn build_ord_args(name: &str, raw_args: Option<&Value>) -> Result<Vec<String>, ToolArgsError> {
+    build_tool_invocation(name, raw_args).map(|inv| inv.args)
+}
+
+/// Validates tool arguments against the tool schema and extracts `ord` CLI arguments
+/// together with the optional per-call `workspace` target.
+pub fn build_tool_invocation(
+    name: &str,
+    raw_args: Option<&Value>,
+) -> Result<ToolInvocation, ToolArgsError> {
     let empty = Map::new();
     let args = match raw_args {
         None | Some(Value::Null) => &empty,
@@ -327,7 +344,17 @@ pub fn build_ord_args(name: &str, raw_args: Option<&Value>) -> Result<Vec<String
         }
     };
 
-    match name {
+    let Some(tool_def) = find_tool(name) else {
+        return Err(ToolArgsError::UnknownTool(name.to_owned()));
+    };
+    crate::workspace::validate_allowed_keys(name, &tool_def.input_schema, args)?;
+    let workspace = if crate::workspace::is_workspace_scoped_tool(name) {
+        opt_str(args, "workspace")?.map(str::to_owned)
+    } else {
+        None
+    };
+
+    let ord_args = match name {
         "ord_context" => crate::tools_context::build_context_args(args),
         "ord_status" => Ok(vec!["status".to_owned(), "--no-snapshot".to_owned()]),
         "ord_diff" => build_diff_args(args),
@@ -397,21 +424,12 @@ pub fn build_ord_args(name: &str, raw_args: Option<&Value>) -> Result<Vec<String
         "ord_branch_untrack" => branch::build_branch_untrack_args(args),
         "ord_branch_delete" => branch::build_branch_delete_args(args),
         other => Err(ToolArgsError::UnknownTool(other.to_owned())),
-    }
-}
+    }?;
 
-pub(crate) fn ensure_known_keys(
-    map: &Map<String, Value>,
-    allowed: &[&str],
-) -> Result<(), ToolArgsError> {
-    for key in map.keys() {
-        if !allowed.contains(&key.as_str()) {
-            return Err(ToolArgsError::InvalidParams(format!(
-                "unknown parameter `{key}`"
-            )));
-        }
-    }
-    Ok(())
+    Ok(ToolInvocation {
+        args: ord_args,
+        workspace,
+    })
 }
 
 pub(crate) fn opt_str<'a>(
