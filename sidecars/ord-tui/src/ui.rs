@@ -11,16 +11,40 @@ use ratatui::Frame;
 
 use crate::app::{App, PaneFocus, Tab};
 use crate::modal::ActiveModal;
+use crate::pane_search::{append_search_title, highlight_lines_for_search, PaneSearchState};
 use crate::sanitize::sanitize_display;
 use crate::theme::Theme;
+use crate::ui_blame;
 use crate::ui_conflicts;
+use crate::ui_detail_lines;
+use crate::ui_diff;
 use crate::ui_modals::{
     render_error_inspector_modal_with_cache, render_help_modal_with_cache, render_modal_with_cache,
     wrapped_lines_rows,
 };
+use crate::ui_oplog;
 use crate::ui_pr;
 use crate::ui_views;
 use crate::ui_workspaces;
+
+/// Builds the exact sanitized Ratatui [`Line`]s rendered in the right-hand pane
+/// of `tab` so in-pane search matching and highlighting stay 1:1 aligned.
+pub(crate) fn right_pane_lines_for_tab<'a>(app: &'a App, tab: Tab) -> Vec<Line<'a>> {
+    let theme = &app.theme;
+    match tab {
+        Tab::Status => ui_detail_lines::build_status_detail_lines(app, theme),
+        Tab::Log => ui_detail_lines::build_log_detail_lines(app, theme),
+        Tab::Diff => ui_diff::build_selected_diff_patch_lines(app, theme),
+        Tab::Blame => ui_blame::build_blame_lines(app, theme),
+        Tab::Evolog => Vec::new(),
+        Tab::Conflicts => ui_conflicts::build_conflict_preview_lines(app, theme),
+        Tab::Agents => ui_detail_lines::build_agent_detail_lines(app, theme),
+        Tab::ProofAndWaves => ui_detail_lines::build_waves_detail_lines(app, theme),
+        Tab::PullRequests => ui_pr::build_pr_detail_lines(app, theme),
+        Tab::Workspaces => ui_workspaces::build_workspaces_detail_lines(app, theme),
+        Tab::Oplog => ui_oplog::build_oplog_detail_lines(app, theme),
+    }
+}
 
 /// Renders the entire `ord-tui` screen for the current `App` state.
 pub fn draw(frame: &mut Frame<'_>, app: &App) {
@@ -111,7 +135,7 @@ fn build_error_footer_lines<'a>(app: &'a App, banner: &'a crate::app::Banner) ->
 }
 
 fn compute_footer_height(app: &App, area: Rect) -> u16 {
-    if app.filter_editing {
+    if app.filter_editing || app.pane_search_editing() {
         return 3;
     }
     let Some(banner) = app.banner.as_ref().filter(|b| b.is_error) else {
@@ -234,6 +258,7 @@ pub(crate) fn render_vertical_scrollbar(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_detail_paragraph<'a>(
     frame: &mut Frame<'_>,
     app: &App,
@@ -242,14 +267,17 @@ pub(crate) fn render_detail_paragraph<'a>(
     title: impl Into<Line<'a>>,
     lines: Vec<Line<'a>>,
     scroll: u16,
+    search: Option<&PaneSearchState>,
 ) {
+    let focused = app.focused_pane == pane;
+    let theme = &app.theme;
+    let lines = highlight_lines_for_search(lines, search, theme);
+    let title = append_search_title(title, search, theme);
     let inner_width = area.width.saturating_sub(2).max(1);
     let content_len = wrapped_lines_rows(&lines, inner_width);
     let max_scroll = pane_max_scroll(content_len, area);
     app.set_cached_pane_max_scroll(pane, max_scroll);
     let clamped = clamp_scroll_offset(scroll, content_len, area);
-    let focused = app.focused_pane == pane;
-    let theme = &app.theme;
     let widget = Paragraph::new(lines)
         .block(pane_block(title, focused, theme))
         .wrap(Wrap { trim: false })
@@ -382,6 +410,34 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         return;
     }
 
+    if app.pane_search_editing() {
+        let search = app.active_pane_search();
+        let query = sanitize_display(&search.query);
+        let counter = search.counter_label();
+        let hint = if counter.is_empty() {
+            "  (Enter: keep | Esc: clear | Ctrl+c: quit)".to_owned()
+        } else {
+            format!(" {counter}  (Enter: keep | n/N: next/prev | Esc: clear)")
+        };
+        let text = Line::from(vec![
+            Span::styled(
+                "SEARCH: ",
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(format!("/{query}_")),
+            Span::styled(hint, Style::default().fg(theme.muted)),
+        ]);
+        let footer = Paragraph::new(text).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(theme.border_focused)),
+        );
+        frame.render_widget(footer, area);
+        return;
+    }
+
     let mut block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme.border_unfocused));
@@ -425,7 +481,12 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
             }
             let inner_width = area.width.saturating_sub(2);
             let mut first_line = prefix_spans;
-            first_line.push(Span::raw(footer_hints(app.active_tab, inner_width)));
+            first_line.push(Span::raw(footer_hints(
+                app.active_tab,
+                app.focused_pane,
+                app.has_active_pane_search(),
+                inner_width,
+            )));
             vec![Line::from(first_line)]
         }
     };
@@ -437,7 +498,26 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     frame.render_widget(footer, area);
 }
 
-fn footer_hints(tab: Tab, inner_width: u16) -> &'static str {
+fn footer_hints(
+    tab: Tab,
+    focused_pane: PaneFocus,
+    has_active_search: bool,
+    inner_width: u16,
+) -> &'static str {
+    if tab.is_split() && focused_pane == PaneFocus::Right {
+        if has_active_search {
+            return if inner_width >= 88 {
+                "/: Search | n/N: Next/Prev match | Esc: Clear search | f: List filter | Tab: Switch pane | ?: Help"
+            } else {
+                "/:Search n/N:Match Esc:Clr | f:Filter Tab:Pane | ?:Help"
+            };
+        }
+        return if inner_width >= 88 {
+            "/: Search pane | f: List filter | Tab: Switch pane | j/k: Scroll | ?: Help | q: Quit"
+        } else {
+            "/:Search f:Filter Tab:Pane | j/k:Scroll | ?:Help | q:Quit"
+        };
+    }
     match tab {
         Tab::Diff => {
             if inner_width >= 95 {

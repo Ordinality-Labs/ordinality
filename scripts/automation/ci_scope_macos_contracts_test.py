@@ -217,7 +217,8 @@ class CiScopeMacosContractsMixin:
         self.assertIn('"$MACOS_TESTED_PACKAGES"', macos_build_body)
         self.assertNotIn("cargo build", macos_build_body)
         self.assertNotIn("Build tested crates on Apple Silicon macOS", macos_build_body)
-        self.assertEqual(macos_build_body.count("scripts/check-archive-bin-allowlist.py"), 1)
+        self.assertNotIn("scripts/check-archive-bin-allowlist.py", macos_build_body)
+        self.assertNotIn("--print-bins", macos_build_body)
 
         self.assertNotIn("--workspace --all-targets", macos_clippy_body)
         self.assertNotIn("MACOS_TESTED_PACKAGES:", macos_clippy_body)
@@ -246,7 +247,7 @@ class CiScopeMacosContractsMixin:
             "CARGO_PROFILE_TEST_STRIP: symbols",
             "rust-target-macosbuild-",
             '"$MACOS_PR_CORE_PACKAGES"',
-            'macos_pr_core_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pr_core_pkgs[@]}")"',
+            "macos_pr_core_target_args=(--tests)",
             "scripts/cargo-tee-active-units.sh",
             "ORD_REAL_CARGO",
             "ORD_ACTIVE_UNITS_FILE",
@@ -263,7 +264,8 @@ class CiScopeMacosContractsMixin:
             self.assertIn(token, macos_pr_core_build_body)
         self.assertNotIn("cargo build", macos_pr_core_build_body)
         self.assertNotIn("Build macOS PR core crates on Apple Silicon", macos_pr_core_build_body)
-        self.assertEqual(macos_pr_core_build_body.count("scripts/check-archive-bin-allowlist.py"), 1)
+        self.assertNotIn("scripts/check-archive-bin-allowlist.py", macos_pr_core_build_body)
+        self.assertNotIn("--print-bins", macos_pr_core_build_body)
         self.assertNotIn("- name: Save target cache", macos_pr_core_build_body)
 
         for macos_ui_job in ("macos_ord_tui", "macos_vscode_extension"):
@@ -295,10 +297,7 @@ class CiScopeMacosContractsMixin:
         ):
             self.assertNotIn(forbidden, macos_pr_core_shard_body)
         self.assertNotIn("--examples", macos_build_body)
-        self.assertIn(
-            'macos_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pkgs[@]}")"',
-            macos_build_body,
-        )
+        self.assertIn("macos_target_args=(--tests)", macos_build_body)
         self.assertIn(
             'cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
             macos_build_body,
