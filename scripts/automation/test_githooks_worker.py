@@ -42,28 +42,15 @@ except ModuleNotFoundError:
         write_text,
     )
 
-try:
-    from scripts import ci_scope_graph as _ci_scope_graph
-    from scripts.ci_scope_graph_cache import (
-        CI_SCOPE_GRAPH_CACHE_ENV,
-        serialize_workspace_graph,
-    )
-    from scripts.ci_scope_helper import (
-        WorkerPlanTcpHelper as _WorkerPlanTcpHelper,
-        format_worker_plan_stdout as _format_worker_plan_stdout,
-    )
-except ModuleNotFoundError:
-    if str(ROOT) not in sys.path:
-        sys.path.insert(0, str(ROOT))
-    from scripts import ci_scope_graph as _ci_scope_graph
-    from scripts.ci_scope_graph_cache import (
-        CI_SCOPE_GRAPH_CACHE_ENV,
-        serialize_workspace_graph,
-    )
-    from scripts.ci_scope_helper import (
-        WorkerPlanTcpHelper as _WorkerPlanTcpHelper,
-        format_worker_plan_stdout as _format_worker_plan_stdout,
-    )
+from scripts import ci_scope_graph as _ci_scope_graph
+from scripts.ci_scope_graph_cache import (
+    CI_SCOPE_GRAPH_CACHE_ENV,
+    serialize_workspace_graph,
+)
+from scripts.ci_scope_helper import (
+    WorkerPlanTcpHelper as _WorkerPlanTcpHelper,
+    format_worker_plan_stdout as _format_worker_plan_stdout,
+)
 
 
 class CheckShWorkerHooksTest(GitHooksTestBase):
