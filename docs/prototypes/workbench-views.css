@@ -855,54 +855,6 @@
   font-weight: 600;
 }
 
-/* ── Compact Bottom Static Prototype Disclosure Footer ─────────────────── */
-
-.shell-footer-disclosure {
-  margin-top: auto;
-  width: 100%;
-  background: var(--panel);
-  border-top: 1px solid var(--border);
-  padding: var(--space-1-5) var(--space-4);
-}
-
-.shell-footer-inner {
-  max-width: 1252px;
-  margin: 0 auto;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-1-5) var(--space-4);
-  font-size: var(--text-xs);
-  color: var(--ink-muted);
-}
-
-.shell-footer-copy {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  margin: 0;
-}
-
-.shell-footer-links {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-3);
-  font-family: var(--font-mono);
-}
-
-.shell-footer-links a {
-  color: var(--ink-muted);
-  text-decoration: none;
-}
-
-.shell-footer-links a:hover {
-  color: var(--cobalt);
-  text-decoration: underline;
-}
-
 /* ── Key Lifecycle & Hosted Enrollment / TLS Sync Lower Bars ──────────── */
 #view-key-trust-blame .key-item.is-selected { background: var(--cobalt-tint); }
 #view-key-trust-blame .key-select-btn {

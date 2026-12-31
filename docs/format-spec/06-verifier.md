@@ -43,7 +43,8 @@ A full audit runs:
 ## 6.2 Checks common to every log entry
 
 The verifier reads the log's stored entries in order (from a log file, check
-frames first: [5.3](05-logs.md#53-log-file-file-backed-storage)). For the
+frames first, accepting trailing pre-allocated zero bytes per
+[5.3](05-logs.md#53-log-file-file-backed-storage)). For the
 entry at position `i`, given the entries before it that passed, it MUST check:
 
 1. The envelope decodes ([5.1](05-logs.md#51-server-envelope)). (`Envelope`)
