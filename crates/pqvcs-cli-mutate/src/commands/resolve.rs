@@ -55,6 +55,8 @@ pub enum ConflictSideArg {
     AddIndex(usize),
     /// Explicit 0-based index into base sides (`base-1`, ...).
     BaseIndex(usize),
+    /// Keep both sides in order (current/ours followed by other/theirs; hunk mode only).
+    Both,
 }
 
 impl FromStr for ConflictSideArg {
@@ -66,6 +68,7 @@ impl FromStr for ConflictSideArg {
             "current" | "ours" => Ok(Self::Current),
             "after" | "base" => Ok(Self::After),
             "before" | "theirs" => Ok(Self::Before),
+            "both" | "keep-both" => Ok(Self::Both),
             _ => {
                 if let Some(rest) = lower
                     .strip_prefix("side-")
@@ -88,7 +91,7 @@ impl FromStr for ConflictSideArg {
                     return Ok(Self::AddIndex(idx));
                 }
                 Err(format!(
-                    "invalid conflict side '{s}': expected current/ours, after/base, before/theirs, side-<N>, or base-<N>"
+                    "invalid conflict side '{s}': expected current/ours, after/base, before/theirs, both, side-<N>, or base-<N>"
                 ))
             }
         }
@@ -104,6 +107,7 @@ impl ConflictSideArg {
             Self::Before => oth.to_owned(),
             Self::AddIndex(idx) => format!("side {}", idx.saturating_add(1)),
             Self::BaseIndex(idx) => format!("base {}", idx.saturating_add(1)),
+            Self::Both => "both".to_owned(),
         }
     }
 }
@@ -300,28 +304,6 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
         drop(repo);
     }
     resolve_interactive(ctx, rev_expr, args.force, &args.paths)
-}
-
-/// Disambiguates `ord resolve --tool <path>` from `ord resolve --tool <TOOL> <path>`.
-///
-/// With `num_args = 0..=1`, clap consumes the first token after `--tool` as its
-/// value. When `--all` is not set, `paths` is empty, and the captured token is
-/// not a known merge tool selector (`PRESET_NAMES`, `custom`, or `env`), that
-/// token is treated as the conflicted path and the merge tool is resolved from
-/// config, `$ORD_MERGETOOL`, or `PATH`.
-fn disambiguate_tool_arg<'a>(
-    raw_tool: &'a str,
-    all: bool,
-    paths: &[PathBuf],
-) -> (Option<&'a str>, Vec<PathBuf>) {
-    let trimmed = raw_tool.trim();
-    if trimmed.is_empty() {
-        return (None, paths.to_vec());
-    }
-    if !all && paths.is_empty() && !mergetool::is_valid_tool_selector(trimmed) {
-        return (None, vec![PathBuf::from(raw_tool)]);
-    }
-    (Some(trimmed), paths.to_vec())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1324,6 +1306,10 @@ fn select_side<'a>(
                 ))
             }
         }),
+        ConflictSideArg::Both => Err(CliError::Resolve(format!(
+            "cannot select 'both' as a whole-file conflict side for {}: use '--take both --hunk <N>' or the interactive hunk stepper ('h')",
+            escape(path),
+        ))),
         ConflictSideArg::Current | ConflictSideArg::After | ConflictSideArg::Before => {
             if conflict.is_multi_sided() {
                 let index_hint = if conflict.bases.is_empty() {
@@ -1346,7 +1332,9 @@ fn select_side<'a>(
                 ConflictSideArg::Current => conflict.adds.first(),
                 ConflictSideArg::After => conflict.bases.first(),
                 ConflictSideArg::Before => conflict.adds.get(1),
-                ConflictSideArg::AddIndex(_) | ConflictSideArg::BaseIndex(_) => None,
+                ConflictSideArg::AddIndex(_)
+                | ConflictSideArg::BaseIndex(_)
+                | ConflictSideArg::Both => None,
             };
             selected.ok_or_else(|| CliError::Resolve("invalid conflict side".to_owned()))
         }
@@ -1655,7 +1643,9 @@ use interactive::{resolve_interactive, show_conflicts};
 mod json_output;
 mod preview_style;
 mod tool_mode;
-mod tree_lookup;
-use tool_mode::{resolve_configured_tool, resolve_tool_entry_kind, validate_tool_conflict};
+use tool_mode::{
+    disambiguate_tool_arg, resolve_configured_tool, resolve_tool_entry_kind, validate_tool_conflict,
+};
 #[cfg(test)]
 mod tests;
+mod tree_lookup;
