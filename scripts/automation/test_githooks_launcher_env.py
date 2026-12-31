@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 try:
+    from scripts.automation.githooks_posix_shim_test import GitHooksPosixShimTestMixin
     from scripts.automation.githooks_test_support import (
         GitHooksTestBase,
         NOOP_STUB_MARKER,
@@ -26,6 +27,7 @@ try:
         write_text,
     )
 except ModuleNotFoundError:
+    from githooks_posix_shim_test import GitHooksPosixShimTestMixin
     from githooks_test_support import (
         GitHooksTestBase,
         NOOP_STUB_MARKER,
@@ -272,7 +274,7 @@ class CargoEnvConfigTest(GitHooksTestBase):
         self.assertFalse(lld_log.exists(), f"expected ld.lld not to execute, got: {lld_log.read_text(encoding='utf-8') if lld_log.exists() else ''}")
 
 
-class PrePushLauncherTest(unittest.TestCase):
+class PrePushLauncherTest(GitHooksPosixShimTestMixin, unittest.TestCase):
     def extract_shell_function(self, function_name, hook_name="pre-push"):
         hook_text = (ROOT / ".githooks" / hook_name).read_text(encoding="utf-8")
         pattern = rf"^{function_name}\(\) \{{.*?\n\}}"
