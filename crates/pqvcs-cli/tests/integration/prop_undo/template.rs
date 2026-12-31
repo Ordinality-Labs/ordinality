@@ -12,10 +12,9 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use pqvcs_cli_test_support::git::RepoTemplate;
-use pqvcs_cli_test_support::reference::undo_model::UndoModel;
 use pqvcs_cli_test_support::{agent_signer_with_key, key_store};
 
-use super::verify_model;
+use super::{verify_model, CaseState};
 
 pub(super) struct InitFixture {
     pub(super) op: ObjectId,
@@ -109,17 +108,14 @@ pub(super) fn build_shard_template() -> ShardTemplate {
             let init_op = res.op;
             let init_view = idx.by_id(&init_op).unwrap().output_view.clone();
 
-            let model = UndoModel::new();
-            let mut op_ids = vec![init_op.clone()];
-            let mut view_ids = vec![init_view.clone()];
+            let mut state = CaseState::new(init_op.clone(), init_view.clone());
             verify_model(
                 ord,
                 &repo,
                 &idx,
-                &model,
-                &mut op_ids,
-                &mut view_ids,
+                &mut state,
                 &[],
+                false,
                 "initial repository",
             );
 
