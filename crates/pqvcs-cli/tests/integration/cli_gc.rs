@@ -1,10 +1,9 @@
 //! Integration tests for `ord gc`, packfile compaction, and clean `ord status`
 //! `wc-state` skip behavior.
 
-use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use pqvcs_cli::commands::save::record_save_commit;
 use pqvcs_cli::keys::Signer;
@@ -17,7 +16,7 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::ObjectStore;
 
-use pqvcs_cli_test_support::{self as common, OrdHarness};
+use pqvcs_cli_test_support::{self as common, assert_ok, snapshot_tree, OrdHarness};
 
 fn dir_usage(root: &Path) -> (u64, u64) {
     let mut bytes = 0u64;
@@ -36,35 +35,6 @@ fn dir_usage(root: &Path) -> (u64, u64) {
         }
     }
     (bytes, files)
-}
-
-fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut out = BTreeMap::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(&dir).unwrap() {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            let ft = entry.file_type().unwrap();
-            if ft.is_dir() {
-                stack.push(path);
-            } else if ft.is_file() {
-                let rel = path.strip_prefix(root).unwrap().to_path_buf();
-                out.insert(rel, fs::read(&path).unwrap());
-            }
-        }
-    }
-    out
-}
-
-fn assert_ok(out: &std::process::Output, label: &str) {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{label} failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
 }
 
 fn run_ok(ord: &OrdHarness, args: &[&str], label: &str) {

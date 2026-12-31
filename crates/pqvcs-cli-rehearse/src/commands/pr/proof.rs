@@ -4,13 +4,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use pqvcs_cli_runtime::trust_anchors::{
+    load_repo_signers, load_trust_anchor_path, TrustAnchorLoadError,
+};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_wire_proofs::change_proof::{
-    self, evaluate_at_with_objects_and_witness, missing_dependencies, MissingDependency,
-    ProofEnvelope, ProofVerdict, RecordKind, PCC_MAX_BYTES,
+    self, evaluate_verified_with_objects, missing_dependencies, MissingDependency, ProofEnvelope,
+    ProofTrustAnchors, ProofVerdict, RecordKind, TrustedProofKey, PCC_MAX_BYTES,
 };
 use pqvcs_wire_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
@@ -334,10 +339,126 @@ pub fn check_proof_for_branch(
     check_proof_file(repo_root, &chosen, display)
 }
 
+fn current_time_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+enum AnchorLoadResult {
+    Loaded(ProofTrustAnchors),
+    Refused {
+        code: String,
+        field: String,
+        message: String,
+    },
+}
+
+fn load_pr_trust_anchors(
+    repo_root: &Path,
+    explicit_trust_anchors: &[PathBuf],
+) -> Result<AnchorLoadResult, CliError> {
+    let mut raw_keys = Vec::new();
+    let load_res = if explicit_trust_anchors.is_empty() {
+        load_repo_signers(repo_root, &mut raw_keys)
+    } else {
+        let mut res = Ok(());
+        for anchor in explicit_trust_anchors {
+            res = load_trust_anchor_path(anchor, &mut raw_keys);
+            if res.is_err() {
+                break;
+            }
+        }
+        res
+    };
+
+    if let Err(err) = load_res {
+        match err {
+            TrustAnchorLoadError::Io(CliError::Io { source, .. })
+                if explicit_trust_anchors.is_empty()
+                    && source.kind() == io::ErrorKind::NotFound =>
+            {
+                // Missing `.ord/signers/` fails closed via empty trust anchors.
+            }
+            TrustAnchorLoadError::Io(io_err) => return Err(io_err),
+            TrustAnchorLoadError::TooLarge { field, detail, .. } => {
+                return Ok(AnchorLoadResult::Refused {
+                    code: "ERR_PCC_RESOURCE_LIMIT".to_owned(),
+                    field: field.to_owned(),
+                    message: format!("trust anchors refused offline verification: {detail}"),
+                });
+            }
+            TrustAnchorLoadError::Symlink { field, detail }
+            | TrustAnchorLoadError::NotRegular { field, detail }
+            | TrustAnchorLoadError::NotDirectory { field, detail }
+            | TrustAnchorLoadError::Malformed { field, detail } => {
+                return Ok(AnchorLoadResult::Refused {
+                    code: "ERR_PCC_NONCANONICAL".to_owned(),
+                    field: field.to_owned(),
+                    message: format!("trust anchors refused offline verification: {detail}"),
+                });
+            }
+        }
+    }
+
+    let mut trusted_keys = Vec::with_capacity(raw_keys.len());
+    for key in raw_keys {
+        let alg = key.alg().id().to_vec();
+        let pk = key.encode();
+        match TrustedProofKey::new(alg, pk) {
+            Ok(entry) => trusted_keys.push(entry),
+            Err(refusal) => {
+                return Ok(AnchorLoadResult::Refused {
+                    code: refusal.code_str().to_owned(),
+                    field: refusal.field.to_owned(),
+                    message: format!(
+                        "trust anchors refused offline verification: {} at {}",
+                        refusal.code_str(),
+                        refusal.field
+                    ),
+                });
+            }
+        }
+    }
+
+    let anchors = if trusted_keys.is_empty() {
+        ProofTrustAnchors::empty()
+    } else {
+        match ProofTrustAnchors::new(trusted_keys) {
+            Ok(anchors) => anchors,
+            Err(refusal) => {
+                return Ok(AnchorLoadResult::Refused {
+                    code: refusal.code_str().to_owned(),
+                    field: refusal.field.to_owned(),
+                    message: format!(
+                        "trust anchors refused offline verification: {} at {}",
+                        refusal.code_str(),
+                        refusal.field
+                    ),
+                });
+            }
+        }
+    };
+    Ok(AnchorLoadResult::Loaded(anchors.with_verifier(
+        pqvcs_proof_verifier::shared_kernel_proof_verifier(),
+    )))
+}
+
 fn check_proof_file(
     repo_root: &Path,
     path: &Path,
     display_path: String,
+) -> Result<ProofCheckOutcome, CliError> {
+    check_proof_file_with_options(repo_root, path, display_path, None, &[])
+}
+
+pub(crate) fn check_proof_file_with_options(
+    repo_root: &Path,
+    path: &Path,
+    display_path: String,
+    evaluation_time: Option<u64>,
+    explicit_trust_anchors: &[PathBuf],
 ) -> Result<ProofCheckOutcome, CliError> {
     let bytes = match regular_file::read_bounded(path, PCC_MAX_BYTES as u64) {
         Ok(BoundedFile::Bytes(bytes)) => bytes,
@@ -384,6 +505,22 @@ fn check_proof_file(
         }
     };
 
+    let trust_anchors = match load_pr_trust_anchors(repo_root, explicit_trust_anchors)? {
+        AnchorLoadResult::Loaded(anchors) => anchors,
+        AnchorLoadResult::Refused {
+            code,
+            field,
+            message,
+        } => {
+            return Ok(ProofCheckOutcome::Refused {
+                path: display_path,
+                code,
+                field,
+                message,
+            });
+        }
+    };
+
     let mut objects = BTreeMap::new();
     let initial_missing = missing_dependencies(&bundle.envelope, &BTreeSet::new());
     let objects_dir = repo_root.join(".ord").join("objects");
@@ -407,7 +544,8 @@ fn check_proof_file(
         }
     }
 
-    match evaluate_at_with_objects_and_witness(&bytes, None, &objects, None) {
+    let eval_time = evaluation_time.unwrap_or_else(current_time_ms);
+    match evaluate_verified_with_objects(&bytes, eval_time, &objects, &trust_anchors) {
         ProofVerdict::Accepted(_) => Ok(ProofCheckOutcome::Verified(extract_proof_summary(
             &bundle.envelope,
             display_path,
@@ -434,70 +572,29 @@ fn verify_proof_file(
     path: &Path,
     display_path: String,
 ) -> Result<ProofReceiptSummary, CliError> {
-    let bytes = match regular_file::read_bounded(path, PCC_MAX_BYTES as u64) {
-        Ok(BoundedFile::Bytes(bytes)) => bytes,
-        Ok(BoundedFile::TooLarge) => {
-            return Err(CliError::Forge(
-                "proof bundle exceeds canonical byte limit".to_owned(),
-            ));
-        }
-        Ok(BoundedFile::NotFound) => {
-            return Err(CliError::Io {
-                path: path.to_path_buf(),
-                source: std::io::Error::from(std::io::ErrorKind::NotFound),
-            });
-        }
-        Ok(BoundedFile::NotRegular) => {
-            return Err(CliError::Forge(
-                "proof bundle path is not a regular file".to_owned(),
-            ));
-        }
-        Err(source) => {
-            return Err(CliError::Io {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    };
-
-    let mut source = SliceBundleBytes::new(&bytes);
-    let bundle = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
-        .map_err(|err| CliError::Forge(format!("invalid `.ocp` proof bundle: {err}")))?;
-
-    // Resolve any required objects from the local `.ord/objects` directory.
-    let mut objects = BTreeMap::new();
-    let initial_missing = missing_dependencies(&bundle.envelope, &BTreeSet::new());
-    let objects_dir = repo_root.join(".ord").join("objects");
-    if !initial_missing.is_empty() && objects_dir.is_dir() {
-        for dep in initial_missing {
-            if let MissingDependency::Object { object_id, .. } = dep {
-                let hex_id = hex::encode(&object_id);
-                if hex_id.len() == 96 {
-                    let shard = hex_id.get(..2).unwrap_or_default();
-                    let rest = hex_id.get(2..).unwrap_or_default();
-                    let candidate = objects_dir.join("sha384").join(shard).join(rest);
-                    if let Ok(BoundedFile::Bytes(obj_bytes)) =
-                        regular_file::read_bounded(&candidate, PCC_MAX_BYTES as u64)
-                        && let Ok(decoded) =
-                            pqvcs_kernel_store::decode_loose_sha384_hex(&hex_id, obj_bytes)
-                    {
-                        objects.insert(object_id, decoded);
-                    }
-                }
-            }
-        }
+    if let Err(source) = fs::symlink_metadata(path)
+        && source.kind() == io::ErrorKind::NotFound
+    {
+        return Err(CliError::Io {
+            path: path.to_path_buf(),
+            source,
+        });
     }
-
-    let verdict = evaluate_at_with_objects_and_witness(&bytes, None, &objects, None);
-    match verdict {
-        ProofVerdict::Accepted(_) => Ok(extract_proof_summary(&bundle.envelope, display_path)),
-        ProofVerdict::Refused(refusal) => Err(CliError::Forge(format!(
-            "refusing to attach unverified proof bundle: {} at {}",
-            refusal.code_str(),
-            refusal.field
+    match check_proof_file(repo_root, path, display_path)? {
+        ProofCheckOutcome::Verified(summary) => Ok(summary),
+        ProofCheckOutcome::Refused {
+            code,
+            field,
+            message,
+            ..
+        } => Err(CliError::Forge(format!(
+            "refusing to attach unverified proof bundle: {code} at {field} ({message})"
         ))),
-        ProofVerdict::Incomplete(_) => Err(CliError::Forge(
-            "refusing to attach incomplete proof bundle (missing local objects)".to_owned(),
+        ProofCheckOutcome::Incomplete { message, .. } => Err(CliError::Forge(format!(
+            "refusing to attach incomplete proof bundle ({message})"
+        ))),
+        ProofCheckOutcome::Missing => Err(CliError::Forge(
+            "refusing to attach missing proof bundle".to_owned(),
         )),
     }
 }
@@ -525,3 +622,6 @@ fn extract_proof_summary(envelope: &ProofEnvelope, display_path: String) -> Proo
         display_path,
     }
 }
+
+#[cfg(test)]
+mod tests;
