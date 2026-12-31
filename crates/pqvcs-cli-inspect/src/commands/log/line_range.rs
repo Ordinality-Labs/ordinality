@@ -361,10 +361,9 @@ impl<'a> LineRangeState<'a> {
 
                 if let Some((old_kind, ref old_target)) = before_entry
                     && is_regular_file(old_kind)
-                    && *old_target == target
+                    && old_target == &target
                 {
-                    // Identical content (unchanged or exact 100% rename): tracked
-                    // intervals are already verified non-binary and in-bounds.
+                    // Identical content (unchanged or exact 100% rename).
                     parent_projected
                         .entry(parent_segments)
                         .or_default()
