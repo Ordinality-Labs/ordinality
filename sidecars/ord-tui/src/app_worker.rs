@@ -431,6 +431,8 @@ impl App {
                         self.diff_selected = 0;
                         self.diff_scroll = 0;
                         self.diff_hscroll = 0;
+                        self.diff_focused_hunk = 0;
+                        self.diff_selected_hunks.clear();
                         self.diff_target_label = label;
                     }
                     Err(err) => self.set_error(Tab::Diff, &err),
