@@ -457,7 +457,7 @@ pub(crate) fn complete_branches_in_dir(cwd: &Path, current: &OsStr) -> Vec<Compl
     out
 }
 
-/// Completes lightweight tag names from the current repository view.
+/// Completes tag names from the current repository view.
 fn complete_tags(current: &OsStr) -> Vec<CompletionCandidate> {
     let Some(cwd) = completion_cwd() else {
         return Vec::new();

@@ -3055,7 +3055,7 @@
   "reserved_refused": [
     {
       "task": "1.42",
-      "names": "tag/v1, coauthorattestation/v1"
+      "names": "coauthorattestation/v1"
     },
     {
       "task": "1.43",

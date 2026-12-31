@@ -111,7 +111,7 @@ classify_paths() {
         case "$path" in .github/workflows/*|.github/actions/*|actions/*/action.yml|actions/*/action.yaml|scripts/check-action-pins.py|scripts/check_action_pins.py) action_pins=true ;; esac
         case "$path" in
             scripts/automation/*.md) ;;
-            scripts/automation/*|site/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|Dockerfile|deploy/appliance/*|deploy/helm/*|scripts/build-appliance-binaries.sh|rust-toolchain.toml|.githooks/*|scripts/check.sh|scripts/check.ps1|.config/linux-shard-weights.json|.config/macos-shard-weights.json|.config/windows-shard-weights.json|.config/nextest.toml|.config/nextest-archive-bins.txt|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/ci_scope_graph_cache.py|scripts/ci_scope_fixture_patterns.py|scripts/ci_scope_helper.py|scripts/ci_scope_workflow_diff.py|scripts/ci_scope_workflow_subjob.py|scripts/sccache-probe.sh|scripts/sccache-probe.ps1|scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune_gha_api.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/check-pe-imports.py|scripts/check_pe_imports.py|scripts/cargo-env.sh|scripts/cargo-tee-active-units.sh|scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/rust_lexer.py|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/fetch-release-binary.sh|scripts/repro-record.ps1|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|packaging/homebrew/*|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/stitch_loop_sync.py|.mergify.yml|.github/workflows/*|.github/ISSUE_TEMPLATE.md|.github/codeql/codeql-config.yml|.github/hooks/entire.json|.agents/hooks.json|.claude/settings.json|.factory/settings.json|.cursor/hooks.json|.ignore|docs/.ignore|scripts/.ignore|.github/badges/.ignore|crates/pqvcs-kernel/vectors/.ignore|.spannercgignore|spannercg.json|.gitignore|infra/pulumi/esc/ordinality-dev.yaml|actions/fetch-preview-binary.sh|actions/push-and-attest-ghcr/action.yml|actions/sign/action.yml|actions/sign/README.md|actions/verify-proof/action.yml|actions/verify-proof/README.md|actions/verify-provenance/*|docs/onramp/README.md|examples/ci/sign-release.yml|examples/ci/verify-proofs.yml|examples/ci/verify-provenance.yml|actions/setup-rust-toolchain/action.yml|actions/setup-ci-tools/action.yml|actions/cargo-registry-cache/action.yml|actions/restore-aws-lc-prefix/action.yml|actions/configure-windows-lld-link/action.yml|actions/export-gha-cache-env/*|.cargo/*|Cargo.toml|book.toml|AGENTS.md|CLAUDE.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|.entire/stream-guide.md|.entire/agent-guide.md|docs/agent-context/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/*|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|scripts/site_try_smoke.py|scripts/staged_rustfmt.py|scripts/update-third-party-notice.py|scripts/update_third_party_notice.py)
+            scripts/automation/*|site/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|Dockerfile|deploy/appliance/*|deploy/helm/*|scripts/build-appliance-binaries.sh|rust-toolchain.toml|.githooks/*|scripts/check.sh|scripts/check.ps1|.config/linux-shard-weights.json|.config/macos-shard-weights.json|.config/windows-shard-weights.json|.config/nextest.toml|.config/nextest-archive-bins.txt|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/ci_scope_graph_cache.py|scripts/ci_scope_fixture_patterns.py|scripts/ci_scope_helper.py|scripts/ci_scope_workflow_diff.py|scripts/ci_scope_workflow_subjob.py|scripts/sccache-probe.sh|scripts/sccache-probe.ps1|scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune_gha_api.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/check-pe-imports.py|scripts/check_pe_imports.py|scripts/cargo-env.sh|scripts/cargo-tee-active-units.sh|scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/cli_docs_guide_checks.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/rust_lexer.py|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/fetch-release-binary.sh|scripts/repro-record.ps1|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|packaging/homebrew/*|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/stitch_loop_sync.py|.mergify.yml|.github/workflows/*|.github/ISSUE_TEMPLATE.md|.github/codeql/codeql-config.yml|.github/hooks/entire.json|.agents/hooks.json|.claude/settings.json|.factory/settings.json|.cursor/hooks.json|.ignore|docs/.ignore|scripts/.ignore|.github/badges/.ignore|crates/pqvcs-kernel/vectors/.ignore|.spannercgignore|spannercg.json|.gitignore|infra/pulumi/esc/ordinality-dev.yaml|actions/fetch-preview-binary.sh|actions/push-and-attest-ghcr/action.yml|actions/sign/action.yml|actions/sign/README.md|actions/verify-proof/action.yml|actions/verify-proof/README.md|actions/verify-provenance/*|docs/onramp/README.md|examples/ci/sign-release.yml|examples/ci/verify-proofs.yml|examples/ci/verify-provenance.yml|actions/setup-rust-toolchain/action.yml|actions/setup-ci-tools/action.yml|actions/cargo-registry-cache/action.yml|actions/restore-aws-lc-prefix/action.yml|actions/configure-windows-lld-link/action.yml|actions/export-gha-cache-env/*|.cargo/*|Cargo.toml|book.toml|AGENTS.md|CLAUDE.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|.entire/stream-guide.md|.entire/agent-guide.md|docs/agent-context/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/*|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|scripts/site_try_smoke.py|scripts/staged_rustfmt.py|scripts/update-third-party-notice.py|scripts/update_third_party_notice.py)
                 automation=true
                 path_automation=true
                 ;;
@@ -119,7 +119,7 @@ classify_paths() {
         case "$path" in scripts/m8_lab/*) m8_lab=true ;; esac
         case "$path" in scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune_gha_api.py) cache_pruning=true ;; esac
         case "$path" in
-            scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/check-feature-parity.py|scripts/check_feature_parity.py|scripts/test_check_feature_parity.py|scripts/update-third-party-notice.py|scripts/update_third_party_notice.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/wildcard-ratchet-baseline.json|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py)
+            scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/check-feature-parity.py|scripts/check_feature_parity.py|scripts/test_check_feature_parity.py|scripts/update-third-party-notice.py|scripts/update_third_party_notice.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/wildcard-ratchet-baseline.json|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/cli_docs_guide_checks.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py)
                 static_scripts=true; path_static_script=true ;;
         esac
         case "$path" in
@@ -127,7 +127,7 @@ classify_paths() {
             docs/wire_cursor_common.py|docs/harness_common.py|docs/m4/*|docs/m5/*|docs/m6/*|docs/m7/*|docs/m8/*|docs/m9/*|docs/prototypes/*|scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py) conformance_static=true ;;
         esac
         case "$path" in
-            *.md|LICENSE-COMMERCIAL|book.toml|docs/*|site/*|sidecars/*|.github/ISSUE_TEMPLATE/*|.github/workflows/release.yml|.github/workflows/preview-release.yml|packaging/homebrew/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/help.rs|crates/pqvcs-cli/src/cli/dispatch.rs|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*|actions/*/action.yml|actions/*/action.yaml|deploy/*|infra/*|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|docs/prototypes/prototype_audit.py) docs_static=true ;;
+            *.md|LICENSE-COMMERCIAL|book.toml|docs/*|site/*|sidecars/*|.github/ISSUE_TEMPLATE/*|.github/workflows/release.yml|.github/workflows/preview-release.yml|packaging/homebrew/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/help.rs|crates/pqvcs-cli/src/cli/dispatch.rs|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*|actions/*/action.yml|actions/*/action.yaml|deploy/*|infra/*|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/cli_docs_guide_checks.py|docs/prototypes/prototype_audit.py) docs_static=true ;;
         esac
         case "$path" in docs/prototypes/*|.github/workflows/check.yml) prototype_browser=true ;; esac
         if [[ "$mode" == "codeql" ]]; then
@@ -183,7 +183,7 @@ classify_paths() {
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; rust_compile=true ;;
                 sidecars/sentry-telemetry/*)
                     sentry_sidecar=true ;;
-                scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/wildcard-ratchet-baseline.json|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py) ;;
+                scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/wildcard-ratchet-baseline.json|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/cli_docs_guide_checks.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py) ;;
                 .github/workflows/*|.github/dependabot.yml|.github/hooks/*|.github/codeql/*|.github/ISSUE_TEMPLATE/*|.github/badges/*|.githooks/*|.gitleaks.toml|book.toml|docs/*|site/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|infra/pulumi/*|deploy/appliance/*|deploy/helm/*|editors/vscode/*|sidecars/ord-mcp/*|sidecars/ord-tui/*|packaging/homebrew/*|pyproject.toml|Dockerfile|.dockerignore|.devcontainer/*|scripts/automation/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|scripts/m8_lab/*|LICENSE*|.gitignore|.gitattributes|.ignore|scripts/.ignore|.spannercgignore|spannercg.json|.mergify.yml|\
                 scripts/__init__.py|scripts/build-appliance-binaries.sh|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/ci_scope_graph_cache.py|scripts/ci_scope_fixture_patterns.py|scripts/ci_scope_helper.py|scripts/ci_scope_workflow_diff.py|scripts/ci_scope_workflow_subjob.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/check-pe-imports.py|scripts/check_pe_imports.py|scripts/fetch-release-binary.sh|scripts/install-hooks.*|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/onramp-action-test.sh|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune_gha_api.py|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|scripts/sccache-probe.sh|scripts/staged_rustfmt.py|scripts/stitch_loop_sync.py|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|\
                 scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py|\
@@ -338,33 +338,93 @@ if [[ "$stdin_staged" == true || -n "$stdin_base_sha" || -n "$stdin_head_sha" ||
     fi
 fi
 
+_resolve_py_bin() {
+    if [[ -n "${CI_SCOPE_PYTHON:-}" && -f "${CI_SCOPE_PYTHON}" && -x "${CI_SCOPE_PYTHON}" ]]; then printf '%s\n' "$CI_SCOPE_PYTHON"
+    else command -v python3 2>/dev/null || command -v python 2>/dev/null || true; fi
+}
+_helper_state=0; _helper_pid=""; _helper_dir=""; _helper_in_fd=7; _helper_out_fd=8
+_json_esc() {
+    _esc_out="${1//\\/\\\\}"; _esc_out="${_esc_out//\"/\\\"}"
+    _esc_out="${_esc_out//$'\r'/}"; _esc_out="${_esc_out//$'\t'/\\t}"; _esc_out="${_esc_out//$'\n'/\\n}"
+}
+_helper_close() {
+    [[ "$_helper_state" == "1" ]] || return 0
+    exec 7>&- 2>/dev/null || true
+    [[ "$_helper_out_fd" == "8" ]] && exec 8<&- 2>/dev/null || true
+    [[ -n "$_helper_pid" ]] && { wait "$_helper_pid" 2>/dev/null || true; _helper_pid=""; }
+    [[ -n "$_helper_dir" ]] && { rm -rf "$_helper_dir" 2>/dev/null || true; _helper_dir=""; }
+    _helper_state=0
+}
+_helper_start() {
+    [[ "$_helper_state" == "1" ]] && return 0; [[ "$_helper_state" == "2" ]] && return 1
+    if [[ -n "${CI_SCOPE_HELPER_ADDR:-}" ]]; then
+        local _h_host="${CI_SCOPE_HELPER_ADDR%:*}" _h_port="${CI_SCOPE_HELPER_ADDR##*:}"
+        if [[ -n "$_h_host" && "$_h_port" =~ ^[0-9]+$ ]] && { exec 7<>"/dev/tcp/${_h_host}/${_h_port}"; } 2>/dev/null; then
+            _helper_in_fd=7; _helper_out_fd=7; _helper_state=1; trap _helper_close EXIT; return 0
+        fi
+        _helper_state=2; return 1
+    fi
+    local _h_script="${script_dir}/ci-scope-graph.py"
+    [[ -n "$py_bin" && -f "$_h_script" ]] || { _helper_state=2; return 1; }
+    _helper_dir="$(mktemp -d 2>/dev/null || true)"
+    if [[ -z "$_helper_dir" ]] || ! mkfifo "$_helper_dir/in" "$_helper_dir/out" 2>/dev/null; then
+        [[ -n "$_helper_dir" ]] && rm -rf "$_helper_dir" 2>/dev/null || true
+        _helper_dir=""; _helper_state=2; return 1
+    fi
+    "$py_bin" "$_h_script" --serve-json <"$_helper_dir/in" >"$_helper_dir/out" 2>/dev/null &
+    _helper_pid=$!
+    if { exec 7>"$_helper_dir/in" 8<"$_helper_dir/out"; } 2>/dev/null; then
+        _helper_in_fd=7; _helper_out_fd=8; _helper_state=1; trap _helper_close EXIT; return 0
+    fi
+    _helper_close; _helper_state=2; return 1
+}
+_parse_helper_json() {
+    local raw="${1%$'\r'}" body key val rest ok_val=""; _helper_kv=""
+    [[ "$raw" == "{"*"}" ]] || return 1; body="${raw:1:${#raw}-2}"
+    while [[ -n "$body" ]]; do
+        if [[ "$body" =~ ^\"([a-z0-9_]+)\":\"([A-Za-z0-9_,-]*)\"(,(.*))?$ ]] || [[ "$body" =~ ^\"([a-z0-9_]+)\":(true|false)(,(.*))?$ ]]; then
+            key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"; rest="${BASH_REMATCH[4]}"
+            [[ -n "${BASH_REMATCH[3]}" && -z "$rest" ]] && return 1
+            if [[ "$key" == "ok" ]]; then ok_val="$val"; else _helper_kv+="${key}=${val}"$'\n'; fi
+            body="$rest"
+        else return 1; fi
+    done
+    [[ "$ok_val" == "true" ]]
+}
+_helper_call() {
+    local req="$1" resp=""; _helper_start || return 1
+    if [[ -n "${CI_SCOPE_HELPER_TOKEN:-}" ]]; then _json_esc "$CI_SCOPE_HELPER_TOKEN"; req="${req%\}},\"token\":\"${_esc_out}\"}"; fi
+    if ! printf '%s\n' "$req" >&"$_helper_in_fd" 2>/dev/null || ! IFS= read -r resp <&"$_helper_out_fd"; then _helper_close; _helper_state=2; return 1; fi
+    _parse_helper_json "$resp"
+}
+
 if [[ "$classify_stdin" == true ]]; then
     check_workflow_scoped=false
     if input="$(cat)"; then
-        classify_input="$input"
-        wf_linux_rust=false; wf_windows_rust=false; wf_macos_rust=false
-        wf_flags=()
+        classify_input="$input"; wf_linux_rust=false; wf_windows_rust=false; wf_macos_rust=false; wf_flags=()
         if [[ "$mode" == "check" && ( "$stdin_staged" == true || ( -n "$stdin_base_sha" && -n "$stdin_head_sha" ) ) ]] && printf '%s\n' "$input" | tr -d '\r' | grep -Fxq ".github/workflows/check.yml"; then
-            script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-            py_bin="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
-            if [[ -n "$py_bin" && -f "${script_dir}/ci_scope_workflow_diff.py" ]]; then
-                if [[ "$stdin_staged" == true ]]; then
-                    wf_args=(--repo-root "$PWD" --staged)
-                else
-                    wf_args=(--repo-root "$PWD" --base-sha "$stdin_base_sha" --head-sha "$stdin_head_sha" --diff-mode "$stdin_diff_mode")
+            wf_out=""
+            if [[ -n "${CI_SCOPE_HELPER_ADDR:-}" ]]; then
+                _json_esc "$PWD"; _j_root="$_esc_out"
+                if [[ "$stdin_staged" == true ]]; then _json_esc "${GIT_INDEX_FILE:-}"; _wf_req="{\"op\":\"workflow_diff\",\"repo_root\":\"${_j_root}\",\"staged\":true,\"git_index_file\":\"${_esc_out}\"}"
+                else _json_esc "$stdin_base_sha"; _j_base="$_esc_out"; _json_esc "$stdin_head_sha"; _j_head="$_esc_out"; _json_esc "$stdin_diff_mode"; _wf_req="{\"op\":\"workflow_diff\",\"repo_root\":\"${_j_root}\",\"base_sha\":\"${_j_base}\",\"head_sha\":\"${_j_head}\",\"diff_mode\":\"${_esc_out}\"}"; fi
+                if _helper_call "$_wf_req"; then wf_out="$_helper_kv"; fi
+            else
+                script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"; py_bin="$(_resolve_py_bin)"
+                if [[ -n "$py_bin" && -f "${script_dir}/ci_scope_workflow_diff.py" ]]; then
+                    if [[ "$stdin_staged" == true ]]; then wf_args=(--repo-root "$PWD" --staged)
+                    else wf_args=(--repo-root "$PWD" --base-sha "$stdin_base_sha" --head-sha "$stdin_head_sha" --diff-mode "$stdin_diff_mode"); fi
+                    wf_out="$("$py_bin" "${script_dir}/ci_scope_workflow_diff.py" "${wf_args[@]}" 2>/dev/null || true)"
                 fi
-                if wf_out="$("$py_bin" "${script_dir}/ci_scope_workflow_diff.py" "${wf_args[@]}" 2>/dev/null)"; then
-                    wf_fail_closed=true
-                    while IFS='=' read -r k v; do
-                        v="${v%$'\r'}"
-                        if [[ "$k" == "fail_closed" ]]; then wf_fail_closed="$v"
-                        elif [[ "$v" == "true" && "$k" =~ ^[a-z0-9_]+$ ]]; then wf_flags+=("$k"); fi
-                    done <<< "$wf_out"
-                    if [[ "$wf_fail_closed" == "false" ]]; then
-                        check_workflow_scoped=true
-                        classify_input="$(printf '%s\n' "$input" | tr -d '\r' | grep -Fxv ".github/workflows/check.yml" || true)"
-                    fi
-                fi
+            fi
+            if [[ -n "$wf_out" ]]; then
+                wf_fail_closed=true
+                while IFS='=' read -r k v; do
+                    v="${v%$'\r'}"
+                    if [[ "$k" == "fail_closed" ]]; then wf_fail_closed="$v"
+                    elif [[ "$v" == "true" && "$k" =~ ^[a-z0-9_]+$ ]]; then wf_flags+=("$k"); fi
+                done <<< "$wf_out"
+                if [[ "$wf_fail_closed" == "false" ]]; then check_workflow_scoped=true; classify_input="$(printf '%s\n' "$input" | tr -d '\r' | grep -Fxv ".github/workflows/check.yml" || true)"; fi
             fi
         fi
         if [[ "$check_workflow_scoped" == true && -z "${classify_input//[[:space:]]/}" ]]; then
@@ -640,72 +700,6 @@ build_json_array() {
     printf ']'
 }
 
-_helper_state=0; _helper_pid=""; _helper_dir=""; _helper_in_fd=7; _helper_out_fd=8
-_json_esc() {
-    _esc_out="${1//\\/\\\\}"; _esc_out="${_esc_out//\"/\\\"}"
-    _esc_out="${_esc_out//$'\r'/}"; _esc_out="${_esc_out//$'\t'/\\t}"; _esc_out="${_esc_out//$'\n'/\\n}"
-}
-_helper_close() {
-    [[ "$_helper_state" == "1" ]] || return 0
-    exec 7>&- 2>/dev/null || true
-    [[ "$_helper_out_fd" == "8" ]] && exec 8<&- 2>/dev/null || true
-    [[ -n "$_helper_pid" ]] && { wait "$_helper_pid" 2>/dev/null || true; _helper_pid=""; }
-    [[ -n "$_helper_dir" ]] && { rm -rf "$_helper_dir" 2>/dev/null || true; _helper_dir=""; }
-    _helper_state=0
-}
-_helper_start() {
-    [[ "$_helper_state" == "1" ]] && return 0
-    [[ "$_helper_state" == "2" ]] && return 1
-    if [[ -n "${CI_SCOPE_HELPER_ADDR:-}" ]]; then
-        local _h_host="${CI_SCOPE_HELPER_ADDR%:*}" _h_port="${CI_SCOPE_HELPER_ADDR##*:}"
-        if [[ -n "$_h_host" && "$_h_port" =~ ^[0-9]+$ ]] && { exec 7<>"/dev/tcp/${_h_host}/${_h_port}"; } 2>/dev/null; then
-            _helper_in_fd=7; _helper_out_fd=7; _helper_state=1; trap _helper_close EXIT; return 0
-        fi
-        _helper_state=2; return 1
-    fi
-    local _h_script="${script_dir}/ci-scope-graph.py"
-    [[ -n "$py_bin" && -f "$_h_script" ]] || { _helper_state=2; return 1; }
-    _helper_dir="$(mktemp -d 2>/dev/null || true)"
-    if [[ -z "$_helper_dir" ]] || ! mkfifo "$_helper_dir/in" "$_helper_dir/out" 2>/dev/null; then
-        [[ -n "$_helper_dir" ]] && rm -rf "$_helper_dir" 2>/dev/null || true
-        _helper_dir=""; _helper_state=2; return 1
-    fi
-    "$py_bin" "$_h_script" --serve-json <"$_helper_dir/in" >"$_helper_dir/out" 2>/dev/null &
-    _helper_pid=$!
-    if { exec 7>"$_helper_dir/in" 8<"$_helper_dir/out"; } 2>/dev/null; then
-        _helper_in_fd=7; _helper_out_fd=8; _helper_state=1; trap _helper_close EXIT; return 0
-    fi
-    _helper_close; _helper_state=2; return 1
-}
-_parse_helper_json() {
-    local raw="${1%$'\r'}" body key val rest ok_val=""
-    _helper_kv=""
-    [[ "$raw" == "{"*"}" ]] || return 1
-    body="${raw:1:${#raw}-2}"
-    while [[ -n "$body" ]]; do
-        if [[ "$body" =~ ^\"([a-z0-9_]+)\":\"([A-Za-z0-9_,-]*)\"(,(.*))?$ ]] || [[ "$body" =~ ^\"([a-z0-9_]+)\":(true|false)(,(.*))?$ ]]; then
-            key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"; rest="${BASH_REMATCH[4]}"
-            [[ -n "${BASH_REMATCH[3]}" && -z "$rest" ]] && return 1
-            if [[ "$key" == "ok" ]]; then ok_val="$val"; else _helper_kv+="${key}=${val}"$'\n'; fi
-            body="$rest"
-        else
-            return 1
-        fi
-    done
-    [[ "$ok_val" == "true" ]]
-}
-_helper_call() {
-    local req="$1" resp=""
-    _helper_start || return 1
-    if [[ -n "${CI_SCOPE_HELPER_TOKEN:-}" ]]; then
-        _json_esc "$CI_SCOPE_HELPER_TOKEN"; req="${req%\}},\"token\":\"${_esc_out}\"}"
-    fi
-    if ! printf '%s\n' "$req" >&"$_helper_in_fd" 2>/dev/null || ! IFS= read -r resp <&"$_helper_out_fd"; then
-        _helper_close; _helper_state=2; return 1
-    fi
-    _parse_helper_json "$resp"
-}
-
 set_fail_closed_scope_defaults
 changed=""
 diff_resolved=false
@@ -805,7 +799,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
     fi
 
     script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-    py_bin="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
+    py_bin="$(_resolve_py_bin)"
     check_workflow_scoped=false; check_workflow_changed=false; wf_scope_automation_all=false
     if [[ "$diff_resolved" != true ]]; then
         set_fail_closed_scope_defaults
@@ -867,7 +861,7 @@ fi
 
 if [[ "$mode" == "check" ]]; then
     script_dir="${script_dir:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)}"
-    py_bin="${py_bin:-$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)}"
+    py_bin="${py_bin:-$(_resolve_py_bin)}"
     check_workflow_scoped="${check_workflow_scoped:-false}"; check_workflow_changed="${check_workflow_changed:-false}"; wf_scope_automation_all="${wf_scope_automation_all:-false}"
     if [[ "$automation" != "true" ]]; then
         automation_modules=""

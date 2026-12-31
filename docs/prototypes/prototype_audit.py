@@ -59,6 +59,7 @@ if __name__ == "__main__" and "--readme-anchors-only" in sys.argv[1:]:
 import argparse
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 try:
@@ -66,12 +67,13 @@ try:
         StructuralA11yParser, _IconAndWordmarkA11yParser, audit_control_border_contrast,
         audit_core_suite_structure, audit_html_icon_and_wordmark_a11y, audit_page_structural_a11y,
         audit_prototype_css, audit_prototype_html_a11y, audit_target_size_rules, audit_walkthrough_chrome_css,
-        audit_walkthrough_structural_a11y, panel_has_interactive_controls,
+        audit_walkthrough_structural_a11y, index_panel_interactive_controls, panel_has_interactive_controls,
     )
     from docs.prototypes.prototype_cli_coverage import (
         CLI_FAMILY_PROTOTYPE_EXCLUSIONS, audit_cli_family_prototype_coverage, run_cli_only_audit,
     )
     from docs.prototypes.prototype_dag_viewer_audit import audit_html_dag_viewer
+    from docs.prototypes.prototype_control_states_audit import CONTROL_STATE_CONTRAST_PAIRS, audit_control_states
     from docs.prototypes.prototype_site_audit import audit_site_assets
     from docs.prototypes.prototype_content_audit import (
         CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
@@ -85,12 +87,13 @@ except ModuleNotFoundError:
         StructuralA11yParser, _IconAndWordmarkA11yParser, audit_control_border_contrast,
         audit_core_suite_structure, audit_html_icon_and_wordmark_a11y, audit_page_structural_a11y,
         audit_prototype_css, audit_prototype_html_a11y, audit_target_size_rules, audit_walkthrough_chrome_css,
-        audit_walkthrough_structural_a11y, panel_has_interactive_controls,
+        audit_walkthrough_structural_a11y, index_panel_interactive_controls, panel_has_interactive_controls,
     )
     from prototype_cli_coverage import (  # type: ignore[import-not-found,no-redef]
         CLI_FAMILY_PROTOTYPE_EXCLUSIONS, audit_cli_family_prototype_coverage, run_cli_only_audit,
     )
     from prototype_dag_viewer_audit import audit_html_dag_viewer  # type: ignore[import-not-found,no-redef]
+    from prototype_control_states_audit import CONTROL_STATE_CONTRAST_PAIRS, audit_control_states  # type: ignore[import-not-found,no-redef]
     from prototype_site_audit import audit_site_assets  # type: ignore[import-not-found,no-redef]
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
@@ -195,6 +198,7 @@ CONTRAST_TOKEN_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--control-border", "--surface", WCAG_NON_TEXT_MIN_CONTRAST),
     ("--control-border", "--panel", WCAG_NON_TEXT_MIN_CONTRAST),
     ("--control-border", "--canvas", WCAG_NON_TEXT_MIN_CONTRAST),
+    *CONTROL_STATE_CONTRAST_PAIRS,
     ("--reverted-fg", "--reverted-bg", WCAG_AA_MIN_CONTRAST),
     ("--reverted-num", "--reverted-bg", WCAG_AA_MIN_CONTRAST),
     ("--reverted-label", "--canvas", WCAG_AA_MIN_CONTRAST),
@@ -320,16 +324,17 @@ CLI_DRAWER_INTERACTIVE_JS_MARKERS = (
 )
 
 
-def is_core_view_covered(name: str, marker: str, html_text: str, app_js_text: str) -> bool:
+def is_core_view_covered(
+    name: str, marker: str, html_text: str, app_js_text: str,
+    *, panel_index: Mapping[str, tuple[bool, tuple[str, ...]]] | None = None,
+) -> bool:
     """Return True when a core view has its panel marker and required interactive controls."""
     if marker not in html_text:
         return False
     if name == "cli-command-drawer":
-        return all(token in html_text for token in CLI_DRAWER_INTERACTIVE_HTML_MARKERS) and all(
-            token in app_js_text for token in CLI_DRAWER_INTERACTIVE_JS_MARKERS
-        )
+        return all(t in html_text for t in CLI_DRAWER_INTERACTIVE_HTML_MARKERS) and all(t in app_js_text for t in CLI_DRAWER_INTERACTIVE_JS_MARKERS)
     if marker.startswith('data-view-panel="'):
-        return panel_has_interactive_controls(name, html_text, app_js_text)
+        return panel_has_interactive_controls(name, html_text, app_js_text, panel_index=panel_index)
     return True
 
 
@@ -772,15 +777,13 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     layout_css_path = PROTOTYPE_DIR / "workbench-layout.css"
     layout_css_text = layout_css_path.read_text(encoding="utf-8") if layout_css_path.exists() else ""
 
-    covered_views = [
-        name for name, marker in CORE_VIEWS if is_core_view_covered(name, marker, html_text, app_js_text)
-    ]
-    missing_views = [
-        name for name, marker in CORE_VIEWS if not is_core_view_covered(name, marker, html_text, app_js_text)
-    ]
+    panel_index = index_panel_interactive_controls(html_text)
+    view_coverage = [(n, is_core_view_covered(n, m, html_text, app_js_text, panel_index=panel_index)) for n, m in CORE_VIEWS]
+    covered_views = [n for n, ok in view_coverage if ok]
+    missing_views = [n for n, ok in view_coverage if not ok]
 
     for required_token in (
-        '<html lang="en">',
+        '<html lang="en"',
         "<header",
         '<nav aria-label="Primary"',
         '<main id="main-content" tabindex="-1">',
@@ -853,6 +856,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     walkthrough_report = audit_walkthrough_pages(PROTOTYPE_DIR)
     dag_viewer_report = audit_html_dag_viewer(SUITE_CLUTTER_PATTERNS)
     site_report = audit_site_assets(external_cdn_patterns=EXTERNAL_CDN_PATTERNS)
+    control_states_report = audit_control_states(PROTOTYPE_DIR)
     honesty_hits.extend(audit_distribution_honesty(PROTOTYPE_DIR))
 
     passed = (
@@ -863,6 +867,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         and bool(cli_family_report["passed"]) and bool(json_envelope_report["passed"])
         and bool(readme_anchor_report["passed"]) and bool(walkthrough_report["passed"])
         and bool(dag_viewer_report["passed"]) and bool(site_report["passed"])
+        and bool(control_states_report["passed"])
     )
 
     return {
@@ -876,7 +881,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         "forbidden_crypto": crypto_report, "cli_commands": cli_report,
         "cli_family_prototype_coverage": cli_family_report, "json_envelopes": json_envelope_report,
         "readme_anchors": readme_anchor_report, "walkthrough": walkthrough_report,
-        "html_dag_viewer": dag_viewer_report, "site_audit": site_report,
+        "html_dag_viewer": dag_viewer_report, "site_audit": site_report, "control_states": control_states_report,
         "legacy_naming_count": len(legacy_hits), "legacy_naming_hits": legacy_hits,
         "honesty_violation_count": len(honesty_hits), "honesty_violations": honesty_hits,
         "decorative_clutter_count": len(clutter_hits), "decorative_clutter_hits": clutter_hits,
@@ -890,6 +895,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         "staging_violation_count": home_report["staging_violation_count"], "staging_violations": home_report["staging_violations"],
         "walkthrough_error_count": walkthrough_report["error_count"], "walkthrough_errors": walkthrough_report["errors"],
         "site_error_count": site_report["error_count"], "site_errors": site_report["errors"],
+        "control_states_error_count": control_states_report["error_count"], "control_states_errors": control_states_report["errors"],
     }
 
 
@@ -906,8 +912,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cli_only:
         return run_cli_only_audit(
-            PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS, exec_ord_bin=args.exec_ord_bin, emit_json=args.json
-        )
+            PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS, exec_ord_bin=args.exec_ord_bin, emit_json=args.json)
 
     if args.readme_anchors_only:
         report = audit_readme_anchors(PROTOTYPE_DIR, README_MD)
@@ -945,9 +950,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"TOTAL: clutter={total_clutter}, legacy_naming={total_legacy_naming}")
     assert total_clutter == 0, f"Expected total_clutter == 0, found {total_clutter}"
-    assert total_legacy_naming == 0, (
-        f"Expected total_legacy_naming == 0, found {total_legacy_naming}"
-    )
+    assert total_legacy_naming == 0, f"Expected total_legacy_naming == 0, found {total_legacy_naming}"
     assert total_unshipped == 0, f"Expected total_unshipped == 0, found {total_unshipped}"
 
     if any(target.resolve() == PROTOTYPE_DIR for target in targets):
@@ -960,7 +963,8 @@ def main(argv: list[str] | None = None) -> int:
             f"contrast={report['contrast_error_count']}, crypto={report['crypto_violation_count']}, "
             f"cli={report['cli_error_count']}, json_env={report['json_envelope_error_count']}, "
             f"anchors={report['readme_anchor_error_count']}, staging={report['staging_violation_count']}, "
-            f"walkthrough={report['walkthrough_error_count']}, site={report['site_error_count']}"
+            f"walkthrough={report['walkthrough_error_count']}, site={report['site_error_count']}, "
+            f"control_states={report['control_states_error_count']}"
         )
         assert report["passed"], f"Core workflow prototype suite audit failed: {json.dumps(report)}"
 
