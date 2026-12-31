@@ -6,6 +6,8 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
 
+mod common;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
@@ -44,6 +46,9 @@ fn ord_binary() -> PathBuf {
 }
 
 fn run_ord(ord: &Path, cwd: &Path, key_dir: &Path, args: &[&str]) {
+    if args.first() == Some(&"agent") {
+        common::ensure_ci_linux_userns_for_agent();
+    }
     let out = Command::new(ord)
         .current_dir(cwd)
         .env("PQVCS_KEY_DIR", key_dir)
