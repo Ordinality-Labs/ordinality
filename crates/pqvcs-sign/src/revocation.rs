@@ -27,7 +27,7 @@ use crate::keys::{
     create_private, create_temp, profile_name, select_signer_with_env_and_mode, sync_dir,
     write_key, ProfileArg, SignerBackendArg, KEY_URI_HELP, SIGNER_BACKEND_HELP, SIGNING_KEY_VAR,
 };
-use crate::output::{self, OutputFormat, OutputMode};
+use crate::output::{OutputFormat, OutputMode};
 use crate::regular_file::open_regular_file;
 use crate::verify::parse_key_id;
 
@@ -661,18 +661,18 @@ pub fn key_revoke_with_mode(args: &KeyRevokeArgs, mode: OutputMode) -> Result<()
         }
         OutputFormat::Quiet => Ok(()),
         OutputFormat::Json => {
-            let data = Json::Object(vec![
-                ("revoked_key_id", Json::text(revoked_hex)),
-                ("signer_key_id", Json::text(signer_hex)),
-                (
-                    "replacement_key_id",
-                    Json::opt_text(args.replacement_key.map(|id| hex::encode(id.as_bytes()))),
-                ),
-                ("reason", Json::text(&args.reason)),
-                ("effective_at_ms", Json::Number(now_ms)),
-                ("manifest", Json::text(args.out.display().to_string())),
-            ]);
-            output::write_raw_out(&json::success("key revoke", data))
+            let replacement_hex = args.replacement_key.map(|id| hex::encode(id.as_bytes()));
+            let manifest = args.out.display().to_string();
+            json::write_success_stream("key revoke", |w| {
+                w.object(|obj| {
+                    obj.field_str("revoked_key_id", &revoked_hex);
+                    obj.field_str("signer_key_id", &signer_hex);
+                    obj.field_opt_str("replacement_key_id", replacement_hex.as_deref());
+                    obj.field_str("reason", &args.reason);
+                    obj.field_u64("effective_at_ms", now_ms);
+                    obj.field_str("manifest", &manifest);
+                });
+            })
         }
     }
 }
@@ -769,23 +769,21 @@ pub fn key_rotate_with_mode(args: &KeyRotateArgs, mode: OutputMode) -> Result<()
         }
         OutputFormat::Quiet => Ok(()),
         OutputFormat::Json => {
-            let data = Json::Object(vec![
-                ("revoked_key_id", Json::text(old_hex)),
-                ("replacement_key_id", Json::text(new_hex)),
-                ("profile", Json::text(profile_name(new_pair.profile()))),
-                ("algorithm", Json::text(escape(new_pair.alg().id()))),
-                (
-                    "new_key_file",
-                    Json::text(args.new_key_out.display().to_string()),
-                ),
-                ("reason", Json::text(&args.reason)),
-                ("effective_at_ms", Json::Number(now_ms)),
-                (
-                    "manifest",
-                    Json::text(args.manifest_out.display().to_string()),
-                ),
-            ]);
-            output::write_raw_out(&json::success("key rotate", data))
+            let algorithm = escape(new_pair.alg().id());
+            let new_key_file = args.new_key_out.display().to_string();
+            let manifest = args.manifest_out.display().to_string();
+            json::write_success_stream("key rotate", |w| {
+                w.object(|obj| {
+                    obj.field_str("revoked_key_id", &old_hex);
+                    obj.field_str("replacement_key_id", &new_hex);
+                    obj.field_str("profile", profile_name(new_pair.profile()));
+                    obj.field_str("algorithm", &algorithm);
+                    obj.field_str("new_key_file", &new_key_file);
+                    obj.field_str("reason", &args.reason);
+                    obj.field_u64("effective_at_ms", now_ms);
+                    obj.field_str("manifest", &manifest);
+                });
+            })
         }
     }
 }
