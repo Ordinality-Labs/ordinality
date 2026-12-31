@@ -27,31 +27,34 @@ export function buildCommitGraphHtml(options: CommitGraphHtmlOptions): string {
   <link rel="stylesheet" href="${options.styleUri}" />
 </head>
 <body>
-  <header class="toolbar">
-    <input
-      id="filter-search"
-      class="toolbar-input"
-      type="search"
-      placeholder="Filter description, Change ID, signer, ref..."
-      aria-label="Filter revisions"
-    />
-    <select id="filter-ref" class="toolbar-select" aria-label="Filter by branch or ref">
-      <option value="">All refs</option>
-    </select>
-    <label class="toolbar-toggle">
-      <input id="filter-conflicts" type="checkbox" />
-      <span>Conflicts</span>
-    </label>
-    <button id="btn-jump-wc" class="toolbar-btn" type="button" title="Jump to working copy (@)">
-      Jump to @
-    </button>
-    <button id="btn-refresh" class="toolbar-btn" type="button" title="Refresh commit graph">
-      Refresh
-    </button>
+  <header>
+    <h1 class="sr-only">Ordinality Commit Graph</h1>
+    <div class="toolbar">
+      <input
+        id="filter-search"
+        class="toolbar-input"
+        type="search"
+        placeholder="Filter description, Change ID, signer, ref..."
+        aria-label="Filter revisions"
+      />
+      <select id="filter-ref" class="toolbar-select" aria-label="Filter by branch or ref">
+        <option value="">All refs</option>
+      </select>
+      <label class="toolbar-toggle">
+        <input id="filter-conflicts" type="checkbox" />
+        <span>Conflicts</span>
+      </label>
+      <button id="btn-jump-wc" class="toolbar-btn" type="button" title="Jump to working copy (@)">
+        Jump to @
+      </button>
+      <button id="btn-refresh" class="toolbar-btn" type="button" title="Refresh commit graph">
+        Refresh
+      </button>
+    </div>
+    <div id="repo-banner" class="repo-banner" hidden></div>
   </header>
-  <div id="repo-banner" class="repo-banner" hidden></div>
-  <main id="graph-container" class="graph-container" role="region" aria-label="Commit graph">
-    <div id="empty-state" class="empty-state">Loading commit graph...</div>
+  <main id="graph-container" class="graph-container" aria-label="Commit graph">
+    <div id="empty-state" class="empty-state" role="status" aria-live="polite" aria-atomic="true">Loading commit graph...</div>
     <div id="graph-rows" class="graph-rows" role="listbox" aria-label="Revisions"></div>
     <div id="footer-bar" class="footer-bar" hidden>
       <button id="btn-load-more" class="load-more-btn" type="button">Load more revisions</button>
@@ -81,6 +84,7 @@ export function buildCommitGraphHtml(options: CommitGraphHtmlOptions): string {
       </div>
     </div>
     <div class="detail-files-header">Changed files</div>
+    <div id="detail-files-status" class="row-meta" role="status" aria-live="polite"></div>
     <div id="detail-files" class="detail-files"></div>
   </section>
   <script src="${options.scriptUri}"></script>
