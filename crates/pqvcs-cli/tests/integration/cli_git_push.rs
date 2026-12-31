@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pqvcs_cli::repo::{LockMode, Repo};
 
@@ -8,7 +8,7 @@ use crate::git_commands::{run_ord, setup_colocated_with_bare_remote};
 use pqvcs_cli_test_support::git::{
     colocated_with_bare_origin, ok_ord_in_process as ok_ord, run_ord_in_process_with_env,
 };
-use pqvcs_cli_test_support::snapshot_tree;
+use pqvcs_cli_test_support::{snapshot_tree, OrdHarness};
 
 #[test]
 fn git_push_dry_run_is_readonly_holds_read_lock_and_reports_unexported_stack_branches() {
@@ -263,9 +263,8 @@ fn git_push_tags_and_delete_succeed_and_validate_leading_hyphens() {
     assert!(!bad_del.status.success());
 }
 
-#[test]
-fn git_pull_stack_restacks_attached_and_detached_head_and_preserves_conflicts() {
-    let (ord, _bare, peer) = setup_colocated_with_bare_remote("git-pull-stack");
+fn setup_two_branch_stack(name: &str) -> (OrdHarness, PathBuf, PathBuf) {
+    let (ord, bare, peer) = setup_colocated_with_bare_remote(name);
 
     // Build a 2-branch stack: main -> feat-1 -> feat-2.
     ok_ord(&ord, &["switch", "-c", "feat-1"]);
@@ -278,6 +277,12 @@ fn git_pull_stack_restacks_attached_and_detached_head_and_preserves_conflicts() 
 
     // Switch back to lower branch feat-1.
     ok_ord(&ord, &["switch", "feat-1"]);
+    (ord, bare, peer)
+}
+
+#[test]
+fn git_pull_stack_restacks_attached_head_with_undo_and_redo() {
+    let (ord, _bare, peer) = setup_two_branch_stack("git-pull-stack-attached");
 
     // Advance upstream main on peer.
     fs::write(peer.join("trunk1.txt"), b"trunk commit 1\n").unwrap();
@@ -327,8 +332,13 @@ fn git_pull_stack_restacks_attached_and_detached_head_and_preserves_conflicts() 
     // Redo restores it.
     ok_ord(&ord, &["redo"]);
     assert!(ord.work().join("trunk1.txt").exists());
+}
 
-    // Now detach HEAD at feat-1 and advance upstream main again.
+#[test]
+fn git_pull_stack_restacks_detached_head() {
+    let (ord, _bare, peer) = setup_two_branch_stack("git-pull-stack-detached");
+
+    // Detach HEAD at feat-1 and advance upstream main.
     git_ok(&ord, &["checkout", "-q", "--detach", "feat-1"]);
     fs::write(peer.join("trunk2.txt"), b"trunk commit 2\n").unwrap();
     git_in(&peer, &["add", "trunk2.txt"]);
@@ -368,6 +378,11 @@ fn git_pull_stack_restacks_attached_and_detached_head_and_preserves_conflicts() 
         fs::read_to_string(ord.work().join("trunk2.txt")).unwrap(),
         "trunk commit 2\n"
     );
+}
+
+#[test]
+fn git_pull_stack_preserves_conflicts() {
+    let (ord, _bare, peer) = setup_two_branch_stack("git-pull-stack-conflict");
 
     // Conflict-preserving pull --stack: edit f1.txt on peer main to conflict with feat-1.
     fs::write(peer.join("f1.txt"), b"trunk conflicting f1\n").unwrap();
