@@ -14,6 +14,12 @@ impl clap::Args for GcArgs {
                 .help("Force full consolidation of all reachable objects into a single packfile"),
         );
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("force").long("force").help("Proceed even when local orphans or recovery markers exist (human-only; refused inside `ord agent` runs; writes a `RESCUE` (9) operation for unsaved working-copy files before pruning)"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("prune_ops_before")
+                .long("prune-ops-before")
+                .value_name("DATE")
+                .help("Compact `.ord/oplog` by abandoning operations older than `DATE` before scanning objects"),
+        );
         cmd
     }
 
@@ -37,6 +43,7 @@ impl clap::FromArgMatches for GcArgs {
             )?,
             full: pqvcs_cli_runtime::cli_args::take_flag(matches, "full"),
             force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            prune_ops_before: pqvcs_cli_runtime::cli_args::take_opt(matches, "prune_ops_before")?,
         })
     }
 

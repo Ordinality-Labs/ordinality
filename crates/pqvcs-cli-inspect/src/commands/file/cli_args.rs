@@ -193,6 +193,12 @@ impl clap::Args for FileShowArgs {
                 .help("Revision to read from (default `@`)"),
         );
         cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::usize_arg("max_bytes")
+                .long("max-bytes")
+                .value_name("BYTES")
+                .help("Maximum number of file bytes to return (capped in `--json` mode)"),
+        );
+        cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::path("path")
                 .required(true)
                 .value_name("PATH")
@@ -214,6 +220,7 @@ impl clap::FromArgMatches for FileShowArgs {
     fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
         Ok(Self {
             revision: pqvcs_cli_runtime::cli_args::take_opt(matches, "revision")?,
+            max_bytes: pqvcs_cli_runtime::cli_args::take_opt(matches, "max_bytes")?,
             path: pqvcs_cli_runtime::cli_args::take_req(matches, "path")?,
         })
     }

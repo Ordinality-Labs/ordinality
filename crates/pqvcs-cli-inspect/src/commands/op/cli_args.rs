@@ -1,6 +1,6 @@
 //! Manual `clap` trait implementations for `op`.
 
-use super::{OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
+use super::{OpAbandonArgs, OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
 
 impl clap::Subcommand for OpCommand {
     fn augment_subcommands(cmd: clap::Command) -> clap::Command {
@@ -17,6 +17,11 @@ impl clap::Subcommand for OpCommand {
                 "Restore the repository and working copy to a past operation's output state",
             ),
         ));
+        cmd = cmd.subcommand(<OpAbandonArgs as clap::Args>::augment_args(
+            clap::Command::new("abandon").about(
+                "Compact `.ord/oplog` by abandoning old prefix operations into a signed checkpoint",
+            ),
+        ));
         cmd
     }
 
@@ -25,7 +30,7 @@ impl clap::Subcommand for OpCommand {
     }
 
     fn has_subcommand(name: &str) -> bool {
-        matches!(name, "log" | "show" | "diff" | "restore")
+        matches!(name, "log" | "show" | "diff" | "restore" | "abandon")
     }
 }
 
@@ -52,8 +57,71 @@ impl clap::FromArgMatches for OpCommand {
             "restore" => Ok(Self::Restore(
                 <OpRestoreArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
             )),
+            "abandon" => Ok(Self::Abandon(
+                <OpAbandonArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
             _ => Err(pqvcs_cli_runtime::cli_args::unknown_subcommand(&name)),
         }
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for OpAbandonArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("range")
+                .value_name("RANGE")
+                .help("Operation range to abandon (prefix before `<OP>`, `..<OP>`, or through `..=<OP>`)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("before")
+                .long("before")
+                .value_name("DATE")
+                .help("Abandon operations strictly older than this UTC date/time or relative duration (e.g. `2026-12-01`, `30d`)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::usize_arg("keep")
+                .long("keep")
+                .value_name("COUNT")
+                .help("Keep at most the most recent `COUNT` operations, abandoning older ones"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .short('n')
+                .long("dry-run")
+                .help("Preview which operations would be pruned without acquiring a write lock or modifying `.ord/oplog`"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("force")
+                .long("force")
+                .help("Override open agent run, active stash, and blocking orphan guards (human-only; refused inside `ord agent` runs)"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for OpAbandonArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            range: pqvcs_cli_runtime::cli_args::take_opt(matches, "range")?,
+            before: pqvcs_cli_runtime::cli_args::take_opt(matches, "before")?,
+            keep: pqvcs_cli_runtime::cli_args::take_opt(matches, "keep")?,
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+        })
     }
 
     fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {

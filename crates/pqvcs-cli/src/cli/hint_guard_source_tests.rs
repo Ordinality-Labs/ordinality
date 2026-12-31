@@ -505,6 +505,10 @@ const ALLOWED_PROSE_COMMAND_REFERENCES: &[(&str, &str)] = &[
         "ord agent",
     ),
     (
+        "crates/pqvcs-cli-inspect/src/commands/op/cli_args.rs",
+        "ord agent",
+    ),
+    (
         "crates/pqvcs-cli-mutate/src/commands/apply/mod.rs",
         "ord agent",
     ),

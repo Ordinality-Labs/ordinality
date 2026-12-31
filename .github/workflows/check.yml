@@ -115,6 +115,7 @@ jobs:
       cache_pruning: ${{ steps.scope.outputs.cache_pruning }}
       sign_action: ${{ steps.scope.outputs.sign_action }}
       verify_proof_action: ${{ steps.scope.outputs.verify_proof_action }}
+      verify_provenance_action: ${{ steps.scope.outputs.verify_provenance_action }}
       action_cold: ${{ steps.scope.outputs.action_cold }}
       sentry_sidecar: ${{ steps.scope.outputs.sentry_sidecar }}
       ord_tui: ${{ steps.scope.outputs.ord_tui }}
@@ -198,14 +199,13 @@ jobs:
   linux_automation:
     name: check (linux automation)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.automation == 'true' || needs.scope.outputs.m8_lab == 'true' || (github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'))
+    if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.automation == 'true' || needs.scope.outputs.m8_lab == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The PR merge result and its first parent are enough for review prompts.
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          fetch-depth: 1
       - name: Test worker helpers
         if: needs.scope.outputs.automation == 'true'
         shell: bash
@@ -227,10 +227,6 @@ jobs:
           python3 docs/prototypes/prototype_audit.py
           python3 -m unittest docs/prototypes/test_prototype_audit.py
           python3 -m unittest docs/prototypes/test_prototype_css_audit.py
-      - name: Check M4 review risks
-        if: github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'
-        run: |
-          python3 scripts/automation/review_check.py --base HEAD^1 --head HEAD >> "$GITHUB_STEP_SUMMARY"
 
   linux_conformance_static:
     name: check (linux conformance static)
@@ -851,16 +847,100 @@ jobs:
           nextest_bin="$(command -v cargo-nextest)"
           cp "$nextest_bin" "${RUNNER_TEMP}/cargo-nextest"
           cp target/debug/pqvcs-feature-qualification-adapter "${RUNNER_TEMP}/pqvcs-feature-qualification-adapter"
-      - name: Upload Linux nextest archive
+      - name: Partition Linux nextest archives per shard
+        env:
+          SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}
+          LINUX_SHARD_COUNT: ${{ needs.scope.outputs.linux_shard_count || '4' }}
+          LINUX_TEST_PACKAGES: ${{ (github.event_name == 'pull_request' && !startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/') && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.cache_pruning != 'true' && needs.scope.outputs.e5 != 'true' && needs.scope.outputs.binary_replay != 'true') && needs.scope.outputs.linux_test_packages || 'workspace' }}
+        run: |
+          plan_args=(
+            --dump-shard-plan
+            --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json"
+            --shard-count "${LINUX_SHARD_COUNT}"
+            --shard-weights .config/linux-shard-weights.json
+            --output "${RUNNER_TEMP}/linux-shard-plan.json"
+          )
+          include_refusals=1
+          if [[ "${LINUX_TEST_PACKAGES}" != "workspace" ]]; then
+            for _refusal_pkg in pqvcs-kernel pqvcs-build-firewall pqvcs-server-governance pqvcs-server-sim; do
+              [[ ",${LINUX_TEST_PACKAGES}," == *",${_refusal_pkg},"* ]] || { include_refusals=0; break; }
+            done
+          fi
+          if [[ "${include_refusals}" -eq 1 ]]; then
+            plan_args+=(--include-production-refusals)
+          fi
+          if [[ "${SCOPE_E5}" != "false" ]]; then
+            plan_args+=(--include-e5)
+          fi
+          target/debug/pqvcs-feature-qualification-adapter "${plan_args[@]}"
+          python3 scripts/partition-nextest-archive.py \
+            --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" \
+            --shard-plan "${RUNNER_TEMP}/linux-shard-plan.json" \
+            --output-dir "${RUNNER_TEMP}/partitioned-archives" \
+            --archive-prefix linux-nextest-archive \
+            --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" \
+            --manifest-output "${RUNNER_TEMP}/linux-shard-manifest.json"
+      - name: Upload Linux nextest helpers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-nextest-archive
+          name: linux-nextest-helpers
           path: |
-            ${{ runner.temp }}/linux-nextest-archive.tar.zst
             ${{ runner.temp }}/linux-nextest-list.json
             ${{ runner.temp }}/linux-firewall-graph.json
             ${{ runner.temp }}/cargo-nextest
             ${{ runner.temp }}/pqvcs-feature-qualification-adapter
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload Linux nextest archive (shard 1)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-nextest-archive-shard-1
+          path: ${{ runner.temp }}/partitioned-archives/linux-nextest-archive-shard-1.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Linux nextest archive (shard 2)
+        if: fromJSON(needs.scope.outputs.linux_shard_count || '4') >= 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-nextest-archive-shard-2
+          path: ${{ runner.temp }}/partitioned-archives/linux-nextest-archive-shard-2.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Linux nextest archive (shard 3)
+        if: fromJSON(needs.scope.outputs.linux_shard_count || '4') >= 3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-nextest-archive-shard-3
+          path: ${{ runner.temp }}/partitioned-archives/linux-nextest-archive-shard-3.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Linux nextest archive (shard 4)
+        if: fromJSON(needs.scope.outputs.linux_shard_count || '4') >= 4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-nextest-archive-shard-4
+          path: ${{ runner.temp }}/partitioned-archives/linux-nextest-archive-shard-4.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Linux ProductionRefusals nextest archive
+        if: (needs.scope.outputs.linux_test_packages || 'workspace') == 'workspace' || (contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-kernel,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-build-firewall,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-server-governance,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-server-sim,'))
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-production-refusals-archive
+          path: ${{ runner.temp }}/partitioned-archives/linux-production-refusals-archive.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Linux E5 nextest archive
+        if: needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-e5-nextest-archive
+          path: ${{ runner.temp }}/partitioned-archives/linux-e5-nextest-archive.tar.zst
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -1000,7 +1080,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          # The PR merge result and its first parent are enough for review prompts.
+          fetch-depth: ${{ github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true' && 2 || 1 }}
+      - name: Check M4 review risks
+        if: github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'
+        run: |
+          python3 scripts/automation/review_check.py --base HEAD^1 --head HEAD >> "$GITHUB_STEP_SUMMARY"
       - name: Setup pinned Rust toolchain
         if: needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true'
         uses: ./actions/setup-rust-toolchain
@@ -1217,10 +1302,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Download Linux nextest archive
+      - name: Download Linux nextest helpers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: linux-nextest-archive
+          name: linux-nextest-helpers
+          path: ${{ runner.temp }}
+      - name: Download Linux nextest archive (shard ${{ matrix.shard }})
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-nextest-archive-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}
+      - name: Download Linux ProductionRefusals nextest archive
+        if: matrix.shard == 1 && ((needs.scope.outputs.linux_test_packages || 'workspace') == 'workspace' || (contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-kernel,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-build-firewall,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-server-governance,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-server-sim,')))
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-production-refusals-archive
           path: ${{ runner.temp }}
       - name: Activate bundled cargo-nextest
         run: |
@@ -1237,10 +1333,15 @@ jobs:
           LINUX_TEST_PACKAGES: ${{ needs.scope.outputs.linux_test_packages || 'workspace' }}
         run: |
           chmod +x "$PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN"
+          refusals_args=()
+          if [[ "${{ matrix.shard }}" == "1" && -f "${RUNNER_TEMP}/linux-production-refusals-archive.tar.zst" ]]; then
+            refusals_args=(--refusals-archive-file "${RUNNER_TEMP}/linux-production-refusals-archive.tar.zst")
+          fi
           scripts/check.sh --ci-shard "${{ matrix.shard }}" \
             --ci-shard-count "${LINUX_SHARD_COUNT}" \
             --packages "${LINUX_TEST_PACKAGES}" \
-            --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" \
+            --archive-file "${RUNNER_TEMP}/linux-nextest-archive-shard-${{ matrix.shard }}.tar.zst" \
+            "${refusals_args[@]}" \
             --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" \
             --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" \
             --evidence-dir "${RUNNER_TEMP}/qualification-evidence"
@@ -1277,11 +1378,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Download Linux nextest archive
+      - name: Download Linux nextest helpers
         if: needs.scope.outputs.linux_rust == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: linux-nextest-archive
+          name: linux-nextest-helpers
+          path: ${{ runner.temp }}
+      - name: Download Linux E5 nextest archive
+        if: needs.scope.outputs.linux_rust == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-e5-nextest-archive
           path: ${{ runner.temp }}
       - name: Activate bundled cargo-nextest
         if: needs.scope.outputs.linux_rust == 'true'
@@ -1303,7 +1410,7 @@ jobs:
           PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}/adapter/pqvcs-e5-test-adapter
         run: |
           chmod +x "$PQVCS_E5_TEST_ADAPTER_BIN"
-          scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"
+          scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-e5-nextest-archive.tar.zst"
       - name: Compute ord binary cache key (standalone binary replay)
         id: ord_cache_key
         if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'
@@ -2511,6 +2618,493 @@ jobs:
             exit 1
           fi
 
+  linux_verify_provenance_action:
+    name: check (linux verify-provenance action)
+    needs: [scope, linux_build]
+    if: "!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && needs.scope.outputs.verify_provenance_action == 'true' && ((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') || needs.scope.outputs.linux_rust != 'true')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      VERIFY_PROVENANCE_BUILD_PROFILE: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download Linux ord binary
+        if: needs.scope.outputs.linux_rust == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-ord-binary
+          path: ${{ runner.temp }}/ord-bin
+      - name: Verify downloaded ord binary
+        id: extract_ord
+        if: needs.scope.outputs.linux_rust == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ord_bin="${RUNNER_TEMP}/ord-bin/ord"
+          chmod +x "$ord_bin"
+          if [[ ! -x "$ord_bin" ]]; then
+            echo "Downloaded ord binary not found or not executable: $ord_bin" >&2
+            exit 1
+          fi
+          echo "bin=${ord_bin}" >> "$GITHUB_OUTPUT"
+      - name: Setup pinned Rust toolchain
+        if: needs.scope.outputs.linux_rust != 'true'
+        uses: ./actions/setup-rust-toolchain
+      - name: Setup CI tools
+        if: needs.scope.outputs.linux_rust != 'true'
+        uses: ./actions/setup-ci-tools
+      - name: Cache Cargo registry and tools
+        if: needs.scope.outputs.linux_rust != 'true'
+        uses: ./actions/cargo-registry-cache
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Restore verify-provenance target cache
+        id: verify_provenance_target_cache
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ord-verify-provenance-target
+          key: ord-verify-provenance-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            ord-verify-provenance-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            ord-verify-provenance-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
+            ord-verify-provenance-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            ord-verify-provenance-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && steps.verify_provenance_target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: needs.scope.outputs.linux_rust != 'true' && (runner.environment != 'github-hosted' || steps.verify_provenance_target_cache.outputs.cache-matched-key == '')
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
+      - name: Restore source mtimes from verify-provenance target cache
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && steps.verify_provenance_target_cache.outputs.cache-matched-key != ''
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target "${RUNNER_TEMP}/ord-verify-provenance-target" --repo .
+      - name: Prepare verify-provenance target cache pruning
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_provenance_target_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --prepare --target "${RUNNER_TEMP}/ord-verify-provenance-target" --marker "${RUNNER_TEMP}/verify-provenance-target-cache-marker.json"
+      - name: Prepare bootstrap placeholder for source-build
+        id: bootstrap
+        if: needs.scope.outputs.linux_rust != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          smoke_dir="$(mktemp -d "${GITHUB_WORKSPACE}/verify-provenance-smoke.XXXXXX")"
+          mkdir -p "$smoke_dir/bootstrap-repo"
+          fixture_dir="$(basename "$smoke_dir")"
+          echo "fixture-dir=$fixture_dir" >> "$GITHUB_OUTPUT"
+      - name: Build ord via actions/verify-provenance (source-build bootstrap)
+        id: verify_source_bootstrap
+        if: needs.scope.outputs.linux_rust != 'true'
+        continue-on-error: true
+        uses: ./actions/verify-provenance
+        with:
+          repo: ${{ steps.bootstrap.outputs.fixture-dir }}/bootstrap-repo
+          revset: "@-"
+          build-from-source: "true"
+          build-profile: ${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}
+          cache: "false"
+      - name: Prepare sample trusted and revoked provenance repositories
+        id: prepare
+        shell: bash
+        env:
+          LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}
+          PREBUILT_ORD_BIN: ${{ steps.extract_ord.outputs.bin }}
+          FIXTURE_DIR: ${{ steps.bootstrap.outputs.fixture-dir }}
+        run: |
+          set -euo pipefail
+          if [[ "$LINUX_RUST" == "true" ]]; then
+            ord_bin="$PREBUILT_ORD_BIN"
+            smoke_dir="$(mktemp -d "${GITHUB_WORKSPACE}/verify-provenance-smoke.XXXXXX")"
+            fixture_dir="$(basename "$smoke_dir")"
+          else
+            ord_bin="$RUNNER_TEMP/ord-verify-provenance-target/${VERIFY_PROVENANCE_BUILD_PROFILE}/ord"
+            fixture_dir="$FIXTURE_DIR"
+            smoke_dir="${GITHUB_WORKSPACE}/${fixture_dir}"
+          fi
+          if [[ ! -x "$ord_bin" ]]; then
+            echo "Expected ord binary at $ord_bin" >&2
+            exit 1
+          fi
+          smoke_home="$RUNNER_TEMP/verify-provenance-home"
+          rm -rf "$smoke_home" "$smoke_dir/bootstrap-repo" "$smoke_dir/trusted-repo" "$smoke_dir/revoked-repo"
+          mkdir -p "$smoke_home" "$smoke_dir/trusted-repo"
+
+          (
+            cd "$smoke_dir/trusted-repo"
+            HOME="$smoke_home" "$ord_bin" init --no-git >/dev/null
+            printf 'ordinality verify-provenance smoke fixture\n' > hello.txt
+            HOME="$smoke_home" "$ord_bin" save -m "smoke commit" >/dev/null
+          )
+          key_id="$(cd "$smoke_dir/trusted-repo" && HOME="$smoke_home" "$ord_bin" provenance --format json -- @- | jq -r '.data.human_signers[0].key_id')"
+          if [[ -z "$key_id" || "$key_id" == "null" ]]; then
+            echo "Failed to resolve signer key_id from provenance fixture" >&2
+            exit 1
+          fi
+          cp -R "$smoke_dir/trusted-repo" "$smoke_dir/revoked-repo"
+          (
+            cd "$smoke_dir/trusted-repo"
+            HOME="$smoke_home" "$ord_bin" key trust "$key_id" --local --label "ci-smoke" >/dev/null
+          )
+          (
+            cd "$smoke_dir/revoked-repo"
+            HOME="$smoke_home" "$ord_bin" key revoke "$key_id" --local --reason "ci-revoked" >/dev/null
+          )
+
+          {
+            echo "fixture-dir=$fixture_dir"
+            echo "ord-bin=$ord_bin"
+          } >> "$GITHUB_OUTPUT"
+      - name: Start local preview archive server
+        id: preview_server
+        if: needs.scope.outputs.linux_rust == 'true'
+        shell: bash
+        env:
+          ORD_BIN: ${{ steps.prepare.outputs.ord-bin }}
+        run: |
+          set -euo pipefail
+          pkg="ordinality-v0.1.0-preview.0-x86_64-unknown-linux-gnu"
+          stage="$RUNNER_TEMP/$pkg"
+          server_dir="$RUNNER_TEMP/verify-provenance-preview-server"
+          rm -rf "$stage" "$server_dir" "$RUNNER_TEMP/ord-verify-provenance-prebuilt"
+          mkdir -p "$stage" "$server_dir"
+          install -m 0755 "$ORD_BIN" "$stage/ord"
+          tar -C "$RUNNER_TEMP" -czf "$server_dir/${pkg}.tar.gz" "$pkg"
+          (
+            cd "$server_dir"
+            sha256sum "${pkg}.tar.gz" > SHA256SUMS.txt
+          )
+
+          port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+          python3 -m http.server "$port" --bind 127.0.0.1 --directory "$server_dir" >/dev/null 2>&1 &
+          server_pid=$!
+          ready=0
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 0.2
+          done
+          if [[ "$ready" -ne 1 ]]; then
+            kill "$server_pid" 2>/dev/null || true
+            echo "Local preview archive server failed to start on 127.0.0.1:${port}" >&2
+            exit 1
+          fi
+          {
+            echo "base-url=http://127.0.0.1:${port}"
+            echo "server-pid=$server_pid"
+          } >> "$GITHUB_OUTPUT"
+      - name: Run actions/verify-provenance (prebuilt verified path)
+        id: verify_prebuilt_pass
+        if: needs.scope.outputs.linux_rust == 'true'
+        uses: ./actions/verify-provenance
+        env:
+          ORDINALITY_RELEASE_BASE_URL: ${{ steps.preview_server.outputs.base-url }}
+          ORDINALITY_RELEASE_TAG: v0.1.0-preview.0
+        with:
+          repo: ${{ steps.prepare.outputs.fixture-dir }}/trusted-repo
+          revset: "@-"
+          require-trusted: "true"
+          local-trust-only: "true"
+          verify-attestation: "false"
+      - name: Run actions/verify-provenance (prebuilt fail-closed revoked path)
+        id: verify_prebuilt_fail
+        if: needs.scope.outputs.linux_rust == 'true'
+        continue-on-error: true
+        uses: ./actions/verify-provenance
+        env:
+          ORDINALITY_RELEASE_BASE_URL: ${{ steps.preview_server.outputs.base-url }}
+          ORDINALITY_RELEASE_TAG: v0.1.0-preview.0
+        with:
+          repo: ${{ steps.prepare.outputs.fixture-dir }}/revoked-repo
+          revset: "@-"
+          require-trusted: "true"
+          fail-on-revoked: "true"
+          local-trust-only: "true"
+          verify-attestation: "false"
+      - name: Run actions/verify-provenance (verified path)
+        id: verify_pass
+        if: needs.scope.outputs.linux_rust != 'true'
+        uses: ./actions/verify-provenance
+        with:
+          repo: ${{ steps.prepare.outputs.fixture-dir }}/trusted-repo
+          revset: "@-"
+          require-trusted: "true"
+          local-trust-only: "true"
+          build-from-source: "true"
+          build-profile: ${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}
+          cache: "false"
+      - name: Run actions/verify-provenance (fail-closed revoked path)
+        id: verify_fail
+        if: needs.scope.outputs.linux_rust != 'true'
+        continue-on-error: true
+        uses: ./actions/verify-provenance
+        with:
+          repo: ${{ steps.prepare.outputs.fixture-dir }}/revoked-repo
+          revset: "@-"
+          require-trusted: "true"
+          fail-on-revoked: "true"
+          local-trust-only: "true"
+          build-from-source: "true"
+          build-profile: ${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}
+          cache: "false"
+      - name: Verify passing and fail-closed provenance outcomes
+        shell: bash
+        env:
+          LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}
+          PASS_STATUS: ${{ needs.scope.outputs.linux_rust == 'true' && steps.verify_prebuilt_pass.outputs.status || steps.verify_pass.outputs.status }}
+          PASS_RESULT: ${{ needs.scope.outputs.linux_rust == 'true' && steps.verify_prebuilt_pass.outputs.result-json || steps.verify_pass.outputs.result-json }}
+          FAIL_OUTCOME: ${{ needs.scope.outputs.linux_rust == 'true' && steps.verify_prebuilt_fail.outcome || steps.verify_fail.outcome }}
+          FAIL_STATUS: ${{ needs.scope.outputs.linux_rust == 'true' && steps.verify_prebuilt_fail.outputs.status || steps.verify_fail.outputs.status }}
+          FAIL_RESULT: ${{ needs.scope.outputs.linux_rust == 'true' && steps.verify_prebuilt_fail.outputs.result-json || steps.verify_fail.outputs.result-json }}
+        run: |
+          set -euo pipefail
+          if [[ "$PASS_STATUS" != "verified" ]]; then
+            echo "Unexpected passing provenance status: $PASS_STATUS" >&2
+            exit 1
+          fi
+          printf '%s\n' "$PASS_RESULT" | jq -e '.ok == true and .schema == "ordinality.cli.v1" and .data.verification.status == "verified"' >/dev/null
+
+          if [[ "$FAIL_OUTCOME" != "failure" ]]; then
+            echo "Expected fail-closed provenance step to fail, got outcome=$FAIL_OUTCOME" >&2
+            exit 1
+          fi
+          if [[ "$FAIL_STATUS" != "revoked" ]]; then
+            echo "Unexpected fail-closed provenance status: $FAIL_STATUS" >&2
+            exit 1
+          fi
+          printf '%s\n' "$FAIL_RESULT" | jq -e '.ok == false and .error.kind == "revoked_signer"' >/dev/null
+
+          if [[ "$LINUX_RUST" == "true" ]]; then
+            [[ -x "$RUNNER_TEMP/ord-verify-provenance-prebuilt/ord" ]]
+            if [[ -e "$RUNNER_TEMP/ord-verify-provenance-target" ]]; then
+              echo "Unexpected source build during prebuilt binary path." >&2
+              exit 1
+            fi
+          fi
+      - name: Stop local preview archive server
+        if: always() && steps.preview_server.outputs.server-pid != ''
+        shell: bash
+        env:
+          SERVER_PID: ${{ steps.preview_server.outputs.server-pid }}
+        run: kill "$SERVER_PID" 2>/dev/null || true
+      - name: Prune stale verify-provenance target artifacts
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_provenance_target_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --target "${RUNNER_TEMP}/ord-verify-provenance-target" --repo . --marker "${RUNNER_TEMP}/verify-provenance-target-cache-marker.json"
+      - name: Save verify-provenance target cache
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_provenance_target_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/ord-verify-provenance-target
+          key: ${{ steps.verify_provenance_target_cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
+
+  linux_verify_provenance_action_cold:
+    name: check (linux verify-provenance action cold runner)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.verify_provenance_action == 'true' && (needs.scope.outputs.action_cold == 'true' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VERIFY_PROVENANCE_BUILD_PROFILE: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Prepare bootstrap placeholder for cold source-build
+        id: bootstrap
+        shell: bash
+        run: |
+          set -euo pipefail
+          smoke_dir="$(mktemp -d "${GITHUB_WORKSPACE}/verify-provenance-cold-smoke.XXXXXX")"
+          mkdir -p "$smoke_dir/bootstrap-repo"
+          fixture_dir="$(basename "$smoke_dir")"
+          echo "fixture-dir=$fixture_dir" >> "$GITHUB_OUTPUT"
+      - name: Build ord via actions/verify-provenance (cold runner uncached source-build)
+        id: verify_source_bootstrap
+        continue-on-error: true
+        uses: ./actions/verify-provenance
+        with:
+          repo: ${{ steps.bootstrap.outputs.fixture-dir }}/bootstrap-repo
+          revset: "@-"
+          cache: "false"
+          build-from-source: "true"
+          build-profile: ${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}
+      - name: Generate provenance fixtures and package local preview archive
+        shell: bash
+        env:
+          FIXTURE_DIR: ${{ steps.bootstrap.outputs.fixture-dir }}
+        run: |
+          set -euo pipefail
+          ord_bin="$RUNNER_TEMP/ord-verify-provenance-target/${VERIFY_PROVENANCE_BUILD_PROFILE}/ord"
+          if [[ ! -x "$ord_bin" ]]; then
+            echo "Cold source-build bootstrap did not produce $ord_bin" >&2
+            exit 1
+          fi
+          smoke_home="$RUNNER_TEMP/verify-provenance-cold-home"
+          smoke_dir="${GITHUB_WORKSPACE}/${FIXTURE_DIR}"
+          rm -rf "$smoke_home" "$smoke_dir/bootstrap-repo" "$smoke_dir/trusted-repo" "$smoke_dir/revoked-repo"
+          mkdir -p "$smoke_home" "$smoke_dir/trusted-repo"
+
+          (
+            cd "$smoke_dir/trusted-repo"
+            HOME="$smoke_home" "$ord_bin" init --no-git >/dev/null
+            printf 'ordinality verify-provenance cold smoke fixture\n' > hello.txt
+            HOME="$smoke_home" "$ord_bin" save -m "cold smoke commit" >/dev/null
+          )
+          key_id="$(cd "$smoke_dir/trusted-repo" && HOME="$smoke_home" "$ord_bin" provenance --format json -- @- | jq -r '.data.human_signers[0].key_id')"
+          if [[ -z "$key_id" || "$key_id" == "null" ]]; then
+            echo "Failed to resolve signer key_id from cold provenance fixture" >&2
+            exit 1
+          fi
+          cp -R "$smoke_dir/trusted-repo" "$smoke_dir/revoked-repo"
+          (
+            cd "$smoke_dir/trusted-repo"
+            HOME="$smoke_home" "$ord_bin" key trust "$key_id" --local --label "ci-cold-smoke" >/dev/null
+          )
+          (
+            cd "$smoke_dir/revoked-repo"
+            HOME="$smoke_home" "$ord_bin" key revoke "$key_id" --local --reason "ci-cold-revoked" >/dev/null
+          )
+
+          pkg="ordinality-v0.1.0-preview.0-x86_64-unknown-linux-gnu"
+          stage="$RUNNER_TEMP/$pkg"
+          server_dir="$RUNNER_TEMP/cold-verify-provenance-server"
+          rm -rf "$stage" "$server_dir"
+          mkdir -p "$stage" "$server_dir"
+          install -m 0755 "$ord_bin" "$stage/ord"
+          tar -C "$RUNNER_TEMP" -czf "$server_dir/${pkg}.tar.gz" "$pkg"
+          (
+            cd "$server_dir"
+            sha256sum "${pkg}.tar.gz" > SHA256SUMS.txt
+          )
+      - name: Run actions/verify-provenance (cold runner source-build fallback path)
+        id: verify_source
+        uses: ./actions/verify-provenance
+        with:
+          repo: ${{ steps.bootstrap.outputs.fixture-dir }}/trusted-repo
+          revset: "@-"
+          require-trusted: "true"
+          local-trust-only: "true"
+          cache: "false"
+          build-from-source: "true"
+          build-profile: ${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}
+      - name: Verify cold-runner source-build fallback outcome
+        shell: bash
+        env:
+          SOURCE_STATUS: ${{ steps.verify_source.outputs.status }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_STATUS" == "verified" ]]
+          [[ -x "$RUNNER_TEMP/ord-verify-provenance-target/${VERIFY_PROVENANCE_BUILD_PROFILE}/ord" ]]
+      - name: Clear source-built binary, start local preview server, and test checksum mismatch fail-closed
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/ord-verify-provenance-target"
+          server_dir="$RUNNER_TEMP/cold-verify-provenance-server"
+          port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+          python3 -m http.server "$port" --bind 127.0.0.1 --directory "$server_dir" >/dev/null 2>&1 &
+          server_pid=$!
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+
+          bad_dir="$RUNNER_TEMP/cold-verify-provenance-bad"
+          rm -rf "$bad_dir"
+          cp -r "$server_dir" "$bad_dir"
+          sed -i 's/^[0-9a-f]\{64\}/0000000000000000000000000000000000000000000000000000000000000000/' "$bad_dir/SHA256SUMS.txt"
+          bad_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+          python3 -m http.server "$bad_port" --bind 127.0.0.1 --directory "$bad_dir" >/dev/null 2>&1 &
+          bad_pid=$!
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${bad_port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+          if ORDINALITY_RELEASE_BASE_URL="http://127.0.0.1:${bad_port}" \
+             ORDINALITY_RELEASE_TAG="v0.1.0-preview.0" \
+             INPUT_VERIFY_ATTESTATION="false" \
+             bash actions/fetch-preview-binary.sh --binary ord --dest "$RUNNER_TEMP/should-not-exist"; then
+            kill "$bad_pid" "$server_pid" 2>/dev/null || true
+            echo "Expected fetch-preview-binary.sh to fail closed on checksum mismatch." >&2
+            exit 1
+          fi
+          kill "$bad_pid" 2>/dev/null || true
+
+          {
+            echo "base-url=http://127.0.0.1:${port}"
+            echo "server-pid=$server_pid"
+          } >> "$GITHUB_OUTPUT"
+      - name: Run actions/verify-provenance (cold runner prebuilt binary path - verified)
+        id: verify_binary_pass
+        uses: ./actions/verify-provenance
+        env:
+          ORDINALITY_RELEASE_BASE_URL: ${{ steps.prepare.outputs.base-url }}
+          ORDINALITY_RELEASE_TAG: v0.1.0-preview.0
+        with:
+          repo: ${{ steps.bootstrap.outputs.fixture-dir }}/trusted-repo
+          revset: "@-"
+          require-trusted: "true"
+          local-trust-only: "true"
+          verify-attestation: "false"
+      - name: Run actions/verify-provenance (cold runner prebuilt binary path - revoked)
+        id: verify_binary_fail
+        continue-on-error: true
+        uses: ./actions/verify-provenance
+        env:
+          ORDINALITY_RELEASE_BASE_URL: ${{ steps.prepare.outputs.base-url }}
+          ORDINALITY_RELEASE_TAG: v0.1.0-preview.0
+        with:
+          repo: ${{ steps.bootstrap.outputs.fixture-dir }}/revoked-repo
+          revset: "@-"
+          require-trusted: "true"
+          fail-on-revoked: "true"
+          local-trust-only: "true"
+          verify-attestation: "false"
+      - name: Verify prebuilt binary outcomes and stop local server
+        shell: bash
+        env:
+          PASS_STATUS: ${{ steps.verify_binary_pass.outputs.status }}
+          FAIL_OUTCOME: ${{ steps.verify_binary_fail.outcome }}
+          FAIL_STATUS: ${{ steps.verify_binary_fail.outputs.status }}
+          SERVER_PID: ${{ steps.prepare.outputs.server-pid }}
+        run: |
+          set -euo pipefail
+          kill "$SERVER_PID" 2>/dev/null || true
+          [[ "$PASS_STATUS" == "verified" ]]
+          [[ "$FAIL_OUTCOME" == "failure" && "$FAIL_STATUS" == "revoked" ]]
+          [[ -x "$RUNNER_TEMP/ord-verify-provenance-prebuilt/ord" ]]
+          if [[ -e "$RUNNER_TEMP/ord-verify-provenance-target" ]]; then
+            echo "Unexpected source build during prebuilt binary path." >&2
+            exit 1
+          fi
+
   linux_sentry_sidecar:
     name: check (linux sentry sidecar)
     needs: [scope]
@@ -3018,7 +3612,7 @@ jobs:
 
   linux:
     name: check (linux)
-    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_site, linux_appliance_container, linux_build, linux_static, linux_secondary, linux_shard, linux_e5, linux_cli_smoke, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_sentry_sidecar, linux_ord_tui, linux_ord_mcp, linux_vscode_extension, prune_target_caches_dry_run]
+    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_site, linux_appliance_container, linux_build, linux_static, linux_secondary, linux_shard, linux_e5, linux_cli_smoke, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_verify_provenance_action, linux_verify_provenance_action_cold, linux_sentry_sidecar, linux_ord_tui, linux_ord_mcp, linux_vscode_extension, prune_target_caches_dry_run]
     if: always() && !cancelled()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -3045,6 +3639,7 @@ jobs:
           SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}
           SCOPE_SIGN_ACTION: ${{ needs.scope.outputs.sign_action }}
           SCOPE_VERIFY_PROOF_ACTION: ${{ needs.scope.outputs.verify_proof_action }}
+          SCOPE_VERIFY_PROVENANCE_ACTION: ${{ needs.scope.outputs.verify_provenance_action }}
           SCOPE_ACTION_COLD: ${{ needs.scope.outputs.action_cold }}
           SCOPE_SENTRY_SIDECAR: ${{ needs.scope.outputs.sentry_sidecar }}
           SCOPE_ORD_TUI: ${{ needs.scope.outputs.ord_tui }}
@@ -3078,6 +3673,8 @@ jobs:
           LINUX_SIGN_ACTION_COLD_RESULT: ${{ needs.linux_sign_action_cold.result }}
           LINUX_VERIFY_PROOF_ACTION_RESULT: ${{ needs.linux_verify_proof_action.result }}
           LINUX_VERIFY_PROOF_ACTION_COLD_RESULT: ${{ needs.linux_verify_proof_action_cold.result }}
+          LINUX_VERIFY_PROVENANCE_ACTION_RESULT: ${{ needs.linux_verify_provenance_action.result }}
+          LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT: ${{ needs.linux_verify_provenance_action_cold.result }}
           LINUX_SENTRY_SIDECAR_RESULT: ${{ needs.linux_sentry_sidecar.result }}
           LINUX_ORD_TUI_RESULT: ${{ needs.linux_ord_tui.result }}
           LINUX_ORD_MCP_RESULT: ${{ needs.linux_ord_mcp.result }}
@@ -3095,6 +3692,7 @@ jobs:
           SCOPE_LINUX_TEST_PACKAGES="${SCOPE_LINUX_TEST_PACKAGES:-workspace}"
           SCOPE_CLI_SMOKE="${SCOPE_CLI_SMOKE:-false}"
           SCOPE_ACTION_COLD="${SCOPE_ACTION_COLD:-false}"
+          SCOPE_VERIFY_PROVENANCE_ACTION="${SCOPE_VERIFY_PROVENANCE_ACTION:-false}"
           SCOPE_ORD_TUI="${SCOPE_ORD_TUI:-false}"
           SCOPE_ORD_MCP="${SCOPE_ORD_MCP:-false}"
           SCOPE_VSCODE_EXTENSION="${SCOPE_VSCODE_EXTENSION:-false}"
@@ -3105,7 +3703,9 @@ jobs:
           LINUX_SITE_RESULT="${LINUX_SITE_RESULT:-skipped}"
           LINUX_SIGN_ACTION_COLD_RESULT="${LINUX_SIGN_ACTION_COLD_RESULT:-$LINUX_SIGN_ACTION_RESULT}"
           LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="${LINUX_VERIFY_PROOF_ACTION_COLD_RESULT:-$LINUX_VERIFY_PROOF_ACTION_RESULT}"
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, linux_rust_static=$SCOPE_LINUX_RUST_STATIC, cli_smoke=$SCOPE_CLI_SMOKE, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, binary_replay=$SCOPE_BINARY_REPLAY, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, action_cold=$SCOPE_ACTION_COLD, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, ord_tui=$SCOPE_ORD_TUI, ord_mcp=$SCOPE_ORD_MCP, vscode_extension=$SCOPE_VSCODE_EXTENSION, pulumi=$SCOPE_PULUMI, site=$SCOPE_SITE, appliance_container=$SCOPE_APPLIANCE_CONTAINER, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
+          LINUX_VERIFY_PROVENANCE_ACTION_RESULT="${LINUX_VERIFY_PROVENANCE_ACTION_RESULT:-skipped}"
+          LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT="${LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT:-$LINUX_VERIFY_PROVENANCE_ACTION_RESULT}"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, linux_rust_static=$SCOPE_LINUX_RUST_STATIC, cli_smoke=$SCOPE_CLI_SMOKE, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, binary_replay=$SCOPE_BINARY_REPLAY, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, verify_provenance_action=$SCOPE_VERIFY_PROVENANCE_ACTION, action_cold=$SCOPE_ACTION_COLD, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, ord_tui=$SCOPE_ORD_TUI, ord_mcp=$SCOPE_ORD_MCP, vscode_extension=$SCOPE_VSCODE_EXTENSION, pulumi=$SCOPE_PULUMI, site=$SCOPE_SITE, appliance_container=$SCOPE_APPLIANCE_CONTAINER, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_conformance_static result: $LINUX_CONFORMANCE_STATIC_RESULT"
           echo "linux_docs_static result: $LINUX_DOCS_STATIC_RESULT"
@@ -3123,6 +3723,8 @@ jobs:
           echo "linux_sign_action_cold result: $LINUX_SIGN_ACTION_COLD_RESULT"
           echo "linux_verify_proof_action result: $LINUX_VERIFY_PROOF_ACTION_RESULT"
           echo "linux_verify_proof_action_cold result: $LINUX_VERIFY_PROOF_ACTION_COLD_RESULT"
+          echo "linux_verify_provenance_action result: $LINUX_VERIFY_PROVENANCE_ACTION_RESULT"
+          echo "linux_verify_provenance_action_cold result: $LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT"
           echo "linux_sentry_sidecar result: $LINUX_SENTRY_SIDECAR_RESULT"
           echo "linux_ord_tui result: $LINUX_ORD_TUI_RESULT"
           echo "linux_ord_mcp result: $LINUX_ORD_MCP_RESULT"
@@ -3139,7 +3741,7 @@ jobs:
             fi
           fi
           need_linux_automation=false
-          if [[ "$SCOPE_AUTOMATION" == "true" || "$SCOPE_M8_LAB" == "true" || ( "$EVENT_NAME" == "pull_request" && "$SCOPE_LINUX_RUST" == "true" ) ]]; then
+          if [[ "$SCOPE_AUTOMATION" == "true" || "$SCOPE_M8_LAB" == "true" ]]; then
             need_linux_automation=true
           fi
           linux_automation_ok=false
@@ -3186,6 +3788,22 @@ jobs:
             if [[ ( "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ) &&
                   ( "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "success" ) ]]; then
               verify_proof_action_ok=true
+            fi
+          fi
+          need_verify_provenance_action=false
+          if [[ "$SCOPE_VERIFY_PROVENANCE_ACTION" == "true" ]]; then
+            need_verify_provenance_action=true
+          fi
+          verify_provenance_action_ok=false
+          if [[ "$need_verify_provenance_action" == "true" ]]; then
+            if [[ "$LINUX_VERIFY_PROVENANCE_ACTION_RESULT" == "success" &&
+                  ( "$LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT" == "success" || ( "$need_action_cold" != "true" && "$LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT" == "skipped" ) ) ]]; then
+              verify_provenance_action_ok=true
+            fi
+          else
+            if [[ ( "$LINUX_VERIFY_PROVENANCE_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROVENANCE_ACTION_RESULT" == "success" ) &&
+                  ( "$LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT" == "skipped" || "$LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT" == "success" ) ]]; then
+              verify_provenance_action_ok=true
             fi
           fi
           need_prototype_browser=false
@@ -3318,6 +3936,8 @@ jobs:
                   ( "$LINUX_SIGN_ACTION_COLD_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_COLD_RESULT" == "success" ) &&
                   ( "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ) &&
                   ( "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "success" ) &&
+                  ( "$LINUX_VERIFY_PROVENANCE_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROVENANCE_ACTION_RESULT" == "success" ) &&
+                  ( "$LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT" == "skipped" || "$LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT" == "success" ) &&
                   ( "$LINUX_SENTRY_SIDECAR_RESULT" == "skipped" || "$LINUX_SENTRY_SIDECAR_RESULT" == "success" ) &&
                   ( "$LINUX_ORD_TUI_RESULT" == "skipped" || "$LINUX_ORD_TUI_RESULT" == "success" ) &&
                   ( "$LINUX_VSCODE_EXTENSION_RESULT" == "skipped" || "$LINUX_VSCODE_EXTENSION_RESULT" == "success" ) ]]; then
@@ -3413,6 +4033,7 @@ jobs:
                   "$linux_cli_smoke_ok" == "true" &&
                   "$sign_action_ok" == "true" &&
                   "$verify_proof_action_ok" == "true" &&
+                  "$verify_provenance_action_ok" == "true" &&
                   "$sentry_sidecar_ok" == "true" &&
                   "$ord_tui_ok" == "true" &&
                   "$ord_mcp_ok" == "true" &&
@@ -3459,6 +4080,9 @@ jobs:
             fi
             if [[ "$verify_proof_action_ok" != "true" ]]; then
               echo "linux_verify_proof_action failed, was cancelled, or did not complete (result=$LINUX_VERIFY_PROOF_ACTION_RESULT, cold=$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT, required=$need_verify_proof_action)."
+            fi
+            if [[ "$verify_provenance_action_ok" != "true" ]]; then
+              echo "linux_verify_provenance_action failed, was cancelled, or did not complete (result=$LINUX_VERIFY_PROVENANCE_ACTION_RESULT, cold=$LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT, required=$need_verify_provenance_action)."
             fi
             if [[ "$sentry_sidecar_ok" != "true" ]]; then
               echo "linux_sentry_sidecar failed, was cancelled, or did not complete (result=$LINUX_SENTRY_SIDECAR_RESULT, required=$need_sentry_sidecar)."
@@ -3531,6 +4155,10 @@ jobs:
           fi
           if [[ "$verify_proof_action_ok" != "true" ]]; then
             echo "linux_verify_proof_action failed, was cancelled, or did not complete (result=$LINUX_VERIFY_PROOF_ACTION_RESULT, cold=$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT, required=$need_verify_proof_action)."
+            failed=1
+          fi
+          if [[ "$verify_provenance_action_ok" != "true" ]]; then
+            echo "linux_verify_provenance_action failed, was cancelled, or did not complete (result=$LINUX_VERIFY_PROVENANCE_ACTION_RESULT, cold=$LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT, required=$need_verify_provenance_action)."
             failed=1
           fi
           if [[ "$prototype_browser_ok" != "true" ]]; then
@@ -3616,6 +4244,7 @@ jobs:
       CARGO_PROFILE_DEV_STRIP: symbols
       CARGO_PROFILE_TEST_STRIP: symbols
       ORD_BUILD_COMMIT: ci-build
+      ORD_WINDOWS_SHARD_RUNNER_THREADS: "4"
     steps:
       - name: Disable Defender real-time scanning
         shell: powershell
@@ -3726,22 +4355,114 @@ jobs:
         shell: pwsh
         env:
           SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}
-        run: ./scripts/check.ps1 -CiBuild -ScopeE5 "$env:SCOPE_E5" -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+        run: ./scripts/check.ps1 -CiBuild -ScopeE5 "$env:SCOPE_E5" -CiShardCount 8 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -ShardPlanJson "$env:RUNNER_TEMP\windows-shard-plan.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Stage cargo-nextest for archive artifact
         shell: pwsh
         run: |
           $nextestBin = (Get-Command cargo-nextest -CommandType Application -ErrorAction Stop).Source
           Copy-Item -LiteralPath $nextestBin -Destination (Join-Path $env:RUNNER_TEMP "cargo-nextest.exe") -Force
-      - name: Upload Windows nextest archive
+      - name: Partition Windows nextest archives per shard
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        shell: pwsh
+        run: |
+          $zstdLevel = if ([string]::IsNullOrWhiteSpace($env:ORD_NEXTEST_ZSTD_LEVEL)) { "1" } else { $env:ORD_NEXTEST_ZSTD_LEVEL.Trim() }
+          python scripts/partition-nextest-archive.py `
+            --archive-file "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" `
+            --shard-plan "$env:RUNNER_TEMP\windows-shard-plan.json" `
+            --output-dir "$env:RUNNER_TEMP\partitioned-archives" `
+            --archive-prefix windows-nextest-archive `
+            --zstd-level $zstdLevel `
+            --manifest-output "$env:RUNNER_TEMP\windows-shard-manifest.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload Windows nextest helpers
         if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-nextest-archive
+          name: windows-nextest-helpers
           path: |
-            ${{ runner.temp }}/windows-nextest-archive.tar.zst
             ${{ runner.temp }}/windows-nextest-list.json
             ${{ runner.temp }}/windows-firewall-graph.json
             ${{ runner.temp }}/cargo-nextest.exe
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload Windows nextest archive (shard 1)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-nextest-archive-shard-1
+          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-1.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Windows nextest archive (shard 2)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-nextest-archive-shard-2
+          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-2.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Windows nextest archive (shard 3)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-nextest-archive-shard-3
+          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-3.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Windows nextest archive (shard 4)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-nextest-archive-shard-4
+          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-4.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Windows nextest archive (shard 5)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-nextest-archive-shard-5
+          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-5.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Windows nextest archive (shard 6)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-nextest-archive-shard-6
+          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-6.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Windows nextest archive (shard 7)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-nextest-archive-shard-7
+          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-7.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Windows nextest archive (shard 8)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-nextest-archive-shard-8
+          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-8.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Windows E5 nextest archive
+        if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && (needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-e5-nextest-archive
+          path: ${{ runner.temp }}/partitioned-archives/windows-e5-nextest-archive.tar.zst
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -4077,11 +4798,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Download Windows nextest archive
+      - name: Download Windows nextest helpers
         if: needs.windows_build.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows-nextest-archive
+          name: windows-nextest-helpers
+          path: ${{ runner.temp }}
+      - name: Download Windows E5 nextest archive
+        if: needs.windows_build.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-e5-nextest-archive
           path: ${{ runner.temp }}
       - name: Activate bundled cargo-nextest
         if: needs.windows_build.result == 'success'
@@ -4119,7 +4846,7 @@ jobs:
         env:
           PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\adapter\pqvcs-e5-test-adapter.exe
           ORD_M8_REPLAY_BIN: ${{ runner.temp }}\ord-bin\ord.exe
-        run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst"
+        run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\windows-e5-nextest-archive.tar.zst"
       - name: Setup pinned Rust toolchain
         if: needs.windows_build.result != 'success'
         uses: ./actions/setup-rust-toolchain
@@ -4799,6 +5526,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       RUSTC_WRAPPER: ""
+      ORD_WINDOWS_SHARD_RUNNER_THREADS: "4"
       PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - name: Disable Defender real-time scanning
@@ -4834,10 +5562,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Download Windows nextest archive
+      - name: Download Windows nextest helpers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows-nextest-archive
+          name: windows-nextest-helpers
+          path: ${{ runner.temp }}
+      - name: Download Windows nextest archive (shard ${{ matrix.shard }})
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-nextest-archive-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}
       - name: Activate bundled cargo-nextest
         shell: pwsh
@@ -4851,7 +5584,7 @@ jobs:
         shell: pwsh
         env:
           PQVCS_FIREWALL_PRECOMPUTED_GRAPH: ${{ runner.temp }}\windows-firewall-graph.json
-        run: ./scripts/check.ps1 -CiShard ${{ matrix.shard }} -CiShardCount 8 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -JunitOutput "$env:RUNNER_TEMP\windows-shard-${{ matrix.shard }}-junit.xml"
+        run: ./scripts/check.ps1 -CiShard ${{ matrix.shard }} -CiShardCount 8 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive-shard-${{ matrix.shard }}.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -JunitOutput "$env:RUNNER_TEMP\windows-shard-${{ matrix.shard }}-junit.xml"
       - name: Upload Windows shard JUnit XML (shard ${{ matrix.shard }})
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -5928,22 +6661,73 @@ jobs:
               real_cargo="$(command -v cargo)"
             fi
             env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$CARGO_ACTIVE_UNITS_FILE" \
-              cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
+              cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
           else
-            cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
+            cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
           fi
           cargo nextest list --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-nextest-list.json"
           nextest_bin="$(command -v cargo-nextest)"
           cp "$nextest_bin" "${RUNNER_TEMP}/cargo-nextest"
-      - name: Upload macOS nextest archive
+      - name: Partition macOS nextest archives per shard
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
+        run: |
+          python3 scripts/partition-nextest-archive.py \
+            --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" \
+            --macos-weighted \
+            --test-list-json "${RUNNER_TEMP}/macos-nextest-list.json" \
+            --weights-file .config/macos-shard-weights.json \
+            --shard-count 4 \
+            --runner-concurrency 3 \
+            --base-config .config/nextest.toml \
+            --extra-shard-bin 4=pqvcs-sign \
+            --extra-shard-bin 4=ord \
+            --output-dir "${RUNNER_TEMP}/partitioned-archives" \
+            --archive-prefix macos-nextest-archive \
+            --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" \
+            --manifest-output "${RUNNER_TEMP}/macos-shard-manifest.json"
+      - name: Upload macOS nextest helpers
         if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos-nextest-archive
+          name: macos-nextest-helpers
           path: |
-            ${{ runner.temp }}/macos-nextest-archive.tar.zst
             ${{ runner.temp }}/macos-nextest-list.json
             ${{ runner.temp }}/cargo-nextest
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload macOS nextest archive (shard 1)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-nextest-archive-shard-1
+          path: ${{ runner.temp }}/partitioned-archives/macos-nextest-archive-shard-1.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload macOS nextest archive (shard 2)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-nextest-archive-shard-2
+          path: ${{ runner.temp }}/partitioned-archives/macos-nextest-archive-shard-2.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload macOS nextest archive (shard 3)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-nextest-archive-shard-3
+          path: ${{ runner.temp }}/partitioned-archives/macos-nextest-archive-shard-3.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload macOS nextest archive (shard 4)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-nextest-archive-shard-4
+          path: ${{ runner.temp }}/partitioned-archives/macos-nextest-archive-shard-4.tar.zst
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -6202,9 +6986,9 @@ jobs:
               real_cargo="$(command -v cargo)"
             fi
             env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$CARGO_ACTIVE_UNITS_FILE" \
-              cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level 6 --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"
+              cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"
           else
-            cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level 6 --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"
+            cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"
           fi
           cargo nextest list --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-pr-core-list.json"
           nextest_bin="$(command -v cargo-nextest)"
@@ -6437,10 +7221,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Download macOS nextest archive
+      - name: Download macOS nextest helpers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: macos-nextest-archive
+          name: macos-nextest-helpers
+          path: ${{ runner.temp }}
+      - name: Download macOS nextest archive (shard ${{ matrix.shard }})
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-nextest-archive-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}
       - name: Activate bundled cargo-nextest
         run: |
@@ -6503,18 +7292,18 @@ jobs:
           mkdir -p "$extract_dir"
           if command -v zstd >/dev/null 2>&1; then
             set +o pipefail
-            zstd -dc "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" \
+            zstd -dc "${RUNNER_TEMP}/macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst" \
               | tar -xf - -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord
             pipe_status=("${PIPESTATUS[@]}")
             set -o pipefail
             zstd_rc="${pipe_status[0]}"
             tar_rc="${pipe_status[1]}"
             if (( tar_rc != 0 )) || (( zstd_rc != 0 && zstd_rc != 141 )); then
-              echo "Failed to extract pqvcs-sign and ord from macos-nextest-archive.tar.zst (zstd=$zstd_rc, tar=$tar_rc)" >&2
+              echo "Failed to extract pqvcs-sign and ord from macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst (zstd=$zstd_rc, tar=$tar_rc)" >&2
               exit 1
             fi
           else
-            tar -xf "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord
+            tar -xf "${RUNNER_TEMP}/macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst" -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord
           fi
           cp "$extract_dir/target/debug/pqvcs-sign" "${RUNNER_TEMP}/pqvcs-sign"
           cp "$extract_dir/target/debug/ord" "${RUNNER_TEMP}/ord"
@@ -6729,7 +7518,7 @@ jobs:
       - name: Test CLI, colocation, wire, and proof crates (default features, shard ${{ matrix.shard }}/4)
         run: |
           cargo-nextest nextest run \
-            --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" \
+            --archive-file "${RUNNER_TEMP}/macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst" \
             --workspace-remap . \
             --config-file "${RUNNER_TEMP}/macos-shard-${{ matrix.shard }}-nextest.toml" \
             --profile ci-weighted-shard
@@ -7208,7 +7997,7 @@ jobs:
 
   prune_target_caches:
     name: prune target caches
-    needs: [linux_appliance_container, linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, linux_ord_tui, linux_ord_mcp, windows_build, windows_static, windows_e5, windows_secondary_fault_build, windows_secondary_no_default_build, windows_ord_tui, macos_build, macos_clippy, macos_secondary, macos_ord_tui]
+    needs: [linux_appliance_container, linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, linux_verify_provenance_action, linux_ord_tui, linux_ord_mcp, windows_build, windows_static, windows_e5, windows_secondary_fault_build, windows_secondary_no_default_build, windows_ord_tui, macos_build, macos_clippy, macos_secondary, macos_ord_tui]
     if: always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     concurrency:
       group: prune-target-caches-${{ github.ref }}

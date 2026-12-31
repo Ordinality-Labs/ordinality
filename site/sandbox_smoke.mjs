@@ -450,23 +450,23 @@ export async function runSandboxSmoke(worker, origin, env) {
     proofCardVerifyBtn.click();
     assert.equal(renderCount, 1, 'Disabled Verify change.ocp buttons must not re-render on repeated clicks');
 
-    // Tamper digest updates Action Log, Offline Proofs, and proof card to Rejected (DIGEST_MISMATCH)
+    // Tamper digest updates Action Log, Offline Proofs, and proof card to Rejected (ERR_PCC_DIGEST_MISMATCH)
     proofTamperBtn.click();
-    assert.match(cliOutput.textContent, /Proof change\.ocp: Rejected \(DIGEST_MISMATCH\)/);
+    assert.match(cliOutput.textContent, /Proof change\.ocp: Rejected \(ERR_PCC_DIGEST_MISMATCH\)/);
     assert.ok(cliOutput.querySelector('.cli-error'), 'Tamper Action Log proof status must use .cli-error');
-    assert.match(lensPanel.textContent, /code: "DIGEST_MISMATCH"/);
-    assert.match(proofVerdict.textContent, /DIGEST_MISMATCH/);
+    assert.match(lensPanel.textContent, /code: "ERR_PCC_DIGEST_MISMATCH"/);
+    assert.match(proofVerdict.textContent, /ERR_PCC_DIGEST_MISMATCH/);
     assert.equal(verifyProofBtn.disabled, false, 'Verify button must re-enable in tamper mode');
     assert.equal(proofCardVerifyBtn.disabled, false, 'Card verify button must re-enable in tamper mode');
     assert.equal(verifyProofBtn.textContent, 'Verify change.ocp');
     assert.equal(proofCardVerifyBtn.textContent, 'Verify change.ocp');
 
-    // Scope mismatch updates Action Log, Offline Proofs, and proof card to Rejected (SCOPE_VIOLATION)
+    // Scope mismatch updates Action Log, Offline Proofs, and proof card to Rejected (ERR_ACW_SCOPE)
     proofScopeBtn.click();
-    assert.match(cliOutput.textContent, /Proof change\.ocp: Rejected \(SCOPE_VIOLATION\)/);
+    assert.match(cliOutput.textContent, /Proof change\.ocp: Rejected \(ERR_ACW_SCOPE\)/);
     assert.ok(cliOutput.querySelector('.cli-error'), 'Scope Action Log proof status must use .cli-error');
-    assert.match(lensPanel.textContent, /code: "SCOPE_VIOLATION"/);
-    assert.match(proofVerdict.textContent, /SCOPE_VIOLATION/);
+    assert.match(lensPanel.textContent, /code: "ERR_ACW_SCOPE"/);
+    assert.match(proofVerdict.textContent, /ERR_ACW_SCOPE/);
     assert.equal(verifyProofBtn.disabled, false);
     assert.equal(proofCardVerifyBtn.disabled, false);
 

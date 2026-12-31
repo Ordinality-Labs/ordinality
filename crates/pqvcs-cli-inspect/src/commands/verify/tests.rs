@@ -71,9 +71,28 @@ fn operation_shape_rejects_each_malformed_operation_class() {
             "init must be the first operation, and only the first",
         ),
         (
+            operation(op_type::CHECKPOINT, vec![], ids(1..=2), None, None),
+            1,
+            "checkpoint must be the first operation, and only the first",
+        ),
+        (
             operation(op_type::SNAPSHOT, ids(1..=1), ids(2..=3), None, None),
             0,
-            "init must be the first operation, and only the first",
+            "init or checkpoint must be the first operation, and only the first",
+        ),
+        (
+            {
+                let (delegation, agent_run) = agent();
+                operation(
+                    op_type::CHECKPOINT,
+                    vec![],
+                    ids(1..=2),
+                    delegation,
+                    agent_run,
+                )
+            },
+            0,
+            "can't be signed by this kind of key",
         ),
         (
             operation(op_type::SNAPSHOT, vec![], ids(2..=3), None, None),

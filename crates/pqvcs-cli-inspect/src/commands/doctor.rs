@@ -228,12 +228,12 @@ pub(crate) fn collect_diagnostics(
                             ),
                         });
                     }
-                    Some(first) if first.op_type != op_type::INIT => {
+                    Some(f) if !matches!(f.op_type, op_type::INIT | op_type::CHECKPOINT) => {
                         checks.push(DoctorCheck {
                             name: "repository",
                             status: CheckStatus::Error,
                             message: format!(
-                                "repository at {root_display}: first operation in log is not INIT; run 'ord verify --repair --dry-run' or 'ord verify --repair'"
+                                "repository at {root_display}: first operation in log is not INIT or CHECKPOINT; run 'ord verify --repair --dry-run' or 'ord verify --repair'"
                             ),
                         });
                     }

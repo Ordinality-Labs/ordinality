@@ -38,6 +38,8 @@ use crate::revset::{self, DateBound};
 use crate::term::{format_timestamp, Style};
 use crate::wc::tree::TreeCache;
 
+pub use super::op_abandon::OpAbandonArgs;
+
 /// Subcommands of `ord op`.
 #[derive(Debug)]
 pub enum OpCommand {
@@ -49,6 +51,8 @@ pub enum OpCommand {
     Diff(OpDiffArgs),
     /// Restore the repository and working copy to a past operation's output state.
     Restore(OpRestoreArgs),
+    /// Compact `.ord/oplog` by abandoning old prefix operations into a signed checkpoint.
+    Abandon(OpAbandonArgs),
 }
 
 /// Arguments of `ord op log`.
@@ -114,6 +118,7 @@ pub fn op(command: &OpCommand, ctx: &RunContext) -> Result<(), CliError> {
         OpCommand::Show(args) => op_show(args, ctx),
         OpCommand::Diff(args) => op_diff(args, ctx),
         OpCommand::Restore(args) => super::op_restore::op_restore(args, ctx),
+        OpCommand::Abandon(args) => super::op_abandon::op_abandon(args, ctx),
     }
 }
 
