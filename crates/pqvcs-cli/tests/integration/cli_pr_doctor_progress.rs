@@ -89,60 +89,23 @@ fn doctor_json_and_quiet_suppress_progress_and_preserve_exit_codes() {
 mod unix_pty_progress_tests {
     use std::ffi::OsStr;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
 
-    use pqvcs_cli_test_support::git::{git_ok, init_git, ok_ord_in_process, run_ord_in_process};
-    use pqvcs_cli_test_support::{shared_keys, OrdHarness, TestDir};
+    use pqvcs_cli_test_support::git::{
+        colocated_with_two_branch_stack_bare_origin, run_ord_in_process,
+    };
+    use pqvcs_cli_test_support::{write_executable, OrdHarness, TestDir};
 
     use super::assert_no_progress_on_stderr;
     use crate::unix_pty::{run_ord_in_pty, run_ord_in_pty_with_env};
 
-    fn write_executable(dir: &TestDir, name: &str, script: &str) -> PathBuf {
-        let path = dir.path().join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    }
-
-    fn setup_stacked_repo(name: &str) -> (OrdHarness, TestDir) {
-        let remote_dir = TestDir::new(&format!("{name}-remote"));
-        let origin_bare = remote_dir.path().join("origin.git");
-        let status = std::process::Command::new("git")
-            .args(["init", "--bare", "-b", "main"])
-            .arg(&origin_bare)
-            .status()
-            .unwrap();
-        assert!(status.success());
-
-        let ord = OrdHarness::sharing_keys(name, shared_keys());
-        init_git(&ord, "false");
-        ok_ord_in_process(&ord, &["init"]);
-        fs::write(ord.work().join("README.md"), "root\n").unwrap();
-        ok_ord_in_process(&ord, &["save", "-m", "initial"]);
-        git_ok(
-            &ord,
-            &["remote", "add", "origin", origin_bare.to_str().unwrap()],
-        );
-        git_ok(&ord, &["push", "-u", "origin", "main"]);
-
-        // Create a 2-branch stack: main -> feat/one -> feat/two.
-        ok_ord_in_process(&ord, &["branch", "create", "feat/one"]);
-        ok_ord_in_process(&ord, &["switch", "feat/one"]);
-        fs::write(ord.work().join("one.txt"), "one\n").unwrap();
-        ok_ord_in_process(&ord, &["save", "-m", "feat one"]);
-
-        ok_ord_in_process(&ord, &["branch", "create", "feat/two"]);
-        ok_ord_in_process(&ord, &["switch", "feat/two"]);
-        fs::write(ord.work().join("two.txt"), "two\n").unwrap();
-        ok_ord_in_process(&ord, &["save", "-m", "feat two"]);
-
-        (ord, remote_dir)
+    fn setup_stacked_repo(name: &str) -> OrdHarness {
+        let (ord, _bare) = colocated_with_two_branch_stack_bare_origin(name);
+        ord
     }
 
     #[test]
     fn pr_check_json_and_quiet_suppress_progress_and_preserve_exit_codes() {
-        let (ord, _remote) = setup_stacked_repo("pr-check-progress-suppress");
+        let ord = setup_stacked_repo("pr-check-progress-suppress");
 
         let check_json = run_ord_in_process(&ord, &["pr", "check", "--stack", "--json"]);
         assert_eq!(check_json.status.code(), Some(0), "{check_json:?}");
@@ -163,34 +126,28 @@ mod unix_pty_progress_tests {
 
     #[test]
     fn pr_create_and_sync_emit_tty_progress_and_suppress_under_json_and_quiet() {
-        let (ord, _remote) = setup_stacked_repo("pr-create-sync-tty-progress");
+        let ord = setup_stacked_repo("pr-create-sync-tty-progress");
         let tools = TestDir::new_executable("pr-create-sync-tty-tools");
-        let slow_gh = write_executable(
+        let fake_gh = write_executable(
             &tools,
-            "slow-gh.sh",
+            "fake-gh.sh",
             r#"#!/bin/sh
 set -eu
 if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
-  if [ -n "${ORD_GH_DELAY:-}" ]; then
-    case "$*" in
-      *"--head feat/two"*) ;;
-      *) sleep "$ORD_GH_DELAY" ;;
-    esac
-  fi
   # Return empty for open list during create; return OPEN PRs during sync head lookup.
   case "$*" in
-    *"--head feat/one"*)
-      printf '10\tfeat one\tOPEN\talice\tmain\tfeat/one\tdeadbeef01\thttps://github.com/acme/widgets/pull/10\n'
+    *"--head feat/base"*)
+      printf '10\tAdd base\tOPEN\talice\tmain\tfeat/base\tdeadbeef01\thttps://github.com/acme/widgets/pull/10\n'
       ;;
-    *"--head feat/two"*)
-      printf '11\tfeat two\tOPEN\talice\tfeat/one\tfeat/two\tdeadbeef02\thttps://github.com/acme/widgets/pull/11\n'
+    *"--head feat/top"*)
+      printf '11\tAdd top\tOPEN\talice\tfeat/base\tfeat/top\tdeadbeef02\thttps://github.com/acme/widgets/pull/11\n'
       ;;
   esac
   exit 0
 fi
 if [ "$1" = "pr" ] && [ "$2" = "create" ]; then
   case "$*" in
-    *"--head feat/one"*)
+    *"--head feat/base"*)
       printf 'https://github.com/acme/widgets/pull/10\n'
       ;;
     *)
@@ -207,17 +164,18 @@ echo "unexpected gh args: $*" >&2
 exit 1
 "#,
         );
-        let slow_env: &[(&str, Option<&OsStr>)] = &[
-            ("ORD_GH", Some(slow_gh.as_os_str())),
-            ("ORD_GH_DELAY", Some(OsStr::new("0.18"))),
+        let immediate_progress_env: &[(&str, Option<&OsStr>)] = &[
+            ("ORD_GH", Some(fake_gh.as_os_str())),
+            ("ORD_TEST_PROGRESS_DELAY_MS", Some(OsStr::new("0"))),
             ("NO_COLOR", Some(OsStr::new("1"))),
         ];
         let fast_env: &[(&str, Option<&OsStr>)] = &[
-            ("ORD_GH", Some(slow_gh.as_os_str())),
+            ("ORD_GH", Some(fake_gh.as_os_str())),
+            ("ORD_TEST_PROGRESS_DELAY_MS", Some(OsStr::new("0"))),
             ("NO_COLOR", Some(OsStr::new("1"))),
         ];
 
-        // 1. Interactive TTY `ord pr create --stack` (>150ms) emits lowercase phases with counts.
+        // 1. Interactive TTY `ord pr create --stack` emits lowercase phases with counts.
         let create_tty = run_ord_in_pty_with_env(
             &ord,
             &[
@@ -229,7 +187,7 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-            slow_env,
+            immediate_progress_env,
             b"",
         );
         assert!(create_tty.status.success(), "{}", create_tty.text);
@@ -292,7 +250,7 @@ exit 1
             create_quiet_tty.text
         );
 
-        // 3. Interactive TTY `ord pr sync` (>150ms) emits lowercase forge lookup phase.
+        // 3. Interactive TTY `ord pr sync` emits lowercase forge lookup phase.
         let sync_tty = run_ord_in_pty_with_env(
             &ord,
             &[
@@ -304,7 +262,7 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-            slow_env,
+            immediate_progress_env,
             b"",
         );
         assert!(sync_tty.status.success(), "{}", sync_tty.text);

@@ -5,8 +5,10 @@ use std::fmt::Write as _;
 use pqvcs_wire::hosted_enrollment::{EnrollmentPreview, LocalEnrollmentPin, TransferKind};
 
 use crate::display::escape;
-use crate::json::{JsonObject, JsonSink};
+use crate::error::CliError;
+use crate::json::{self, JsonObject, JsonSink};
 use crate::term::Style;
+use crate::RunContext;
 use pqvcs_cli_runtime::term::format_duration_ms;
 
 pub(super) fn names<T: Copy>(
@@ -200,6 +202,90 @@ pub(super) fn write_status_json<S: JsonSink>(w: &mut JsonObject<'_, S>, pin: &Lo
         w.field_null("active_policy");
     }
     w.field_str("last_sync", pin.last_sync.name());
+}
+
+pub(super) fn write_enroll_json<S: JsonSink>(
+    w: &mut JsonObject<'_, S>,
+    pin: &LocalEnrollmentPin,
+    outcome: &str,
+) {
+    write_status_json(w, pin);
+    w.field_str("outcome", outcome);
+}
+
+pub(super) fn write_unenroll_json<S: JsonSink>(
+    w: &mut JsonObject<'_, S>,
+    pin: &LocalEnrollmentPin,
+) {
+    w.field_bool("enrolled", false);
+    w.field_str("preview_digest", &hex::encode(pin.preview_digest));
+    w.field_str("team", &hex::encode(pin.preview.scope.team_id));
+    w.field_str(
+        "repository",
+        &hex::encode(pin.preview.scope.repository.repository_id),
+    );
+    w.field_bool("sync_enabled", false);
+}
+
+pub(super) fn write_trust_publisher_json<S: JsonSink>(w: &mut JsonObject<'_, S>, key_id: &str) {
+    w.field_str("key_id", key_id);
+    w.field_bool("installed", true);
+}
+
+pub(super) fn emit_enroll(
+    ctx: &RunContext,
+    pin: &LocalEnrollmentPin,
+    outcome: &str,
+    human_status: &str,
+) -> Result<(), CliError> {
+    if ctx.is_json() {
+        json::print_success_stream(ctx, "hosted enroll", |w| {
+            w.object(|obj| write_enroll_json(obj, pin, outcome));
+        })
+    } else {
+        ctx.print_human(human_status)
+    }
+}
+
+pub(super) fn emit_unenroll(ctx: &RunContext, pin: &LocalEnrollmentPin) -> Result<(), CliError> {
+    if ctx.is_json() {
+        json::print_success_stream(ctx, "hosted unenroll", |w| {
+            w.object(|obj| write_unenroll_json(obj, pin));
+        })
+    } else {
+        ctx.print_human("hosted enrollment removed; local policy and proofs unchanged\n")
+    }
+}
+
+pub(super) fn emit_trust_publisher(ctx: &RunContext, key_id_hex: &str) -> Result<(), CliError> {
+    if ctx.is_json() {
+        json::print_success_stream(ctx, "hosted trust-publisher", |w| {
+            w.object(|obj| write_trust_publisher_json(obj, key_id_hex));
+        })
+    } else {
+        ctx.print_human(&format!("trusted publisher key installed: {key_id_hex}\n"))
+    }
+}
+
+pub(super) fn emit_sync(
+    ctx: &RunContext,
+    pin: &LocalEnrollmentPin,
+    enabled: bool,
+) -> Result<(), CliError> {
+    if ctx.is_json() {
+        let command = if enabled {
+            "hosted enable-sync"
+        } else {
+            "hosted disable-sync"
+        };
+        json::print_success_stream(ctx, command, |w| {
+            w.object(|obj| write_status_json(obj, pin));
+        })
+    } else if enabled {
+        ctx.print_human("hosted sync enabled\n")
+    } else {
+        ctx.print_human("hosted sync disabled; local policy and proofs unchanged\n")
+    }
 }
 
 pub(super) fn status_text(pin: &LocalEnrollmentPin, style: Style) -> String {

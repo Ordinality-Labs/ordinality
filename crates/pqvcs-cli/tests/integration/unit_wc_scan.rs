@@ -429,37 +429,57 @@ fn nested_repository_keeps_its_tracked_entries() {
     );
 }
 
+fn set_config(f: Fixture, repls: &[(&str, &str)]) -> Fixture {
+    let (dir, idx, device, root) = (f._dir, f.idx, f.device, f.repo.root().to_path_buf());
+    drop(f.repo);
+    let p = root.join(".ord/config");
+    let mut text = fs::read_to_string(&p).unwrap();
+    for &(a, b) in repls {
+        text = text.replace(a, b);
+    }
+    fs::write(&p, text).unwrap();
+    let repo = Repo::open(&root, pqvcs_cli::repo::LockMode::Write).unwrap();
+    Fixture {
+        _dir: dir,
+        repo,
+        idx,
+        device,
+    }
+}
+
 #[test]
 fn new_files_over_the_cap_need_include() {
+    // Keep one DEFAULT_CAP + 1 write to verify default cap and >= 1 MiB chunk-manifest creation.
     let mut f = setup();
-    let big = vec![7u8; (DEFAULT_CAP + 1) as usize];
-    write(&f, "big.bin", &big);
-    write(&f, "dir/big2.bin", &big);
-    let r = snap(&mut f);
-    assert_eq!(
-        r.too_large,
-        [
-            (b"big.bin".to_vec(), DEFAULT_CAP + 1),
-            (b"dir/big2.bin".to_vec(), DEFAULT_CAP + 1)
-        ]
-    );
+    let chunked = vec![7u8; (DEFAULT_CAP + 1) as usize];
+    write(&f, "chunked.bin", &chunked);
+    let too_large = snap(&mut f).too_large;
+    assert_eq!(too_large, [(b"chunked.bin".to_vec(), DEFAULT_CAP + 1)]);
     assert!(tree(&f).is_empty());
-    let r = snap_with(&mut f, &["big.bin", "dir"]);
-    assert!(r.too_large.is_empty());
-    let t = tree(&f);
-    assert_eq!(t["big.bin"].1, big);
-    assert_eq!(t["dir/big2.bin"].1, big);
-    // 1 MiB and over is chunked: the target is a File_Manifest (Requirement 8.4).
+    assert!(snap_with(&mut f, &["chunked.bin"]).too_large.is_empty());
+    assert_eq!(tree(&f)["chunked.bin"].1, chunked);
     let (_, change) = current_change(&f);
     let store = f.repo.store();
     let root = Tree::decode(&store.get(&change.tree).unwrap()).unwrap();
-    let target = &root.get(b"big.bin").unwrap().target;
-    assert!(store
-        .get(target)
-        .unwrap()
-        .starts_with(b"pqvcs/manifest/v1\0"));
-    // Once tracked, a larger edit is recorded without --include.
-    let bigger = vec![8u8; (DEFAULT_CAP + 2) as usize];
+    let raw = store
+        .get(&root.get(b"chunked.bin").unwrap().target)
+        .unwrap();
+    assert!(raw.starts_with(b"pqvcs/manifest/v1\0"));
+
+    let old_cap = format!("max_new_file_size = {DEFAULT_CAP}");
+    let mut f = set_config(f, &[(&old_cap, "max_new_file_size = 1024")]);
+    let (big, bigger) = (vec![7u8; 1025], vec![8u8; 1026]);
+    write(&f, "big.bin", &big);
+    write(&f, "dir/big2.bin", &big);
+    let expected = [
+        (b"big.bin".to_vec(), 1025),
+        (b"dir/big2.bin".to_vec(), 1025),
+    ];
+    assert_eq!(snap(&mut f).too_large, expected);
+    assert!(!tree(&f).contains_key("big.bin") && !tree(&f).contains_key("dir/big2.bin"));
+    assert!(snap_with(&mut f, &["big.bin", "dir"]).too_large.is_empty());
+    let t = tree(&f);
+    assert_eq!((&t["big.bin"].1, &t["dir/big2.bin"].1), (&big, &big));
     write(&f, "big.bin", &bigger);
     assert!(snap(&mut f).op.is_some());
     assert_eq!(tree(&f)["big.bin"].1, bigger);
@@ -468,47 +488,22 @@ fn new_files_over_the_cap_need_include() {
 #[test]
 fn include_case_aliases_follow_repo_case_sensitivity() {
     let f = setup();
-    let big = vec![7u8; (DEFAULT_CAP + 1) as usize];
+    let big = vec![7u8; 1025];
     write(&f, "Big.bin", &big);
     write(&f, "Sub/Nested.bin", &big);
-
-    let reopen = |f: Fixture, ci: bool| -> Fixture {
-        let Fixture {
-            _dir,
-            repo,
-            idx,
-            device,
-        } = f;
-        let root_path = repo.root().to_path_buf();
-        drop(repo);
-        let config_path = root_path.join(".ord/config");
-        let text = fs::read_to_string(&config_path).unwrap();
-        let updated = if ci {
-            text.replace("case_insensitive = false", "case_insensitive = true")
-        } else {
-            text.replace("case_insensitive = true", "case_insensitive = false")
-        };
-        fs::write(&config_path, updated).unwrap();
-        let repo = Repo::open(&root_path, pqvcs_cli::repo::LockMode::Write).unwrap();
-        Fixture {
-            _dir,
-            repo,
-            idx,
-            device,
-        }
-    };
-
-    let mut f = reopen(f, false);
-    let r = snap_with(&mut f, &["big.bin", "sub"]);
-    assert_eq!(r.too_large.len(), 2);
+    let old_cap = format!("max_new_file_size = {DEFAULT_CAP}");
+    let off = [
+        ("case_insensitive = true", "case_insensitive = false"),
+        (&old_cap, "max_new_file_size = 1024"),
+    ];
+    let mut f = set_config(f, &off);
+    assert_eq!(snap_with(&mut f, &["big.bin", "sub"]).too_large.len(), 2);
     assert!(tree(&f).is_empty());
-
-    let mut f = reopen(f, true);
-    let r = snap_with(&mut f, &["big.bin", "sub"]);
-    assert!(r.too_large.is_empty());
+    let on = [("case_insensitive = false", "case_insensitive = true")];
+    let mut f = set_config(f, &on);
+    assert!(snap_with(&mut f, &["big.bin", "sub"]).too_large.is_empty());
     let t = tree(&f);
-    assert_eq!(t["Big.bin"].1, big);
-    assert_eq!(t["Sub/Nested.bin"].1, big);
+    assert_eq!((&t["Big.bin"].1, &t["Sub/Nested.bin"].1), (&big, &big));
 }
 
 #[test]
