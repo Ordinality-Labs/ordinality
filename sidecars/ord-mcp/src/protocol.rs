@@ -185,6 +185,16 @@ pub struct ResourceDefinition {
     pub mime_type: String,
 }
 
+/// MCP resource template definition returned by `resources/templates/list`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceTemplate {
+    pub uri_template: String,
+    pub name: String,
+    pub description: String,
+    pub mime_type: String,
+}
+
 /// One text content item in an MCP `resources/read` response.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
