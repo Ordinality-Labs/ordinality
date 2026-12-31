@@ -45,8 +45,12 @@ def _load_worker_assets() -> dict[str, tuple[str, bytes]]:
             digest: gzip.decompress(base64.b64decode(entry[0]))
             for digest, entry in raw["blobs"].items()
         }
+        mimes = raw.get("mimes")
         return {
-            route: (entry[0], blobs[entry[1]])
+            route: (
+                mimes[entry[0]] if isinstance(mimes, list) and isinstance(entry[0], int) else entry[0],
+                blobs[entry[1]],
+            )
             for route, entry in raw["routes"].items()
         }
     return {

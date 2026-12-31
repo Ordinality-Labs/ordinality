@@ -127,8 +127,10 @@ function loadPackagedAssets(skipBuild) {
   const assets = new Map();
   if (rawData && typeof rawData === 'object' && rawData.blobs && rawData.routes) {
     const decodedBlobs = new Map();
+    const mimes = Array.isArray(rawData.mimes) ? rawData.mimes : null;
     for (const [route, entry] of Object.entries(rawData.routes)) {
-      const [mime, hash] = entry;
+      const [mimeRef, hash] = entry;
+      const mime = mimes && typeof mimeRef === 'number' ? mimes[mimeRef] : mimeRef;
       let body = decodedBlobs.get(hash);
       if (!body) {
         const blobEntry = rawData.blobs[hash];
