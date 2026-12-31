@@ -6,7 +6,7 @@
  * extracts every packaged route and its expected Content-Type and SHA-256
  * digest, and compares live responses from the target origin:
  *   - All non-404 packaged routes (status 200, Content-Type, SHA-256)
- *   - /sitemap.xml exact 6-URL coverage and digest
+ *   - /sitemap.xml exact 8-URL coverage and digest
  *   - 308 redirect probes (/Home.html, /workbench, /HowItWorks.html, /TryIt.html)
  *   - Styled HTML 404 probe on an unknown route matching packaged /404.html
  *
@@ -31,6 +31,8 @@ const EXPECTED_SITEMAP_PATHS = [
   '/',
   '/how-it-works/',
   '/try/',
+  '/pricing/',
+  '/portal/',
   '/docs/',
   '/status/',
   '/workbench/',
@@ -307,7 +309,7 @@ async function runSingleCheck(origin, assets, timeoutMs, concurrency) {
     }
   }
 
-  // Sitemap 6-URL check on the fetched /sitemap.xml payload.
+  // Sitemap 8-URL check on the fetched /sitemap.xml payload.
   const sitemapResult = routeResults.find(r => r.route === '/sitemap.xml');
   const expectedLocs = EXPECTED_SITEMAP_PATHS.map(p => `${DEFAULT_ORIGIN}${p}`);
   let sitemapOk = false;
