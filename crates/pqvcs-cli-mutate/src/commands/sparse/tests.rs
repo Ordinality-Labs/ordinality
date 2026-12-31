@@ -131,11 +131,10 @@ impl Drop for TempRepo {
 }
 
 fn run_git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .expect("git command should run");
+    let mut cmd = Command::new("git");
+    cmd.current_dir(dir).args(args);
+    pqvcs_cli_core::env::apply_to_command(&mut cmd);
+    let out = cmd.output().expect("git command should run");
     assert!(
         out.status.success(),
         "git {args:?} failed in {}: stdout={} stderr={}",
@@ -164,17 +163,24 @@ fn make_chunked_payload(seed: u64) -> Vec<u8> {
 fn configure_test_env(root: &Path) -> EnvGuard {
     let key_dir = root.join("keys");
     let cfg_dir = root.join("config");
+    let home_dir = root.join("home");
+    let xdg_dir = root.join("xdg");
     fs::create_dir_all(&key_dir).unwrap();
     fs::create_dir_all(&cfg_dir).unwrap();
+    fs::create_dir_all(&home_dir).unwrap();
+    fs::create_dir_all(&xdg_dir).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o700)).unwrap();
         fs::set_permissions(&cfg_dir, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let gitconfig = root.join("gitconfig");
+    // `pqvcs_cli_git::git::binary::Git` scrubs `GIT_CONFIG_GLOBAL` and
+    // `GIT_CONFIG_SYSTEM`, so isolate Git via `HOME`/`USERPROFILE`/
+    // `XDG_CONFIG_HOME` plus `GIT_CONFIG_NOSYSTEM=1` (prevents Windows
+    // runners' system `core.autocrlf=true` from rewriting test fixtures).
     fs::write(
-        &gitconfig,
+        home_dir.join(".gitconfig"),
         "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
     )
     .unwrap();
@@ -184,7 +190,20 @@ fn configure_test_env(root: &Path) -> EnvGuard {
     env.set("PQVCS_KEY_DIR", key_dir.to_str().unwrap());
     env.set("ORD_CONFIG_HOME", cfg_dir.to_str().unwrap());
     env.set("ORD_ALLOW_UNENCRYPTED_KEY", "1");
-    env.set("GIT_CONFIG_GLOBAL", gitconfig.to_str().unwrap());
+    env.set("HOME", &home_dir);
+    env.set("USERPROFILE", &home_dir);
+    env.set("XDG_CONFIG_HOME", &xdg_dir);
+    env.set("GIT_CONFIG_NOSYSTEM", "1");
+    env.set("GIT_ATTR_NOSYSTEM", "1");
+    for variable in [
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+    ] {
+        env.remove(variable);
+    }
     env
 }
 

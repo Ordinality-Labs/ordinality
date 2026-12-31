@@ -362,7 +362,7 @@ fn hydrate_in_cone_promisor_entries(
     let mut wc_state = WcState::load(repo)?;
     let mut updated = false;
     for entry in &entries {
-        let Some(materialized_id) = replacements.get(&entry.target) else {
+        let Some(materialized_id) = replacements.get(&entry.key()) else {
             continue;
         };
         let Some(rel_path) = tree_rel_path(&entry.path) else {

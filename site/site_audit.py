@@ -79,7 +79,7 @@ DOCS_URL = f"{REPO_URL}/blob/main/docs"
 WALKTHROUGH_URL = "/workbench/"
 FORBIDDEN_PAGES_HOST = "ordinality-labs.github.io"
 DEFAULT_EXTERNAL_LINK_TIMEOUT = 15.0
-MAX_WORKER_BUNDLE_BYTES = 475 * 1024
+MAX_WORKER_BUNDLE_BYTES = 350 * 1024
 
 HTML_SOURCE_FILES = (
     "home.html",
@@ -305,6 +305,46 @@ def audit_install_parity(site_dir: Path) -> list[str]:
     return errors
 
 
+class _DirectoryLinkParser(HTMLParser):
+    """Find `.directory li a` links that place `<code>` directly inside `<a>`."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._stack: list[tuple[str, frozenset[str], str]] = []
+        self.unwrapped_code_hrefs: list[str] = []
+        self._recorded_anchors: set[int] = set()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        classes = frozenset(attr_map.get("class", "").split())
+        href = attr_map.get("href", "").strip()
+
+        if tag == "code" and self._stack and self._stack[-1][0] == "a":
+            anchor_depth = len(self._stack) - 1
+            in_li = any(t == "li" for t, _, _ in self._stack[:anchor_depth])
+            in_directory = any("directory" in cls for _, cls, _ in self._stack[:anchor_depth])
+            if in_li and in_directory and anchor_depth not in self._recorded_anchors:
+                self._recorded_anchors.add(anchor_depth)
+                self.unwrapped_code_hrefs.append(self._stack[anchor_depth][2] or "<missing href>")
+
+        if tag not in _HTML_VOID_ELEMENTS:
+            self._stack.append((tag, classes, href))
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+        if tag not in _HTML_VOID_ELEMENTS and self._stack and self._stack[-1][0] == tag:
+            self._stack.pop()
+
+    def handle_endtag(self, tag: str) -> None:
+        for i in range(len(self._stack) - 1, -1, -1):
+            if self._stack[i][0] == tag:
+                for depth in list(self._recorded_anchors):
+                    if depth >= i:
+                        self._recorded_anchors.discard(depth)
+                del self._stack[i:]
+                break
+
+
 def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
     errors: list[str] = []
     docs_path = site_dir / "docs.html"
@@ -381,8 +421,18 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
         for rel_doc in sorted(linked_docs_files):
             errors.extend(_audit_markdown_relative_links(summary_md.parent, rel_doc))
 
-    docs_expanded = _expand_templates(docs_path.read_text(encoding="utf-8"))
+    docs_raw = docs_path.read_text(encoding="utf-8")
+    docs_expanded = _expand_templates(docs_raw)
     docs_href_set = set(re.findall(r'href="([^"]+)"', docs_expanded))
+
+    dir_parser = _DirectoryLinkParser()
+    dir_parser.feed(docs_raw)
+    dir_parser.close()
+    for bad_href in dir_parser.unwrapped_code_hrefs:
+        errors.append(
+            f"site/docs.html: .directory li a ({bad_href}) contains direct <code> child; "
+            'wrap label text and inline code in <span class="dir-label">'
+        )
 
     required_hrefs = (
         (f"{DOCS_URL}/README.md", "documentation index"),
@@ -443,11 +493,13 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
     narrow_index: int | None = None
     narrow_nav_ok = False
     mobile_38rem_body: str | None = None
+    mobile_36rem_bodies: list[str] = []
 
     for i, (query, body) in enumerate(blocks):
         if "(max-width: 38rem)" in query:
             mobile_38rem_body = body
         elif "(max-width: 36rem)" in query:
+            mobile_36rem_bodies.append(body)
             nav_match = re.search(r"\bnav\s+ul\s*\{([^}]*)\}", body)
             if nav_match:
                 narrow_index = i
@@ -471,6 +523,24 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
     elif not narrow_nav_ok and not any("36rem" in e for e in errors):
         errors.append("site/site.css: @media (max-width: 36rem) nav ul rule incomplete")
 
+    workflow_h1_match = re.search(r"\.workflow-intro\s+h1\s*\{([^}]*)\}", cleaned)
+    if not workflow_h1_match:
+        errors.append("site/site.css: missing .workflow-intro h1 rule")
+    else:
+        wf_h1_decls = re.sub(r"\s+", " ", workflow_h1_match.group(1)).strip()
+        if not re.search(r"\bfont-size\s*:\s*var\(--text-heading-xl\)", wf_h1_decls):
+            errors.append(
+                "site/site.css: .workflow-intro h1 must use var(--text-heading-xl) to stay strictly larger than h2"
+            )
+
+    for body in mobile_36rem_bodies:
+        for rule_match in re.finditer(r"([^{}]+)\{([^{}]*)\}", body):
+            selectors = [re.sub(r"\s+", " ", s.strip()) for s in rule_match.group(1).split(",")]
+            if any(sel in (".intro h1", ".workflow-intro h1") for sel in selectors):
+                errors.append(
+                    "site/site.css: @media (max-width: 36rem) must scope .intro:not(.workflow-intro) h1 so it does not override .workflow-intro h1"
+                )
+
     try_head_match = re.search(r"\.try-output-head\s*\{([^}]*)\}", cleaned)
     if not try_head_match:
         errors.append("site/site.css: missing .try-output-head rule")
@@ -490,6 +560,34 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
             errors.append("site/site.css: .try-status-pill must not set flex-shrink: 0")
         if not re.search(r"\bmax-width\s*:\s*100%(?:\s*;|\s*$)", pill_decls):
             errors.append("site/site.css: .try-status-pill must set max-width: 100%")
+
+    if re.search(r"\.directory\s+li\s+a\s+span\s*\{", cleaned):
+        errors.append(
+            'site/site.css: .directory li a span must be scoped to .directory li a > span[aria-hidden="true"]'
+        )
+
+    dir_arrow_match = re.search(
+        r"""\.directory\s+li\s+a\s*>\s*span\[aria-hidden=["']true["']\]\s*\{([^}]*)\}""",
+        cleaned,
+    )
+    if not dir_arrow_match:
+        errors.append('site/site.css: missing scoped .directory li a > span[aria-hidden="true"] arrow rule')
+    else:
+        arrow_decls = re.sub(r"\s+", " ", dir_arrow_match.group(1)).strip()
+        if not re.search(r"\bflex-shrink\s*:\s*0(?:\s*;|\s*$)", arrow_decls):
+            errors.append(
+                'site/site.css: .directory li a > span[aria-hidden="true"] must set flex-shrink: 0'
+            )
+
+    dir_label_match = re.search(r"\.directory\s+li\s+a\s+\.dir-label\s*\{([^}]*)\}", cleaned)
+    if not dir_label_match:
+        errors.append("site/site.css: missing .directory li a .dir-label rule")
+    else:
+        label_decls = re.sub(r"\s+", " ", dir_label_match.group(1)).strip()
+        if not re.search(r"\bmin-width\s*:\s*0(?:\s*;|\s*$)", label_decls):
+            errors.append("site/site.css: .directory li a .dir-label must set min-width: 0")
+        if not re.search(r"\boverflow-wrap\s*:\s*break-word(?:\s*;|\s*$)", label_decls):
+            errors.append("site/site.css: .directory li a .dir-label must set overflow-wrap: break-word")
 
     switch_match = re.search(r"(?:^|[\s}])\.switch\s*\{([^}]*)\}", cleaned)
     if not switch_match:
@@ -1220,6 +1318,9 @@ def _build_worker_bundle(site_dir: Path) -> tuple[Path | None, str, list[str]]:
     worker_path = site_dir / "dist" / "worker.mjs"
     if not worker_path.is_file():
         return None, "", ["site/dist/worker.mjs was not generated by site/build.mjs"]
+    public_dir = site_dir / "dist" / "public"
+    if not public_dir.is_dir():
+        return None, "", ["site/dist/public/ was not generated by site/build.mjs"]
     return worker_path, build_proc.stdout, []
 
 
@@ -1246,17 +1347,27 @@ def audit_metadata_and_social(site_dir: Path) -> list[str]:
     fetch_script = """
 import { pathToFileURL } from 'node:url';
 const workerMod = await import(pathToFileURL(process.argv[1]).href);
+const { createLocalAssetsEnv } = await import(pathToFileURL(process.argv[2]).href);
+const assetsEnv = createLocalAssetsEnv(process.argv[3]);
 const worker = workerMod.default;
 const routes = ['/', '/how-it-works/', '/try/', '/docs/', '/status/', '/definitely-not-a-route'];
 const pages = {};
 for (const route of routes) {
-  const res = await worker.fetch(new Request('https://ordinality.dev' + route, { method: 'GET' }));
+  const res = await worker.fetch(new Request('https://ordinality.dev' + route, { method: 'GET' }), assetsEnv);
   pages[route] = { status: res.status, html: await res.text() };
 }
 console.log(JSON.stringify(pages));
 """
     proc = subprocess.run(
-        ["node", "--input-type=module", "-e", fetch_script, str(worker_path)],
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            fetch_script,
+            str(worker_path),
+            str(site_dir / "assets_shim.mjs"),
+            str(site_dir / "dist" / "public"),
+        ],
         cwd=str(site_dir.parent),
         capture_output=True,
         text=True,
@@ -1385,9 +1496,11 @@ def audit_build_and_worker(
         if packaged_tokens and packaged_tokens[0] == "Packaged"
         else set()
     )
+    public_dir = site_dir / "dist" / "public"
     worker_source = worker_path.read_text(encoding="utf-8")
     for forbidden in (
         "/workbench/tokens.css",
+        "/workbench/app.js",
         "/workbench/Home.html",
         "/workbench/HowItWorks.html",
         "/workbench/TryIt.html",
@@ -1395,6 +1508,10 @@ def audit_build_and_worker(
         if forbidden in packaged_assets or f'"{forbidden}":' in worker_source:
             errors.append(
                 f'site/dist/worker.mjs: unexpected packaged asset key "{forbidden}"'
+            )
+        if (public_dir / forbidden.lstrip("/")).exists():
+            errors.append(
+                f'site/dist/public: unexpected static asset file "{forbidden}"'
             )
 
     node_probe = """
@@ -1413,11 +1530,13 @@ globalThis.DecompressionStream = class CountingDecompressionStream extends Nativ
 const workerMod = await import(pathToFileURL(process.argv[1]).href);
 const worker = workerMod.default;
 const expectedSocialBytes = readFileSync(process.argv[2]);
+const { createLocalAssetsEnv } = await import(pathToFileURL(process.argv[3]).href);
+const assetsEnv = createLocalAssetsEnv(process.argv[4]);
 const errors = [];
 let statusFaq = null;
 
 async function check(path, method = 'GET') {
-  const res = await worker.fetch(new Request('https://ordinality.dev' + path, { method }));
+  const res = await worker.fetch(new Request('https://ordinality.dev' + path, { method }), assetsEnv);
   const bytes = Buffer.from(await res.arrayBuffer());
   return {
     status: res.status,
@@ -1557,8 +1676,17 @@ if (siteCssRes.status !== 200) {
 const wbRoot = await check('/workbench/', 'GET');
 if (wbRoot.status !== 200) errors.push(`GET /workbench/: expected 200, got ${wbRoot.status}`);
 if (wbRoot.ct !== 'text/html; charset=utf-8') errors.push(`GET /workbench/: unexpected content-type ${wbRoot.ct}`);
+if (!/href="\\/assets\\/ordinality-icon(?:\\.[0-9a-f]{16})?\\.svg"/.test(wbRoot.text)) errors.push('GET /workbench/: missing /assets/ordinality-icon.svg favicon');
+if (!wbRoot.text.includes('class="wordmark-icon"')) errors.push('GET /workbench/: missing Ordinality SVG brand mark');
+if (wbRoot.text.includes('<span class="wordmark-mark" aria-hidden="true">Ø</span>')) errors.push('GET /workbench/: still renders raw Ø text glyph instead of SVG mark');
 if (!wbRoot.text.includes('href="/how-it-works/"')) errors.push('GET /workbench/: missing rewritten /how-it-works/ link');
 if (!wbRoot.text.includes('href="/try/"')) errors.push('GET /workbench/: missing rewritten /try/ link');
+if (wbRoot.text.includes('href="HowItWorks.html"') || wbRoot.text.includes('href="TryIt.html"')) {
+  errors.push('GET /workbench/: contains unrewritten HowItWorks.html or TryIt.html link');
+}
+for (const retHref of ['href="/"', 'href="/docs/"', 'href="/status/"']) {
+  if (!wbRoot.text.includes(retHref)) errors.push(`GET /workbench/: missing site return link ${retHref}`);
+}
 validateRouteJsonLd('/workbench/', wbRoot.text);
 if (/<title>[^<]*\\(1280px\\)[^<]*<\\/title>/i.test(wbRoot.text)) {
   errors.push('GET /workbench/: title still includes (1280px)');
@@ -1766,14 +1894,23 @@ if (!siteJs.text.includes('"ordinality.cli.v1"')) errors.push('GET /assets/site.
 const method405 = await check('/', 'POST');
 if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);
 
-if (decompressCount !== 1) {
-  errors.push(`warm isolate text cache: expected 1 gzip decompression total, got ${decompressCount}`);
+if (decompressCount !== 0) {
+  errors.push(`static assets runtime: expected 0 gzip decompressions total, got ${decompressCount}`);
 }
 
 console.log(JSON.stringify({ errors, statusFaq }));
 """
     probe_proc = subprocess.run(
-        ["node", "--input-type=module", "-e", node_probe, str(worker_path), str(site_dir / "social.jpg")],
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            node_probe,
+            str(worker_path),
+            str(site_dir / "social.jpg"),
+            str(site_dir / "assets_shim.mjs"),
+            str(public_dir),
+        ],
         cwd=str(site_dir.parent),
         capture_output=True,
         text=True,
@@ -2696,17 +2833,27 @@ def extract_worker_external_links(site_dir: Path) -> tuple[dict[str, set[str]], 
     node_probe = """
 import { pathToFileURL } from 'node:url';
 const workerMod = await import(pathToFileURL(process.argv[1]).href);
+const { createLocalAssetsEnv } = await import(pathToFileURL(process.argv[2]).href);
+const assetsEnv = createLocalAssetsEnv(process.argv[3]);
 const worker = workerMod.default;
 const routes = ['/', '/how-it-works/', '/try/', '/docs/', '/status/', '/404.html', '/workbench/'];
 const pages = {};
 for (const route of routes) {
-  const res = await worker.fetch(new Request('https://ordinality.dev' + route, { method: 'GET' }));
+  const res = await worker.fetch(new Request('https://ordinality.dev' + route, { method: 'GET' }), assetsEnv);
   pages[route] = await res.text();
 }
 console.log(JSON.stringify({ pages }));
 """
     probe_proc = subprocess.run(
-        ["node", "--input-type=module", "-e", node_probe, str(worker_path)],
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            node_probe,
+            str(worker_path),
+            str(site_dir / "assets_shim.mjs"),
+            str(site_dir / "dist" / "public"),
+        ],
         cwd=str(site_dir.parent),
         capture_output=True,
         text=True,
@@ -2796,6 +2943,7 @@ def run_audit(
     summary_md: Path | None = None,
     repo_root: Path | None = None,
     *,
+    skip_build: bool = False,
     check_external_links: bool = False,
     external_link_timeout: float = DEFAULT_EXTERNAL_LINK_TIMEOUT,
     external_link_fetcher: Callable[[str, float], tuple[int | None, str | None]] | None = None,
@@ -2813,15 +2961,16 @@ def run_audit(
         "docs_links": audit_docs_links(site_dir, summary_md),
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
-        "copy_and_snippets": audit_copy_and_snippets(site_dir),
-        "control_states": audit_control_states_completeness(site_dir),
-        "control_border_contrast": audit_control_border_contrast_check(site_dir),
-        "try_cli_sandbox": audit_try_cli_sandbox(site_dir, repo_root),
-        "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
-        "cli_fixtures_and_scopes": audit_cli_fixtures_and_scopes(site_dir),
-        "build_and_worker": audit_build_and_worker(site_dir),
-        "metadata_and_social": audit_metadata_and_social(site_dir),
     }
+    if not skip_build:
+        checks["copy_and_snippets"] = audit_copy_and_snippets(site_dir)
+        checks["control_states"] = audit_control_states_completeness(site_dir)
+        checks["control_border_contrast"] = audit_control_border_contrast_check(site_dir)
+        checks["try_cli_sandbox"] = audit_try_cli_sandbox(site_dir, repo_root)
+        checks["cli_sandbox_parity"] = audit_cli_sandbox_parity(site_dir, repo_root)
+        checks["cli_fixtures_and_scopes"] = audit_cli_fixtures_and_scopes(site_dir)
+        checks["build_and_worker"] = audit_build_and_worker(site_dir)
+        checks["metadata_and_social"] = audit_metadata_and_social(site_dir)
     if check_external_links:
         checks["external_links"] = audit_external_links(
             site_dir,
@@ -2847,6 +2996,11 @@ def run_audit(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit site/ parity, CSS cascade, 404, and Worker build.")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON report.")
+    parser.add_argument(
+        "--skip-build",
+        action="store_true",
+        help="Run static parity checks only and skip Node build/Worker runtime probe.",
+    )
     parser.add_argument(
         "--check-external-links",
         action="store_true",
@@ -2876,6 +3030,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     report = run_audit(
+        skip_build=args.skip_build,
         check_external_links=args.check_external_links,
         external_link_timeout=args.external_link_timeout,
         check_links=args.check_links,

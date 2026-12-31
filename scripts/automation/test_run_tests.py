@@ -23,6 +23,7 @@ try:
         _discover_cargo_metadata_consumers,
     )
     from scripts.automation.run_tests_githooks_cache_test import GitHooksTemplateCacheTest
+    from scripts.automation.run_tests_template_cache_test import PruneTargetCacheTemplateCacheTest
 except ModuleNotFoundError:
     import ci_scope_shared_fixtures
     import run_tests
@@ -31,6 +32,7 @@ except ModuleNotFoundError:
         _discover_cargo_metadata_consumers,
     )
     from run_tests_githooks_cache_test import GitHooksTemplateCacheTest
+    from run_tests_template_cache_test import PruneTargetCacheTemplateCacheTest
 
 
 class WeightedLptBatchingTest(CargoMetadataPrecomputeMixin, unittest.TestCase):
@@ -78,6 +80,7 @@ class WeightedLptBatchingTest(CargoMetadataPrecomputeMixin, unittest.TestCase):
             "test_naming_guard.NamingTest.test_d",
             "test_check_static_workers.StaticWorkersTest.test_a",
             "test_check_static_workers.StaticWorkersTest.test_b",
+            "test_prune_target_cache.PruneTargetCacheTest.test_cargo_workspace_reuses_cache_after_checkout_touch_and_selective_pr_edit",
             "test_cargo_env_windows_linker.CargoEnvTest.test_cargo_linker",
         ]
 
@@ -88,7 +91,7 @@ class WeightedLptBatchingTest(CargoMetadataPrecomputeMixin, unittest.TestCase):
         self.assertEqual(len(flattened), len(test_ids))
         self.assertEqual(set(flattened), set(test_ids))
 
-        # Slow methods and cargo tests are isolated as singletons at the front.
+        # Slow methods (including explicit real-Cargo tests) are isolated as singletons at the front.
         expected_front_singletons = [
             ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_scopes_static_firewall_and_clippy_for_changed_crates"],
             ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_fail_closed_on_root_manifest"],
@@ -100,9 +103,17 @@ class WeightedLptBatchingTest(CargoMetadataPrecomputeMixin, unittest.TestCase):
             ["test_check_cli_mldsa_cfg.CheckCliMldsaCfgTest.test_clean_workspace_passes"],
             ["test_githooks_zero_diff.PrePushZeroDiffTest.test_pre_push_fast_paths_zero_diff_empty_commit_multi_ref_and_fail_open"],
             ["test_naming_guard.PrePushNamingGuardHookTest.test_pre_push_scopes_naming_guard_to_rev_range_and_falls_back_when_required"],
-            ["test_cargo_env_windows_linker.CargoEnvTest.test_cargo_linker"],
+            ["test_prune_target_cache.PruneTargetCacheTest.test_cargo_workspace_reuses_cache_after_checkout_touch_and_selective_pr_edit"],
         ]
         self.assertEqual(batches[: len(expected_front_singletons)], expected_front_singletons)
+
+        # Pure unit tests containing "cargo" are not treated as singletons.
+        for non_singleton in (
+            "test_cargo_env_windows_linker.CargoEnvTest.test_cargo_linker",
+            "scripts.automation.test_prune_target_cache.PruneTargetCacheTest.test_cargo_units_fails_open_on_missing_empty_or_malformed_manifest",
+            "scripts.automation.test_githooks_pre_commit.PreCommitHooksTest.test_pre_commit_automation_only_passes_and_fails_without_cargo",
+        ):
+            self.assertFalse(run_tests._is_singleton_test(non_singleton), non_singleton)
 
         # Legacy fast-now methods are no longer treated as slow singletons.
         self.assertFalse(
@@ -121,9 +132,7 @@ class WeightedLptBatchingTest(CargoMetadataPrecomputeMixin, unittest.TestCase):
         self.assertEqual(priorities, sorted(priorities))
 
         # Every heavy module batch precedes fast and unknown modules.
-        heavy_modules = set(run_tests._MODULE_TEST_WEIGHTS) | {
-            "test_cargo_env_windows_linker",
-        }
+        heavy_modules = set(run_tests._MODULE_TEST_WEIGHTS)
         fast_indices = [
             idx
             for idx, batch in enumerate(batches)
@@ -193,17 +202,34 @@ class WeightedLptBatchingTest(CargoMetadataPrecomputeMixin, unittest.TestCase):
         small_batches = run_tests._build_batches(small_fast_ids, workers=8)
         self.assertEqual(small_batches, [sorted(small_fast_ids)])
 
-    def test_single_worker_preserves_all_ids(self) -> None:
+    def test_single_worker_groups_each_class_into_one_batch(self) -> None:
         test_ids = [
             "test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_scopes_static_firewall_and_clippy_for_changed_crates",
             "test_githooks_worker.CheckShWorkerHooksTest.test_fast",
+            "test_prune_target_cache.PruneTargetCacheTest.test_cargo_workspace_reuses_cache_after_checkout_touch_and_selective_pr_edit",
+            "test_prune_target_cache.PruneTargetCacheTest.test_missing_target_dir_exits_zero",
             "test_alpha.AlphaTest.test_1",
             "test_alpha.AlphaTest.test_2",
         ]
         batches = run_tests._build_batches(test_ids, workers=1)
-        flattened = [tid for batch in batches for tid in batch]
-        self.assertEqual(set(flattened), set(test_ids))
-        self.assertEqual(len(flattened), len(test_ids))
+        self.assertEqual(len(batches), 3)
+        self.assertEqual(
+            batches,
+            [
+                [
+                    "test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_scopes_static_firewall_and_clippy_for_changed_crates",
+                    "test_githooks_worker.CheckShWorkerHooksTest.test_fast",
+                ],
+                [
+                    "test_prune_target_cache.PruneTargetCacheTest.test_cargo_workspace_reuses_cache_after_checkout_touch_and_selective_pr_edit",
+                    "test_prune_target_cache.PruneTargetCacheTest.test_missing_target_dir_exits_zero",
+                ],
+                [
+                    "test_alpha.AlphaTest.test_1",
+                    "test_alpha.AlphaTest.test_2",
+                ],
+            ],
+        )
 
     def test_module_name_extracts_leaf_segment_for_prefixed_bare_and_short_ids(self) -> None:
         self.assertEqual(
@@ -630,6 +656,13 @@ class CiScopeSharedFixturesTest(unittest.TestCase):
                         shutil.rmtree(created_dir, ignore_errors=True)
                         if prev_env is not None:
                             os.environ[run_tests.CI_SCOPE_FIXTURES_ENV_VAR] = prev_env
+
+
+__all__ = [
+    "GitHooksTemplateCacheTest",
+    "PruneTargetCacheTemplateCacheTest",
+    "WeightedLptBatchingTest",
+]
 
 
 if __name__ == "__main__":
