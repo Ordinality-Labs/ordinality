@@ -363,6 +363,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/update-third-party-notice.py": ("test_update_third_party_notice",),
     "scripts/update_third_party_notice.py": ("test_update_third_party_notice",),
     "actions/fetch-preview-binary.sh": ("test_preview_release",),
+    "actions/resolve-source-build-cache-keys.sh": (
+        "test_sign_action_contracts",
+        "test_verify_proof_action_contracts",
+        "test_verify_provenance_action_contracts",
+        "test_workflow_cache_keys",
+    ),
     "actions/setup-rust-toolchain/action.yml": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
     "actions/setup-ci-tools/action.yml": (
         "test_ci_scope_workflow_contracts",
@@ -395,6 +401,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "actions/verify-proof/README.md": ("test_preview_release",),
     "actions/verify-proof/run.sh": ("test_ci_scope_action_cold",),
+    "actions/verify-provenance/action.yml": (
+        "test_ci_scope_action_cold",
+        "test_cli_docs_coverage",
+        "test_verify_provenance_action_contracts",
+        "test_workflow_cache_keys",
+    ),
     "docs/onramp/README.md": ("test_preview_release",),
     "examples/ci/sign-release.yml": ("test_preview_release",),
     "examples/ci/verify-proofs.yml": ("test_preview_release",),
@@ -423,6 +435,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "CODE_OF_CONDUCT.md": ("test_storefront_audit",),
     "scripts/automation/__init__.py": (*CI_SCOPE_MODULES, "test_required_checks", "test_stitch_snapshot"),
+    "scripts/automation/action_cache_keys_contract_support.py": (
+        "test_sign_action_contracts",
+        "test_verify_proof_action_contracts",
+        "test_verify_provenance_action_contracts",
+        "test_workflow_cache_keys",
+    ),
     "scripts/automation/agent_corpus_budget_support.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/agent_navigation_hygiene_support.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/ci_scope_test_support.py": CI_SCOPE_MODULES,
