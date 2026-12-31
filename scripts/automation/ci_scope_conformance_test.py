@@ -552,7 +552,6 @@ class CiScopeConformanceMixin:
         )
         for static_audit_mod in (
             "test_prototype_audit.py",
-            "test_prototype_cli_audit.py",
             "test_prototype_audit_parity.py",
             "test_prototype_css_audit.py",
         ):

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use clap::{Args, ValueEnum};
 
-use pqvcs_cli_core::prefs::{AgentDuration, ScopeViolationAction};
+use pqvcs_cli_core::prefs::{AgentDuration, NetworkPolicy, SandboxMode, ScopeViolationAction};
 
 use super::AgentCommand;
 
@@ -51,6 +51,48 @@ impl From<OnScopeViolation> for ScopeViolationAction {
             OnScopeViolation::Revert => Self::Revert,
             OnScopeViolation::Keep => Self::Keep,
             OnScopeViolation::Prompt => Self::Prompt,
+        }
+    }
+}
+
+/// CLI value for `--sandbox`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SandboxModeArg {
+    /// Strict OS containment: read-only system paths, writable workspace/temp only, scrubbed environment, no network by default.
+    Strict,
+    /// Workspace OS containment: writable active/isolated workspace, `.ord`, and temp dir; blocks device key store and deny-paths.
+    Workspace,
+    /// Explicit opt-out: run the child process unconfined on the host OS.
+    Off,
+}
+
+impl From<SandboxModeArg> for SandboxMode {
+    fn from(value: SandboxModeArg) -> Self {
+        match value {
+            SandboxModeArg::Strict => Self::Strict,
+            SandboxModeArg::Workspace => Self::Workspace,
+            SandboxModeArg::Off => Self::Off,
+        }
+    }
+}
+
+/// CLI value for `--network`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum NetworkPolicyArg {
+    /// Block outbound network access inside the sandbox (default).
+    Off,
+    /// Allow outbound HTTP/HTTPS only to hosts specified via `--allow-host` or `agent.network_allowlist`.
+    Allowlist,
+    /// Allow unrestricted host network access.
+    Host,
+}
+
+impl From<NetworkPolicyArg> for NetworkPolicy {
+    fn from(value: NetworkPolicyArg) -> Self {
+        match value {
+            NetworkPolicyArg::Off => Self::Off,
+            NetworkPolicyArg::Allowlist => Self::Allowlist,
+            NetworkPolicyArg::Host => Self::Host,
         }
     }
 }
@@ -121,6 +163,24 @@ pub struct AgentArgs {
     /// Base revision for the isolated workspace provisioned by `--isolated` (defaults to `@-`, or the initial root).
     #[arg(long = "base", value_name = "REV", requires = "isolated")]
     pub base: Option<String>,
+    /// Native OS sandbox mode (`strict`, `workspace`, or `off`; defaults to configured preference or `workspace`).
+    #[arg(long = "sandbox", value_enum, value_name = "MODE")]
+    pub sandbox: Option<SandboxModeArg>,
+    /// Outbound network policy for sandboxed runs (`off`, `allowlist`, or `host`; defaults to configured preference or `off`).
+    #[arg(long = "network", value_enum, value_name = "POLICY")]
+    pub network: Option<NetworkPolicyArg>,
+    /// Allowed outbound host (`HOST` or `HOST:PORT`) when `--network allowlist` is active (repeatable).
+    #[arg(long = "allow-host", value_name = "HOST")]
+    pub allow_host: Vec<String>,
+    /// Additional host filesystem path permitted for read access inside the sandbox (repeatable).
+    #[arg(long = "allow-read", value_name = "PATH")]
+    pub allow_read: Vec<String>,
+    /// Additional host filesystem path permitted for write access inside the sandbox (repeatable).
+    #[arg(long = "allow-write", value_name = "PATH")]
+    pub allow_write: Vec<String>,
+    /// Additional host environment variable name permitted in the sandboxed child (repeatable).
+    #[arg(long = "allow-env", value_name = "VAR")]
+    pub allow_env: Vec<String>,
     /// The command to run, after `--`.
     #[arg(last = true, required = true)]
     pub command: Vec<OsString>,
@@ -148,6 +208,12 @@ impl AgentArgs {
             isolated: false,
             workspace: None,
             base: None,
+            sandbox: None,
+            network: None,
+            allow_host: Vec::new(),
+            allow_read: Vec::new(),
+            allow_write: Vec::new(),
+            allow_env: Vec::new(),
             command,
         }
     }
