@@ -259,24 +259,21 @@
       if (cmdBadge) cmdBadge.textContent = cmd;
       if (global.OrdCommandRouter && global.OrdCommandRouter.capturePrOutput(payload, outText)) return; if (!o.skipCliDrawer) logToCli('$ ' + cmd, outText);
     }
+    function emitPr(cmd, sub, data, opts) { setOutput(cmd, global.OrdCliEnvelope.buildPr(sub, data, { pretty: true }), opts); }
 
     function renderInitialOutput() {
       var pr = getSelectedPr();
       if (!pr) return;
       var cmd = 'ord pr view ' + pr.number + forgeSuffix();
-      setOutput(
-        cmd,
-        {
-          repo: getRepoData().repoName,
-          forge: state.forge,
-          number: pr.number,
-          title: pr.title,
-          stack: pr.stackLabel,
-          proof_bundle: pr.proofPath,
-          rehearsal: pr.rehearsal
-        },
-        { skipCliDrawer: true }
-      );
+      emitPr(cmd, 'view', {
+        repo: getRepoData().repoName,
+        forge: state.forge,
+        number: pr.number,
+        title: pr.title,
+        stack: pr.stackLabel,
+        proof_bundle: pr.proofPath,
+        rehearsal: pr.rehearsal
+      }, { skipCliDrawer: true });
     }
 
     function setText(id, text) {
@@ -387,7 +384,7 @@
         ' --line ' + line.num +
         ' --body ' + quoteArg(body) +
         forgeSuffix();
-      setOutput(cmd, {
+      emitPr(cmd, 'review', {
         forge: forge.id,
         action: 'inline_comment',
         number: pr.number,
@@ -578,10 +575,11 @@
       state.editOpen = false;
       renderAllPr();
       var listCmd = 'ord pr list --forge ' + forge.id + ' --json';
-      setOutput(listCmd, {
+      emitPr(listCmd, 'list', {
         forge: forge.id,
         cli: forge.cli,
         repo: forge.repo,
+        state: 'open',
         count: forge.items.length,
         requests: forge.items.map(function (it) {
           return {
@@ -608,7 +606,7 @@
       renderAllPr();
       if (emitLog) {
         var viewCmd = 'ord pr view ' + pr.number + forgeSuffix();
-        setOutput(viewCmd, {
+        emitPr(viewCmd, 'view', {
           forge: forge.id,
           repo: forge.repo,
           number: pr.number,
@@ -630,7 +628,7 @@
 
       if (state.previewMode === 'approve') {
         pr.reviewState = 'approved';
-        setOutput(cmd, {
+        emitPr(cmd, 'review', {
           forge: forge.id,
           action: 'approve',
           number: pr.number,
@@ -640,7 +638,7 @@
         announce('Approved ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
       } else if (state.previewMode === 'request-changes') {
         pr.reviewState = 'changes_requested';
-        setOutput(cmd, {
+        emitPr(cmd, 'review', {
           forge: forge.id,
           action: 'request_changes',
           number: pr.number,
@@ -648,7 +646,7 @@
         });
         announce('Requested changes on ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
       } else if (state.previewMode === 'comment') {
-        setOutput(cmd, {
+        emitPr(cmd, 'review', {
           forge: forge.id,
           action: 'comment',
           number: pr.number,
@@ -658,14 +656,14 @@
       } else if (state.previewMode === 'merge') {
         var mergeTrust = global.OrdPrWorkbenchCli && global.OrdPrWorkbenchCli.evaluatePrProofTrust ? global.OrdPrWorkbenchCli.evaluatePrProofTrust(pr) : { refused: false };
         if (mergeTrust.refused) {
-          setOutput(cmd, { forge: forge.id, action: 'merge_refused', number: pr.number, status: 'refused', reason: 'proof signer ' + mergeTrust.signerLabel + ' ' + mergeTrust.stateWord, objects_written: 0 });
+          emitPr(cmd, 'merge', { forge: forge.id, action: 'merge_refused', number: pr.number, status: 'refused', reason: 'proof signer ' + mergeTrust.signerLabel + ' ' + mergeTrust.stateWord, objects_written: 0 });
           announce('Merge blocked for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + ': proof signer ' + mergeTrust.stateWord + '.');
         } else {
-          setOutput(cmd, { forge: forge.id, action: 'merge_dry_run', number: pr.number, target_base: pr.base, rehearsal_clean: pr.rehearsal.clean, objects_written: 0 });
+          emitPr(cmd, 'merge', { forge: forge.id, action: 'merge_dry_run', number: pr.number, target_base: pr.base, rehearsal_clean: pr.rehearsal.clean, objects_written: 0 });
           announce('Previewed merge for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
         }
       } else {
-        setOutput(cmd, {
+        emitPr(cmd, 'create', {
           forge: forge.id,
           cli: forge.cli,
           repo: forge.repo,
@@ -718,14 +716,16 @@
       var forge = getForge();
       var pr = getSelectedPr();
       var cmd = 'ord pr view ' + pr.number + forgeSuffix();
-      setOutput(cmd, {
+      emitPr(cmd, 'view', {
         forge: forge.id,
+        repo: forge.repo,
         number: pr.number,
-        read_only: true,
-        clean_merge: pr.rehearsal.clean,
-        conflicts: pr.rehearsal.conflicts,
-        objects_written: pr.rehearsal.objectsWritten,
-        summary: pr.rehearsal.summary
+        title: pr.title,
+        head: pr.branch,
+        base: pr.base,
+        stack: pr.stackLabel,
+        proof_bundle: pr.proofPath,
+        rehearsal: pr.rehearsal
       });
       announce('Rehearsed ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + ': ' + pr.rehearsal.summary);
     });
@@ -734,7 +734,7 @@
       var forge = getForge();
       var pr = getSelectedPr();
       var cmd = 'ord pr checks ' + pr.number + forgeSuffix();
-      setOutput(cmd, {
+      emitPr(cmd, 'checks', {
         forge: forge.id,
         repo: forge.repo,
         number: pr.number,
@@ -746,7 +746,7 @@
     bindClick('pr-check-stack-btn', function () {
       var forge = getForge();
       var cmd = 'ord pr check --stack';
-      setOutput(cmd, {
+      emitPr(cmd, 'check', {
         repo: forge.repo,
         stack_size: forge.items.length,
         read_only: true,
@@ -768,7 +768,7 @@
       var repo = getRepoData();
       var cmd = 'ord pr sync --dry-run' + forgeSuffix();
       var syncGate = global.OrdShellBus && global.OrdShellBus.store ? global.OrdShellBus.store.getHostedSyncStatus() : { syncEnabled: true };
-      setOutput(cmd, {
+      emitPr(cmd, 'sync', {
         forge: forge.id, repo: forge.repo, base: repo.branch, dry_run: true,
         hosted_sync_gate: syncGate.syncEnabled ? 'enabled' : 'local_only_disabled',
         rebased_branches: forge.items.map(function (it) { return it.branch; }),
@@ -781,7 +781,7 @@
       var forge = getForge();
       var pr = getSelectedPr();
       var cmd = 'ord pr checkout ' + pr.number + ' --dry-run' + forgeSuffix();
-      setOutput(cmd, {
+      emitPr(cmd, 'checkout', {
         forge: forge.id,
         repo: forge.repo,
         number: pr.number,
@@ -820,7 +820,7 @@
         pr.title = nextTitle;
         state.editOpen = false;
         var cmd = 'ord pr edit ' + pr.number + ' --title ' + quoteArg(nextTitle) + ' --dry-run' + forgeSuffix();
-        setOutput(cmd, {
+        emitPr(cmd, 'edit', {
           forge: forge.id,
           number: pr.number,
           title: pr.title,
@@ -840,7 +840,7 @@
       pr.state = reopening ? (pr.draft ? 'draft' : 'open') : 'closed';
       var sub = reopening ? 'reopen' : 'close';
       var cmd = 'ord pr ' + sub + ' ' + pr.number + ' --dry-run' + forgeSuffix();
-      setOutput(cmd, {
+      emitPr(cmd, sub, {
         forge: forge.id,
         action: sub,
         number: pr.number,
@@ -860,7 +860,7 @@
       pr.stackKind = toDraft ? 'draft' : 'secondary';
       pr.stackLabel = toDraft ? 'Draft' : 'Ready';
       var cmd = 'ord pr ready ' + pr.number + (toDraft ? ' --undo' : '') + ' --dry-run' + forgeSuffix();
-      setOutput(cmd, {
+      emitPr(cmd, 'ready', {
         forge: forge.id,
         action: toDraft ? 'convert_to_draft' : 'mark_ready',
         number: pr.number,
@@ -879,7 +879,7 @@
       var repo = getRepoData();
       var pr = getSelectedPr();
       var cmd = 'ord pr status' + forgeSuffix();
-      setOutput(cmd, {
+      emitPr(cmd, 'status', {
         forge: forge.id,
         repo: forge.repo,
         current_branch: repo.branch,
@@ -916,7 +916,7 @@
       setRepository(detail.repoId || state.repoId, { silent: true, workspaceName: detail.workspaceName || 'default' });
     });
     outputToolbar = global.OrdPrWorkbenchCli && global.OrdPrWorkbenchCli.bindOutputToolbar ? global.OrdPrWorkbenchCli.bindOutputToolbar({ getLastOutput: function () { return state.lastOutput; }, announce: announce }) : null;
-    commentsCtrl = global.OrdPrWorkbenchComments ? global.OrdPrWorkbenchComments.create({ getForge: getForge, getSelectedPr: getSelectedPr, forgeSuffix: forgeSuffix, setOutput: setOutput, preserveFocus: preserveFocus, announce: announce }) : null;
+    commentsCtrl = global.OrdPrWorkbenchComments ? global.OrdPrWorkbenchComments.create({ getForge: getForge, getSelectedPr: getSelectedPr, forgeSuffix: forgeSuffix, setOutput: setOutput, emitPr: emitPr, preserveFocus: preserveFocus, announce: announce }) : null;
     if (global.OrdShellBus && global.OrdShellBus.store) {
       var onSyncGate = function () { renderLifecycleBar(getSelectedPr()); };
       var onTrustOrReset = function () { renderAllPr(); };
