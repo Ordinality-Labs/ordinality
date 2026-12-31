@@ -17,7 +17,7 @@ use crate::backend_agent::{indexed_ops, init_repository, ord_with_private_key_di
 
 fn watch_child_command(ord: &OrdHarness, mode: &str, extra_args: &[&str]) -> Command {
     let test_exe = std::env::current_exe().unwrap();
-    let mut cmd = ord.command(["agent"]);
+    let mut cmd = crate::backend_agent_sandbox_helpers::watch_agent_command(ord);
     cmd.args(extra_args);
     cmd.args([
         "--",
@@ -518,11 +518,10 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
         "expected agent_no_verify even when remote_actions = allow, got: {nv_err}"
     );
 
-    let push_allowed = ord
-        .command(["agent", "--", ord_bin.to_str().unwrap(), "git", "push"])
-        .env("ORD_NON_INTERACTIVE", "1")
-        .output()
-        .unwrap();
+    let push_allowed =
+        crate::backend_agent_sandbox_helpers::remote_push_cmd(&ord, remote_dir.path(), &ord_bin)
+            .output()
+            .unwrap();
     assert!(
         push_allowed.status.success(),
         "git push should succeed when remote_actions = allow: {}",
