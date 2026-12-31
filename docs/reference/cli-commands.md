@@ -85,7 +85,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | --- | --- |
 | `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect, review, compare, promote, and manage recorded runs (`list`, `show`, `diff`, `policy`, `close`, `watch`, `review`, `checkpoint`, `rollback`, `compare`, `promote`). |
 | `ord proof` | Create, warrant, verify, protect, or inspect portable proof bundles (`create`, `warrant`, `verify`, `protect`, `show`). |
-| `ord bundle` | Export, offline-verify, inspect packaged refs (`list-refs`), and atomically import self-contained signed history bundles (`.ordb`, including branches, lightweight/annotated/signed tags, `--prefix`, and `--no-tags`) across air-gapped repositories (`create`, `verify`, `list-refs`, `import`). |
+| `ord bundle` | Export, offline-verify, inspect packaged refs (`list-refs`), and atomically import self-contained signed history bundles (`.ordb`, including branches, lightweight/annotated/signed tags, `--prefix`, and `--no-tags`; see [bundle wire format](../format-spec/bundle.md)) across air-gapped repositories (`create`, `verify`, `list-refs`, `import`). |
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |
 | `ord provenance` | Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline). |
 | `ord who` | Show this computer's device key, or who changed a path. |
@@ -95,7 +95,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 
 | Command | Description |
 | --- | --- |
-| `ord context` | Emit a read-only, budget-capped repository orientation packet covering status, diffstat, branches, recent log, agent guardrails, and workspaces (`--max-bytes`, `--log-limit`, `--section`, `--profile`, `--json`). |
+| `ord context` | Emit a read-only, budget-capped repository orientation packet covering status, diffstat, branches, recent log, agent guardrails, and workspaces (`--max-bytes`, `--log-limit`, `--section`, `--profile`, `--path`, `--json`). |
 | `ord show` | Inspect one revision's metadata, optional file stats, and unified patch (defaults to `@`). |
 | `ord range-diff` | Compare two revision ranges or a revision against its predecessor using `Change_ID`s. |
 | `ord log` | List revisions or signed operations. |
