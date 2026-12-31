@@ -719,32 +719,21 @@ fn status_no_snapshot_succeeds_without_device_key_store() {
 #[test]
 fn status_no_snapshot_colocated_git_writes_zero_files() {
     let ord = OrdHarness::shared("status-no-snapshot-colocated");
-    let init_out = ord.run_in_process(["init"]);
-    assert_eq!(
-        init_out.status.code(),
-        Some(0),
-        "{}",
-        text(&init_out.stderr)
-    );
+    let out = ord.run_in_process(["init"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     if !ord.work().join(".git").exists() {
         return;
     }
 
     fs::write(ord.work().join("tracked.txt"), b"hello\n").unwrap();
-    let save_out = ord.run_in_process(["save", "-m", "initial"]);
-    assert_eq!(
-        save_out.status.code(),
-        Some(0),
-        "{}",
-        text(&save_out.stderr)
-    );
+    let out = ord.run_in_process(["save", "-m", "initial"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
 
-    // Remove config-cache if present to ensure cache-miss read-only path writes nothing.
+    // Remove config-cache: cache-miss read-only status may only best-effort refresh config-cache.
     let config_cache = ord.work().join(".ord/git/config-cache");
     if config_cache.exists() {
         fs::remove_file(&config_cache).unwrap();
     }
-
     fs::write(ord.work().join("tracked.txt"), b"edited\n").unwrap();
     let ord_tree_before = snapshot_dir_tree(&ord.work().join(".ord"));
     let git_tree_before = snapshot_dir_tree(&ord.work().join(".git"));
@@ -762,16 +751,27 @@ fn status_no_snapshot_colocated_git_writes_zero_files() {
         "{stdout}"
     );
 
+    let mut ord_tree_after = snapshot_dir_tree(&ord.work().join(".ord"));
+    let cache_rel = std::path::Path::new("git").join("config-cache");
+    assert!(
+        ord_tree_after.iter().any(|(path, _)| path == &cache_rel),
+        "--no-snapshot should best-effort refresh .ord/git/config-cache when writable"
+    );
+    ord_tree_after.retain(|(path, _)| path != &cache_rel);
     assert_eq!(
-        snapshot_dir_tree(&ord.work().join(".ord")),
-        ord_tree_before,
-        "--no-snapshot must not write under .ord/ in colocated mode"
+        ord_tree_after, ord_tree_before,
+        "--no-snapshot must not write under .ord/ in colocated mode besides config-cache"
     );
     assert_eq!(
         snapshot_dir_tree(&ord.work().join(".git")),
         git_tree_before,
         "--no-snapshot must not write under .git/ in colocated mode"
     );
+    // Warm subsequent --no-snapshot run must write zero files anywhere.
+    let ord_tree_warm = snapshot_dir_tree(&ord.work().join(".ord"));
+    let out = ord.run_in_process(["status", "--no-snapshot", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(snapshot_dir_tree(&ord.work().join(".ord")), ord_tree_warm);
 }
 
 #[test]
