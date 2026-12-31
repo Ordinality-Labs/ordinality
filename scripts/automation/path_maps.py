@@ -322,10 +322,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "crates/pqvcs-feature-qualification-adapter/src/commands.rs": ("test_no_default_package_parity",),
     "scripts/generate-firewall-graph.py": ("test_generate_firewall_graph",),
     "scripts/generate_firewall_graph.py": ("test_generate_firewall_graph",),
-    ".config/linux-shard-weights.json": ("test_ci_scope", "test_ci_scope_linux_pr", "test_macos_weighted_shard", "test_macos_weighted_shard_cli", "test_windows_shard_weights"),
-    ".config/macos-shard-weights.json": ("test_ci_scope", "test_macos_weighted_shard", "test_macos_weighted_shard_cli"),
+    ".config/linux-shard-weights.json": ("test_ci_scope", "test_ci_scope_linux_pr", "test_macos_weighted_shard", "test_windows_shard_weights"),
+    ".config/macos-shard-weights.json": ("test_ci_scope", "test_macos_weighted_shard"),
     ".config/windows-shard-weights.json": ("test_check_ps1", "test_windows_shard_weights"),
-    ".config/nextest.toml": ("test_macos_weighted_shard", "test_macos_weighted_shard_cli", "test_windows_pr_core_sharding"),
+    ".config/nextest.toml": ("test_macos_weighted_shard", "test_windows_pr_core_sharding"),
     ".config/nextest-archive-bins.txt": (
         "test_check_archive_bin_allowlist",
         "test_check_debuginfo",
@@ -489,8 +489,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/run_tests_template_cache_test.py": ("test_run_tests",),
     "scripts/automation/repair_worker.py": ("test_repair_worker",),
     "scripts/automation/installed_tool.py": ("test_repair_worker",),
-    "scripts/automation/macos_weighted_shard.py": ("test_macos_weighted_shard", "test_macos_weighted_shard_cli"),
-    "scripts/automation/macos_weighted_shard_test_support.py": ("test_macos_weighted_shard", "test_macos_weighted_shard_cli"),
+    "scripts/automation/macos_weighted_shard.py": ("test_macos_weighted_shard",),
     "scripts/automation/resolve_registry.py": ("test_resolve_registry",),
     "scripts/automation/stitch_module_loader.py": (
         "test_stitch_loop_sync",

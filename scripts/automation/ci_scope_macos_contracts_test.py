@@ -285,7 +285,7 @@ class CiScopeMacosContractsMixin:
             "name: macos-pr-core-archive",
             "scripts/automation/macos_weighted_shard.py",
             "--weights-file .config/macos-shard-weights.json",
-            "--ignore-manifest-shard-overheads",
+            "--ignore-manifest-shard-overhead",
             "--shard-count 2",
             "--runner-concurrency 3",
             "cargo-nextest nextest run",
