@@ -1117,6 +1117,7 @@ function validateRouteJsonLd(route, html) {
   }
 }
 
+const expectedSitemapRoutes = Object.keys(expectedJsonLdTypes);
 for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   const r = await check(route, 'GET');
   if (r.status !== 200) errors.push(`${route}: expected 200, got ${r.status}`);
@@ -1234,15 +1235,49 @@ for (const [fromPath, expectedLocation] of [
   checkSecurityHeaders(headRedir, `HEAD ${fromPath}`, true);
 }
 
-const wbCss = await check('/workbench/tokens.css', 'GET');
-if (wbCss.status !== 200 || wbCss.ct !== 'text/css; charset=utf-8' || wbCss.xcto !== 'nosniff') {
-  errors.push(`GET /workbench/tokens.css: unexpected response ${wbCss.status} ${wbCss.ct}`);
+const wbStylesheets = wbRoot.text.match(/<link\\b[^>]*rel="stylesheet"[^>]*>/gi) || [];
+if (wbStylesheets.length !== 1 || !/href="\\/workbench\\/workbench-core\\.[0-9a-f]{16}\\.css"/.test(wbStylesheets[0])) {
+  errors.push(`GET /workbench/: expected single bundled stylesheet /workbench/workbench-core.<hash>.css, got ${wbStylesheets.length}`);
+}
+const wbScripts = wbRoot.text.match(/<script\\b[^>]*src="[^"]+"[^>]*>/gi) || [];
+if (wbScripts.length !== 1 || !/src="\\/workbench\\/workbench-core\\.[0-9a-f]{16}\\.js"/.test(wbScripts[0]) || !/\\bdefer\\b/.test(wbScripts[0])) {
+  errors.push(`GET /workbench/: expected single deferred script /workbench/workbench-core.<hash>.js, got ${wbScripts.length}`);
+}
+if (wbRoot.text.includes('./tokens.css') || wbRoot.text.includes('./app.js')) {
+  errors.push('GET /workbench/: must not reference unbundled raw prototype assets');
 }
 checkSecurityHeaders(wbCss, 'GET /workbench/tokens.css', true);
 
-const wbJs = await check('/workbench/app.js', 'GET');
+const wbCss = await check('/workbench/workbench-core.css', 'GET');
+if (wbCss.status !== 200 || wbCss.ct !== 'text/css; charset=utf-8' || wbCss.xcto !== 'nosniff') {
+  errors.push(`GET /workbench/workbench-core.css: unexpected response ${wbCss.status} ${wbCss.ct}`);
+}
+
+const wbJs = await check('/workbench/workbench-core.js', 'GET');
 if (wbJs.status !== 200 || wbJs.ct !== 'text/javascript; charset=utf-8' || wbJs.xcto !== 'nosniff') {
-  errors.push(`GET /workbench/app.js: unexpected response ${wbJs.status} ${wbJs.ct}`);
+  errors.push(`GET /workbench/workbench-core.js: unexpected response ${wbJs.status} ${wbJs.ct}`);
+}
+
+for (const chunk of [
+  '/workbench/chunks/pr-workbench.js',
+  '/workbench/chunks/view-agent-ops.js',
+  '/workbench/chunks/view-trust-hosted.js',
+  '/workbench/chunks/cli-drawer.js',
+  '/workbench/chunks/workbench-controls-cmds.js',
+  '/workbench/chunks/repo-fixtures-auth-v2.js',
+  '/workbench/chunks/repo-fixtures-core-sdk.js'
+]) {
+  const c = await check(chunk, 'GET');
+  if (c.status !== 200 || c.ct !== 'text/javascript; charset=utf-8' || c.xcto !== 'nosniff') {
+    errors.push(`GET ${chunk}: unexpected response ${c.status} ${c.ct}`);
+  }
+}
+
+for (const excluded of ['/workbench/tokens.css', '/workbench/app.js']) {
+  const ex = await check(excluded, 'GET');
+  if (ex.status !== 404) {
+    errors.push(`GET ${excluded}: expected 404 (excluded raw prototype asset), got ${ex.status}`);
+  }
 }
 checkSecurityHeaders(wbJs, 'GET /workbench/app.js', true);
 
@@ -1284,6 +1319,11 @@ const sitemap = await check('/sitemap.xml', 'GET');
 if (sitemap.status !== 200) errors.push(`GET /sitemap.xml: expected 200, got ${sitemap.status}`);
 checkSecurityHeaders(sitemap, 'GET /sitemap.xml', false);
 if (sitemap.text.includes('404')) errors.push('GET /sitemap.xml: must not include 404 route');
+for (const route of expectedSitemapRoutes) {
+  if (!sitemap.text.includes(`<loc>https://ordinality.dev${route}</loc>`)) {
+    errors.push(`GET /sitemap.xml: missing expected route https://ordinality.dev${route}`);
+  }
+}
 
 const tryPage = await check('/try/', 'GET');
 if (tryPage.text.includes('schema_version')) errors.push('GET /try/: contains legacy schema_version');
@@ -1332,6 +1372,16 @@ console.log(JSON.stringify({ errors, statusFaq }));
         )
 
     return errors
+
+
+def audit_control_states_completeness(site_dir: Path) -> list[str]:
+    prototype_dir = site_dir.parent / "docs" / "prototypes"
+    if str(prototype_dir) not in sys.path:
+        sys.path.insert(0, str(prototype_dir))
+    from prototype_control_states_audit import audit_control_states  # type: ignore[import-not-found]
+
+    report = audit_control_states(prototype_dir=prototype_dir, site_dir=site_dir)
+    return list(report["errors"])
 
 
 def _glob_matches(path: str, pattern: str) -> bool:
@@ -2214,6 +2264,7 @@ def run_audit(
         "docs_links": audit_docs_links(site_dir, summary_md),
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
+        "control_states": audit_control_states_completeness(site_dir),
         "try_cli_sandbox": audit_try_cli_sandbox(site_dir, repo_root),
         "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
         "cli_fixtures_and_scopes": audit_cli_fixtures_and_scopes(site_dir),
