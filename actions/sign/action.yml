@@ -196,76 +196,17 @@ runs:
         INPUT_BUILD_PROFILE: ${{ inputs.build-profile }}
       run: |
         set -euo pipefail
-        unset PQVCS_SIGNING_KEY INPUT_KEY ACTIONS_ID_TOKEN_REQUEST_TOKEN
-        build_profile="${INPUT_BUILD_PROFILE:-release}"
-        case "$build_profile" in
-          release | release-dist) ;;
-          *)
-            echo "::error::build-profile must be release or release-dist, not '$build_profile'" >&2
-            exit 1
-            ;;
-        esac
-        action_repo="$(cd "$GITHUB_ACTION_PATH/../.." && pwd)"
-        toolchain_hash="$(sha256sum "$action_repo/rust-toolchain.toml" | awk '{print $1}')"
-        cargo_lock_hash="$(sha256sum "$action_repo/Cargo.lock" | awk '{print $1}')"
-        cargo_toml_hash="$(sha256sum "$action_repo/Cargo.toml" | awk '{print $1}')"
-        cargo_config_hash=""
-        if [[ -f "$action_repo/.cargo/config.toml" ]]; then
-          cargo_config_hash="$(sha256sum "$action_repo/.cargo/config.toml" | awk '{print $1}')"
-        fi
-        deps_env_hash="$(
-          {
-            printf 'RUSTFLAGS=%s\n' "${RUSTFLAGS-}"
-            printf 'CARGO_ENCODED_RUSTFLAGS=%s\n' "${CARGO_ENCODED_RUSTFLAGS-}"
-            printf 'RUSTC_WRAPPER=%s\n' "${RUSTC_WRAPPER-}"
-            printf 'CARGO_BUILD_RUSTC_WRAPPER=%s\n' "${CARGO_BUILD_RUSTC_WRAPPER-}"
-            while IFS= read -r var_name; do
-              printf '%s=%s\n' "$var_name" "${!var_name-}"
-            done < <((compgen -e || true) | LC_ALL=C grep -E '^(CARGO_TARGET_.*_RUSTFLAGS|AWS_LC_SYS_.*)$' | LC_ALL=C sort || true)
-            printf 'Cargo.toml=%s\n' "$cargo_toml_hash"
-            printf '.cargo/config.toml=%s\n' "$cargo_config_hash"
-          } | sha256sum | awk '{print $1}'
-        )"
-        source_hash="$(
-          cd "$action_repo"
-          LC_ALL=C find Cargo.toml \
-            crates/pqvcs-kernel \
-            crates/pqvcs-keystore \
-            crates/pqvcs-path-guard \
-            crates/pqvcs-platform-signers \
-            crates/pqvcs-sign \
-            \( \( -path 'crates/*/tests' -o -path 'crates/*/benches' -o -path 'crates/*/examples' \) -a ! -path 'crates/*/src/*' \) -prune -o \
-            -type f \( -name 'Cargo.toml' -o -name '*.rs' -o -name 'build.rs' \) -print \
-            | LC_ALL=C sort \
-            | xargs sha256sum \
-            | sha256sum \
-            | awk '{print $1}'
-        )"
-        target="$RUNNER_TEMP/pqvcs-sign-target"
-        bin_name="pqvcs-sign"
-        if [[ "${RUNNER_OS:-}" == "Windows" ]]; then
-          bin_name="pqvcs-sign.exe"
-        fi
-        bin="$target/$build_profile/$bin_name"
-        if [[ ! -x "$bin" && -x "${bin}.exe" ]]; then
-          bin="${bin}.exe"
-        fi
-        stamp_file="$target/$build_profile/pqvcs-sign.cache-stamp"
-        build_stamp="${build_profile}:https-transport:${toolchain_hash}:${cargo_lock_hash}:${source_hash}"
-        local_bin_hit="false"
-        if [[ -x "$bin" && -f "$stamp_file" && "$(cat "$stamp_file")" == "$build_stamp" ]]; then
-          local_bin_hit="true"
-        fi
-        {
-          echo "bin-name=$bin_name"
-          echo "build-profile=$build_profile"
-          echo "toolchain-hash=$toolchain_hash"
-          echo "deps-env-hash=$deps_env_hash"
-          echo "cargo-lock-hash=$cargo_lock_hash"
-          echo "source-hash=$source_hash"
-          echo "build-stamp=$build_stamp"
-          echo "local-bin-hit=$local_bin_hit"
-        } >> "$GITHUB_OUTPUT"
+        env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+          "$GITHUB_ACTION_PATH/../resolve-source-build-cache-keys.sh" \
+          --target-dir "$RUNNER_TEMP/pqvcs-sign-target" \
+          --binary pqvcs-sign \
+          --feature-tag https-transport \
+          -- \
+          crates/pqvcs-kernel \
+          crates/pqvcs-keystore \
+          crates/pqvcs-path-guard \
+          crates/pqvcs-platform-signers \
+          crates/pqvcs-sign
 
     - name: Restore pqvcs-sign build cache (opt-in)
       id: build_cache
@@ -273,7 +214,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/${{ steps.cache_keys.outputs.bin-name }}
-        key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-https-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
+        key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-https-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.deps-env-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
 
     - name: Restore pqvcs-sign dependency cache (opt-in)
       id: deps_cache
