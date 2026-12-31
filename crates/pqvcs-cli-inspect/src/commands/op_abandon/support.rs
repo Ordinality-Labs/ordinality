@@ -115,14 +115,13 @@ fn collect_surviving_changes(
                 return Ok(());
             }
             let view = View::decode(&store.get(view_id)?).map_err(KernelError::from)?;
-            queue.push_back(view.working_copy.clone());
+            for (_, id) in view.all_working_copies() {
+                queue.push_back(id.clone());
+            }
             for (_, id) in view.branches() {
                 queue.push_back(id.clone());
             }
             for (_, id) in view.tags() {
-                queue.push_back(id.clone());
-            }
-            for (_, id) in view.workspaces() {
                 queue.push_back(id.clone());
             }
             Ok(())

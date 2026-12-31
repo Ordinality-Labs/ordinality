@@ -238,7 +238,7 @@ pub(crate) fn collect_diagnostics(
                             name: "repository",
                             status: CheckStatus::Error,
                             message: format!(
-                                "repository at {root_display}: first operation in log is neither INIT nor CHECKPOINT; run 'ord verify --repair --dry-run' or 'ord verify --repair'"
+                                "repository at {root_display}: first operation in log is not INIT or CHECKPOINT; run 'ord verify --repair --dry-run' or 'ord verify --repair'"
                             ),
                         });
                     }

@@ -400,15 +400,21 @@ fn load_inner<S: ObjectStore>(
     known_config_format: Option<Option<ObjectFormat>>,
 ) -> Result<Mapping, CliError> {
     let entries = idx.git_sync_entries();
+    let Some((_, last_sync_id)) = entries.last() else {
+        if idx.checkpoint_state()?.is_none() {
+            return Ok(Mapping::empty());
+        }
+        let mut mapping = Mapping::empty();
+        let mut expected_format = match known_config_format {
+            Some(fmt) => fmt,
+            None => colocate::read_config(repo)?.map(|bridge| bridge.object_format),
+        };
+        let _ = seed_from_checkpoint(store, idx, &mut mapping, &mut expected_format)?;
+        return Ok(mapping);
+    };
     let config_format = match known_config_format {
         Some(fmt) => fmt,
         None => colocate::read_config(repo)?.map(|bridge| bridge.object_format),
-    };
-    let Some((_, last_sync_id)) = entries.last() else {
-        let mut mapping = Mapping::empty();
-        let mut expected_format = config_format;
-        let _ = seed_from_checkpoint(store, idx, &mut mapping, &mut expected_format)?;
-        return Ok(mapping);
     };
     let can_write = allow_write && repo.lock_mode() == LockMode::Write;
 
