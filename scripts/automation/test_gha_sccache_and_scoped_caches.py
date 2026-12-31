@@ -823,11 +823,11 @@ cat "{caches_file.as_posix()}"
             ),
             (
                 ROOT / ".github" / "workflows" / "codeql.yml",
-                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --buildkit-max-mib 0",
+                'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 0',
             ),
             (
                 ROOT / ".github" / "workflows" / "bencher.yml",
-                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --buildkit-max-mib 0",
+                'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 0',
             ),
         ):
             self.assertIn(expected_cmd, workflow_path.read_text(encoding="utf-8"))

@@ -217,6 +217,9 @@ jobs:
     name: prune caches
     needs: [analyze_rust]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.analyze_rust.result != 'skipped' && needs.analyze_rust.outputs.cache_saved == 'true'
+    concurrency:
+      group: prune-target-caches-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -231,4 +234,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --buildkit-max-mib 0
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 0
