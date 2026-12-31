@@ -384,18 +384,7 @@ pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
         };
         vec![Line::from(msg)]
     } else {
-        app.blame
-            .lines
-            .iter()
-            .map(|l| {
-                crate::ui_blame::render_blame_line(
-                    l,
-                    short_id(&l.change_id, 8),
-                    short_id(&l.signer, 16),
-                    theme,
-                )
-            })
-            .collect()
+        crate::ui_blame::render_blame_lines(&app.blame, theme)
     };
 
     let blame_loading = if app.is_blame_loading() {
