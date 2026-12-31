@@ -49,7 +49,7 @@ fn verify_one_defers_available_parallelism_probe_past_thresholds() {
 
     let make_args = |path: &Path, tlog_key_id: Option<KeyId>, oidc_repo: Option<&str>| VerifyArgs {
         files: vec![path.to_path_buf()],
-        keys: vec![key.key_id()],
+        keys: vec![pqvcs_sign_cli_schema::KeyIdArg(key.key_id().0)],
         key_files: Vec::new(),
         oidc_issuer: None,
         oidc_repo: oidc_repo.map(str::to_owned),
@@ -59,7 +59,7 @@ fn verify_one_defers_available_parallelism_probe_past_thresholds() {
         offline: true,
         ca_bundle: None,
         tlog_proof: None,
-        tlog_key: tlog_key_id,
+        tlog_key: tlog_key_id.map(|id| pqvcs_sign_cli_schema::KeyIdArg(id.0)),
         tlog_root: None,
         tsa_cert: None,
         revocation_file: None,
