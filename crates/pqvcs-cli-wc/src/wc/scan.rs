@@ -9,7 +9,9 @@ use pqvcs_kernel::chunk::ChunkerParams;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, EntryKind, View};
+#[cfg(test)]
+use pqvcs_kernel::history::View;
+use pqvcs_kernel::history::{Change, EntryKind};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 #[cfg(test)]
@@ -46,9 +48,9 @@ pub use api::{
     scan_revision_with_store, scan_revision_with_store_against_tree,
     scan_revision_with_store_and_rules, scan_revision_with_store_and_rules_options,
     scan_revision_with_store_at, scan_revision_with_store_for_status,
-    scan_revision_with_store_from_view, scan_revision_with_store_scoped, snapshot,
-    snapshot_preserving_conflicts, snapshot_with, snapshot_with_rules,
-    snapshot_with_rules_and_options,
+    scan_revision_with_store_from_view, scan_revision_with_store_scoped,
+    scan_revision_with_store_scoped_from_view, snapshot, snapshot_preserving_conflicts,
+    snapshot_with, snapshot_with_rules, snapshot_with_rules_and_options,
 };
 use helpers::{build_watch_seen, build_watch_seen_from_state, list_dir};
 #[cfg(any(test, debug_assertions))]
@@ -72,7 +74,7 @@ fn scan_revision_with_store_and_rules_inner(
     path_scope: &[Vec<u8>],
     preserve_conflicts: &[Vec<u8>],
     scan_store: &dyn ObjectStore,
-    change_time: Option<u64>,
+    timestamp: ScanTimestamp,
     git_rules: GitWcRules,
     cached_wc_state: Option<WcState>,
     check_portability: bool,
@@ -82,12 +84,12 @@ fn scan_revision_with_store_and_rules_inner(
     scan_revision_with_store_and_rules_configured(
         repo,
         idx,
-        None,
+        ExplicitView::LoadCurrent,
         include,
         path_scope,
         preserve_conflicts,
         scan_store,
-        change_time,
+        timestamp,
         git_rules,
         cached_wc_state,
         check_portability,
@@ -102,12 +104,12 @@ fn scan_revision_with_store_and_rules_inner(
 fn scan_revision_with_store_and_rules_configured(
     repo: &Repo,
     idx: &OpIndex,
-    explicit_view: Option<(&ObjectId, &View)>,
+    explicit_view: ExplicitView<'_>,
     include: &[Vec<u8>],
     path_scope: &[Vec<u8>],
     preserve_conflicts: &[Vec<u8>],
     scan_store: &dyn ObjectStore,
-    change_time: Option<u64>,
+    timestamp: ScanTimestamp,
     git_rules: GitWcRules,
     cached_wc_state: Option<WcState>,
     check_portability: bool,
@@ -117,24 +119,9 @@ fn scan_revision_with_store_and_rules_configured(
     parallel_min_entries: usize,
 ) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
-    let (view_id, view, ws_rev) = match explicit_view {
-        Some((view_id, view)) => {
-            let ws_rev = repo.workspace_working_copy(view)?.clone();
-            (view_id.clone(), view.clone(), ws_rev)
-        }
-        None => {
-            let view_id = idx
-                .current_view()
-                .cloned()
-                .ok_or(KernelError::InvalidParams(
-                    "snapshot needs the init operation first",
-                ))?;
-            let view = View::decode(&scan_store.get(&view_id)?).map_err(KernelError::from)?;
-            let ws_rev = repo.checked_workspace_working_copy(&view)?.clone();
-            (view_id, view, ws_rev)
-        }
-    };
+    let (view_id, view, ws_rev) = explicit_view.resolve(repo, idx, scan_store)?;
     let old_rev = Change::decode(&scan_store.get(&ws_rev)?).map_err(KernelError::from)?;
+    let change_time = timestamp.resolve(old_rev.time);
     let base_tree_id = base_tree.unwrap_or(&old_rev.tree);
     let old_state_on_disk = match cached_wc_state {
         Some(state) => Some(state),
@@ -550,7 +537,7 @@ mod walk;
 use batch::PendingSmallFile;
 #[cfg(test)]
 use batch::SMALL_BATCH_MAX_FILES;
-use input::{ScanInput, ScopeMatch};
+use input::{ExplicitView, ScanInput, ScanTimestamp, ScopeMatch};
 use paths::{
     ancestors, folded_path_key, has_key_under, keys_under, resolve_include_path, shown_path,
 };
