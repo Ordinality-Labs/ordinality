@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import os
 import re
 import subprocess
 from collections.abc import Iterable, Sequence
@@ -39,11 +40,7 @@ except ModuleNotFoundError:
 
 DEFAULT_WORKFLOW_PATH = ".github/workflows/check.yml"
 
-ALWAYS_ENABLED_FLAGS: tuple[str, ...] = (
-    "actions",
-    "action_pins",
-    "automation",
-)
+ALWAYS_ENABLED_FLAGS: tuple[str, ...] = ("actions", "action_pins", "automation")
 
 VALID_SCOPE_FLAGS: frozenset[str] = frozenset(
     {
@@ -467,15 +464,11 @@ def classify_workflow_diff_texts(
     )
 
 
-def _run_git(repo_root: Path, args: Iterable[str]) -> subprocess.CompletedProcess[str]:
+def _run_git(
+    repo_root: Path, args: Iterable[str], *, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["git", *args],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="strict",
-        check=False,
+        ["git", *args], cwd=repo_root, env=env, capture_output=True, text=True, encoding="utf-8", errors="strict", check=False,
     )
 
 
@@ -579,6 +572,7 @@ def classify_staged_workflow_diff(
     *,
     workflow_path: str = DEFAULT_WORKFLOW_PATH,
     job_scope_map: dict[str, tuple[str, ...] | None] = CHECK_WORKFLOW_JOB_SCOPE_MAP,
+    git_index_file: str | None = None,
 ) -> WorkflowDiffResult:
     """Inspect the staged git diff for `workflow_path` (`HEAD` vs index).
 
@@ -586,8 +580,13 @@ def classify_staged_workflow_diff(
     partial commits (`git commit <path>`, `git add -p`) classify the exact
     staged index blob rather than the working tree.
     """
+    git_env: dict[str, str] | None = None
+    if git_index_file is not None:
+        git_env = {k: v for k, v in os.environ.items() if k != "GIT_INDEX_FILE"}
+        if git_index_file:
+            git_env["GIT_INDEX_FILE"] = git_index_file
     try:
-        head_check = _run_git(repo_root, ["rev-parse", "--verify", "-q", "HEAD"])
+        head_check = _run_git(repo_root, ["rev-parse", "--verify", "-q", "HEAD"], env=git_env)
         if head_check.returncode != 0:
             return WorkflowDiffResult(
                 fail_closed=True,
@@ -595,8 +594,8 @@ def classify_staged_workflow_diff(
                 flags=frozenset(),
                 reason="Unable to resolve HEAD for staged diff",
             )
-        base_blob = _run_git(repo_root, ["show", f"HEAD:{workflow_path}"])
-        head_blob = _run_git(repo_root, ["show", f":{workflow_path}"])
+        base_blob = _run_git(repo_root, ["show", f"HEAD:{workflow_path}"], env=git_env)
+        head_blob = _run_git(repo_root, ["show", f":{workflow_path}"], env=git_env)
         diff_proc = _run_git(
             repo_root,
             [
@@ -608,6 +607,7 @@ def classify_staged_workflow_diff(
                 "--",
                 workflow_path,
             ],
+            env=git_env,
         )
     except (OSError, UnicodeDecodeError) as exc:
         return WorkflowDiffResult(
