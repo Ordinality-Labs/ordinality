@@ -606,8 +606,7 @@ def check_onramp_and_actions_parity(
     """Verify 100% doc parity for pqvcs-sign CLI and GitHub Actions (sign, verify-proof)."""
     errors: list[str] = []
     if check_sign:
-        schema_src_dir = root / "crates" / "pqvcs-sign-cli-schema" / "src"
-        sign_src_dir = schema_src_dir if schema_src_dir.is_dir() else (root / "crates" / "pqvcs-sign" / "src")
+        sign_src_dir = next((root / "crates" / d / "src" for d in ("pqvcs-sign-cli-schema", "pqvcs-sign") if (root / "crates" / d / "src").is_dir()), root / "crates" / "pqvcs-sign" / "src")
         onramp_readme = root / "docs" / "onramp" / "README.md"
 
         if not sign_src_dir.is_dir():

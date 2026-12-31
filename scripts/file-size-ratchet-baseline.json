@@ -304,7 +304,7 @@
     "scripts/aws_lc_prefix.py": 829,
     "scripts/check.ps1": 2945,
     "scripts/check.sh": 1675,
-    "scripts/check_cli_docs_coverage.py": 932,
+    "scripts/check_cli_docs_coverage.py": 931,
     "scripts/check_fmt.py": 942,
     "scripts/check_visibility_ratchet.py": 881,
     "scripts/ci-scope.sh": 969,
