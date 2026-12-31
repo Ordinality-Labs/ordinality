@@ -272,11 +272,11 @@ pub(super) struct ResolvedScanView {
 pub(super) fn resolve_scan_view(
     repo: &Repo,
     idx: &OpIndex,
-    explicit_view: Option<(&ObjectId, &View)>,
+    explicit_view: super::input::ExplicitView<'_>,
     scan_store: &dyn ObjectStore,
 ) -> Result<ResolvedScanView, CliError> {
     match explicit_view {
-        Some((view_id, view)) => {
+        super::input::ExplicitView::Staged { view_id, view } => {
             let ws_rev = repo.workspace_working_copy(view)?.clone();
             Ok(ResolvedScanView {
                 view_id: view_id.clone(),
@@ -285,7 +285,16 @@ pub(super) fn resolve_scan_view(
                 observed_wc_rev: None,
             })
         }
-        None => {
+        super::input::ExplicitView::Checked { view_id, view } => {
+            let (ws_rev, local_rev) = checked_workspace_working_copy_with_wc_rev(repo, view)?;
+            Ok(ResolvedScanView {
+                view_id: view_id.clone(),
+                view: view.clone(),
+                ws_rev,
+                observed_wc_rev: Some(local_rev),
+            })
+        }
+        super::input::ExplicitView::LoadCurrent => {
             let view_id = idx
                 .current_view()
                 .cloned()
