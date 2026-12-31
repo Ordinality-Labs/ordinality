@@ -1,7 +1,7 @@
 //! Deferred Git partial-clone promisor object inspection and batched on-demand
 //! hydration (`pqvcs/gitpromisor/v1`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::CliError;
@@ -28,6 +28,17 @@ pub use self::equivalence::{
 };
 use self::hydration_cache::{smudge_context_hash, HydrationCache, SmudgeContextHash};
 
+/// Composite identity for one deferred [`GitPromisorRef`] entry in a tree.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PromisorKey {
+    /// `/`-separated repository-relative path bytes.
+    pub path: Vec<u8>,
+    /// Tree entry kind (`File`, `Executable`, or `Symlink`).
+    pub kind: EntryKind,
+    /// Object ID of the stored [`GitPromisorRef`] object.
+    pub target: ObjectId,
+}
+
 /// One deferred [`GitPromisorRef`] leaf entry discovered in an Ordinality tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromisorEntry {
@@ -39,6 +50,17 @@ pub struct PromisorEntry {
     pub target: ObjectId,
     /// Decoded [`GitPromisorRef`] metadata and Git blob ID.
     pub promisor: GitPromisorRef,
+}
+
+impl PromisorEntry {
+    /// Returns the composite [`PromisorKey`] identifying this entry.
+    pub fn key(&self) -> PromisorKey {
+        PromisorKey {
+            path: self.path.clone(),
+            kind: self.kind,
+            target: self.target.clone(),
+        }
+    }
 }
 
 /// Leading canonical domain tag bytes (`pqvcs/gitpromisor/v1\0`) shared by
@@ -158,8 +180,9 @@ pub fn fetch_promisor_oids(git: &Git, cfg: &GitConfig, oids: &[GitId]) -> Result
 
 /// Ensures every entry in `entries` is present locally in Git (batch-fetching
 /// any missing promisor blobs via `git fetch --no-tags --no-write-fetch-head`),
-/// smudges and stores them in `store`, and returns a map from each
-/// [`GitPromisorRef`] target [`ObjectId`] to its materialized [`ObjectId`].
+/// smudges and stores them in `store`, and returns a map from each entry's
+/// composite [`PromisorKey`] (`path`, `kind`, `target`) to its materialized
+/// [`ObjectId`].
 ///
 /// Fails fast with actionable recovery guidance naming the remote and missing
 /// object count when offline or when the promisor fetch fails.
@@ -170,21 +193,24 @@ pub fn hydrate_promisor_entries(
     cfg: &GitConfig,
     tree_id: Option<&ObjectId>,
     entries: &[PromisorEntry],
-) -> Result<HashMap<ObjectId, ObjectId>, CliError> {
+) -> Result<HashMap<PromisorKey, ObjectId>, CliError> {
     if entries.is_empty() {
         return Ok(HashMap::new());
     }
 
     let mut reader = CatFile::start_without_replacements_guarded(git, cfg)?;
     let mut local_blobs: HashMap<GitId, Vec<u8>> = HashMap::new();
+    let mut missing_set: HashSet<GitId> = HashSet::new();
     let mut missing_oids: Vec<GitId> = Vec::new();
     for entry in entries {
-        if local_blobs.contains_key(&entry.promisor.id) {
+        if local_blobs.contains_key(&entry.promisor.id) || missing_set.contains(&entry.promisor.id)
+        {
             continue;
         }
         if let Some(bytes) = reader.try_read_local(&entry.promisor.id, GitObjectType::Blob)? {
             local_blobs.insert(entry.promisor.id.clone(), bytes);
         } else {
+            missing_set.insert(entry.promisor.id.clone());
             missing_oids.push(entry.promisor.id.clone());
         }
     }
@@ -231,13 +257,16 @@ pub fn hydrate_promisor_entries(
 
     let hash_alg = repo.config().hash;
     let params = ChunkerParams::default();
-    let mut replacements: HashMap<ObjectId, ObjectId> = HashMap::with_capacity(entries.len());
+    let mut seen_keys: HashSet<PromisorKey> = HashSet::with_capacity(entries.len());
+    let mut replacements: HashMap<PromisorKey, ObjectId> = HashMap::with_capacity(entries.len());
     let mut cache_updates: Vec<(ObjectId, SmudgeContextHash, ObjectId)> =
         Vec::with_capacity(entries.len());
-    let mut pending_smudge: Vec<(&PromisorEntry, &[u8], Option<SmudgeContextHash>)> = Vec::new();
+    let mut pending_smudge: Vec<(PromisorKey, &PromisorEntry, Option<SmudgeContextHash>)> =
+        Vec::new();
 
     for entry in entries {
-        if replacements.contains_key(&entry.target) {
+        let key = entry.key();
+        if !seen_keys.insert(key.clone()) {
             continue;
         }
         let raw_blob = local_blobs
@@ -257,7 +286,7 @@ pub fn hydrate_promisor_entries(
                 {
                     cache_updates.push((entry.target.clone(), ctx, blob_id.clone()));
                 }
-                replacements.insert(entry.target.clone(), blob_id);
+                replacements.insert(key, blob_id);
             }
             EntryKind::File | EntryKind::Executable => {
                 let attrs_for_path = attrs.for_path(&entry.path)?;
@@ -269,7 +298,7 @@ pub fn hydrate_promisor_entries(
                     hash_alg,
                 );
                 if convert::asks_git(&attrs_for_path) {
-                    pending_smudge.push((entry, raw_blob.as_slice(), ctx));
+                    pending_smudge.push((key, entry, ctx));
                 } else {
                     match convert::smudge(&attrs_for_path, cfg, raw_blob)? {
                         Smudged::Bytes(bytes) => {
@@ -277,10 +306,10 @@ pub fn hydrate_promisor_entries(
                             if let Some(ctx) = ctx {
                                 cache_updates.push((entry.target.clone(), ctx, id.clone()));
                             }
-                            replacements.insert(entry.target.clone(), id);
+                            replacements.insert(key, id);
                         }
                         Smudged::AskGit => {
-                            pending_smudge.push((entry, raw_blob.as_slice(), ctx));
+                            pending_smudge.push((key, entry, ctx));
                         }
                     }
                 }
@@ -293,16 +322,16 @@ pub fn hydrate_promisor_entries(
         let mut scratch = AttributeScratch::new(repo, cfg);
         let items: Vec<(&[u8], &GitId)> = pending_smudge
             .iter()
-            .map(|(entry, _, _)| (entry.path.as_slice(), &entry.promisor.id))
+            .map(|(_, entry, _)| (entry.path.as_slice(), &entry.promisor.id))
             .collect();
         let smudged_bytes =
             convert::smudge_batch_with_attributes(git, &mut scratch, &attrs, &items)?;
-        for ((entry, _, ctx), bytes) in pending_smudge.into_iter().zip(smudged_bytes) {
+        for ((key, entry, ctx), bytes) in pending_smudge.into_iter().zip(smudged_bytes) {
             let id = store_file(store, hash_alg, &bytes, &params)?;
             if let Some(ctx) = ctx {
                 cache_updates.push((entry.target.clone(), ctx, id.clone()));
             }
-            replacements.insert(entry.target.clone(), id);
+            replacements.insert(key, id);
         }
     }
 
@@ -313,32 +342,48 @@ pub fn hydrate_promisor_entries(
     Ok(replacements)
 }
 
-/// Rewrites `tree_id` by substituting any leaf entry target found in
-/// `replacements`, writing modified `Tree` objects into `store`.
+/// Rewrites `tree_id` by substituting any leaf entry whose `(path, kind, target)`
+/// [`PromisorKey`] is present in `replacements`, writing modified `Tree` objects
+/// into `store`.
 pub fn rewrite_tree_with_replacements(
     store: &dyn ObjectStore,
     tree_id: &ObjectId,
-    replacements: &HashMap<ObjectId, ObjectId>,
+    replacements: &HashMap<PromisorKey, ObjectId>,
 ) -> Result<ObjectId, CliError> {
     if replacements.is_empty() {
         return Ok(tree_id.clone());
     }
-    rewrite_tree_inner(store, tree_id, replacements)
+    rewrite_tree_inner(store, tree_id, b"", replacements)
 }
 
 fn rewrite_tree_inner(
     store: &dyn ObjectStore,
     tree_id: &ObjectId,
-    replacements: &HashMap<ObjectId, ObjectId>,
+    prefix: &[u8],
+    replacements: &HashMap<PromisorKey, ObjectId>,
 ) -> Result<ObjectId, CliError> {
     let raw = store.get(tree_id)?;
     let tree = Tree::decode(&raw).map_err(KernelError::from)?;
     let mut changed = false;
     let mut next_entries = Vec::with_capacity(tree.entries().len());
     for entry in tree.entries() {
+        let path = if prefix.is_empty() {
+            entry.name.clone()
+        } else {
+            let mut joined = Vec::with_capacity(
+                prefix
+                    .len()
+                    .saturating_add(1)
+                    .saturating_add(entry.name.len()),
+            );
+            joined.extend_from_slice(prefix);
+            joined.push(b'/');
+            joined.extend_from_slice(&entry.name);
+            joined
+        };
         match entry.kind {
             EntryKind::Directory => {
-                let next_sub = rewrite_tree_inner(store, &entry.target, replacements)?;
+                let next_sub = rewrite_tree_inner(store, &entry.target, &path, replacements)?;
                 if next_sub != entry.target {
                     changed = true;
                 }
@@ -349,7 +394,12 @@ fn rewrite_tree_inner(
                 });
             }
             EntryKind::File | EntryKind::Executable | EntryKind::Symlink => {
-                if let Some(replacement) = replacements.get(&entry.target) {
+                let key = PromisorKey {
+                    path,
+                    kind: entry.kind,
+                    target: entry.target.clone(),
+                };
+                if let Some(replacement) = replacements.get(&key) {
                     changed = true;
                     next_entries.push(TreeEntry {
                         name: entry.name.clone(),

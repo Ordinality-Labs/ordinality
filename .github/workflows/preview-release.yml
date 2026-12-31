@@ -191,7 +191,7 @@ jobs:
             "target/${TARGET}/release-dist/ord" completions zsh --command-name "$cmd_name" > "stage/ord/completions/_${cmd_name}"
             "target/${TARGET}/release-dist/ord" completions fish --command-name "$cmd_name" > "stage/ord/completions/${cmd_name}.fish"
             "target/${TARGET}/release-dist/ord" completions powershell --command-name "$cmd_name" > "stage/ord/completions/_${cmd_name}.ps1"
-            "target/${TARGET}/release-dist/ord" completions --command-name "$cmd_name" --man-dir stage/ord/share/man/man1
+            cargo run --locked -p pqvcs-cli-assets -- --command-name "$cmd_name" --man-dir stage/ord/share/man/man1
           done
           tar -C stage/ord -czf "dist-linux/ord-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE completions share
 
@@ -286,7 +286,7 @@ jobs:
             "target/${TARGET}/release-dist/ord" completions zsh --command-name "$cmd_name" > "stage/ord/completions/_${cmd_name}"
             "target/${TARGET}/release-dist/ord" completions fish --command-name "$cmd_name" > "stage/ord/completions/${cmd_name}.fish"
             "target/${TARGET}/release-dist/ord" completions powershell --command-name "$cmd_name" > "stage/ord/completions/_${cmd_name}.ps1"
-            "target/${TARGET}/release-dist/ord" completions --command-name "$cmd_name" --man-dir stage/ord/share/man/man1
+            cargo run --locked -p pqvcs-cli-assets -- --command-name "$cmd_name" --man-dir stage/ord/share/man/man1
           done
           tar -C stage/ord -czf "dist-macos/ord-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE completions share
 
@@ -395,8 +395,8 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "ord completions $($spec.Shell) for $cmdName failed" }
               [IO.File]::WriteAllText((Join-Path (Resolve-Path stage/ord/completions) $spec.File), "$out`n", $utf8NoBom)
             }
-            & $ordBin completions --command-name $cmdName --man-dir stage/ord/share/man/man1
-            if ($LASTEXITCODE -ne 0) { throw "ord completions --man-dir for $cmdName failed" }
+            & cargo run --locked -p pqvcs-cli-assets -- --command-name $cmdName --man-dir stage/ord/share/man/man1
+            if ($LASTEXITCODE -ne 0) { throw "pqvcs-cli-assets generation for $cmdName failed" }
           }
           Compress-Archive -Path stage/ord/ord.exe, stage/ord/LICENSE, stage/ord/NOTICE, stage/ord/completions, stage/ord/share -DestinationPath "dist-windows-arm64/ord-$($env:TAG)-aarch64-pc-windows-msvc.zip" -Force
 
@@ -552,8 +552,8 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "ord.exe completions $($spec.Shell) for $cmdName failed" }
               [IO.File]::WriteAllText((Join-Path (Resolve-Path dist-windows-assets/ord/completions) $spec.File), "$out`n", $utf8NoBom)
             }
-            & .\dist-windows\ord.exe completions --command-name $cmdName --man-dir dist-windows-assets/ord/share/man/man1
-            if ($LASTEXITCODE -ne 0) { throw "ord.exe completions --man-dir for $cmdName failed" }
+            & cargo run --locked -p pqvcs-cli-assets -- --command-name $cmdName --man-dir dist-windows-assets/ord/share/man/man1
+            if ($LASTEXITCODE -ne 0) { throw "pqvcs-cli-assets generation for $cmdName failed" }
           }
           & cargo run --locked -p pqvcs-sign-assets -- --completions-dir dist-windows-assets/pqvcs-sign/completions --man-dir dist-windows-assets/pqvcs-sign/share/man/man1
           if ($LASTEXITCODE -ne 0) { throw 'pqvcs-sign-assets generation failed' }
