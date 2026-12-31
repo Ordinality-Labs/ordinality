@@ -435,7 +435,7 @@ fn exists(path: &Path) -> Result<bool, CliError> {
 }
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{format_init_summary, Path, Style};
 
     #[test]
     fn format_init_summary_preserves_plain_and_emits_ansi_when_colored() {

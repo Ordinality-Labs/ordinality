@@ -48,17 +48,17 @@ use pqvcs_server_ops_core::envelope_v2::EnvelopeV2;
 use pqvcs_server_ops_core::land_receipt::{self, LandReceiptV1, ReceiptPin};
 
 /// Exact outbox record tag, including its terminal NUL.
-pub const LAND_OUTBOX_TAG: &[u8] = b"pqvcs/client-land-outbox/v1\0";
+pub(crate) const LAND_OUTBOX_TAG: &[u8] = b"pqvcs/client-land-outbox/v1\0";
 /// Exact remote cursor record tag, including its terminal NUL.
-pub const REMOTE_CURSOR_TAG: &[u8] = b"pqvcs/client-remote-cursor/v1\0";
+pub(crate) const REMOTE_CURSOR_TAG: &[u8] = b"pqvcs/client-remote-cursor/v1\0";
 /// Canonical preimage tag for the local transport-closure digest.
-pub const FETCH_CLOSURE_TAG: &[u8] = b"pqvcs/client-fetch-closure/v1\0";
+pub(crate) const FETCH_CLOSURE_TAG: &[u8] = b"pqvcs/client-fetch-closure/v1\0";
 /// The existing M2 restore operation code. This is a use of localop/v1, not a new op_type.
 pub const M2_RESTORE_OPERATION_TYPE: u64 = 5;
 /// Maximum number of objects accepted in one fetch reducer call.
-pub const MAX_FETCH_OBJECTS: usize = 1024;
+pub(crate) const MAX_FETCH_OBJECTS: usize = 1024;
 /// Maximum bytes read back for one fetched object by the reducer.
-pub const MAX_FETCH_OBJECT_BYTES: usize = MAX_RECORD_BYTES;
+pub(crate) const MAX_FETCH_OBJECT_BYTES: usize = MAX_RECORD_BYTES;
 
 const VERSION: u64 = 1;
 const OUTBOX_PENDING: u64 = 1;
