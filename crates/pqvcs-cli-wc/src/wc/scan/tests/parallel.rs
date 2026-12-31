@@ -382,15 +382,13 @@ fn parallel_walk_preserves_symlink_metadata_log_and_file_open_count() {
         opened >= 1,
         "expected modified file open to be recorded on coordinator thread"
     );
-    assert!(
-        logged.contains(&root(&f).join("d2").join(".gitignore")),
-        "expected symlink_metadata_log to include worker-statted .gitignore"
-    );
     #[cfg(not(windows))]
-    assert!(
-        logged.contains(&root(&f).join("d2").join("keep.txt")),
-        "expected symlink_metadata_log to include worker-statted paths"
-    );
+    for rel in [".gitignore", "keep.txt"] {
+        assert!(
+            logged.contains(&root(&f).join("d2").join(rel)),
+            "expected symlink_metadata_log to include worker-statted d2/{rel}"
+        );
+    }
     assert!(
         !logged.contains(&root(&f).join("d2").join("skip.ign")),
         "ignored untracked files must still skip symlink_metadata in parallel mode"

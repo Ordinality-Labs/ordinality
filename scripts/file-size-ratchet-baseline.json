@@ -387,7 +387,7 @@
     "crates/pqvcs-cli-wc/src/wc/materialize/tests.rs": 990,
     "crates/pqvcs-cli-wc/src/wc/scan/tests.rs": 929,
     "crates/pqvcs-cli-wc/src/wc/scan/tests/delta_only.rs": 953,
-    "crates/pqvcs-cli-wc/src/wc/scan/tests/parallel.rs": 845,
+    "crates/pqvcs-cli-wc/src/wc/scan/tests/parallel.rs": 843,
     "crates/pqvcs-cli-wc/src/wc/tree_merge/tests.rs": 997,
     "crates/pqvcs-cli/src/cli/complete_tests.rs": 998,
     "crates/pqvcs-cli/src/cli/tests.rs": 976,
