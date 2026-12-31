@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
@@ -332,7 +332,7 @@ class StorefrontSyncBranchPruningTests(unittest.TestCase):
 
 class StorefrontSyncBotPrTriageTests(unittest.TestCase):
     def test_classify_bot_pull_requests_identifies_superseded_stale_and_active(self) -> None:
-        now = datetime(2026, 12, 27, 12, 0, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 27, 12, 0, 0, tzinfo=UTC)
         open_prs = [
             # Human PR: untouched
             {

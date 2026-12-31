@@ -126,6 +126,26 @@ pub(in crate::wc::checkout) fn note_windows_set_record_path_open() {
 #[inline]
 pub(in crate::wc::checkout) fn note_windows_set_record_path_open() {}
 
+#[cfg(all(test, windows))]
+#[inline]
+pub(in crate::wc::checkout) fn note_windows_inspect_read_open() {
+    checkout_probe::note_windows_inspect_read_open();
+}
+
+#[cfg(all(not(test), windows))]
+#[inline]
+pub(in crate::wc::checkout) fn note_windows_inspect_read_open() {}
+
+#[cfg(all(test, windows))]
+#[inline]
+pub(in crate::wc::checkout) fn note_windows_inspect_metadata_open() {
+    checkout_probe::note_windows_inspect_metadata_open();
+}
+
+#[cfg(all(not(test), windows))]
+#[inline]
+pub(in crate::wc::checkout) fn note_windows_inspect_metadata_open() {}
+
 #[cfg(test)]
 pub(in crate::wc::checkout) fn configured_blob_cache_budget() -> (usize, usize) {
     checkout_probe::blob_cache_budget().unwrap_or((
