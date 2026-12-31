@@ -288,7 +288,7 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
 
             good_tryit = (
                 "<pre>scripts/install-ord.sh --bin target/release/ord --alias-only &amp;&amp; ordinality version --json</pre>\n"
-                "<pre>scripts/install-ord.sh --alias-only &amp;&amp; ordinality version --json</pre>\n"
+                "<pre>bash scripts/install-ord.sh --alias-only</pre>\n"
                 "<script>\n"
                 "var qsRaw = {\n"
                 "  install: 'git clone https://example.invalid/repo.git\\ncargo build --release\\n./target/release/ord version --json',\n"
