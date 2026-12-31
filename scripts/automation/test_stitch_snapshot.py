@@ -771,7 +771,7 @@ class StitchSnapshotTest(unittest.TestCase):
                 "/tmp/ord",
                 "--allow-dirty",
                 "--allow-missing-spannercg",
-                "--compact",
+                "--compact", "--skip-doc-drift-check",
                 "--recent-commits=3",
                 "--output",
                 "/tmp/out.json",
@@ -785,7 +785,7 @@ class StitchSnapshotTest(unittest.TestCase):
         self.assertEqual(parsed_build.ord_bin, "/tmp/ord")
         self.assertTrue(parsed_build.allow_dirty)
         self.assertTrue(parsed_build.allow_missing_spannercg)
-        self.assertTrue(parsed_build.compact)
+        self.assertTrue(parsed_build.compact and parsed_build.skip_doc_drift_check)
         self.assertEqual(parsed_build.recent_commits, 3)
         self.assertEqual(parsed_build.output, "/tmp/out.json")
 

@@ -117,18 +117,19 @@ In Ordinality, every state change is recorded as a signed operation in
 | `git branch -u <upstream> [<branch>]` | `ord branch track <upstream> [<branch>]` | Configures `branch.<name>.remote` and `branch.<name>.merge` in colocated `.git/config`, recording a signed branch operation and local tracking transition restored by `ord undo` and `ord redo`. |
 | `git branch --unset-upstream [<branch>]` | `ord branch untrack [<branch>]` | Clears upstream tracking config for a branch in colocated `.git/config`, recording a signed branch operation and local tracking transition restored by `ord undo` and `ord redo`. |
 | `git switch <branch>` / `git checkout -b <name> --track <upstream>` | `ord switch <branch>` / `ord switch -c <name> --track <upstream>` | Updates working copy, `.ord/head`, colocated Git `HEAD`, and optional upstream tracking (alias `checkout`). |
-| `git tag <name>` | `ord tag set <name>` | Creates lightweight tags synced with `refs/tags/*`. |
+| `git tag <name>` / `git tag -a <name>` / `git tag -s <name>` | `ord tag set <name> [-a\|-m <msg>\|-s]` | Creates lightweight, annotated (`-a`/`-m`), and post-quantum signed (`-s`) tags synced with `refs/tags/*`; inspect with `ord tag show` and verify with `ord tag verify`. |
 | `git stash push` / `git stash pop` | `ord stash push` / `ord stash pop` | Signed stashes (`push`, `list`, `show`, `apply`, `pop`, `drop`, `clear`); see also `ord shelve`. |
 
 ### History rewriting and conflict resolution
 
 | Git command | Ordinality (`ord`) equivalent | Notes |
 | --- | --- | --- |
-| `git rebase <dest>` | `ord rebase -d <dest>` | Rebases revisions and preserves conflicts as first-class state instead of aborting. |
+| `git rebase <dest>` | `ord rebase -d <dest>` | Rebases revisions and preserves conflicts as first-class state instead of aborting; also supports linear splicing (`-A`/`--insert-after`, `-B`/`--insert-before`) and preview (`-n`/`--dry-run`). |
+| `git rebase -i <base>` (with `--exec`, `--continue`, `--abort`) | `ord rebase -i <base>` | Edits a linear stack plan interactively in your editor; supports `--exec <cmd>` (pausing on failure), `--continue`, and `--abort`. |
 | `git merge <rev>` | `ord merge <rev>` | Creates a multi-parent merge revision. |
 | `git cherry-pick <rev>` | `ord cherry-pick <rev>` | Replays revisions linearly onto the active branch (alias `pick`). |
 | `git revert <rev>` | `ord revert <rev>` | Creates inverse commit(s) on the active branch without rewriting history; supports `--parent` / `-m` for merges and `--no-commit` (alias `backout`). |
-| `git rebase -i` (squash/fixup) | `ord squash` / `ord absorb` | `ord squash` folds changes; `ord absorb` folds unambiguous hunks into ancestor revisions. |
+| `git rebase -i` (one-step squash/fixup) | `ord squash` / `ord absorb` | `ord squash` folds changes; `ord absorb` folds unambiguous hunks into ancestor revisions. |
 | `git reset -p` / split commit | `ord split` | Partitions a revision into two sequential revisions by path. |
 | `git commit --no-edit` copy | `ord duplicate` | Copies revisions with new Change IDs onto an optional destination. |
 | Drop commit in `git rebase -i` | `ord abandon <rev>` | Removes revisions from active history and reparents children. |

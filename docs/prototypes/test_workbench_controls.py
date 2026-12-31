@@ -337,7 +337,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             # 6. CLI drawer logs all five families & executes commands directly
             page.locator("#toggle-cli-btn").click()
             _assert_cli_logged(page, "ord bisect start")
-            _assert_cli_logged(page, "ord sparse set")
+            _assert_cli_logged(page, "ord git sparse set")
             _assert_cli_logged(page, "ord stash push")
             _assert_cli_logged(page, "ord shelve push")
             _assert_cli_logged(page, "ord workspace list")
@@ -368,7 +368,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             # 8. Edge case: reverted DAG node combined with Bisect Mode state preserves Label in Name
             page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
             page.locator(".dag-node[data-id='#4092']").click()
-            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']").click()
+            page.locator(".ord-verb-btn[data-ord-cmd='ord undo']").click()
             page.locator("#bisect-mode-toggle").click()
             reverted_aria = _assert_bisect_node_label_in_name(
                 page, ".dag-node[data-id='#4092'].is-reverted[data-bisect-state='bad']"

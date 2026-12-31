@@ -749,8 +749,8 @@ postchecks_fsck_guard() {
 
     cat > "$dir/bin/git" <<EOF
 #!/bin/sh
-if [ "\${1:-}" = "fsck" ]; then
-    printf '%s\n' "\$PWD" >> "\$FSCK_LOG"
+if [ "\${1:-}" = "fsck" ]; then printf '%s\n' "\$PWD" >> "\$FSCK_LOG"
+elif [ "\${1:-}" = "-C" ] && [ "\${3:-}" = "fsck" ]; then printf '%s\n' "\$2" >> "\$FSCK_LOG"
 fi
 exec "$real_git" "\$@"
 EOF

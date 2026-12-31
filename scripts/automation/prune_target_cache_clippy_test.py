@@ -408,3 +408,141 @@ class PruneTargetCacheClippyMixin:
         marker_data = json.loads(marker.read_text(encoding="utf-8"))
         self.assertFalse(marker_data["atime_supported"])
         self.assertIsInstance(marker_data["build_start"], float)
+
+    @unittest.skipUnless(shutil.which("git"), "manifest tests require git")
+    def test_restore_mtimes_refresh_threshold_and_github_output(self) -> None:
+        repo = self.tmp_root / "drift-repo"
+        src_dir = repo / "crates" / "drift" / "src"
+        src_dir.mkdir(parents=True)
+        (repo / ".gitignore").write_text("/target/\n", encoding="utf-8")
+        f1 = src_dir / "a.rs"
+        f2 = src_dir / "b.rs"
+        f3 = src_dir / "c.rs"
+        f1.write_text("pub const A: u32 = 1;\n", encoding="utf-8")
+        f2.write_text("pub const B: u32 = 2;\n", encoding="utf-8")
+        f3.write_text("pub const C: u32 = 3;\n", encoding="utf-8")
+        self.init_git_repo(repo)
+        self.git_commit_all(repo, "initial")
+
+        target = repo / "target"
+        target.mkdir(parents=True)
+        self.assertEqual(self.run_script("--target", str(target), cwd=repo).returncode, 0)
+
+        # Modify 2 tracked files (mismatched=2) and add 1 new tracked file (uncached=1) -> drifted=3.
+        f1.write_text("pub const A: u32 = 10;\n", encoding="utf-8")
+        f2.write_text("pub const B: u32 = 20;\n", encoding="utf-8")
+        (src_dir / "d.rs").write_text("pub const D: u32 = 4;\n", encoding="utf-8")
+        self.git_commit_all(repo, "drift three files")
+
+        def _parse_kv(path: Path) -> dict[str, str]:
+            return dict(
+                line.split("=", 1)
+                for line in path.read_text(encoding="utf-8").splitlines()
+                if "=" in line
+            )
+
+        # Below threshold (drifted=3 < 4) -> needs_refresh=false.
+        out_below = self.tmp_root / "out-below.txt"
+        proc_below = self.run_script(
+            "--restore-mtimes",
+            "--target",
+            str(target),
+            "--refresh-threshold",
+            "4",
+            "--github-output",
+            str(out_below),
+            cwd=repo,
+        )
+        self.assertEqual(proc_below.returncode, 0, proc_below.stdout + proc_below.stderr)
+        self.assertEqual(
+            _parse_kv(out_below),
+            {"mismatched": "2", "uncached": "1", "drifted": "3", "needs_refresh": "false"},
+        )
+
+        # Equal to threshold (drifted=3 >= 3) -> needs_refresh=true.
+        out_eq = self.tmp_root / "out-eq.txt"
+        proc_eq = self.run_script(
+            "--restore-mtimes",
+            "--target",
+            str(target),
+            "--refresh-threshold",
+            "3",
+            "--github-output",
+            str(out_eq),
+            cwd=repo,
+        )
+        self.assertEqual(proc_eq.returncode, 0, proc_eq.stdout + proc_eq.stderr)
+        self.assertEqual(
+            _parse_kv(out_eq),
+            {"mismatched": "2", "uncached": "1", "drifted": "3", "needs_refresh": "true"},
+        )
+
+        # Above threshold (drifted=3 >= 2) using GITHUB_OUTPUT env var fallback.
+        out_env = self.tmp_root / "out-env.txt"
+        env = dict(os.environ, GITHUB_OUTPUT=str(out_env))
+        proc_env = self.run_script(
+            "--restore-mtimes",
+            "--target",
+            str(target),
+            "--refresh-threshold",
+            "2",
+            cwd=repo,
+            env=env,
+        )
+        self.assertEqual(proc_env.returncode, 0, proc_env.stdout + proc_env.stderr)
+        self.assertEqual(
+            _parse_kv(out_env),
+            {"mismatched": "2", "uncached": "1", "drifted": "3", "needs_refresh": "true"},
+        )
+
+        # Missing manifest emits needs_refresh=false even when threshold is 0.
+        manifest_path = target / ".ci-source-mtimes.json"
+        manifest_path.unlink()
+        out_missing = self.tmp_root / "out-missing.txt"
+        proc_missing = self.run_script(
+            "--restore-mtimes",
+            "--target",
+            str(target),
+            "--refresh-threshold",
+            "0",
+            "--github-output",
+            str(out_missing),
+            cwd=repo,
+        )
+        self.assertEqual(proc_missing.returncode, 0, proc_missing.stdout + proc_missing.stderr)
+        self.assertEqual(
+            _parse_kv(out_missing),
+            {"mismatched": "0", "uncached": "0", "drifted": "0", "needs_refresh": "false"},
+        )
+
+        # Unreadable/malformed manifest emits needs_refresh=false.
+        manifest_path.write_text("{not-json", encoding="utf-8")
+        out_bad = self.tmp_root / "out-bad.txt"
+        proc_bad = self.run_script(
+            "--restore-mtimes",
+            "--target",
+            str(target),
+            "--refresh-threshold",
+            "1",
+            "--github-output",
+            str(out_bad),
+            cwd=repo,
+        )
+        self.assertEqual(proc_bad.returncode, 0, proc_bad.stdout + proc_bad.stderr)
+        self.assertEqual(
+            _parse_kv(out_bad),
+            {"mismatched": "0", "uncached": "0", "drifted": "0", "needs_refresh": "false"},
+        )
+
+    def test_refresh_threshold_cli_validation(self) -> None:
+        bad_no_restore = self.run_script("--refresh-threshold", "40")
+        self.assertEqual(bad_no_restore.returncode, 2)
+        self.assertIn("--refresh-threshold requires --restore-mtimes", bad_no_restore.stderr)
+
+        bad_neg = self.run_script("--restore-mtimes", "--refresh-threshold", "-1")
+        self.assertEqual(bad_neg.returncode, 2)
+        self.assertIn("--refresh-threshold must be >= 0", bad_neg.stderr)
+
+        bad_out = self.run_script("--github-output", str(self.tmp_root / "o.txt"))
+        self.assertEqual(bad_out.returncode, 2)
+        self.assertIn("--github-output requires --restore-mtimes", bad_out.stderr)

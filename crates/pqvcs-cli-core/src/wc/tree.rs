@@ -1,7 +1,7 @@
 //! Hierarchical tree building, flattening, diffing, and patching.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use pqvcs_kernel::encoding::Canonical;
@@ -38,7 +38,7 @@ mod budget;
 pub use budget::{validate_ord_tree_budget_cached, TreeBudget};
 mod prefetch;
 mod stats_index;
-pub use stats_index::{tree_stats_from_sorted_leaf_paths, TreeStatsIndex};
+pub use stats_index::{tree_stats_from_sorted_leaf_paths, TreeStatsIndex, TreeStatsRecord};
 #[cfg(test)]
 pub(crate) use stats_index::{ConflictState, TREE_STATS_CACHE_FILE};
 
@@ -286,7 +286,7 @@ pub struct TreeCache<'a> {
     pub(super) trees: BoundedLruMap<Option<Rc<Tree>>>,
     pub(super) kinds: BoundedLruMap<Option<ObjectKind>>,
     pub(super) stats: BoundedLruMap<Option<TreeStats>>,
-    pub(super) stats_dirty: bool,
+    pub(super) dirty_stats_keys: HashSet<ObjectId>,
     pub(super) conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,
     pub(super) blobs: HashMap<ObjectId, Rc<[u8]>>,
     pub(super) blob_bytes: usize,
@@ -324,7 +324,7 @@ impl<'a> TreeCache<'a> {
             trees: BoundedLruMap::new(max_entries),
             kinds: BoundedLruMap::new(max_entries),
             stats: BoundedLruMap::new(max_entries),
-            stats_dirty: false,
+            dirty_stats_keys: HashSet::new(),
             conflict_summaries: BoundedLruMap::new(max_entries),
             blobs: HashMap::new(),
             blob_bytes: 0,
@@ -346,7 +346,7 @@ impl<'a> TreeCache<'a> {
             trees: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
             kinds: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
             stats: BoundedLruMap::new(DEFAULT_STATS_CACHE_CAPACITY),
-            stats_dirty: false,
+            dirty_stats_keys: HashSet::new(),
             conflict_summaries: BoundedLruMap::new(DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY),
             blobs: HashMap::new(),
             blob_bytes: 0,
@@ -1241,7 +1241,7 @@ impl<'a> TreeCache<'a> {
                         continue;
                     }
                     let empty_stats = TreeStats::default();
-                    self.stats.insert(entry.target.clone(), Some(empty_stats));
+                    self.record_computed_stats(entry.target.clone(), Some(empty_stats));
                     if let Some(parent_stats) = stats.as_mut()
                         && parent_stats
                             .add_entry(entry.name.len(), Some(empty_stats))
@@ -1250,7 +1250,7 @@ impl<'a> TreeCache<'a> {
                         stats = None;
                     }
                 } else {
-                    self.stats.insert(entry.target.clone(), None);
+                    self.record_computed_stats(entry.target.clone(), None);
                     if let Some(parent_stats) = stats.as_mut()
                         && parent_stats.add_entry(entry.name.len(), None).is_err()
                     {
@@ -1270,7 +1270,7 @@ impl<'a> TreeCache<'a> {
             out.insert(path, tree_entry_to_entry(entry));
         }
         if let Some(tree_stats) = stats {
-            self.stats.insert(tree_id.clone(), Some(tree_stats));
+            self.record_computed_stats(tree_id.clone(), Some(tree_stats));
         }
         Ok(stats)
     }

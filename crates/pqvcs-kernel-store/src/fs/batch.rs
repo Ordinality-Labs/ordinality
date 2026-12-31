@@ -598,6 +598,53 @@ impl ObjectStore for FsStoreBatch<'_> {
         read_staged_or_store_lookup(self.store, id, lookup, None)
     }
 
+    fn get_if_prefix(
+        &self,
+        id: &ObjectId,
+        prefix: &[u8],
+        max_uncompressed_len_hint: Option<u64>,
+    ) -> Result<Option<Vec<u8>>, KernelError> {
+        let lookup = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            lookup_in_state(&mut state, id)?
+        };
+        match lookup {
+            StagedLookup::InMemory(bytes) => {
+                if bytes.starts_with(prefix) {
+                    pqvcs_kernel::store::verified(id, bytes.as_ref().clone()).map(Some)
+                } else {
+                    Ok(None)
+                }
+            }
+            StagedLookup::Loose(ref path) => {
+                match super::loose::probe_loose_prefix(path, prefix, max_uncompressed_len_hint) {
+                    Ok(false) => Ok(None),
+                    Ok(true) => {
+                        let raw = read_staged_or_store_lookup(self.store, id, lookup, None)?;
+                        Ok(raw.starts_with(prefix).then_some(raw))
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        self.store
+                            .get_if_prefix(id, prefix, max_uncompressed_len_hint)
+                    }
+                    Err(e) => Err(e.into()),
+                }
+            }
+            StagedLookup::Packed(_, hit) => {
+                if max_uncompressed_len_hint
+                    .is_some_and(|limit| u64::from(hit.uncompressed_len()) > limit)
+                {
+                    return Ok(None);
+                }
+                let raw = read_staged_or_store_lookup(self.store, id, lookup, None)?;
+                Ok(raw.starts_with(prefix).then_some(raw))
+            }
+            StagedLookup::None => self
+                .store
+                .get_if_prefix(id, prefix, max_uncompressed_len_hint),
+        }
+    }
+
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
         {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);

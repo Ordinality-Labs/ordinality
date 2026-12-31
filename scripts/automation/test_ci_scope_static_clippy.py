@@ -236,23 +236,65 @@ class CheckShStaticClippyCliTest(unittest.TestCase):
             sp.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             sp.chmod(0o755)
 
-        cargo_stub = f"#!{sys.executable}\n" + textwrap.dedent(
+        cargo_stub = textwrap.dedent(
             """\
-            import json, os, sys
-            from pathlib import Path
-            args = sys.argv[1:]
-            with Path(os.environ["STUB_CARGO_LOG"]).open("a", encoding="utf-8") as h:
-                h.write(json.dumps(args) + "\\n")
-            target_dir = Path(os.environ["CARGO_TARGET_DIR"]) / "debug"
-            target_dir.mkdir(parents=True, exist_ok=True)
-            if args[:1] == ["build"]:
-                fw = target_dir / "pqvcs-build-firewall"
-                fw.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
-                fw.chmod(0o755)
-            elif args[:1] == ["metadata"]:
-                print('{"packages":[],"workspace_members":[]}')
-            elif args[:1] == ["test"]:
-                print("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out")
+            #!/bin/sh
+            set -eu
+            json_escape() {
+              _s="$1"
+              _out=""
+              while :; do
+                case "$_s" in
+                  *\\\\*)
+                    _out="${_out}${_s%%\\\\*}\\\\\\\\"
+                    _s="${_s#*\\\\}"
+                    ;;
+                  *)
+                    _out="${_out}${_s}"
+                    break
+                    ;;
+                esac
+              done
+              _s="$_out"
+              _out=""
+              while :; do
+                case "$_s" in
+                  *\\"*)
+                    _out="${_out}${_s%%\\"*}\\\\\\""
+                    _s="${_s#*\\"}"
+                    ;;
+                  *)
+                    _out="${_out}${_s}"
+                    break
+                    ;;
+                esac
+              done
+              _escaped="$_out"
+            }
+
+            args_json=""
+            sep=""
+            for arg in "$@"; do
+              json_escape "$arg"
+              args_json="${args_json}${sep}\\"${_escaped}\\""
+              sep=", "
+            done
+            printf '%s\\n' "[${args_json}]" >> "$STUB_CARGO_LOG"
+
+            mkdir -p "$CARGO_TARGET_DIR/debug"
+            case "${1:-}" in
+              build)
+                fw="$CARGO_TARGET_DIR/debug/pqvcs-build-firewall"
+                printf '#!/bin/sh\\nexit 0\\n' > "$fw"
+                chmod 0755 "$fw"
+                ;;
+              metadata)
+                printf '%s\\n' '{"packages":[],"workspace_members":[]}'
+                ;;
+              test)
+                printf '%s\\n' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'
+                ;;
+            esac
             """
         )
         py_stub = "#!/bin/sh\nexit 0\n"
@@ -302,27 +344,120 @@ class CheckShStaticClippyCliTest(unittest.TestCase):
         self.assertIn("-p", clippy_calls[0])
         idx = clippy_calls[0].index("-p")
         self.assertEqual(clippy_calls[0][idx : idx + 4], ["-p", "pqvcs-cli", "-p", "pqvcs-cli-test-support"])
+        test_calls = [c for c in calls if c[:1] == ["test"]]
+        self.assertEqual(test_calls, [], f"expected adapter and provenance tests to be skipped: {test_calls}")
         plain = re.sub(r"\x1b\[[0-9;]*m", "", proc.stdout)
         for skipped in (
             "==> cargo clippy (fault-injection) (skipped; outside fault closure)",
             "==> cargo clippy (no default features) (skipped; outside no_default closure)",
             "==> cargo clippy (pqvcs-sign https-transport) (skipped; outside sign_https closure)",
             "==> cargo clippy (pqvcs-build-firewall provenance) (skipped; outside firewall_provenance closure)",
+            "==> cargo test (adapter crates) (skipped; outside clippy closure)",
+            "==> cargo test (pqvcs-build-firewall provenance) (skipped; outside firewall_provenance closure)",
         ):
             self.assertIn(skipped, plain)
 
-    def test_malformed_package_lists_and_flags_fail_closed(self) -> None:
-        for bad_val in ("", "workspace", "pqvcs-cli,", ",pqvcs-cli", "pqvcs-cli,,pqvcs-sign", "--all-targets", "pqvcs-cli bad"):
-            with self.subTest(bad_val=bad_val):
-                proc, calls = self._run_check_sh([
-                    f"--scope-clippy-packages={bad_val}",
-                    "--scope-sign-https=bogus",
-                    "--scope-firewall-provenance=",
-                ])
+    def test_scoped_adapter_and_firewall_provenance_tests(self) -> None:
+        cases = (
+            (
+                "single_e5_adapter_only",
+                ["--scope-clippy-packages", "pqvcs-cli,pqvcs-e5-test-adapter", "--scope-firewall-provenance", "false"],
+                ["pqvcs-e5-test-adapter"],
+                False,
+            ),
+            (
+                "single_fq_adapter_only",
+                ["--scope-clippy-packages", "pqvcs-feature-qualification-adapter", "--scope-firewall-provenance", "false"],
+                ["pqvcs-feature-qualification-adapter"],
+                False,
+            ),
+            (
+                "both_adapters_and_provenance",
+                [
+                    "--scope-clippy-packages",
+                    "pqvcs-feature-qualification-adapter,pqvcs-e5-test-adapter",
+                    "--scope-firewall-provenance",
+                    "true",
+                ],
+                ["pqvcs-e5-test-adapter", "pqvcs-feature-qualification-adapter"],
+                True,
+            ),
+            (
+                "workspace_fail_closed",
+                ["--scope-clippy-packages", "workspace"],
+                ["pqvcs-e5-test-adapter", "pqvcs-feature-qualification-adapter"],
+                True,
+            ),
+        )
+        for label, extra_args, expected_adapters, expect_provenance in cases:
+            with self.subTest(case=label):
+                proc, calls = self._run_check_sh(extra_args)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                clippy_calls = [c for c in calls if c[:1] == ["clippy"]]
-                self.assertEqual(len(clippy_calls), 5, clippy_calls)
-                self.assertIn("--workspace", clippy_calls[0])
+                test_calls = [c for c in calls if c[:1] == ["test"]]
+                adapter_calls = [c for c in test_calls if "--lib" in c]
+                provenance_calls = [c for c in test_calls if "pqvcs-build-firewall" in c and "provenance" in c]
+                self.assertEqual(len(adapter_calls), 1, test_calls)
+                for crate in ("pqvcs-e5-test-adapter", "pqvcs-feature-qualification-adapter"):
+                    if crate in expected_adapters:
+                        self.assertIn(crate, adapter_calls[0], adapter_calls)
+                    else:
+                        self.assertNotIn(crate, adapter_calls[0], adapter_calls)
+                self.assertEqual(len(provenance_calls), 1 if expect_provenance else 0, test_calls)
+
+    def test_malformed_package_lists_and_flags_fail_closed(self) -> None:
+        bad_values = (
+            "",
+            "workspace",
+            "pqvcs-cli,",
+            ",pqvcs-cli",
+            "pqvcs-cli,,pqvcs-sign",
+            "--all-targets",
+            "pqvcs-cli bad",
+        )
+        proc, calls = self._run_check_sh([
+            "--scope-clippy-packages=pqvcs-cli bad",
+            "--scope-sign-https=bogus",
+            "--scope-firewall-provenance=",
+        ])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        clippy_calls = [c for c in calls if c[:1] == ["clippy"]]
+        self.assertEqual(len(clippy_calls), 5, clippy_calls)
+        self.assertIn("--workspace", clippy_calls[0])
+        test_calls = [c for c in calls if c[:1] == ["test"]]
+        self.assertEqual(len(test_calls), 2, test_calls)
+        self.assertIn("pqvcs-e5-test-adapter", test_calls[0])
+        self.assertIn("pqvcs-feature-qualification-adapter", test_calls[0])
+        self.assertIn("pqvcs-build-firewall", test_calls[1])
+        self.assertIn("provenance", test_calls[1])
+
+        check_sh_text = (self.repo / "scripts" / "check.sh").read_text(encoding="utf-8")
+        parser_match = re.search(
+            r'(?ms)^[ \t]*(ci_static_clippy_pkg_args=\(--workspace\)\n[ \t]*if \[\[ "\$ci_static_scope_clippy_packages".*?\n[ \t]*fi)$',
+            check_sh_text,
+        )
+        self.assertIsNotNone(parser_match, "clippy package allowlist parser not found in scripts/check.sh")
+        assert parser_match is not None
+        parser_script = (
+            "set -euo pipefail\n"
+            'for ci_static_scope_clippy_packages in "$@"; do\n'
+            f"{parser_match.group(1)}\n"
+            "  IFS=' '\n"
+            '  printf \'%s\\n\' "${ci_static_clippy_pkg_args[*]}"\n'
+            "done\n"
+        )
+        parser_proc = subprocess.run(
+            ["bash", "-c", parser_script, "_", *bad_values],
+            cwd=self.repo,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(parser_proc.returncode, 0, parser_proc.stdout + parser_proc.stderr)
+        parsed_outputs = parser_proc.stdout.splitlines()
+        self.assertEqual(len(parsed_outputs), len(bad_values), parsed_outputs)
+        for bad_val, resolved in zip(bad_values, parsed_outputs):
+            with self.subTest(bad_val=bad_val):
+                self.assertEqual(resolved, "--workspace")
 
         for flag in ("--scope-clippy-packages", "--scope-sign-https", "--scope-firewall-provenance"):
             with self.subTest(flag_without_ci_static=flag):
@@ -348,6 +483,137 @@ class StaticClippyWorkflowContractTest(unittest.TestCase):
             "SCOPE_FIREWALL_PROVENANCE: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.firewall_provenance_clippy || 'true' }}",
         ):
             self.assertIn(env_line, workflow_text)
+
+    @unittest.skipIf(os.name == "nt", "macos_clippy step script requires POSIX bash")
+    def test_macos_clippy_scopes_packages_and_sign_https_in_workflow(self) -> None:
+        workflow_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+        tested_match = re.search(
+            r"^  MACOS_TESTED_PACKAGES: >-\n((?:    -p [A-Za-z0-9_-]+\n)+)",
+            workflow_text,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(tested_match, "missing MACOS_TESTED_PACKAGES in check.yml")
+        assert tested_match is not None
+        macos_tested_env = " ".join(tested_match.group(1).split())
+        all_macos_crates = re.findall(r"-p ([A-Za-z0-9_-]+)", macos_tested_env)
+        self.assertEqual(len(all_macos_crates), 37)
+
+        job_match = re.search(
+            r"^  macos_clippy:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(job_match, "missing macos_clippy job in check.yml")
+        assert job_match is not None
+        macos_clippy_body = job_match.group(1)
+        for env_line in (
+            "SCOPE_CLIPPY_PACKAGES: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.static_clippy_packages || 'workspace' }}",
+            "SCOPE_SIGN_HTTPS: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.sign_https_clippy || 'true' }}",
+        ):
+            self.assertIn(env_line, macos_clippy_body)
+
+        run_match = re.search(
+            r"- name: Lint tested crates with clippy on Apple Silicon macOS\n.*?        run: \|\n((?:          [^\n]*\n)+)",
+            macos_clippy_body,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(run_match, "missing Lint tested crates run block in macos_clippy")
+        assert run_match is not None
+        step_script = textwrap.dedent(run_match.group(1))
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            cargo_log = tmp / "cargo.jsonl"
+            cargo_stub = bin_dir / "cargo"
+            cargo_stub.write_text(
+                f"#!{sys.executable}\n"
+                "import json, os, sys\n"
+                "from pathlib import Path\n"
+                "with Path(os.environ['STUB_CARGO_LOG']).open('a', encoding='utf-8') as h:\n"
+                "    h.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                "if '--message-format=json-render-diagnostics' in sys.argv[1:]:\n"
+                "    print(json.dumps({'reason': 'compiler-artifact', 'fresh': True, 'filenames': []}))\n",
+                encoding="utf-8",
+            )
+            cargo_stub.chmod(0o755)
+
+            def run_step(
+                scope_pkgs: str,
+                scope_sign_https: str,
+                active_units: Path | None = None,
+            ) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
+                if cargo_log.exists():
+                    cargo_log.unlink()
+                env = os.environ.copy()
+                env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+                env["STUB_CARGO_LOG"] = str(cargo_log)
+                env["MACOS_TESTED_PACKAGES"] = macos_tested_env
+                env["SCOPE_CLIPPY_PACKAGES"] = scope_pkgs
+                env["SCOPE_SIGN_HTTPS"] = scope_sign_https
+                env.pop("BASH_ENV", None)
+                if active_units is not None:
+                    env["CARGO_ACTIVE_UNITS_FILE"] = str(active_units)
+                else:
+                    env.pop("CARGO_ACTIVE_UNITS_FILE", None)
+                proc = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", step_script],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                calls = (
+                    [json.loads(line) for line in cargo_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+                    if cargo_log.exists()
+                    else []
+                )
+                return proc, calls
+
+            # 1. Scoped PR intersecting MACOS_TESTED_PACKAGES (excludes non-macOS pqvcs-cli-test-support) and sign_https=false.
+            proc, calls = run_step("pqvcs-cli,pqvcs-cli-test-support", "false")
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(len(calls), 1, calls)
+            self.assertEqual(
+                calls[0],
+                ["clippy", "--locked", "-p", "pqvcs-cli", "--lib", "--bins", "--tests", "--examples", "--", "-D", "warnings"],
+            )
+            self.assertIn("==> cargo clippy (pqvcs-sign https-transport) (skipped; outside sign_https closure)", proc.stdout)
+
+            # 2. Scoped PR touching Linux-only crate skips primary macOS Clippy cleanly with informational log.
+            proc, calls = run_step("pqvcs-build-firewall", "false")
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(calls, [], calls)
+            self.assertIn("==> cargo clippy (macos) (skipped; no MACOS_TESTED_PACKAGES in clippy closure)", proc.stdout)
+            self.assertIn("==> cargo clippy (pqvcs-sign https-transport) (skipped; outside sign_https closure)", proc.stdout)
+
+            # 3. Scoped PR touching pqvcs-sign runs primary pass for pqvcs-sign and https-transport pass.
+            proc, calls = run_step("pqvcs-sign", "true")
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(len(calls), 2, calls)
+            self.assertIn("pqvcs-sign", calls[0])
+            self.assertNotIn("pqvcs-kernel", calls[0])
+            self.assertIn("https-transport", calls[1])
+
+            # 4. Workspace / cache_pruning run with CARGO_ACTIVE_UNITS_FILE lints all 37 crates + sign https-transport.
+            units_file = tmp / "macos-active-units.jsonl"
+            proc, calls = run_step("workspace", "true", active_units=units_file)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(len(calls), 2, calls)
+            self.assertEqual(calls[0].count("-p"), 37, calls[0])
+            self.assertIn("--message-format=json-render-diagnostics", calls[0])
+            self.assertIn("--message-format=json-render-diagnostics", calls[1])
+            self.assertEqual(len(units_file.read_text(encoding="utf-8").splitlines()), 2)
+
+            # 5. Empty or malformed scope flags fail closed to all 37 MACOS_TESTED_PACKAGES + sign https-transport.
+            for bad_pkgs, bad_sign in (("", ""), ("pqvcs-cli bad", "bogus"), ("pqvcs-cli,", "invalid")):
+                with self.subTest(bad_pkgs=bad_pkgs, bad_sign=bad_sign):
+                    proc, calls = run_step(bad_pkgs, bad_sign)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertEqual(len(calls), 2, calls)
+                    self.assertEqual(calls[0].count("-p"), 37, calls[0])
+                    self.assertIn("https-transport", calls[1])
 
 
 if __name__ == "__main__":
