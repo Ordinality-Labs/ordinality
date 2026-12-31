@@ -87,6 +87,8 @@ HTML_SOURCE_FILES = (
     "home.html",
     "workflow.html",
     "try.html",
+    "pricing.html",
+    "portal.html",
     "docs.html",
     "status.html",
     "404.html",
@@ -242,6 +244,8 @@ def audit_status_and_honesty(site_dir: Path) -> list[str]:
         ("linux", "Linux platform mention"),
         ("macos", "macOS platform mention"),
         ("windows", "Windows platform mention"),
+        ("ord-mcp", "ord-mcp capability mention"),
+        ("sidecars/ord-mcp/readme.md", "ord-mcp sidecar link"),
     )
     for needle, label in required_status_markers:
         if needle not in status_text:
@@ -272,6 +276,7 @@ def audit_install_parity(site_dir: Path) -> list[str]:
         ("macos", "macOS platform coverage"),
         ("windows", "Windows platform coverage"),
         ("v0.1.0-preview.n", "prebuilt v0.1.0-preview.N archive mention"),
+        ("ord-mcp", "ord-mcp prebuilt archive mention"),
         ("aarch64-apple-darwin", "Apple Silicon macOS target"),
         ("x86_64-apple-darwin", "Intel macOS target"),
         ("ad-hoc signed", "macOS ad-hoc signing disclaimer"),
@@ -390,6 +395,7 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
         (f"{DOCS_URL}/m3/README.md", "Git colocation guide"),
         (f"{DOCS_URL}/format-spec/README.md", "Core format specification"),
         (f"{REPO_URL}/blob/main/sidecars/ord-tui/README.md", "ord-tui sidecar"),
+        (f"{REPO_URL}/blob/main/sidecars/ord-mcp/README.md", "ord-mcp sidecar"),
         (f"{REPO_URL}/blob/main/editors/vscode/README.md", "ordinality-vscode extension"),
         (WALKTHROUGH_URL, "built-in browser walkthrough"),
     )
@@ -1804,6 +1810,25 @@ def audit_control_states_completeness(site_dir: Path) -> list[str]:
     return list(report["errors"])
 
 
+def audit_control_border_contrast_check(site_dir: Path) -> list[str]:
+    prototype_dir = site_dir.parent / "docs" / "prototypes"
+    tokens_path = prototype_dir / "tokens.css"
+    site_css_path = site_dir / "site.css"
+    if not tokens_path.exists():
+        return [f"control border contrast check: missing {tokens_path}"]
+    if not site_css_path.exists():
+        return [f"control border contrast check: missing {site_css_path}"]
+    if str(prototype_dir) not in sys.path:
+        sys.path.insert(0, str(prototype_dir))
+    from prototype_border_contrast_audit import audit_control_border_contrast  # type: ignore[import-not-found]
+
+    return audit_control_border_contrast(
+        tokens_path.read_text(encoding="utf-8"),
+        {"site/site.css": site_css_path.read_text(encoding="utf-8")},
+        required_selectors=(".history-item",),
+    )
+
+
 def _glob_matches(path: str, pattern: str) -> bool:
     """Match a POSIX repo path against a glob pattern supporting **, *, and ?."""
     parts: list[str] = ["^"]
@@ -2810,6 +2835,7 @@ def run_audit(
         "tablist_aria": audit_tablist_aria(site_dir),
         "copy_and_snippets": audit_copy_and_snippets(site_dir),
         "control_states": audit_control_states_completeness(site_dir),
+        "control_border_contrast": audit_control_border_contrast_check(site_dir),
         "try_cli_sandbox": audit_try_cli_sandbox(site_dir, repo_root),
         "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
         "cli_fixtures_and_scopes": audit_cli_fixtures_and_scopes(site_dir),
