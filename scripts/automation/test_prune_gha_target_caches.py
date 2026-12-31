@@ -593,42 +593,41 @@ cat "{caches_file.as_posix()}"
         mod = _load_prune_gha_module()
         for key, expected_group in (
             ("ord-verify-proof-build-Linux-X64-tc1-lock1-src1", "ord-verify-proof-build-Linux-X64"), ("ord-verify-proof-deps-Linux-X64-release-tc1-lock1", "ord-verify-proof-deps-Linux-X64"),
-            ("ord-verify-proof-build-macOS-ARM64-tc1-lock1-src1", "ord-verify-proof-build-macOS-ARM64"),
-            ("ord-verify-proof-target-Linux-X64-release-awslc1-tc1-lock1-2026-12-21", "ord-verify-proof-target-Linux-X64"),
+            ("ord-verify-proof-build-macOS-ARM64-tc1-lock1-src1", "ord-verify-proof-build-macOS-ARM64"), ("ord-verify-provenance-build-Linux-X64-release-tc1-env1-lock1-src1", "ord-verify-provenance-build-Linux-X64"),
+            ("ord-verify-proof-target-Linux-X64-release-awslc1-tc1-lock1-2026-12-21", "ord-verify-proof-target-Linux-X64"), ("ord-verify-provenance-deps-Linux-X64-release-tc1-env1-lock1", "ord-verify-provenance-deps-Linux-X64"),
             ("ord-verify-proof-target-macOS-ARM64-release-awslc1-tc1-lock1-2026-12-21", "ord-verify-proof-target-macOS-ARM64"),
             ("pqvcs-sign-build-Linux-X64-tc1-lock1-src1", "pqvcs-sign-build-Linux-X64"), ("pqvcs-sign-deps-Linux-X64-release-tc1-lock1", "pqvcs-sign-deps-Linux-X64"), ("pqvcs-sign-target-Linux-X64-awslc1-tc1-lock1-2026-12-21", "pqvcs-sign-target-Linux-X64"),
             ("pqvcs-build-firewall-Linux-X64-hash1", "pqvcs-build-firewall-Linux-X64"),
         ):
             self.assertEqual(mod.classify_cache_key(key), ("action-build", expected_group))
         for unmanaged in (
-            "ord-verify-proof-build-Linux-X64", "ord-verify-proof-deps-Linux-X64", "ord-verify-proof-target-Linux-X64", "pqvcs-sign-build-Linux-X64",
-            "pqvcs-sign-deps-Linux-X64", "pqvcs-sign-target-Linux-X64", "pqvcs-build-firewall-Linux-X64", "ord-verify-proof-toolchain-Linux-X64-tc1", "rust-toolchain-Linux-X64-1.100.1",
+            "ord-verify-proof-build-Linux-X64", "ord-verify-proof-deps-Linux-X64", "ord-verify-proof-target-Linux-X64", "ord-verify-provenance-build-Linux-X64", "ord-verify-provenance-deps-Linux-X64", "pqvcs-sign-build-Linux-X64",
+            "pqvcs-sign-deps-Linux-X64", "pqvcs-sign-target-Linux-X64", "pqvcs-build-firewall-Linux-X64", "ord-verify-proof-toolchain-Linux-X64-tc1", "ord-verify-provenance-toolchain-Linux-X64-tc1", "rust-toolchain-Linux-X64-1.100.1",
             "mold-Linux-X64-3.0.0", "cargo-deny-Linux-X64-0.22.3", "gitleaks-cache-Linux-X64-8.24.3", "cargo-nextest-Linux-X64-0.9.152",
         ):
             self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
         self.assertIn("action-build", mod.FAMILY_ORDER)
-        self.assertNotIn("ord-verify-proof-toolchain", mod.FAMILY_ORDER)
+        self.assertNotIn("ord-verify-proof-toolchain", mod.FAMILY_ORDER); self.assertNotIn("ord-verify-provenance-toolchain", mod.FAMILY_ORDER)
 
         caches = [
             # Three ord-verify-proof-build-Linux-X64-* on main -> keep newest (7003), delete 7001 and 7002
             self._cache_entry(7001, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src1", "2026-12-19T01:00:00Z", "2026-12-19T01:00:00Z", 69_000_000),
             self._cache_entry(7002, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src2", "2026-12-20T01:00:00Z", "2026-12-20T01:00:00Z", 69_000_000),
             self._cache_entry(7003, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src3", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 69_000_000),
-            # Two ord-verify-proof-target-Linux-X64-* on main -> keep newest (7005), delete 7004
-            self._cache_entry(7004, "refs/heads/main", "ord-verify-proof-target-Linux-X64-release-awslc0-tc1-lock1-deadbeef", "2026-12-20T01:00:00Z", "2026-12-20T01:00:00Z", 91_000_000),
-            self._cache_entry(7005, "refs/heads/main", "ord-verify-proof-target-Linux-X64-release-awslc1-tc1-lock1-2026-12-21", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 85_000_000),
+            # Two ord-verify-proof-target-Linux-X64-* and ord-verify-provenance-{build,deps}-Linux-X64-* on main
+            self._cache_entry(7004, "refs/heads/main", "ord-verify-proof-target-Linux-X64-release-awslc0-tc1-lock1-deadbeef", "2026-12-20T01:00:00Z", "2026-12-20T01:00:00Z", 91_000_000), self._cache_entry(7005, "refs/heads/main", "ord-verify-proof-target-Linux-X64-release-awslc1-tc1-lock1-2026-12-21", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 85_000_000),
+            self._cache_entry(7006, "refs/heads/main", "ord-verify-provenance-build-Linux-X64-release-tc1-env1-lock1-src1", "2026-12-19T01:00:00Z", "2026-12-19T01:00:00Z", 69_000_000), self._cache_entry(7007, "refs/heads/main", "ord-verify-provenance-build-Linux-X64-release-tc1-env1-lock1-src2", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 69_000_000),
+            self._cache_entry(7008, "refs/heads/main", "ord-verify-provenance-deps-Linux-X64-release-tc1-env1-lock1", "2026-12-19T01:00:00Z", "2026-12-19T01:00:00Z", 80_000_000), self._cache_entry(7009, "refs/heads/main", "ord-verify-provenance-deps-Linux-X64-release-tc1-env2-lock1", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 80_000_000),
             # Two pqvcs-sign-build-Linux-X64-* on main -> keep newest (7012), delete 7011
-            self._cache_entry(7011, "refs/heads/main", "pqvcs-sign-build-Linux-X64-tc1-lock1-src1", "2026-12-19T01:00:00Z", "2026-12-19T01:00:00Z", 45_000_000),
-            self._cache_entry(7012, "refs/heads/main", "pqvcs-sign-build-Linux-X64-tc1-lock1-src2", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 45_000_000),
+            self._cache_entry(7011, "refs/heads/main", "pqvcs-sign-build-Linux-X64-tc1-lock1-src1", "2026-12-19T01:00:00Z", "2026-12-19T01:00:00Z", 45_000_000), self._cache_entry(7012, "refs/heads/main", "pqvcs-sign-build-Linux-X64-tc1-lock1-src2", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 45_000_000),
             # Two pqvcs-build-firewall-Linux-X64-* on main -> keep newest (7022), delete 7021
-            self._cache_entry(7021, "refs/heads/main", "pqvcs-build-firewall-Linux-X64-hash1", "2026-12-19T01:00:00Z", "2026-12-19T01:00:00Z", 20_000_000),
-            self._cache_entry(7022, "refs/heads/main", "pqvcs-build-firewall-Linux-X64-hash2", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 20_000_000),
+            self._cache_entry(7021, "refs/heads/main", "pqvcs-build-firewall-Linux-X64-hash1", "2026-12-19T01:00:00Z", "2026-12-19T01:00:00Z", 20_000_000), self._cache_entry(7022, "refs/heads/main", "pqvcs-build-firewall-Linux-X64-hash2", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 20_000_000),
             # Single stale pqvcs-sign-build-macOS-ARM64-* (> 5d inactive) -> expired by --main-max-age-days
             self._cache_entry(7031, "refs/heads/main", "pqvcs-sign-build-macOS-ARM64-tc1-lock1-src1", "2026-12-14T01:00:00Z", "2026-12-14T01:00:00Z", 40_000_000),
-            # Pinned ord-verify-proof-toolchain-* and rust-toolchain-* on main -> NEVER deleted (even if old)
+            # Pinned ord-verify-{proof,provenance}-toolchain-* and rust-toolchain-* on main -> NEVER deleted (even if old)
             self._cache_entry(7101, "refs/heads/main", "ord-verify-proof-toolchain-Linux-X64-tc1", "2026-11-20T01:00:00Z", "2026-11-20T01:00:00Z", 209_000_000),
             self._cache_entry(7102, "refs/heads/main", "ord-verify-proof-toolchain-Linux-X64-tc2", "2026-12-14T01:00:00Z", "2026-12-14T01:00:00Z", 209_000_000),
-            self._cache_entry(7301, "refs/heads/main", "rust-toolchain-Linux-X64-1.100.1", "2026-11-20T00:00:00Z", "2026-11-20T00:00:00Z", 209_000_000),
+            self._cache_entry(7103, "refs/heads/main", "ord-verify-provenance-toolchain-Linux-X64-tc1", "2026-11-20T01:00:00Z", "2026-11-20T01:00:00Z", 209_000_000), self._cache_entry(7301, "refs/heads/main", "rust-toolchain-Linux-X64-1.100.1", "2026-11-20T00:00:00Z", "2026-11-20T00:00:00Z", 209_000_000),
             # Closed PR verify-proof build cache -> deleted as stale-pr
             self._cache_entry(7201, "refs/pull/555/merge", "ord-verify-proof-build-Linux-X64-tc1-lock1-prsrc", "2026-12-21T00:00:00Z", "2026-12-21T00:00:00Z", 69_000_000),
         ]
@@ -638,20 +637,20 @@ cat "{caches_file.as_posix()}"
 
         dry = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--dry-run", "--now", now_iso)
         self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
-        self.assertIn("family=action-build: keeping 4 (", dry.stdout)
-        self.assertIn("pruning 6 (", dry.stdout)
+        self.assertIn("family=action-build: keeping 6 (", dry.stdout)
+        self.assertIn("pruning 8 (", dry.stdout)
         self.assertIn("family=stale-pr:", dry.stdout)
         self.assertIn("stale main cache in pqvcs-sign-build-macOS-ARM64", dry.stdout)
-        for expected_id in (7001, 7002, 7004, 7011, 7021, 7031, 7201):
+        for expected_id in (7001, 7002, 7004, 7006, 7008, 7011, 7021, 7031, 7201):
             self.assertIn(f"[dry-run] would delete id={expected_id}", dry.stdout)
-        for kept_id in (7003, 7005, 7012, 7022, 7101, 7102, 7301):
+        for kept_id in (7003, 7005, 7007, 7009, 7012, 7022, 7101, 7102, 7103, 7301):
             self.assertNotIn(f"id={kept_id}", dry.stdout)
         self.assertEqual(deleted_log.read_text(encoding="utf-8").strip(), "")
 
         live = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--now", now_iso)
         self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
         deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
-        self.assertEqual(set(deleted_ids), {"7001", "7002", "7004", "7011", "7021", "7031", "7201"})
+        self.assertEqual(set(deleted_ids), {"7001", "7002", "7004", "7006", "7008", "7011", "7021", "7031", "7201"})
 
     def test_classify_and_prune_cargo_deny_advisory_db_caches(self) -> None:
         mod = _load_prune_gha_module()
@@ -902,41 +901,42 @@ cat "{caches_file.as_posix()}"
         always_purged = [
             self._cache_entry(9201, "refs/pull/901/merge", "ord-verify-proof-build-Linux-X64-release-dist-tc1-l1-s1", "2026-12-27T11:00:00Z", "2026-12-27T11:30:00Z", 95 * mib),
             self._cache_entry(9202, "refs/pull/902/merge", "pqvcs-sign-build-Linux-X64-release-dist-tc1-l1-s1", "2026-12-27T11:10:00Z", "2026-12-27T11:40:00Z", 64 * mib),
+            self._cache_entry(9204, "refs/pull/904/merge", "ord-verify-provenance-build-Linux-X64-release-dist-tc1-env1-l1-s1", "2026-12-27T11:12:00Z", "2026-12-27T11:42:00Z", 50 * mib), self._cache_entry(9205, "refs/pull/905/merge", "ord-verify-provenance-deps-Linux-X64-release-dist-tc1-env1-l1", "2026-12-27T11:15:00Z", "2026-12-27T11:45:00Z", 30 * mib),
             self._cache_entry(9203, "refs/pull/903/merge", "sccache/a/b/c", "2026-12-27T11:20:00Z", "2026-12-27T11:50:00Z", 4 * mib),
         ]
-        skip_cfg, skip_deleted = self.make_gh_stub(always_purged, pr_states={901: "open", 902: "open", 903: "open"})
+        skip_cfg, skip_deleted = self.make_gh_stub(always_purged, pr_states={901: "open", 902: "open", 903: "open", 904: "open", 905: "open"})
         skip_proc = self.run_script(skip_cfg, "--now", now_iso)
         self.assertEqual(skip_proc.returncode, 0, skip_proc.stdout + skip_proc.stderr)
-        self.assertEqual(set(skip_deleted.read_text(encoding="utf-8").splitlines()), {"9201", "9202", "9203"})
+        self.assertEqual(set(skip_deleted.read_text(encoding="utf-8").splitlines()), {"9201", "9202", "9203", "9204", "9205"})
         skip_calls: list[list[str]] = skip_cfg["calls"]  # type: ignore[assignment]
         self.assertEqual([cmd for cmd in skip_calls if any("/pulls" in arg for arg in cmd)], [])
 
         # Open-PR budget evicts least-recently-used retained open-PR caches after immediate purges.
         budget_caches = [
-            *always_purged[:2],
+            *always_purged[:4],
             self._cache_entry(9211, "refs/pull/910/merge", "aws-lc-prefix-v1-Linux-X64-0.47.0-a", "2026-12-27T01:00:00Z", "2026-12-27T02:00:00Z", 4 * mib),
             self._cache_entry(9212, "refs/pull/911/merge", "mold-Linux-X64-3.0.0", "2026-12-27T03:00:00Z", "2026-12-27T04:00:00Z", 4 * mib),
             self._cache_entry(9213, "refs/pull/912/merge", "cargo-nextest-Linux-X64-0.9.152", "2026-12-27T02:00:00Z", "2026-12-27T10:00:00Z", 4 * mib),
         ]
-        pr_states = {901: "open", 902: "open", 910: "open", 911: "open", 912: "open"}
+        pr_states = {901: "open", 902: "open", 904: "open", 905: "open", 910: "open", 911: "open", 912: "open"}
         plan = mod.plan_cache_pruning(budget_caches, target_ref="refs/heads/main", pr_states=pr_states, pr_max_mib=5, now=mod.parse_iso_timestamp(now_iso))
         self.assertEqual([e["id"] for e in plan.kept], [9213])
         reasons = {a.entry["id"]: a.reason for a in plan.to_delete}
-        self.assertEqual(reasons[9201], "PR action-build entry on PR #901")
-        self.assertEqual(reasons[9202], "PR action-build entry on PR #902")
+        self.assertEqual(reasons[9201], "PR action-build entry on PR #901"); self.assertEqual(reasons[9202], "PR action-build entry on PR #902")
+        self.assertEqual(reasons[9204], "PR action-build entry on PR #904"); self.assertEqual(reasons[9205], "PR action-build entry on PR #905")
         self.assertEqual(reasons[9211], "PR cache budget exceeded on PR #910 (> 5 MiB)")
         self.assertEqual(reasons[9212], "PR cache budget exceeded on PR #911 (> 5 MiB)")
-        self.assertEqual(plan.family_stats["stale-pr"], mod.FamilyStats(kept_count=1, kept_bytes=4 * mib, delete_count=4, delete_bytes=167 * mib))
+        self.assertEqual(plan.family_stats["stale-pr"], mod.FamilyStats(kept_count=1, kept_bytes=4 * mib, delete_count=6, delete_bytes=247 * mib))
 
         cfg, deleted_log = self.make_gh_stub(budget_caches, pr_states=pr_states)
         self.assertEqual(self.run_script(cfg, "--pr-max-mib", "-1").returncode, 2)
         opt_out = self.run_script(cfg, "--pr-max-mib", "0", "--now", now_iso)
         self.assertEqual(opt_out.returncode, 0, opt_out.stdout + opt_out.stderr)
-        self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9201", "9202"})
+        self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9201", "9202", "9204", "9205"})
         deleted_log.write_text("", encoding="utf-8")
         capped = self.run_script(cfg, "--pr-max-mib", "5", "--now", now_iso)
         self.assertEqual(capped.returncode, 0, capped.stdout + capped.stderr)
-        self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9201", "9202", "9211", "9212"})
+        self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9201", "9202", "9204", "9205", "9211", "9212"})
 
     def test_expected_head_guard_skips_stale_runs_and_fails_closed_on_api_error(self) -> None:
         head_old = "a" * 40
