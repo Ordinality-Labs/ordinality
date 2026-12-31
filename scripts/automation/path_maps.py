@@ -119,6 +119,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/storefront_drift_issue.py": ("test_storefront_drift_issue",),
     "scripts/automation/storefront_sync.py": ("test_storefront_sync",),
     "scripts/automation/storefront_sync_support.py": ("test_storefront_sync",),
+    ".github/workflows/compact-ratchet-baselines.yml": (
+        "test_check_action_pins",
+        "test_publish_shard_weights_pr",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
+    ),
     ".github/workflows/refresh-windows-shard-weights.yml": (
         "test_check_action_pins",
         "test_publish_shard_weights_pr",
