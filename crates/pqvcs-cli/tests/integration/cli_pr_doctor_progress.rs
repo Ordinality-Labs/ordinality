@@ -51,53 +51,56 @@ fn verify_repo_with_progress_is_public_and_reports_lowercase_phases() {
 
 #[test]
 fn verify_small_repo_does_not_probe_worker_budget_or_init_verify_pool() {
-    const CHILD_ENV: &str = "PQVCS_VERIFY_SMALL_REPO_NO_PROBE_CHILD";
-    if std::env::var_os(CHILD_ENV).is_none() {
-        let exe = std::env::current_exe().expect("locate current test executable");
-        let output = std::process::Command::new(exe)
-            .args([
-                "--exact",
-                "cli_pr_doctor_progress::verify_small_repo_does_not_probe_worker_budget_or_init_verify_pool",
-                "--nocapture",
-            ])
-            .env(CHILD_ENV, "1")
-            .env_remove("NEXTEST")
-            .env_remove("ORD_TEST_WORKERS")
-            .output()
-            .expect("spawn isolated small-repo verify regression test");
+    const CHILD_REPO_ENV: &str = "PQVCS_VERIFY_SMALL_REPO_NO_PROBE_DIR";
+    if let Some(repo_dir) = std::env::var_os(CHILD_REPO_ENV) {
+        assert!(!pqvcs_kernel::store::is_host_parallelism_initialized());
+        assert!(!pqvcs_kernel::crypto::VerifyWorkerPool::is_global_initialized());
+
+        let repo = Repo::open(std::path::Path::new(&repo_dir), LockMode::Read).unwrap();
+        let summary = verify_repo_with_progress(&repo, false, &mut |_, _| {}).unwrap();
         assert!(
-            output.status.success(),
-            "isolated child failed:\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
+            summary.operations < 16,
+            "expected small repo (< OVERLAP_OP_THRESHOLD), got {} ops",
+            summary.operations
+        );
+        assert!(
+            !pqvcs_kernel::store::is_host_parallelism_initialized(),
+            "run_overlapped_checks() must not probe worker_budget() when ops.len() < OVERLAP_OP_THRESHOLD"
+        );
+        assert!(
+            !pqvcs_kernel::crypto::VerifyWorkerPool::is_global_initialized(),
+            "small-repo verify must not initialize VerifyWorkerPool::global()"
         );
         return;
     }
 
     let ord = OrdHarness::shared("verify-small-repo-no-probe");
-    assert!(ord.run(["init", "--no-git"]).status.success());
+    let init = ord.run_in_process(["init", "--no-git"]);
+    assert!(init.status.success(), "{init:?}");
     fs::write(ord.work().join("hello.txt"), b"commit 1\n").unwrap();
-    assert!(ord.run(["save", "-m", "c1"]).status.success());
+    let save1 = ord.run_in_process(["save", "-m", "c1"]);
+    assert!(save1.status.success(), "{save1:?}");
     fs::write(ord.work().join("hello.txt"), b"commit 2\n").unwrap();
-    assert!(ord.run(["save", "-m", "c2"]).status.success());
+    let save2 = ord.run_in_process(["save", "-m", "c2"]);
+    assert!(save2.status.success(), "{save2:?}");
 
-    assert!(!pqvcs_kernel::store::is_host_parallelism_initialized());
-    assert!(!pqvcs_kernel::crypto::VerifyWorkerPool::is_global_initialized());
-
-    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
-    let summary = verify_repo_with_progress(&repo, false, &mut |_, _| {}).unwrap();
+    let exe = std::env::current_exe().expect("locate current test executable");
+    let output = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "cli_pr_doctor_progress::verify_small_repo_does_not_probe_worker_budget_or_init_verify_pool",
+            "--nocapture",
+        ])
+        .env(CHILD_REPO_ENV, ord.work())
+        .env_remove("NEXTEST")
+        .env_remove("ORD_TEST_WORKERS")
+        .output()
+        .expect("spawn isolated small-repo verify regression test");
     assert!(
-        summary.operations < 16,
-        "expected small repo (< OVERLAP_OP_THRESHOLD), got {} ops",
-        summary.operations
-    );
-    assert!(
-        !pqvcs_kernel::store::is_host_parallelism_initialized(),
-        "run_overlapped_checks() must not probe worker_budget() when ops.len() < OVERLAP_OP_THRESHOLD"
-    );
-    assert!(
-        !pqvcs_kernel::crypto::VerifyWorkerPool::is_global_initialized(),
-        "small-repo verify must not initialize VerifyWorkerPool::global()"
+        output.status.success(),
+        "isolated child failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
