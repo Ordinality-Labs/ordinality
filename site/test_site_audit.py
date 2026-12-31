@@ -66,6 +66,60 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("not found in docs/SUMMARY.md" in e for e in errors), errors)
             self.assertTrue(any("targets missing file docs/does-not-exist.md" in e for e in errors), errors)
 
+    def test_accepts_wrapped_dir_label_and_rejects_unwrapped_inline_code_in_docs_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, summary_copy = self._copy_site(tmp)
+            self.assertEqual(site_audit.audit_docs_links(site_copy, summary_copy), [])
+
+            docs_html = site_copy / "docs.html"
+            text = docs_html.read_text(encoding="utf-8")
+            unwrapped = text.replace(
+                '<span class="dir-label">Interactive TUI (<code>ord-tui</code>)</span>',
+                "Interactive TUI (<code>ord-tui</code>)",
+                1,
+            )
+            self.assertNotEqual(text, unwrapped)
+            docs_html.write_text(unwrapped, encoding="utf-8")
+
+            errors = site_audit.audit_docs_links(site_copy, summary_copy)
+            self.assertTrue(any("contains direct <code> child" in e for e in errors), errors)
+
+    def test_rejects_directory_arrow_missing_flex_shrink_and_unscoped_span(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+
+            missing_shrink = text.replace(
+                '.directory li a > span[aria-hidden="true"] { color: var(--cobalt); font-size: var(--text-xl); flex-shrink: 0 }',
+                '.directory li a > span[aria-hidden="true"] { color: var(--cobalt); font-size: var(--text-xl) }',
+                1,
+            )
+            self.assertNotEqual(text, missing_shrink)
+            css.write_text(missing_shrink, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any('.directory li a > span[aria-hidden="true"] must set flex-shrink: 0' in e for e in errors),
+                errors,
+            )
+
+            unscoped = text.replace(
+                '.directory li a > span[aria-hidden="true"] { color: var(--cobalt); font-size: var(--text-xl); flex-shrink: 0 }',
+                ".directory li a span { color: var(--cobalt); font-size: var(--text-xl) }",
+                1,
+            )
+            self.assertNotEqual(text, unscoped)
+            css.write_text(unscoped, encoding="utf-8")
+            unscoped_errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any("must be scoped to .directory li a > span" in e for e in unscoped_errors),
+                unscoped_errors,
+            )
+            self.assertTrue(
+                any('missing scoped .directory li a > span[aria-hidden="true"]' in e for e in unscoped_errors),
+                unscoped_errors,
+            )
+
     def test_rejects_broken_relative_html_link_inside_linked_docs_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, summary_copy = self._copy_site(tmp)
@@ -458,14 +512,18 @@ class SiteAuditTests(unittest.TestCase):
         worker_path = site_audit.SITE_DIR / "dist" / "worker.mjs"
         self.assertLessEqual(worker_path.stat().st_size, site_audit.MAX_WORKER_BUNDLE_BYTES)
         worker_source = worker_path.read_text(encoding="utf-8")
-        marker = "\nconst data="
-        start = worker_source.index(marker) + len(marker)
-        end = worker_source.index(";\nexport ", start)
-        data = json.loads(worker_source[start:end])
-        tokens_target = data["redirects"]["/assets/tokens.css"]
-        self.assertIn(tokens_target, data["text"])
-        self.assertNotIn("/assets/tokens.css", data["text"])
-        self.assertEqual(len(data["text"]) + len(data["binary"]), 38)
+        manifest_marker = "\nconst manifest="
+        m_start = worker_source.index(manifest_marker) + len(manifest_marker)
+        m_end = worker_source.index(";\nexport ", m_start)
+        manifest = json.loads(worker_source[m_start:m_end])
+        redirects_marker = "\nexport const assetRedirects="
+        r_start = worker_source.index(redirects_marker) + len(redirects_marker)
+        r_end = worker_source.index(";\nexport ", r_start)
+        asset_redirects = json.loads(worker_source[r_start:r_end])
+        tokens_target = asset_redirects["/assets/tokens.css"]
+        self.assertIn(tokens_target, manifest)
+        self.assertNotIn("/assets/tokens.css", manifest)
+        self.assertEqual(len(manifest), 38)
         self.assertNotIn('"/workbench/tokens.css":', worker_source)
         for legacy in ("Home.html", "HowItWorks.html", "TryIt.html"):
             self.assertNotIn(f'"/workbench/{legacy}":', worker_source)

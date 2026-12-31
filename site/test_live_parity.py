@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import base64
-import gzip
 import http.server
 import json
 import os
@@ -20,6 +18,7 @@ REPO_ROOT = SITE_DIR.parent
 LIVE_PARITY_SCRIPT = SITE_DIR / "live_parity.mjs"
 BUILD_SCRIPT = SITE_DIR / "build.mjs"
 WORKER_BUNDLE = SITE_DIR / "dist" / "worker.mjs"
+PUBLIC_DIR = SITE_DIR / "dist" / "public"
 DEPLOY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "site-deploy.yml"
 
 REDIRECTS = {
@@ -33,46 +32,42 @@ REDIRECTS = {
 }
 
 
+def _route_to_public_path(route: str) -> Path:
+    normalized = route.lstrip("/")
+    if not normalized:
+        return PUBLIC_DIR / "index.html"
+    if normalized.endswith("/"):
+        return PUBLIC_DIR / normalized / "index.html"
+    return PUBLIC_DIR / normalized
+
+
 def _load_worker_assets() -> tuple[dict[str, tuple[str, bytes]], dict[str, str]]:
     subprocess.run(["node", str(BUILD_SCRIPT)], cwd=str(REPO_ROOT), check=True, capture_output=True)
-    source = WORKER_BUNDLE.read_text(encoding="utf-8")
-    marker = "\nconst data="
-    start = source.index(marker) + len(marker)
-    end = source.index(";\nexport ", start)
-    raw = json.loads(source[start:end])
-    asset_redirects = raw.get("redirects", {}) if isinstance(raw, dict) else {}
-    if isinstance(raw, dict) and "archive" in raw and "text" in raw:
-        archive_bytes = gzip.decompress(base64.b64decode(raw["archive"])) if raw["archive"] else b""
-        assets: dict[str, tuple[str, bytes]] = {
-            route: (entry[0], archive_bytes[entry[1] : entry[1] + entry[2]])
-            for route, entry in raw["text"].items()
-        }
-        binary_blobs = {
-            digest: base64.b64decode(payload)
-            for digest, payload in raw.get("blobs", {}).items()
-        }
-        for route, entry in raw.get("binary", {}).items():
-            assets[route] = (entry[0], binary_blobs[entry[1]])
-        return assets, asset_redirects
-    if isinstance(raw, dict) and "blobs" in raw and "routes" in raw:
-        blobs = {
-            digest: gzip.decompress(base64.b64decode(entry[0]))
-            for digest, entry in raw["blobs"].items()
-        }
-        return (
-            {
-                route: (entry[0], blobs[entry[1]])
-                for route, entry in raw["routes"].items()
-            },
-            asset_redirects,
-        )
-    return (
-        {
-            route: (mime, gzip.decompress(base64.b64decode(payload)))
-            for route, (mime, payload) in raw.items()
-        },
-        asset_redirects,
+    proc = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            (
+                "import { pathToFileURL } from 'node:url'; "
+                "const m = await import(pathToFileURL(process.argv[1]).href); "
+                "console.log(JSON.stringify({ routes: m.routes, assetRedirects: m.assetRedirects || {} }));"
+            ),
+            str(WORKER_BUNDLE),
+        ],
+        cwd=str(REPO_ROOT),
+        check=True,
+        capture_output=True,
+        text=True,
     )
+    payload = json.loads(proc.stdout)
+    routes: dict[str, str] = payload["routes"]
+    asset_redirects: dict[str, str] = payload["assetRedirects"]
+    assets = {
+        route: (mime, _route_to_public_path(route).read_bytes())
+        for route, mime in routes.items()
+    }
+    return assets, asset_redirects
 
 
 class _LocalWorkerServer:
@@ -301,6 +296,10 @@ class LiveParityTests(unittest.TestCase):
             "secrets.CLOUDFLARE_ACCOUNT_ID",
             "vars.CLOUDFLARE_WORKER_NAME",
             "wrangler",
+            "site/dist/public",
+            "run_worker_first: true",
+            'html_handling: "none"',
+            'binding: "ASSETS"',
             "node site/live_parity.mjs",
             "GITHUB_STEP_SUMMARY",
         ):

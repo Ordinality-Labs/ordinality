@@ -139,8 +139,16 @@ def run_suite() -> None:
                 assert page.evaluate("() => document.activeElement && document.activeElement.id") == "toggle-doctor-btn"
                 page.close()
 
-            # 2. Narrow desktop widths (961px, 1024px, 1113px) and wide desktop (1440px): zero header overlap & height budget.
-            for width, height in ((961, 768), (1024, 768), (1113, 768), (1440, 900)):
+            # 2. Narrow desktop widths (961px, 1024px, 1100px, 1113px) and wide desktop (1280px, 1440px):
+            # zero header overlap, height budget, unclipped default command input, and compact two-row header.
+            for width, height in (
+                (961, 768),
+                (1024, 768),
+                (1100, 800),
+                (1113, 768),
+                (1280, 800),
+                (1440, 900),
+            ):
                 page = browser.new_page(viewport={"width": width, "height": height})
                 for view in ALL_VIEWS:
                     page.goto(f"{base_url}#{view}", wait_until="load")
@@ -153,6 +161,24 @@ def run_suite() -> None:
                     assert abs(header_h_px - int(info["headerHeight"])) <= 2, (
                         f"desktop {width}x{height} #{view}: --shell-header-h ({info['shellHeaderH']}) != headerHeight ({info['headerHeight']})"
                     )
+                    if width >= 1024:
+                        assert int(info["headerHeight"]) < 96, (
+                            f"desktop {width}x{height} #{view}: expected compact two-row header < 96px, got {info['headerHeight']}px"
+                        )
+                        cmd_metrics = page.evaluate(
+                            """() => {
+                                const inp = document.getElementById('command-palette-input');
+                                return inp ? {
+                                    value: inp.value,
+                                    clientWidth: inp.clientWidth,
+                                    scrollWidth: inp.scrollWidth,
+                                } : null;
+                            }"""
+                        )
+                        assert cmd_metrics is not None, f"desktop {width}x{height} #{view}: missing #command-palette-input"
+                        assert cmd_metrics["clientWidth"] >= cmd_metrics["scrollWidth"], (
+                            f"desktop {width}x{height} #{view}: command input clipped ({cmd_metrics})"
+                        )
                     budget = page.evaluate(
                         """() => {
                             const shell = document.querySelector('.app-shell');
