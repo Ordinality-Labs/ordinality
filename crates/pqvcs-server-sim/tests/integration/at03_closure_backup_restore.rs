@@ -492,8 +492,8 @@ fn at03_restore_backup_batches_writes_syncs_dirs_once_and_rereads_once() {
         .expect("marker path");
     assert_eq!(
         store.storage().read_at_offset_zero.get(&raw_path).copied(),
-        Some(1),
-        "raw object must be read back exactly once"
+        None,
+        "newly created raw object must not be read back on fresh restore"
     );
     assert_eq!(
         store
@@ -501,8 +501,48 @@ fn at03_restore_backup_batches_writes_syncs_dirs_once_and_rereads_once() {
             .read_at_offset_zero
             .get(&marker_path)
             .copied(),
+        None,
+        "newly created marker object must not be read back on fresh restore"
+    );
+
+    // Partial restore reads back only AlreadyExists objects, skipping Created ones.
+    let mut partial_store = ClosureBackupStore::new(CountingSimFs::new(), paths());
+    let partial_bundle_id = install_fixture(&mut partial_store, &fixture);
+    let partial_raw_path = paths()
+        .object_path(&partial_bundle_id, &fixture.raw_item.original)
+        .expect("partial raw path");
+    let partial_marker_path = paths()
+        .object_path(&partial_bundle_id, &fixture.marker_item.original)
+        .expect("partial marker path");
+    partial_store
+        .storage_mut()
+        .create_exclusive(
+            &partial_raw_path,
+            &fixture.raw_item.encode().expect("raw encode"),
+        )
+        .expect("seed existing raw object");
+    partial_store.storage_mut().reset_counters();
+    let partial_outcome = partial_store
+        .restore_backup(&verification)
+        .expect("partial restore backup");
+    assert!(matches!(partial_outcome, RestoreOutcome::Restored(_)));
+    assert_eq!(
+        partial_store
+            .storage()
+            .read_at_offset_zero
+            .get(&partial_raw_path)
+            .copied(),
         Some(1),
-        "marker object must be read back exactly once"
+        "pre-existing raw object must be read back exactly once"
+    );
+    assert_eq!(
+        partial_store
+            .storage()
+            .read_at_offset_zero
+            .get(&partial_marker_path)
+            .copied(),
+        None,
+        "newly created marker object must not be read back during partial restore"
     );
 
     // Mismatched outcomes.len() fails closed before restore_head publication.
