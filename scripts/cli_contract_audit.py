@@ -74,7 +74,7 @@ _NON_COMMAND_ORD_SECOND_TOKENS = frozenset({
 _PROSE_ORD_STOP_RE = re.compile(
     r"\s+(?:or|and|to|for|with|from|into|below|above|in|on|at|as|if|when|while|before|after|"
     r"without|instead|then|that|which|completed|finished|succeeded|failed|"
-    r"output|command|commands|Resolve|to\s+clear)\b"
+    r"output|command|commands|Resolve|to\s+clear|does\s+not\s+support)\b"
     r"|\s+[\u2014(]|\s+--\s+|`|[.,;:?!)]+(?:\s|$)"
 )
 _DYNAMIC_SUBCMD_PARENTS = frozenset({
@@ -435,10 +435,11 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
                 for sub_line in clean_lit.splitlines():
                     for pm in re.finditer(r"(?<![A-Za-z0-9_.-])(?:\$\s*)?(ord\s+[a-z][a-z0-9-]*[^\n]*)", sub_line):
                         frag = pm.group(1)
+                        q = sub_line[pm.start() - 1] if pm.start() > 0 and sub_line[pm.start() - 1] in "'\"`" else ""
+                        frag = frag[: frag.index(q)] if q and q in frag else frag
                         stop = _PROSE_ORD_STOP_RE.search(frag)
-                        if stop:
-                            frag = frag[: stop.start()]
-                        if re.match(r"^`\s+does\s+not\s+support\b", sub_line[pm.start(1) + len(frag) :]):
+                        frag = frag[: stop.start()] if stop else frag
+                        if re.match(r"""^[`'"]?\s+does\s+not\s+support\b""", sub_line[pm.start(1) + len(frag) :]):
                             continue
                         frag = frag.strip()
                         if frag and "[" not in frag:

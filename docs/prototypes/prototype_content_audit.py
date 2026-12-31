@@ -96,7 +96,7 @@ _NON_COMMAND_ORD_SECOND_TOKENS = frozenset({
 _PROSE_ORD_STOP_RE = re.compile(
     r"\s+(?:or|and|to|for|with|from|into|below|above|in|on|at|as|if|when|while|before|after|"
     r"without|instead|then|that|which|completed|finished|succeeded|failed|"
-    r"output|command|commands|Resolve|to\s+clear)\b"
+    r"output|command|commands|Resolve|to\s+clear|does\s+not\s+support)\b"
     r"|\s+[\u2014(]|\s+--\s+|`|[.,;:?!)]+(?:\s|$)"
 )
 _DYNAMIC_SUBCMD_PARENTS = frozenset({
@@ -734,9 +734,7 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
                                     break
                                 parts.append("PLACEHOLDER")
                         candidate = "".join(parts)
-                    elif candidate.endswith(" ") and ends_with_flag and (
-                        before.endswith("indexOf(") or before.endswith("startsWith(")
-                    ):
+                    elif candidate.endswith(" ") and ends_with_flag and (before.endswith("indexOf(") or before.endswith("startsWith(")):
                         candidate = candidate + "PLACEHOLDER"
                     record(line_no, candidate)
                 elif re.search(r"(?:commands|try|executed|usage)\s*:\s*(?:\$\s*)?ord\s+|\s\|\s+ord\s+", raw_lit, flags=re.IGNORECASE):
@@ -751,12 +749,14 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
                     clean_lit = re.sub(r"<[^>]+>", " ", raw_lit) if ("<" in raw_lit and ">" in raw_lit) else raw_lit
                     for pm in re.finditer(r"(?<![A-Za-z0-9_.-])(?:\$\s*)?(ord\s+[a-z][a-z0-9-]*[^\n]*)", clean_lit):
                         frag = pm.group(1)
+                        q = clean_lit[pm.start() - 1] if pm.start() > 0 and clean_lit[pm.start() - 1] in "'\"`" else ""
+                        frag = frag[: frag.index(q)] if q and q in frag else frag
                         stop = _PROSE_ORD_STOP_RE.search(frag)
-                        if stop:
-                            frag = frag[: stop.start()]
-                        frag = frag.strip()
-                        if frag and "[" not in frag and "<" not in frag:
-                            record(line_no, frag)
+                        frag = frag[: stop.start()] if stop else frag
+                        if re.match(r"""^[`'"]?\s+does\s+not\s+support\b""", clean_lit[pm.start(1) + len(frag) :]):
+                            continue
+                        if frag.strip() and "[" not in frag and "<" not in frag:
+                            record(line_no, frag.strip())
 
     elif ext == ".md":
         in_fence = False

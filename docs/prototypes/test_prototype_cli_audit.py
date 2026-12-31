@@ -661,6 +661,48 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
             err_files = {e["file"] for e in report["errors"]}
             self.assertEqual(err_files, {"controls.js"}, report)
 
+    def test_prose_closing_quote_does_not_capture_trailing_does_not_support_flags(self) -> None:
+        from scripts.cli_contract_audit import audit_directory
+        from scripts.cli_contract_audit import extract_ord_commands_from_text as shared_extract
+
+        prose_js = (
+            "const msg1 = \"Error: 'ord split -p' does not support --json\";\n"
+            "const msg2 = 'Error: \"ord split -p\" does not support --json';\n"
+            "const msg3 = 'Error: `ord split -p` does not support --json';\n"
+            "const msg4 = 'Error: ord split -p does not support --json';\n"
+            "const msg5 = \"Run 'ord split -p' in interactive mode (not --json).\";\n"
+            "const msg6 = \"Use 'ord save -m \\\"fix bug\\\"' to record changes.\";\n"
+        )
+        for label, extractor in (
+            ("shared", shared_extract),
+            ("prototype_content", extract_ord_commands_from_text),
+        ):
+            with self.subTest(extractor=label):
+                cmds = [cmd for _, cmd in extractor(Path("hunk-patch-engine.js"), prose_js)]
+                self.assertFalse(any("--json" in c for c in cmds), cmds)
+                self.assertFalse(any("does not support" in c for c in cmds), cmds)
+                self.assertIn("ord split -p", cmds)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "hunk-patch-engine.js").write_text(prose_js, encoding="utf-8")
+            shared_report = audit_directory(tmp)
+            self.assertTrue(shared_report["passed"], shared_report)
+            content_report = audit_cli_commands(tmp)
+            self.assertTrue(content_report["passed"], content_report)
+
+            # Invalid flags inside the quoted command itself must still be caught.
+            (tmp / "bad-quoted.js").write_text(
+                "const bad1 = \"Run 'ord split -p --json' to test.\";\n"
+                "const bad2 = \"Run 'ord log --actor agent' to inspect.\";\n",
+                encoding="utf-8",
+            )
+            bad_report = audit_directory(tmp)
+            self.assertFalse(bad_report["passed"])
+            err_text = "\n".join(str(e.get("error", "")) for e in bad_report["errors"])
+            self.assertIn("does not support `--json`", err_text)
+            self.assertIn("unknown flag `--actor`", err_text)
+
 
 if __name__ == "__main__":
     unittest.main()
