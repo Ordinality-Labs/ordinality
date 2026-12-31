@@ -161,6 +161,55 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("narrow th:first-child percentage width" in e for e in errors), errors)
             self.assertTrue(any("stack .availability table rows with display: block" in e for e in errors), errors)
 
+    def test_rejects_workflow_heading_token_regression_and_mobile_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                ".workflow-intro h1 { font-size: var(--text-heading-xl);",
+                ".workflow-intro h1 { font-size: var(--text-heading-lg);",
+                1,
+            ).replace(
+                ".intro:not(.workflow-intro) h1, .hero h1",
+                ".intro h1, .hero h1",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any(".workflow-intro h1 must use var(--text-heading-xl)" in e for e in errors), errors)
+            self.assertTrue(any("scope .intro:not(.workflow-intro) h1" in e for e in errors), errors)
+
+    def test_rejects_unwrapped_or_unconstrained_mobile_system_picker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = (
+                text.replace(
+                    ".system-picker { margin-bottom: var(--space-3-5); flex-wrap: wrap }",
+                    ".system-picker { margin-bottom: var(--space-3-5) }",
+                    1,
+                )
+                .replace(
+                    "  .setup-tabs, .system-picker { display: flex; width: 100%; gap: var(--space-1) }",
+                    "  .setup-tabs { display: flex; width: 100%; gap: var(--space-1) }",
+                    1,
+                )
+                .replace(
+                    "  .setup-tabs button, .system-picker button { flex: 1 1 auto; padding: var(--space-2) var(--space-3); font-size: var(--text-md) }",
+                    "  .setup-tabs button { flex: 1 1 auto; padding: var(--space-2) var(--space-3); font-size: var(--text-md) }",
+                    1,
+                )
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any(".system-picker must set flex-wrap: wrap" in e for e in errors), errors)
+            self.assertTrue(any("constrain .system-picker with display: flex" in e for e in errors), errors)
+            self.assertTrue(any("constrain .system-picker button" in e for e in errors), errors)
+
     def test_rejects_missing_install_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)

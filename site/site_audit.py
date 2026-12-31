@@ -340,11 +340,13 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
     narrow_index: int | None = None
     narrow_nav_ok = False
     mobile_38rem_body: str | None = None
+    mobile_36rem_bodies: list[str] = []
 
     for i, (query, body) in enumerate(blocks):
         if "(max-width: 38rem)" in query:
             mobile_38rem_body = body
         elif "(max-width: 36rem)" in query:
+            mobile_36rem_bodies.append(body)
             nav_match = re.search(r"\bnav\s+ul\s*\{([^}]*)\}", body)
             if nav_match:
                 narrow_index = i
@@ -367,6 +369,33 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
         errors.append("site/site.css: missing @media (max-width: 36rem) nav ul rule")
     elif not narrow_nav_ok and not any("36rem" in e for e in errors):
         errors.append("site/site.css: @media (max-width: 36rem) nav ul rule incomplete")
+
+    workflow_h1_match = re.search(r"\.workflow-intro\s+h1\s*\{([^}]*)\}", cleaned)
+    if not workflow_h1_match:
+        errors.append("site/site.css: missing .workflow-intro h1 rule")
+    else:
+        wf_h1_decls = re.sub(r"\s+", " ", workflow_h1_match.group(1)).strip()
+        if not re.search(r"\bfont-size\s*:\s*var\(--text-heading-xl\)", wf_h1_decls):
+            errors.append(
+                "site/site.css: .workflow-intro h1 must use var(--text-heading-xl) to stay strictly larger than h2"
+            )
+
+    for body in mobile_36rem_bodies:
+        for rule_match in re.finditer(r"([^{}]+)\{([^{}]*)\}", body):
+            selectors = [re.sub(r"\s+", " ", s.strip()) for s in rule_match.group(1).split(",")]
+            if any(sel in (".intro h1", ".workflow-intro h1") for sel in selectors):
+                errors.append(
+                    "site/site.css: @media (max-width: 36rem) must scope .intro:not(.workflow-intro) h1 so it does not override .workflow-intro h1"
+                )
+
+    system_picker_wrap = False
+    for rule_match in re.finditer(r"([^{}]+)\{([^{}]*)\}", cleaned):
+        selectors = [re.sub(r"\s+", " ", s.strip()) for s in rule_match.group(1).split(",")]
+        if ".system-picker" in selectors and re.search(r"\bflex-wrap\s*:\s*wrap\b", rule_match.group(2)):
+            system_picker_wrap = True
+            break
+    if not system_picker_wrap:
+        errors.append("site/site.css: .system-picker must set flex-wrap: wrap to prevent mobile overflow")
 
     try_head_match = re.search(r"\.try-output-head\s*\{([^}]*)\}", cleaned)
     if not try_head_match:
@@ -404,6 +433,29 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
         if not re.search(r"\.availability\b[^{]*\{[^}]*\bdisplay\s*:\s*block\b", mobile_38rem_body):
             errors.append(
                 "site/site.css: @media (max-width: 38rem) must stack .availability table rows with display: block"
+            )
+        picker_38rem_ok = False
+        picker_btn_38rem_ok = False
+        for rule_match in re.finditer(r"([^{}]+)\{([^{}]*)\}", mobile_38rem_body):
+            selectors = [re.sub(r"\s+", " ", s.strip()) for s in rule_match.group(1).split(",")]
+            decls = re.sub(r"\s+", " ", rule_match.group(2)).strip()
+            if ".system-picker" in selectors and (
+                re.search(r"\bdisplay\s*:\s*flex\b", decls) and re.search(r"\bwidth\s*:\s*100%", decls)
+            ):
+                picker_38rem_ok = True
+            if ".system-picker button" in selectors and (
+                re.search(r"\bflex\s*:\s*1\s+1\s+auto\b", decls)
+                and re.search(r"\bpadding\s*:\s*var\(--space-2\)\s+var\(--space-3\)", decls)
+                and re.search(r"\bfont-size\s*:\s*var\(--text-md\)", decls)
+            ):
+                picker_btn_38rem_ok = True
+        if not picker_38rem_ok:
+            errors.append(
+                "site/site.css: @media (max-width: 38rem) must constrain .system-picker with display: flex and width: 100%"
+            )
+        if not picker_btn_38rem_ok:
+            errors.append(
+                "site/site.css: @media (max-width: 38rem) must constrain .system-picker button with flex: 1 1 auto, compact padding, and var(--text-md)"
             )
 
     wb_css_paths = [
