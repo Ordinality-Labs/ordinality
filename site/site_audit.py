@@ -1625,8 +1625,8 @@ function resolveFingerprinted(unhashedPath) {
 
 const routeKeys = Object.keys(routes);
 const fingerprintedRouteKeys = routeKeys.filter(r => FINGERPRINTED_RE.test(r));
-if (routeKeys.length !== 41 || fingerprintedRouteKeys.length !== 28) {
-  errors.push(`routes manifest: expected 41 total routes (28 fingerprinted static), got ${routeKeys.length} total (${fingerprintedRouteKeys.length} fingerprinted)`);
+if (routeKeys.length !== 43 || fingerprintedRouteKeys.length !== 30) {
+  errors.push(`routes manifest: expected 43 total routes (30 fingerprinted static), got ${routeKeys.length} total (${fingerprintedRouteKeys.length} fingerprinted)`);
 }
 
 const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
