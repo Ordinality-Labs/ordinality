@@ -391,7 +391,7 @@ impl<'a> Reader<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Profile, ProfileSet, Reader, WireErrorKind};
     use pqvcs_wire_test_support::wire as e;
 
     #[test]

@@ -113,7 +113,7 @@ pub fn eprint_error_stream(ctx: &crate::run_context::RunContext, command: &str, 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{error, success_stream, CliError, Json};
 
     #[test]
     fn success_envelope_is_minified_and_newline_terminated() {

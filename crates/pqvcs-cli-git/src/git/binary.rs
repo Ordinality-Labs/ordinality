@@ -39,7 +39,7 @@ pub const HOOKS_OVERRIDE: &str = r"core.hooksPath=\\.\NUL";
 /// Variables that can redirect Git's repository, object or configuration
 /// lookup, plus the agent secret that no Git child needs.
 #[doc(hidden)]
-pub const REMOVED_ENVIRONMENT: &[&str] = &[
+pub(crate) const REMOVED_ENVIRONMENT: &[&str] = &[
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -63,7 +63,7 @@ pub const REMOVED_ENVIRONMENT: &[&str] = &[
 /// applying [`HOOKS_OVERRIDE`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[doc(hidden)]
-pub enum GitHooksPath {
+pub(crate) enum GitHooksPath {
     /// `core.hooksPath` is not configured; Git uses `.git/hooks`.
     Unset,
     /// `core.hooksPath` is explicitly set to an empty value.

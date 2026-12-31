@@ -1073,7 +1073,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{fs, validate_output_target, write_atomic, ChangeId, PathBuf};
 
     fn unique_temp_dir(label: &str) -> PathBuf {
         let dir = crate::test_tmp::temp_root().join(format!(

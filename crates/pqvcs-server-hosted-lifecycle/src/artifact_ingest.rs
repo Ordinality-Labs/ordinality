@@ -25,11 +25,11 @@ pub const PURPOSE_ARTIFACT: u64 = 32;
 /// Domain-separated artifact-ingest proof-of-possession context.
 pub const POP_CONTEXT: &[u8] = b"ord/artifact-pop/1\0";
 /// Detached-authorization input prefix used by the M4 authorization codecs.
-pub const AUTH_INPUT_PREFIX: &[u8] = b"ord/auth/1\0";
+pub(crate) const AUTH_INPUT_PREFIX: &[u8] = b"ord/auth/1\0";
 /// ArtifactAccepted event type.
-pub const ARTIFACT_ACCEPTED_EVENT: u64 = 3;
+pub(crate) const ARTIFACT_ACCEPTED_EVENT: u64 = 3;
 /// Maximum bytes for one bounded artifact claim.
-pub const MAX_ARTIFACT_CLAIM_BYTES: usize = 512;
+pub(crate) const MAX_ARTIFACT_CLAIM_BYTES: usize = 512;
 
 fn err(kind: IngestErrorKind, offset: usize, field: &'static str) -> IngestError {
     IngestError {
