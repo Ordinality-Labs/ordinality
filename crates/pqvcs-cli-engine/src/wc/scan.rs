@@ -253,6 +253,23 @@ pub fn scan_revision_with_store_scoped(
     )
 }
 
+/// [`scan_revision_with_store_scoped`] reusing an already-decoded persisted
+/// [`View`](pqvcs_kernel::history::View) while still validating `.ord/wc-rev`.
+pub fn scan_revision_with_store_scoped_from_view(
+    repo: &Repo,
+    idx: &OpIndex,
+    view_id: &ObjectId,
+    view: &pqvcs_kernel::history::View,
+    include: &[Vec<u8>],
+    path_scope: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+) -> Result<RevisionScan, CliError> {
+    let rules = git_wc_rules_read_only(repo)?;
+    pqvcs_cli_wc::wc::scan::scan_revision_with_store_scoped_from_view(
+        repo, idx, view_id, view, include, path_scope, scan_store, rules,
+    )
+}
+
 /// [`scan_revision`] over a caller-supplied object store with an optional
 /// explicit revision timestamp. Objects written while scanning remain the
 /// caller's responsibility; no batch is finished here.
