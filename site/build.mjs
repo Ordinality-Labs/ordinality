@@ -581,7 +581,6 @@ function packageWorkbenchIndex(rawHtml, coreCssUrl, coreJsUrl) {
         '<main id="main-content" tabindex="-1">',
         `<main id="main-content" tabindex="-1">\n      ${subbarHtml}`
       )
-      .replace(/href="index\.html(#[^"]*)?"/g, (_, hash = '') => `href="/workbench/${hash}"`)
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
       .replaceAll('href="TryIt.html"', 'href="/try/"')
       .replace(
@@ -602,6 +601,9 @@ function packageWorkbenchIndex(rawHtml, coreCssUrl, coreJsUrl) {
 
   if (!coreCssInserted || !coreJsInserted) {
     throw new Error('Failed to rewrite workbench core stylesheet or script tags in docs/prototypes/index.html');
+  }
+  if (/href=["']index\.html(?:#[^"']*)?["']/.test(bundledHtml)) {
+    throw new Error('docs/prototypes/index.html contains non-canonical index.html workbench link(s); use hash routes instead.');
   }
   return bundledHtml;
 }
