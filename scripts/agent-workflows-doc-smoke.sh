@@ -53,6 +53,10 @@ git init -q -b main
 git config user.name "Ordinality Smoke"
 git config user.email "smoke@example.com"
 
+if [[ -n "${CI:-}" && -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns && "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" != "0" ]] && command -v sudo >/dev/null 2>&1; then
+    sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
+fi
+
 echo "==> 1. Initialize colocated repository"
 "$ORD" init
 

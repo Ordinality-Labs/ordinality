@@ -107,6 +107,10 @@ chmod 700 "$ORD_KEY_DIR"
 echo "==> Using ord binary: $ORD"
 echo "==> Disposable workspace: $TMP_ROOT"
 
+if [[ -n "${CI:-}" && -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns && "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" != "0" ]] && command -v sudo >/dev/null 2>&1; then
+    sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
+fi
+
 echo ""
 echo "==> 1. Initialize temporary Git-colocated Ordinality repository"
 cp -R "$STARTER_DIR/." "$TMP_ROOT/repo/"

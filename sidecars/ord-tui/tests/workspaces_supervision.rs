@@ -126,6 +126,23 @@ fn workspaces_tab_loads_status_streams_watch_events_and_renders_cleanly() {
     assert!(app.watch_filter_selected);
 
     // Start a real short-lived background agent run in worker-a and restart live watch.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("CI").is_some()
+        && fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+            .ok()
+            .is_some_and(|v| v.trim() != "0")
+    {
+        let _ = Command::new("sudo")
+            .args([
+                "-n",
+                "sysctl",
+                "-w",
+                "kernel.apparmor_restrict_unprivileged_userns=0",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
     let stop_file = base.join("stop-agent");
     let ready_file = base.join("ready-agent");
     let script = format!(
