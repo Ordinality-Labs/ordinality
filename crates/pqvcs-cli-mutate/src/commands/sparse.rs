@@ -5,10 +5,11 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
 
-use clap::{Args, Subcommand};
 use pqvcs_cli_git::git::binary::Git;
 use pqvcs_cli_git::git::colocate::is_colocated;
-use pqvcs_cli_git::git::config::{read_uncached, GitConfig};
+use pqvcs_cli_git::git::config::{
+    find_and_read, find_and_read_read_only, read as read_git_config, FoundGitConfig, GitConfig,
+};
 use pqvcs_cli_git::git::index::sparse_paths;
 use pqvcs_cli_git::git::promisor::{
     collect_promisor_entries_in_tree, fetch_promisor_oids, hydrate_promisor_entries, PromisorEntry,
@@ -31,7 +32,7 @@ use crate::CliError;
 pub(crate) const SPARSE_JSON_SCHEMA: &str = "pqvcs/sparse/v1";
 
 /// Subcommands of `ord sparse`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum SparseCommand {
     /// Initialize Git sparse-checkout in a colocated repository.
     Init(SparseInitArgs),
@@ -46,41 +47,36 @@ pub enum SparseCommand {
 }
 
 /// Arguments of `ord sparse init`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct SparseInitArgs {
     /// Enable cone mode (directory-based matching; Git default).
-    #[arg(long, conflicts_with = "no_cone")]
     pub cone: bool,
     /// Disable cone mode and use gitignore-style path patterns.
-    #[arg(long = "no-cone", conflicts_with = "cone")]
     pub no_cone: bool,
 }
 
 /// Arguments of `ord sparse set`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct SparseSetArgs {
     /// Use non-cone (gitignore-style) pattern matching.
-    #[arg(long = "no-cone")]
     pub no_cone: bool,
     /// Directories (in cone mode) or path patterns (in `--no-cone` mode) to include.
-    #[arg(required = true, value_name = "PATH")]
     pub paths: Vec<String>,
 }
 
 /// Arguments of `ord sparse add`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct SparseAddArgs {
     /// Directories (in cone mode) or path patterns (in `--no-cone` mode) to add.
-    #[arg(required = true, value_name = "PATH")]
     pub paths: Vec<String>,
 }
 
 /// Arguments of `ord sparse list`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct SparseListArgs {}
 
 /// Arguments of `ord sparse disable`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct SparseDisableArgs {}
 
 fn validate_sparse_paths(paths: &[String]) -> Result<(), CliError> {
@@ -98,7 +94,7 @@ fn validate_sparse_paths(paths: &[String]) -> Result<(), CliError> {
 fn open_colocated_git(
     ctx: &RunContext,
     lock_mode: LockMode,
-) -> Result<(crate::repo::Repo, Git), CliError> {
+) -> Result<(crate::repo::Repo, Git, GitConfig), CliError> {
     let repo = ctx.open_repo(lock_mode)?;
     if !is_colocated(&repo) {
         return Err(CliError::NotColocated);
@@ -106,12 +102,21 @@ fn open_colocated_git(
     if matches!(lock_mode, LockMode::Write) {
         refuse_git_in_progress(&repo, false)?;
     }
-    let git = Git::find(repo.root()).map_err(|reason| CliError::Git {
-        command: "sparse-checkout".to_owned(),
-        status: None,
-        stderr: reason.0.to_owned(),
-    })?;
-    Ok((repo, git))
+    let found = match lock_mode {
+        LockMode::Read => find_and_read_read_only(&repo)?,
+        LockMode::Write => find_and_read(&repo)?,
+    };
+    let (git, cfg) = match found {
+        FoundGitConfig::Ready(git, cfg) => (git, *cfg),
+        FoundGitConfig::Unavailable(reason) => {
+            return Err(CliError::Git {
+                command: "sparse-checkout".to_owned(),
+                status: None,
+                stderr: reason.0.to_owned(),
+            });
+        }
+    };
+    Ok((repo, git, cfg))
 }
 
 /// Ensures Git's `extensions.worktreeConfig` is enabled when operating in a
@@ -162,8 +167,11 @@ fn ensure_worktree_config_isolation(repo: &crate::repo::Repo, git: &Git) -> Resu
     Ok(())
 }
 
-fn read_sparse_state(git: &Git) -> Result<(bool, Vec<String>, Vec<String>), CliError> {
-    let cfg = read_uncached(git)?;
+fn read_sparse_state(
+    git: &Git,
+    cfg: &GitConfig,
+    precomputed_skipped: Option<&[Vec<u8>]>,
+) -> Result<(bool, Vec<String>, Vec<String>), CliError> {
     let patterns = if cfg.sparse_checkout {
         let out = git.run(&[OsStr::new("sparse-checkout"), OsStr::new("list")], b"")?;
         String::from_utf8_lossy(&out)
@@ -174,10 +182,16 @@ fn read_sparse_state(git: &Git) -> Result<(bool, Vec<String>, Vec<String>), CliE
     } else {
         Vec::new()
     };
-    let skipped = sparse_paths(git, &cfg)?
-        .into_iter()
-        .map(|p| String::from_utf8_lossy(&p).into_owned())
-        .collect();
+    let skipped = match precomputed_skipped {
+        Some(paths) => paths
+            .iter()
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect(),
+        None => sparse_paths(git, cfg)?
+            .into_iter()
+            .map(|p| String::from_utf8_lossy(&p).into_owned())
+            .collect(),
+    };
     Ok((cfg.sparse_checkout, patterns, skipped))
 }
 
@@ -353,8 +367,9 @@ fn hydrate_in_cone_promisor_entries(
     if entries.is_empty() {
         return Ok(());
     }
-    let _replacements =
-        hydrate_promisor_entries(repo, repo.store(), git, cfg, Some(tree_id), &entries)?;
+    let _replacements = repo.with_store_batch(|batch| {
+        hydrate_promisor_entries(repo, batch, git, cfg, Some(tree_id), &entries)
+    })?;
 
     let mut wc_state = WcState::load(repo)?;
     let mut updated = false;
@@ -400,7 +415,7 @@ fn sparse_with_prefix(
     let _git_guard = ctx.scope_git_executable();
     match cmd {
         SparseCommand::Init(args) => {
-            let (repo, git) = open_colocated_git(ctx, LockMode::Write)?;
+            let (repo, git, _cfg) = open_colocated_git(ctx, LockMode::Write)?;
             ensure_worktree_config_isolation(&repo, &git)?;
             let mut git_args: Vec<&OsStr> = vec![OsStr::new("sparse-checkout"), OsStr::new("init")];
             if args.no_cone {
@@ -409,15 +424,15 @@ fn sparse_with_prefix(
                 git_args.push(OsStr::new("--cone"));
             }
             let _ = git.run(&git_args, b"")?;
-            let (enabled, patterns, skipped) = read_sparse_state(&git)?;
+            let updated_cfg = read_git_config(&git, &repo)?;
+            let (enabled, patterns, skipped) = read_sparse_state(&git, &updated_cfg, None)?;
             let command = format!("{command_prefix} init");
             emit_sparse_output(ctx, &command, "init", enabled, &patterns, &skipped)
         }
         SparseCommand::Set(args) => {
             validate_sparse_paths(&args.paths)?;
-            let (repo, git) = open_colocated_git(ctx, LockMode::Write)?;
+            let (repo, git, cfg) = open_colocated_git(ctx, LockMode::Write)?;
             ensure_worktree_config_isolation(&repo, &git)?;
-            let cfg = read_uncached(&git)?;
             let tree_id = prefetch_promisor_for_sparse(
                 &repo,
                 &git,
@@ -446,7 +461,7 @@ fn sparse_with_prefix(
                 git_args.push(OsStr::new(p.as_str()));
             }
             run_git_sparse(&git, &cfg, &git_args)?;
-            let updated_cfg = read_uncached(&git)?;
+            let updated_cfg = read_git_config(&git, &repo)?;
             let skipped_bytes = sparse_paths(&git, &updated_cfg)?;
             hydrate_in_cone_promisor_entries(
                 &repo,
@@ -462,15 +477,15 @@ fn sparse_with_prefix(
                     }
                 },
             )?;
-            let (enabled, patterns, skipped) = read_sparse_state(&git)?;
+            let (enabled, patterns, skipped) =
+                read_sparse_state(&git, &updated_cfg, Some(&skipped_bytes))?;
             let command = format!("{command_prefix} set");
             emit_sparse_output(ctx, &command, "set", enabled, &patterns, &skipped)
         }
         SparseCommand::Add(args) => {
             validate_sparse_paths(&args.paths)?;
-            let (repo, git) = open_colocated_git(ctx, LockMode::Write)?;
+            let (repo, git, cfg) = open_colocated_git(ctx, LockMode::Write)?;
             ensure_worktree_config_isolation(&repo, &git)?;
-            let cfg = read_uncached(&git)?;
             let tree_id = prefetch_promisor_for_sparse(
                 &repo,
                 &git,
@@ -487,7 +502,7 @@ fn sparse_with_prefix(
                 git_args.push(OsStr::new(p.as_str()));
             }
             run_git_sparse(&git, &cfg, &git_args)?;
-            let updated_cfg = read_uncached(&git)?;
+            let updated_cfg = read_git_config(&git, &repo)?;
             let skipped_bytes = sparse_paths(&git, &updated_cfg)?;
             hydrate_in_cone_promisor_entries(
                 &repo,
@@ -497,27 +512,27 @@ fn sparse_with_prefix(
                 &skipped_bytes,
                 |_| true,
             )?;
-            let (enabled, patterns, skipped) = read_sparse_state(&git)?;
+            let (enabled, patterns, skipped) =
+                read_sparse_state(&git, &updated_cfg, Some(&skipped_bytes))?;
             let command = format!("{command_prefix} add");
             emit_sparse_output(ctx, &command, "add", enabled, &patterns, &skipped)
         }
         SparseCommand::List(_) => {
-            let (_repo, git) = open_colocated_git(ctx, LockMode::Read)?;
-            let (enabled, patterns, skipped) = read_sparse_state(&git)?;
+            let (_repo, git, cfg) = open_colocated_git(ctx, LockMode::Read)?;
+            let (enabled, patterns, skipped) = read_sparse_state(&git, &cfg, None)?;
             let command = format!("{command_prefix} list");
             emit_sparse_output(ctx, &command, "list", enabled, &patterns, &skipped)
         }
         SparseCommand::Disable(_) => {
-            let (repo, git) = open_colocated_git(ctx, LockMode::Write)?;
+            let (repo, git, cfg) = open_colocated_git(ctx, LockMode::Write)?;
             ensure_worktree_config_isolation(&repo, &git)?;
-            let cfg = read_uncached(&git)?;
             let tree_id = prefetch_promisor_for_sparse(&repo, &git, &cfg, |_| true, |_| true)?;
             run_git_sparse(
                 &git,
                 &cfg,
                 &[OsStr::new("sparse-checkout"), OsStr::new("disable")],
             )?;
-            let updated_cfg = read_uncached(&git)?;
+            let updated_cfg = read_git_config(&git, &repo)?;
             let skipped_bytes = sparse_paths(&git, &updated_cfg)?;
             hydrate_in_cone_promisor_entries(
                 &repo,
@@ -527,7 +542,8 @@ fn sparse_with_prefix(
                 &skipped_bytes,
                 |_| true,
             )?;
-            let (enabled, patterns, skipped) = read_sparse_state(&git)?;
+            let (enabled, patterns, skipped) =
+                read_sparse_state(&git, &updated_cfg, Some(&skipped_bytes))?;
             let command = format!("{command_prefix} disable");
             emit_sparse_output(ctx, &command, "disable", enabled, &patterns, &skipped)
         }
@@ -536,3 +552,245 @@ fn sparse_with_prefix(
 
 #[cfg(test)]
 mod tests;
+
+impl clap::Subcommand for SparseCommand {
+    fn augment_subcommands(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.subcommand(<SparseInitArgs as clap::Args>::augment_args(
+            clap::Command::new("init")
+                .about("Initialize Git sparse-checkout in a colocated repository"),
+        ));
+        cmd = cmd.subcommand(<SparseSetArgs as clap::Args>::augment_args(
+            clap::Command::new("set")
+                .about("Replace the active sparse-checkout patterns or cone directories"),
+        ));
+        cmd = cmd.subcommand(<SparseAddArgs as clap::Args>::augment_args(
+            clap::Command::new("add")
+                .about("Add patterns or cone directories to the active sparse-checkout list"),
+        ));
+        cmd = cmd.subcommand(<SparseListArgs as clap::Args>::augment_args(
+            clap::Command::new("list")
+                .about("List active sparse-checkout patterns and skip-worktree index entries"),
+        ));
+        cmd = cmd.subcommand(<SparseDisableArgs as clap::Args>::augment_args(
+            clap::Command::new("disable")
+                .about("Disable sparse-checkout and materialize the full working tree"),
+        ));
+        cmd
+    }
+
+    fn augment_subcommands_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_subcommands(cmd)
+    }
+
+    fn has_subcommand(name: &str) -> bool {
+        matches!(name, "init" | "set" | "add" | "list" | "disable")
+    }
+}
+
+impl clap::FromArgMatches for SparseCommand {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        let Some((name, mut sub_matches)) = matches.remove_subcommand() else {
+            return Err(pqvcs_cli_runtime::cli_args::missing_subcommand());
+        };
+        let _ = &mut sub_matches;
+        match name.as_str() {
+            "init" => Ok(Self::Init(
+                <SparseInitArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
+            "set" => Ok(Self::Set(
+                <SparseSetArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
+            "add" => Ok(Self::Add(
+                <SparseAddArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
+            "list" => Ok(Self::List(
+                <SparseListArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
+            "disable" => Ok(Self::Disable(
+                <SparseDisableArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            _ => Err(pqvcs_cli_runtime::cli_args::unknown_subcommand(&name)),
+        }
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for SparseInitArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("cone")
+                .long("cone")
+                .conflicts_with("no_cone")
+                .help("Enable cone mode (directory-based matching; Git default)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("no_cone")
+                .long("no-cone")
+                .conflicts_with("cone")
+                .help("Disable cone mode and use gitignore-style path patterns"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for SparseInitArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            cone: pqvcs_cli_runtime::cli_args::take_flag(matches, "cone"),
+            no_cone: pqvcs_cli_runtime::cli_args::take_flag(matches, "no_cone"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for SparseSetArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("no_cone")
+                .long("no-cone")
+                .help("Use non-cone (gitignore-style) pattern matching"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::strings("paths")
+                .required(true)
+                .num_args(1..)
+                .value_name("PATH")
+                .help(
+                    "Directories (in cone mode) or path patterns (in `--no-cone` mode) to include",
+                ),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for SparseSetArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            no_cone: pqvcs_cli_runtime::cli_args::take_flag(matches, "no_cone"),
+            paths: pqvcs_cli_runtime::cli_args::take_vec(matches, "paths")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for SparseAddArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::strings("paths")
+                .required(true)
+                .num_args(1..)
+                .value_name("PATH")
+                .help("Directories (in cone mode) or path patterns (in `--no-cone` mode) to add"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for SparseAddArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            paths: pqvcs_cli_runtime::cli_args::take_vec(matches, "paths")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for SparseListArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for SparseListArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(_matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {})
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for SparseDisableArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for SparseDisableArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(_matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {})
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}

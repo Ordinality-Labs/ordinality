@@ -122,14 +122,26 @@ jobs:
         with:
           lockfile: ${{ matrix.lockfile }}
 
-      - name: Cache Cargo target for rust-analyzer SCIP
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Cargo target cache for rust-analyzer SCIP
+        id: scip_rust_target_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ matrix.target_dir }}
-          key: scip-cargo-target-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles(matrix.lockfile) }}
+          key: scip-cargo-target-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles(matrix.lockfile) }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}
           restore-keys: |
             scip-cargo-target-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
             scip-cargo-target-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore source mtimes from target cache
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target "${{ matrix.target_dir }}" --repo .
+
+      - name: Prepare target cache pruning
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          steps.scip_rust_target_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --prepare --target "${{ matrix.target_dir }}" --marker "${RUNNER_TEMP}/scip-target-cache-marker-${{ matrix.target }}.json"
 
       - name: Install rust-analyzer component for SCIP generation
         shell: bash
@@ -166,6 +178,24 @@ jobs:
               ;;
           esac
 
+      - name: Prune stale target artifacts
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          steps.scip_rust_target_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --target "${{ matrix.target_dir }}" --marker "${RUNNER_TEMP}/scip-target-cache-marker-${{ matrix.target }}.json" --repo .
+
+      - name: Save Cargo target cache for rust-analyzer SCIP
+        id: save_target_cache
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          steps.scip_rust_target_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ matrix.target_dir }}
+          key: ${{ steps.scip_rust_target_cache.outputs.cache-primary-key }}
+
       - name: Upload Rust SCIP artifact (${{ matrix.target }})
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -195,20 +225,19 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Cache scip-python CLI
-        id: scip_python_cli_cache
+      - name: Cache pinned workflow npm CLIs
+        id: npm_tools_cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/scip-python-cli
-          key: scip-python-cli-${{ runner.os }}-${{ runner.arch }}-node22-0.6.8
+          path: .github/npm-tools/node_modules
+          key: spannercg-cli-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('.github/npm-tools/package-lock.json') }}
 
-      - name: Install scip-python CLI
-        if: steps.scip_python_cli_cache.outputs.cache-hit != 'true'
+      - name: Install pinned workflow npm CLIs
+        if: steps.npm_tools_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p ~/.cache/scip-python-cli
-          npm install --prefix ~/.cache/scip-python-cli --no-save --no-audit --no-fund @sourcegraph/scip-python@0.6.8
+          npm --prefix .github/npm-tools ci --ignore-scripts
 
       - name: Generate Python SCIP index (scripts/)
         shell: bash
@@ -217,7 +246,7 @@ jobs:
           scip_dir="${RUNNER_TEMP}/scip-indexes"
           mkdir -p "$scip_dir"
 
-          ~/.cache/scip-python-cli/node_modules/.bin/scip-python index \
+          .github/npm-tools/node_modules/.bin/scip-python index \
             --project-name ordinality-scripts \
             --target-only scripts \
             --output "${scip_dir}/python-scripts.scip"
@@ -253,20 +282,19 @@ jobs:
           cache: 'npm'
           cache-dependency-path: editors/vscode/package-lock.json
 
-      - name: Cache scip-typescript CLI
-        id: scip_typescript_cli_cache
+      - name: Cache pinned workflow npm CLIs
+        id: npm_tools_cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/scip-typescript-cli
-          key: scip-typescript-cli-${{ runner.os }}-${{ runner.arch }}-node22-0.6.2
+          path: .github/npm-tools/node_modules
+          key: spannercg-cli-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('.github/npm-tools/package-lock.json') }}
 
-      - name: Install scip-typescript CLI
-        if: steps.scip_typescript_cli_cache.outputs.cache-hit != 'true'
+      - name: Install pinned workflow npm CLIs
+        if: steps.npm_tools_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p ~/.cache/scip-typescript-cli
-          npm install --prefix ~/.cache/scip-typescript-cli --no-save --no-audit --no-fund @sourcegraph/scip-typescript@0.6.2
+          npm --prefix .github/npm-tools ci --ignore-scripts
 
       - name: Generate TypeScript SCIP index (editors/vscode/)
         shell: bash
@@ -276,7 +304,7 @@ jobs:
           mkdir -p "$scip_dir"
 
           npm --prefix editors/vscode ci --ignore-scripts
-          ~/.cache/scip-typescript-cli/node_modules/.bin/scip-typescript index \
+          .github/npm-tools/node_modules/.bin/scip-typescript index \
             --cwd editors/vscode \
             --no-progress-bar \
             --output "${scip_dir}/ts-vscode.scip"
@@ -306,31 +334,30 @@ jobs:
         with:
           fetch-depth: 5
 
-      - name: Authenticate to Google Cloud via keyless WIF
-        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
-        with:
-          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT }}
-
       - name: Set up Node.js for SpannerCG CLI
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
 
-      - name: Cache SpannerCG CLI
-        id: spannercg_cli_cache
+      - name: Cache pinned workflow npm CLIs
+        id: npm_tools_cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/spannercg-cli
-          key: spannercg-cli-${{ runner.os }}-${{ runner.arch }}-node22-0.1.19
+          path: .github/npm-tools/node_modules
+          key: spannercg-cli-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('.github/npm-tools/package-lock.json') }}
 
-      - name: Install SpannerCG CLI
-        if: steps.spannercg_cli_cache.outputs.cache-hit != 'true'
+      - name: Install pinned workflow npm CLIs
+        if: steps.npm_tools_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p ~/.cache/spannercg-cli
-          npm install --prefix ~/.cache/spannercg-cli --no-save --no-audit --no-fund @google-cloud/spannercg@0.1.19
+          npm --prefix .github/npm-tools ci --ignore-scripts
+
+      - name: Authenticate to Google Cloud via keyless WIF
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT }}
 
       - name: Download SCIP index artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -371,7 +398,7 @@ jobs:
           done
           ls -lh "$scip_dir"/*.scip
 
-          spannercg_bin="${HOME}/.cache/spannercg-cli/node_modules/.bin/spannercg"
+          spannercg_bin=".github/npm-tools/node_modules/.bin/spannercg"
           subcommand="sync"
           if [[ "$EVENT_NAME" == "schedule" ]]; then
             subcommand="index"
@@ -439,3 +466,27 @@ jobs:
                   )
               )
           PY
+
+  prune_caches:
+    name: prune caches
+    needs: [gate, index_rust, index_python, index_typescript, publish]
+    if: always() && !cancelled() && github.repository == 'Ordinality-Labs/ordinality' && needs.gate.outputs.enabled == 'true' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: prune-target-caches-${{ github.ref }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Prune superseded caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 0

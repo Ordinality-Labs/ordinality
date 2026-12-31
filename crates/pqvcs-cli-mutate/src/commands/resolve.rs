@@ -2,12 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+#[cfg(test)]
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use clap::{ArgGroup, Args};
-use pqvcs_cli_core::helpers::{classify_metadata_at, os_bytes, FsEntryKind};
+use clap::ArgGroup;
+use pqvcs_cli_core::helpers::{classify_metadata, classify_metadata_at, os_bytes, FsEntryKind};
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -55,6 +56,8 @@ pub enum ConflictSideArg {
     AddIndex(usize),
     /// Explicit 0-based index into base sides (`base-1`, ...).
     BaseIndex(usize),
+    /// Keep both sides in order (current/ours followed by other/theirs; hunk mode only).
+    Both,
 }
 
 impl FromStr for ConflictSideArg {
@@ -66,6 +69,7 @@ impl FromStr for ConflictSideArg {
             "current" | "ours" => Ok(Self::Current),
             "after" | "base" => Ok(Self::After),
             "before" | "theirs" => Ok(Self::Before),
+            "both" | "keep-both" => Ok(Self::Both),
             _ => {
                 if let Some(rest) = lower
                     .strip_prefix("side-")
@@ -88,7 +92,7 @@ impl FromStr for ConflictSideArg {
                     return Ok(Self::AddIndex(idx));
                 }
                 Err(format!(
-                    "invalid conflict side '{s}': expected current/ours, after/base, before/theirs, side-<N>, or base-<N>"
+                    "invalid conflict side '{s}': expected current/ours, after/base, before/theirs, both, side-<N>, or base-<N>"
                 ))
             }
         }
@@ -104,6 +108,7 @@ impl ConflictSideArg {
             Self::Before => oth.to_owned(),
             Self::AddIndex(idx) => format!("side {}", idx.saturating_add(1)),
             Self::BaseIndex(idx) => format!("base {}", idx.saturating_add(1)),
+            Self::Both => "both".to_owned(),
         }
     }
 }
@@ -116,82 +121,51 @@ const PREVIEW_CONTEXT_LINES: usize = 3;
 pub(crate) const RESOLVE_JSON_SCHEMA: &str = "pqvcs/resolve/v1";
 
 /// Arguments of `ord resolve`.
-#[derive(Debug, Args)]
-#[command(group(
-    ArgGroup::new("mode")
-        .required(false)
-        .args(["list", "show", "extract", "take", "mark_resolved", "tool", "cache_list", "cache_clear"])
-))]
+#[derive(Debug)]
 pub struct ResolveArgs {
     /// Target revision to inspect or resolve (defaults to the working copy `@`).
-    #[arg(short = 'r', long, value_name = "REV")]
     pub revision: Option<String>,
 
     /// List all conflicted paths with their conflict kind, hunk counts, and sides.
-    #[arg(long, conflicts_with_all = ["show", "extract", "side", "take", "mark_resolved", "tool", "all", "paths", "cache_list", "cache_clear"])]
     pub list: bool,
 
     /// Show bounded inline diff3 conflict hunks (or non-text summaries) for conflicted paths.
-    #[arg(long, conflicts_with_all = ["list", "extract", "side", "take", "mark_resolved", "tool", "cache_list", "cache_clear"])]
     pub show: bool,
 
     /// Write one side of a conflicted path to this destination without changing repository state.
-    #[arg(
-        long,
-        value_name = "DEST",
-        requires = "side",
-        conflicts_with_all = ["list", "show", "take", "mark_resolved", "tool", "all", "cache_list", "cache_clear"]
-    )]
     pub extract: Option<PathBuf>,
 
     /// Which conflict side to extract (used with --extract): current/ours, after/base, before/theirs, side-<N>, or base-<N>.
-    #[arg(long, value_name = "SIDE", requires = "extract")]
     pub side: Option<ConflictSideArg>,
 
     /// Resolve the given conflicted paths by taking this side (current/ours, after/base, before/theirs, side-<N>, or base-<N>).
-    #[arg(long, value_name = "SIDE", conflicts_with_all = ["list", "show", "extract", "side", "mark_resolved", "tool", "cache_list", "cache_clear"])]
     pub take: Option<ConflictSideArg>,
 
     /// Resolve only the Nth conflict hunk (1-based) in a working-copy text conflict (requires --take).
-    #[arg(long, value_name = "N", requires = "take", conflicts_with_all = ["list", "show", "extract", "side", "mark_resolved", "tool", "cache_list", "cache_clear"])]
     pub hunk: Option<usize>,
 
     /// Resolve the given conflicted paths using their current on-disk state.
-    #[arg(long, conflicts_with_all = ["list", "show", "extract", "side", "take", "tool", "cache_list", "cache_clear"])]
     pub mark_resolved: bool,
 
     /// Allow --mark-resolved when a text file still contains Ordinality conflict markers.
-    #[arg(long, requires = "mark_resolved")]
     pub allow_markers: bool,
 
     /// Launch an external 3-way merge tool (defaults to configured mergetool, $ORD_MERGETOOL, or installed preset in PATH).
-    #[arg(
-        long,
-        value_name = "TOOL",
-        num_args = 0..=1,
-        default_missing_value = "",
-        conflicts_with_all = ["list", "show", "extract", "side", "take", "mark_resolved", "json", "cache_list", "cache_clear"]
-    )]
     pub tool: Option<String>,
 
     /// List locally cached conflict resolutions stored under `.ord/resolution-cache/`.
-    #[arg(long, conflicts_with_all = ["revision", "list", "show", "extract", "side", "take", "mark_resolved", "tool", "all", "paths", "dry_run", "cache_clear"])]
     pub cache_list: bool,
 
     /// Clear all locally cached conflict resolutions under `.ord/resolution-cache/`.
-    #[arg(long, conflicts_with_all = ["revision", "list", "show", "extract", "side", "take", "mark_resolved", "tool", "all", "paths", "dry_run", "cache_list"])]
     pub cache_clear: bool,
 
     /// Target all conflicted paths in the targeted revision.
-    #[arg(long, conflicts_with_all = ["list", "extract", "side", "paths"])]
     pub all: bool,
 
     /// Allow resolve during an active Git operation (overrides the Git-operation guard).
-    #[arg(short = 'f', long)]
     pub force: bool,
 
     /// Preview conflict resolution and descendant replays without mutating `.ord/` or the working copy.
-    #[arg(long, conflicts_with_all = ["list", "show", "extract", "side", "tool"])]
     pub dry_run: bool,
 
     /// Conflicted paths to inspect or resolve.
@@ -302,28 +276,6 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
     resolve_interactive(ctx, rev_expr, args.force, &args.paths)
 }
 
-/// Disambiguates `ord resolve --tool <path>` from `ord resolve --tool <TOOL> <path>`.
-///
-/// With `num_args = 0..=1`, clap consumes the first token after `--tool` as its
-/// value. When `--all` is not set, `paths` is empty, and the captured token is
-/// not a known merge tool selector (`PRESET_NAMES`, `custom`, or `env`), that
-/// token is treated as the conflicted path and the merge tool is resolved from
-/// config, `$ORD_MERGETOOL`, or `PATH`.
-fn disambiguate_tool_arg<'a>(
-    raw_tool: &'a str,
-    all: bool,
-    paths: &[PathBuf],
-) -> (Option<&'a str>, Vec<PathBuf>) {
-    let trimmed = raw_tool.trim();
-    if trimmed.is_empty() {
-        return (None, paths.to_vec());
-    }
-    if !all && paths.is_empty() && !mergetool::is_valid_tool_selector(trimmed) {
-        return (None, vec![PathBuf::from(raw_tool)]);
-    }
-    (Some(trimmed), paths.to_vec())
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolutionMode {
     Take(ConflictSideArg),
@@ -417,18 +369,7 @@ fn is_conflict_modified_on_disk(
     conflict: &MultiConflict,
 ) -> Result<bool, CliError> {
     let abs = disk_path(repo.root(), path)?;
-    let meta = match fs::symlink_metadata(&abs) {
-        Ok(meta) => Some(meta),
-        Err(err)
-            if matches!(
-                err.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            None
-        }
-        Err(source) => return Err(CliError::Io { path: abs, source }),
-    };
+    let meta = symlink_metadata_checked(repo.root(), &abs)?;
 
     if let Some(rec) = wc_state.records.get(path)
         && let PathState::ConflictWritten { written, .. } = &rec.state
@@ -437,7 +378,7 @@ fn is_conflict_modified_on_disk(
             (None, None) => Ok(false),
             (None, Some(_)) | (Some(_), None) => Ok(true),
             (Some(written_id), Some(meta)) => {
-                if !meta.file_type().is_file() {
+                if classify_metadata(&meta) != FsEntryKind::RealFile {
                     return Ok(true);
                 }
                 if wc_state.is_fresh(
@@ -448,10 +389,10 @@ fn is_conflict_modified_on_disk(
                 ) {
                     return Ok(false);
                 }
-                let disk_bytes = fs::read(&abs).map_err(|source| CliError::Io {
-                    path: abs.clone(),
-                    source,
-                })?;
+                let RegularFileRead::Bytes(disk_bytes) = read_regular_file_nofollow_leaf(&abs)?
+                else {
+                    return Ok(true);
+                };
                 let expected_bytes = read_file(repo.store(), written_id)?;
                 Ok(disk_bytes != expected_bytes)
             }
@@ -463,13 +404,12 @@ fn is_conflict_modified_on_disk(
         (None, None) => Ok(false),
         (None, Some(_)) | (Some(_), None) => Ok(true),
         (Some(expected_bytes), Some(meta)) => {
-            if !meta.file_type().is_file() {
+            if classify_metadata(&meta) != FsEntryKind::RealFile {
                 return Ok(true);
             }
-            let disk_bytes = fs::read(&abs).map_err(|source| CliError::Io {
-                path: abs.clone(),
-                source,
-            })?;
+            let RegularFileRead::Bytes(disk_bytes) = read_regular_file_nofollow_leaf(&abs)? else {
+                return Ok(true);
+            };
             Ok(disk_bytes != expected_bytes)
         }
     }
@@ -1045,17 +985,8 @@ fn load_tool_initial_output(
 ) -> Result<Vec<u8>, CliError> {
     if is_conflict_modified_on_disk(repo, wc_state, path, conflict)? {
         let abs = disk_path(repo.root(), path)?;
-        match fs::symlink_metadata(&abs) {
-            Ok(meta) if meta.file_type().is_file() => {
-                return fs::read(&abs).map_err(|source| CliError::Io { path: abs, source });
-            }
-            Ok(_) => {}
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) => {}
-            Err(source) => return Err(CliError::Io { path: abs, source }),
+        if let RegularFileRead::Bytes(bytes) = read_regular_file_nofollow(repo.root(), &abs)? {
+            return Ok(bytes);
         }
     }
     Ok(conflict::render_multi(repo.store(), conflict)?.unwrap_or_default())
@@ -1324,6 +1255,10 @@ fn select_side<'a>(
                 ))
             }
         }),
+        ConflictSideArg::Both => Err(CliError::Resolve(format!(
+            "cannot select 'both' as a whole-file conflict side for {}: use '--take both --hunk <N>' or the interactive hunk stepper ('h')",
+            escape(path),
+        ))),
         ConflictSideArg::Current | ConflictSideArg::After | ConflictSideArg::Before => {
             if conflict.is_multi_sided() {
                 let index_hint = if conflict.bases.is_empty() {
@@ -1346,7 +1281,9 @@ fn select_side<'a>(
                 ConflictSideArg::Current => conflict.adds.first(),
                 ConflictSideArg::After => conflict.bases.first(),
                 ConflictSideArg::Before => conflict.adds.get(1),
-                ConflictSideArg::AddIndex(_) | ConflictSideArg::BaseIndex(_) => None,
+                ConflictSideArg::AddIndex(_)
+                | ConflictSideArg::BaseIndex(_)
+                | ConflictSideArg::Both => None,
             };
             selected.ok_or_else(|| CliError::Resolve("invalid conflict side".to_owned()))
         }
@@ -1397,25 +1334,9 @@ fn conflict_markers_error(path: &[u8]) -> CliError {
 
 fn check_disk_markers(repo: &Repo, path: &[u8]) -> Result<(), CliError> {
     let abs = disk_path(repo.root(), path)?;
-    let meta = match fs::symlink_metadata(&abs) {
-        Ok(meta) => meta,
-        Err(err)
-            if matches!(
-                err.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            return Ok(());
-        }
-        Err(source) => return Err(CliError::Io { path: abs, source }),
-    };
-    if !meta.file_type().is_file() {
+    let RegularFileRead::Bytes(bytes) = read_regular_file_nofollow(repo.root(), &abs)? else {
         return Ok(());
-    }
-    let bytes = fs::read(&abs).map_err(|source| CliError::Io {
-        path: abs.clone(),
-        source,
-    })?;
+    };
     if conflict::contains_markers(&bytes) {
         return Err(conflict_markers_error(path));
     }
@@ -1454,17 +1375,8 @@ fn apply_disk_state_for_platform(
     is_unix: bool,
 ) -> Result<Option<Entry>, CliError> {
     let abs = disk_path(repo.root(), path)?;
-    let meta = match fs::symlink_metadata(&abs) {
-        Ok(meta) => meta,
-        Err(err)
-            if matches!(
-                err.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            return Ok(None);
-        }
-        Err(source) => return Err(CliError::Io { path: abs, source }),
+    let Some(meta) = symlink_metadata_checked(repo.root(), &abs)? else {
+        return Ok(None);
     };
     match classify_metadata_at(&abs, &meta) {
         FsEntryKind::Symlink => {
@@ -1482,10 +1394,16 @@ fn apply_disk_state_for_platform(
             }))
         }
         FsEntryKind::RealFile => {
-            let bytes = fs::read(&abs).map_err(|source| CliError::Io {
-                path: abs.clone(),
-                source,
-            })?;
+            let bytes = match read_regular_file_nofollow_leaf(&abs)? {
+                RegularFileRead::Bytes(bytes) => bytes,
+                RegularFileRead::NotFound => return Ok(None),
+                RegularFileRead::NotRegular => {
+                    return Err(CliError::Resolve(format!(
+                        "cannot mark {} resolved: unsupported file type on disk",
+                        escape(path)
+                    )));
+                }
+            };
             if !allow_markers && conflict::contains_markers(&bytes) {
                 return Err(conflict_markers_error(path));
             }
@@ -1601,10 +1519,10 @@ fn scan_dir_into_flat(
                 );
             }
             FsEntryKind::RealFile => {
-                let bytes = fs::read(&child_abs).map_err(|source| CliError::Io {
-                    path: child_abs.clone(),
-                    source,
-                })?;
+                let RegularFileRead::Bytes(bytes) = read_regular_file_nofollow_leaf(&child_abs)?
+                else {
+                    continue;
+                };
                 let kind = file_kind::classify_resolved_file_for_platform(
                     is_unix,
                     file_kind::owner_exec_bit(&meta),
@@ -1639,8 +1557,10 @@ mod cache;
 mod dry_run;
 mod extract;
 use extract::{
-    disk_path, extract_tree, extract_trusted_anchor, normalize_extract_path, reject_symlink_leaf,
-    write_extracted_file, write_extracted_symlink,
+    disk_path, extract_tree, extract_trusted_anchor, normalize_extract_path,
+    read_regular_file_nofollow, read_regular_file_nofollow_leaf, reject_symlink_leaf,
+    symlink_metadata_checked, write_extracted_file, write_extracted_symlink,
+    write_regular_file_nofollow, RegularFileRead,
 };
 #[cfg(test)]
 use extract::{disk_path_for_platform, extract_tree_for_platform, DiskPathPlatform};
@@ -1655,7 +1575,11 @@ use interactive::{resolve_interactive, show_conflicts};
 mod json_output;
 mod preview_style;
 mod tool_mode;
-mod tree_lookup;
-use tool_mode::{resolve_configured_tool, resolve_tool_entry_kind, validate_tool_conflict};
+use tool_mode::{
+    disambiguate_tool_arg, resolve_configured_tool, resolve_tool_entry_kind, validate_tool_conflict,
+};
 #[cfg(test)]
 mod tests;
+mod tree_lookup;
+
+mod cli_args;

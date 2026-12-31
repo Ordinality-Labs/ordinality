@@ -4,7 +4,6 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use clap::Args;
 use pqvcs_cli_engine::commands::workspace::{
     create_workspace, remove_workspace, CreateWorkspaceOptions, RemoveWorkspaceOptions,
 };
@@ -24,7 +23,7 @@ use super::{resolve_target_releasing_lock, ForgeOverrideArgs, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::forge::{adapter_for, validate_pr_number, PlannedForgeOp};
-use crate::json::{self, Json};
+use crate::json;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::wc::overlay::ScanOverlayStore;
@@ -38,25 +37,19 @@ const PR_WORKSPACES_DIR: &str = "pr-workspaces";
 const MAX_ISOLATED_SUFFIX: u32 = 1000;
 
 /// Arguments of `ord pr checkout`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrCheckoutArgs {
     /// Pull request or merge request number.
-    #[arg(value_name = "NUMBER")]
     pub number: u64,
     /// Check out the pull request into a secondary workspace at PATH (linked Git worktree).
-    #[arg(long, value_name = "PATH", conflicts_with = "isolated")]
     pub workspace: Option<PathBuf>,
     /// Check out the pull request into a managed isolated workspace under `.ord/pr-workspaces/<name>`.
-    #[arg(long, conflicts_with = "workspace")]
     pub isolated: bool,
     /// Allow in-place checkout even when the active working copy has unsaved edits.
-    #[arg(long)]
     pub force: bool,
     /// Print the planned forge command without contacting the network or mutating local state.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Shared forge overrides.
-    #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
@@ -120,37 +113,37 @@ pub(super) fn checkout(args: &PrCheckoutArgs, ctx: &RunContext) -> Result<(), Cl
     }
 
     if ctx.is_json() {
-        let mut fields = vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(args.number)),
-            ("dry_run", Json::Bool(args.dry_run)),
-            ("isolated", Json::Bool(is_isolated)),
-            (
-                "workspace",
-                workspace_target
-                    .as_ref()
-                    .map_or(Json::Null, |ws| Json::text(&ws.name)),
-            ),
-            (
-                "workspace_path",
-                workspace_target
-                    .as_ref()
-                    .map_or(Json::Null, |ws| Json::text(ws.root.display().to_string())),
-            ),
-            ("colocated_synced", Json::Bool(colocated_synced)),
-            (
-                "warnings",
-                Json::Array(warnings.iter().map(Json::text).collect()),
-            ),
-        ];
-        if args.dry_run {
-            fields.push((
-                "command",
-                Json::Array(planned_cmd.iter().map(Json::text).collect()),
-            ));
-        }
-        ctx.print_stdout(&json::success("pr checkout", Json::Object(fields)))
+        let repo_arg = target.repo_arg();
+        let workspace_path = workspace_target
+            .as_ref()
+            .map(|ws| ws.root.display().to_string());
+        json::print_success_stream(ctx, "pr checkout", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_u64("number", args.number);
+                obj.field_bool("dry_run", args.dry_run);
+                obj.field_bool("isolated", is_isolated);
+                obj.field_opt_str(
+                    "workspace",
+                    workspace_target.as_ref().map(|ws| ws.name.as_str()),
+                );
+                obj.field_opt_str("workspace_path", workspace_path.as_deref());
+                obj.field_bool("colocated_synced", colocated_synced);
+                obj.field_array("warnings", |arr| {
+                    for warning in &warnings {
+                        arr.str(warning);
+                    }
+                });
+                if args.dry_run {
+                    obj.field_array("command", |arr| {
+                        for arg in &planned_cmd {
+                            arr.str(arg);
+                        }
+                    });
+                }
+            });
+        })
     } else if args.dry_run {
         let style = ctx.presentation().style();
         let mut out = String::new();
@@ -283,7 +276,7 @@ fn resolve_workspace_target(
     }
 
     Err(CliError::Workspace(format!(
-        "workspace '{base_name}' and all fallback suffixes already exist; remove an unused workspace with 'ord workspace remove' or pass '--workspace <PATH>'"
+        "workspace '{base_name}' and all fallback suffixes already exist; remove an unused workspace with 'ord workspace remove <NAME>' or pass '--workspace <PATH>'"
     )))
 }
 
@@ -425,4 +418,70 @@ fn sync_colocated_after_checkout(
         GitUnavailablePolicy::Fail,
     )?;
     Ok(true)
+}
+
+impl clap::Args for PrCheckoutArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::u64_arg("number")
+                .required(true)
+                .value_name("NUMBER")
+                .help("Pull request or merge request number"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("workspace")
+                .long("workspace")
+                .value_name("PATH")
+                .conflicts_with("isolated")
+                .help("Check out the pull request into a secondary workspace at PATH (linked Git worktree)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("isolated")
+                .long("isolated")
+                .conflicts_with("workspace")
+                .help("Check out the pull request into a managed isolated workspace under `.ord/pr-workspaces/<name>`"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("force")
+                .long("force")
+                .help(
+                    "Allow in-place checkout even when the active working copy has unsaved edits",
+                ),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .short('n')
+                .long("dry-run")
+                .help("Print the planned forge command without contacting the network or mutating local state"),
+        );
+        cmd = <ForgeOverrideArgs as clap::Args>::augment_args(cmd);
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for PrCheckoutArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            number: pqvcs_cli_runtime::cli_args::take_req(matches, "number")?,
+            workspace: pqvcs_cli_runtime::cli_args::take_opt(matches, "workspace")?,
+            isolated: pqvcs_cli_runtime::cli_args::take_flag(matches, "isolated"),
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            overrides: <ForgeOverrideArgs as clap::FromArgMatches>::from_arg_matches_mut(matches)?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

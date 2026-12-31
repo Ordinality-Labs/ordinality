@@ -15,10 +15,11 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use clap::Args;
 use pqvcs_cli_core::workspace_registry;
 use pqvcs_cli_engine::commands::bisect::refuse_bisect_in_progress;
-use pqvcs_cli_engine::commands::editor::{prompt_message_with, resolve_editor_for_repo};
+use pqvcs_cli_engine::commands::editor::{
+    prompt_message_with, resolve_interactive_editor_for_repo,
+};
 use pqvcs_cli_engine::commands::workspace::{
     refuse_protected_workspace_removal, remove_workspace, RemoveWorkspaceOptions, RemovedWorkspace,
 };
@@ -49,28 +50,21 @@ use crate::wc::checkout::{self, CheckoutTx};
 use crate::wc::scan::{record_scan_returning_state, scan_revision_with_store_and_context};
 
 /// Arguments of `ord agent promote`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct AgentPromoteArgs {
     /// The finished winning agent run to promote (a Run_ID hex prefix).
-    #[arg(value_name = "PREFIX")]
     pub run: String,
     /// Record a Device-signed `SAVE` revision after restoring the winning tree.
-    #[arg(long)]
     pub save: bool,
     /// Save message for the promoted revision (implies `--save`).
-    #[arg(short = 'm', long = "message", value_name = "TEXT")]
     pub message: Option<String>,
     /// Mark one or more losing agent runs as discarded in local metadata (repeatable).
-    #[arg(long = "discard", value_name = "PREFIX")]
     pub discard: Vec<String>,
     /// Preview file writes, removals, discard targets, and ephemeral workspace cleanup without modifying `.ord/` or the working copy.
-    #[arg(short = 'n', long = "dry-run")]
     pub dry_run: bool,
     /// Preserve ephemeral secondary workspaces created by `ord agent --isolated` instead of removing them after promotion.
-    #[arg(long = "keep-workspaces")]
     pub keep_workspaces: bool,
     /// Allow promotion during an active Git operation (overrides the Git-operation guard).
-    #[arg(short = 'f', long)]
     pub force: bool,
 }
 
@@ -100,15 +94,26 @@ pub(super) fn agent_promote(args: &AgentPromoteArgs, ctx: &RunContext) -> Result
         ));
     }
     let wants_save = args.save || args.message.is_some();
-    if wants_save && args.message.is_none() && ctx.is_json() && !args.dry_run {
-        return Err(CliError::BadAgentArgs(
-            "ord agent promote --save with --json requires -m/--message",
-        ));
-    }
 
     if args.dry_run {
         return agent_promote_dry_run(args, ctx, wants_save);
     }
+
+    // Validate interactive editor eligibility before acquiring the write lock or
+    // committing `OP_RESTORE`, so headless/`--json`/`--non-interactive` runs fail
+    // fast without mutating the working copy or oplog.
+    let save_editor = if wants_save && args.message.is_none() {
+        let repo = ctx.open_repo(LockMode::Read)?;
+        Some(resolve_interactive_editor_for_repo(
+            &repo,
+            ctx,
+            ctx.stdin_is_interactive(),
+            "ord agent promote --save",
+            "pass '-m <MESSAGE>' to provide the save message without launching an editor",
+        )?)
+    } else {
+        None
+    };
 
     let repo = ctx.open_repo(LockMode::Write)?;
     refuse_bisect_in_progress(&repo)?;
@@ -204,16 +209,20 @@ pub(super) fn agent_promote(args: &AgentPromoteArgs, ctx: &RunContext) -> Result
         let (repo, idx, description) = if let Some(msg) = args.message.as_deref() {
             (repo, idx, msg.to_owned())
         } else {
-            let editor_spec =
-                resolve_editor_for_repo(&repo).map_err(|source| CliError::RecordedThenFailed {
+            let editor_spec = save_editor
+                .as_ref()
+                .ok_or_else(|| CliError::RecordedThenFailed {
                     op: id_prefix(&restore_op),
-                    source: Box::new(source),
+                    source: Box::new(CliError::Editor(
+                        "ord agent promote --save requires a resolved interactive editor"
+                            .to_owned(),
+                    )),
                 })?;
             let template = promote_save_editor_template(&resolved.run_hex);
             bridge_opt = None;
             drop(idx);
             drop(repo);
-            let prompted = prompt_message_with(&editor_spec, &template).map_err(|source| {
+            let prompted = prompt_message_with(editor_spec, &template).map_err(|source| {
                 CliError::RecordedThenFailed {
                     op: id_prefix(&restore_op),
                     source: Box::new(source),
@@ -694,4 +703,60 @@ fn promote_save_editor_template(run_hex: &str) -> String {
         "\n# Please enter the save message for promoted agent run {run_hex}.\n\
          # Lines starting with '#' will be ignored, and an empty message aborts the save.\n"
     )
+}
+
+impl clap::Args for AgentPromoteArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("run")
+                .required(true)
+                .value_name("PREFIX")
+                .help("The finished winning agent run to promote (a Run_ID hex prefix)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("save")
+                .long("save")
+                .help("Record a Device-signed `SAVE` revision after restoring the winning tree"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("message")
+                .short('m')
+                .long("message")
+                .value_name("TEXT")
+                .help("Save message for the promoted revision (implies `--save`)"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::strings("discard").long("discard").value_name("PREFIX").help("Mark one or more losing agent runs as discarded in local metadata (repeatable)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("Preview file writes, removals, discard targets, and ephemeral workspace cleanup without modifying `.ord/` or the working copy"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("keep_workspaces").long("keep-workspaces").help("Preserve ephemeral secondary workspaces created by `ord agent --isolated` instead of removing them after promotion"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("force").short('f').long("force").help("Allow promotion during an active Git operation (overrides the Git-operation guard)"));
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for AgentPromoteArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            run: pqvcs_cli_runtime::cli_args::take_req(matches, "run")?,
+            save: pqvcs_cli_runtime::cli_args::take_flag(matches, "save"),
+            message: pqvcs_cli_runtime::cli_args::take_opt(matches, "message")?,
+            discard: pqvcs_cli_runtime::cli_args::take_vec(matches, "discard")?,
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            keep_workspaces: pqvcs_cli_runtime::cli_args::take_flag(matches, "keep_workspaces"),
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

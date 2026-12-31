@@ -4,7 +4,6 @@ mod output;
 #[cfg(test)]
 mod tests;
 
-use clap::Args;
 use pqvcs_cli_git::git::remotes::{validate_upstream, ResolvedUpstream};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -15,8 +14,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use self::output::{
-    append_dry_run_footers, conflicts_json, format_dry_run_header, format_object_id, head_json,
-    orphaned_change_id_json, orphaned_revision_json, render_switch_output,
+    append_dry_run_footers, format_dry_run_header, render_switch_output, write_switch_edits_json,
+    write_switch_target_json,
 };
 use super::branch::{find_branch_conflict, validate_branch_name};
 use super::dry_run::{render_dry_run_preview, run_dry_run};
@@ -33,7 +32,7 @@ use crate::git::drift::ref_for_branch;
 use crate::git::sync::{try_stage_save_export, StagedSaveExportOutcome};
 use crate::head::{self, HeadTransition, LocalHead};
 use crate::helpers::load_view;
-use crate::json::{self, Json};
+use crate::json;
 use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -45,39 +44,25 @@ use pqvcs_cli_wc::wc::checkout::{execute_transaction_with_hooks, CheckoutTx};
 use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Arguments of `ord switch`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct SwitchArgs {
     /// Branch name to switch to (or create with `-c`), or revision to detach at with `--detach`.
-    #[arg(value_name = "TARGET", required_unless_present = "detach")]
     pub target: Option<String>,
     /// Create a new branch named `<TARGET>` and switch to it.
-    #[arg(short = 'c', long, conflicts_with = "detach")]
     pub create: bool,
     /// Detach HEAD at the target revision (defaults to `@-` when `<TARGET>` is omitted).
-    #[arg(long, conflicts_with = "create")]
     pub detach: bool,
     /// Starting revision when creating a branch with `-c`/`--create` (defaults to `@-`).
-    #[arg(
-        short = 'r',
-        long = "revision",
-        value_name = "REV",
-        requires = "create"
-    )]
     pub revision: Option<String>,
     /// Configure upstream tracking for the newly created branch (requires `-c`/`--create`).
-    #[arg(long, value_name = "UPSTREAM", requires = "create")]
     pub track: Option<String>,
     /// Carry unsaved working-copy edits onto the target branch or revision.
-    #[arg(long, conflicts_with = "discard")]
     pub carry: bool,
     /// Discard unsaved working-copy edits into an unreferenced snapshot revision and switch cleanly.
-    #[arg(long, conflicts_with = "carry")]
     pub discard: bool,
     /// Preview planned branch and working-copy changes without mutating `.ord/`, `.git/`, or the working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Allow switching during an active Git merge/rebase or to a branch checked out in another workspace.
-    #[arg(short = 'f', long)]
     pub force: bool,
 }
 
@@ -439,36 +424,30 @@ where
         if ctx.is_json() {
             let mut cache = TreeCache::new(state.overlay);
             let diff = cache.diff_trees(&plan.current.tree, &plan.next_tree)?;
-            let mut changes = Vec::with_capacity(diff.len());
-            for (path, entry) in &diff {
-                let action = match (&entry.old, &entry.new) {
-                    (Some(_), Some(_)) => "revert",
-                    (Some(_), None) => "remove",
-                    (None, Some(_)) => "restore",
-                    (None, None) => continue,
-                };
-                changes.push(Json::Object(vec![
-                    ("path", Json::text(escape(path))),
-                    ("action", Json::text(action)),
-                ]));
-            }
-            let mut fields = vec![
-                ("dry_run", Json::Bool(true)),
-                ("head", head_json(&plan.next_head)),
-                ("created_branch", Json::Bool(plan.created_branch)),
-                ("revision", Json::text(format_object_id(&plan.target_rev))),
-                ("change_id", Json::text(plan.target_change.id.render())),
-                ("carried_edits", Json::Bool(plan.carried_edits)),
-                ("orphaned_change_id", orphaned_change_id_json(&plan)),
-                ("orphaned_revision", orphaned_revision_json(&plan)),
-                ("conflicts", conflicts_json(&plan.conflicts)),
-                ("paths", Json::Array(changes)),
-            ];
-            if let Some(upstream) = &plan.upstream {
-                fields.push(("upstream", Json::text(upstream.display.clone())));
-            }
-            let body = json::success(cmd_name, Json::Object(fields));
-            return write_stdout(ctx, &body);
+            return json::print_success_stream(ctx, cmd_name, |w| {
+                w.object(|o| {
+                    o.field_bool("dry_run", true);
+                    write_switch_target_json(o, &plan);
+                    write_switch_edits_json(o, &plan);
+                    o.field_array("paths", |a| {
+                        for (path, entry) in &diff {
+                            let action = match (&entry.old, &entry.new) {
+                                (Some(_), Some(_)) => "revert",
+                                (Some(_), None) => "remove",
+                                (None, Some(_)) => "restore",
+                                (None, None) => continue,
+                            };
+                            a.object(|p| {
+                                p.field_str("path", &escape(path));
+                                p.field_str("action", action);
+                            });
+                        }
+                    });
+                    if let Some(upstream) = &plan.upstream {
+                        o.field_str("upstream", &upstream.display);
+                    }
+                });
+            });
         }
 
         let style = ctx.presentation().style();
@@ -764,3 +743,5 @@ fn finish_switch_plan(
         conflicts,
     })
 }
+
+mod cli_args;

@@ -444,6 +444,10 @@ fn wizard_targeted_non_wc_revision_hides_mark_resolved_tracks_rev_across_files_a
         "non-@ targeted wizard must hide r=mark-resolved: {text}"
     );
     assert!(
+        !text.contains("e=edit"),
+        "non-@ targeted wizard must hide e=edit: {text}"
+    );
+    assert!(
         text.contains("unrecognized action"),
         "typing r on non-@ targeted wizard must be rejected: {text}"
     );
@@ -481,5 +485,233 @@ fn wizard_targeted_non_wc_revision_hides_mark_resolved_tracks_rev_across_files_a
     assert_eq!(
         fs::read_to_string(work.path.join("c.txt")).unwrap(),
         "wc-only\n"
+    );
+}
+
+#[test]
+fn wizard_prompt_styled_and_non_text_edit_guard() {
+    use crate::term::Style;
+
+    let (work, _keys, _env, ctx) = setup_repo_with_conflicts("wizard-prompt-styled", vec![]);
+    let repo = Repo::open(&work.path, LockMode::Write).unwrap();
+    let bin_conflict = MultiConflict {
+        origin: ConflictOrigin::Merge,
+        bases: vec![side(EntryKind::File, store_bytes(&repo, b"\x00base"))],
+        adds: vec![
+            side(EntryKind::File, store_bytes(&repo, b"\x00ours")),
+            side(EntryKind::File, store_bytes(&repo, b"\x00theirs")),
+        ],
+    };
+    let bin_summary = conflict::summarize_multi(repo.store(), &bin_conflict).unwrap();
+    assert!(!bin_summary.kind.is_text());
+
+    let plain = interactive::wizard_prompt_styled(&bin_summary, true, false, false, Style::plain());
+    let colored =
+        interactive::wizard_prompt_styled(&bin_summary, true, false, false, Style::colored());
+    assert!(!plain.contains("e=edit"), "{plain}");
+    assert!(!plain.contains('\x1b'), "{plain}");
+    assert!(colored.contains("\x1b["), "{colored}");
+    assert_eq!(strip_ansi(&colored), plain);
+
+    let plain_edit =
+        interactive::wizard_prompt_styled(&bin_summary, true, true, true, Style::plain());
+    let colored_edit =
+        interactive::wizard_prompt_styled(&bin_summary, true, true, true, Style::colored());
+    assert!(plain_edit.contains("e=edit"), "{plain_edit}");
+    assert!(colored_edit.contains("\x1b["), "{colored_edit}");
+    assert_eq!(strip_ansi(&colored_edit), plain_edit);
+
+    // Seed the binary conflict into `@` and verify `e` is hidden and rejected.
+    let (mut idx, _) = OpIndex::open(&repo).unwrap();
+    let key_store = crate::keys::device_key_store().unwrap();
+    let signer = current_signer(&repo, &key_store, SystemClock.now()).unwrap();
+    let cid = repo.store().put(&bin_conflict.encode().unwrap()).unwrap();
+    let mut flat = BTreeMap::new();
+    flat.insert(
+        b"bin.dat".to_vec(),
+        Entry {
+            kind: EntryKind::Conflict,
+            target: cid,
+        },
+    );
+    let empty_tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
+    let tree = build_tree(repo.store(), &flat).unwrap();
+    let change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: vec![],
+        predecessors: vec![],
+        tree: tree.clone(),
+        description: vec![],
+        time: SystemClock.now(),
+    };
+    let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+    let view = View::new(rev.clone(), vec![]).unwrap();
+    record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::RESTORE,
+        &view,
+        &[rev],
+        None,
+    )
+    .unwrap();
+    checkout::checkout(&repo, &mut idx, &signer, &empty_tree, &tree).unwrap();
+    drop(repo);
+
+    let mut input = Cursor::new(b"e\ns\n" as &[u8]);
+    let mut out = Vec::new();
+    resolve_interactive_in(&ctx, false, &[], &mut input, &mut out, true).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(!text.contains("e=edit"), "{text}");
+    assert!(text.contains("unrecognized action"), "{text}");
+    assert!(text.contains("skipped bin.dat\n"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn wizard_file_menu_edit_is_lock_free_and_fails_closed_on_conflict_drift() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (work, _keys, mut env, ctx) = setup_repo_with_conflicts("wizard-edit-menu", vec![]);
+    let repo = Repo::open(&work.path, LockMode::Write).unwrap();
+    let c = make_text_conflict(
+        &repo,
+        ConflictOrigin::Merge,
+        b"top\nours1\nc1\nc2\nc3\nours2\nbot\n",
+        b"top\nbase1\nc1\nc2\nc3\nbase2\nbot\n",
+        b"top\ntheirs1\nc1\nc2\nc3\ntheirs2\nbot\n",
+    );
+    let (mut idx, _) = OpIndex::open(&repo).unwrap();
+    let key_store = crate::keys::device_key_store().unwrap();
+    let signer = current_signer(&repo, &key_store, SystemClock.now()).unwrap();
+    let cid = repo.store().put(&c.encode().unwrap()).unwrap();
+    let mut flat = BTreeMap::new();
+    flat.insert(
+        b"notes.txt".to_vec(),
+        Entry {
+            kind: EntryKind::Conflict,
+            target: cid,
+        },
+    );
+    let empty_tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
+    let tree = build_tree(repo.store(), &flat).unwrap();
+    let change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: vec![],
+        predecessors: vec![],
+        tree: tree.clone(),
+        description: vec![],
+        time: SystemClock.now(),
+    };
+    let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+    let view = View::new(rev.clone(), vec![]).unwrap();
+    record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::RESTORE,
+        &view,
+        &[rev],
+        None,
+    )
+    .unwrap();
+    checkout::checkout(&repo, &mut idx, &signer, &empty_tree, &tree).unwrap();
+    drop(repo);
+
+    // 1. Editor checks `.ord/lock` is unlocked and clears all markers -> mark resolved.
+    let editor_script = work.path.join("edit-clear.sh");
+    let lock_path = work.path.join(".ord").join("lock");
+    let script = format!(
+        "#!/bin/sh\nset -e\n\
+         python3 -c 'import fcntl, sys; f = open(sys.argv[1], \"r+\"); fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); f.close()' '{}'\n\
+         printf 'clean-from-menu\\n' > \"$1\"\n",
+        lock_path.display()
+    );
+    fs::write(&editor_script, script).unwrap();
+    fs::set_permissions(&editor_script, fs::Permissions::from_mode(0o755)).unwrap();
+    env.remove("VISUAL");
+    env.set("EDITOR", editor_script.as_os_str());
+
+    let mut input = Cursor::new(b"e\ny\n" as &[u8]);
+    let mut out = Vec::new();
+    resolve_interactive_in(&ctx, false, &[], &mut input, &mut out, true).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("e=edit"), "{text}");
+    assert!(text.contains("Mark file resolved?"), "{text}");
+    assert!(text.contains("done: 1 resolved, 0 skipped"), "{text}");
+    assert_eq!(
+        fs::read_to_string(work.path.join("notes.txt")).unwrap(),
+        "clean-from-menu\n"
+    );
+
+    // 2. Conflict drift while editor is open must fail closed.
+    let (work2, _k2, mut env2, ctx2) = setup_repo_with_conflicts("wizard-edit-drift", vec![]);
+    let repo2 = Repo::open(&work2.path, LockMode::Write).unwrap();
+    let c2 = make_text_conflict(
+        &repo2,
+        ConflictOrigin::Merge,
+        b"ours\n",
+        b"base\n",
+        b"theirs\n",
+    );
+    let (mut idx2, _) = OpIndex::open(&repo2).unwrap();
+    let ks2 = crate::keys::device_key_store().unwrap();
+    let signer2 = current_signer(&repo2, &ks2, SystemClock.now()).unwrap();
+    let cid2 = repo2.store().put(&c2.encode().unwrap()).unwrap();
+    let mut flat2 = BTreeMap::new();
+    flat2.insert(
+        b"a.txt".to_vec(),
+        Entry {
+            kind: EntryKind::Conflict,
+            target: cid2,
+        },
+    );
+    let empty2 = repo2.store().put(&Tree::empty().encode().unwrap()).unwrap();
+    let tree2 = build_tree(repo2.store(), &flat2).unwrap();
+    let ch2 = Change {
+        id: ChangeId::random().unwrap(),
+        parents: vec![],
+        predecessors: vec![],
+        tree: tree2.clone(),
+        description: vec![],
+        time: SystemClock.now(),
+    };
+    let rev2 = repo2.store().put(&ch2.encode().unwrap()).unwrap();
+    let view2 = View::new(rev2.clone(), vec![]).unwrap();
+    record(
+        &repo2,
+        &mut idx2,
+        &signer2,
+        op_type::RESTORE,
+        &view2,
+        &[rev2],
+        None,
+    )
+    .unwrap();
+    checkout::checkout(&repo2, &mut idx2, &signer2, &empty2, &tree2).unwrap();
+    drop(repo2);
+
+    // Editor resolves the conflict out-of-band by rewriting the working copy to a non-conflicted
+    // tree via a helper flag: here we test drift directly by invoking `edit_conflict_file_in_editor`
+    // with an editor that mutates the conflict in `.ord`? Even simpler: use a different expected
+    // conflict ID in `edit_conflict_file_in_editor`, AND also test live drift by having the editor
+    // write a marker while a concurrent op replaces the conflict!
+    let noop_editor = work2.path.join("noop-editor.sh");
+    fs::write(&noop_editor, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&noop_editor, fs::Permissions::from_mode(0o755)).unwrap();
+    env2.remove("VISUAL");
+    env2.set("EDITOR", noop_editor.as_os_str());
+
+    // Passing a mismatched expected_conflict_id simulates conflict drift and must fail closed.
+    let drifted_id = ObjectId::of_encoded(
+        pqvcs_kernel::hash::HashAlgorithm::default(),
+        b"drifted-conflict",
+    );
+    let drift_err =
+        interactive_hunk::edit_conflict_file_in_editor(&ctx2, b"a.txt", &drifted_id).unwrap_err();
+    assert!(
+        drift_err.to_string().contains("conflict changed"),
+        "{drift_err}"
     );
 }

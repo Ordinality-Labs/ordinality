@@ -33,7 +33,7 @@ use pqvcs_kernel::history::{check_entry_name, EntryKind};
 use pqvcs_kernel::{DecodeError, KernelError};
 
 use crate::error::CliError;
-use crate::repo::Repo;
+use crate::repo::{flush_dir, Repo};
 use crate::temp_name;
 use crate::wc::tree::TreeStats;
 
@@ -41,12 +41,16 @@ mod framing;
 mod journal;
 mod records;
 mod scoped;
+mod staged;
 mod summary;
 
 pub use journal::WcStateDelta;
 pub use records::{FlatEntries, WcRecords};
+#[cfg(any(test, debug_assertions))]
+pub use staged::staged_sync_hook;
+pub use staged::StagedWcState;
 
-use framing::{decode_wc_state_bytes, encode_wc_state_bytes};
+use framing::decode_wc_state_bytes;
 
 #[cfg(test)]
 use journal::JOURNAL_MAX_FRAMES;
@@ -503,42 +507,6 @@ impl WcState {
         Ok(())
     }
 
-    fn save_base_to(&self, dir: &Path) -> Result<JournalMeta, CliError> {
-        let canonical = self.encode()?;
-        let base_uncompressed_len = canonical.len() as u64;
-        let disk_bytes = encode_wc_state_bytes(&canonical);
-        let base_len = disk_bytes.len() as u64;
-        let target = dir.join(FILE_NAME);
-        let (temp, mut file) =
-            temp_name::create_prefixed_temp_file(dir, temp_name::WC_STATE_TEMP_PREFIX)
-                .map_err(|(path, source)| CliError::io(path, source))?;
-        let written = file.write_all(&disk_bytes);
-        drop(file);
-        let renamed =
-            written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));
-        if let Err(e) = renamed {
-            // Best effort: the temporary file is ours and useless now.
-            let _ = fs::remove_file(&temp);
-            return Err(CliError::io(target, e));
-        }
-        let jpath = dir.join(JOURNAL_FILE_NAME);
-        match fs::remove_file(&jpath) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(CliError::io(jpath, e)),
-        }
-        Ok(JournalMeta {
-            base_len,
-            base_uncompressed_len,
-            base_written_ms: self.written_ms,
-            base_crc32c: None,
-            journal_exists: false,
-            journal_len: 0,
-            journal_frames: 0,
-            needs_compaction: false,
-        })
-    }
-
     /// Persists `self` to `.ord/`, appending a checksummed delta frame to
     /// `.ord/wc-state.journal` when `delta` is `Some` and compaction thresholds
     /// are not exceeded, or performing an atomic base compaction otherwise.
@@ -570,6 +538,7 @@ impl WcState {
             match OpenOptions::new().append(true).open(&jpath) {
                 Ok(mut file) => {
                     file.write_all(&frame)
+                        .and_then(|()| file.sync_data())
                         .map_err(|e| CliError::io(jpath.as_path(), e))?;
                     self.journal_meta = Some(JournalMeta {
                         journal_exists: true,
@@ -600,7 +569,8 @@ impl WcState {
                 .map_err(|(path, source)| CliError::io(path, source))?;
         let written = file
             .write_all(&header)
-            .and_then(|()| file.write_all(&frame));
+            .and_then(|()| file.write_all(&frame))
+            .and_then(|()| file.sync_all());
         drop(file);
         let renamed =
             written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &jpath));
@@ -608,6 +578,7 @@ impl WcState {
             let _ = fs::remove_file(&temp);
             return Err(CliError::io(jpath, e));
         }
+        flush_dir(dir)?;
         self.journal_meta = Some(JournalMeta {
             base_crc32c: Some(base_crc32c),
             journal_exists: true,
@@ -915,6 +886,8 @@ pub fn load_count() -> usize {
     LOAD_COUNT.with(std::cell::Cell::get)
 }
 
+#[cfg(test)]
+mod staged_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

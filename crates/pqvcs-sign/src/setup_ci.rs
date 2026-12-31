@@ -9,13 +9,12 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use clap::Args;
 use pqvcs_kernel::crypto::{KeyPair, Profile, SecretText};
 
 use crate::display::escape;
 use crate::error::ToolError;
 use crate::json;
-use crate::keys::{create_private, profile_name, write_key, ProfileArg, SIGNING_KEY_VAR};
+use crate::keys::{create_private, profile_from_arg, profile_name, write_key, SIGNING_KEY_VAR};
 use crate::output::{OutputFormat, OutputMode};
 use crate::style::SignStyle;
 use crate::version::interim_key_note;
@@ -23,81 +22,13 @@ use crate::version::interim_key_note;
 /// The Actions secret `setup-ci` writes unless `--secret-name` says otherwise.
 pub const DEFAULT_SECRET_NAME: &str = "PQVCS_SIGNING_KEY";
 
-/// Flags for `pqvcs-sign setup-ci`.
-#[derive(Debug, Args)]
-pub struct SetupCiArgs {
-    /// The GitHub repository, as owner/name.
-    #[arg(long, value_name = "OWNER/NAME", value_parser = parse_repo)]
-    pub repo: String,
-    /// The Actions secret's name (default PQVCS_SIGNING_KEY).
-    #[arg(long, value_name = "N", value_parser = parse_secret_name)]
-    pub secret_name: Option<String>,
-    /// The new key's profile (default: default).
-    #[arg(long, value_enum, value_name = "P")]
-    pub profile: Option<ProfileArg>,
-    /// Replace an existing secret of the same name. Destroys the old key for good.
-    #[arg(long)]
-    pub replace: bool,
-    /// Print the secret to standard output instead of running gh.
-    #[arg(long, conflicts_with_all = ["json", "quiet"])]
-    pub print_secret: bool,
-}
-
-/// Flags for `pqvcs-sign keygen`.
-#[derive(Debug, Args)]
-pub struct KeygenArgs {
-    /// The new key file. Must not exist.
-    #[arg(
-        short = 'o',
-        long = "output",
-        visible_alias = "out",
-        value_name = "PATH"
-    )]
-    pub out: PathBuf,
-    /// The new key's profile (default: default).
-    #[arg(long, value_enum, value_name = "P")]
-    pub profile: Option<ProfileArg>,
-}
-
-/// `owner/name`, each part letters, digits, `-`, `_` or `.`, and not starting
-/// with `-`, so it can't be read as a `gh` flag.
-fn parse_repo(s: &str) -> Result<String, String> {
-    let part_ok = |p: &str| {
-        !p.is_empty()
-            && !p.starts_with('-')
-            && p.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    };
-    match s.split_once('/') {
-        Some((owner, name)) if part_ok(owner) && part_ok(name) => Ok(s.to_owned()),
-        _ => Err("expected owner/name, for example octo-org/octo-repo".to_owned()),
-    }
-}
-
-/// A GitHub secret name: letters, digits and `_`, not starting with a digit
-/// or `GITHUB_`.
-fn parse_secret_name(s: &str) -> Result<String, String> {
-    let ok = s
-        .bytes()
-        .next()
-        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        && !s.to_ascii_uppercase().starts_with("GITHUB_");
-    if ok {
-        Ok(s.to_owned())
-    } else {
-        Err(
-            "a secret name has only letters, digits and _, and can't start with a digit or GITHUB_"
-                .to_owned(),
-        )
-    }
-}
+pub use pqvcs_sign_cli_schema::{KeygenArgs, SetupCiArgs};
 
 /// `pqvcs-sign setup-ci`: creates a CI key and stores it as an Actions secret
 /// (Requirements 4.1 to 4.5, 4.9, 4.10), formatting output according to `mode`.
 pub fn setup_ci_with_mode(args: &SetupCiArgs, mode: OutputMode) -> Result<(), ToolError> {
     let name = args.secret_name.as_deref().unwrap_or(DEFAULT_SECRET_NAME);
-    let profile = args.profile.map_or(Profile::Default, Profile::from);
+    let profile = args.profile.map_or(Profile::Default, profile_from_arg);
 
     if args.print_secret {
         let (pair, text) = generate(profile)?;
@@ -196,7 +127,7 @@ pub fn setup_ci_with_mode(args: &SetupCiArgs, mode: OutputMode) -> Result<(), To
 /// `pqvcs-sign keygen`: writes a new CI key to a new file (Requirement 4.8),
 /// mode 0600 on Unix, formatting output according to `mode`. Never replaces a file.
 pub fn keygen_with_mode(args: &KeygenArgs, mode: OutputMode) -> Result<(), ToolError> {
-    let profile = args.profile.map_or(Profile::Default, Profile::from);
+    let profile = args.profile.map_or(Profile::Default, profile_from_arg);
     let (pair, text) = generate(profile)?;
     let path = &args.out;
     let mut file = create_private(path).map_err(|source| {

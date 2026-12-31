@@ -21,9 +21,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 try:
-    from scripts.cli_docs_drift import (
-        check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope,
-    )
+    from scripts.cli_docs_drift import check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope, resolve_and_check_ord_tui_cli_flags
+    from scripts.cli_docs_guide_checks import check_release_archive_prefixes_in_readme, check_sidecar_readme_links
     from scripts.cli_docs_parity import (
         ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
         build_sign_surface, check_action_manifests_against_readmes, check_duplicate_guide_headings,
@@ -33,9 +32,8 @@ try:
         load_clap_cli_schema, load_clap_cli_schema_details,
     )
 except ModuleNotFoundError:
-    from cli_docs_drift import (  # type: ignore[import-not-found,no-redef]
-        check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope,
-    )
+    from cli_docs_drift import check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope, resolve_and_check_ord_tui_cli_flags  # type: ignore[import-not-found,no-redef]
+    from cli_docs_guide_checks import check_release_archive_prefixes_in_readme, check_sidecar_readme_links  # type: ignore[import-not-found,no-redef]
     from cli_docs_parity import (  # type: ignore[import-not-found,no-redef]
         ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
         build_sign_surface, check_action_manifests_against_readmes, check_duplicate_guide_headings,
@@ -48,12 +46,12 @@ except ModuleNotFoundError:
 ROOT = Path(__file__).resolve().parents[1]
 CLI_MAIN = ROOT / "crates" / "pqvcs-cli" / "src" / "cli.rs"
 CLI_COMMANDS_DIR = ROOT / "crates" / "pqvcs-cli" / "src" / "commands"
-PQVCS_SIGN_SRC_DIR = ROOT / "crates" / "pqvcs-sign" / "src"
+PQVCS_SIGN_SRC_DIR = ROOT / "crates" / "pqvcs-sign-cli-schema" / "src"
 ONRAMP_README = ROOT / "docs" / "onramp" / "README.md"
-EXTRA_CLI_DOCS: tuple[Path, ...] = (
-    ROOT / "AGENTS.md",
-    ROOT / "deploy" / "appliance" / "README.md",
-)
+EXTRA_CLI_DOCS: tuple[Path, ...] = tuple(
+    ROOT / p for p in (
+        "AGENTS.md", "deploy/appliance/README.md", "deploy/helm/ordinality-appliance/README.md",
+        "editors/vscode/README.md", "editors/neovim/README.md"))
 README = ROOT / "README.md"
 CLI_COMMANDS_REF = ROOT / "docs" / "reference" / "cli-commands.md"
 USER_GUIDES: tuple[Path, ...] = (
@@ -552,65 +550,20 @@ def _extract_clap_struct_flags(
     return long_flags, short_flags, sub_enum
 
 
-def extract_pqvcs_sign_surface(
-    sign_src_dir: Path,
-) -> tuple[list[str], list[str], dict[str, tuple[list[str], list[str]]]]:
+def extract_pqvcs_sign_surface(sign_src_dir: Path) -> tuple[list[str], list[str], dict[str, tuple[list[str], list[str]]]]:
     """Parse pqvcs-sign clap definitions -> (global_longs, global_shorts, cmd -> (longs, shorts))."""
-    cli_rs = sign_src_dir / "cli" / "mod.rs"
-    if not cli_rs.is_file():
-        cli_rs = sign_src_dir / "main.rs"
-    if not cli_rs.is_file():
+    cli_rs = next((p for p in (sign_src_dir / "cli" / "mod.rs", sign_src_dir / "lib.rs", sign_src_dir / "main.rs") if p.is_file()), None)
+    if cli_rs is None:
         raise ValueError(f"could not locate pqvcs-sign CLI source under {sign_src_dir.as_posix()}")
 
-    stripped_sources: list[str] = [strip_rust_comments(cli_rs.read_text(encoding="utf-8"))]
-    for rs_file in sorted(sign_src_dir.glob("*.rs")):
-        if rs_file.resolve() != cli_rs.resolve():
-            stripped_sources.append(strip_rust_comments(rs_file.read_text(encoding="utf-8")))
-
-    struct_index: dict[str, list[tuple[str, int]]] = {}
-    enum_index: dict[str, tuple[str, int]] = {}
-    for stripped in stripped_sources:
-        for match in STRUCT_DECL_RE.finditer(stripped):
-            struct_index.setdefault(match.group(1), []).append((stripped, match.end()))
-        for match in ENUM_DECL_RE.finditer(stripped):
-            enum_index.setdefault(match.group(1), (stripped, match.end()))
-
-    global_longs: list[str] = []
-    global_shorts: list[str] = []
-    for struct_name in ("GlobalArgs", "Cli"):
-        lflags, sflags, _ = _extract_clap_struct_flags(struct_index, struct_name)
-        for f in lflags:
-            if f not in global_longs:
-                global_longs.append(f)
-        for f in sflags:
-            if f not in global_shorts:
-                global_shorts.append(f)
-
-    top_variants = extract_enum_variants(stripped_sources[0], "Command", already_stripped=True)
-    command_flags: dict[str, tuple[list[str], list[str]]] = {}
-    for variant in top_variants:
-        if variant.hidden:
-            continue
-        lflags: list[str] = []
-        sflags: list[str] = []
-        sub_enum: str | None = None
-        if variant.payload_type:
-            lflags, sflags, sub_enum = _extract_clap_struct_flags(
-                struct_index, variant.payload_type
-            )
-        command_flags[variant.name] = (lflags, sflags)
-        if sub_enum is not None:
-            sub_variants = _extract_enum_from_sources(enum_index, sub_enum) or []
-            for sv in sub_variants:
-                if sv.hidden:
-                    continue
-                sub_l: list[str] = []
-                sub_s: list[str] = []
-                if sv.payload_type:
-                    sub_l, sub_s, _ = _extract_clap_struct_flags(struct_index, sv.payload_type)
-                command_flags[f"{variant.name} {sv.name}"] = (sub_l, sub_s)
-
-    return global_longs, global_shorts, command_flags
+    _, commands, global_longs, global_shorts = load_clap_cli_schema_details(
+        (cli_rs,), (sign_src_dir,)
+    )
+    if not commands:
+        schema_dir = sign_src_dir.parent.parent / "pqvcs-sign-cli-schema" / "src"
+        if schema_dir.is_dir() and schema_dir.resolve() != sign_src_dir.resolve():
+            return extract_pqvcs_sign_surface(schema_dir)
+    return build_sign_surface(commands, global_longs, global_shorts)
 
 
 def extract_onramp_documented_surface(
@@ -653,7 +606,7 @@ def check_onramp_and_actions_parity(
     """Verify 100% doc parity for pqvcs-sign CLI and GitHub Actions (sign, verify-proof)."""
     errors: list[str] = []
     if check_sign:
-        sign_src_dir = root / "crates" / "pqvcs-sign" / "src"
+        sign_src_dir = next((root / "crates" / d / "src" for d in ("pqvcs-sign-cli-schema", "pqvcs-sign") if (root / "crates" / d / "src").is_dir()), root / "crates" / "pqvcs-sign" / "src")
         onramp_readme = root / "docs" / "onramp" / "README.md"
 
         if not sign_src_dir.is_dir():
@@ -741,7 +694,7 @@ def check_coverage_details(
     onramp_readme: Path | None = None,
     extra_cli_docs: tuple[Path, ...] | None = None,
     include_onramp_and_actions: bool | None = None,
-    command_reference: Path | None = None, docs_readme: Path | None = None, docs_index: Path | None = None, changed_files: Sequence[str] | None = None,
+    command_reference: Path | None = None, docs_readme: Path | None = None, docs_index: Path | None = None, changed_files: Sequence[str] | None = None, ord_tui_cli: Path | None = None, ord_tui_readme: Path | None = None,
 ) -> CoverageResult:
     """Return (cli_commands, documented_map, visible_surface, hidden_commands, errors)."""
     scope = plan_cli_docs_scope(changed_files)
@@ -795,11 +748,11 @@ def check_coverage_details(
                 sign_entry: Sequence[Path] = (resolved_sign_src,)
                 sign_dirs: Sequence[Path] = ()
             else:
-                sign_entry = tuple(p for p in (resolved_sign_src / "cli" / "mod.rs", resolved_sign_src / "main.rs") if p.is_file())
+                sign_entry = tuple(p for p in (resolved_sign_src / "cli" / "mod.rs", resolved_sign_src / "lib.rs", resolved_sign_src / "main.rs") if p.is_file())
                 sign_dirs = (resolved_sign_src,)
             sign_global_flags, sign_commands, sign_glongs, sign_gshorts = load_clap_cli_schema_details(sign_entry, sign_dirs)
             errors.extend(check_pqvcs_sign_docs(resolved_sign_src, resolved_onramp, root, sign_schema=(sign_global_flags, sign_commands)))
-            if resolved_sign_src.resolve() == (root / "crates" / "pqvcs-sign" / "src").resolve():
+            if resolved_sign_src.resolve() in {(root / "crates" / "pqvcs-sign-cli-schema" / "src").resolve(), (root / "crates" / "pqvcs-sign" / "src").resolve()}:
                 parsed_sign_surface = build_sign_surface(sign_commands, sign_glongs, sign_gshorts)
 
     if scope.check_guides:
@@ -840,6 +793,8 @@ def check_coverage_details(
                     rel = action_readme.resolve().relative_to(root.resolve()).as_posix()
                     if f"({rel})" not in readme_text:
                         errors.append(f"Public GitHub Action README `{rel}` is not linked from README.md.")
+                errors.extend(check_sidecar_readme_links(root, readme=readme))
+                errors.extend(check_release_archive_prefixes_in_readme(root, readme=readme))
             else:
                 errors.append(f"README not found: {readme.as_posix()}")
 
@@ -881,10 +836,15 @@ def check_coverage_details(
             errors.extend(check_action_manifests_against_readmes(resolved_action_readmes, root))
 
     if scope.check_docs_readme:
-        for override, rel, label in ((docs_readme, Path("docs/README.md"), "docs/README.md"), (docs_index, Path("docs/index.md"), "docs/index.md")):
-            resolved = override if override is not None else (root / rel)
+        r_docs_readme = docs_readme if docs_readme is not None else (root / "docs" / "README.md")
+        r_docs_index = docs_index if docs_index is not None else (root / "docs" / "index.md")
+        for override, resolved, label in ((docs_readme, r_docs_readme, "docs/README.md"), (docs_index, r_docs_index, "docs/index.md")):
             if override is not None or root.resolve() == ROOT.resolve() or resolved.is_file():
                 errors.extend(check_docs_readme_command_count(resolved, len(visible_surface), doc_label=label))
+        errors.extend(check_sidecar_readme_links(root, docs_readme=r_docs_readme, docs_index=r_docs_index))
+
+    if scope.check_ord_tui:
+        errors.extend(resolve_and_check_ord_tui_cli_flags(root, ROOT, ord_tui_cli, ord_tui_readme))
 
     run_onramp_checks = root.resolve() == ROOT.resolve() if include_onramp_and_actions is None else include_onramp_and_actions
     if run_onramp_checks:
@@ -910,16 +870,9 @@ def check_coverage(
 ) -> tuple[list[str], dict[str, list[str]], list[str]]:
     """Return (cli_commands, documented_map, errors)."""
     result = check_coverage_details(
-        main_rs=main_rs,
-        guides=guides,
-        readme=readme,
-        root=root,
-        commands_dir=commands_dir,
-        action_readmes=action_readmes,
-        pqvcs_sign_src=pqvcs_sign_src,
-        onramp_readme=onramp_readme,
-        extra_cli_docs=extra_cli_docs,
-        command_reference=command_reference,
+        main_rs=main_rs, guides=guides, readme=readme, root=root, commands_dir=commands_dir,
+        action_readmes=action_readmes, pqvcs_sign_src=pqvcs_sign_src, onramp_readme=onramp_readme,
+        extra_cli_docs=extra_cli_docs, command_reference=command_reference,
     )
     return result.cli_commands, result.documented, result.errors
 

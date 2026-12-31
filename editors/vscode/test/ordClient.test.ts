@@ -522,3 +522,227 @@ test("OrdClient recovery, oplog, restore, and conflict resolution work over ordi
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test("OrdClient.fileShow returns empty string only for PathNotFound and throws OrdClientError on operational failures", async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "ord-fileshow-err-"));
+  const repoDir = path.join(base, "repo");
+  fs.mkdirSync(repoDir, { recursive: true });
+
+  const mockScript = path.join(base, "mock-ord.mjs");
+  const scriptSource = `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const revIdx = args.indexOf("-r");
+const rev = revIdx >= 0 ? args[revIdx + 1] : "";
+const file = args[args.length - 1];
+if (file === "ok.txt") {
+  process.stdout.write("hello world\\n");
+  process.exit(0);
+}
+if (file === "missing-human.txt") {
+  process.stderr.write("ord: path not found: missing-human.txt\\nhint: run 'ord status' or 'ord file list' to check tracked and working-copy paths\\n");
+  process.exit(1);
+}
+if (file === "missing-json.txt") {
+  process.stderr.write(JSON.stringify({
+    schema: "ordinality.cli.v1",
+    command: "file show",
+    ok: false,
+    error: { kind: "path_not_found", message: "path not found: missing-json.txt", hint: "run 'ord status'" }
+  }) + "\\n");
+  process.exit(1);
+}
+if (file === "locked.txt") {
+  process.stderr.write("ord: timed out waiting for repository lock held by pid 4242\\nhint: retry with --lock-timeout 10s\\n");
+  process.exit(1);
+}
+if (rev === "bad-rev") {
+  process.stderr.write("ord: unknown revision: bad-rev\\nhint: run 'ord log' to see available revisions\\n");
+  process.exit(1);
+}
+process.stderr.write("ord: unexpected io error\\n");
+process.exit(1);
+`;
+  fs.writeFileSync(mockScript, scriptSource, { mode: 0o755 });
+  if (process.platform !== "win32") {
+    fs.chmodSync(mockScript, 0o755);
+  }
+
+  try {
+    const client = new OrdClient({
+      executablePath: mockScript,
+      repoDir,
+      lockTimeout: "1s",
+    });
+
+    assert.equal(await client.fileShow("ok.txt", "@-"), "hello world\n");
+    assert.equal(await client.fileShow("missing-human.txt", "@-"), "");
+    assert.equal(await client.fileShow("missing-json.txt", "@-"), "");
+
+    await assert.rejects(
+      () => client.fileShow("locked.txt", "@-"),
+      (err: unknown) => {
+        assert.ok(err instanceof OrdClientError);
+        assert.equal(err.command, "file show");
+        assert.equal(err.kind, "locked");
+        assert.match(err.message, /timed out waiting for repository lock/i);
+        assert.equal(err.hint, "retry with --lock-timeout 10s");
+        return true;
+      }
+    );
+
+    await assert.rejects(
+      () => client.fileShow("any.txt", "bad-rev"),
+      (err: unknown) => {
+        assert.ok(err instanceof OrdClientError);
+        assert.equal(err.command, "file show");
+        assert.equal(err.kind, "unknown_revision");
+        assert.match(err.message, /unknown revision: bad-rev/i);
+        assert.match(err.hint ?? "", /ord log/i);
+        return true;
+      }
+    );
+
+    const missingBinClient = new OrdClient({
+      executablePath: path.join(base, "definitely-missing-ord-bin"),
+      repoDir,
+      lockTimeout: "1s",
+    });
+    await assert.rejects(
+      () => missingBinClient.fileShow("ok.txt", "@-"),
+      (err: unknown) => {
+        assert.ok(err instanceof OrdClientError);
+        assert.equal(err.command, "file show");
+        assert.equal(err.kind, "spawn_failed");
+        assert.match(err.message, /could not find/i);
+        return true;
+      }
+    );
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("OrdClient.resolveExtractContent returns empty string only for absent conflict sides and propagates other errors", async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "ord-extract-err-"));
+  const repoDir = path.join(base, "repo");
+  fs.mkdirSync(repoDir, { recursive: true });
+
+  const mockScript = path.join(base, "mock-ord.mjs");
+  const scriptSource = `#!/usr/bin/env node
+import * as fs from "node:fs";
+const args = process.argv.slice(2);
+const sideIdx = args.indexOf("--side");
+const side = sideIdx >= 0 ? args[sideIdx + 1] : "";
+const extractIdx = args.indexOf("--extract");
+const dest = extractIdx >= 0 ? args[extractIdx + 1] : "";
+const revIdx = args.indexOf("-r");
+const rev = revIdx >= 0 ? args[revIdx + 1] : "";
+
+if (rev === "bad-rev") {
+  process.stderr.write(JSON.stringify({
+    schema: "ordinality.cli.v1",
+    command: "resolve",
+    ok: false,
+    error: { kind: "unknown_revision", message: "unknown revision: bad-rev", hint: "run 'ord log'" }
+  }) + "\\n");
+  process.exit(1);
+}
+if (side === "after") {
+  process.stderr.write(JSON.stringify({
+    schema: "ordinality.cli.v1",
+    command: "resolve",
+    ok: false,
+    error: { kind: "resolve_error", message: "cannot extract after side of c.txt: side is absent" }
+  }) + "\\n");
+  process.exit(1);
+}
+if (side === "locked-side") {
+  process.stderr.write(JSON.stringify({
+    schema: "ordinality.cli.v1",
+    command: "resolve",
+    ok: false,
+    error: { kind: "locked", message: "repository lock timed out", hint: "retry with --lock-timeout 10s" }
+  }) + "\\n");
+  process.exit(1);
+}
+if (side === "current") {
+  process.stderr.write(JSON.stringify({
+    schema: "ordinality.cli.v1",
+    command: "resolve",
+    ok: false,
+    error: { kind: "resolve_error", message: "cannot select 'current' on 3-sided conflict at c.txt: pass an explicit side index ('side-1'..='side-3')" }
+  }) + "\\n");
+  process.exit(1);
+}
+fs.writeFileSync(dest, "extracted side content\\n");
+process.stdout.write(JSON.stringify({
+  schema: "ordinality.cli.v1",
+  command: "resolve",
+  ok: true,
+  data: { schema: "ordinality.resolve.v1", mode: "extract", revision: "@", is_working_copy: true, path: "c.txt", side, destination: dest, kind: "file" }
+}) + "\\n");
+`;
+  fs.writeFileSync(mockScript, scriptSource, { mode: 0o755 });
+  if (process.platform !== "win32") {
+    fs.chmodSync(mockScript, 0o755);
+  }
+
+  try {
+    const client = new OrdClient({
+      executablePath: mockScript,
+      repoDir,
+      lockTimeout: "1s",
+    });
+
+    assert.equal(
+      await client.resolveExtractContent("c.txt", "side-1"),
+      "extracted side content\n"
+    );
+    assert.equal(await client.resolveExtractContent("c.txt", "after"), "");
+
+    await assert.rejects(
+      () => client.resolveExtractContent("c.txt", "locked-side"),
+      (err: unknown) => {
+        assert.ok(err instanceof OrdClientError);
+        assert.equal(err.kind, "locked");
+        assert.match(err.hint ?? "", /lock-timeout/i);
+        return true;
+      }
+    );
+
+    await assert.rejects(
+      () => client.resolveExtractContent("c.txt", "current"),
+      (err: unknown) => {
+        assert.ok(err instanceof OrdClientError);
+        assert.equal(err.kind, "resolve_error");
+        assert.match(err.message, /3-sided conflict/i);
+        return true;
+      }
+    );
+
+    await assert.rejects(
+      () => client.resolveExtractContent("c.txt", "side-1", { revision: "bad-rev" }),
+      (err: unknown) => {
+        assert.ok(err instanceof OrdClientError);
+        assert.equal(err.kind, "unknown_revision");
+        return true;
+      }
+    );
+
+    const missingBinClient = new OrdClient({
+      executablePath: path.join(base, "definitely-missing-ord-bin"),
+      repoDir,
+      lockTimeout: "1s",
+    });
+    await assert.rejects(
+      () => missingBinClient.resolveExtractContent("c.txt", "side-1"),
+      (err: unknown) => {
+        assert.ok(err instanceof OrdClientError);
+        assert.equal(err.kind, "spawn_failed");
+        return true;
+      }
+    );
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

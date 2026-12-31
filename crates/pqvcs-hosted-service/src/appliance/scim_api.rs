@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 
 use super::admin_api::{
     append_appliance_governance_event, append_appliance_governance_event_with_state,
-    authenticate_request, now_unix_ms, AuthOutcome, AuthScope, AuthenticatedCaller,
-    HttpRequestContext, HttpResponse,
+    authenticate_request, AuthOutcome, AuthScope, AuthenticatedCaller, HttpRequestContext,
+    HttpResponse,
 };
 use super::iam::{
     load_iam_state, load_service_config_json, save_iam_state, save_service_config_json,
@@ -313,7 +313,7 @@ fn handle_list_users(
         Ok(q) => q,
         Err(err) => return scim_error(400, "Bad Request", &err),
     };
-    let now_ms = now_unix_ms();
+    let now_ms = crate::license::current_time_ms();
     let state = match load_iam_state(appliance_dir) {
         Ok(s) => s,
         Err(err) => return scim_error(500, "Internal Server Error", &err),
@@ -378,7 +378,7 @@ fn handle_get_user(
     caller: &AuthenticatedCaller,
     user_id: &str,
 ) -> HttpResponse {
-    let now_ms = now_unix_ms();
+    let now_ms = crate::license::current_time_ms();
     let state = match load_iam_state(appliance_dir) {
         Ok(s) => s,
         Err(err) => return scim_error(500, "Internal Server Error", &err),
@@ -456,7 +456,7 @@ fn handle_create_user(
             Err(err) => return scim_error(500, "Internal Server Error", &err),
         },
     };
-    let now_ms = now_unix_ms();
+    let now_ms = crate::license::current_time_ms();
     let record = ScimUserRecord {
         id: id.clone(),
         external_id,
@@ -628,7 +628,7 @@ fn handle_replace_user(
         .map(ToOwned::to_owned);
     let email = extract_primary_email(obj.get("emails"));
     let active = obj.get("active").and_then(parse_scim_bool).unwrap_or(true);
-    let now_ms = now_unix_ms();
+    let now_ms = crate::license::current_time_ms();
 
     enum PutOutcome {
         Updated(ScimUserRecord, bool, Vec<String>),
@@ -752,7 +752,7 @@ fn handle_patch_user(
             "SCIM PatchOp Operations must not be empty",
         );
     }
-    let now_ms = now_unix_ms();
+    let now_ms = crate::license::current_time_ms();
 
     enum PatchOutcome {
         Updated(ScimUserRecord, bool, Vec<String>),
@@ -858,7 +858,7 @@ fn handle_delete_user(
     caller: &AuthenticatedCaller,
     user_id: &str,
 ) -> HttpResponse {
-    let now_ms = now_unix_ms();
+    let now_ms = crate::license::current_time_ms();
 
     enum DeleteOutcome {
         Deleted(String, Vec<String>),

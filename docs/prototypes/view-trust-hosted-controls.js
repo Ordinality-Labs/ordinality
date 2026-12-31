@@ -130,13 +130,8 @@
 
       var scopeFlag = useLocalScope() ? ' --local' : '';
       appendCliLog(
-        '$ ord key rotate --label ' + nextLabel + scopeFlag + ' --json',
-        cliEnvelope('key rotate', {
-          archived_key: prevShort,
-          active_key: newShort,
-          label: nextLabel,
-          scope: freshKey.scope
-        })
+        '$ ord key rotate --label ' + nextLabel + scopeFlag,
+        'Rotated device key (' + freshKey.scope + '): archived ' + prevShort + ', active ' + newShort + ' (' + nextLabel + ').'
       );
       setKeyFeedback('Rotated device key: archived ' + prevShort + ', activated ' + nextLabel + ' (' + newShort + ').');
     }
@@ -170,13 +165,8 @@
 
       var scopeFlag = useLocalScope() ? ' --local' : '';
       appendCliLog(
-        '$ ord key revoke ' + target.short_id + ' --reason ' + reason + scopeFlag + ' --json',
-        cliEnvelope('key revoke', {
-          key_id: target.short_id,
-          label: target.label,
-          revoked: true,
-          reason: reason
-        })
+        '$ ord key revoke ' + target.short_id + ' --reason ' + reason + scopeFlag,
+        'Revoked key ' + target.short_id + ' (' + target.label + '): reason=' + reason
       );
       setKeyFeedback('Revoked ' + target.label + ' (' + target.short_id + '): ' + reason + '.');
     }
@@ -201,12 +191,8 @@
 
       var scopeFlag = useLocalScope() ? ' --local' : '';
       appendCliLog(
-        '$ ord key label ' + target.short_id + ' ' + nextLabel + scopeFlag + ' --json',
-        cliEnvelope('key label', {
-          key_id: target.short_id,
-          previous_label: oldLabel,
-          label: nextLabel
-        })
+        '$ ord key label ' + target.short_id + ' ' + nextLabel + scopeFlag,
+        'Relabeled key ' + target.short_id + ': ' + oldLabel + ' -> ' + nextLabel
       );
       setKeyFeedback('Relabeled ' + target.short_id + ' from ' + oldLabel + ' to ' + nextLabel + '.');
       return true;
@@ -223,13 +209,8 @@
       var payload = 'pqvcs/publickey/v1 key_id=' + target.key_id + ' label=' + target.label;
       copyValueText('Public key (' + outFile + ')', payload, document.getElementById('key-trust-feedback'));
       appendCliLog(
-        '$ ord key export ' + target.short_id + ' --output ' + outFile + ' --json',
-        cliEnvelope('key export', {
-          key_id: target.short_id,
-          label: target.label,
-          format: 'pqvcs/publickey/v1',
-          output: outFile
-        })
+        '$ ord key export ' + target.short_id + ' --output ' + outFile,
+        'Exported pqvcs/publickey/v1 for ' + target.short_id + ' (' + target.label + ') -> ' + outFile
       );
     }
 
@@ -247,7 +228,7 @@
         barEl.innerHTML =
           '<div class="card-header">' +
           '<h2 class="panel-heading">Key Lifecycle &amp; Trust Manifest</h2>' +
-          '<span class="mono text-muted" style="font-size: 11px;">rotate \u00b7 revoke \u00b7 label \u00b7 export \u00b7 export-manifest \u00b7 import</span>' +
+          '<span class="mono text-muted" style="font-size: var(--text-xs);">rotate \u00b7 revoke \u00b7 label \u00b7 export \u00b7 export-manifest \u00b7 import</span>' +
           '</div>' +
           '<div class="lifecycle-split">' +
           '<div class="lifecycle-pane">' +
@@ -382,11 +363,8 @@
           state.keyManifestStatus = 'Exported ' + manifestFile + ' (' + kt.keys.length + ' entries)';
           copyValueText('Team manifest (' + manifestFile + ')', text, document.getElementById('key-trust-feedback'));
           appendCliLog(
-            '$ ord key export-manifest --all --output ' + manifestFile + ' --json',
-            cliEnvelope('key export-manifest', {
-              output: manifestFile,
-              entries: kt.keys.length
-            })
+            '$ ord key export-manifest --all --output ' + manifestFile,
+            'Exported ' + kt.keys.length + ' signer entries -> ' + manifestFile
           );
           onRerender();
         });
@@ -402,12 +380,8 @@
             ? 'Dry-run: ' + planned.length + ' signer(s) ready to import (' + planned.join(', ') + ').'
             : 'Dry-run: trust store is already up to date with ' + manifestFile + '.';
           appendCliLog(
-            '$ ord key import ' + manifestFile + ' --dry-run' + scopeFlag + ' --json',
-            cliEnvelope('key import', {
-              manifest: manifestFile,
-              dry_run: true,
-              planned_additions: planned
-            })
+            '$ ord key import ' + manifestFile + ' --dry-run' + scopeFlag,
+            manifest.dry_run_summary
           );
           setKeyFeedback(manifest.dry_run_summary);
           onRerender();
@@ -442,12 +416,8 @@
             });
           }
           appendCliLog(
-            '$ ord key import ' + manifestFile + ' --yes' + scopeFlag + ' --json',
-            cliEnvelope('key import', {
-              manifest: manifestFile,
-              dry_run: false,
-              imported: added
-            })
+            '$ ord key import ' + manifestFile + ' --yes' + scopeFlag,
+            'Imported ' + added.length + ' signer key(s) from ' + manifestFile + ' (' + added.join(', ') + ').'
           );
           setKeyFeedback('Imported ' + added.length + ' signer key(s) from ' + manifestFile + '.');
           onRerender();
@@ -601,13 +571,8 @@
             st.sync_enabled = true;
           }
           appendCliLog(
-            '$ ord hosted enroll --approve-digest ' + preset.preview_digest + ' --from-preview ' + enrollment.preview_file + replaceFlag + ' --json',
-            cliEnvelope('hosted enroll', {
-              enrolled: true,
-              target: st.target,
-              pin_digest: preset.preview_digest,
-              replaced: Boolean(replaceFlag)
-            })
+            '$ ord hosted enroll --approve-digest ' + preset.preview_digest + ' --from-preview ' + enrollment.preview_file + replaceFlag,
+            'Enrolled ' + st.target + ' (pin_digest=' + preset.preview_digest + ', replaced=' + Boolean(replaceFlag) + ').'
           );
           setHostedFeedback('Pinned enrollment for ' + st.target + ' (' + preset.preview_digest.slice(0, 12) + '...).');
           onRerender();
@@ -622,11 +587,8 @@
             st.sync_enabled = false;
           }
           appendCliLog(
-            '$ ord hosted unenroll --yes --json',
-            cliEnvelope('hosted unenroll', {
-              enrolled: false,
-              local_proofs_preserved: true
-            })
+            '$ ord hosted unenroll --yes',
+            'Unenrolled local pin; local proofs and staged policies preserved.'
           );
           setHostedFeedback('Removed local enrollment pin; local proofs and staged policies preserved.');
           onRerender();
@@ -635,12 +597,8 @@
         document.getElementById('hosted-trust-publisher-btn').addEventListener('click', function () {
           enrollment.publisher_trusted = true;
           appendCliLog(
-            '$ ord hosted trust-publisher ' + enrollment.publisher_key_file + ' --json',
-            cliEnvelope('hosted trust-publisher', {
-              key_file: enrollment.publisher_key_file,
-              publisher: st.trusted_policy_publisher,
-              trusted: true
-            })
+            '$ ord hosted trust-publisher ' + enrollment.publisher_key_file,
+            'Trusted policy publisher ' + st.trusted_policy_publisher + ' from ' + enrollment.publisher_key_file + '.'
           );
           setHostedFeedback('Installed trusted policy publisher key from ' + enrollment.publisher_key_file + '.');
           onRerender();

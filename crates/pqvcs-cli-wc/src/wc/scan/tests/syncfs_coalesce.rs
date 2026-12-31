@@ -411,3 +411,270 @@ fn crash_recovery_never_truncates_checkpointed_snapshot_or_non_snapshot_op() {
     assert_eq!(save_report.discarded_tail_bytes, 0);
     assert_eq!(idx_after_save_open.ops().len(), save_op_count);
 }
+
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[test]
+fn deferred_checkpoint_skips_write_on_targeted_sync_failure_and_recovers_missing_object() {
+    use pqvcs_cli_core::oplog_syncfs_hook;
+    use pqvcs_kernel_store::fs::{sync_data_hook, syncfs_hook};
+
+    for errno in [
+        rustix::io::Errno::NOSYS.raw_os_error(),
+        rustix::io::Errno::PERM.raw_os_error(),
+    ] {
+        let mut f = setup();
+        write(&f, "base.txt", b"base-content");
+        snap(&mut f);
+
+        let prev_op_count = f.idx.ops().len();
+        let prev_view_id = f.idx.current_view().unwrap().clone();
+        let prev_view = View::decode(&f.repo.store().get(&prev_view_id).unwrap()).unwrap();
+        let prev_rev = prev_view.working_copy.clone();
+        let cache_path = f.repo.dir().join("opindex.cache");
+        let prev_cache = fs::read(&cache_path).unwrap();
+
+        write(&f, "dirty.txt", b"unsynced-content");
+        oplog_syncfs_hook::fail_with_errno(errno);
+        syncfs_hook::reset();
+        sync_data_hook::fail_on_call(0);
+
+        let err = snapshot_with_rules_and_options(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            &[],
+            &[],
+            GitWcRules::default(),
+            None,
+            false,
+            true,
+        )
+        .unwrap_err();
+        let _ = err;
+
+        assert_eq!(oplog_syncfs_hook::take_count(), 1, "errno={errno}");
+        assert_eq!(syncfs_hook::take_count(), 0, "errno={errno}");
+        assert!(sync_data_hook::take_count() >= 1, "errno={errno}");
+
+        // `.ord/opindex.cache` must remain untouched at the prior offset when
+        // `published.sync_targeted()` fails.
+        assert_eq!(
+            fs::read(&cache_path).unwrap(),
+            prev_cache,
+            "opindex.cache must not advance before targeted sync succeeds, errno={errno}"
+        );
+
+        // Remove the new snapshot's blob without modifying `.ord/opindex.cache`
+        // to simulate power loss before targeted syncing completed.
+        let bad_view_id = f.idx.current_view().unwrap().clone();
+        let bad_view = View::decode(&f.repo.store().get(&bad_view_id).unwrap()).unwrap();
+        let bad_change =
+            Change::decode(&f.repo.store().get(&bad_view.working_copy).unwrap()).unwrap();
+        let bad_tree = Tree::decode(&f.repo.store().get(&bad_change.tree).unwrap()).unwrap();
+        let bad_blob_id = bad_tree
+            .entries()
+            .iter()
+            .find(|e| e.name == b"dirty.txt")
+            .unwrap()
+            .target
+            .clone();
+        fs::remove_file(f.repo.store().object_path(&bad_blob_id)).unwrap();
+
+        // Reopening must detect the uncheckpointed trailing SNAPSHOT and recover it.
+        let (mut recovered_idx, open_report) = OpIndex::open(&f.repo).unwrap();
+        assert!(
+            open_report.discarded_tail_bytes > 0,
+            "expected incomplete trailing SNAPSHOT recovery, errno={errno}"
+        );
+        let sidecar = open_report
+            .sidecar
+            .as_ref()
+            .expect("sidecar path must be reported");
+        assert!(
+            sidecar.exists(),
+            "sidecar must exist on disk, errno={errno}"
+        );
+        assert_eq!(recovered_idx.ops().len(), prev_op_count, "errno={errno}");
+        assert_eq!(
+            recovered_idx.current_view(),
+            Some(&prev_view_id),
+            "errno={errno}"
+        );
+        assert_eq!(
+            f.repo.read_wc_rev().unwrap(),
+            Some(prev_rev),
+            "wc-rev must be repaired after recovery, errno={errno}"
+        );
+
+        // Re-snapshot under ENOSYS/EPERM with targeted syncing succeeding:
+        // `.ord/opindex.cache` must now update to include the new SNAPSHOT.
+        let cache_before_resnap = fs::read(&cache_path).unwrap();
+        oplog_syncfs_hook::fail_with_errno(errno);
+        syncfs_hook::reset();
+        sync_data_hook::reset();
+
+        let (resnap, _, _) = snapshot_with_rules_and_options(
+            &f.repo,
+            &mut recovered_idx,
+            &f.device,
+            &[],
+            &[],
+            GitWcRules::default(),
+            None,
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(resnap.op.is_some(), "errno={errno}");
+        assert_eq!(oplog_syncfs_hook::take_count(), 1, "errno={errno}");
+        assert_eq!(syncfs_hook::take_count(), 0, "errno={errno}");
+        assert!(
+            sync_data_hook::take_count() >= 1,
+            "expected targeted sync_data fallback on retry, errno={errno}"
+        );
+
+        let cache_after_resnap = fs::read(&cache_path).unwrap();
+        assert_ne!(
+            cache_after_resnap, cache_before_resnap,
+            "opindex.cache must update after published.sync_targeted() succeeds, errno={errno}"
+        );
+
+        // Verify the new SNAPSHOT is now checkpointed (fast-path open does not
+        // inspect or truncate checkpointed frames).
+        let final_view_id = recovered_idx.current_view().unwrap().clone();
+        let final_view = View::decode(&f.repo.store().get(&final_view_id).unwrap()).unwrap();
+        let final_change =
+            Change::decode(&f.repo.store().get(&final_view.working_copy).unwrap()).unwrap();
+        let final_tree = Tree::decode(&f.repo.store().get(&final_change.tree).unwrap()).unwrap();
+        let final_blob_id = final_tree
+            .entries()
+            .iter()
+            .find(|e| e.name == b"dirty.txt")
+            .unwrap()
+            .target
+            .clone();
+        let final_blob_path = f.repo.store().object_path(&final_blob_id);
+        let saved_blob = fs::read(&final_blob_path).unwrap();
+        fs::remove_file(&final_blob_path).unwrap();
+
+        let (reopened, reopen_report) = OpIndex::open(&f.repo).unwrap();
+        assert_eq!(reopen_report.discarded_tail_bytes, 0, "errno={errno}");
+        assert_eq!(reopened.ops().len(), prev_op_count + 1, "errno={errno}");
+        assert_eq!(
+            reopened.current_view(),
+            Some(&final_view_id),
+            "errno={errno}"
+        );
+        fs::write(&final_blob_path, &saved_blob).unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_coalesced_snapshot_cleans_up_staged_wc_state_without_mutating_state_or_journal() {
+    use crate::wc::state::{self, WcState};
+    use pqvcs_cli_core::oplog_syncfs_hook;
+
+    let has_wc_state_temps = |ws_dir: &std::path::Path| -> bool {
+        fs::read_dir(ws_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("wc-state.tmp-") || name.starts_with("wc-state.journal.tmp-")
+            })
+    };
+
+    let mut f = setup();
+    for i in 0..60usize {
+        write(&f, &format!("f{i:03}.txt"), format!("seed-{i}").as_bytes());
+    }
+    snap(&mut f);
+    // Start from a clean base `.ord/wc-state` with no journal.
+    WcState::load(&f.repo).unwrap().save(&f.repo).unwrap();
+
+    let base_path = state::path(&f.repo);
+    let jpath = state::journal_path(&f.repo);
+    let prior_base = fs::read(&base_path).unwrap();
+    assert!(!jpath.exists());
+
+    // 1. Staged new-journal write: failing record_batch_coalesced_with_op_ids
+    //    must clean up the staged temp file and leave base & journal untouched.
+    write(&f, "f000.txt", b"edit-1");
+    oplog_syncfs_hook::fail_with_errno(rustix::io::Errno::IO.raw_os_error());
+    let err = snapshot_with_rules_and_options(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &[],
+        &[],
+        GitWcRules::default(),
+        None,
+        false,
+        true,
+    )
+    .unwrap_err();
+    let _ = err;
+    oplog_syncfs_hook::reset();
+    assert!(
+        !has_wc_state_temps(f.repo.workspace_dir()),
+        "staged wc-state temp file must be removed when oplog commit fails"
+    );
+    assert_eq!(fs::read(&base_path).unwrap(), prior_base);
+    assert!(!jpath.exists());
+
+    // 2. Successful snapshot creates `.ord/wc-state.journal`, then a failed
+    //    in-place journal append must leave both base and journal untouched.
+    let mut f2 = setup();
+    for i in 0..60usize {
+        write(&f2, &format!("f{i:03}.txt"), format!("seed-{i}").as_bytes());
+    }
+    snap(&mut f2);
+    WcState::load(&f2.repo).unwrap().save(&f2.repo).unwrap();
+
+    let base_path2 = state::path(&f2.repo);
+    let jpath2 = state::journal_path(&f2.repo);
+    let prior_base2 = fs::read(&base_path2).unwrap();
+
+    write(&f2, "f000.txt", b"edit-1");
+    let (ok_report, _, _) = snapshot_with_rules_and_options(
+        &f2.repo,
+        &mut f2.idx,
+        &f2.device,
+        &[],
+        &[],
+        GitWcRules::default(),
+        None,
+        false,
+        true,
+    )
+    .unwrap();
+    assert!(ok_report.op.is_some());
+    assert!(jpath2.exists());
+    let prior_journal = fs::read(&jpath2).unwrap();
+
+    write(&f2, "f001.txt", b"edit-2");
+    oplog_syncfs_hook::fail_with_errno(rustix::io::Errno::IO.raw_os_error());
+    let err = snapshot_with_rules_and_options(
+        &f2.repo,
+        &mut f2.idx,
+        &f2.device,
+        &[],
+        &[],
+        GitWcRules::default(),
+        None,
+        false,
+        true,
+    )
+    .unwrap_err();
+    let _ = err;
+    oplog_syncfs_hook::reset();
+    assert!(!has_wc_state_temps(f2.repo.workspace_dir()));
+    assert_eq!(fs::read(&base_path2).unwrap(), prior_base2);
+    assert_eq!(
+        fs::read(&jpath2).unwrap(),
+        prior_journal,
+        "failed oplog append must never mutate active .ord/wc-state.journal"
+    );
+}

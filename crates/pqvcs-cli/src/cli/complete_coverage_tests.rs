@@ -177,6 +177,8 @@ fn all_expanded_completers_are_attached_in_full_and_scoped_trees() {
         (&["bisect", "skip"], "revisions"),
         (&["absorb"], "from"),
         (&["absorb"], "into"),
+        (&["save"], "fixup"),
+        (&["save"], "squash"),
         (&["provenance"], "revset"),
         (&["who"], "revision"),
         (&["workspace", "root"], "name"),
@@ -399,6 +401,8 @@ fn in_process_completion_returns_live_ops_runs_checkpoints_revisions_and_workspa
         &["ord", "bisect", "skip", ""][..],
         &["ord", "absorb", "--from", ""][..],
         &["ord", "absorb", "--into", ""][..],
+        &["ord", "save", "--fixup", ""][..],
+        &["ord", "save", "--squash", ""][..],
         &["ord", "provenance", ""][..],
         &["ord", "who", "-r", ""][..],
     ] {

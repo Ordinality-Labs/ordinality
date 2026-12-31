@@ -1,5 +1,11 @@
+use std::io::{self, ErrorKind};
+use std::path::PathBuf;
 use std::time::Duration;
 
+use pqvcs_kernel::error::KernelError;
+use pqvcs_keystore::KeyStoreError;
+
+use super::tests::assert_plain_user_diagnostic;
 use crate::error::CliError;
 
 #[test]
@@ -210,4 +216,92 @@ fn corrupt_shelf_diagnostics_point_to_doctor_repair_and_force_drop() {
         "{shelve_hint}"
     );
     assert!(!shelve_hint.contains("ord shelve list"), "{shelve_hint}");
+}
+
+#[test]
+fn every_keystore_error_variant_maps_to_plain_language_and_ord_key_dir() {
+    let errors: Vec<(&str, KeyStoreError, bool)> = vec![
+        ("NoLocation", KeyStoreError::NoLocation, true),
+        (
+            "Unreadable",
+            KeyStoreError::Unreadable {
+                entry: "device-key-default".to_owned(),
+                source: io::Error::from(ErrorKind::PermissionDenied),
+            },
+            true,
+        ),
+        (
+            "Damaged",
+            KeyStoreError::Damaged {
+                entry: "device-key-default".to_owned(),
+            },
+            false,
+        ),
+        (
+            "Permissions",
+            KeyStoreError::Permissions {
+                path: PathBuf::from("/tmp/keys\x1b[31m\n/device-key"),
+            },
+            false,
+        ),
+        (
+            "WrongOwner",
+            KeyStoreError::WrongOwner {
+                path: PathBuf::from("/tmp/keys/device-key"),
+            },
+            true,
+        ),
+        (
+            "Kernel",
+            KeyStoreError::Kernel(KernelError::ContextUnavailable),
+            false,
+        ),
+        (
+            "Io",
+            KeyStoreError::Io {
+                path: PathBuf::from("/tmp/keys"),
+                source: io::Error::from(ErrorKind::NotFound),
+            },
+            true,
+        ),
+        (
+            "NoAtomicCreate",
+            KeyStoreError::NoAtomicCreate {
+                entry: "device-key-default".to_owned(),
+                dir: PathBuf::from("/mnt/fat"),
+                source: io::Error::other("unsupported"),
+            },
+            true,
+        ),
+        (
+            "PublicationUncertain",
+            KeyStoreError::PublicationUncertain {
+                entry: "device-key-default".to_owned(),
+                dir: PathBuf::from("/tmp/keys"),
+                source: io::Error::other("fsync error"),
+            },
+            true,
+        ),
+        (
+            "Backend",
+            KeyStoreError::Backend {
+                backend: "pkcs11",
+                reason: "token locked\x1b[31m\nretry".to_owned(),
+            },
+            false,
+        ),
+    ];
+
+    for (label, err, expects_ord_key_dir) in errors {
+        let cli_err = CliError::KeyStore(err);
+        let diag = cli_err.diagnostic();
+        assert_plain_user_diagnostic(label, &diag, true);
+        if expects_ord_key_dir {
+            assert!(
+                diag.hint.as_deref().unwrap_or("").contains("ORD_KEY_DIR"),
+                "{label} hint should mention ORD_KEY_DIR: {:?}",
+                diag.hint
+            );
+        }
+    }
 }

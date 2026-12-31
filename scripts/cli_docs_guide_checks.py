@@ -396,3 +396,368 @@ def check_agent_readonly_lock_classification(
                     "but agent/review.rs acquires `LockMode::Write` (only `ord agent review --dry-run` is read-only)."
                 )
     return errors
+
+
+_TUI_ARG_ATTR_RE = re.compile(r"#\[arg\(([^]]*)\)\]", re.DOTALL)
+_TUI_ARG_LONG_VALUE_RE = re.compile(r'\blong\s*=\s*"([^"]+)"')
+_TUI_ARG_LONG_BARE_RE = re.compile(r"(?<!\w)long(?!\s*=)(?!\w)")
+_TUI_ARG_HIDE_RE = re.compile(r"\bhide\s*=\s*true\b")
+_TUI_FIELD_NAME_RE = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?(?:r#)?([a-z_][a-z0-9_]*)\s*:")
+
+
+def _split_top_level_commas(text: str) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    paren = bracket = brace = 0
+    for ch in text:
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            brace = max(0, brace - 1)
+        if ch == "," and paren == 0 and bracket == 0 and brace == 0:
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    if "".join(buf).strip():
+        parts.append("".join(buf))
+    return parts
+
+
+def extract_ord_tui_cli_flags(cli_rs: Path) -> list[str]:
+    """Extract public primary long CLI flags from `sidecars/ord-tui/src/cli.rs`."""
+    stripped = _strip_comments(cli_rs.read_text(encoding="utf-8"))
+    struct_m = re.search(r"\bstruct\s+Args\s*\{", stripped)
+    if not struct_m:
+        raise ValueError(f"could not locate `struct Args {{` in {cli_rs.as_posix()}")
+    body = _extract_balanced(stripped, struct_m.end() - 1)
+
+    flags: list[str] = []
+    for raw_entry in _split_top_level_commas(body):
+        entry = raw_entry.strip()
+        if not entry:
+            continue
+        pos = 0
+        while pos < len(entry):
+            while pos < len(entry) and entry[pos].isspace():
+                pos += 1
+            if entry[pos : pos + 2] == "#[":
+                depth = 0
+                pos += 1
+                while pos < len(entry):
+                    if entry[pos] == "[":
+                        depth += 1
+                    elif entry[pos] == "]":
+                        depth -= 1
+                        if depth == 0:
+                            pos += 1
+                            break
+                    pos += 1
+            else:
+                break
+        attrs, rest = entry[:pos], entry[pos:]
+        arg_attrs = _TUI_ARG_ATTR_RE.findall(attrs)
+        if not arg_attrs:
+            continue
+        combined = ",".join(arg_attrs)
+        if _TUI_ARG_HIDE_RE.search(combined):
+            continue
+        field_m = _TUI_FIELD_NAME_RE.search(rest)
+        if not field_m:
+            continue
+        field_name = field_m.group(1)
+        long_val = _TUI_ARG_LONG_VALUE_RE.search(combined)
+        flag: str | None = None
+        if long_val:
+            flag = f"--{long_val.group(1)}"
+        elif _TUI_ARG_LONG_BARE_RE.search(combined):
+            flag = f"--{field_name.replace('_', '-')}"
+        if flag and flag not in flags:
+            flags.append(flag)
+    return flags
+
+
+def check_ord_tui_cli_flags(tui_cli_rs: Path, tui_readme: Path) -> list[str]:
+    """Verify every public `ord-tui` CLI long flag is documented in `sidecars/ord-tui/README.md`."""
+    if not tui_cli_rs.is_file():
+        return [f"ord-tui CLI source not found: {tui_cli_rs.as_posix()}"]
+    if not tui_readme.is_file():
+        return [f"ord-tui README not found: {tui_readme.as_posix()}"]
+
+    flags = extract_ord_tui_cli_flags(tui_cli_rs)
+    readme_text = tui_readme.read_text(encoding="utf-8")
+    errors: list[str] = []
+    for flag in flags:
+        if not re.search(rf"(?<![a-z0-9-]){re.escape(flag)}(?![a-z0-9-])", readme_text):
+            errors.append(
+                f"Public `ord-tui` CLI flag `{flag}` is missing from sidecars/ord-tui/README.md."
+            )
+    return errors
+
+
+def resolve_and_check_ord_tui_cli_flags(
+    root: Path,
+    default_root: Path,
+    ord_tui_cli: Path | None = None,
+    ord_tui_readme: Path | None = None,
+) -> list[str]:
+    """Resolve `ord-tui` CLI and README paths for `root` and run flag coverage checks."""
+    default_cli = root / "sidecars" / "ord-tui" / "src" / "cli.rs"
+    default_readme = root / "sidecars" / "ord-tui" / "README.md"
+    if ord_tui_cli is not None or ord_tui_readme is not None:
+        return check_ord_tui_cli_flags(
+            ord_tui_cli if ord_tui_cli is not None else default_cli,
+            ord_tui_readme if ord_tui_readme is not None else default_readme,
+        )
+    if root.resolve() == default_root.resolve() or default_cli.is_file():
+        return check_ord_tui_cli_flags(default_cli, default_readme)
+    return []
+
+
+_RELEASE_ARCHIVE_PREFIX_RE = re.compile(
+    r"(?<![a-z0-9-])([a-z][a-z0-9-]*)-"
+    r"(?:\$\{?TAG\}?|\$\(\$env:TAG\)|\$Tag)-"
+    r"(?:\$\{?TARGET\}?|\$Target|(?:x86_64|aarch64)-[a-z0-9-]+|<target>)\.(?:tar\.gz|zip)"
+)
+
+
+def discover_sidecar_readmes(root: Path) -> tuple[Path, ...]:
+    """Return sorted `sidecars/*/README.md` paths under `root`."""
+    sidecars_dir = root / "sidecars"
+    if not sidecars_dir.is_dir():
+        return ()
+    return tuple(sorted(sidecars_dir.glob("*/README.md")))
+
+
+def extract_shipped_release_archive_prefixes(workflow_text: str) -> set[str]:
+    """Extract shipped cross-platform binary archive prefixes from a release workflow."""
+    prefixes: set[str] = set()
+    for line in workflow_text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        for match in _RELEASE_ARCHIVE_PREFIX_RE.finditer(line):
+            prefix = match.group(1)
+            if not prefix.endswith("-offline"):
+                prefixes.add(prefix)
+    return prefixes
+
+
+def check_sidecar_readme_links(
+    root: Path,
+    *,
+    readme: Path | None = None,
+    docs_readme: Path | None = None,
+    docs_index: Path | None = None,
+    sidecar_readmes: tuple[Path, ...] | None = None,
+) -> list[str]:
+    """Verify every `sidecars/*/README.md` is linked in README.md, docs/README.md, and docs/index.md."""
+    resolved_sidecars = discover_sidecar_readmes(root) if sidecar_readmes is None else sidecar_readmes
+    if not resolved_sidecars:
+        return []
+    errors: list[str] = []
+    targets: list[tuple[str, Path]] = []
+    if readme is not None and readme.is_file():
+        targets.append(("README.md", readme))
+    if docs_readme is not None and docs_readme.is_file():
+        targets.append(("docs/README.md", docs_readme))
+    if docs_index is not None and docs_index.is_file():
+        targets.append(("docs/index.md", docs_index))
+    for doc_label, doc_path in targets:
+        text = doc_path.read_text(encoding="utf-8")
+        for sidecar_readme in resolved_sidecars:
+            try:
+                rel = sidecar_readme.resolve().relative_to(root.resolve()).as_posix()
+            except ValueError:
+                rel = sidecar_readme.as_posix()
+            if rel not in text:
+                errors.append(f"Sidecar README `{rel}` is not linked from {doc_label}.")
+    return errors
+
+
+def check_release_archive_prefixes_in_readme(root: Path, *, readme: Path) -> list[str]:
+    """Verify shipped release archive prefixes from release workflows appear in README.md."""
+    if not readme.is_file():
+        return []
+    prefixes: set[str] = set()
+    for wf_rel in (".github/workflows/release.yml", ".github/workflows/preview-release.yml"):
+        wf_path = root / wf_rel
+        if wf_path.is_file():
+            prefixes.update(extract_shipped_release_archive_prefixes(wf_path.read_text(encoding="utf-8")))
+    if not prefixes:
+        return []
+    readme_text = readme.read_text(encoding="utf-8")
+    errors: list[str] = []
+    for prefix in sorted(prefixes):
+        expected = f"{prefix}-<tag>-<target>"
+        if expected not in readme_text:
+            errors.append(
+                f"README.md omits shipped release archive `{expected}` published by release workflows."
+            )
+    return errors
+
+
+_NEXT_H2_OR_HIGHER_RE = re.compile(r"^#{1,2}\s+", re.MULTILINE)
+_PREF_KEYS_HEADING_RE = re.compile(
+    r"^###\s+Preference\s+keys\s+and\s+resolution\s+order\s*$",
+    re.MULTILINE,
+)
+_MCP_SECTION_HEADING_RE = re.compile(
+    r"^##\s+5\.\s+Connecting\s+MCP\s+clients\b[^\n]*$",
+    re.MULTILINE,
+)
+_EDITOR_README_PATH_RE = re.compile(r"editors/[a-z0-9_-]+/README\.md")
+
+
+def _extract_h2_section(markdown_text: str, heading_re: re.Pattern[str]) -> str | None:
+    match = heading_re.search(markdown_text)
+    if not match:
+        return None
+    after = markdown_text[match.end() :]
+    stop = _NEXT_H2_OR_HIGHER_RE.search(after)
+    return after[: stop.start()] if stop else after
+
+
+def check_agent_workflows_pref_keys(
+    prefs_rs: Path,
+    agent_prefs_rs: Path,
+    agent_workflows_md: Path,
+) -> list[str]:
+    """Verify all base and profile `agent.*` preference keys appear in `docs/guides/agent-workflows.md`."""
+    for label, path in (
+        ("prefs.rs", prefs_rs),
+        ("prefs/agent.rs", agent_prefs_rs),
+        ("docs/guides/agent-workflows.md", agent_workflows_md),
+    ):
+        if not path.is_file():
+            return [f"Expected file not found for agent pref parity check ({label}): {path.as_posix()}"]
+
+    prefs_stripped = _strip_comments(prefs_rs.read_text(encoding="utf-8"))
+    known_m = re.search(r"const\s+KNOWN_KEYS\s*:[^=]*=\s*&\[(.*?)\];", prefs_stripped, re.DOTALL)
+    if not known_m:
+        return [f"Could not locate `PrefKey::KNOWN_KEYS` in {prefs_rs.as_posix()}."]
+    base_keys = re.findall(r'\(\s*"(agent\.[a-z0-9_.-]+)"\s*,', known_m.group(1))
+
+    agent_stripped = _strip_comments(agent_prefs_rs.read_text(encoding="utf-8"))
+    apf_m = re.search(r"impl\s+AgentProfileField\s*\{", agent_stripped)
+    if not apf_m:
+        return [f"Could not locate `impl AgentProfileField` in {agent_prefs_rs.as_posix()}."]
+    apf_body = _extract_balanced(agent_stripped, apf_m.end() - 1)
+    as_str_m = re.search(r"fn\s+as_str\b[^{]*\{", apf_body)
+    if not as_str_m:
+        return [f"Could not locate `AgentProfileField::as_str` in {agent_prefs_rs.as_posix()}."]
+    profile_fields = re.findall(
+        r'Self::[A-Z][A-Za-z0-9_]*\s*=>\s*"([a-z0-9_]+)"',
+        _extract_balanced(apf_body, as_str_m.end() - 1),
+    )
+
+    section = _extract_section(
+        agent_workflows_md.read_text(encoding="utf-8"), _PREF_KEYS_HEADING_RE
+    )
+    if section is None:
+        return [
+            "docs/guides/agent-workflows.md is missing the `### Preference keys and resolution order` section."
+        ]
+
+    errors: list[str] = []
+    for key in base_keys:
+        if not re.search(rf"(?<![a-z0-9_.-]){re.escape(key)}(?![a-z0-9_.-])", section):
+            errors.append(
+                f"docs/guides/agent-workflows.md `### Preference keys and resolution order` omits base preference key `{key}`."
+            )
+    for field in profile_fields:
+        prof_key = f"agent.profile.<name>.{field}"
+        if not re.search(rf"(?<![a-z0-9_.-]){re.escape(prof_key)}(?![a-z0-9_.-])", section):
+            errors.append(
+                f"docs/guides/agent-workflows.md `### Preference keys and resolution order` omits profile preference key `{prof_key}`."
+            )
+    return errors
+
+
+def check_ord_mcp_guide_parity(
+    mcp_main_rs: Path,
+    mcp_resources_rs: Path,
+    agent_workflows_md: Path,
+) -> list[str]:
+    """Verify `ord-mcp` CLI flags and workspace resource templates appear in `docs/guides/agent-workflows.md`."""
+    for label, path in (
+        ("ord-mcp/src/main.rs", mcp_main_rs),
+        ("ord-mcp/src/resources.rs", mcp_resources_rs),
+        ("docs/guides/agent-workflows.md", agent_workflows_md),
+    ):
+        if not path.is_file():
+            return [f"Expected file not found for ord-mcp guide parity check ({label}): {path.as_posix()}"]
+
+    main_stripped = _strip_comments(mcp_main_rs.read_text(encoding="utf-8"))
+    args_m = re.search(r"\bstruct\s+Args\s*\{", main_stripped)
+    if not args_m:
+        return [f"Could not locate `struct Args` in {mcp_main_rs.as_posix()}."]
+    args_body = _extract_balanced(main_stripped, args_m.end() - 1)
+    flags = [f"--{name}" for name in re.findall(r'\blong\s*=\s*"([a-z0-9-]+)"', args_body)]
+
+    res_text = mcp_resources_rs.read_text(encoding="utf-8")
+    templates = re.findall(
+        r'^\s*(?:pub\s+)?const\s+TEMPLATE_[A-Z0-9_]+\s*:\s*&str\s*=\s*"([^"]+)"\s*;',
+        res_text,
+        re.MULTILINE,
+    )
+    if not templates:
+        return [f"Could not locate `const TEMPLATE_*` entries in {mcp_resources_rs.as_posix()}."]
+
+    section = _extract_h2_section(
+        agent_workflows_md.read_text(encoding="utf-8"), _MCP_SECTION_HEADING_RE
+    )
+    if section is None:
+        return [
+            "docs/guides/agent-workflows.md is missing the `## 5. Connecting MCP clients` section."
+        ]
+
+    errors: list[str] = []
+    for flag in flags:
+        if not re.search(rf"(?<![a-z0-9-]){re.escape(flag)}(?![a-z0-9-])", section):
+            errors.append(
+                f"docs/guides/agent-workflows.md `ord-mcp` section omits CLI flag `{flag}`."
+            )
+    for tmpl in templates:
+        if tmpl not in section:
+            errors.append(
+                f"docs/guides/agent-workflows.md `ord-mcp` section omits resource template `{tmpl}`."
+            )
+    return errors
+
+
+def check_docs_editor_links_parity(
+    docs_index_md: Path,
+    docs_readme_md: Path,
+) -> list[str]:
+    """Verify every `editors/*/README.md` link in `docs/index.md` has a repo-relative link in `docs/README.md`."""
+    for label, path in (
+        ("docs/index.md", docs_index_md),
+        ("docs/README.md", docs_readme_md),
+    ):
+        if not path.is_file():
+            return [f"Expected file not found for editor links parity check ({label}): {path.as_posix()}"]
+
+    index_text = docs_index_md.read_text(encoding="utf-8")
+    readme_text = docs_readme_md.read_text(encoding="utf-8")
+
+    editor_paths = sorted(set(_EDITOR_README_PATH_RE.findall(index_text)))
+    errors: list[str] = []
+    for rel in editor_paths:
+        expected_target = f"(../{rel})"
+        if expected_target not in readme_text:
+            errors.append(
+                f"docs/README.md omits repo-relative editor link `{expected_target}` present in docs/index.md."
+            )
+        if f"github.com/Ordinality-Labs/ordinality/blob/main/{rel}" in readme_text:
+            errors.append(
+                f"docs/README.md must use repo-relative link `../{rel}` instead of an absolute GitHub URL."
+            )
+    return errors

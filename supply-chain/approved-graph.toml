@@ -173,7 +173,7 @@ version = "4.6.10"
 kind = "registry"
 checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
 license = "MIT OR Apache-2.0"
-features = ["color", "derive", "error-context", "help", "std", "suggestions", "unstable-ext", "usage"]
+features = ["color", "error-context", "help", "std", "suggestions", "unstable-ext", "usage"]
 
 [[package]]
 name = "clap_builder"
@@ -190,14 +190,6 @@ kind = "registry"
 checksum = "78ab9a1a7094014a0d0813f8e7c5a0058ad8fe6cf7475b9151364259f5a35d0f"
 license = "MIT OR Apache-2.0"
 features = ["default", "unstable-dynamic"]
-
-[[package]]
-name = "clap_derive"
-version = "4.6.9"
-kind = "registry"
-checksum = "b4c174f11f949b9ca8c60580925e282b9cbd5454750e506f08648b2038080cd7"
-license = "MIT OR Apache-2.0"
-features = ["default"]
 
 [[package]]
 name = "clap_lex"
@@ -454,14 +446,6 @@ kind = "registry"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 license = "MIT OR Apache-2.0"
 features = ["std", "sys_rng"]
-
-[[package]]
-name = "heck"
-version = "0.5.0"
-kind = "registry"
-checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
-license = "MIT OR Apache-2.0"
-features = []
 
 [[package]]
 name = "hex"
@@ -804,6 +788,13 @@ license = "Apache-2.0"
 features = ["default", "fault-injection", "mldsa-context"]
 
 [[package]]
+name = "pqvcs-cli-assets"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
 name = "pqvcs-cli-bridge-api"
 version = "0.1.0"
 kind = "workspace"
@@ -1049,6 +1040,13 @@ license = "Apache-2.0"
 features = []
 
 [[package]]
+name = "pqvcs-server-foundation-test-support"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
 name = "pqvcs-server-governance"
 version = "0.1.0"
 kind = "workspace"
@@ -1197,6 +1195,13 @@ features = ["default", "https-transport", "mldsa-context", "pkcs11"]
 
 [[package]]
 name = "pqvcs-sign-assets"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-sign-cli-schema"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"

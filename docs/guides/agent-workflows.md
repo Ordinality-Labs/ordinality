@@ -158,19 +158,29 @@ reusable defaults and named profiles with `ord config set`.
 ### Preference keys and resolution order
 
 - **Base defaults:** `agent.default_name`, `agent.default_hours`,
-  `agent.default_scope`, and `agent.deny_paths`.
+  `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`,
+  `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`,
+  `agent.default_max_files`, `agent.default_max_lines`, and
+  `agent.default_max_bytes`.
 - **Named profiles:** `agent.profile.<name>.name`,
-  `agent.profile.<name>.hours`, `agent.profile.<name>.scope`, and
-  `agent.profile.<name>.deny_paths`.
+  `agent.profile.<name>.hours`, `agent.profile.<name>.ttl`,
+  `agent.profile.<name>.timeout`, `agent.profile.<name>.on_scope_violation`,
+  `agent.profile.<name>.remote_actions`, `agent.profile.<name>.scope`,
+  `agent.profile.<name>.deny_paths`, `agent.profile.<name>.max_files`,
+  `agent.profile.<name>.max_lines`, and `agent.profile.<name>.max_bytes`.
 
-Resolution precedence for `name`, `hours`, and `scope` is:
+Resolution precedence for `name`, `hours`/`ttl`, `timeout`,
+`on_scope_violation`, `remote_actions`, `scope`, and diff-size budgets
+(`max_files`, `max_lines`, `max_bytes`) is:
 
-1. Built-in defaults (`agent`, `8`, `**`)
+1. Built-in defaults (`agent`, `8`, `**`, `revert`, `deny`, unbounded budgets)
 2. User-global preferences (`ord config set --global ...`)
 3. Repository-local preferences (`ord config set ...`)
 4. User-global named profile (`agent.profile.<name>.*`)
 5. Repository-local named profile (`agent.profile.<name>.*`)
-6. Explicit CLI flags (`--name`, `--hours`, `--scope`)
+6. Explicit CLI flags (`--name`, `--hours`, `--ttl`, `--timeout`,
+   `--on-scope-violation`, `--remote-actions`, `--scope`, `--max-files`,
+   `--max-lines`, `--max-bytes`)
 
 Deny paths (`agent.deny_paths`, `agent.profile.<name>.deny_paths`, and
 `--deny-path`) are **merged additively** across layers unless
@@ -402,8 +412,11 @@ processes.
 
 Prebuilt binaries are published alongside `ord` for Linux, macOS, and Windows:
 
-- **Homebrew (macOS and Linux)** — `ord-mcp` is installed automatically with the
-  `ordinality` formula:
+- **Homebrew (macOS and Linux, numbered stable releases only)** — `ord-mcp` is
+  installed automatically with the `ordinality` formula on numbered stable
+  releases published by `.github/workflows/release.yml` (`Ordinality-Labs/tap`
+  is not populated for `v0.1.0-preview.N` prereleases; preview users should use
+  the installer scripts or GitHub Release archives below):
 
   ```console
   $ brew install Ordinality-Labs/tap/ordinality
@@ -435,6 +448,29 @@ If you prefer to build the sidecar from source:
 ```console
 $ cargo build --release --manifest-path sidecars/ord-mcp/Cargo.toml
 ```
+
+### Capability gates and workspace-scoped resources
+
+Restrict the MCP tool surface exposed to a client by passing capability gate
+flags when launching `ord-mcp`:
+
+- `--read-only`: expose and allow only read-only tools (`readOnlyHint == true`).
+- `--local-only`: expose and allow only local tools (`openWorldHint == false`).
+- `--toolset <profile>`: expose and allow only tools belonging to the selected
+  composable toolset profile (`core`, `inspect`, `mutate`, `agent`, `pr`, or
+  `full`; repeatable or comma-separated; defaults to `full`).
+
+In addition to the default repository resources (`ord://context`, `ord://status`,
+`ord://branches`, `ord://conflicts`, `ord://agent/policy`, `ord://log/recent`),
+`ord-mcp` exposes six workspace-scoped MCP resource templates for named
+registered workspaces:
+
+- `ord://workspace/{workspace}/context`
+- `ord://workspace/{workspace}/status`
+- `ord://workspace/{workspace}/branches`
+- `ord://workspace/{workspace}/conflicts`
+- `ord://workspace/{workspace}/agent/policy`
+- `ord://workspace/{workspace}/log/recent`
 
 ### Claude Code
 

@@ -298,6 +298,20 @@ class HelperDispatcher:
             if (static_clippy.fail_closed or not static_clippy.packages)
             else ",".join(static_clippy.packages)
         )
+        linux_test = _graph_mod.compute_linux_test_plan_for_graph(
+            graph,
+            paths,
+            check_workflow_scoped=scoped,
+            cargo_lock_internal_only=lock_internal_only,
+            cargo_lock_crates=lock_crates,
+            e5_active=bool(lanes["e5"]),
+            weights_path=Path(repo_root) / ".config" / "linux-shard-weights.json",
+        )
+        linux_pkgs = (
+            "workspace"
+            if (linux_test.fail_closed or not linux_test.packages)
+            else ",".join(linux_test.packages)
+        )
         return {
             "ok": True,
             "fault": bool(lanes["fault"]),
@@ -306,6 +320,7 @@ class HelperDispatcher:
             "doctest": bool(lanes["doctest"]),
             "sign_action": bool(action_lanes["sign_action"]),
             "verify_proof_action": bool(action_lanes["verify_proof_action"]),
+            "verify_provenance_action": bool(action_lanes["verify_provenance_action"]),
             "ord_tui": bool(visual_tool_lanes["ord_tui"]),
             "ord_mcp": bool(visual_tool_lanes["ord_mcp"]),
             "vscode_extension": bool(visual_tool_lanes["vscode_extension"]),
@@ -316,6 +331,9 @@ class HelperDispatcher:
             "firewall_provenance_clippy": bool(
                 static_clippy.firewall_provenance_clippy
             ),
+            "linux_test_packages": linux_pkgs,
+            "linux_shard_matrix": linux_test.shard_matrix,
+            "linux_shard_count": str(linux_test.shard_count),
         }
 
     @staticmethod
@@ -448,32 +466,29 @@ def format_worker_plan_stdout(
     raw_paths: list[str],
     *,
     check_workflow_scoped: bool = False,
+    cargo_lock_internal_only: bool = False,
+    cargo_lock_crates: tuple[str, ...] = (),
 ) -> str:
     """Format the exact stdout emitted by `scripts/ci-scope-graph.py --worker-plan`."""
-    lanes = _graph_mod.classify_secondary_lanes_for_graph(
-        graph, raw_paths, check_workflow_scoped=check_workflow_scoped
-    )
-    action_lanes = _graph_mod.classify_action_lanes_for_graph(
-        graph, raw_paths, check_workflow_scoped=check_workflow_scoped
-    )
-    visual_tool_lanes = _graph_mod.classify_visual_tool_lanes_for_graph(
-        graph, raw_paths, check_workflow_scoped=check_workflow_scoped
-    )
-    appliance_container = _graph_mod.classify_appliance_container_for_graph(
-        graph, raw_paths, check_workflow_scoped=check_workflow_scoped
-    )
+    kw = {
+        "check_workflow_scoped": check_workflow_scoped,
+        "cargo_lock_internal_only": cargo_lock_internal_only,
+        "cargo_lock_crates": cargo_lock_crates,
+    }
+    lanes = _graph_mod.classify_secondary_lanes_for_graph(graph, raw_paths, **kw)
+    action_lanes = _graph_mod.classify_action_lanes_for_graph(graph, raw_paths, **kw)
+    visual_tool_lanes = _graph_mod.classify_visual_tool_lanes_for_graph(graph, raw_paths, **kw)
+    appliance_container = _graph_mod.classify_appliance_container_for_graph(graph, raw_paths, **kw)
     lines: list[str] = []
     for mapping, keys in (
         (lanes, ("fault", "no_default", "e5", "doctest")),
-        (action_lanes, ("sign_action", "verify_proof_action")),
+        (action_lanes, ("sign_action", "verify_proof_action", "verify_provenance_action")),
         (visual_tool_lanes, ("ord_tui", "ord_mcp", "vscode_extension")),
     ):
         for key in keys:
             lines.append(f"{key}={'true' if mapping[key] else 'false'}")
     lines.append(f"appliance_container={'true' if appliance_container else 'false'}")
-    static_clippy = _graph_mod.compute_static_clippy_plan_for_graph(
-        graph, raw_paths, check_workflow_scoped=check_workflow_scoped
-    )
+    static_clippy = _graph_mod.compute_static_clippy_plan_for_graph(graph, raw_paths, **kw)
     static_pkgs = (
         "workspace"
         if (static_clippy.fail_closed or not static_clippy.packages)
@@ -485,9 +500,22 @@ def format_worker_plan_stdout(
     lines.append(
         f"firewall_provenance_clippy={'true' if static_clippy.firewall_provenance_clippy else 'false'}"
     )
-    plan = _graph_mod.compute_worker_plan(
-        repo_root, raw_paths, check_workflow_scoped=check_workflow_scoped
+    linux_test = _graph_mod.compute_linux_test_plan_for_graph(
+        graph,
+        raw_paths,
+        **kw,
+        e5_active=bool(lanes["e5"]),
+        weights_path=repo_root / ".config" / "linux-shard-weights.json",
     )
+    linux_pkgs = (
+        "workspace"
+        if (linux_test.fail_closed or not linux_test.packages)
+        else ",".join(linux_test.packages)
+    )
+    lines.append(f"linux_test_packages={linux_pkgs}")
+    lines.append(f"linux_shard_matrix={linux_test.shard_matrix}")
+    lines.append(f"linux_shard_count={linux_test.shard_count}")
+    plan = _graph_mod.compute_worker_plan(repo_root, raw_paths, **kw)
     lines.append(f"FAIL_CLOSED={int(plan.fail_closed)}")
     if not plan.fail_closed:
         clippy_lanes = (
@@ -495,7 +523,7 @@ def format_worker_plan_stdout(
                 graph,
                 list(plan.compile_paths),
                 ("fault", "no_default_clippy"),
-                check_workflow_scoped=check_workflow_scoped,
+                **kw,
             )
             if plan.run_clippy and plan.compile_paths
             else {"fault": False, "no_default_clippy": False}
@@ -517,11 +545,13 @@ def format_worker_plan_stdout(
 def _parse_worker_plan_cli_args(
     args: list[str],
     default_root: Path,
-) -> tuple[Path, bool] | None:
-    """Parse `scripts/ci-scope-graph.py --repo-root <p> --worker-plan [--check-workflow-scoped]`."""
+) -> tuple[Path, bool, bool, tuple[str, ...]] | None:
+    """Parse `scripts/ci-scope-graph.py --repo-root <p> --worker-plan [...]`."""
     repo_root = default_root
     worker_plan = False
     check_workflow_scoped = False
+    cargo_lock_internal_only = False
+    cargo_lock_crates: tuple[str, ...] = ()
     idx = 0
     while idx < len(args):
         arg = args[idx]
@@ -537,11 +567,23 @@ def _parse_worker_plan_cli_args(
         elif arg == "--check-workflow-scoped":
             check_workflow_scoped = True
             idx += 1
+        elif arg == "--cargo-lock-internal-only":
+            cargo_lock_internal_only = True
+            idx += 1
+        elif arg == "--cargo-lock-crates":
+            if idx + 1 >= len(args):
+                return None
+            cargo_lock_crates = tuple(c.strip() for c in args[idx + 1].split(",") if c.strip())
+            idx += 2
+        elif arg.startswith("--cargo-lock-crates="):
+            raw_crates = arg.split("=", 1)[1]
+            cargo_lock_crates = tuple(c.strip() for c in raw_crates.split(",") if c.strip())
+            idx += 1
         else:
             return None
     if not worker_plan:
         return None
-    return repo_root, check_workflow_scoped
+    return repo_root, check_workflow_scoped, cargo_lock_internal_only, cargo_lock_crates
 
 
 class WorkerPlanTcpHelper:
@@ -602,14 +644,19 @@ class WorkerPlanTcpHelper:
                 wfile.write("FALLBACK\n")
                 wfile.flush()
                 return
-            repo_root, scoped = parsed
+            repo_root, scoped, lock_internal_only, lock_crates = parsed
             graph = (
                 self._graph
                 if repo_root.resolve() == self._resolved_root
                 else _graph_mod.load_workspace_graph(repo_root)
             )
             out = format_worker_plan_stdout(
-                repo_root, graph, raw_paths, check_workflow_scoped=scoped
+                repo_root,
+                graph,
+                raw_paths,
+                check_workflow_scoped=scoped,
+                cargo_lock_internal_only=lock_internal_only,
+                cargo_lock_crates=lock_crates,
             )
             wfile.write("0\n")
             wfile.write(out)

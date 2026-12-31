@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use clap::Args;
 use pqvcs_cli_core::workspace_registry;
 use pqvcs_cli_engine::commands::workspace::primary_root;
 use pqvcs_kernel::encoding::Canonical;
@@ -15,17 +14,16 @@ use pqvcs_kernel::KernelError;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::repo::{LockMode, Repo};
 
 const SECONDARY_LOCK_TIMEOUT: Duration = Duration::from_millis(250);
 const STALE_REASON: &str = "working copy is stale; run `ord workspace update-stale`";
 
 /// Arguments of `ord workspace resolve`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct WorkspaceResolveArgs {
     /// Registered workspace name to resolve.
-    #[arg(value_name = "NAME")]
     pub name: String,
 }
 
@@ -227,55 +225,53 @@ fn unavailable_outcome(name: &str, path: Option<PathBuf>, reason: String) -> Res
 
 fn emit_outcome(ctx: &RunContext, outcome: &ResolveOutcome) -> Result<(), CliError> {
     if ctx.is_json() {
-        let path_json = match &outcome.path {
-            Some(p) => Json::text(p.display().to_string()),
-            None => Json::Null,
-        };
-        let reason_json = match &outcome.unavailable_reason {
-            Some(r) => Json::text(escape(r.as_bytes())),
-            None => Json::Null,
-        };
-        let registered_json = Json::Array(
-            outcome
-                .registered_workspaces
-                .iter()
-                .map(|w| Json::text(w.clone()))
-                .collect(),
-        );
-        return ctx.write_stdout(&json::success(
-            "workspace resolve",
-            Json::Object(vec![
-                ("name", Json::text(outcome.name.clone())),
-                ("found", Json::Bool(outcome.found)),
-                ("path", path_json),
-                ("available", Json::Bool(outcome.available)),
-                ("stale", Json::Bool(outcome.stale)),
-                ("unavailable_reason", reason_json),
-                ("registered_workspaces", registered_json),
-            ]),
-        ));
+        let path_str = outcome.path.as_ref().map(|p| p.display().to_string());
+        let reason_str = outcome
+            .unavailable_reason
+            .as_ref()
+            .map(|r| escape(r.as_bytes()));
+        return json::print_success_stream(ctx, "workspace resolve", |w| {
+            w.object(|o| {
+                o.field_str("name", &outcome.name);
+                o.field_bool("found", outcome.found);
+                o.field_opt_str("path", path_str.as_deref());
+                o.field_bool("available", outcome.available);
+                o.field_bool("stale", outcome.stale);
+                o.field_opt_str("unavailable_reason", reason_str.as_deref());
+                o.field_array("registered_workspaces", |a| {
+                    for ws in &outcome.registered_workspaces {
+                        a.str(ws);
+                    }
+                });
+            });
+        });
     }
 
     if !outcome.found {
-        return ctx.write_stdout(&format!(
-            "workspace '{}' not found\n",
+        return Err(CliError::Workspace(format!(
+            "workspace '{}' not found",
             escape(outcome.name.as_bytes())
-        ));
+        )));
     }
     if outcome.available
         && let Some(ref p) = outcome.path
     {
         return ctx.write_stdout(&format!("{}\n", p.display()));
     }
+    if outcome.stale {
+        return Err(CliError::StaleWorkspace {
+            workspace: outcome.name.clone(),
+        });
+    }
     let reason = outcome
         .unavailable_reason
         .as_deref()
         .unwrap_or("unavailable");
-    ctx.write_stdout(&format!(
-        "workspace '{}' is unavailable: {}\n",
+    Err(CliError::Workspace(format!(
+        "workspace '{}' is unavailable: {}",
         escape(outcome.name.as_bytes()),
         escape(reason.as_bytes()),
-    ))
+    )))
 }
 
 fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {
@@ -289,5 +285,39 @@ fn same_primary_dir(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(ca), Ok(cb)) => ca == cb,
         _ => false,
+    }
+}
+
+impl clap::Args for WorkspaceResolveArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("name")
+                .required(true)
+                .value_name("NAME")
+                .help("Registered workspace name to resolve"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WorkspaceResolveArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            name: pqvcs_cli_runtime::cli_args::take_req(matches, "name")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
     }
 }

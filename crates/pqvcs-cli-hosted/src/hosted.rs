@@ -16,8 +16,6 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use clap::{Args, Subcommand};
-
 use pqvcs_kernel::atomic_rename;
 use pqvcs_kernel::crypto::keys::{KeyId, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -49,8 +47,8 @@ use crate::RunContext;
 mod render;
 
 use render::{
-    names, preview_text, status_text, status_unenrolled_text, write_preview_json,
-    write_status_json, write_status_unenrolled_json,
+    emit_enroll, emit_sync, emit_trust_publisher, emit_unenroll, names, preview_text, status_text,
+    status_unenrolled_text, write_preview_json, write_status_json, write_status_unenrolled_json,
 };
 
 /// Renders the plain-text and JSON unenrolled `ord hosted status` outputs so
@@ -125,8 +123,7 @@ const FROM_BUNDLE_HELP: &str =
 
 /// Subcommands for `ord hosted` (offline local pins/policies in default builds,
 /// plus opt-in TLS appliance sync when compiled with `--features hosted-client`).
-#[derive(Debug, Subcommand)]
-#[command(about = HOSTED_COMMAND_ABOUT, long_about = HOSTED_COMMAND_LONG_ABOUT)]
+#[derive(Debug)]
 pub enum HostedCommand {
     /// Preview the exact enrollment scope and pin digest without writing anything.
     Preview(PreviewArgs),
@@ -159,133 +156,93 @@ pub enum HostedCommand {
 }
 
 /// Arguments for `ord hosted preview`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PreviewArgs {
     /// Local file path (or HTTPS URL with `--features hosted-client`) to a signed enrollment bundle.
-    #[arg(long, help = FROM_BUNDLE_HELP)]
     pub from_bundle: Option<String>,
     /// Optional DER root CA certificate path for verifying an HTTPS enrollment bundle URL.
     #[cfg(feature = "hosted-client")]
-    #[arg(long)]
     pub bundle_ca: Option<PathBuf>,
     /// Exact enrollment parameters (mutually exclusive with `--from-bundle`).
-    #[command(flatten)]
     pub(crate) enrollment: OptionalPreviewEnrollmentArgs,
     /// Optional path to write the canonical `EnrollmentPreview` artifact.
-    #[arg(
-        short = 'o',
-        long = "output",
-        visible_alias = "out",
-        value_name = "PATH"
-    )]
     pub out: Option<PathBuf>,
 }
 
 /// Arguments for `ord hosted enroll`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct EnrollArgs {
     /// Path to a canonical preview file written by `ord hosted preview --out`.
-    #[arg(long, conflicts_with = "from_bundle")]
     pub from_preview: Option<PathBuf>,
     /// Local file path (or HTTPS URL with `--features hosted-client`) to a signed enrollment bundle.
-    #[arg(long, conflicts_with = "from_preview", help = FROM_BUNDLE_HELP)]
     pub from_bundle: Option<String>,
     /// Optional DER root CA certificate path for verifying an HTTPS enrollment bundle URL.
     #[cfg(feature = "hosted-client")]
-    #[arg(long)]
     pub bundle_ca: Option<PathBuf>,
     /// Optional path to client mTLS credentials saved alongside the appliance transport profile (used by opt-in `hosted-client` sync).
-    #[arg(long)]
     pub client_credentials: Option<PathBuf>,
     /// Exact inline enrollment parameters (mutually exclusive with `--from-preview` and `--from-bundle`).
-    #[command(flatten)]
     pub(crate) enrollment: OptionalEnrollmentArgs,
     /// Hexadecimal digest printed by `ord hosted preview`.
-    #[arg(long, value_parser = parse_hex48)]
     pub approve_digest: [u8; 48],
     /// Replace an existing different enrollment pin after verifying `--approve-digest`.
-    #[arg(long)]
     pub replace: bool,
 }
 
 /// Arguments for `ord hosted unenroll`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct UnenrollArgs {
     /// Confirm removal of the local enrollment pin without repeating its digest.
-    #[arg(
-        short = 'y',
-        long,
-        conflicts_with = "confirm_digest",
-        required_unless_present = "confirm_digest"
-    )]
     pub yes: bool,
     /// Confirm removal by repeating the pinned preview digest (hexadecimal).
-    #[arg(
-        long,
-        value_parser = parse_hex48,
-        conflicts_with = "yes",
-        required_unless_present = "yes"
-    )]
     pub confirm_digest: Option<[u8; 48]>,
 }
 
 /// Arguments for `ord hosted status`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct StatusArgs {}
 
 /// Arguments for `ord hosted trust-publisher`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct TrustPublisherArgs {
     /// Path to a `pqvcs/publickey/v1` publisher public key file.
     pub key_file: PathBuf,
 }
 
 /// Arguments for `ord hosted policy-import`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PolicyImportArgs {
     /// Path to a `pqvcs/storedrecord/v1` signed hosted policy release.
     pub release: PathBuf,
     /// Verify signature, chain, and rule delta preview without staging or activating.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
 }
 
 /// Complete enrollment input. Repository identity is read from `.ord/config`;
 /// every hosted identity and opt-in remains explicit on the command line.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub(crate) struct EnrollmentArgs {
     /// Hexadecimal 16-byte hosted team identifier.
-    #[arg(long, value_parser = parse_hex16)]
     pub team: [u8; 16],
     /// Hexadecimal 16-byte authority journal identifier.
-    #[arg(long, value_parser = parse_hex16)]
     pub authority_journal: [u8; 16],
     /// Hexadecimal 16-byte target log or ref identifier.
-    #[arg(long, value_parser = parse_hex16)]
     pub target_log: [u8; 16],
     /// Exact branch or target-log name bytes pinned for policy activation.
-    #[arg(long)]
     pub target: String,
     /// Hexadecimal 48-byte trusted policy publisher key identifier.
-    #[arg(long, value_parser = parse_hex48)]
     pub trusted_policy_publisher: [u8; 48],
     /// Hexadecimal 48-byte policy-pinned witness roster digest.
-    #[arg(long, value_parser = parse_hex48)]
     pub witness_roster_digest: [u8; 48],
     /// Independent grant to request; repeat for each grant.
-    #[arg(long = "grant", value_parser = parse_grant, required = true)]
     pub grants: Vec<HostedGrant>,
     /// Transfer class to opt in; repeat for each independent choice.
-    #[arg(long = "transfer", value_parser = parse_transfer, required = true)]
     pub transfers: Vec<TransferKind>,
     /// Evidence class approved for transfer; repeat for each class.
-    #[arg(long = "evidence", value_parser = parse_evidence, required = true)]
     pub evidence: Vec<EvidenceClass>,
     /// Evidence retention term in logical milliseconds.
-    #[arg(long)]
     pub retention_ms: u64,
     /// Post-cancellation export window in logical milliseconds.
-    #[arg(long)]
     pub cancellation_export_ms: u64,
 }
 
@@ -403,6 +360,7 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
         .map_err(|error| hosted_error(&format!("cannot encode enrollment pin: {error}")))?;
     let path = pin_path(repo);
     let mut installed_status = "hosted enrollment pinned; sync enabled\n";
+    let mut outcome = "pinned";
     if path.exists() {
         let existing_bytes = read_bounded(&path, MAX_PIN_BYTES)?;
         match LocalEnrollmentPin::decode(&existing_bytes) {
@@ -417,12 +375,17 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
                     crate::keys::ensure_signer_file(repo, &key_file.key)?;
                     write_transport_profile(repo, bundle, args.client_credentials.as_ref(), ctx)?;
                 }
-                ctx.print_human("hosted enrollment already pinned\n")?;
-                return Ok(());
+                return emit_enroll(
+                    ctx,
+                    &existing,
+                    "already_pinned",
+                    "hosted enrollment already pinned\n",
+                );
             }
             Ok(_) if args.replace => {
                 write_atomic(&path, &bytes)?;
                 installed_status = "hosted enrollment replaced; sync enabled\n";
+                outcome = "replaced";
             }
             Ok(_) => {
                 return Err(hosted_error(
@@ -432,6 +395,7 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
             Err(_) if args.replace => {
                 write_atomic(&path, &bytes)?;
                 installed_status = "hosted enrollment replaced; sync enabled\n";
+                outcome = "replaced";
             }
             Err(error) => {
                 return Err(hosted_error(&format!("invalid enrollment pin: {error}")));
@@ -446,8 +410,7 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
         crate::keys::ensure_signer_file(repo, &key_file.key)?;
         write_transport_profile(repo, bundle, args.client_credentials.as_ref(), ctx)?;
     }
-    ctx.print_human(installed_status)?;
-    Ok(())
+    emit_enroll(ctx, &pin, outcome, installed_status)
 }
 
 fn unenroll(repo: &Repo, args: &UnenrollArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -470,8 +433,7 @@ fn unenroll(repo: &Repo, args: &UnenrollArgs, ctx: &RunContext) -> Result<(), Cl
         _ => Path::new("."),
     };
     flush_dir(parent)?;
-    ctx.print_human("hosted enrollment removed; local policy and proofs unchanged\n")?;
-    Ok(())
+    emit_unenroll(ctx, &pin)
 }
 
 fn status(repo: &Repo, _args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -511,11 +473,7 @@ fn trust_publisher(
     fs::create_dir_all(&signers_dir)
         .map_err(|source| CliError::io(signers_dir.as_path(), source))?;
     crate::keys::ensure_signer_file(repo, &key_file.key)?;
-    ctx.print_human(&format!(
-        "trusted publisher key installed: {}\n",
-        hex::encode(key_file.key.key_id().as_bytes())
-    ))?;
-    Ok(())
+    emit_trust_publisher(ctx, &hex::encode(key_file.key.key_id().as_bytes()))
 }
 
 fn set_sync(repo: &Repo, enabled: bool, ctx: &RunContext) -> Result<(), CliError> {
@@ -529,12 +487,7 @@ fn set_sync(repo: &Repo, enabled: bool, ctx: &RunContext) -> Result<(), CliError
         .encode_vec()
         .map_err(|error| hosted_error(&format!("cannot encode enrollment pin: {error}")))?;
     write_atomic(&pin_path(repo), &bytes)?;
-    if enabled {
-        ctx.print_human("hosted sync enabled\n")?;
-    } else {
-        ctx.print_human("hosted sync disabled; local policy and proofs unchanged\n")?;
-    }
-    Ok(())
+    emit_sync(ctx, &pin, enabled)
 }
 
 fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -954,3 +907,5 @@ pub(crate) fn hosted_error(message: &str) -> CliError {
 
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

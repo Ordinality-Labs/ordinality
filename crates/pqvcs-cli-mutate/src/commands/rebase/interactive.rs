@@ -21,7 +21,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::store::ObjectStore;
 
-use super::super::editor::{self, EditorCommand};
+use super::super::editor::{self, InteractiveEditor};
 use super::super::integrate::{
     after_snapshot, dedup_preserving_order, descendants_of, ensure_no_existing_conflicts,
     load_change, load_current_view, parents_tree, reachable_children, resolve_single, rev_prefix,
@@ -31,7 +31,11 @@ use super::super::save::print_snapshot_warnings;
 use super::super::undo::refuse_git_in_progress;
 use super::super::RunContext;
 use super::interactive_replay::replay_group;
-use super::todo::{edit_todo_file, parse_todo_plan, render_todo_template, StackItem};
+use super::todo::{
+    combine_autosquash_descriptions, edit_todo_file, join_descriptions, parse_todo_plan,
+    plan_todo_items, render_todo_template, reword_message_template, squash_message_template,
+    PlannedVerb, StackItem,
+};
 use super::{
     build_rebase_plan_with_fallbacks, emit_noop_rebase, record_and_emit_rebase_plan,
     replay_revision_with_cache, RebaseArgs, RebasePlan,
@@ -66,7 +70,8 @@ const REBASE_INTERACTIVE_HINT: &str = "run 'ord rebase' without '-i'/'--interact
 /// Snapshot of the interactive rebase scope collected under `LockMode::Read`
 /// before releasing all locks to run the external editor.
 struct PreparedInteractive {
-    editor_spec: Option<EditorCommand>,
+    editor_spec: Option<InteractiveEditor>,
+    autosquash: bool,
     original_base: Option<ObjectId>,
     target_base: Option<ObjectId>,
     stack: Vec<StackItem>,
@@ -88,19 +93,27 @@ pub(in crate::commands) fn rebase_interactive_with_terminal(
     ctx: &RunContext,
     is_terminal: bool,
 ) -> Result<(), CliError> {
+    if args.autosquash && args.no_autosquash {
+        return Err(CliError::Integrate(
+            "cannot combine --autosquash and --no-autosquash; repository was left unchanged; pass at most one of --autosquash or --no-autosquash"
+                .to_owned(),
+        ));
+    }
     if args.dry_run {
         return Err(CliError::Integrate(
-            "cannot combine --interactive with --dry-run".to_owned(),
+            "cannot combine --interactive or --autosquash with --dry-run".to_owned(),
         ));
     }
     if args.insert_after.is_some() || args.insert_before.is_some() {
         return Err(CliError::Integrate(
-            "cannot combine --interactive with --insert-after or --insert-before".to_owned(),
+            "cannot combine --interactive or --autosquash with --insert-after or --insert-before"
+                .to_owned(),
         ));
     }
-    if args.interactive && args.revision.is_some() {
+    if (args.interactive || args.autosquash) && args.revision.is_some() {
         return Err(CliError::Integrate(
-            "cannot combine --interactive with -r/--revision; pass <base> or -s <rev>".to_owned(),
+            "cannot combine --interactive or --autosquash with -r/--revision; repository was left unchanged; pass <base>, -s <rev>, or -d <dest>"
+                .to_owned(),
         ));
     }
     if args.interactive && ctx.is_non_interactive_enforced() {
@@ -119,7 +132,7 @@ pub(in crate::commands) fn rebase_interactive_with_terminal(
         refuse_git_in_progress(&repo, args.force)?;
 
         let editor_spec = if args.interactive {
-            Some(editor::resolve_interactive_editor_for_repo(
+            Some(editor::resolve_scripted_or_interactive_editor_for_repo(
                 &repo,
                 ctx,
                 is_terminal,
@@ -147,10 +160,21 @@ pub(in crate::commands) fn rebase_interactive_with_terminal(
             None => (load_current_view(&overlay, &idx)?, None),
         };
 
+        let autosquash = if args.autosquash {
+            true
+        } else if args.no_autosquash {
+            false
+        } else if args.interactive {
+            pqvcs_cli_core::prefs::LayeredPreferences::load(Some(repo.dir()))?.rebase_auto_squash()
+        } else {
+            false
+        };
+
         let discovered = discover_linear_stack(&repo, &overlay, &idx, &view, args)?;
 
         PreparedInteractive {
             editor_spec,
+            autosquash,
             original_base: discovered.original_base,
             target_base: discovered.target_base,
             stack: discovered.stack,
@@ -166,17 +190,32 @@ pub(in crate::commands) fn rebase_interactive_with_terminal(
 
     // Phase 2: Edit or synthesize the todo plan while unlocked.
     let steps = if let Some(spec) = &prepared.editor_spec {
-        let template =
-            render_todo_template(prepared.target_base.as_ref(), &prepared.stack, &args.exec);
+        let template = render_todo_template(
+            prepared.target_base.as_ref(),
+            &prepared.stack,
+            &args.exec,
+            prepared.autosquash,
+        );
         let raw_plan = edit_todo_file(spec, &template)?;
         let allowed_revs: Vec<ObjectId> = prepared.stack.iter().map(|s| s.rev_id.clone()).collect();
         parse_todo_plan(&raw_plan, &allowed_revs)?
     } else {
+        let planned = plan_todo_items(&prepared.stack, prepared.autosquash);
         let mut generated = Vec::new();
-        for item in &prepared.stack {
-            generated.push(TodoStep::Pick(item.rev_id.clone()));
-            for cmd in &args.exec {
-                generated.push(TodoStep::Exec(cmd.clone()));
+        for (idx, entry) in planned.iter().enumerate() {
+            let step = match entry.verb {
+                PlannedVerb::Pick => TodoStep::Pick(entry.item.rev_id.clone()),
+                PlannedVerb::Fixup => TodoStep::Fixup(entry.item.rev_id.clone()),
+                PlannedVerb::Squash => TodoStep::Squash(entry.item.rev_id.clone()),
+            };
+            generated.push(step);
+            let next_folds_into_this = planned
+                .get(idx.saturating_add(1))
+                .is_some_and(|next| matches!(next.verb, PlannedVerb::Fixup | PlannedVerb::Squash));
+            if !next_folds_into_this {
+                for cmd in &args.exec {
+                    generated.push(TodoStep::Exec(cmd.clone()));
+                }
             }
         }
         generated
@@ -480,7 +519,7 @@ fn pop_trailing_empty_wc(
 /// Groups validated non-pausing todo steps into execution units and prompts the
 /// user's editor for any `reword` or `squash` descriptions (called while unlocked).
 fn build_execution_groups(
-    editor_spec: Option<&EditorCommand>,
+    editor_spec: Option<&InteractiveEditor>,
     steps: &[TodoStep],
     desc_by_rev: &HashMap<ObjectId, Vec<u8>>,
 ) -> Result<Vec<ExecutionGroup>, CliError> {
@@ -536,24 +575,25 @@ fn build_execution_groups(
             .collect();
 
         let final_description = if !squash_revs.is_empty() {
-            let spec = editor_spec.ok_or_else(|| {
-                CliError::Editor("reword/squash requires a configured editor".to_owned())
-            })?;
-            let mut parts: Vec<&[u8]> = Vec::new();
-            if !head_desc.is_empty() {
-                parts.push(&head_desc);
-            }
-            for rev in &squash_revs {
-                if let Some(d) = desc_by_rev.get(*rev)
-                    && !d.is_empty()
-                {
-                    parts.push(d);
+            if let Some(spec) = editor_spec {
+                let mut parts: Vec<&[u8]> = Vec::new();
+                if !head_desc.is_empty() {
+                    parts.push(&head_desc);
                 }
+                for rev in &squash_revs {
+                    if let Some(d) = desc_by_rev.get(*rev)
+                        && !d.is_empty()
+                    {
+                        parts.push(d);
+                    }
+                }
+                let combined = join_descriptions(&parts);
+                let total = squash_revs.len().saturating_add(1);
+                let template = squash_message_template(&combined, total);
+                editor::prompt_message_with(spec, &template)?.into_bytes()
+            } else {
+                combine_autosquash_descriptions(&head_desc, &squash_revs, desc_by_rev)
             }
-            let combined = join_descriptions(&parts);
-            let total = squash_revs.len().saturating_add(1);
-            let template = squash_message_template(&combined, total);
-            editor::prompt_message_with(spec, &template)?.into_bytes()
         } else if group.head_reword {
             let spec = editor_spec.ok_or_else(|| {
                 CliError::Editor("reword/squash requires a configured editor".to_owned())
@@ -572,46 +612,6 @@ fn build_execution_groups(
     }
 
     Ok(groups)
-}
-
-fn join_descriptions(parts: &[&[u8]]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for (i, part) in parts.iter().enumerate() {
-        if i > 0 {
-            out.extend_from_slice(b"\n\n");
-        }
-        out.extend_from_slice(part);
-    }
-    out
-}
-
-fn reword_message_template(existing: &[u8], rev_id: &ObjectId) -> String {
-    let text = String::from_utf8_lossy(existing);
-    let mut out = String::new();
-    out.push_str(&text);
-    if !text.ends_with('\n') && !text.is_empty() {
-        out.push('\n');
-    }
-    out.push_str(&format!(
-        "\n# Rewording revision {}.\n\
-         # Lines starting with '#' will be ignored, and an empty message aborts.\n",
-        rev_prefix(rev_id),
-    ));
-    out
-}
-
-fn squash_message_template(combined: &[u8], count: usize) -> String {
-    let text = String::from_utf8_lossy(combined);
-    let mut out = String::new();
-    out.push_str(&text);
-    if !text.ends_with('\n') && !text.is_empty() {
-        out.push('\n');
-    }
-    out.push_str(&format!(
-        "\n# This is a combination of {count} revisions.\n\
-         # Lines starting with '#' will be ignored, and an empty message aborts.\n"
-    ));
-    out
 }
 
 fn execute_interactive_plan(

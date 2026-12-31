@@ -35,7 +35,7 @@ use pipeline::{
     hash_chunk, peek_slice_chunks, run_pipelined_chunks, slice_chunk, store_chunks_serial,
     store_reader_chunks_parallel, store_reader_chunks_serial,
 };
-pub use reader::{open_file, read_file_prefix, FileReader};
+pub use reader::{open_file, open_file_from_encoded, read_file_prefix, FileReader};
 pub use small_blob::{read_blob_from_reader, read_small_file_blob, SmallFileBlob};
 
 /// Maximum number of chunks processed in one parallel batch window.
