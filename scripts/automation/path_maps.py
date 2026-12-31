@@ -570,6 +570,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_worker_overlap",
     ),
     "scripts/automation/workflow_cache_keys_support.py": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
+    "scripts/automation/workflow_cache_pruner_test_support.py": ("test_workflow_cache_keys",),
     "scripts/automation/workflow_linker_hash_support.py": ("test_workflow_cache_keys",),
     "scripts/automation/workflow_ui_parity_support.py": ("test_ci_scope_workflows",),
     "scripts/automation/harness_helpers.py": (
