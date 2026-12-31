@@ -5,18 +5,8 @@ use std::fs;
 use std::path::Path;
 
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli_test_support::OrdHarness;
+use pqvcs_cli_test_support::{assert_ok, OrdHarness};
 use pqvcs_kernel_store::LooseObjectStats;
-
-fn assert_ok(out: &std::process::Output, context: &str) {
-    assert!(
-        out.status.success(),
-        "{context} failed (status={:?})\nstdout: {}\nstderr: {}",
-        out.status.code(),
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-}
 
 fn count_pack_idx_files(repo_root: &Path) -> usize {
     let packs_dir = repo_root.join(".ord/objects/packs");

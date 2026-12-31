@@ -10,12 +10,14 @@ from unittest import mock
 try:
     from scripts.automation import (
         github_token,
+        ruleset_drift_issue,
         ruleset_sync,
         storefront_audit,
         storefront_sync,
     )
 except ModuleNotFoundError:
     import github_token  # type: ignore[no-redef]
+    import ruleset_drift_issue  # type: ignore[no-redef]
     import ruleset_sync  # type: ignore[no-redef]
     import storefront_audit  # type: ignore[no-redef]
     import storefront_sync  # type: ignore[no-redef]
@@ -255,6 +257,32 @@ class WrapperResolveTokenTests(unittest.TestCase):
                 storefront_sync.resolve_token(mode="dry-run", allow_anonymous=False)
 
         self.assertIn("resolve_token", storefront_sync.__all__)
+
+    def test_ruleset_drift_issue_wrapper_precedence_and_error_type(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {"GITHUB_TOKEN": "github-tok", "GH_TOKEN": "gh-tok"},
+            clear=True,
+        ):
+            self.assertEqual(ruleset_drift_issue.resolve_token(), "github-tok")
+
+        with mock.patch.dict(os.environ, {"CUSTOM_ENV": "  "}, clear=True):
+            with self.assertRaises(ruleset_drift_issue.RulesetDriftIssueError) as ctx:
+                ruleset_drift_issue.resolve_token("CUSTOM_ENV")
+        self.assertIn("CUSTOM_ENV", str(ctx.exception))
+
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(
+                github_token.subprocess,
+                "check_output",
+                side_effect=OSError("no gh"),
+            ),
+        ):
+            with self.assertRaises(ruleset_drift_issue.RulesetDriftIssueError) as ctx:
+                ruleset_drift_issue.resolve_token()
+        self.assertIn("GITHUB_TOKEN", str(ctx.exception))
+        self.assertIn("GH_TOKEN", str(ctx.exception))
 
 
 if __name__ == "__main__":

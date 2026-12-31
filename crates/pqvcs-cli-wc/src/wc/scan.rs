@@ -6,14 +6,14 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::chunk::ChunkerParams;
-#[cfg(test)]
-use pqvcs_kernel::chunk::CHUNK_THRESHOLD;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, EntryKind, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
+#[cfg(test)]
+use pqvcs_kernel::{chunk::CHUNK_THRESHOLD, record::op_type};
 
 use crate::wc::ignore::{ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings_for_added, NameFolding};
@@ -32,11 +32,10 @@ use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::tree::TreeAttrSummary;
 use pqvcs_cli_core::wc::GitWcRules;
-#[cfg(test)]
-use pqvcs_kernel::record::op_type;
 
 mod api;
 mod commit;
+mod dir_fd;
 mod helpers;
 mod meta;
 mod old_tree;
@@ -51,7 +50,7 @@ pub use api::{
     snapshot_preserving_conflicts, snapshot_with, snapshot_with_rules,
     snapshot_with_rules_and_options,
 };
-use helpers::{build_watch_seen, build_watch_seen_from_state, list_dir};
+use helpers::{build_watch_seen, build_watch_seen_from_state, list_dir, resolve_scan_view};
 #[cfg(any(test, debug_assertions))]
 pub use helpers::{file_open_count, reset_file_open_count};
 #[cfg(test)]
@@ -118,23 +117,12 @@ fn scan_revision_with_store_and_rules_configured(
     parallel_min_entries: usize,
 ) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
-    let (view_id, view, ws_rev) = match explicit_view {
-        Some((view_id, view)) => {
-            let ws_rev = repo.workspace_working_copy(view)?.clone();
-            (view_id.clone(), view.clone(), ws_rev)
-        }
-        None => {
-            let view_id = idx
-                .current_view()
-                .cloned()
-                .ok_or(KernelError::InvalidParams(
-                    "snapshot needs the init operation first",
-                ))?;
-            let view = View::decode(&scan_store.get(&view_id)?).map_err(KernelError::from)?;
-            let ws_rev = repo.checked_workspace_working_copy(&view)?.clone();
-            (view_id, view, ws_rev)
-        }
-    };
+    let helpers::ResolvedScanView {
+        view_id,
+        view,
+        ws_rev,
+        observed_wc_rev,
+    } = resolve_scan_view(repo, idx, explicit_view, scan_store)?;
     let old_rev = Change::decode(&scan_store.get(&ws_rev)?).map_err(KernelError::from)?;
     let base_tree_id = base_tree.unwrap_or(&old_rev.tree);
     let old_state_on_disk = match cached_wc_state {
@@ -344,6 +332,7 @@ fn scan_revision_with_store_and_rules_configured(
             report,
             snapshot_tree,
             pending_tree_stats,
+            observed_wc_rev,
         });
     }
 
@@ -538,6 +527,7 @@ fn scan_revision_with_store_and_rules_configured(
         report,
         snapshot_tree,
         pending_tree_stats,
+        observed_wc_rev,
     })
 }
 
