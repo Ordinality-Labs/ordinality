@@ -312,9 +312,10 @@ cat "{caches_file.as_posix()}"
             # v0-rust-bench-Linux-* without arch token (keep 1402, delete 1401)
             self._cache_entry(1401, "refs/heads/main", "v0-rust-bench-Linux-aaaaaaaa-11111111", "2026-12-17T01:00:00Z", "2026-12-17T01:00:00Z", 120_000_000),
             self._cache_entry(1402, "refs/heads/main", "v0-rust-bench-Linux-bbbbbbbb-22222222", "2026-12-19T04:00:00Z", "2026-12-19T04:00:00Z", 125_000_000),
-            # codeql-rust-target-Linux-X64-* (keep 1502, delete 1501)
+            # codeql-rust-target-Linux-X64-* including dated -r<run_id>-<run_attempt> keys (keep 1503, delete 1501 & 1502)
             self._cache_entry(1501, "refs/heads/main", "codeql-rust-target-Linux-X64-tc1-lock1", "2026-12-17T01:00:00Z", "2026-12-17T01:00:00Z", 350_000_000),
-            self._cache_entry(1502, "refs/heads/main", "codeql-rust-target-Linux-X64-tc1-lock2", "2026-12-19T05:00:00Z", "2026-12-19T05:00:00Z", 360_000_000),
+            self._cache_entry(1502, "refs/heads/main", "codeql-rust-target-Linux-X64-tc1-lock2-prune1-2026-12-19-r52895919997-1", "2026-12-19T05:00:00Z", "2026-12-19T05:00:00Z", 360_000_000),
+            self._cache_entry(1503, "refs/heads/main", "codeql-rust-target-Linux-X64-tc1-lock2-prune1-2026-12-19-r52897030179-2", "2026-12-19T06:00:00Z", "2026-12-19T06:00:00Z", 365_000_000),
             # Pinned tool and toolchain caches must NEVER be deleted
             self._cache_entry(1601, "refs/heads/main", "rust-toolchain-Linux-X64-1.100.1", "2026-12-10T00:00:00Z", "2026-12-19T00:00:00Z", 200_000_000),
             self._cache_entry(1602, "refs/heads/main", "mold-Linux-X64-3.0.0", "2026-12-10T00:00:00Z", "2026-12-19T00:00:00Z", 20_000_000),
@@ -322,13 +323,12 @@ cat "{caches_file.as_posix()}"
             self._cache_entry(1604, "refs/heads/main", "gitleaks-cache-Linux-X64-8.24.3", "2026-12-10T00:00:00Z", "2026-12-19T00:00:00Z", 10_000_000),
             self._cache_entry(1605, "refs/heads/main", "cargo-nextest-Linux-X64-0.9.152", "2026-12-10T00:00:00Z", "2026-12-19T00:00:00Z", 25_000_000),
         ]
-
         env, deleted_log = self.make_gh_stub(caches)
         proc = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--now", "2026-12-20T00:00:00Z")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-
         deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
-        self.assertEqual(set(deleted_ids), {"1001", "1101", "1103", "1201", "1301", "1401", "1501"})
+        self.assertEqual(set(deleted_ids), {"1001", "1101", "1103", "1201", "1301", "1401", "1501", "1502"})
+        self.assertEqual(_prune_gha_target_caches.classify_cache_key("codeql-rust-target-Linux-X64-tc1-lock2-prune1-2026-12-19-r52897030179-2"), ("codeql-rust-target", "codeql-rust-target-Linux-X64"))
         self.assertIn("family=rust-target:", proc.stdout)
         self.assertIn("family=v0-rust:", proc.stdout)
         self.assertIn("family=codeql-rust-target:", proc.stdout)
@@ -510,21 +510,21 @@ cat "{caches_file.as_posix()}"
         return {"id": cid, "ref": ref, "key": key, "created_at": created, "last_accessed_at": accessed, "size_in_bytes": size}
 
     def test_daily_bucket_keys_group_by_lane_and_keep_newest_day(self) -> None:
-        tc, lock, p1, p2, mf, src = ("a" * 64, "b" * 64, "c" * 64, "d" * 64, "e" * 64, "f" * 64)
+        mod, tc, lock, p1, p2, mf, src = (_load_prune_gha_module(), "a" * 64, "b" * 64, "c" * 64, "d" * 64, "e" * 64, "f" * 64)
+        self.assertEqual(mod.classify_cache_key(f"rust-target-build-Linux-X64-awslc1-strip1-{tc}-{lock}-{p2}-{mf}-2026-12-23-r52865437858-1"), ("rust-target", "rust-target-build-Linux-X64"))
+        self.assertEqual(mod.classify_cache_key(f"rust-target-macosbuild-macOS-ARM64-awslc1-strip1-{tc}-{lock}-{p2}-{mf}-2026-12-23-r52865437858-1"), ("rust-target", "rust-target-macosbuild-macOS-ARM64"))
         caches = [
-            # Linux build: legacy source-hashed entry + two daily-bucket entries -> keep newest day (7003)
             self._cache_entry(7001, "refs/heads/main", f"rust-target-build-Linux-X64-{tc}-{lock}-{p1}-{src}", "2026-12-21T12:00:00Z", "2026-12-21T12:00:00Z", 310_000_000),
             self._cache_entry(7002, "refs/heads/main", f"rust-target-build-Linux-X64-{tc}-{lock}-{p2}-{mf}-2026-12-22", "2026-12-22T01:00:00Z", "2026-12-22T23:00:00Z", 310_000_000),
             self._cache_entry(7003, "refs/heads/main", f"rust-target-build-Linux-X64-{tc}-{lock}-{p2}-{mf}-2026-12-23", "2026-12-23T00:15:00Z", "2026-12-23T00:15:00Z", 310_000_000),
-            # Windows NoDefaultTests: two daily-bucket entries -> keep newest day (7102)
+            self._cache_entry(7004, "refs/heads/main", f"rust-target-build-Linux-X64-{tc}-{lock}-{p2}-{mf}-2026-12-23-r52865437858-1", "2026-12-23T08:15:00Z", "2026-12-23T08:15:00Z", 310_000_000),
             self._cache_entry(7101, "refs/heads/main", f"rust-target-NoDefaultTests-Windows-X64-{tc}-{lock}-{p2}-{mf}-2026-12-22", "2026-12-22T02:00:00Z", "2026-12-22T18:00:00Z", 200_000_000),
             self._cache_entry(7102, "refs/heads/main", f"rust-target-NoDefaultTests-Windows-X64-{tc}-{lock}-{p2}-{mf}-2026-12-23", "2026-12-23T00:20:00Z", "2026-12-23T00:20:00Z", 200_000_000),
         ]
         env, deleted_log = self.make_gh_stub(caches)
         proc = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--now", "2026-12-23T12:00:00Z")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
-        self.assertEqual(set(deleted_ids), {"7001", "7002", "7101"})
+        self.assertEqual({line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()}, {"7001", "7002", "7003", "7101"})
 
     def test_classify_and_prune_action_build_caches(self) -> None:
         mod = _load_prune_gha_module()

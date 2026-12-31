@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createLocalAssetsEnv, routeToPublicPath } from './assets_shim.mjs';
 import { runMinifySmoke } from './minify_smoke.mjs';
 import { runSandboxSmoke } from './sandbox_smoke.mjs';
 
@@ -13,10 +16,27 @@ globalThis.DecompressionStream = class CountingDecompressionStream extends Nativ
 };
 
 const workerUrl = new URL('./dist/worker.mjs', import.meta.url);
+const publicDirUrl = new URL('./dist/public/', import.meta.url);
+const publicDir = fileURLToPath(publicDirUrl);
 assert.ok(
   existsSync(workerUrl),
   'Missing site/dist/worker.mjs; run `node site/build.mjs` first.'
 );
+assert.ok(
+  existsSync(publicDirUrl),
+  'Missing site/dist/public/; run `node site/build.mjs` first.'
+);
+
+let assetFetchCount = 0;
+const baseAssetsEnv = createLocalAssetsEnv(publicDir);
+const assetsEnv = {
+  ASSETS: {
+    async fetch(requestOrUrl) {
+      assetFetchCount += 1;
+      return baseAssetsEnv.ASSETS.fetch(requestOrUrl);
+    }
+  }
+};
 
 const { default: worker, routes, redirects } = await import(workerUrl.href);
 assert.equal(typeof worker?.fetch, 'function', 'Worker bundle must export default { fetch }.');
@@ -71,9 +91,25 @@ for (const legacyWorkbenchPath of [
     `Legacy workbench HTML must not be packaged as an asset: ${legacyWorkbenchPath}`
   );
   assert.ok(
+    !existsSync(resolve(publicDir, routeToPublicPath(legacyWorkbenchPath))),
+    `Legacy workbench HTML must not be emitted to site/dist/public/: ${legacyWorkbenchPath}`
+  );
+  assert.ok(
     Object.hasOwn(redirects, legacyWorkbenchPath),
     `Legacy workbench HTML must be present in redirects: ${legacyWorkbenchPath}`
   );
+}
+
+for (const excludedRawPath of ['/workbench/tokens.css', '/workbench/app.js']) {
+  assert.ok(
+    !existsSync(resolve(publicDir, routeToPublicPath(excludedRawPath))),
+    `Excluded raw prototype file must not be emitted to site/dist/public/: ${excludedRawPath}`
+  );
+}
+
+for (const routePath of Object.keys(routes)) {
+  const diskPath = resolve(publicDir, routeToPublicPath(routePath));
+  assert.ok(existsSync(diskPath), `Missing static asset in site/dist/public/ for route ${routePath}`);
 }
 
 const FINGERPRINTED_ASSET_RE = /\.[0-9a-f]{16}\.(?:css|js|svg|jpg)$/;
@@ -168,7 +204,8 @@ async function assert304Variants(path, etag, expectedCacheControl) {
         new Request(`${origin}${path}`, {
           method,
           headers: { 'If-None-Match': ifNoneMatch },
-        })
+        }),
+        assetsEnv
       );
       assert.equal(res.status, 304, `${method} ${path} (If-None-Match: ${ifNoneMatch}): expected 304`);
       assertSecurityHeaders(res, `${method} ${path} 304`);
@@ -187,7 +224,8 @@ async function assert304Variants(path, etag, expectedCacheControl) {
     new Request(`${origin}${path}`, {
       method: 'GET',
       headers: { 'If-None-Match': '"0000000000000000"' },
-    })
+    }),
+    assetsEnv
   );
   assert.equal(mismatchRes.status, 200, `GET ${path} (mismatched If-None-Match): expected 200`);
 }
@@ -203,7 +241,7 @@ for (const [path, expectedType] of expectedRoutes) {
   const isHtml = expectedType.startsWith('text/html');
   const isFingerprinted = FINGERPRINTED_ASSET_RE.test(path);
   const expectedCacheControl = isFingerprinted ? IMMUTABLE_CC : 'no-cache';
-  const getRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'GET' }));
+  const getRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'GET' }), assetsEnv);
   assert.equal(getRes.status, 200, `GET ${path}: expected 200`);
   assertSecurityHeaders(getRes, `GET ${path}`);
   assert.equal(
@@ -338,7 +376,7 @@ for (const [path, expectedType] of expectedRoutes) {
     assert.ok(!xml.includes('404'), 'GET /sitemap.xml: must not include 404 route');
   }
 
-  const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }));
+  const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }), assetsEnv);
   assert.equal(headRes.status, 200, `HEAD ${path}: expected 200`);
   assertSecurityHeaders(headRes, `HEAD ${path}`);
   assert.equal(headRes.headers.get('Content-Type'), expectedType, `HEAD ${path}: unexpected Content-Type`);
@@ -379,7 +417,8 @@ const directoryRoutes = expectedRoutes
   .map(([path]) => path)
   .filter(path => path.endsWith('/'));
 
-// Verify cold-isolate lazy decompression and repeat request buffer reuse.
+// Verify static-asset binding behavior: HEAD and 304 must not invoke env.ASSETS.fetch,
+// and GET must stream from env.ASSETS without any base64 or gzip decompression.
 const origAtob = globalThis.atob;
 let atobCalls = 0;
 globalThis.atob = function spyAtob(input) {
@@ -388,29 +427,27 @@ globalThis.atob = function spyAtob(input) {
 };
 
 try {
-  const cachedPlainRes = await worker.fetch(new Request(`${origin}/`, { method: 'GET' }));
-  assert.equal(cachedPlainRes.status, 200, 'Repeat GET /: expected 200');
-  assert.equal(await cachedPlainRes.text(), homeHtml, 'Repeat GET /: body mismatch');
-  assert.equal(atobCalls, 0, 'Repeat GET /: must reuse isolate cache without calling atob');
-  assert.equal(decompressCount, 1, 'Repeat GET /: must reuse isolate cache without calling DecompressionStream');
+  const fetchesBeforeHead = assetFetchCount;
+  const headOnlyRes = await worker.fetch(new Request(`${origin}/how-it-works/`, { method: 'HEAD' }), assetsEnv);
+  assert.equal(headOnlyRes.status, 200, 'HEAD /how-it-works/: expected 200');
+  assert.ok(Number(headOnlyRes.headers.get('Content-Length')) > 0, 'HEAD: expected positive Content-Length');
+  assert.equal((await headOnlyRes.arrayBuffer()).byteLength, 0, 'HEAD: expected empty body');
+  assert.equal(assetFetchCount, fetchesBeforeHead, 'HEAD must be answered from manifest without calling env.ASSETS.fetch');
 
-  const coldWorker = (await import(`${workerUrl.href}?cold=1`)).default;
-  const coldHead = await coldWorker.fetch(new Request(`${origin}/how-it-works/`, { method: 'HEAD' }));
-  assert.equal(coldHead.status, 200, 'Cold HEAD: expected 200');
-  assert.ok(Number(coldHead.headers.get('Content-Length')) > 0, 'Cold HEAD: expected positive Content-Length');
-  assert.equal((await coldHead.arrayBuffer()).byteLength, 0, 'Cold HEAD: expected empty body');
-  assert.equal(atobCalls, 0, 'Cold HEAD: must not decode base64 for HEAD');
-  assert.equal(decompressCount, 1, 'Cold HEAD: must not invoke DecompressionStream for HEAD');
+  const homeEtag = unhashedEtags.get('/');
+  const notModRes = await worker.fetch(
+    new Request(`${origin}/`, { method: 'GET', headers: { 'If-None-Match': homeEtag } }),
+    assetsEnv
+  );
+  assert.equal(notModRes.status, 304, '304 GET /: expected 304');
+  assert.equal(assetFetchCount, fetchesBeforeHead, '304 must be answered from manifest without calling env.ASSETS.fetch');
 
-  const coldPlain1 = await coldWorker.fetch(new Request(`${origin}/how-it-works/`, { method: 'GET' }));
-  assert.equal(await coldPlain1.text(), htmlByRoute.get('/how-it-works/'), 'Cold GET #1: body mismatch');
-  assert.equal(atobCalls, 1, 'Cold GET #1: expected single atob decode');
-  assert.equal(decompressCount, 2, 'Cold GET #1: expected single DecompressionStream call for cold isolate');
-
-  const coldPlain2 = await coldWorker.fetch(new Request(`${origin}/how-it-works/`, { method: 'GET' }));
-  assert.equal(await coldPlain2.text(), htmlByRoute.get('/how-it-works/'), 'Cold GET #2: body mismatch');
-  assert.equal(atobCalls, 1, 'Cold GET #2: must reuse isolate cache without calling atob');
-  assert.equal(decompressCount, 2, 'Cold GET #2: must reuse isolate cache without calling DecompressionStream');
+  const getAgainRes = await worker.fetch(new Request(`${origin}/`, { method: 'GET' }), assetsEnv);
+  assert.equal(getAgainRes.status, 200, 'Repeat GET /: expected 200');
+  assert.equal(await getAgainRes.text(), homeHtml, 'Repeat GET /: body mismatch');
+  assert.equal(assetFetchCount, fetchesBeforeHead + 1, 'GET / must fetch body from env.ASSETS');
+  assert.equal(atobCalls, 0, 'Static assets Worker must not call atob');
+  assert.equal(decompressCount, 0, 'Static assets Worker must not invoke DecompressionStream');
 } finally {
   globalThis.atob = origAtob;
 }
@@ -435,7 +472,7 @@ const expectedRedirects = [
 
 for (const [fromPath, expectedLocation] of expectedRedirects) {
   for (const method of ['GET', 'HEAD']) {
-    const res = await worker.fetch(new Request(`${origin}${fromPath}`, { method }));
+    const res = await worker.fetch(new Request(`${origin}${fromPath}`, { method }), assetsEnv);
     assert.equal(res.status, 308, `${method} ${fromPath}: expected 308 redirect`);
     assertSecurityHeaders(res, `${method} ${fromPath}`);
     assert.equal(
@@ -452,6 +489,28 @@ for (const [fromPath, expectedLocation] of expectedRedirects) {
     assert.equal(bytes.byteLength, 0, `${method} ${fromPath}: expected empty redirect body`);
   }
 }
+
+const packagedHtmlRoutes = [];
+for (const [route, mime] of Object.entries(routes)) {
+  if (!mime.startsWith('text/html')) continue;
+  const res = await worker.fetch(new Request(`${origin}${route}`, { method: 'GET' }), assetsEnv);
+  if (res.status === 200) {
+    packagedHtmlRoutes.push(route);
+  }
+}
+packagedHtmlRoutes.sort();
+
+const sitemapRes = await worker.fetch(new Request(`${origin}/sitemap.xml`, { method: 'GET' }), assetsEnv);
+const sitemapXml = await sitemapRes.text();
+const sitemapRoutes = [...sitemapXml.matchAll(/<loc>https:\/\/ordinality\.dev([^<]+)<\/loc>/g)]
+  .map(match => match[1])
+  .sort();
+
+assert.deepEqual(
+  packagedHtmlRoutes,
+  sitemapRoutes,
+  `Packaged HTTP 200 HTML routes (${packagedHtmlRoutes.join(', ')}) must match /sitemap.xml (${sitemapRoutes.join(', ')})`
+);
 
 const wbStylesheets = workbenchHtml.match(/<link\b[^>]*rel="stylesheet"[^>]*>/gi) || [];
 assert.equal(wbStylesheets.length, 1, 'GET /workbench/: expected exactly 1 stylesheet link');
@@ -474,13 +533,13 @@ assert.ok(
 );
 
 for (const excludedPath of ['/workbench/tokens.css', '/workbench/app.js']) {
-  const excludedRes = await worker.fetch(new Request(`${origin}${excludedPath}`, { method: 'GET' }));
+  const excludedRes = await worker.fetch(new Request(`${origin}${excludedPath}`, { method: 'GET' }), assetsEnv);
   assert.equal(excludedRes.status, 404, `GET ${excludedPath}: expected 404 (excluded from Worker asset map)`);
   assertSecurityHeaders(excludedRes, `GET ${excludedPath}`);
 }
 
 for (const notFoundPath of ['/no-such-route', '/404.html', '/missing/index.html']) {
-  const notFoundRes = await worker.fetch(new Request(`${origin}${notFoundPath}`, { method: 'GET' }));
+  const notFoundRes = await worker.fetch(new Request(`${origin}${notFoundPath}`, { method: 'GET' }), assetsEnv);
   assert.equal(notFoundRes.status, 404, `GET ${notFoundPath}: expected 404`);
   assertSecurityHeaders(notFoundRes, `GET ${notFoundPath}`);
   assert.equal(notFoundRes.headers.get('ETag'), null, `GET ${notFoundPath}: must not emit ETag on 404`);
@@ -521,11 +580,12 @@ for (const notFoundPath of ['/no-such-route', '/404.html', '/missing/index.html'
   );
 
   const notFoundWithInm = await worker.fetch(
-    new Request(`${origin}${notFoundPath}`, { method: 'GET', headers: { 'If-None-Match': '*' } })
+    new Request(`${origin}${notFoundPath}`, { method: 'GET', headers: { 'If-None-Match': '*' } }),
+    assetsEnv
   );
   assert.equal(notFoundWithInm.status, 404, `GET ${notFoundPath} with If-None-Match: * should remain 404`);
 
-  const notFoundHeadRes = await worker.fetch(new Request(`${origin}${notFoundPath}`, { method: 'HEAD' }));
+  const notFoundHeadRes = await worker.fetch(new Request(`${origin}${notFoundPath}`, { method: 'HEAD' }), assetsEnv);
   assert.equal(notFoundHeadRes.status, 404, `HEAD ${notFoundPath}: expected 404`);
   assertSecurityHeaders(notFoundHeadRes, `HEAD ${notFoundPath}`);
   assert.equal(
@@ -542,7 +602,7 @@ for (const notFoundPath of ['/no-such-route', '/404.html', '/missing/index.html'
   assert.equal(notFoundHeadBytes.byteLength, 0, `HEAD ${notFoundPath}: expected empty body`);
 }
 
-const methodNotAllowedRes = await worker.fetch(new Request(`${origin}/`, { method: 'POST' }));
+const methodNotAllowedRes = await worker.fetch(new Request(`${origin}/`, { method: 'POST' }), assetsEnv);
 assert.equal(methodNotAllowedRes.status, 405, 'POST /: expected 405');
 assertSecurityHeaders(methodNotAllowedRes, 'POST /');
 assert.equal(methodNotAllowedRes.headers.get('Allow'), 'GET, HEAD', 'POST /: expected Allow: GET, HEAD');
@@ -556,7 +616,7 @@ const expectedHttpRedirects = [
 ];
 
 for (const [fromUrl, expectedLocation] of expectedHttpRedirects) {
-  const res = await worker.fetch(new Request(fromUrl, { method: 'GET' }));
+  const res = await worker.fetch(new Request(fromUrl, { method: 'GET' }), assetsEnv);
   assert.equal(res.status, 308, `GET ${fromUrl}: expected 308 HTTPS redirect`);
   assertSecurityHeaders(res, `GET ${fromUrl}`, { expectHsts: false });
   assert.equal(
@@ -572,7 +632,7 @@ const expectedWwwHttpsRedirects = [
 ];
 
 for (const [fromUrl, expectedLocation] of expectedWwwHttpsRedirects) {
-  const res = await worker.fetch(new Request(fromUrl, { method: 'GET' }));
+  const res = await worker.fetch(new Request(fromUrl, { method: 'GET' }), assetsEnv);
   assert.equal(res.status, 308, `GET ${fromUrl}: expected 308 canonical host redirect`);
   assertSecurityHeaders(res, `GET ${fromUrl}`, { expectHsts: true });
   assert.equal(
@@ -585,7 +645,7 @@ for (const [fromUrl, expectedLocation] of expectedWwwHttpsRedirects) {
 const localDevUrls = ['http://localhost/', 'http://127.0.0.1/'];
 
 for (const localUrl of localDevUrls) {
-  const res = await worker.fetch(new Request(localUrl, { method: 'GET' }));
+  const res = await worker.fetch(new Request(localUrl, { method: 'GET' }), assetsEnv);
   assert.equal(res.status, 200, `GET ${localUrl}: expected 200 for local dev`);
   assertSecurityHeaders(res, `GET ${localUrl}`, { expectHsts: false });
   assert.equal(res.headers.get('Location'), null, `GET ${localUrl}: expected no redirect`);
@@ -593,14 +653,14 @@ for (const localUrl of localDevUrls) {
 
 const workbenchCoreCss = new TextDecoder().decode(unhashedBodies.get('/workbench/workbench-core.css'));
 runMinifySmoke({ coreCss: workbenchCoreCss, coreJs: workbenchCoreJs });
-await runSandboxSmoke(worker, origin);
+await runSandboxSmoke(worker, origin, assetsEnv);
 
 assert.equal(
   decompressCount,
-  2,
-  `Expected shared text archive to decompress once per isolate (2 isolates total), got ${decompressCount}`
+  0,
+  `Expected zero DecompressionStream calls with Static Assets, got ${decompressCount}`
 );
 
 console.log(
-  `Verified ${unhashedRoutes.length} routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, single-pass archive caching, ${expectedRedirects.length} path redirects, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
+  `Verified ${unhashedRoutes.length} routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, Static Assets env.ASSETS binding, ${expectedRedirects.length} path redirects (GET/HEAD), ${packagedHtmlRoutes.length}/${sitemapRoutes.length} sitemap-parity HTML routes, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
 );

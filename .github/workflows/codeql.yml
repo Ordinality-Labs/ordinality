@@ -108,13 +108,20 @@ jobs:
         uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and git dependencies
         uses: ./actions/cargo-registry-cache
+      - name: Compute UTC cache bucket
+        id: cache_bucket
+        shell: bash
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
       - name: Restore CodeQL Rust extraction target cache
         id: codeql_rust_target_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/codeql-rust-target
-          key: codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}
+          key: codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.cache_bucket.outputs.date }}-r${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
+            codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.cache_bucket.outputs.date }}-
+            codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}-
             codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Prepare CodeQL Rust extraction target directory
         shell: bash
@@ -124,12 +131,14 @@ jobs:
           mkdir -p "$CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR"
           echo "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR=$CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR"
       - name: Restore source mtimes from target cache
+        id: restore_mtimes
+        if: steps.codeql_rust_target_cache.outputs.cache-matched-key != ''
         shell: bash
-        run: python3 scripts/prune-target-cache.py --restore-mtimes --target "${RUNNER_TEMP}/codeql-rust-target" --repo .
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target "${RUNNER_TEMP}/codeql-rust-target" --repo . --refresh-threshold 40
       - name: Prepare target cache pruning
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-          steps.codeql_rust_target_cache.outputs.cache-hit != 'true'
+          (!startsWith(steps.codeql_rust_target_cache.outputs.cache-matched-key, format('codeql-rust-target-{0}-{1}-{2}-{3}-{4}-{5}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), steps.cache_bucket.outputs.date)) || steps.restore_mtimes.outputs.needs_refresh == 'true')
         shell: bash
         run: python3 scripts/prune-target-cache.py --prepare --target "${RUNNER_TEMP}/codeql-rust-target" --marker "${RUNNER_TEMP}/codeql-target-cache-marker.json"
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
@@ -150,14 +159,14 @@ jobs:
       - name: Prune stale target artifacts
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-          steps.codeql_rust_target_cache.outputs.cache-hit != 'true'
+          (!startsWith(steps.codeql_rust_target_cache.outputs.cache-matched-key, format('codeql-rust-target-{0}-{1}-{2}-{3}-{4}-{5}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), steps.cache_bucket.outputs.date)) || steps.restore_mtimes.outputs.needs_refresh == 'true')
         shell: bash
         run: python3 scripts/prune-target-cache.py --target "${RUNNER_TEMP}/codeql-rust-target" --marker "${RUNNER_TEMP}/codeql-target-cache-marker.json" --repo .
       - name: Save CodeQL Rust extraction target cache
         id: save_target_cache
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-          steps.codeql_rust_target_cache.outputs.cache-hit != 'true'
+          (!startsWith(steps.codeql_rust_target_cache.outputs.cache-matched-key, format('codeql-rust-target-{0}-{1}-{2}-{3}-{4}-{5}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), steps.cache_bucket.outputs.date)) || steps.restore_mtimes.outputs.needs_refresh == 'true')
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
@@ -224,6 +233,9 @@ jobs:
     name: prune caches
     needs: [analyze_rust]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.analyze_rust.result != 'skipped' && needs.analyze_rust.outputs.cache_saved == 'true'
+    concurrency:
+      group: prune-target-caches-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -238,4 +250,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --buildkit-max-mib 0
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 0
