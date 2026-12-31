@@ -18,7 +18,17 @@ use crate::backend_agent_scope::agent_list_statuses;
 
 fn child_command(ord: &OrdHarness, mode: &str, extra_args: &[&str]) -> Command {
     let test_exe = std::env::current_exe().unwrap();
-    let mut cmd = ord.command(["agent"]);
+    let mut cmd = ord.command([
+        "agent",
+        "--allow-env",
+        "ORD_AGENT_TR_MODE",
+        "--allow-env",
+        "ORD_AGENT_TR_WORK",
+        "--allow-env",
+        "CARGO_BIN_EXE_ord",
+        "--allow-env",
+        "NEXTEST_BIN_EXE_ord",
+    ]);
     cmd.args(extra_args);
     cmd.args([
         "--",
@@ -151,17 +161,19 @@ fn agent_timeout_terminates_child_records_run_end_persists_metadata_and_verifies
         "unexpected run statuses {statuses:?}:\n{list_stdout}"
     );
 
-    // Verify local unsigned run metadata recorded v3 timeout status (`timed_out=true`, `timeout_ms=200`, `workspace_name="default"`).
+    // Verify local unsigned run metadata recorded v6 timeout + sandbox metadata (`timed_out=true`, `timeout_ms=200`, `workspace_name="default"`).
     let raw_meta = read_single_run_metadata(&ord.work());
     assert!(
-        raw_meta.starts_with(b"ord/run-meta/v3\0"),
-        "expected v3 metadata magic, got {:?}",
+        raw_meta.starts_with(b"ord/run-meta/v7\0"),
+        "expected v7 metadata magic, got {:?}",
         &raw_meta[..raw_meta.len().min(20)]
     );
-    let meta = decode_run_metadata(&raw_meta).expect("decode v3 run metadata");
+    let meta = decode_run_metadata(&raw_meta).expect("decode v6 run metadata");
     assert!(meta.timed_out, "expected timed_out = true");
     assert_eq!(meta.timeout_ms, Some(200));
     assert_eq!(meta.workspace_name.as_deref(), Some("default"));
+    assert_eq!(meta.sandbox_mode.as_deref(), Some("workspace"));
+    assert_eq!(meta.network_policy.as_deref(), Some("off"));
 
     let verify = ord.run_in_process(["verify"]);
     assert_eq!(
@@ -564,6 +576,8 @@ fn agent_nested_save_scope_violation_reverts_and_emits_revert_notice_without_kep
         &[
             "--name",
             "coder",
+            "--sandbox",
+            "off",
             "--scope",
             "src/**",
             "--deny-path",
@@ -627,6 +641,8 @@ fn agent_nested_save_scope_violation_keep_preserves_file_and_prints_restore_hint
         &[
             "--name",
             "coder",
+            "--sandbox",
+            "off",
             "--scope",
             "src/**",
             "--deny-path",
