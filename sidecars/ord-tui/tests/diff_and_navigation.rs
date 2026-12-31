@@ -2,53 +2,20 @@
 //! sanitization, horizontal scrolling, wrap toggling, hunk/conflict jumps,
 //! and help modal documentation.
 
-use std::path::PathBuf;
+mod common;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
+use crossterm::event::KeyCode;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
-use ratatui::Terminal;
 
+use common::input::key;
+use common::process::dummy_client;
+use common::render::{buffer_to_string, render_buffer};
 use ord_tui::app::{App, Tab};
-use ord_tui::client::OrdClient;
 use ord_tui::model::{
     BlameData, BlameLine, DiffData, DiffFile, DiffSummary, FileListData, ResolveConflict,
     ResolveListData, ResolveShowEntry, ResolveSideSummary,
 };
-use ord_tui::ui;
-
-fn dummy_client() -> OrdClient {
-    OrdClient::new(
-        PathBuf::from("ord-nonexistent-for-unit-test"),
-        PathBuf::from("/tmp/ord-tui-diff-nav"),
-        "5s".to_owned(),
-    )
-}
-
-fn key(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
-}
-
-fn render_buffer(app: &App, width: u16, height: u16) -> Buffer {
-    let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    terminal
-        .draw(|frame| ui::draw(frame, app))
-        .expect("draw frame");
-    terminal.backend().buffer().clone()
-}
-
-fn buffer_to_string(buf: &Buffer) -> String {
-    let mut out = String::new();
-    for y in 0..buf.area.height {
-        for x in 0..buf.area.width {
-            out.push_str(buf[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
 
 fn row_text(buf: &Buffer, y: u16) -> String {
     (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
