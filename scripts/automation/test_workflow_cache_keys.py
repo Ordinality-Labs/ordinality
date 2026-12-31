@@ -600,89 +600,70 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         text = codeql_path.read_text(encoding="utf-8")
         steps = extract_steps(text)
 
-        restore_steps = [
-            s for s in steps if s.name == "Restore CodeQL Rust extraction target cache"
-        ]
-        self.assertEqual(len(restore_steps), 1)
-        target_key = restore_steps[0].with_inputs.get("key", "")
-        self.assertIn(
-            "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')",
-            target_key,
-        )
+        bucket_idx = next((i for i, s in enumerate(steps) if s.name == "Compute UTC cache bucket"), None)
+        restore_idx = next((i for i, s in enumerate(steps) if s.name == "Restore CodeQL Rust extraction target cache"), None)
+        self.assertIsNotNone(bucket_idx, "codeql.yml missing Compute UTC cache bucket step")
+        self.assertIsNotNone(restore_idx, "codeql.yml missing Restore CodeQL Rust extraction target cache step")
+        assert bucket_idx is not None and restore_idx is not None
+        self.assertLess(bucket_idx, restore_idx)
+        self.assertIn('echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"', steps[bucket_idx].run or "")
+        target_key = steps[restore_idx].with_inputs.get("key", "")
+        self.assertIn("hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')", target_key)
+        self.assertIn("-${{ steps.cache_bucket.outputs.date }}-r${{ github.run_id }}-${{ github.run_attempt }}", target_key)
 
-        restore_mtimes_idx = next(
-            (
-                i
-                for i, s in enumerate(steps)
-                if s.run
-                and "scripts/prune-target-cache.py" in s.run
-                and "--restore-mtimes" in s.run
-                and "codeql-rust-target" in s.run
-                and "--repo ." in s.run
-            ),
-            None,
-        )
-        prepare_idx = next(
-            (
-                i
-                for i, s in enumerate(steps)
-                if s.run
-                and "scripts/prune-target-cache.py" in s.run
-                and "--prepare" in s.run
-                and "codeql-rust-target" in s.run
-            ),
-            None,
-        )
-        analyze_idx = next(
-            (
-                i
-                for i, s in enumerate(steps)
-                if s.uses_raw
-                and strip_yaml_scalar(s.uses_raw).startswith("github/codeql-action/analyze@")
-                and s.with_inputs.get("category") == "/language:rust"
-            ),
-            None,
-        )
-        prune_idx = next(
-            (
-                i
-                for i, s in enumerate(steps)
-                if s.run
-                and "scripts/prune-target-cache.py" in s.run
-                and "--restore-mtimes" not in s.run
-                and "--prepare" not in s.run
-                and "codeql-rust-target" in s.run
-                and "--repo ." in s.run
-            ),
-            None,
-        )
-        save_idx = next(
-            (
-                i
-                for i, s in enumerate(steps)
-                if s.name == "Save CodeQL Rust extraction target cache"
-            ),
-            None,
-        )
+        restore_mtimes_idx = next((
+            i for i, s in enumerate(steps)
+            if s.run and "scripts/prune-target-cache.py" in s.run and "--restore-mtimes" in s.run
+            and "codeql-rust-target" in s.run and "--repo ." in s.run
+        ), None)
+        prepare_idx = next((
+            i for i, s in enumerate(steps)
+            if s.run and "scripts/prune-target-cache.py" in s.run and "--prepare" in s.run and "codeql-rust-target" in s.run
+        ), None)
+        analyze_idx = next((
+            i for i, s in enumerate(steps)
+            if s.uses_raw and strip_yaml_scalar(s.uses_raw).startswith("github/codeql-action/analyze@")
+            and s.with_inputs.get("category") == "/language:rust"
+        ), None)
+        prune_idx = next((
+            i for i, s in enumerate(steps)
+            if s.run and "scripts/prune-target-cache.py" in s.run and "--restore-mtimes" not in s.run
+            and "--prepare" not in s.run and "codeql-rust-target" in s.run and "--repo ." in s.run
+        ), None)
+        save_idx = next((i for i, s in enumerate(steps) if s.name == "Save CodeQL Rust extraction target cache"), None)
 
-        self.assertIsNotNone(restore_mtimes_idx, "codeql.yml missing --restore-mtimes step")
-        self.assertIsNotNone(prepare_idx, "codeql.yml missing --prepare step")
-        self.assertIsNotNone(analyze_idx, "codeql.yml missing Rust CodeQL analyze step")
-        self.assertIsNotNone(prune_idx, "codeql.yml missing target cache prune step")
-        self.assertIsNotNone(save_idx, "codeql.yml missing Save CodeQL Rust extraction target cache step")
-        assert (
-            restore_mtimes_idx is not None
-            and prepare_idx is not None
-            and analyze_idx is not None
-            and prune_idx is not None
-            and save_idx is not None
-        )
+        for idx, msg in (
+            (restore_mtimes_idx, "codeql.yml missing --restore-mtimes step"),
+            (prepare_idx, "codeql.yml missing --prepare step"),
+            (analyze_idx, "codeql.yml missing Rust CodeQL analyze step"),
+            (prune_idx, "codeql.yml missing target cache prune step"),
+            (save_idx, "codeql.yml missing Save CodeQL Rust extraction target cache step"),
+        ):
+            self.assertIsNotNone(idx, msg)
+        assert restore_mtimes_idx is not None and prepare_idx is not None and analyze_idx is not None and prune_idx is not None and save_idx is not None
         self.assertLess(restore_mtimes_idx, analyze_idx)
         self.assertLess(prepare_idx, analyze_idx)
         self.assertLess(analyze_idx, prune_idx)
         self.assertLess(prune_idx, save_idx)
+        self.assertIn("--refresh-threshold 40", steps[restore_mtimes_idx].run or "")
+        self.assertEqual(steps[restore_mtimes_idx].if_expr, "steps.codeql_rust_target_cache.outputs.cache-matched-key != ''")
 
         analyze_rust_body = extract_workflow_job_body(text, "analyze_rust")
+        self.assertIn("- name: Compute UTC cache bucket\n        id: cache_bucket", analyze_rust_body)
+        self.assertIn("- name: Restore source mtimes from target cache\n        id: restore_mtimes", analyze_rust_body)
+        self.assertNotIn("steps.codeql_rust_target_cache.outputs.cache-hit != 'true'", analyze_rust_body)
+        expected_gate = (
+            "(!startsWith(steps.codeql_rust_target_cache.outputs.cache-matched-key, "
+            "format('codeql-rust-target-{0}-{1}-{2}-{3}-{4}-{5}-', runner.os, runner.arch, "
+            "hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock'), "
+            "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
+            "steps.cache_bucket.outputs.date)) || steps.restore_mtimes.outputs.needs_refresh == 'true')"
+        )
+        for step_name in ("Prepare target cache pruning", "Prune stale target artifacts", "Save CodeQL Rust extraction target cache"):
+            step_match = re.search(rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)", analyze_rust_body, flags=re.MULTILINE | re.DOTALL)
+            self.assertIsNotNone(step_match, f"missing {step_name} step in analyze_rust")
+            assert step_match is not None
+            self.assertIn(expected_gate, step_match.group(1))
         self.assertIn("cache_saved: ${{ steps.save_target_cache.outcome == 'success' }}", analyze_rust_body)
         self.assertIn("- name: Save CodeQL Rust extraction target cache\n        id: save_target_cache", analyze_rust_body)
         prune_caches_body = extract_workflow_job_body(text, "prune_caches")

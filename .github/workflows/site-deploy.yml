@@ -75,10 +75,27 @@ jobs:
             echo "ERROR: CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets must be configured in the production-site environment." >&2
             exit 1
           fi
+          if [ ! -f site/dist/worker.mjs ] || [ ! -d site/dist/public ]; then
+            echo "ERROR: site/dist/worker.mjs and site/dist/public/ must be built before deploying." >&2
+            exit 1
+          fi
+          node -e '
+            const fs = require("node:fs");
+            fs.writeFileSync("site/dist/wrangler.json", JSON.stringify({
+              name: process.env.CLOUDFLARE_WORKER_NAME,
+              main: "worker.mjs",
+              compatibility_date: "2026-12-01",
+              assets: {
+                directory: "public",
+                binding: "ASSETS",
+                run_worker_first: true,
+                html_handling: "none",
+                not_found_handling: "none"
+              }
+            }, null, 2) + "\n");
+          '
           deploy_args=(
-            site/dist/worker.mjs
-            --name "${CLOUDFLARE_WORKER_NAME}"
-            --compatibility-date 2026-12-01
+            --config site/dist/wrangler.json
           )
           if [ -n "${CLOUDFLARE_ROUTE_PATTERN}" ]; then
             deploy_args+=(--route "${CLOUDFLARE_ROUTE_PATTERN}")
