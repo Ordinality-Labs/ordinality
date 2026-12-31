@@ -20,7 +20,6 @@ use std::fs;
 use std::fs::{File, OpenOptions};
 use std::io;
 
-use clap::Subcommand;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::Canonical;
@@ -36,6 +35,7 @@ use pqvcs_keystore::KeyStore;
 
 mod args;
 mod checkpoint;
+mod cli_args;
 mod close;
 mod compare;
 mod isolated;
@@ -111,7 +111,7 @@ use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
 /// Subcommands of `ord agent`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum AgentCommand {
     /// List recorded agent runs.
     List(AgentListArgs),

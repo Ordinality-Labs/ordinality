@@ -4,35 +4,78 @@
 
 use std::path::{Path, PathBuf};
 
-use clap::Args;
+use clap::{ArgMatches, Args, Command as ClapCommand, FromArgMatches};
 
+use crate::cli_args;
 use crate::CliError;
 
 /// Shared message input and trailer arguments for commit-message commands.
-#[derive(Debug, Clone, Default, Args)]
+#[derive(Debug, Clone, Default)]
 pub struct MessageArgs {
     /// Inline description text.
-    #[arg(
-        short = 'm',
-        long = "message",
-        value_name = "TEXT",
-        conflicts_with = "file"
-    )]
     pub message: Option<String>,
     /// Read the description from a file path, or `-` to read from standard input.
-    #[arg(
-        short = 'F',
-        long = "file",
-        value_name = "PATH",
-        conflicts_with = "message"
-    )]
     pub file: Option<PathBuf>,
     /// Append a Git-style trailer (`TOKEN=VALUE` or `TOKEN: VALUE`); repeatable.
-    #[arg(long = "trailer", value_name = "TOKEN=VALUE")]
     pub trailer: Vec<String>,
     /// Append a `Signed-off-by: Name <email>` trailer using configured user identity.
-    #[arg(short = 's', long = "signoff")]
     pub signoff: bool,
+}
+
+impl Args for MessageArgs {
+    fn augment_args(cmd: ClapCommand) -> ClapCommand {
+        cmd.arg(
+            cli_args::string("message")
+                .short('m')
+                .long("message")
+                .value_name("TEXT")
+                .conflicts_with("file")
+                .help("Inline description text"),
+        )
+        .arg(
+            cli_args::path("file")
+                .short('F')
+                .long("file")
+                .value_name("PATH")
+                .conflicts_with("message")
+                .help("Read the description from a file path, or `-` to read from standard input"),
+        )
+        .arg(
+            cli_args::strings("trailer")
+                .long("trailer")
+                .value_name("TOKEN=VALUE")
+                .help("Append a Git-style trailer (`TOKEN=VALUE` or `TOKEN: VALUE`); repeatable"),
+        )
+        .arg(
+            cli_args::flag("signoff").short('s').long("signoff").help(
+                "Append a `Signed-off-by: Name <email>` trailer using configured user identity",
+            ),
+        )
+    }
+
+    fn augment_args_for_update(cmd: ClapCommand) -> ClapCommand {
+        Self::augment_args(cmd)
+    }
+}
+
+impl FromArgMatches for MessageArgs {
+    fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            message: cli_args::take_opt(matches, "message")?,
+            file: cli_args::take_opt(matches, "file")?,
+            trailer: cli_args::take_vec(matches, "trailer")?,
+            signoff: cli_args::take_flag(matches, "signoff"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }
 
 impl From<Option<String>> for MessageArgs {
