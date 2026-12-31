@@ -526,7 +526,7 @@ class ProductionDriver:
             "agent",
             "--name",
             "demo",
-            "--",
+            "--sandbox=off", "--",
             sys.executable,
             str(helper),
             self.ord_bin,
