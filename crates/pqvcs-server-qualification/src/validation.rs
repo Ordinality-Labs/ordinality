@@ -3,10 +3,15 @@
 use crate::evidence_gate::FreezeTree;
 
 pub(crate) fn lowercase_hex(text: &str, len: usize) -> bool {
-    text.len() == len
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    if text.len() != len {
+        return false;
+    }
+    for &byte in text.as_bytes() {
+        if !matches!(byte, b'0'..=b'9' | b'a'..=b'f') {
+            return false;
+        }
+    }
+    true
 }
 
 pub(crate) fn valid_object_id(text: &str) -> bool {
@@ -18,10 +23,18 @@ pub(crate) fn valid_sha256(text: &str) -> bool {
 }
 
 pub(crate) fn valid_identity(text: &str, max_len: usize) -> bool {
-    (1..=max_len).contains(&text.len())
-        && text.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':' | b'@' | b'/')
-        })
+    if text.is_empty() || text.len() > max_len {
+        return false;
+    }
+    for &byte in text.as_bytes() {
+        if !matches!(
+            byte,
+            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'.' | b'_' | b'-' | b':' | b'@' | b'/'
+        ) {
+            return false;
+        }
+    }
+    true
 }
 
 pub(crate) fn freeze_ids_valid(freeze: FreezeTree<'_>) -> bool {
@@ -33,19 +46,76 @@ pub(crate) fn same_freeze(actual: FreezeTree<'_>, expected: FreezeTree<'_>) -> b
 }
 
 pub(crate) fn ascii_text(text: &str) -> bool {
-    !text.is_empty()
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii() && !byte.is_ascii_control())
+    if text.is_empty() {
+        return false;
+    }
+    for &byte in text.as_bytes() {
+        if !matches!(byte, 0x20..=0x7E) {
+            return false;
+        }
+    }
+    true
 }
 
 pub(crate) fn valid_ident_segment(segment: &str) -> bool {
-    let mut bytes = segment.bytes();
-    let Some(first) = bytes.next() else {
+    let Some((&first, rest)) = segment.as_bytes().split_first() else {
         return false;
     };
-    (first.is_ascii_alphabetic() || first == b'_')
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    if !matches!(first, b'A'..=b'Z' | b'a'..=b'z' | b'_') {
+        return false;
+    }
+    for &byte in rest {
+        if !matches!(byte, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_') {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn valid_test_selector(selector: &str) -> bool {
+    let mut segments = selector.split("::");
+    let (Some(first), Some(second)) = (segments.next(), segments.next()) else {
+        return false;
+    };
+    if !valid_ident_segment(first) || !valid_ident_segment(second) {
+        return false;
+    }
+    for segment in segments {
+        if !valid_ident_segment(segment) {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn valid_feature_id(feature: &str) -> bool {
+    let Some((&first, rest)) = feature.as_bytes().split_first() else {
+        return false;
+    };
+    if !first.is_ascii_lowercase() {
+        return false;
+    }
+    for &byte in rest {
+        if !matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-') {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn valid_case_id(case: &str) -> bool {
+    let Some((&first, rest)) = case.as_bytes().split_first() else {
+        return false;
+    };
+    if !matches!(first, b'a'..=b'z' | b'_') {
+        return false;
+    }
+    for &byte in rest {
+        if !matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-') {
+            return false;
+        }
+    }
+    true
 }
 
 pub(crate) fn nonzero_digest(digest: &[u8]) -> bool {
