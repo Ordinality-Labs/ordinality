@@ -54,9 +54,9 @@ use std::sync::Arc;
 mod state;
 
 use self::state::{
-    compromise_flag, phase2_verify_failure, require_valid, verify_batch_size, Chain,
-    ParsedIdentityKeyCache, PendingIdentityEntry, PendingRepoEntry, VerifiedDelegation,
-    VerifiedKeyCache, MIN_VERIFY_BATCH_SIZE,
+    compromise_flag, phase2_verify_failure, require_valid, verify_batch_size,
+    verify_batch_size_for_hint, Chain, ParsedIdentityKeyCache, PendingIdentityEntry,
+    PendingRepoEntry, VerifiedDelegation, VerifiedKeyCache, MIN_VERIFY_BATCH_SIZE,
 };
 use crate::crypto::sign::{verify_entries_parallel, EntryVerifyTask, ParsedVerifyKey};
 use crate::crypto::{KeyId, Profile, PublicKey};
@@ -212,11 +212,9 @@ impl Verifier {
         let mut flagged_delegations: HashMap<Vec<u8>, u64> = HashMap::new();
         let mut flagged = Vec::new();
         let mut iter = entries.into_iter();
-        let batch_limit = verify_batch_size();
-        let initial_cap = iter
-            .size_hint()
-            .1
-            .map_or(MIN_VERIFY_BATCH_SIZE, |upper| upper.min(batch_limit));
+        let upper_bound = iter.size_hint().1;
+        let batch_limit = verify_batch_size_for_hint(upper_bound);
+        let initial_cap = upper_bound.map_or(MIN_VERIFY_BATCH_SIZE, |upper| upper.min(batch_limit));
         let mut batch: Vec<PendingRepoEntry> = Vec::with_capacity(initial_cap);
         let mut batch_entry_ids: HashMap<Vec<u8>, u64> = HashMap::new();
         let mut batch_delegations: HashMap<Vec<u8>, VerifiedDelegation> = HashMap::new();
@@ -522,11 +520,9 @@ impl Verifier {
         let mut signed = Vec::new();
         let mut failure = None;
         let mut iter = entries.into_iter();
-        let batch_limit = verify_batch_size();
-        let initial_cap = iter
-            .size_hint()
-            .1
-            .map_or(MIN_VERIFY_BATCH_SIZE, |upper| upper.min(batch_limit));
+        let upper_bound = iter.size_hint().1;
+        let batch_limit = verify_batch_size_for_hint(upper_bound);
+        let initial_cap = upper_bound.map_or(MIN_VERIFY_BATCH_SIZE, |upper| upper.min(batch_limit));
         let mut batch: Vec<PendingIdentityEntry> = Vec::with_capacity(initial_cap);
         let mut batch_entry_ids: HashMap<Vec<u8>, u64> = HashMap::new();
 
