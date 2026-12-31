@@ -583,13 +583,13 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
         let path = signer_path(&repo, &device_id);
         drop(repo);
         let good = std::fs::read(&path).unwrap();
+        // Unlink before writing so we never mutate a hardlinked template signer file.
+        std::fs::remove_file(&path).unwrap();
         let how = p.signer_how;
         match how {
             0 => {
-                let file = PublicKeyFile {
-                    key: tamper_key.clone(),
-                };
-                std::fs::write(&path, file.encode().unwrap()).unwrap();
+                let key = tamper_key.clone();
+                std::fs::write(&path, PublicKeyFile { key }.encode().unwrap()).unwrap();
             }
             1 => std::fs::write(&path, &good[..p.signer_at.index(good.len())]).unwrap(),
             2 => {
@@ -598,7 +598,7 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
                 bad[i] ^= 1 << p.signer_bit;
                 std::fs::write(&path, bad).unwrap();
             }
-            _ => std::fs::remove_file(&path).unwrap(),
+            _ => {}
         }
         assert_eq!(
             failure(verify_at(&root), "signer file"),
