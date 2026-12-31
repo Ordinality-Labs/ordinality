@@ -83,7 +83,7 @@ class TestPrototypeCssAudit(unittest.TestCase):
 
         cases = (
             (
-                "styles.css",
+                "view-offline-proofs.css",
                 ".proof-check-row",
                 "padding: var(--space-2) var(--space-2-5);\n  background: var(--panel);\n  border: 1px solid var(--control-border);",
                 "padding: var(--space-2) var(--space-2-5);\n  background: var(--panel);\n  border: 1px solid var(--border-strong);",
