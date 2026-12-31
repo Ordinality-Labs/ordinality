@@ -366,11 +366,11 @@ fn render_pr_detail_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
     render_detail_paragraph(
         frame,
+        app,
+        PaneFocus::Right,
         area,
         " PR Details / Stack / Checks / Comments ",
         lines,
         app.pr_scroll,
-        app.focused_pane == PaneFocus::Right,
-        theme,
     );
 }

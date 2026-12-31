@@ -265,11 +265,11 @@ pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
     render_detail_paragraph(
         frame,
+        app,
+        PaneFocus::Right,
         panes[1],
         right_title,
         lines,
         app.watch_scroll,
-        app.focused_pane == PaneFocus::Right,
-        theme,
     );
 }

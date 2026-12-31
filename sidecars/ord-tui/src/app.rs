@@ -580,6 +580,7 @@ impl App {
         self.active_tab = tab;
         self.focused_pane = PaneFocus::Left;
         self.filter_editing = false;
+        self.clear_cached_pane_scroll_bounds();
         self.ensure_tab_loaded(tab);
     }
 
