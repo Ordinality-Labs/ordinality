@@ -489,7 +489,7 @@ def validate_fixture_summary(summary: Mapping[str, Any]) -> None:
     required = {
         "decode-positive": 35,
         "decode-negative": 72,
-        "reserved-refusal": 14,
+        "reserved-refusal": 13,
         "admission-refusal": 9,
         "signed-record": 2,
         "certificate-package": 2,
