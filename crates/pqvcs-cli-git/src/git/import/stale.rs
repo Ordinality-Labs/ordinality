@@ -106,6 +106,58 @@ pub(super) fn changed_values(
     values
 }
 
+pub(super) fn tag_objects_match_state(repo: &Repo, idx: &OpIndex, state: &GitState) -> bool {
+    let has_tag_refs = state
+        .refs
+        .keys()
+        .any(|name| name.starts_with(b"refs/tags/"));
+    if state.raw_tag_oids.is_empty() && !has_tag_refs {
+        return true;
+    }
+    let Some(view_id) = idx.current_view() else {
+        return state.raw_tag_oids.is_empty();
+    };
+    let Ok(view) = super::load::<View>(repo.store(), view_id) else {
+        return false;
+    };
+    for (ref_name, raw_git_id) in &state.raw_tag_oids {
+        let Some(tag_name) = ref_name.strip_prefix(b"refs/tags/") else {
+            continue;
+        };
+        let Some(tag_obj_id) = view.tag_object(tag_name) else {
+            return false;
+        };
+        let Ok(tag_obj) = super::load::<pqvcs_kernel::tag::Tag>(repo.store(), tag_obj_id) else {
+            return false;
+        };
+        let matches_raw = tag_obj.git_tag_body.as_deref().is_some_and(|body| {
+            pqvcs_kernel::git::git_object_id(
+                raw_git_id.format(),
+                pqvcs_kernel::git::GitObjectType::Tag,
+                body,
+            ) == *raw_git_id
+        });
+        if !matches_raw {
+            return false;
+        }
+    }
+    for (tag_name, tag_obj_id) in view.tag_objects() {
+        let mut ref_name = Vec::with_capacity(b"refs/tags/".len().saturating_add(tag_name.len()));
+        ref_name.extend_from_slice(b"refs/tags/");
+        ref_name.extend_from_slice(tag_name);
+        if state.raw_tag_oids.contains_key(&ref_name) || !state.refs.contains_key(&ref_name) {
+            continue;
+        }
+        let Ok(tag_obj) = super::load::<pqvcs_kernel::tag::Tag>(repo.store(), tag_obj_id) else {
+            return false;
+        };
+        if tag_obj.git_tag_body.is_some() {
+            return false;
+        }
+    }
+    true
+}
+
 pub(super) fn same_state_for_sync(
     repo: &Repo,
     idx: &OpIndex,
@@ -118,32 +170,8 @@ pub(super) fn same_state_for_sync(
     if !same_state(repo, state, sync) {
         return Ok(false);
     }
-    if !state.raw_tag_oids.is_empty()
-        && let Some(view_id) = idx.current_view()
-        && let Ok(view) = super::load::<pqvcs_kernel::history::View>(repo.store(), view_id)
-    {
-        for (ref_name, raw_git_id) in &state.raw_tag_oids {
-            let Some(tag_name) = ref_name.strip_prefix(b"refs/tags/") else {
-                continue;
-            };
-            let Some(tag_obj_id) = view.tag_object(tag_name) else {
-                return Ok(false);
-            };
-            let Ok(tag_obj) = super::load::<pqvcs_kernel::tag::Tag>(repo.store(), tag_obj_id)
-            else {
-                return Ok(false);
-            };
-            let matches_raw = tag_obj.git_tag_body.as_deref().is_some_and(|body| {
-                pqvcs_kernel::git::git_object_id(
-                    raw_git_id.format(),
-                    pqvcs_kernel::git::GitObjectType::Tag,
-                    body,
-                ) == *raw_git_id
-            });
-            if !matches_raw {
-                return Ok(false);
-            }
-        }
+    if !tag_objects_match_state(repo, idx, state) {
+        return Ok(false);
     }
     if state.head_commit.is_some() {
         let loaded;
@@ -238,7 +266,7 @@ fn has_pending_import_inner(
         effective_sync,
     ) {
         FastFilesRead::State { state, .. } => {
-            return Ok(state_is_stale(repo, &state, effective_sync));
+            return Ok(state_is_stale(repo, idx, &state, effective_sync));
         }
         FastFilesRead::Fallback {
             git_dir,
