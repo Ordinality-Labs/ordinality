@@ -26,7 +26,7 @@ _BYTE_CONST_RE = re.compile(r'pub\s+const\s+([A-Z0-9_]+)\s*:\s*&\[u8\]\s*=\s*b"(
 _USIZE_CONST_RE = re.compile(r"pub\s+const\s+([A-Z0-9_]+)\s*:\s*usize\s*=\s*([0-9_]+)\s*;")
 
 _HTML_CODE_BLOCK_RE = re.compile(r"<pre\b[^>]*>\s*<code\b[^>]*>(.*?)</code>\s*</pre>", re.DOTALL | re.IGNORECASE)
-_CLI_ENVELOPE_CALL_RE = re.compile(r"""\bcliEnvelope\s*\(\s*(['"])([^'"]+)\1""")
+_CLI_ENVELOPE_CALL_RE = re.compile(r"""\bcliEnvelope\s*\(\s*(['"])([^'"]+)\1\s*,""")
 _OBSOLETE_PROOF_SCHEMA_RE = re.compile(r"""(['"])(ord/proof-show/[^'"]+)\1""")
 _ENVELOPE_BYTES_CMP_RE = re.compile(r"\benvelopeBytes\s*<=\s*([0-9_]+)\b")
 _ENVELOPE_BYTES_TEXT_RE = re.compile(r"\bbytes\s*<=\s*([0-9,]+)\s+limit\b")

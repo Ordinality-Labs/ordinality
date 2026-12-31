@@ -271,7 +271,7 @@
     }
   },
   "proof-protect": {
-    "status": "protected v2 · signed",
+    "status": "protected · protected.ocp",
     "diff": "Usage: ord proof protect <PROOF> --descriptor <PATH> --reconciliation <PATH> --evaluation-time <MS> --trust-anchors <PATH> --output <PATH>\nComposes an offline protected v2 proof from local witness evidence.",
     "json": {
       "schema": "ordinality.cli.v1",

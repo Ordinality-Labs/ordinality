@@ -19,6 +19,15 @@ class SiteAuditTests(unittest.TestCase):
     def test_repo_site_passes_full_audit(self) -> None:
         report = site_audit.run_audit()
         self.assertTrue(report["passed"], f"Expected site audit to pass, got errors: {report['errors']}")
+        self.assertIn("metadata_and_social", report["checks"])
+
+    def test_skip_build_runs_static_checks_without_build_and_worker(self) -> None:
+        report = site_audit.run_audit(skip_build=True)
+        self.assertTrue(report["passed"], f"Expected static site audit to pass, got errors: {report['errors']}")
+        self.assertNotIn("build_and_worker", report["checks"])
+        self.assertNotIn("metadata_and_social", report["checks"])
+        self.assertIn("docs_links", report["checks"])
+        self.assertIn("status_and_honesty", report["checks"])
 
     def _copy_site(self, tmp: str) -> tuple[Path, Path]:
         root = Path(tmp)
@@ -314,6 +323,26 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("missing .availability td a:hover rule" in e for e in errors), errors)
             self.assertTrue(any("missing .availability td a code rule" in e for e in errors), errors)
 
+    def test_rejects_workflow_heading_token_regression_and_mobile_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                ".workflow-intro h1 { font-size: var(--text-heading-xl);",
+                ".workflow-intro h1 { font-size: var(--text-heading-lg);",
+                1,
+            ).replace(
+                ".intro:not(.workflow-intro) h1, .hero h1",
+                ".intro h1, .hero h1",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any(".workflow-intro h1 must use var(--text-heading-xl)" in e for e in errors), errors)
+            self.assertTrue(any("scope .intro:not(.workflow-intro) h1" in e for e in errors), errors)
+
     def test_rejects_unwrapped_switch_control(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
@@ -493,6 +522,25 @@ class SiteAuditTests(unittest.TestCase):
             ignore=shutil.ignore_patterns("__pycache__", "*.py", "*.pyc"),
         )
         return site_copy
+
+    def test_build_and_worker_passes_without_git_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertEqual(errors, [])
+
+    def test_rejects_legacy_no_referrer_header(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            handler = site_copy / "handler.mjs"
+            handler.write_text(
+                handler.read_text(encoding="utf-8").replace(
+                    "strict-origin-when-cross-origin", "no-referrer"
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(any("Referrer-Policy" in e for e in errors), errors)
 
     def test_rejects_packaged_html_route_missing_from_sitemap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1045,7 +1093,9 @@ class SiteAuditTests(unittest.TestCase):
                 shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / name, proto_dst / name)
             build_mjs = site_copy / "build.mjs"
             build_mjs.write_text(
-                build_mjs.read_text(encoding="utf-8").replace(", '/workbench/'", ""),
+                build_mjs.read_text(encoding="utf-8").replace(
+                    "  ['/workbench/', workbenchSourcePaths]", ""
+                ),
                 encoding="utf-8",
             )
             errors = site_audit.audit_build_and_worker(site_copy)
