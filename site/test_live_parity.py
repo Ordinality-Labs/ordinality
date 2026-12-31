@@ -40,6 +40,30 @@ def _load_worker_assets() -> dict[str, tuple[str, bytes]]:
     start = source.index(marker) + len(marker)
     end = source.index(";\nexport ", start)
     raw = json.loads(source[start:end])
+    if isinstance(raw, dict) and "archive" in raw and "text" in raw:
+        archive_bytes = gzip.decompress(base64.b64decode(raw["archive"])) if raw["archive"] else b""
+        inline_style = raw.get("inlineStyle")
+        assets: dict[str, tuple[str, bytes]] = {}
+        for route, entry in raw["text"].items():
+            offset, byte_length = entry[1], entry[2]
+            if len(entry) > 5 and entry[5] is not None and inline_style is not None:
+                style_split = entry[5]
+                style_offset, style_length = inline_style
+                body = (
+                    archive_bytes[offset : offset + style_split]
+                    + archive_bytes[style_offset : style_offset + style_length]
+                    + archive_bytes[offset + style_split : offset + byte_length - style_length]
+                )
+            else:
+                body = archive_bytes[offset : offset + byte_length]
+            assets[route] = (entry[0], body)
+        binary_blobs = {
+            digest: base64.b64decode(payload)
+            for digest, payload in raw.get("blobs", {}).items()
+        }
+        for route, entry in raw.get("binary", {}).items():
+            assets[route] = (entry[0], binary_blobs[entry[1]])
+        return assets
     if isinstance(raw, dict) and "blobs" in raw and "routes" in raw:
         blobs = {
             digest: gzip.decompress(base64.b64decode(entry[0]))
@@ -174,7 +198,7 @@ class LiveParityTests(unittest.TestCase):
             self.assertTrue(report["passed"])
             self.assertEqual(report["totalRoutes"], len(self.assets) - 1)
             self.assertEqual(report["matchedRoutes"], report["totalRoutes"])
-            self.assertEqual(report["sitemapUrls"], 6)
+            self.assertEqual(report["sitemapUrls"], 8)
             self.assertTrue(report["sitemapOk"])
             self.assertEqual(report["redirectsPassed"], report["redirectsTotal"])
             self.assertTrue(report["notFoundPassed"])

@@ -65,6 +65,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from html.parser import HTMLParser
@@ -78,11 +79,14 @@ DOCS_URL = f"{REPO_URL}/blob/main/docs"
 WALKTHROUGH_URL = "/workbench/"
 FORBIDDEN_PAGES_HOST = "ordinality-labs.github.io"
 DEFAULT_EXTERNAL_LINK_TIMEOUT = 15.0
+MAX_WORKER_BUNDLE_BYTES = 475 * 1024
 
 HTML_SOURCE_FILES = (
     "home.html",
     "workflow.html",
     "try.html",
+    "pricing.html",
+    "portal.html",
     "docs.html",
     "status.html",
     "404.html",
@@ -106,12 +110,96 @@ FORBIDDEN_TRY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+def _expand_docs_links(text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        rel_path = match.group(1)
+        path_match = re.match(r"^([^#?]*)(.*)$", rel_path)
+        assert path_match is not None
+        path_part, suffix = path_match.group(1), path_match.group(2)
+        if not path_part or path_part == "index.md":
+            return f"{DOCS_URL}/README.md{suffix}"
+        return f"{DOCS_URL}/{rel_path}"
+
+    return re.sub(r"\{\{docs\}\}/([^\s\"'<>]*)", _replace, text).replace("{{docs}}", DOCS_URL)
+
+
 def _expand_templates(text: str) -> str:
     return (
-        text.replace("{{repo}}", REPO_URL)
-        .replace("{{docs}}", DOCS_URL)
+        _expand_docs_links(text)
+        .replace("{{repo}}", REPO_URL)
         .replace("{{walkthrough}}", WALKTHROUGH_URL)
     )
+
+
+def _strip_markdown_code(content: str) -> str:
+    """Remove fenced code blocks and inline code spans before scanning Markdown links."""
+    cleaned = re.sub(r"```.*?```", "", content, flags=re.DOTALL)
+    cleaned = re.sub(r"~~~.*?~~~", "", cleaned, flags=re.DOTALL)
+    cleaned = re.sub(r"``[^`]*``|`[^`\n]*`", "", cleaned)
+    return cleaned
+
+
+def _extract_markdown_link_targets(content: str) -> list[str]:
+    """Return raw link targets from Markdown inline links/images and reference definitions."""
+    cleaned = _strip_markdown_code(content)
+    targets: list[str] = []
+    for match in re.finditer(r"!?\[[^\]]*\]\(([^)\n]+)\)", cleaned):
+        raw = match.group(1).strip()
+        if not raw:
+            continue
+        if raw.startswith("<") and ">" in raw:
+            target = raw[1 : raw.index(">")].strip()
+        else:
+            target = raw.split()[0].strip()
+        if target:
+            targets.append(target)
+    for match in re.finditer(r"^\s*\[[^\]]+\]:\s*(\S+)", cleaned, flags=re.MULTILINE):
+        raw = match.group(1).strip()
+        if raw.startswith("<") and raw.endswith(">"):
+            raw = raw[1:-1].strip()
+        if raw:
+            targets.append(raw)
+    return targets
+
+
+def _audit_markdown_relative_links(docs_dir: Path, rel_doc: str) -> list[str]:
+    """Verify every relative link inside docs/<rel_doc> targets an existing path on disk."""
+    errors: list[str] = []
+    docs_root = docs_dir.resolve()
+    repo_root = docs_root.parent
+    repo_tree_present = (repo_root / "Cargo.toml").is_file() or (repo_root / "README.md").is_file()
+    md_path = docs_root / rel_doc
+    if not md_path.is_file():
+        return errors
+
+    content = md_path.read_text(encoding="utf-8")
+    for raw_target in _extract_markdown_link_targets(content):
+        if raw_target.startswith("#") or raw_target.startswith("//"):
+            continue
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", raw_target):
+            continue
+        target_path = urllib.parse.unquote(raw_target.split("#", 1)[0].split("?", 1)[0]).strip()
+        if not target_path or target_path.startswith("/"):
+            continue
+
+        resolved = (md_path.parent / target_path).resolve()
+        if resolved.is_relative_to(docs_root):
+            if not resolved.exists():
+                missing_rel = resolved.relative_to(repo_root).as_posix()
+                errors.append(
+                    f"docs/{rel_doc}: broken relative link {raw_target!r} (missing {missing_rel})"
+                )
+        elif resolved.is_relative_to(repo_root):
+            if repo_tree_present and not resolved.exists():
+                missing_rel = resolved.relative_to(repo_root).as_posix()
+                errors.append(
+                    f"docs/{rel_doc}: broken relative link {raw_target!r} (missing {missing_rel})"
+                )
+        else:
+            errors.append(
+                f"docs/{rel_doc}: relative link {raw_target!r} escapes repository root"
+            )
+    return errors
 
 
 def parse_summary_docs_paths(summary_md: Path) -> set[str]:
@@ -154,6 +242,8 @@ def audit_status_and_honesty(site_dir: Path) -> list[str]:
         ("linux", "Linux platform mention"),
         ("macos", "macOS platform mention"),
         ("windows", "Windows platform mention"),
+        ("ord-mcp", "ord-mcp capability mention"),
+        ("sidecars/ord-mcp/readme.md", "ord-mcp sidecar link"),
     )
     for needle, label in required_status_markers:
         if needle not in status_text:
@@ -184,6 +274,7 @@ def audit_install_parity(site_dir: Path) -> list[str]:
         ("macos", "macOS platform coverage"),
         ("windows", "Windows platform coverage"),
         ("v0.1.0-preview.n", "prebuilt v0.1.0-preview.N archive mention"),
+        ("ord-mcp", "ord-mcp prebuilt archive mention"),
         ("aarch64-apple-darwin", "Apple Silicon macOS target"),
         ("x86_64-apple-darwin", "Intel macOS target"),
         ("ad-hoc signed", "macOS ad-hoc signing disclaimer"),
@@ -230,7 +321,11 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
                 )
 
     summary_docs = parse_summary_docs_paths(summary_md)
-    docs_tree_present = (summary_md.parent / "index.md").is_file()
+    allowed_docs = summary_docs | {"README.md"} if summary_docs else set()
+    docs_tree_present = (summary_md.parent / "README.md").is_file() or (
+        summary_md.parent / "index.md"
+    ).is_file()
+    linked_docs_files: set[str] = set()
 
     for page_name in ("docs.html", "status.html", "try.html"):
         page_path = site_dir / page_name
@@ -259,7 +354,7 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
                     f"site/{page_name}: links to disabled GitHub Pages URL {expanded_href}"
                 )
             elif expanded_href.startswith(DOCS_URL + "/"):
-                rel_path = expanded_href[len(DOCS_URL) + 1 :].split("#", 1)[0]
+                rel_path = expanded_href[len(DOCS_URL) + 1 :].split("#", 1)[0].split("?", 1)[0]
                 if not rel_path:
                     errors.append(
                         f"site/{page_name}: docs link {raw_href} must target a Markdown file in docs/SUMMARY.md"
@@ -267,22 +362,30 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
                     continue
                 if (
                     (raw_href.startswith("{{docs}}/") or raw_href.startswith(DOCS_URL + "/"))
-                    and summary_docs
-                    and rel_path not in summary_docs
+                    and allowed_docs
+                    and rel_path not in allowed_docs
                 ):
                     errors.append(
                         f"site/{page_name}: repository docs link {expanded_href} not found in docs/SUMMARY.md"
                     )
-                if docs_tree_present and not (summary_md.parent / rel_path).is_file():
-                    errors.append(
-                        f"site/{page_name}: repository docs link {expanded_href} targets missing file docs/{rel_path}"
-                    )
+                if docs_tree_present:
+                    doc_file = summary_md.parent / rel_path
+                    if not doc_file.is_file():
+                        errors.append(
+                            f"site/{page_name}: repository docs link {expanded_href} targets missing file docs/{rel_path}"
+                        )
+                    elif doc_file.suffix.lower() == ".md":
+                        linked_docs_files.add(rel_path)
+
+    if docs_tree_present:
+        for rel_doc in sorted(linked_docs_files):
+            errors.extend(_audit_markdown_relative_links(summary_md.parent, rel_doc))
 
     docs_expanded = _expand_templates(docs_path.read_text(encoding="utf-8"))
     docs_href_set = set(re.findall(r'href="([^"]+)"', docs_expanded))
 
     required_hrefs = (
-        (f"{DOCS_URL}/index.md", "documentation index"),
+        (f"{DOCS_URL}/README.md", "documentation index"),
         (f"{DOCS_URL}/guides/tutorial.md", "onboarding tutorial"),
         (f"{DOCS_URL}/guides/five-minute-demo.md", "five-minute proof demo"),
         (f"{DOCS_URL}/reference/cli-commands.md", "CLI command reference"),
@@ -290,6 +393,7 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
         (f"{DOCS_URL}/m3/README.md", "Git colocation guide"),
         (f"{DOCS_URL}/format-spec/README.md", "Core format specification"),
         (f"{REPO_URL}/blob/main/sidecars/ord-tui/README.md", "ord-tui sidecar"),
+        (f"{REPO_URL}/blob/main/sidecars/ord-mcp/README.md", "ord-mcp sidecar"),
         (f"{REPO_URL}/blob/main/editors/vscode/README.md", "ordinality-vscode extension"),
         (WALKTHROUGH_URL, "built-in browser walkthrough"),
     )
@@ -1197,11 +1301,22 @@ console.log(JSON.stringify(pages));
     return errors
 
 
-def audit_build_and_worker(site_dir: Path) -> list[str]:
+def audit_build_and_worker(
+    site_dir: Path,
+    *,
+    max_bundle_bytes: int = MAX_WORKER_BUNDLE_BYTES,
+) -> list[str]:
     errors: list[str] = []
     worker_path, build_stdout, build_errors = _build_worker_bundle(site_dir)
     if build_errors or worker_path is None:
         return build_errors
+
+    worker_size = worker_path.stat().st_size
+    if worker_size > max_bundle_bytes:
+        errors.append(
+            f"site/dist/worker.mjs: bundle size {worker_size} bytes exceeds budget ceiling "
+            f"of {max_bundle_bytes} bytes"
+        )
 
     packaged_tokens = build_stdout.strip().split()
     packaged_assets = (
@@ -1209,27 +1324,40 @@ def audit_build_and_worker(site_dir: Path) -> list[str]:
         if packaged_tokens and packaged_tokens[0] == "Packaged"
         else set()
     )
-    worker_text = worker_path.read_text(encoding="utf-8")
+    worker_source = worker_path.read_text(encoding="utf-8")
     for forbidden in (
+        "/workbench/tokens.css",
         "/workbench/Home.html",
         "/workbench/HowItWorks.html",
         "/workbench/TryIt.html",
     ):
-        if forbidden in packaged_assets or f'"{forbidden}":[' in worker_text:
+        if forbidden in packaged_assets or f'"{forbidden}":' in worker_source:
             errors.append(
-                f"site/build.mjs packaged duplicate prototype HTML asset {forbidden}"
+                f'site/dist/worker.mjs: unexpected packaged asset key "{forbidden}"'
             )
 
     node_probe = """
+import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+
+let decompressCount = 0;
+const NativeDecompressionStream = globalThis.DecompressionStream;
+globalThis.DecompressionStream = class CountingDecompressionStream extends NativeDecompressionStream {
+  constructor(format) {
+    decompressCount += 1;
+    super(format);
+  }
+};
+
 const workerMod = await import(pathToFileURL(process.argv[1]).href);
 const worker = workerMod.default;
+const expectedSocialBytes = readFileSync(process.argv[2]);
 const errors = [];
 let statusFaq = null;
 
 async function check(path, method = 'GET') {
   const res = await worker.fetch(new Request('https://ordinality.dev' + path, { method }));
-  const text = await res.text();
+  const bytes = Buffer.from(await res.arrayBuffer());
   return {
     status: res.status,
     ct: res.headers.get('content-type') || '',
@@ -1237,8 +1365,20 @@ async function check(path, method = 'GET') {
     location: res.headers.get('location') || '',
     xcto: res.headers.get('x-content-type-options') || '',
     xRobotsTag: res.headers.get('x-robots-tag') || '',
-    text
+    bytes,
+    text: bytes.toString('utf8')
   };
+}
+
+const social = await check('/assets/social.jpg', 'GET');
+if (social.status !== 200 || social.ct !== 'image/jpeg' || social.xcto !== 'nosniff') {
+  errors.push(`GET /assets/social.jpg: unexpected response ${social.status} ${social.ct}`);
+}
+if (!social.bytes.equals(expectedSocialBytes)) {
+  errors.push('GET /assets/social.jpg: response bytes do not match site/social.jpg');
+}
+if (decompressCount !== 0) {
+  errors.push(`GET /assets/social.jpg: expected 0 gzip decompressions, got ${decompressCount}`);
 }
 
 function extractJsonLd(html) {
@@ -1409,9 +1549,20 @@ if (wbIndexHead.status !== 308 || wbIndexHead.location !== '/workbench/' || wbIn
   errors.push(`HEAD /workbench/index.html: expected 308 -> /workbench/ with empty body, got ${wbIndexHead.status} -> ${wbIndexHead.location} (${wbIndexHead.text.length} bytes)`);
 }
 
-const homeRedirect = await check('/Home.html', 'GET');
-if (homeRedirect.status !== 308 || homeRedirect.location !== '/workbench/#working-copy') {
-  errors.push(`GET /Home.html: expected 308 -> /workbench/#working-copy, got ${homeRedirect.status} -> ${homeRedirect.location}`);
+for (const [legacyRoute, expectedLoc] of [
+  ['/Home.html', '/workbench/#working-copy'],
+  ['/HowItWorks.html', '/how-it-works/'],
+  ['/TryIt.html', '/try/'],
+]) {
+  const redir = await check(legacyRoute, 'GET');
+  if (redir.status !== 308 || redir.location !== expectedLoc) {
+    errors.push(`GET ${legacyRoute}: expected 308 -> ${expectedLoc}, got ${redir.status} -> ${redir.location}`);
+  }
+}
+
+const assetsCss = await check('/assets/tokens.css', 'GET');
+if (assetsCss.status !== 200 || assetsCss.ct !== 'text/css; charset=utf-8' || assetsCss.xcto !== 'nosniff') {
+  errors.push(`GET /assets/tokens.css: unexpected response ${assetsCss.status} ${assetsCss.ct}`);
 }
 
 for (const [fromPath, expectedLocation] of [
@@ -1494,7 +1645,7 @@ const nfHead = await check('/definitely-not-a-route', 'HEAD');
 if (nfHead.status !== 404) errors.push(`HEAD 404: expected 404, got ${nfHead.status}`);
 if (nfHead.ct !== 'text/html; charset=utf-8') errors.push(`HEAD 404: expected text/html; charset=utf-8, got ${nfHead.ct}`);
 if (nfHead.xRobotsTag !== 'noindex') errors.push(`HEAD 404: expected X-Robots-Tag: noindex, got ${nfHead.xRobotsTag}`);
-if (nfHead.text.length !== 0) errors.push(`HEAD 404: expected empty body, got ${nfHead.text.length} bytes`);
+if (nfHead.bytes.length !== 0) errors.push(`HEAD 404: expected empty body, got ${nfHead.bytes.length} bytes`);
 
 const direct404 = await check('/404.html', 'GET');
 if (direct404.status !== 404) errors.push(`GET /404.html: expected 404, got ${direct404.status}`);
@@ -1529,10 +1680,14 @@ if (!siteJs.text.includes('"ordinality.cli.v1"')) errors.push('GET /assets/site.
 const method405 = await check('/', 'POST');
 if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);
 
+if (decompressCount !== 1) {
+  errors.push(`warm isolate text cache: expected 1 gzip decompression total, got ${decompressCount}`);
+}
+
 console.log(JSON.stringify({ errors, statusFaq }));
 """
     probe_proc = subprocess.run(
-        ["node", "--input-type=module", "-e", node_probe, str(worker_path)],
+        ["node", "--input-type=module", "-e", node_probe, str(worker_path), str(site_dir / "social.jpg")],
         cwd=str(site_dir.parent),
         capture_output=True,
         text=True,
@@ -1648,6 +1803,25 @@ def audit_control_states_completeness(site_dir: Path) -> list[str]:
 
     report = audit_control_states(prototype_dir=prototype_dir, site_dir=site_dir)
     return list(report["errors"])
+
+
+def audit_control_border_contrast_check(site_dir: Path) -> list[str]:
+    prototype_dir = site_dir.parent / "docs" / "prototypes"
+    tokens_path = prototype_dir / "tokens.css"
+    site_css_path = site_dir / "site.css"
+    if not tokens_path.exists():
+        return [f"control border contrast check: missing {tokens_path}"]
+    if not site_css_path.exists():
+        return [f"control border contrast check: missing {site_css_path}"]
+    if str(prototype_dir) not in sys.path:
+        sys.path.insert(0, str(prototype_dir))
+    from prototype_border_contrast_audit import audit_control_border_contrast  # type: ignore[import-not-found]
+
+    return audit_control_border_contrast(
+        tokens_path.read_text(encoding="utf-8"),
+        {"site/site.css": site_css_path.read_text(encoding="utf-8")},
+        required_selectors=(".history-item",),
+    )
 
 
 def _glob_matches(path: str, pattern: str) -> bool:
@@ -2160,7 +2334,10 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
         else:
             restore_default = default_match.group(1)
 
-    config_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+    config_storage_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs"
+    config_rs = config_storage_rs if config_storage_rs.is_file() else (
+        repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+    )
     valid_config_keys: set[str] = set()
     if not config_rs.is_file():
         errors.append(f"{config_rs}: missing Rust CLI config source for fixture 'config'")
@@ -2532,6 +2709,7 @@ def run_audit(
         "tablist_aria": audit_tablist_aria(site_dir),
         "copy_and_snippets": audit_copy_and_snippets(site_dir),
         "control_states": audit_control_states_completeness(site_dir),
+        "control_border_contrast": audit_control_border_contrast_check(site_dir),
         "try_cli_sandbox": audit_try_cli_sandbox(site_dir, repo_root),
         "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
         "cli_fixtures_and_scopes": audit_cli_fixtures_and_scopes(site_dir),
