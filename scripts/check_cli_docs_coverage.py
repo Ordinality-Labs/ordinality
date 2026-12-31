@@ -50,10 +50,10 @@ CLI_MAIN = ROOT / "crates" / "pqvcs-cli" / "src" / "cli.rs"
 CLI_COMMANDS_DIR = ROOT / "crates" / "pqvcs-cli" / "src" / "commands"
 PQVCS_SIGN_SRC_DIR = ROOT / "crates" / "pqvcs-sign" / "src"
 ONRAMP_README = ROOT / "docs" / "onramp" / "README.md"
-EXTRA_CLI_DOCS: tuple[Path, ...] = (
-    ROOT / "AGENTS.md",
-    ROOT / "deploy" / "appliance" / "README.md",
-)
+EXTRA_CLI_DOCS: tuple[Path, ...] = tuple(
+    ROOT / p for p in (
+        "AGENTS.md", "deploy/appliance/README.md", "deploy/helm/ordinality-appliance/README.md",
+        "editors/vscode/README.md", "editors/neovim/README.md"))
 README = ROOT / "README.md"
 CLI_COMMANDS_REF = ROOT / "docs" / "reference" / "cli-commands.md"
 USER_GUIDES: tuple[Path, ...] = (
