@@ -216,6 +216,10 @@ const CORE_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[
         "linked-worktree git lock test requiring isolated harness directory",
     ),
     (
+        "cli_governance_json.rs",
+        "mutates device keystore during `ord key rotate --json` and tests cross-device `ord key import --json`",
+    ),
+    (
         "cli_init.rs",
         "verifies `ord init` device key creation and keystore-inside-wc guardrails",
     ),
