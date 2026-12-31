@@ -216,10 +216,11 @@ pub(super) fn default_trunk(
 }
 
 pub(super) fn eval_trunk<C: RevsetContext>(
-    eval: &mut Evaluator<'_, C>,
+    eval: &mut Evaluator<'_, '_, '_, C>,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let Some(raw) = eval.revset_prefs.trunk.clone() else {
-        return Ok(default_trunk(eval.view, eval.remotes));
+        let remotes = eval.remotes.get_or_load()?;
+        return Ok(default_trunk(eval.view, remotes));
     };
     if eval.config_depth >= MAX_REVSET_ALIAS_DEPTH {
         return Err(CliError::InvalidRevset(
@@ -235,7 +236,7 @@ pub(super) fn eval_trunk<C: RevsetContext>(
 }
 
 pub(super) fn eval_immutable<C: RevsetContext>(
-    eval: &mut Evaluator<'_, C>,
+    eval: &mut Evaluator<'_, '_, '_, C>,
 ) -> Result<HashSet<ObjectId>, CliError> {
     if let Some(raw) = eval.revset_prefs.immutable_heads.clone() {
         if eval.config_depth >= MAX_REVSET_ALIAS_DEPTH {
@@ -258,14 +259,14 @@ pub(super) fn eval_immutable<C: RevsetContext>(
             heads.insert(rev.clone());
         }
     }
-    for rev in eval.remotes.values() {
+    for rev in eval.remotes.get_or_load()?.values() {
         heads.insert(rev.clone());
     }
     ancestors_of_cached(eval.store, heads, eval.changes)
 }
 
 pub(super) fn eval_mutable<C: RevsetContext>(
-    eval: &mut Evaluator<'_, C>,
+    eval: &mut Evaluator<'_, '_, '_, C>,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let all = eval.all()?;
     let immutable = eval_immutable(eval)?;
@@ -276,7 +277,7 @@ pub(super) fn eval_mutable<C: RevsetContext>(
 }
 
 pub(super) fn eval_dag_range<C: RevsetContext>(
-    eval: &mut Evaluator<'_, C>,
+    eval: &mut Evaluator<'_, '_, '_, C>,
     from: Option<&RevsetExpr>,
     to: Option<&RevsetExpr>,
 ) -> Result<HashSet<ObjectId>, CliError> {
