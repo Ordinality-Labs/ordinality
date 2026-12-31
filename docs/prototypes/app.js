@@ -466,7 +466,7 @@
     if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.setRepository === 'function') {
       window.OrdPrWorkbench.setRepository(resolvedRepoId, { silent: true, workspaceName: targetWs, force: Boolean(opts.forceFresh) });
     }
-    renderAll();
+    renderAll(); if (opts.updateHash) window.history.replaceState(null, '', serializeHashRoute(state.activeView));
     if (!cached && shellBus.registerAppBaseline) { shellBus.registerAppBaseline(resolvedRepoId, targetWs, state); if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); }
     if (!opts.silent) announceStatus('Switched repository to ' + state.data.repo.name + ' on ' + state.data.repo.branch + ' in ' + (VIEW_LABELS[state.activeView] || state.activeView) + '.');
   }
@@ -729,11 +729,13 @@
   function matchesActionLogFilters(entry) {
     var m = ensureActionLogView();
     if (m) return m.matchesActionLogFilters(entry);
-    var filter = state.actionLogFilter || 'all';
-    if (filter !== 'all' && entry.actor !== filter) return false;
-    var node = state.actionLogNode || 'all';
-    if (node !== 'all' && entry.node !== node) return false;
-    return true;
+    var actor = entry.actor || entry.actorType || 'human';
+    var node = entry.node || entry.delegationNode || 'root';
+    var matchesActor = window.OrdCliDrawer && typeof window.OrdCliDrawer.matchesAuthorFilter === 'function'
+      ? window.OrdCliDrawer.matchesAuthorFilter(entry, actor, node, state.actionLogFilter)
+      : (state.actionLogFilter || 'all') === 'all' || actor === state.actionLogFilter;
+    var matchesNode = state.actionLogNode === 'all' || state.actionLogNode === 'root' || node === state.actionLogNode;
+    return matchesActor && matchesNode;
   }
   function renderActionLog() { return runLazyView(['proof-eval', 'view-action-log'], ['workbench-views'], ensureActionLogView, 'renderActionLog', 'action-log', arguments); }
 
@@ -838,12 +840,12 @@
       var detail = e.detail || {};
       var repoChanged = Boolean(detail.repoId && (detail.repoId !== state.repoId || detail.source === 'repo'));
       if (repoChanged) {
-        applyRepositoryState(detail.repoId, { revId: detail.revId, revIndex: detail.revIndex, workspaceName: detail.workspaceName, silent: detail.source === 'init' || state.activeView === 'working-copy' });
+        applyRepositoryState(detail.repoId, { revId: detail.revId, revIndex: detail.revIndex, workspaceName: detail.workspaceName, silent: detail.source === 'init' || state.activeView === 'working-copy', updateHash: detail.source !== 'init' });
       } else if (detail.revId) {
         syncSharedRevisionContext(detail.revId, { fromWorkingCopy: true, revIndex: detail.revIndex });
         renderAll();
+        if (detail.source !== 'init') window.history.replaceState(null, '', serializeHashRoute(state.activeView));
       }
-      if (detail.source !== 'init') window.history.replaceState(null, '', serializeHashRoute(state.activeView));
     });
 
     document.addEventListener('ord:workspace-changed', function (e) {
