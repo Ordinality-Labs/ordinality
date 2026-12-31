@@ -155,13 +155,13 @@ header.masthead .github:hover {
 
 @media (max-width: 960px) {
   :root {
-    --doctor-drawer-top: 112px;
+    --doctor-drawer-top: 120px;
   }
 }
 
 @media (max-width: 54rem) {
   :root {
-    --doctor-drawer-top: 160px;
+    --doctor-drawer-top: 170px;
   }
   header.masthead.sticky {
     height: auto;
