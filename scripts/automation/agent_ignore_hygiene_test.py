@@ -7,20 +7,20 @@ unittest suite.
 
 from __future__ import annotations
 
-import io
-import os
 import shutil
 import subprocess
-import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TextIO
 
 try:
     from scripts.automation.agent_corpus_budget_support import (
         REQUIRED_ARCHIVE_MEDIA_BASELINE_IGNORE_ENTRIES,
         find_duplicate_ignore_patterns,
+    )
+    from scripts.automation.agent_corpus_budget_test import (
+        SITE_SEARCHABLE_SOURCE_PATHS,
+        AgentCorpusBudgetMixin,
     )
     from scripts.automation.agent_navigation_hygiene_support import (
         BINARY_MEDIA_EXTENSIONS,
@@ -30,26 +30,23 @@ try:
         MAX_UNIGNORED_DOCS_BYTES,
         MAX_UNIGNORED_DOCS_DIR_BYTES,
         MAX_UNIGNORED_DOCS_TOTAL_BYTES,
-        MAX_UNIGNORED_REPO_CORPUS_BYTES,
-        WARN_UNIGNORED_REPO_CORPUS_RATIO,
         _glob_to_regex,
-        collect_unignored_repo_files,
         find_large_unignored_data_files,
         find_large_unignored_docs,
         find_large_unignored_docs_dirs,
-        format_repo_corpus_headroom_warning,
-        format_repo_corpus_over_cap_error,
         is_ignored_by_patterns,
         parse_ignore_patterns,
         parse_spannercg_json_excludes,
-        summarize_top_contributing_dirs,
         total_unignored_docs_bytes,
-        total_unignored_repo_bytes,
     )
 except ModuleNotFoundError:
     from agent_corpus_budget_support import (
         REQUIRED_ARCHIVE_MEDIA_BASELINE_IGNORE_ENTRIES,
         find_duplicate_ignore_patterns,
+    )
+    from agent_corpus_budget_test import (
+        SITE_SEARCHABLE_SOURCE_PATHS,
+        AgentCorpusBudgetMixin,
     )
     from agent_navigation_hygiene_support import (
         BINARY_MEDIA_EXTENSIONS,
@@ -59,21 +56,14 @@ except ModuleNotFoundError:
         MAX_UNIGNORED_DOCS_BYTES,
         MAX_UNIGNORED_DOCS_DIR_BYTES,
         MAX_UNIGNORED_DOCS_TOTAL_BYTES,
-        MAX_UNIGNORED_REPO_CORPUS_BYTES,
-        WARN_UNIGNORED_REPO_CORPUS_RATIO,
         _glob_to_regex,
-        collect_unignored_repo_files,
         find_large_unignored_data_files,
         find_large_unignored_docs,
         find_large_unignored_docs_dirs,
-        format_repo_corpus_headroom_warning,
-        format_repo_corpus_over_cap_error,
         is_ignored_by_patterns,
         parse_ignore_patterns,
         parse_spannercg_json_excludes,
-        summarize_top_contributing_dirs,
         total_unignored_docs_bytes,
-        total_unignored_repo_bytes,
     )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -90,22 +80,8 @@ ACTIVE_PRODUCTION_SEARCHABLE_PATHS: tuple[str, ...] = (
     "scripts/automation/run_tests.py",
 )
 
-SITE_SEARCHABLE_SOURCE_PATHS: tuple[str, ...] = (
-    "site/build.mjs",
-    "site/handler.mjs",
-    "site/site.js",
-    "site/site.css",
-    "site/home.html",
-    "site/docs.html",
-    "site/workflow.html",
-    "site/try.html",
-    "site/status.html",
-    "site/layout.html",
-    "site/README.md",
-)
 
-
-class AgentIgnoreHygieneMixin:
+class AgentIgnoreHygieneMixin(AgentCorpusBudgetMixin):
     """Mixin with archive, media, baseline, and aggregate docs-cap checks."""
 
     def _assert_no_duplicate_ignore_patterns(self, label: str, patterns: Sequence[str]) -> None:
@@ -179,8 +155,15 @@ class AgentIgnoreHygieneMixin:
             "scripts/automation/test_ci_scope.py",
             "scripts/automation/agent_ignore_hygiene_test.py",
             "scripts/automation/ci_scope_test_support.py",
+            "scripts/automation/action_cache_keys_contract_support.py",
+            "scripts/automation/required_checks_support.py",
+            "scripts/automation/workflow_npm_pins_support.py",
+            "scripts/automation/workflow_ui_parity_support.py",
             "editors/vscode/test/extension.test.ts",
             "infra/pulumi/index.spec.ts",
+            "site/live_parity.mjs",
+            "site/smoke_redirects.mjs",
+            "site/minify_smoke.mjs",
             "site/social.jpg",
             "site/ordinality-icon.svg",
             "scripts/file-size-ratchet-baseline.json",
@@ -190,6 +173,8 @@ class AgentIgnoreHygieneMixin:
             "NOTICE",
             "site/site_audit.py",
             "site/site_audit_worker.py",
+            "site/live_audit.py",
+            "scripts/automation/site_audit.py",
             "crates/pqvcs-cli-inspect/src/commands/log_export_html/assets.rs",
             "crates/pqvcs-cli-rehearse/src/rehearse/html_export/script_core.rs",
             "crates/pqvcs-cli-rehearse/src/rehearse/html_export/script_views.rs",
@@ -281,9 +266,18 @@ class AgentIgnoreHygieneMixin:
             "crates/pqvcs-kernel-test-support/Cargo.toml",
             "scripts/automation/agent_ignore_hygiene_test.py",
             "scripts/automation/test_agent_navigation_hygiene.py",
+            "scripts/automation/action_cache_keys_contract_support.py",
+            "scripts/automation/required_checks_support.py",
+            "scripts/automation/workflow_npm_pins_support.py",
+            "scripts/automation/workflow_ui_parity_support.py",
             "NOTICE",
             "site/site_audit.py",
             "site/site_audit_worker.py",
+            "site/live_parity.mjs",
+            "site/smoke_redirects.mjs",
+            "site/minify_smoke.mjs",
+            "site/live_audit.py",
+            "scripts/automation/site_audit.py",
             "crates/pqvcs-cli-inspect/src/commands/log_export_html/assets.rs",
             "crates/pqvcs-cli-rehearse/src/rehearse/html_export/script_core.rs",
             "crates/pqvcs-cli-rehearse/src/rehearse/html_export/script_views.rs",
@@ -322,147 +316,6 @@ class AgentIgnoreHygieneMixin:
             f"{MAX_UNIGNORED_DOCS_TOTAL_BYTES} bytes ({MAX_UNIGNORED_DOCS_TOTAL_BYTES // 1024} KiB); "
             "exclude historical archives in both .ignore and .spannercgignore",
         )
-
-    def _assert_repo_corpus_within_cap(
-        self,
-        files: Sequence[tuple[str, int]],
-        *,
-        max_bytes: int = MAX_UNIGNORED_REPO_CORPUS_BYTES,
-        warn_ratio: float = WARN_UNIGNORED_REPO_CORPUS_RATIO,
-        stderr: TextIO | None = None,
-        github_actions: bool | None = None,
-    ) -> None:
-        total_bytes = sum(size for _, size in files)
-        if total_bytes > max_bytes:
-            self.assertLessEqual(
-                total_bytes,
-                max_bytes,
-                format_repo_corpus_over_cap_error(files, max_bytes=max_bytes),
-            )
-            return
-
-        warning = format_repo_corpus_headroom_warning(
-            files,
-            max_bytes=max_bytes,
-            warn_ratio=warn_ratio,
-        )
-        if warning is not None:
-            headline, details = warning
-            out = sys.stderr if stderr is None else stderr
-            in_gha = (
-                os.environ.get("GITHUB_ACTIONS") == "true"
-                if github_actions is None
-                else github_actions
-            )
-            prefix = "::warning::" if in_gha else "warning: "
-            print(f"{prefix}{headline}\n{details}", file=out, flush=True)
-
-    def test_total_unignored_repo_bytes_within_cap(self) -> None:
-        patterns = parse_ignore_patterns(IGNORE_PATH.read_text(encoding="utf-8"))
-        files = collect_unignored_repo_files(ROOT, patterns)
-        self._assert_repo_corpus_within_cap(files)
-
-    def test_repo_corpus_budget_below_warning_warning_band_and_over_cap(self) -> None:
-        cap = MAX_UNIGNORED_REPO_CORPUS_BYTES
-        self.assertEqual(cap, 24 * 1024 * 1024)
-        self.assertEqual(WARN_UNIGNORED_REPO_CORPUS_RATIO, 0.90)
-
-        # Below warning threshold (including exact 90% boundary): passes silently.
-        warn_boundary = int(cap * WARN_UNIGNORED_REPO_CORPUS_RATIO)
-        for label, size in (("well_below", cap // 2), ("at_boundary", warn_boundary)):
-            with self.subTest(case=label):
-                files = [("crates/pqvcs-kernel/src/lib.rs", size)]
-                buf = io.StringIO()
-                self._assert_repo_corpus_within_cap(
-                    files,
-                    stderr=buf,
-                    github_actions=True,
-                )
-                self.assertEqual(buf.getvalue(), "")
-
-        # Warning band (91% of cap): passes and emits GitHub Actions ::warning:: and local notice.
-        warning_total = int(cap * 0.91)
-        crates_part = warning_total - 200_000
-        scripts_part = 150_000
-        docs_part = 50_000
-        warning_files = [
-            ("crates/pqvcs-cli/src/main.rs", crates_part),
-            ("scripts/automation/run_tests.py", scripts_part),
-            ("docs/agent-context/conventions.md", docs_part),
-        ]
-        self.assertEqual(
-            summarize_top_contributing_dirs(warning_files),
-            [
-                ("crates/pqvcs-cli", crates_part),
-                ("scripts/automation", scripts_part),
-                ("docs/agent-context", docs_part),
-            ],
-        )
-
-        gha_buf = io.StringIO()
-        self._assert_repo_corpus_within_cap(
-            warning_files,
-            stderr=gha_buf,
-            github_actions=True,
-        )
-        gha_output = gha_buf.getvalue()
-        self.assertTrue(gha_output.startswith("::warning::"), gha_output)
-        self.assertIn(f"{cap - warning_total} bytes remaining", gha_output)
-        self.assertIn("crates/pqvcs-cli", gha_output)
-        self.assertIn("crates/pqvcs-cli/src/main.rs", gha_output)
-
-        local_buf = io.StringIO()
-        self._assert_repo_corpus_within_cap(
-            warning_files,
-            stderr=local_buf,
-            github_actions=False,
-        )
-        local_output = local_buf.getvalue()
-        self.assertTrue(local_output.startswith("warning: "), local_output)
-        self.assertNotIn("::warning::", local_output)
-        self.assertIn(f"{cap - warning_total} bytes remaining", local_output)
-        self.assertIn("scripts/automation", local_output)
-
-        # Over cap (>100% of cap): hard failure with largest-file breakdown.
-        over_cap_files = [
-            ("crates/pqvcs-kernel/src/lib.rs", cap),
-            ("crates/pqvcs-cli/src/extra.rs", 4096),
-        ]
-        over_buf = io.StringIO()
-        with self.assertRaises(AssertionError) as ctx:
-            self._assert_repo_corpus_within_cap(
-                over_cap_files,
-                stderr=over_buf,
-                github_actions=True,
-            )
-        error_text = str(ctx.exception)
-        self.assertIn("Largest unignored files:", error_text)
-        self.assertIn("crates/pqvcs-kernel/src/lib.rs", error_text)
-        self.assertIn("crates/pqvcs-cli/src/extra.rs", error_text)
-        self.assertIn("Largest unignored directories:", error_text)
-        self.assertEqual(over_buf.getvalue(), "")
-
-    def test_total_unignored_repo_bytes_catches_crates_bloat(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_root = Path(tmp)
-            prod_file = tmp_root / "crates" / "pqvcs-kernel" / "src" / "lib.rs"
-            prod_file.parent.mkdir(parents=True, exist_ok=True)
-            prod_file.write_bytes(b"a" * 1024)
-
-            oversized_crate_file = tmp_root / "crates" / "pqvcs-new-harness" / "src" / "lib.rs"
-            oversized_crate_file.parent.mkdir(parents=True, exist_ok=True)
-            oversized_crate_file.write_bytes(b"x" * MAX_UNIGNORED_REPO_CORPUS_BYTES)
-
-            unignored_total = total_unignored_repo_bytes(tmp_root, [])
-            self.assertEqual(unignored_total, MAX_UNIGNORED_REPO_CORPUS_BYTES + 1024)
-            self.assertGreater(unignored_total, MAX_UNIGNORED_REPO_CORPUS_BYTES)
-
-            reduced_total = total_unignored_repo_bytes(
-                tmp_root,
-                ["crates/pqvcs-new-harness/"],
-            )
-            self.assertEqual(reduced_total, 1024)
-            self.assertLessEqual(reduced_total, MAX_UNIGNORED_REPO_CORPUS_BYTES)
 
     def test_hygiene_scanner_catches_unignored_baselines_and_binary_media(self) -> None:
         self.assertIn("scripts", HYGIENE_SCAN_DIRS)
