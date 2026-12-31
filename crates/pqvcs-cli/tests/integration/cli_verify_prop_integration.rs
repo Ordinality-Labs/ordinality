@@ -9,6 +9,7 @@ mod cli_verify_batch;
 mod cli_verify_scope;
 mod m8_evidence;
 mod m8_protected;
+mod m8_protected_json;
 mod proof_trust_unified;
 mod proof_verify;
 mod proof_verify_anchor_config;
@@ -32,5 +33,6 @@ mod unit_repo;
 mod unit_wc_checkout;
 mod unit_wc_portable;
 mod unit_wc_scan;
+mod unit_wc_scan_scoped;
 #[cfg(windows)]
 mod wc_windows;
