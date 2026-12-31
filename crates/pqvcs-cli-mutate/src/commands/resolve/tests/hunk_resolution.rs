@@ -21,6 +21,7 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
 use crate::wc::state::Entry;
 use crate::wc::tree::build_tree;
+use crate::wc::tree::TreeCache;
 
 fn make_resolve_args(path: &str) -> ResolveArgs {
     ResolveArgs {
@@ -167,8 +168,12 @@ fn resolve_take_hunk_preserves_other_hunks_manual_edits_and_supports_dry_run_and
         let repo = Repo::open(&work.path, LockMode::Read).unwrap();
         let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
         let wc = load_working_copy(&repo, &idx).unwrap();
+        let mut cache = TreeCache::new(repo.store());
         assert_eq!(
-            wc.flat.get(b"notes.txt".as_slice()).map(|e| e.kind),
+            cache
+                .entry_at(&wc.change.tree, b"notes.txt")
+                .unwrap()
+                .map(|e| e.kind),
             Some(EntryKind::Conflict)
         );
     }
@@ -195,8 +200,12 @@ fn resolve_take_hunk_preserves_other_hunks_manual_edits_and_supports_dry_run_and
     let repo = Repo::open(&work.path, LockMode::Read).unwrap();
     let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     let wc = load_working_copy(&repo, &idx).unwrap();
+    let mut cache = TreeCache::new(repo.store());
     assert_eq!(
-        wc.flat.get(b"notes.txt".as_slice()).map(|e| e.kind),
+        cache
+            .entry_at(&wc.change.tree, b"notes.txt")
+            .unwrap()
+            .map(|e| e.kind),
         Some(EntryKind::File)
     );
 }
