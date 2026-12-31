@@ -49,8 +49,8 @@ use crate::RunContext;
 mod render;
 
 use render::{
-    names, preview_text, status_text, status_unenrolled_text, write_preview_json,
-    write_status_json, write_status_unenrolled_json,
+    emit_enroll, emit_sync, emit_trust_publisher, emit_unenroll, names, preview_text, status_text,
+    status_unenrolled_text, write_preview_json, write_status_json, write_status_unenrolled_json,
 };
 
 /// Renders the plain-text and JSON unenrolled `ord hosted status` outputs so
@@ -403,6 +403,7 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
         .map_err(|error| hosted_error(&format!("cannot encode enrollment pin: {error}")))?;
     let path = pin_path(repo);
     let mut installed_status = "hosted enrollment pinned; sync enabled\n";
+    let mut outcome = "pinned";
     if path.exists() {
         let existing_bytes = read_bounded(&path, MAX_PIN_BYTES)?;
         match LocalEnrollmentPin::decode(&existing_bytes) {
@@ -417,12 +418,17 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
                     crate::keys::ensure_signer_file(repo, &key_file.key)?;
                     write_transport_profile(repo, bundle, args.client_credentials.as_ref(), ctx)?;
                 }
-                ctx.print_human("hosted enrollment already pinned\n")?;
-                return Ok(());
+                return emit_enroll(
+                    ctx,
+                    &existing,
+                    "already_pinned",
+                    "hosted enrollment already pinned\n",
+                );
             }
             Ok(_) if args.replace => {
                 write_atomic(&path, &bytes)?;
                 installed_status = "hosted enrollment replaced; sync enabled\n";
+                outcome = "replaced";
             }
             Ok(_) => {
                 return Err(hosted_error(
@@ -432,6 +438,7 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
             Err(_) if args.replace => {
                 write_atomic(&path, &bytes)?;
                 installed_status = "hosted enrollment replaced; sync enabled\n";
+                outcome = "replaced";
             }
             Err(error) => {
                 return Err(hosted_error(&format!("invalid enrollment pin: {error}")));
@@ -446,8 +453,7 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
         crate::keys::ensure_signer_file(repo, &key_file.key)?;
         write_transport_profile(repo, bundle, args.client_credentials.as_ref(), ctx)?;
     }
-    ctx.print_human(installed_status)?;
-    Ok(())
+    emit_enroll(ctx, &pin, outcome, installed_status)
 }
 
 fn unenroll(repo: &Repo, args: &UnenrollArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -470,8 +476,7 @@ fn unenroll(repo: &Repo, args: &UnenrollArgs, ctx: &RunContext) -> Result<(), Cl
         _ => Path::new("."),
     };
     flush_dir(parent)?;
-    ctx.print_human("hosted enrollment removed; local policy and proofs unchanged\n")?;
-    Ok(())
+    emit_unenroll(ctx, &pin)
 }
 
 fn status(repo: &Repo, _args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -511,11 +516,7 @@ fn trust_publisher(
     fs::create_dir_all(&signers_dir)
         .map_err(|source| CliError::io(signers_dir.as_path(), source))?;
     crate::keys::ensure_signer_file(repo, &key_file.key)?;
-    ctx.print_human(&format!(
-        "trusted publisher key installed: {}\n",
-        hex::encode(key_file.key.key_id().as_bytes())
-    ))?;
-    Ok(())
+    emit_trust_publisher(ctx, &hex::encode(key_file.key.key_id().as_bytes()))
 }
 
 fn set_sync(repo: &Repo, enabled: bool, ctx: &RunContext) -> Result<(), CliError> {
@@ -529,12 +530,7 @@ fn set_sync(repo: &Repo, enabled: bool, ctx: &RunContext) -> Result<(), CliError
         .encode_vec()
         .map_err(|error| hosted_error(&format!("cannot encode enrollment pin: {error}")))?;
     write_atomic(&pin_path(repo), &bytes)?;
-    if enabled {
-        ctx.print_human("hosted sync enabled\n")?;
-    } else {
-        ctx.print_human("hosted sync disabled; local policy and proofs unchanged\n")?;
-    }
-    Ok(())
+    emit_sync(ctx, &pin, enabled)
 }
 
 fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Result<(), CliError> {

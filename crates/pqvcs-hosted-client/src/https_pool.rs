@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use aws_lc_rs::digest::{digest, SHA384};
+use pqvcs_hosted_net::chunked::{ChunkedDecoder, ChunkedError, ChunkedStep};
 use pqvcs_hosted_net::{ClientPoolConfig, ConnectionPool, PooledEntry, TransportError};
 use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::pki_types::CertificateDer;
@@ -113,88 +114,33 @@ enum HttpsBodyFraming {
     UntilEof,
 }
 
-enum HttpsChunkedParse {
-    NeedMore,
-    Complete { body: Vec<u8>, consumed: usize },
-    TooLarge,
-    Malformed(&'static str),
+enum ActiveHttpsFraming {
+    ContentLength(usize),
+    Chunked(ChunkedDecoder),
+    UntilEof,
+}
+
+fn map_chunked_error(err: ChunkedError) -> TransportError {
+    match err {
+        ChunkedError::BodyTooLarge | ChunkedError::WireBudgetExceeded => {
+            TransportError::FrameTooLarge
+        }
+        ChunkedError::InvalidSizeHeader => {
+            TransportError::MalformedFrame("invalid chunked size header")
+        }
+        ChunkedError::EmptyChunkSize => TransportError::MalformedFrame("empty chunked hex length"),
+        ChunkedError::InvalidHexLength => {
+            TransportError::MalformedFrame("invalid chunked hex length")
+        }
+        ChunkedError::MalformedFraming => {
+            TransportError::MalformedFrame("malformed chunked framing")
+        }
+        ChunkedError::Truncated => TransportError::MalformedFrame("truncated chunked HTTP body"),
+    }
 }
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|window| window == b"\r\n\r\n")
-}
-
-fn try_parse_https_chunked(input: &[u8], max_bytes: usize) -> HttpsChunkedParse {
-    let mut out = Vec::new();
-    let mut cursor = 0usize;
-    loop {
-        let Some(rest) = input.get(cursor..) else {
-            return HttpsChunkedParse::NeedMore;
-        };
-        let Some(rel_crlf) = rest.windows(2).position(|w| w == b"\r\n") else {
-            return HttpsChunkedParse::NeedMore;
-        };
-        let Some(size_bytes) = rest.get(..rel_crlf) else {
-            return HttpsChunkedParse::Malformed("invalid chunked size header");
-        };
-        let Ok(size_line) = std::str::from_utf8(size_bytes) else {
-            return HttpsChunkedParse::Malformed("invalid chunked size header");
-        };
-        let size_hex = size_line.split(';').next().unwrap_or("").trim();
-        if size_hex.is_empty() {
-            return HttpsChunkedParse::Malformed("empty chunked hex length");
-        }
-        let Ok(chunk_len) = usize::from_str_radix(size_hex, 16) else {
-            return HttpsChunkedParse::Malformed("invalid chunked hex length");
-        };
-        let Some(next_cursor) = cursor.checked_add(rel_crlf).and_then(|v| v.checked_add(2)) else {
-            return HttpsChunkedParse::TooLarge;
-        };
-        cursor = next_cursor;
-        if chunk_len == 0 {
-            loop {
-                let Some(trailer_rest) = input.get(cursor..) else {
-                    return HttpsChunkedParse::NeedMore;
-                };
-                let Some(trailer_crlf) = trailer_rest.windows(2).position(|w| w == b"\r\n") else {
-                    return HttpsChunkedParse::NeedMore;
-                };
-                let Some(after_trailer) = cursor
-                    .checked_add(trailer_crlf)
-                    .and_then(|v| v.checked_add(2))
-                else {
-                    return HttpsChunkedParse::TooLarge;
-                };
-                cursor = after_trailer;
-                if trailer_crlf == 0 {
-                    return HttpsChunkedParse::Complete {
-                        body: out,
-                        consumed: cursor,
-                    };
-                }
-            }
-        }
-        if out.len().saturating_add(chunk_len) > max_bytes {
-            return HttpsChunkedParse::TooLarge;
-        }
-        let Some(data_end) = cursor.checked_add(chunk_len) else {
-            return HttpsChunkedParse::TooLarge;
-        };
-        let Some(chunk_end) = data_end.checked_add(2) else {
-            return HttpsChunkedParse::TooLarge;
-        };
-        if input.len() < chunk_end {
-            return HttpsChunkedParse::NeedMore;
-        }
-        if input.get(data_end..chunk_end) != Some(b"\r\n".as_slice()) {
-            return HttpsChunkedParse::Malformed("malformed chunked framing");
-        }
-        let Some(chunk_data) = input.get(cursor..data_end) else {
-            return HttpsChunkedParse::Malformed("malformed chunked framing");
-        };
-        out.extend_from_slice(chunk_data);
-        cursor = chunk_end;
-    }
 }
 
 fn parse_https_response_head(
@@ -329,48 +275,29 @@ pub(crate) fn execute_https_on_stream(
     }
 
     let total_budget = max_bytes.saturating_add(MAX_HTTPS_HEADER_BYTES);
+    let mut total_read = 0usize;
     let mut raw = Vec::new();
     let mut buf = [0u8; 4096];
-    let mut parsed_head: Option<(usize, u16, HttpsBodyFraming, bool)> = None;
+    let mut parsed_head: Option<(usize, u16, ActiveHttpsFraming, bool)> = None;
 
     loop {
-        if let Some((body_start, status_code, ref framing, can_keep_alive)) = parsed_head {
-            match framing {
-                HttpsBodyFraming::ContentLength(len) => {
-                    let expected_end = body_start.saturating_add(*len);
-                    if raw.len() >= expected_end {
-                        let reusable = can_keep_alive && raw.len() == expected_end;
-                        let body = raw
-                            .get(body_start..expected_end)
-                            .ok_or(HttpsExchangeError::Fatal(TransportError::MalformedFrame(
-                                "http body",
-                            )))?
-                            .to_vec();
-                        return Ok((status_code, body, reusable));
-                    }
-                }
-                HttpsBodyFraming::Chunked => {
-                    let body_slice = raw.get(body_start..).ok_or(HttpsExchangeError::Fatal(
-                        TransportError::MalformedFrame("http body"),
-                    ))?;
-                    match try_parse_https_chunked(body_slice, max_bytes) {
-                        HttpsChunkedParse::Complete { body, consumed } => {
-                            let reusable =
-                                can_keep_alive && raw.len() == body_start.saturating_add(consumed);
-                            return Ok((status_code, body, reusable));
-                        }
-                        HttpsChunkedParse::NeedMore => {}
-                        HttpsChunkedParse::TooLarge => {
-                            return Err(HttpsExchangeError::Fatal(TransportError::FrameTooLarge));
-                        }
-                        HttpsChunkedParse::Malformed(field) => {
-                            return Err(HttpsExchangeError::Fatal(TransportError::MalformedFrame(
-                                field,
-                            )));
-                        }
-                    }
-                }
-                HttpsBodyFraming::UntilEof => {}
+        if let Some((
+            body_start,
+            status_code,
+            ActiveHttpsFraming::ContentLength(len),
+            can_keep_alive,
+        )) = parsed_head
+        {
+            let expected_end = body_start.saturating_add(len);
+            if raw.len() >= expected_end {
+                let reusable = can_keep_alive && raw.len() == expected_end;
+                let body = raw
+                    .get(body_start..expected_end)
+                    .ok_or(HttpsExchangeError::Fatal(TransportError::MalformedFrame(
+                        "http body",
+                    )))?
+                    .to_vec();
+                return Ok((status_code, body, reusable));
             }
         }
 
@@ -379,7 +306,7 @@ pub(crate) fn execute_https_on_stream(
         }
         match tls.read(&mut buf) {
             Ok(0) => {
-                if raw.is_empty() && is_pooled {
+                if total_read == 0 && is_pooled {
                     return Err(HttpsExchangeError::StalePooled(TransportError::Io(
                         "pooled HTTPS connection closed before response".to_owned(),
                     )));
@@ -390,9 +317,45 @@ pub(crate) fn execute_https_on_stream(
                 let slice = buf
                     .get(..n)
                     .ok_or(HttpsExchangeError::Fatal(TransportError::FrameTooLarge))?;
-                if raw.len().saturating_add(slice.len()) > total_budget {
+                let next_total = total_read
+                    .checked_add(slice.len())
+                    .ok_or(HttpsExchangeError::Fatal(TransportError::FrameTooLarge))?;
+                if next_total > total_budget {
                     return Err(HttpsExchangeError::Fatal(TransportError::FrameTooLarge));
                 }
+                total_read = next_total;
+
+                if let Some((
+                    _,
+                    status_code,
+                    ActiveHttpsFraming::Chunked(decoder),
+                    can_keep_alive,
+                )) = parsed_head.as_mut()
+                {
+                    match decoder.push(slice) {
+                        Ok(ChunkedStep::NeedMore) => {}
+                        Ok(ChunkedStep::Complete { trailing_bytes, .. }) => {
+                            let reusable = *can_keep_alive && trailing_bytes == 0;
+                            let status = *status_code;
+                            let Some((_, _, ActiveHttpsFraming::Chunked(decoder), _)) =
+                                parsed_head.take()
+                            else {
+                                return Err(HttpsExchangeError::Fatal(
+                                    TransportError::MalformedFrame("http body"),
+                                ));
+                            };
+                            let body = decoder
+                                .finish()
+                                .map_err(|err| HttpsExchangeError::Fatal(map_chunked_error(err)))?;
+                            return Ok((status, body, reusable));
+                        }
+                        Err(err) => {
+                            return Err(HttpsExchangeError::Fatal(map_chunked_error(err)));
+                        }
+                    }
+                    continue;
+                }
+
                 raw.extend_from_slice(slice);
                 if parsed_head.is_none() {
                     if let Some(split) = find_header_end(&raw) {
@@ -407,22 +370,70 @@ pub(crate) fn execute_https_on_stream(
                         let (status_code, framing, can_keep_alive) =
                             parse_https_response_head(header_text, method)
                                 .map_err(HttpsExchangeError::Fatal)?;
-                        if let HttpsBodyFraming::ContentLength(len) = framing
-                            && len > max_bytes
-                        {
-                            return Err(HttpsExchangeError::Fatal(TransportError::FrameTooLarge));
-                        }
                         let body_start = split.checked_add(4).ok_or(HttpsExchangeError::Fatal(
                             TransportError::MalformedFrame("http body offset"),
                         ))?;
-                        parsed_head = Some((body_start, status_code, framing, can_keep_alive));
+                        match framing {
+                            HttpsBodyFraming::ContentLength(len) => {
+                                if len > max_bytes {
+                                    return Err(HttpsExchangeError::Fatal(
+                                        TransportError::FrameTooLarge,
+                                    ));
+                                }
+                                parsed_head = Some((
+                                    body_start,
+                                    status_code,
+                                    ActiveHttpsFraming::ContentLength(len),
+                                    can_keep_alive,
+                                ));
+                            }
+                            HttpsBodyFraming::UntilEof => {
+                                parsed_head = Some((
+                                    body_start,
+                                    status_code,
+                                    ActiveHttpsFraming::UntilEof,
+                                    can_keep_alive,
+                                ));
+                            }
+                            HttpsBodyFraming::Chunked => {
+                                let initial_body =
+                                    raw.get(body_start..).ok_or(HttpsExchangeError::Fatal(
+                                        TransportError::MalformedFrame("http body"),
+                                    ))?;
+                                let mut decoder = ChunkedDecoder::new(
+                                    max_bytes,
+                                    total_budget.saturating_sub(body_start),
+                                );
+                                let step = decoder.push(initial_body).map_err(|err| {
+                                    HttpsExchangeError::Fatal(map_chunked_error(err))
+                                })?;
+                                raw = Vec::new();
+                                match step {
+                                    ChunkedStep::Complete { trailing_bytes, .. } => {
+                                        let reusable = can_keep_alive && trailing_bytes == 0;
+                                        let body = decoder.finish().map_err(|err| {
+                                            HttpsExchangeError::Fatal(map_chunked_error(err))
+                                        })?;
+                                        return Ok((status_code, body, reusable));
+                                    }
+                                    ChunkedStep::NeedMore => {
+                                        parsed_head = Some((
+                                            body_start,
+                                            status_code,
+                                            ActiveHttpsFraming::Chunked(decoder),
+                                            can_keep_alive,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
                     } else if raw.len() > MAX_HTTPS_HEADER_BYTES {
                         return Err(HttpsExchangeError::Fatal(TransportError::FrameTooLarge));
                     }
                 }
             }
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-            Err(err) if raw.is_empty() && is_pooled && is_stale_io_error(err.kind()) => {
+            Err(err) if total_read == 0 && is_pooled && is_stale_io_error(err.kind()) => {
                 return Err(HttpsExchangeError::StalePooled(TransportError::Io(
                     err.to_string(),
                 )));
@@ -445,7 +456,7 @@ pub(crate) fn execute_https_on_stream(
         )));
     };
     match framing {
-        HttpsBodyFraming::UntilEof => {
+        ActiveHttpsFraming::UntilEof => {
             let body = raw.get(body_start..).ok_or(HttpsExchangeError::Fatal(
                 TransportError::MalformedFrame("http body"),
             ))?;
@@ -454,7 +465,7 @@ pub(crate) fn execute_https_on_stream(
             }
             Ok((status_code, body.to_vec(), false))
         }
-        HttpsBodyFraming::ContentLength(len) => {
+        ActiveHttpsFraming::ContentLength(len) => {
             let expected_end = body_start.saturating_add(len);
             if raw.len() >= expected_end {
                 let body = raw
@@ -470,23 +481,10 @@ pub(crate) fn execute_https_on_stream(
                 )))
             }
         }
-        HttpsBodyFraming::Chunked => {
-            let body_slice = raw.get(body_start..).ok_or(HttpsExchangeError::Fatal(
-                TransportError::MalformedFrame("http body"),
-            ))?;
-            match try_parse_https_chunked(body_slice, max_bytes) {
-                HttpsChunkedParse::Complete { body, .. } => Ok((status_code, body, false)),
-                HttpsChunkedParse::TooLarge => {
-                    Err(HttpsExchangeError::Fatal(TransportError::FrameTooLarge))
-                }
-                HttpsChunkedParse::NeedMore => Err(HttpsExchangeError::Fatal(
-                    TransportError::MalformedFrame("truncated chunked HTTP body"),
-                )),
-                HttpsChunkedParse::Malformed(field) => Err(HttpsExchangeError::Fatal(
-                    TransportError::MalformedFrame(field),
-                )),
-            }
-        }
+        ActiveHttpsFraming::Chunked(decoder) => match decoder.finish() {
+            Ok(body) => Ok((status_code, body, false)),
+            Err(err) => Err(HttpsExchangeError::Fatal(map_chunked_error(err))),
+        },
     }
 }
 
