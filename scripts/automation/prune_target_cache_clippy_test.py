@@ -2,15 +2,109 @@
 
 from __future__ import annotations
 
+import atexit
+from dataclasses import dataclass
 import json
+import multiprocessing.util
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 import unittest
 from pathlib import Path
 
 _HAS_CARGO_CLIPPY: bool | None = None
+
+
+@dataclass
+class _WorkerTemplateCache:
+    root: Path
+    git_template: Path | None = None
+    single_crate_template: tuple[Path, Path] | None = None
+    workspace_template: tuple[Path, Path, str, str] | None = None
+
+
+_TEMPLATE_CACHE: _WorkerTemplateCache | None = None
+_TEMPLATE_CACHE_PID: int | None = None
+_CLEANUP_REGISTERED_PID: int | None = None
+
+
+def cleanup_template_cache() -> None:
+    global _TEMPLATE_CACHE, _TEMPLATE_CACHE_PID
+    cache = _TEMPLATE_CACHE
+    if cache is None or _TEMPLATE_CACHE_PID != os.getpid():
+        return
+    _TEMPLATE_CACHE = None
+    _TEMPLATE_CACHE_PID = None
+    try:
+        shutil.rmtree(cache.root)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        shutil.rmtree(cache.root, ignore_errors=True)
+
+
+def _get_worker_template_cache() -> _WorkerTemplateCache:
+    global _TEMPLATE_CACHE, _TEMPLATE_CACHE_PID, _CLEANUP_REGISTERED_PID
+    pid = os.getpid()
+    if (
+        _TEMPLATE_CACHE is not None
+        and _TEMPLATE_CACHE_PID == pid
+        and _TEMPLATE_CACHE.root.is_dir()
+    ):
+        return _TEMPLATE_CACHE
+
+    cache_root = Path(tempfile.mkdtemp(prefix="ord-prune-cache-templates-"))
+    _TEMPLATE_CACHE = _WorkerTemplateCache(root=cache_root)
+    _TEMPLATE_CACHE_PID = pid
+    if _CLEANUP_REGISTERED_PID != pid:
+        atexit.register(cleanup_template_cache)
+        multiprocessing.util.Finalize(None, cleanup_template_cache, exitpriority=10)
+        _CLEANUP_REGISTERED_PID = pid
+    return _TEMPLATE_CACHE
+
+
+def get_git_template() -> Path:
+    cache = _get_worker_template_cache()
+    if cache.git_template is not None and (cache.git_template / ".git").is_dir():
+        return cache.git_template
+    git_dir = cache.root / "git-template"
+    if git_dir.exists():
+        shutil.rmtree(git_dir)
+    cache.git_template = _init_git_template(cache.root)
+    return cache.git_template
+
+
+def get_single_crate_template() -> tuple[Path, Path]:
+    cache = _get_worker_template_cache()
+    if (
+        cache.single_crate_template is not None
+        and cache.single_crate_template[1].is_dir()
+    ):
+        return cache.single_crate_template
+    for name in ("single-crate-ws", "single-crate-snapshot"):
+        path = cache.root / name
+        if path.exists():
+            shutil.rmtree(path)
+    cache.single_crate_template = _build_single_crate_template(cache.root)
+    return cache.single_crate_template
+
+
+def get_workspace_template() -> tuple[Path, Path, str, str]:
+    cache = _get_worker_template_cache()
+    if (
+        cache.workspace_template is not None
+        and cache.workspace_template[1].is_dir()
+    ):
+        return cache.workspace_template
+    git_template = get_git_template()
+    for name in ("cargo-workspace-ws", "cargo-workspace-snapshot"):
+        path = cache.root / name
+        if path.exists():
+            shutil.rmtree(path)
+    cache.workspace_template = _build_workspace_template(cache.root, git_template)
+    return cache.workspace_template
 
 
 def _has_cargo_clippy() -> bool:
