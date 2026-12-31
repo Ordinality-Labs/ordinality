@@ -198,3 +198,115 @@ class GitFileSizeRatchetTests(unittest.TestCase):
         self.check_pr_mode(root=shallow)
         self.write(shallow, PROTOTYPE, "".join(self.lines) + "// over\n")
         self.assertIn("baseline of 820 lines", self.check_pr_mode(root=shallow, status=1))
+
+    def test_lua_classification_and_enforcement(self) -> None:
+        from scripts import check_file_size_ratchet as mod
+
+        self.assertEqual(mod.classify_source("editors/neovim/lua/ordinality/init.lua"), "production")
+        self.assertEqual(mod.classify_source("editors/neovim/lua/ordinality/ui/diff.lua"), "production")
+        self.assertEqual(mod.classify_source("editors/neovim/plugin/ordinality.lua"), "production")
+        self.assertEqual(mod.classify_source("editors/neovim/tests/run_tests.lua"), "test")
+        self.assertEqual(mod.classify_source("editors/neovim/lua/ordinality/foo_test.lua"), "test")
+        self.assertIsNone(mod.classify_source("crates/demo/src/helper.lua"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            baseline = root / BASELINE
+            baseline.parent.mkdir(parents=True, exist_ok=True)
+            baseline.write_text(json.dumps({"max_lines": 800, "max_bytes": 46080, "allowlist": {}}), encoding="utf-8")
+            self.write(root, Path("editors/neovim/lua/ordinality/big.lua"), "".join(f"-- l{i}\n" for i in range(801)))
+            self.write(root, Path("editors/neovim/tests/run_tests.lua"), "".join(f"-- t{i}\n" for i in range(801)))
+            res = mod.check_ratchet(root, baseline)
+            self.assertEqual(res.prod_checked, 1)
+            self.assertEqual(res.test_checked, 1)
+            joined = "\n".join(res.violations)
+            self.assertIn("editors/neovim/lua/ordinality/big.lua: 801 lines exceeds the 800-line limit", joined)
+            self.assertIn("editors/neovim/tests/run_tests.lua: 801 lines exceeds the 800-line limit", joined)
+
+    def test_byte_cap_enforcement_slack_and_tighten_baseline(self) -> None:
+        from scripts import check_file_size_ratchet as mod
+
+        self.assertEqual(mod.DEFAULT_MAX_BYTES, 46080)
+        dense_prod = Path("crates/demo/src/dense.rs")
+        dense_test = Path("crates/demo/tests/dense_test.rs")
+        new_dense = Path("crates/demo/src/new_dense.rs")
+        # 50 lines * ~1000 bytes = ~50,000 bytes (under 800 lines, over 46,080 bytes)
+        line_1k = "// " + ("x" * 996) + "\n"
+        content_50k = line_1k * 50
+        content_48k = line_1k * 48
+        content_40k = line_1k * 40
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write(root, dense_prod, content_50k)
+            self.write(root, dense_test, content_50k)
+            self.write(root, new_dense, content_50k)
+            baseline = root / BASELINE
+            baseline.parent.mkdir(parents=True, exist_ok=True)
+            baseline.write_text(
+                json.dumps(
+                    {
+                        "max_lines": 800,
+                        "max_bytes": 46080,
+                        "allowlist": {},
+                        "test_allowlist": {},
+                        "inline_test_allowlist": {},
+                        "byte_allowlist": {dense_prod.as_posix(): len(content_50k)},
+                        "test_byte_allowlist": {dense_test.as_posix(): len(content_50k)},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            res = mod.check_ratchet(root, baseline)
+            self.assertEqual(res.prod_byte_allowlisted, 1)
+            self.assertEqual(res.test_byte_allowlisted, 1)
+            self.assertEqual(len(res.violations), 1)
+            self.assertIn("crates/demo/src/new_dense.rs: 50000 bytes exceeds the 46080-byte limit", res.violations[0])
+
+            # Growing an allowlisted dense file fails.
+            self.write(root, dense_prod, content_50k + "z")
+            res_grow = mod.check_ratchet(root, baseline, paths=[dense_prod.as_posix()])
+            self.assertEqual(len(res_grow.violations), 1)
+            self.assertIn("exceeds recorded production byte baseline of 50000 bytes (+1 bytes)", res_grow.violations[0])
+
+            # Shrinking dense_prod to 48k and dense_test below 45 KiB triggers slack and tightens cleanly.
+            self.write(root, dense_prod, content_48k)
+            self.write(root, dense_test, content_40k)
+            (root / new_dense).unlink()
+            res_slack = mod.check_ratchet(root, baseline, check_slack=True)
+            self.assertEqual(len(res_slack.slack_violations), 2)
+            self.assertEqual(mod.tighten_baseline(root, baseline), 0)
+            updated = json.loads(baseline.read_text(encoding="utf-8"))
+            self.assertEqual(updated["byte_allowlist"], {dense_prod.as_posix(): len(content_48k)})
+            self.assertEqual(updated["test_byte_allowlist"], {})
+            self.assertEqual(mod.check_ratchet(root, baseline, check_slack=True).all_violations, [])
+
+    def test_git_byte_cap_blocks_regrowth_after_shrink(self) -> None:
+        dense = Path("docs/prototypes/dense.js")
+        line_1k = "// " + ("a" * 996) + "\n"
+        self.write(self.root, dense, line_1k * 50)
+        self.write(
+            self.root,
+            BASELINE,
+            json.dumps(
+                {
+                    "max_lines": 800,
+                    "max_bytes": 46080,
+                    "allowlist": {PROTOTYPE.as_posix(): 820},
+                    "byte_allowlist": {dense.as_posix(): 50000},
+                }
+            ),
+        )
+        self.commit("add byte baseline")
+        self.write(self.root, dense, line_1k * 48)
+        self.commit("shrink dense without editing baseline")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+        # Regrowing from 48k -> 49k fails against base-ref 48k even though JSON cap is 50k.
+        self.write(self.root, dense, line_1k * 49)
+        self.commit("regrow dense")
+        self.assertIn(
+            "byte baseline of 48000 bytes (+1000 bytes)",
+            self.check_pr_mode("--base-ref", "HEAD^1", status=1),
+        )
