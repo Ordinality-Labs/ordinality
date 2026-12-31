@@ -694,8 +694,8 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (["scripts/check-cli-docs-coverage.py"], ["test_cli_docs_coverage", "test_file_size_ratchet"]),
             (["crates/pqvcs-cli/src/cli.rs"], ["test_cli_docs_coverage", "test_cli_docs_drift", "test_file_size_ratchet"]),
             (["crates/pqvcs-cli/src/cli/mod.rs"], ["test_cli_docs_coverage", "test_cli_docs_drift", "test_file_size_ratchet"]),
-            (["scripts/check-file-size-ratchet.py"], ["test_file_size_ratchet"]),
-            (["scripts/file-size-ratchet-baseline.json"], ["test_file_size_ratchet"]),
+            (["scripts/check-file-size-ratchet.py"], ["test_file_size_ratchet", "test_file_size_ratchet_git"]),
+            (["scripts/file-size-ratchet-baseline.json"], ["test_file_size_ratchet", "test_file_size_ratchet_git"]),
             (
                 ["scripts/guard_git.py"],
                 ["test_file_size_ratchet", "test_githooks_guards", "test_naming_guard", "test_privacy_guard"],
@@ -954,7 +954,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
         }
         config_path.write_text(json.dumps({runs_key: {"json": {"workflow_runs": [{"id": 950, "event": "push", "conclusion": "success", "head_sha": green_sha}]}}}), encoding="utf-8")
         scoped = self.run_gha_mode(repo, base_env, mode="check", include_metadata=True)
-        self.assertEqual((scoped["automation"], scoped["automation_modules"]), ("true", "test_file_size_ratchet"))
+        self.assertEqual((scoped["automation"], scoped["automation_modules"]), ("true", "test_file_size_ratchet,test_file_size_ratchet_git"))
 
         for label, extra_env in (("force_push", {"EVENT_FORCED": "true"}), ("zero_oid_base", {"BASE_SHA": ZERO_OID})):
             with self.subTest(fail_closed=label):
