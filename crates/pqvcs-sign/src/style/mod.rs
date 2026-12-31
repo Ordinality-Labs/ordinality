@@ -7,19 +7,7 @@
 
 use std::ffi::OsString;
 
-use clap::ValueEnum;
-
-/// Global `--color` flag value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
-pub(crate) enum ColorChoice {
-    /// Enable ANSI color automatically on interactive terminals unless disabled by environment.
-    #[default]
-    Auto,
-    /// Always emit ANSI color for human-readable output (still forced off for JSON output).
-    Always,
-    /// Never emit ANSI color.
-    Never,
-}
+pub(crate) use pqvcs_sign_cli_schema::ColorChoice;
 
 /// Color policy derived solely from process environment variables under
 /// `--color=auto`.
