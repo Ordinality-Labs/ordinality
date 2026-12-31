@@ -14,6 +14,7 @@ const walkthrough = '/workbench/';
 const navItems = [
   ['/how-it-works/', 'How it works'],
   ['/try/', 'Try it'],
+  ['/pricing/', 'Pricing'],
   ['/docs/', 'Docs'],
   ['/workbench/', 'Workbench']
 ];
@@ -30,6 +31,14 @@ const pages = [
     "Install Ordinality 0.1.0 preview on macOS, Linux, or Windows via prebuilt binaries, installer scripts, the GHCR container, or Cargo source.",
     'article',
     "Try Ordinality 0.1.0 early developer preview on macOS, Linux, and Windows."],
+  ['/pricing/', 'pricing', "Pricing | Ordinality self-hosted licensing",
+    "Compare Ordinality Community (Apache-2.0), 30-day Pilot trials, self-serve Team ($49/seat/mo annual), and Enterprise offline licensing.",
+    'article',
+    "Ordinality pricing: Community, 30-day Pilot, self-serve Team, and Enterprise offline appliance tiers."],
+  ['/portal/', 'portal', "License portal | Ordinality",
+    "Authenticate as an Ordinality billing owner to manage Stripe renewals and seat updates and download ML-DSA-87 signed offline license.txt artifacts.",
+    'article',
+    "Ordinality license portal: manage Stripe renewals, seat updates, and ML-DSA-87 offline license downloads."],
   ['/docs/', 'docs', "Ordinality docs | Guides, Git colocation, and proof tools",
     "Browse repository docs, built-in browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft format specs.",
     'article',
@@ -280,6 +289,38 @@ function buildRouteJsonLd(path, title, description, mainHtml) {
         ]
       },
       breadcrumb('Docs', url)
+    ]);
+  }
+  if (path === '/pricing/') {
+    return renderJsonLd([
+      {
+        '@type': 'OfferCatalog',
+        '@id': `${url}#catalog`,
+        name: title,
+        description,
+        url,
+        itemListElement: [
+          { '@type': 'Offer', name: 'Community', price: '0', priceCurrency: 'USD', url: `${origin}/try/` },
+          { '@type': 'Offer', name: 'Pilot (30-day evaluation)', price: '0', priceCurrency: 'USD', url: `${url}#pilot-trial` },
+          { '@type': 'Offer', name: 'Team (per seat / month, billed annually)', price: '49', priceCurrency: 'USD', url: `${url}#pricing-configurator` },
+          { '@type': 'Offer', name: 'Enterprise (per seat / month, custom annual)', price: '99', priceCurrency: 'USD', url: 'mailto:enterprise@ordinality.dev' }
+        ]
+      },
+      breadcrumb('Pricing', url)
+    ]);
+  }
+  if (path === '/portal/') {
+    return renderJsonLd([
+      {
+        '@type': 'WebPage',
+        '@id': `${url}#webpage`,
+        name: title,
+        description,
+        url,
+        inLanguage: 'en',
+        isPartOf: { '@id': `${origin}/#website` }
+      },
+      breadcrumb('License portal', url)
     ]);
   }
   if (path === '/status/') {
