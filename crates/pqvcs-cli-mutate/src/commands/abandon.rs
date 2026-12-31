@@ -250,5 +250,6 @@ fn compute_abandon(
         created,
         summary,
         conflicted_revs,
+        preview_diff: None,
     })
 }

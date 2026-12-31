@@ -252,5 +252,6 @@ fn compute_describe(
         created,
         summary,
         conflicted_revs,
+        preview_diff: None,
     })
 }
