@@ -742,6 +742,7 @@ writeStandalonePrototypes({
   origin,
   repo,
   docs,
+  siteCssInlined,
   siteJsBundled,
   initFixture,
   tryInitOk,

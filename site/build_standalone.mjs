@@ -43,6 +43,7 @@ export function writeStandalonePrototypes({
   origin,
   repo,
   docs,
+  siteCssInlined,
   siteJsBundled,
   initFixture,
   tryInitOk,
@@ -63,9 +64,7 @@ export function writeStandalonePrototypes({
   ];
 
   const iconSvgDataUri = `data:image/svg+xml;base64,${Buffer.from(read('ordinality-icon.svg'), 'utf8').toString('base64')}`;
-  const standaloneSiteCss = minifyCss(
-    read('site.css').replace(/^\s*@import\s+["']\.\/control-states\.css["'];\s*$/gm, '')
-  );
+  const standaloneSiteCss = minifyCss(siteCssInlined);
   const standaloneSiteJs = escapeInlineScript(
     minifyJs(
       siteJsBundled.replace(/\/\* @status-only-start \*\/[\s\S]*?\/\* @status-only-end \*\//g, ''),
