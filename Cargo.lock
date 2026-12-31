@@ -946,6 +946,7 @@ dependencies = [
  "pqvcs-kernel-test-support",
  "pqvcs-keystore",
  "pqvcs-path-guard",
+ "pqvcs-platform-signers",
  "pqvcs-wire-proofs",
  "rustix",
  "thiserror",

@@ -9,7 +9,7 @@ use pqvcs_server_identity::logkeycert_v2::{
 use pqvcs_server_proofs_custody::external_pin::{proof_items, LegacyPin, PinFile};
 use pqvcs_server_proofs_custody::genesis_container::GenesisContainer;
 use pqvcs_wire::policy::{Policy, Rule, Voter};
-use pqvcs_wire_test_support::wire as e;
+use pqvcs_wire_test_support::wire::{self as e, Rec};
 
 const DEFAULT: &[u8] = b"pqvcs-profile-default-v1";
 const DOMAIN: u8 = 0xd0;
@@ -37,19 +37,6 @@ pub(crate) fn composite(pq: u8, trad: u8) -> Vec<u8> {
 
 fn strict(fill: u8) -> Vec<u8> {
     [e::b(ALG_STRICT), e::b(&vec![fill; 2592])].concat()
-}
-
-#[derive(Clone)]
-pub(crate) struct Rec(pub(crate) Vec<(&'static str, Vec<u8>)>);
-impl Rec {
-    fn bytes(&self) -> Vec<u8> {
-        self.0.iter().flat_map(|(_, v)| v.clone()).collect()
-    }
-    fn with(&self, name: &str, value: Vec<u8>) -> Rec {
-        let mut out = self.clone();
-        out.0.iter_mut().find(|(n, _)| *n == name).unwrap().1 = value;
-        out
-    }
 }
 
 fn cert(kind_mask: u64, domain: u8, key: u8) -> Vec<u8> {
