@@ -556,6 +556,7 @@ const workbenchCoreCssFiles = [
   'workbench-layout.css',
   'workbench-controls.css',
   'workbench-extensions.css',
+  'cli-drawer-autocomplete.css',
   'interactive-readouts.css'
 ];
 
@@ -579,6 +580,7 @@ const workbenchCoreJsFiles = [
   'focus-manager.js',
   'aria-state.js',
   'keyboard-widgets.js',
+  'command-router-help.js',
   'command-router.js',
   'home-fixtures.js',
   'hunk-selection.js',
@@ -589,6 +591,7 @@ const workbenchCoreJsFiles = [
   'repo-fixtures.js',
   'shell-bus.js',
   'shell-state-cache.js',
+  'app-view-adapters.js',
   'app.js'
 ];
 
@@ -633,14 +636,17 @@ const workbenchLazyChunks = {
   'view-agent-ops': [
     'fixtures-agent-ops.js',
     'view-agent-controls.js',
+    'view-agent-cli.js',
     'view-agent-ops.js'
   ],
   'view-trust-hosted': [
     'fixtures-trust-hosted.js',
     'view-trust-hosted-controls.js',
+    'view-trust-hosted-cli.js',
     'view-trust-hosted.js'
   ],
   'cli-drawer': [
+    'cli-drawer-autocomplete.js',
     'cli-drawer.js'
   ],
   'workbench-controls-cmds': [
