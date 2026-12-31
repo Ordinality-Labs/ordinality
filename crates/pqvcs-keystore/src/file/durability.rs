@@ -16,7 +16,7 @@ use pqvcs_kernel::crypto::KeyId;
 use super::KeyStore;
 #[cfg(unix)]
 use super::{
-    check_private, create_private, create_temp, io_error, open_private_dir, rename_no_replace,
+    check_private_unix, create_private, create_temp, io_error, open_private_dir, rename_no_replace,
     require_regular_file, sync_dir_and_parents,
 };
 use crate::error::KeyStoreError;
@@ -24,10 +24,35 @@ use crate::error::KeyStoreError;
 /// Magic header for a per-entry durability confirmation marker.
 #[cfg(unix)]
 const DURABILITY_MARKER_HEADER: &str = "pqvcs-keystore-durable-v1\n";
-/// Largest durability confirmation marker read. The format is the header plus
-/// the hex-encoded `Key_ID` and a newline (under 160 bytes).
+/// Exact length in bytes of a formatted durability confirmation marker:
+/// header (26 bytes) + hex-encoded 48-byte `Key_ID` (96 bytes) + newline (1 byte).
 #[cfg(unix)]
-const MAX_DURABILITY_MARKER_LEN: usize = 256;
+pub(super) const DURABILITY_MARKER_LEN: usize = DURABILITY_MARKER_HEADER
+    .len()
+    .saturating_add(KeyId::LEN.saturating_mul(2))
+    .saturating_add(1);
+/// Largest durability confirmation marker read. The format is the header plus
+/// the hex-encoded `Key_ID` and a newline (123 bytes).
+#[cfg(unix)]
+pub(super) const MAX_DURABILITY_MARKER_LEN: usize = 256;
+/// Stack buffer capacity for bounded durability marker reads (one byte past
+/// [`MAX_DURABILITY_MARKER_LEN`] to detect oversized files).
+#[cfg(unix)]
+const DURABILITY_MARKER_READ_BUF_LEN: usize = MAX_DURABILITY_MARKER_LEN.saturating_add(1);
+
+#[cfg(unix)]
+#[derive(Debug)]
+pub(super) struct MarkerBuf {
+    bytes: [u8; DURABILITY_MARKER_READ_BUF_LEN],
+    len: usize,
+}
+
+#[cfg(unix)]
+impl MarkerBuf {
+    pub(super) fn as_slice(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or(&self.bytes)
+    }
+}
 
 /// The per-entry durability confirmation file name for `entry`.
 pub fn durability_marker_name(entry: &str) -> String {
@@ -59,25 +84,26 @@ impl KeyStore {
     }
 
     /// Like [`Self::confirm_durability_for`], reusing an already-open,
-    /// already-verified key directory handle on Unix to avoid opening the
-    /// directory a second time on warm loads.
+    /// already-verified key directory handle and effective UID on Unix to avoid
+    /// opening the directory or querying `geteuid()` a second time on warm loads.
     #[cfg(unix)]
     pub(super) fn confirm_durability_for_in_dir(
         &self,
         dir_file: &File,
+        expected_uid: u32,
         entry: &str,
         key_id: KeyId,
     ) -> Result<(), KeyStoreError> {
-        if self.is_durability_confirmed_in_dir(dir_file, entry, key_id) {
+        if self.is_durability_confirmed_in_dir(dir_file, expected_uid, entry, key_id) {
             return Ok(());
         }
-        self.flush_and_record_durability(Some(dir_file), entry, key_id)
+        self.flush_and_record_durability(Some((dir_file, expected_uid)), entry, key_id)
     }
 
     #[cfg(unix)]
     fn flush_and_record_durability(
         &self,
-        dir_file: Option<&File>,
+        dir_file: Option<(&File, u32)>,
         entry: &str,
         key_id: KeyId,
     ) -> Result<(), KeyStoreError> {
@@ -107,10 +133,11 @@ impl KeyStore {
         {
             let marker_name = durability_marker_name(entry);
             let marker_path = self.dir.join(&marker_name);
-            let Ok(Some(bytes)) = read_private_marker(&self.dir, &marker_name, &marker_path) else {
+            let Ok(Some(marker)) = read_private_marker(&self.dir, &marker_name, &marker_path)
+            else {
                 return false;
             };
-            bytes == format_durability_marker(key_id).as_bytes()
+            marker.as_slice() == format_durability_marker(key_id).as_slice()
         }
     }
 
@@ -118,16 +145,18 @@ impl KeyStore {
     pub(super) fn is_durability_confirmed_in_dir(
         &self,
         dir_file: &File,
+        expected_uid: u32,
         entry: &str,
         key_id: KeyId,
     ) -> bool {
         let marker_name = durability_marker_name(entry);
         let marker_path = self.dir.join(&marker_name);
-        let Ok(Some(bytes)) = read_private_marker_in_dir(dir_file, &marker_name, &marker_path)
+        let Ok(Some(marker)) =
+            read_private_marker_in_dir(dir_file, expected_uid, &marker_name, &marker_path)
         else {
             return false;
         };
-        bytes == format_durability_marker(key_id).as_bytes()
+        marker.as_slice() == format_durability_marker(key_id).as_slice()
     }
 
     /// Persists the durability confirmation marker for `entry` after the key
@@ -148,7 +177,7 @@ impl KeyStore {
     #[cfg(unix)]
     fn record_durability_confirmation_in_dir(
         &self,
-        dir_file: Option<&File>,
+        dir_file: Option<(&File, u32)>,
         entry: &str,
         key_id: KeyId,
     ) {
@@ -159,15 +188,20 @@ impl KeyStore {
         let replace_stale = match fs::symlink_metadata(&marker_path) {
             Ok(_) => {
                 let existing = match dir_file {
-                    Some(dir_file) => {
-                        read_private_marker_in_dir(dir_file, &marker_name, &marker_path)
-                    }
+                    Some((dir_file, expected_uid)) => read_private_marker_in_dir(
+                        dir_file,
+                        expected_uid,
+                        &marker_name,
+                        &marker_path,
+                    ),
                     None => read_private_marker(&self.dir, &marker_name, &marker_path),
                 };
                 match existing {
-                    Ok(Some(existing)) if existing == expected.as_bytes() => return,
+                    Ok(Some(existing)) if existing.as_slice() == expected.as_slice() => return,
                     Ok(Some(existing))
-                        if existing.starts_with(DURABILITY_MARKER_HEADER.as_bytes()) =>
+                        if existing
+                            .as_slice()
+                            .starts_with(DURABILITY_MARKER_HEADER.as_bytes()) =>
                     {
                         true
                     }
@@ -183,9 +217,7 @@ impl KeyStore {
         let Ok(mut file) = file else {
             return;
         };
-        let written = file
-            .write_all(expected.as_bytes())
-            .and_then(|()| file.sync_all());
+        let written = file.write_all(&expected).and_then(|()| file.sync_all());
         drop(file);
         if written.is_ok() {
             if replace_stale {
@@ -205,21 +237,25 @@ impl KeyStore {
 }
 
 #[cfg(unix)]
-fn format_durability_marker(key_id: KeyId) -> String {
-    use std::fmt::Write as _;
+pub(super) fn format_durability_marker(key_id: KeyId) -> [u8; DURABILITY_MARKER_LEN] {
+    const HEX: [u8; 16] = *b"0123456789abcdef";
 
-    let bytes = key_id.as_bytes();
-    let mut out = String::with_capacity(
-        DURABILITY_MARKER_HEADER
-            .len()
-            .saturating_add(bytes.len().saturating_mul(2))
-            .saturating_add(1),
-    );
-    out.push_str(DURABILITY_MARKER_HEADER);
-    for byte in bytes {
-        let _ = write!(out, "{byte:02x}");
+    let mut out = [0u8; DURABILITY_MARKER_LEN];
+    let mut dst = out.iter_mut();
+    for (&src, slot) in DURABILITY_MARKER_HEADER.as_bytes().iter().zip(&mut dst) {
+        *slot = src;
     }
-    out.push('\n');
+    for &byte in key_id.as_bytes() {
+        if let (Some(hi_slot), Some(&hi_ch)) = (dst.next(), HEX.get(usize::from(byte >> 4))) {
+            *hi_slot = hi_ch;
+        }
+        if let (Some(lo_slot), Some(&lo_ch)) = (dst.next(), HEX.get(usize::from(byte & 0x0f))) {
+            *lo_slot = lo_ch;
+        }
+    }
+    if let Some(last) = dst.next() {
+        *last = b'\n';
+    }
     out
 }
 
@@ -228,17 +264,19 @@ fn read_private_marker(
     dir: &Path,
     marker_name: &str,
     path: &Path,
-) -> Result<Option<Vec<u8>>, KeyStoreError> {
-    let dir_file = open_private_dir(dir)?;
-    read_private_marker_in_dir(&dir_file, marker_name, path)
+) -> Result<Option<MarkerBuf>, KeyStoreError> {
+    let expected_uid = rustix::process::geteuid().as_raw();
+    let dir_file = open_private_dir(dir, expected_uid)?;
+    read_private_marker_in_dir(&dir_file, expected_uid, marker_name, path)
 }
 
 #[cfg(unix)]
-fn read_private_marker_in_dir(
+pub(super) fn read_private_marker_in_dir(
     dir_file: &File,
+    expected_uid: u32,
     marker_name: &str,
     path: &Path,
-) -> Result<Option<Vec<u8>>, KeyStoreError> {
+) -> Result<Option<MarkerBuf>, KeyStoreError> {
     use rustix::fs::{openat, Mode, OFlags};
 
     let file = File::from(
@@ -253,17 +291,15 @@ fn read_private_marker_in_dir(
     let metadata = file.metadata().map_err(|source| io_error(path, source))?;
     let (mut file, meta) =
         require_regular_file(file, metadata).map_err(|source| io_error(path, source))?;
-    check_private(path, &meta)?;
-    read_bounded_from_file(&mut file, MAX_DURABILITY_MARKER_LEN)
-        .map_err(|source| io_error(path, source))
+    check_private_unix(path, &meta, expected_uid)?;
+    read_bounded_from_file(&mut file).map_err(|source| io_error(path, source))
 }
 
 #[cfg(unix)]
-fn read_bounded_from_file(file: &mut File, max_len: usize) -> io::Result<Option<Vec<u8>>> {
-    let cap = max_len.saturating_add(1);
-    let mut buf = vec![0u8; cap];
+fn read_bounded_from_file(file: &mut File) -> io::Result<Option<MarkerBuf>> {
+    let mut bytes = [0u8; DURABILITY_MARKER_READ_BUF_LEN];
     let mut filled = 0usize;
-    while let Some(rest) = buf.get_mut(filled..).filter(|r| !r.is_empty()) {
+    while let Some(rest) = bytes.get_mut(filled..).filter(|r| !r.is_empty()) {
         match file.read(rest) {
             Ok(0) => break,
             Ok(n) => filled = filled.saturating_add(n),
@@ -271,9 +307,8 @@ fn read_bounded_from_file(file: &mut File, max_len: usize) -> io::Result<Option<
             Err(e) => return Err(e),
         }
     }
-    if filled > max_len {
+    if filled > MAX_DURABILITY_MARKER_LEN {
         return Ok(None);
     }
-    buf.truncate(filled);
-    Ok(Some(buf))
+    Ok(Some(MarkerBuf { bytes, len: filled }))
 }
