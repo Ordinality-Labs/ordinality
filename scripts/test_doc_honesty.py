@@ -67,7 +67,7 @@ class DocHonestyRepositoryTests(unittest.TestCase):
             "docs/prototypes/README.md", "actions/sign/README.md", "actions/verify-proof/README.md",
             "actions/verify-provenance/README.md",
             "deploy/appliance/README.md", "infra/pulumi/README.md", "sidecars/sentry-telemetry/README.md",
-            "site/README.md",
+            "editors/vscode/README.md", "editors/neovim/README.md", "site/README.md",
         ):
             self.assertIn(Path(rel), files)
         for html_rel in (
