@@ -2500,27 +2500,7 @@
   function matchesActionLogFilters(entry) {
     var actor = entry.actor || entry.actorType || 'human';
     var node = entry.node || entry.delegationNode || 'root';
-    var filter = String(state.actionLogFilter || 'all').toLowerCase();
-    var matchesActor = false;
-    if (filter === 'all') {
-      matchesActor = true;
-    } else if (filter === 'human' || filter === 'agent' || filter === 'bridge') {
-      matchesActor = actor === filter;
-    } else {
-      var authorHaystack = [
-        actor,
-        node,
-        entry.author,
-        entry.signer,
-        entry.cardActorLabel,
-        entry.warrant && entry.warrant.assignee,
-        entry.subtitle
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      matchesActor = authorHaystack.indexOf(filter) !== -1;
-    }
+    var matchesActor = window.OrdCliDrawer.matchesAuthorFilter(entry, actor, node, state.actionLogFilter);
     var matchesNode =
       state.actionLogNode === 'all' ||
       state.actionLogNode === 'root' ||

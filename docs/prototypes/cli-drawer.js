@@ -601,9 +601,31 @@
     };
   }
 
+  function matchesAuthorFilter(entry, actor, node, rawFilter) {
+    var filter = String(rawFilter || 'all').toLowerCase();
+    if (filter === 'all') return true;
+    if (filter === 'human' || filter === 'agent' || filter === 'bridge') {
+      return actor === filter;
+    }
+    var authorHaystack = [
+      actor,
+      node,
+      entry.author,
+      entry.signer,
+      entry.cardActorLabel,
+      entry.warrant && entry.warrant.assignee,
+      entry.subtitle
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return authorHaystack.indexOf(filter) !== -1;
+  }
+
   window.OrdCliDrawer = {
     create: create,
     writeClipboardText: writeClipboardText,
-    flashCopyButton: flashCopyButton
+    flashCopyButton: flashCopyButton,
+    matchesAuthorFilter: matchesAuthorFilter
   };
 })();
