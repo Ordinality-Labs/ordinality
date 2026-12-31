@@ -45,8 +45,10 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
+    let config_result = ord_tui::config::load_config(args.config.as_deref());
     let client = OrdClient::new(ord_bin, args.repo, args.lock_timeout);
     let mut app = App::new(client, args.proof);
+    app.apply_config(config_result);
     app.set_mouse_capture_enabled(enable_mouse);
 
     const POLL_TICK: Duration = Duration::from_millis(50);
