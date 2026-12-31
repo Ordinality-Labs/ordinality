@@ -195,7 +195,11 @@ function loadPackagedAssets(skipBuild) {
       });
     }
   }
-  return assets;
+  const assetRedirects =
+    rawData && typeof rawData === 'object' && rawData.redirects && typeof rawData.redirects === 'object'
+      ? rawData.redirects
+      : {};
+  return { assets, assetRedirects };
 }
 
 async function fetchManual(url, timeoutMs) {
@@ -262,7 +266,7 @@ function extractSitemapLocs(xmlText) {
   return locs;
 }
 
-async function runSingleCheck(origin, assets, timeoutMs, concurrency) {
+async function runSingleCheck(origin, assets, assetRedirects, timeoutMs, concurrency) {
   const non404Routes = [...assets.keys()].filter(route => route !== '/404.html').sort();
   const failures = [];
   let matchedRoutes = 0;
@@ -329,8 +333,12 @@ async function runSingleCheck(origin, assets, timeoutMs, concurrency) {
   }
 
   // Redirect probes.
+  const redirectProbes = [...REDIRECT_PROBES];
+  if (Object.hasOwn(assetRedirects, '/assets/social.jpg')) {
+    redirectProbes.push(['/assets/social.jpg', assetRedirects['/assets/social.jpg']]);
+  }
   const redirectResults = [];
-  for (const [fromPath, expectedLocation] of REDIRECT_PROBES) {
+  for (const [fromPath, expectedLocation] of redirectProbes) {
     const live = await fetchManual(`${origin}${fromPath}`, timeoutMs);
     const reasons = [];
     if (!live.ok) {
@@ -451,14 +459,14 @@ function sleep(ms) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const assets = loadPackagedAssets(opts.skipBuild);
+  const { assets, assetRedirects } = loadPackagedAssets(opts.skipBuild);
 
   let report = null;
   let attemptsUsed = 0;
 
   for (let attempt = 1; attempt <= opts.retries; attempt += 1) {
     attemptsUsed = attempt;
-    report = await runSingleCheck(opts.origin, assets, opts.timeoutMs, opts.concurrency);
+    report = await runSingleCheck(opts.origin, assets, assetRedirects, opts.timeoutMs, opts.concurrency);
     if (report.passed) {
       break;
     }

@@ -330,7 +330,14 @@ class SiteAuditTests(unittest.TestCase):
         worker_path = site_audit.SITE_DIR / "dist" / "worker.mjs"
         self.assertLessEqual(worker_path.stat().st_size, site_audit.MAX_WORKER_BUNDLE_BYTES)
         worker_source = worker_path.read_text(encoding="utf-8")
-        self.assertIn('"/assets/tokens.css":', worker_source)
+        marker = "\nconst data="
+        start = worker_source.index(marker) + len(marker)
+        end = worker_source.index(";\nexport ", start)
+        data = json.loads(worker_source[start:end])
+        tokens_target = data["redirects"]["/assets/tokens.css"]
+        self.assertIn(tokens_target, data["text"])
+        self.assertNotIn("/assets/tokens.css", data["text"])
+        self.assertEqual(len(data["text"]) + len(data["binary"]), 24)
         self.assertNotIn('"/workbench/tokens.css":', worker_source)
         for legacy in ("Home.html", "HowItWorks.html", "TryIt.html"):
             self.assertNotIn(f'"/workbench/{legacy}":', worker_source)
