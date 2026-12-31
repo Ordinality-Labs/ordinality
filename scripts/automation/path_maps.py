@@ -243,6 +243,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_githooks_pre_commit",
         "test_githooks_site",
     ),
+    "scripts/staged_rustfmt.py": (
+        "test_githooks_guards",
+        "test_githooks_pre_commit",
+    ),
     ".githooks/pre-push": (
         "test_docs_static_scope",
         "test_githooks_guards",
@@ -558,6 +562,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/ci_scope_workflow_actions_test.py": ("test_ci_scope_workflow_contracts",),
     "scripts/automation/githooks_binary_replay_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/githooks_parallel_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
+    "scripts/automation/githooks_posix_shim_test.py": ("test_githooks_launcher_env",),
     "scripts/automation/githooks_python_imports_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/githooks_signal_test_support.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/githooks_rustfmt_test.py": ("test_githooks_pre_commit",),
@@ -565,6 +570,15 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/githooks_workflow_diff_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/naming_guard_pre_push_test.py": ("test_naming_guard",),
     "scripts/automation/naming_guard_regex_test.py": ("test_naming_guard",),
+    "scripts/automation/githooks_posix_shim.py": (
+        *GITHOOKS_MODULES,
+        "test_check_ps1",
+        "test_githooks_zero_diff",
+        "test_docs_static_scope",
+        "test_naming_guard",
+        "test_run_tests",
+        "test_worker_overlap",
+    ),
     "scripts/automation/githooks_test_support.py": (
         *GITHOOKS_MODULES,
         "test_check_ps1",
