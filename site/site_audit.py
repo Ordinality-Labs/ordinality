@@ -507,6 +507,32 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
         if re.search(r"\boverflow-wrap\s*:\s*anywhere\b", avail_decls):
             errors.append("site/site.css: .availability :is(th, td) must use overflow-wrap: break-word instead of anywhere")
 
+    avail_link_match = re.search(r"\.availability\s+td\s+a\s*\{([^}]*)\}", cleaned)
+    if not avail_link_match:
+        errors.append("site/site.css: missing .availability td a rule")
+    else:
+        avail_link_decls = re.sub(r"\s+", " ", avail_link_match.group(1)).strip()
+        if not re.search(r"\bcolor\s*:\s*var\(--cobalt\)", avail_link_decls):
+            errors.append("site/site.css: .availability td a must set color: var(--cobalt)")
+        if not re.search(r"\btext-decoration\s*:\s*underline\b", avail_link_decls):
+            errors.append("site/site.css: .availability td a must set text-decoration: underline")
+
+    avail_link_hover_match = re.search(r"\.availability\s+td\s+a:hover\s*\{([^}]*)\}", cleaned)
+    if not avail_link_hover_match:
+        errors.append("site/site.css: missing .availability td a:hover rule")
+    else:
+        avail_hover_decls = re.sub(r"\s+", " ", avail_link_hover_match.group(1)).strip()
+        if not re.search(r"\bcolor\s*:\s*var\(--cobalt-hover\)", avail_hover_decls):
+            errors.append("site/site.css: .availability td a:hover must set color: var(--cobalt-hover)")
+
+    avail_link_code_match = re.search(r"\.availability\s+td\s+a\s+code\s*\{([^}]*)\}", cleaned)
+    if not avail_link_code_match:
+        errors.append("site/site.css: missing .availability td a code rule")
+    else:
+        avail_code_decls = re.sub(r"\s+", " ", avail_link_code_match.group(1)).strip()
+        if not re.search(r"\bcolor\s*:\s*inherit\b", avail_code_decls):
+            errors.append("site/site.css: .availability td a code must set color: inherit")
+
     if mobile_38rem_body is None:
         errors.append("site/site.css: missing @media (max-width: 38rem) block")
     else:
@@ -1420,6 +1446,7 @@ async function check(path, method = 'GET') {
     allow: res.headers.get('allow') || '',
     location: res.headers.get('location') || '',
     xcto: res.headers.get('x-content-type-options') || '',
+    rp: res.headers.get('referrer-policy') || '',
     xRobotsTag: res.headers.get('x-robots-tag') || '',
     bytes,
     text: bytes.toString('utf8')
@@ -1599,56 +1626,42 @@ if (/href=["']index\\.html(?:#[^"']*)?["']/.test(wbRoot.text)) {
   errors.push('GET /workbench/: contains non-canonical index.html link');
 }
 
-const wbSlash = await check('/workbench', 'GET');
-if (wbSlash.status !== 308 || wbSlash.location !== '/workbench/') {
-  errors.push(`GET /workbench: expected 308 -> /workbench/, got ${wbSlash.status} -> ${wbSlash.location}`);
-}
+const wbHead = await check('/workbench/', 'HEAD');
+if (wbHead.status !== 200) errors.push(`HEAD /workbench/: expected 200, got ${wbHead.status}`);
+if (wbHead.ct !== 'text/html; charset=utf-8') errors.push(`HEAD /workbench/: unexpected content-type ${wbHead.ct}`);
+if (wbHead.text.length !== 0) errors.push(`HEAD /workbench/: expected empty body, got ${wbHead.text.length} bytes`);
 
-const wbIndex = await check('/workbench/index.html', 'GET');
-if (wbIndex.status !== 308 || wbIndex.location !== '/workbench/') {
-  errors.push(`GET /workbench/index.html: expected 308 -> /workbench/, got ${wbIndex.status} -> ${wbIndex.location}`);
-}
-
-const wbIndexQuery = await check('/workbench/index.html?foo=bar', 'GET');
-if (wbIndexQuery.status !== 308 || wbIndexQuery.location !== '/workbench/?foo=bar') {
-  errors.push(`GET /workbench/index.html?foo=bar: expected 308 -> /workbench/?foo=bar, got ${wbIndexQuery.status} -> ${wbIndexQuery.location}`);
-}
-
-const wbIndexHead = await check('/workbench/index.html', 'HEAD');
-if (wbIndexHead.status !== 308 || wbIndexHead.location !== '/workbench/' || wbIndexHead.text.length !== 0) {
-  errors.push(`HEAD /workbench/index.html: expected 308 -> /workbench/ with empty body, got ${wbIndexHead.status} -> ${wbIndexHead.location} (${wbIndexHead.text.length} bytes)`);
-}
-
-for (const [legacyRoute, expectedLoc] of [
+const expectedRedirects = [
+  ['/workbench', '/workbench/'],
   ['/Home.html', '/workbench/#working-copy'],
   ['/HowItWorks.html', '/how-it-works/'],
   ['/TryIt.html', '/try/'],
-]) {
-  const redir = await check(legacyRoute, 'GET');
-  if (redir.status !== 308 || redir.location !== expectedLoc) {
-    errors.push(`GET ${legacyRoute}: expected 308 -> ${expectedLoc}, got ${redir.status} -> ${redir.location}`);
+  ['/workbench/index.html', '/workbench/'],
+  ['/workbench/index.html?ref=audit', '/workbench/?ref=audit'],
+  ['/workbench/index.html?foo=bar', '/workbench/?foo=bar'],
+  ['/workbench/Home.html', '/workbench/#working-copy'],
+  ['/workbench/Home.html?ref=audit', '/workbench/?ref=audit#working-copy'],
+  ['/workbench/HowItWorks.html', '/how-it-works/'],
+  ['/workbench/HowItWorks.html?ref=audit', '/how-it-works/?ref=audit'],
+  ['/workbench/TryIt.html', '/try/'],
+  ['/workbench/TryIt.html?ref=audit', '/try/?ref=audit']
+];
+
+for (const [fromPath, expectedLocation] of expectedRedirects) {
+  for (const method of ['GET', 'HEAD']) {
+    const r = await check(fromPath, method);
+    if (r.status !== 308 || r.location !== expectedLocation || r.text.length !== 0) {
+      errors.push(`${method} ${fromPath}: expected 308 -> ${expectedLocation} with empty body, got ${r.status} -> ${r.location} (${r.text.length} bytes)`);
+    }
+    if (r.xcto !== 'nosniff' || r.rp !== 'no-referrer') {
+      errors.push(`${method} ${fromPath}: missing security headers (xcto=${r.xcto}, rp=${r.rp})`);
+    }
   }
 }
 
 const assetsCss = await check('/assets/tokens.css', 'GET');
 if (assetsCss.status !== 200 || assetsCss.ct !== 'text/css; charset=utf-8' || assetsCss.xcto !== 'nosniff') {
   errors.push(`GET /assets/tokens.css: unexpected response ${assetsCss.status} ${assetsCss.ct}`);
-}
-
-for (const [fromPath, expectedLocation] of [
-  ['/workbench/Home.html', '/workbench/#working-copy'],
-  ['/workbench/Home.html?ref=audit', '/workbench/?ref=audit#working-copy'],
-  ['/workbench/HowItWorks.html', '/how-it-works/'],
-  ['/workbench/TryIt.html', '/try/'],
-]) {
-  const getRedir = await check(fromPath, 'GET');
-  if (getRedir.status !== 308 || getRedir.location !== expectedLocation || getRedir.xcto !== 'nosniff') {
-    errors.push(`GET ${fromPath}: expected 308 -> ${expectedLocation}, got ${getRedir.status} -> ${getRedir.location}`);
-  }
-  const headRedir = await check(fromPath, 'HEAD');
-  if (headRedir.status !== 308 || headRedir.location !== expectedLocation || headRedir.xcto !== 'nosniff' || headRedir.text.length !== 0) {
-    errors.push(`HEAD ${fromPath}: expected 308 -> ${expectedLocation} with empty body, got ${headRedir.status} -> ${headRedir.location} (${headRedir.text.length} bytes)`);
-  }
 }
 
 const wbStylesheets = wbRoot.text.match(/<link\\b[^>]*rel="stylesheet"[^>]*>/gi) || [];
@@ -1733,6 +1746,30 @@ if (sitemap.text.includes('404')) errors.push('GET /sitemap.xml: must not includ
 for (const route of expectedSitemapRoutes) {
   if (!sitemap.text.includes(`<loc>https://ordinality.dev${route}</loc>`)) {
     errors.push(`GET /sitemap.xml: missing expected route https://ordinality.dev${route}`);
+  }
+}
+
+if (!workerMod.routes || typeof workerMod.routes !== 'object') {
+  errors.push('missing packaged routes manifest in site/dist/worker.mjs');
+} else {
+  const sitemapRoutes = new Set(
+    [...sitemap.text.matchAll(/<loc>https:\\/\\/ordinality\\.dev([^<]+)<\\/loc>/g)].map(m => m[1])
+  );
+  const packagedHtmlRoutes = new Set();
+  for (const [route, mime] of Object.entries(workerMod.routes)) {
+    if (!mime.startsWith('text/html')) continue;
+    const r = await check(route, 'GET');
+    if (r.status === 200) {
+      packagedHtmlRoutes.add(route);
+      if (!sitemapRoutes.has(route)) {
+        errors.push(`packaged HTTP 200 HTML route missing from /sitemap.xml: ${route}`);
+      }
+    }
+  }
+  for (const route of sitemapRoutes) {
+    if (!packagedHtmlRoutes.has(route)) {
+      errors.push(`/sitemap.xml route is not a packaged HTTP 200 HTML route: ${route}`);
+    }
   }
 }
 
@@ -2376,8 +2413,6 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             supports_body = _extract_rust_brace_block(meta_text, supports_match.end() - 1) or ""
             if re.search(r"Command::Agent\([^)]*\)\s+if\s+[^=]*subcommand\.is_none\(\)\s*=>\s*false", supports_body):
                 non_json_cmds.add("agent")
-            if re.search(r"Command::Proof\(ProofCommand::Protect\(_\)\)\s*=>\s*false", supports_body):
-                non_json_cmds.add("proof-protect")
             if not non_json_cmds:
                 errors.append(
                     f"{metadata_rs}: could not detect non-JSON commands in `supports_json`"
@@ -2413,23 +2448,45 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
         else:
             restore_default = default_match.group(1)
 
-    config_storage_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs"
-    config_rs = config_storage_rs if config_storage_rs.is_file() else (
-        repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
-    )
+    config_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+    config_dir = repo_root / "crates/pqvcs-cli-inspect/src/commands/config"
+    config_sources: list[Path] = []
+    if config_rs.is_file():
+        config_sources.append(config_rs)
+    if config_dir.is_dir():
+        config_sources.extend(sorted(p for p in config_dir.rglob("*.rs") if p.is_file()))
     valid_config_keys: set[str] = set()
-    if not config_rs.is_file():
+    if not config_sources:
         errors.append(f"{config_rs}: missing Rust CLI config source for fixture 'config'")
     else:
-        config_text = config_rs.read_text(encoding="utf-8")
-        as_str_match = re.search(r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{", config_text)
-        if not as_str_match:
+        as_str_source: Path | None = None
+        as_str_body: str | None = None
+        as_str_re = re.compile(r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{")
+        for src_path in config_sources:
+            src_text = src_path.read_text(encoding="utf-8")
+            for impl_match in re.finditer(r"impl\s+ConfigKey\s*\{", src_text):
+                impl_body = _extract_rust_brace_block(src_text, impl_match.end() - 1) or ""
+                as_str_match = as_str_re.search(impl_body)
+                if as_str_match:
+                    as_str_source = src_path
+                    as_str_body = _extract_rust_brace_block(impl_body, as_str_match.end() - 1) or ""
+                    break
+            if as_str_body is not None:
+                break
+        if as_str_body is None:
+            for src_path in config_sources:
+                src_text = src_path.read_text(encoding="utf-8")
+                as_str_match = as_str_re.search(src_text)
+                if as_str_match:
+                    as_str_source = src_path
+                    as_str_body = _extract_rust_brace_block(src_text, as_str_match.end() - 1) or ""
+                    break
+        if as_str_body is None:
             errors.append(f"{config_rs}: could not parse `ConfigKey::as_str` for fixture 'config'")
         else:
-            as_str_body = _extract_rust_brace_block(config_text, as_str_match.end() - 1) or ""
             valid_config_keys = set(re.findall(r'Self::\w+\s*=>\s*"([^"]+)"', as_str_body))
             if not valid_config_keys:
-                errors.append(f"{config_rs}: extracted zero config keys from `ConfigKey::as_str`")
+                errors.append(f"{as_str_source}: extracted zero config keys from `ConfigKey::as_str`")
 
     version_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/version.rs"
     expected_version_fields: set[str] = set()
