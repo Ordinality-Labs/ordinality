@@ -1,43 +1,13 @@
 //! Azure DevOps REST-bridge (`az devops invoke`) argument and payload builders.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::CliError;
 use crate::forge::azure::split_azdo_repo;
-use crate::forge::{ForgeTarget, ResolveThreadRequest, ThreadReplyRequest};
-
-static PAYLOAD_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-pub(crate) struct TempPayloadFile {
-    path: PathBuf,
-}
-
-impl TempPayloadFile {
-    pub(crate) fn create(contents: &str) -> Result<Self, CliError> {
-        let seq = PAYLOAD_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        let path = std::env::temp_dir().join(format!("ord-az-payload-{pid}-{seq}.json"));
-        std::fs::write(&path, contents).map_err(|error| {
-            CliError::Forge(format!(
-                "failed to write temporary az payload file: {}",
-                crate::display::escape(error.to_string().as_bytes())
-            ))
-        })?;
-        Ok(Self { path })
-    }
-
-    pub(crate) fn as_str(&self) -> String {
-        self.path.to_string_lossy().into_owned()
-    }
-}
-
-impl Drop for TempPayloadFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
+use crate::forge::{
+    CloseChangeRequest, ForgeTarget, MergeMethod, MergeRequestOptions, ReadyChangeRequest,
+    ReopenChangeRequest, ResolveThreadRequest, ReviewAction, ReviewRequest, ThreadReplyRequest,
+};
 
 const AZ_API_VERSION: &str = "7.1";
 
@@ -338,4 +308,163 @@ pub(crate) fn top_level_thread_payload(body: &str) -> String {
         r#"{{"comments":[{{"content":{},"commentType":1}}],"status":"active"}}"#,
         json_escape_str(body)
     )
+}
+
+pub(crate) fn build_close_args(
+    target: &ForgeTarget,
+    request: &CloseChangeRequest,
+) -> Result<Vec<String>, CliError> {
+    let (org_url, _, _) = split_azdo_repo(target)?;
+    Ok(vec![
+        "repos".to_owned(),
+        "pr".to_owned(),
+        "update".to_owned(),
+        "--id".to_owned(),
+        request.number.to_string(),
+        "--org".to_owned(),
+        org_url,
+        "--status".to_owned(),
+        "abandoned".to_owned(),
+        "--output".to_owned(),
+        "json".to_owned(),
+    ])
+}
+
+pub(crate) fn build_reopen_args(
+    target: &ForgeTarget,
+    request: &ReopenChangeRequest,
+) -> Result<Vec<String>, CliError> {
+    let (org_url, _, _) = split_azdo_repo(target)?;
+    Ok(vec![
+        "repos".to_owned(),
+        "pr".to_owned(),
+        "update".to_owned(),
+        "--id".to_owned(),
+        request.number.to_string(),
+        "--org".to_owned(),
+        org_url,
+        "--status".to_owned(),
+        "active".to_owned(),
+        "--output".to_owned(),
+        "json".to_owned(),
+    ])
+}
+
+pub(crate) fn build_ready_args(
+    target: &ForgeTarget,
+    request: &ReadyChangeRequest,
+) -> Result<Vec<String>, CliError> {
+    let (org_url, _, _) = split_azdo_repo(target)?;
+    Ok(vec![
+        "repos".to_owned(),
+        "pr".to_owned(),
+        "update".to_owned(),
+        "--id".to_owned(),
+        request.number.to_string(),
+        "--org".to_owned(),
+        org_url,
+        "--draft".to_owned(),
+        if request.undo { "true" } else { "false" }.to_owned(),
+        "--output".to_owned(),
+        "json".to_owned(),
+    ])
+}
+
+pub(crate) fn plan_review_args(
+    target: &ForgeTarget,
+    request: &ReviewRequest,
+) -> Result<Vec<String>, CliError> {
+    if let Some(id) = request.reply_to.as_deref() {
+        let reply_req = ThreadReplyRequest {
+            number: request.number,
+            thread_id: id.to_owned(),
+            body: request.body.clone().unwrap_or_default(),
+        };
+        return build_reply_thread_args(target, &reply_req, Some("-"));
+    }
+    if let Some(id) = request.resolve.as_deref() {
+        let resolve_req = ResolveThreadRequest {
+            number: request.number,
+            thread_id: id.to_owned(),
+            resolved: true,
+        };
+        return build_resolve_thread_args(target, &resolve_req, Some("-"));
+    }
+    if let Some(id) = request.unresolve.as_deref() {
+        let unresolve_req = ResolveThreadRequest {
+            number: request.number,
+            thread_id: id.to_owned(),
+            resolved: false,
+        };
+        return build_resolve_thread_args(target, &unresolve_req, Some("-"));
+    }
+    if (request.path.is_some() && request.line.is_some())
+        || (request.action == ReviewAction::Comment
+            && request
+                .body
+                .as_deref()
+                .is_some_and(|b| !b.trim().is_empty()))
+    {
+        return build_create_thread_args(target, request.number, Some("-"));
+    }
+    build_review_args(target, request)
+}
+
+pub(crate) fn build_review_args(
+    target: &ForgeTarget,
+    request: &ReviewRequest,
+) -> Result<Vec<String>, CliError> {
+    let (org_url, _, _) = split_azdo_repo(target)?;
+    let vote = match request.action {
+        ReviewAction::Approve => "approve",
+        ReviewAction::RequestChanges => "reject",
+        ReviewAction::Comment => "wait-for-author",
+    };
+    Ok(vec![
+        "repos".to_owned(),
+        "pr".to_owned(),
+        "set-vote".to_owned(),
+        "--id".to_owned(),
+        request.number.to_string(),
+        "--org".to_owned(),
+        org_url,
+        "--vote".to_owned(),
+        vote.to_owned(),
+        "--output".to_owned(),
+        "json".to_owned(),
+    ])
+}
+
+pub(crate) fn build_merge_args(
+    target: &ForgeTarget,
+    options: &MergeRequestOptions,
+) -> Result<Vec<String>, CliError> {
+    let (org_url, _, _) = split_azdo_repo(target)?;
+    let mut args = vec![
+        "repos".to_owned(),
+        "pr".to_owned(),
+        "update".to_owned(),
+        "--id".to_owned(),
+        options.number.to_string(),
+        "--org".to_owned(),
+        org_url,
+        "--output".to_owned(),
+        "json".to_owned(),
+    ];
+    if options.auto {
+        args.push("--auto-complete".to_owned());
+        args.push("true".to_owned());
+    } else {
+        args.push("--status".to_owned());
+        args.push("completed".to_owned());
+    }
+    if options.method == MergeMethod::Squash {
+        args.push("--squash".to_owned());
+        args.push("true".to_owned());
+    }
+    if options.delete_branch {
+        args.push("--delete-source-branch".to_owned());
+        args.push("true".to_owned());
+    }
+    Ok(args)
 }

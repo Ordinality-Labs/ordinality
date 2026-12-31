@@ -2,8 +2,7 @@
 
 use super::CliDiagnostic;
 
-const FALLBACK_HINT: &str =
-    "check your Git remote, forge CLI authentication (`gh`/`glab`), or pass `--forge`/`--repo` explicitly";
+const FALLBACK_HINT: &str = "check your Git remote, forge token or CLI authentication (`GITHUB_TOKEN`/`GITLAB_TOKEN`/`GITEA_TOKEN`/`FORGEJO_TOKEN`/`AZURE_DEVOPS_EXT_PAT`/`BITBUCKET_TOKEN`/`BITBUCKET_DC_TOKEN`, `gh`/`glab`/`tea`/`az`), or pass `--forge`/`--repo` explicitly";
 
 /// Formats a [`crate::error::CliError::Forge`] message into a [`CliDiagnostic`]
 /// with a recovery hint tailored to the failure class.
@@ -15,13 +14,47 @@ fn classify_forge_hint(msg: &str) -> &'static str {
     let lower = msg.to_ascii_lowercase();
 
     if is_missing_binary(&lower) {
-        return "install the forge CLI (`gh` for GitHub or `glab` for GitLab) and ensure it is on PATH, or set ORD_GH / ORD_GLAB";
+        if lower.contains("glab") {
+            return "set GITLAB_TOKEN (or configure Git credentials) for native HTTPS transport, or install the forge CLI (`glab`) and ensure it is on PATH (or set ORD_GLAB)";
+        }
+        if lower.contains("tea") {
+            return "set GITEA_TOKEN / FORGEJO_TOKEN (or configure Git credentials) for native HTTPS transport, or install the forge CLI (`tea`) and ensure it is on PATH (or set ORD_TEA)";
+        }
+        if lower.starts_with("az ") || lower.contains(" az ") || lower.contains("azure") {
+            return "set AZURE_DEVOPS_EXT_PAT (or configure Git credentials) for native HTTPS transport, or install the forge CLI (`az`) and ensure it is on PATH (or set ORD_AZ)";
+        }
+        return "set a forge token (GITHUB_TOKEN / GITLAB_TOKEN / GITEA_TOKEN / FORGEJO_TOKEN / AZURE_DEVOPS_EXT_PAT / BITBUCKET_TOKEN / BITBUCKET_DC_TOKEN) for native HTTPS transport, or install the forge CLI (`gh`, `glab`, `tea`, or `az`) and ensure it is on PATH (ORD_GH / ORD_GLAB / ORD_TEA / ORD_AZ)";
     }
     if is_auth_failure(&lower) {
-        return "authenticate your forge CLI (`gh auth login` or `glab auth login`) or check your token scopes and retry";
+        if lower.contains("bitbucket data center")
+            || lower.contains("bitbucket-dc")
+            || lower.contains("bitbucket_dc_token")
+        {
+            return "set BITBUCKET_DC_TOKEN (or BITBUCKET_TOKEN / BITBUCKET_USERNAME + BITBUCKET_APP_PASSWORD, or configure Git credentials) and retry";
+        }
+        if lower.contains("bitbucket") || lower.contains("bitbucket_token") {
+            return "set BITBUCKET_TOKEN (or BITBUCKET_USERNAME + BITBUCKET_APP_PASSWORD, or configure Git credentials) and retry";
+        }
+        if lower.contains("azure")
+            || lower.contains("dev.azure.com")
+            || lower.contains("azure_devops_ext_pat")
+        {
+            return "set AZURE_DEVOPS_EXT_PAT (or configure Git credentials), or authenticate via `az login` / `az devops login`, and retry";
+        }
+        if lower.contains("forgejo") || lower.contains("forgejo_token") {
+            return "set FORGEJO_TOKEN (or GITEA_TOKEN, or configure Git credentials), or authenticate via `tea login add`, and retry";
+        }
+        if lower.contains("gitea")
+            || lower.starts_with("tea ")
+            || lower.contains(" tea ")
+            || lower.contains("gitea_token")
+        {
+            return "set GITEA_TOKEN (or configure Git credentials), or authenticate via `tea login add`, and retry";
+        }
+        return "set a forge token (GITHUB_TOKEN / GITLAB_TOKEN / GITEA_TOKEN / FORGEJO_TOKEN / AZURE_DEVOPS_EXT_PAT / BITBUCKET_TOKEN / BITBUCKET_DC_TOKEN) or authenticate your forge CLI (`gh auth login` or `glab auth login`) and check your token scopes before retrying";
     }
     if is_rate_limit(&lower) {
-        return "forge API rate limit reached; wait for the limit window to reset or check quota (`gh api rate_limit`) before retrying";
+        return "forge API rate limit reached; wait for the limit window to reset or check quota before retrying";
     }
     if is_merge_or_protection_failure(&lower) {
         return "resolve merge conflicts (`ord pr sync` / `ord resolve`) or satisfy branch protection and required check/review rules before retrying";
@@ -50,8 +83,12 @@ fn is_auth_failure(lower: &str) -> bool {
         || lower.contains("could not authenticate")
         || lower.contains("please authenticate")
         || lower.contains("bad credentials")
+        || lower.contains("no credentials")
+        || lower.contains("missing credentials")
         || lower.contains("gh auth login")
         || lower.contains("glab auth login")
+        || lower.contains("tea login")
+        || lower.contains("az login")
         || lower.contains("http 401")
         || lower.contains("401 unauthorized")
         || lower.contains("token expired")
