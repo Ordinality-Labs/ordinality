@@ -18,7 +18,10 @@ from pathlib import Path
 from typing import TextIO
 
 try:
-    from scripts.automation.agent_corpus_budget_support import find_duplicate_ignore_patterns
+    from scripts.automation.agent_corpus_budget_support import (
+        REQUIRED_ARCHIVE_MEDIA_BASELINE_IGNORE_ENTRIES,
+        find_duplicate_ignore_patterns,
+    )
     from scripts.automation.agent_navigation_hygiene_support import (
         BINARY_MEDIA_EXTENSIONS,
         DATA_PAYLOAD_EXTENSIONS,
@@ -44,7 +47,10 @@ try:
         total_unignored_repo_bytes,
     )
 except ModuleNotFoundError:
-    from agent_corpus_budget_support import find_duplicate_ignore_patterns
+    from agent_corpus_budget_support import (
+        REQUIRED_ARCHIVE_MEDIA_BASELINE_IGNORE_ENTRIES,
+        find_duplicate_ignore_patterns,
+    )
     from agent_navigation_hygiene_support import (
         BINARY_MEDIA_EXTENSIONS,
         DATA_PAYLOAD_EXTENSIONS,
@@ -75,71 +81,6 @@ IGNORE_PATH = ROOT / ".ignore"
 SPANNERCG_IGNORE_PATH = ROOT / ".spannercgignore"
 SPANNERCG_JSON_PATH = ROOT / "spannercg.json"
 DOCS_DIR = ROOT / "docs"
-
-REQUIRED_ARCHIVE_MEDIA_BASELINE_IGNORE_ENTRIES: tuple[str, ...] = (
-    "scripts/*-baseline.json",
-    "docs/m2/**",
-    "docs/m3/**",
-    "docs/m4/**",
-    "docs/m5/**",
-    "docs/m6/**",
-    "docs/m7/**",
-    "docs/m8/**",
-    "docs/m9/**",
-    "scripts/m7_*",
-    "scripts/m8_*",
-    "scripts/m8_lab/",
-    "scripts/experiment-2/",
-    "crates/pqvcs-server-sim/",
-    "crates/pqvcs-server-sim-helper/",
-    "crates/pqvcs-server-sim-test-support/",
-    "crates/pqvcs-server-qualification/",
-    "crates/pqvcs-bench/",
-    "crates/pqvcs-e5-test-adapter/",
-    "crates/pqvcs-feature-qualification-adapter/",
-    "crates/pqvcs-evidence-gate-adapter/",
-    "crates/pqvcs-nextest-adapter-common/",
-    "crates/pqvcs-m8-production-adapter/",
-    "crates/pqvcs-m8-production-service/",
-    "crates/pqvcs-test-git-shim/",
-    "crates/pqvcs-server-governance/",
-    "crates/pqvcs-server-admission/",
-    "crates/pqvcs-server-hosted-lifecycle/",
-    "crates/pqvcs-server-ops-workflows/",
-    "crates/pqvcs-build-firewall/",
-    "crates/pqvcs-server-proofs-aux/",
-    "crates/pqvcs-server-hosted-types/",
-    "crates/pqvcs-server-concealment/",
-    "crates/pqvcs-primitive-boundary/",
-    "crates/pqvcs-sign-assets/",
-    "crates/pqvcs-cli-assets/",
-    "crates/pqvcs-server-ops/",
-    "crates/pqvcs-server-proofs/",
-    "crates/pqvcs-server-hosted/",
-    "crates/*/tests/**",
-    "tests/",
-    "*_tests/",
-    "editors/vscode/test/**",
-    "crates/*-test-support/**",
-    "*-test-support/",
-    "**/tests.rs",
-    "**/*_test*.rs",
-    "**/test_*.py",
-    "**/*_test.py",
-    "**/*_test_support.py",
-    "**/*.test.ts",
-    "**/*.spec.ts",
-    "site/**/*.jpg",
-    "site/**/*.jpeg",
-    "site/**/*.png",
-    "site/**/*.gif",
-    "site/**/*.webp",
-    "site/**/*.ico",
-    "site/**/*.pdf",
-    "site/**/*.woff",
-    "site/**/*.woff2",
-    "site/ordinality-icon.svg",
-)
 
 ACTIVE_MILESTONE_SEARCHABLE_PATHS: tuple[str, ...] = ()
 
@@ -246,6 +187,22 @@ class AgentIgnoreHygieneMixin:
             "scripts/naming-guard-baseline.json",
             "scripts/visibility-ratchet-baseline.json",
             "scripts/wildcard-ratchet-baseline.json",
+            "NOTICE",
+            "site/site_audit.py",
+            "site/site_audit_worker.py",
+            "crates/pqvcs-cli-inspect/src/commands/log_export_html/assets.rs",
+            "crates/pqvcs-cli-rehearse/src/rehearse/html_export/script_core.rs",
+            "crates/pqvcs-cli-rehearse/src/rehearse/html_export/script_views.rs",
+            "crates/pqvcs-cli-rehearse/src/rehearse/html_export/styles.rs",
+            "scripts/check_file_size_ratchet.py",
+            "scripts/check-file-size-ratchet.py",
+            "scripts/doc_honesty_scanner.py",
+            "scripts/cli_docs_drift.py",
+            "scripts/cli_contract_audit.py",
+            "scripts/naming_guard.py",
+            "scripts/privacy_guard.py",
+            "scripts/guard_git.py",
+            "scripts/validate_artifact_schemas.py",
         )
         expected_searchable = (
             ACTIVE_MILESTONE_SEARCHABLE_PATHS
@@ -324,6 +281,18 @@ class AgentIgnoreHygieneMixin:
             "crates/pqvcs-kernel-test-support/Cargo.toml",
             "scripts/automation/agent_ignore_hygiene_test.py",
             "scripts/automation/test_agent_navigation_hygiene.py",
+            "NOTICE",
+            "site/site_audit.py",
+            "site/site_audit_worker.py",
+            "crates/pqvcs-cli-inspect/src/commands/log_export_html/assets.rs",
+            "crates/pqvcs-cli-rehearse/src/rehearse/html_export/script_core.rs",
+            "crates/pqvcs-cli-rehearse/src/rehearse/html_export/script_views.rs",
+            "crates/pqvcs-cli-rehearse/src/rehearse/html_export/styles.rs",
+            "scripts/check_file_size_ratchet.py",
+            "scripts/doc_honesty_scanner.py",
+            "scripts/cli_docs_drift.py",
+            "scripts/naming_guard.py",
+            "scripts/privacy_guard.py",
         ):
             with self.subTest(excluded=excluded):
                 self.assertNotIn(excluded, root_files)

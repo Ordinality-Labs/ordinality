@@ -42,6 +42,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".factory/settings.json": ("test_agent_navigation_hygiene",),
     ".cursor/hooks.json": ("test_agent_navigation_hygiene",),
     ".ignore": ("test_agent_navigation_hygiene",),
+    "crates/.ignore": ("test_agent_navigation_hygiene",),
     "docs/.ignore": ("test_agent_navigation_hygiene",),
     "scripts/.ignore": ("test_agent_navigation_hygiene",),
     ".github/badges/.ignore": ("test_agent_navigation_hygiene",),
