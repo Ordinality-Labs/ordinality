@@ -37,7 +37,19 @@ fn resolve_interactive_editor_enforces_non_interactive_even_with_explicit_editor
         hint,
     )
     .unwrap();
-    assert_eq!(spec.program, OsString::from("ed"));
+    assert_eq!(spec.command().program, OsString::from("ed"));
+
+    // --json refuses even on a TTY with $EDITOR set.
+    let err = resolve_interactive_editor_for_repo(
+        &repo,
+        &ctx.clone().with_json(true),
+        true,
+        "ord rebase -i/--interactive",
+        hint,
+    )
+    .unwrap_err();
+    assert_eq!(err.stable_kind(), "interactive_required");
+    assert_eq!(err.diagnostic().hint.as_deref(), Some(hint));
 
     // Explicit --non-interactive refuses even on a TTY with $EDITOR set.
     let err = resolve_interactive_editor_for_repo(

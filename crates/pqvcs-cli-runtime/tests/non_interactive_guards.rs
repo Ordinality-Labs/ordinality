@@ -135,13 +135,19 @@ fn require_interactive_and_editor_block_non_interactive_even_with_explicit_edito
     ));
 
     // Interactive editor gate allows TTY or explicit editor in interactive mode,
-    // but blocks when any non-interactive guard is active even if both are true.
+    // but blocks when --json or any non-interactive guard is active even if both are true.
     assert!(base
         .require_interactive_editor(true, false, "ord rebase -i")
         .is_ok());
     assert!(base
         .require_interactive_editor(false, true, "ord rebase -i")
         .is_ok());
+    assert!(matches!(
+        base.clone()
+            .with_json(true)
+            .require_interactive_editor(true, true, "ord rebase -i"),
+        Err(CliError::Editor(_))
+    ));
     assert!(matches!(
         base.require_interactive_editor(false, false, "ord rebase -i"),
         Err(CliError::Editor(_))
@@ -176,9 +182,11 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Source-level regression guardrail: command and Git crates outside
-/// `pqvcs-cli-runtime` must not call raw `.is_terminal()` or import
-/// `std::io::IsTerminal` in production code.
+/// Source-level regression guardrail: every `crates/pqvcs-cli*/src` crate
+/// outside `pqvcs-cli-runtime` must not call raw `.is_terminal()` or import
+/// `std::io::IsTerminal` in production code, and no production file outside
+/// `crates/pqvcs-cli-engine/src/commands/editor.rs` may call
+/// `resolve_editor_for_repo(`.
 #[test]
 fn no_raw_is_terminal_in_command_or_git_crates() {
     let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -186,16 +194,48 @@ fn no_raw_is_terminal_in_command_or_git_crates() {
         .and_then(Path::parent)
         .expect("workspace root");
 
-    let guarded_dirs = [
-        "crates/pqvcs-cli-inspect/src",
-        "crates/pqvcs-cli-mutate/src",
-        "crates/pqvcs-cli-proof/src",
-        "crates/pqvcs-cli-git/src",
-    ];
+    let crates_dir = workspace_root.join("crates");
+    let mut guarded_crates = Vec::new();
+    for entry in fs::read_dir(&crates_dir).expect("read crates/") {
+        let path = entry.unwrap().path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("pqvcs-cli") || name == "pqvcs-cli-runtime" {
+            continue;
+        }
+        let src_dir = path.join("src");
+        if src_dir.is_dir() {
+            guarded_crates.push((name.to_owned(), src_dir));
+        }
+    }
+    guarded_crates.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let mut violations = Vec::new();
-    for rel in guarded_dirs {
-        let dir = workspace_root.join(rel);
+    let scanned_names: Vec<&str> = guarded_crates.iter().map(|(n, _)| n.as_str()).collect();
+    for expected in [
+        "pqvcs-cli",
+        "pqvcs-cli-agent",
+        "pqvcs-cli-engine",
+        "pqvcs-cli-git",
+        "pqvcs-cli-hosted",
+        "pqvcs-cli-inspect",
+        "pqvcs-cli-mutate",
+        "pqvcs-cli-proof",
+        "pqvcs-cli-rehearse",
+    ] {
+        assert!(
+            scanned_names.contains(&expected),
+            "expected dynamic scan to cover {expected}, found: {scanned_names:?}"
+        );
+    }
+
+    let editor_impl_rel = Path::new("crates/pqvcs-cli-engine/src/commands/editor.rs");
+    let mut terminal_violations = Vec::new();
+    let mut editor_violations = Vec::new();
+    for (_, dir) in guarded_crates {
         let mut files = Vec::new();
         collect_rs_files(&dir, &mut files);
         files.sort();
@@ -208,6 +248,7 @@ fn no_raw_is_terminal_in_command_or_git_crates() {
             {
                 continue;
             }
+            let rel_path = file.strip_prefix(workspace_root).unwrap_or(&file);
             let content = fs::read_to_string(&file).unwrap();
             let mut in_cfg_test = false;
             for (idx, line) in content.lines().enumerate() {
@@ -223,16 +264,33 @@ fn no_raw_is_terminal_in_command_or_git_crates() {
                 }
                 let code = trimmed.split("//").next().unwrap_or("");
                 if code.contains(".is_terminal(") || code.contains("IsTerminal") {
-                    let rel_path = file.strip_prefix(workspace_root).unwrap_or(&file);
-                    violations.push(format!("{}:{}: {}", rel_path.display(), idx + 1, trimmed));
+                    terminal_violations.push(format!(
+                        "{}:{}: {}",
+                        rel_path.display(),
+                        idx + 1,
+                        trimmed
+                    ));
+                }
+                if rel_path != editor_impl_rel && code.contains("resolve_editor_for_repo(") {
+                    editor_violations.push(format!(
+                        "{}:{}: {}",
+                        rel_path.display(),
+                        idx + 1,
+                        trimmed
+                    ));
                 }
             }
         }
     }
 
     assert!(
-        violations.is_empty(),
-        "Found raw is_terminal()/IsTerminal outside pqvcs-cli-runtime (use RunContext helpers instead):\n{}",
-        violations.join("\n")
+        terminal_violations.is_empty(),
+        "Found raw is_terminal()/IsTerminal outside pqvcs-cli-runtime (use RunContext/term helpers instead):\n{}",
+        terminal_violations.join("\n")
+    );
+    assert!(
+        editor_violations.is_empty(),
+        "Found unguarded resolve_editor_for_repo() outside editor.rs (use resolve_interactive_editor_for_repo instead):\n{}",
+        editor_violations.join("\n")
     );
 }

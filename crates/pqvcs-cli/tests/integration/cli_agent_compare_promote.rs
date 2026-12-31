@@ -576,3 +576,134 @@ fn promote_refuses_active_dead_inside_agent_run_and_bisect() {
         "expected bisect refusal: {bisect_stderr}"
     );
 }
+
+#[test]
+fn promote_save_without_message_fails_fast_before_restore_under_non_interactive_and_json() {
+    let ord = OrdHarness::shared("agent-promote-save-non-interactive");
+    init_repo(&ord);
+
+    fs::write(ord.work().join("file.txt"), b"v0\n").unwrap();
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "v0"]).status.code(),
+        Some(0)
+    );
+
+    // Record a finished agent run that edits file.txt to "v1\n", then restore
+    // the working copy back to "v0\n" so promoting would mutate file.txt.
+    let (finished_run, _k0, lock0, signer0) =
+        start_active_agent_run_in(&ord, &ord.work(), [0xE2; 16], b"local:done");
+    fs::write(ord.work().join("file.txt"), b"v1\n").unwrap();
+    finish_agent_run_in(&ord.work(), signer0, lock0);
+    assert_eq!(
+        ord.run_in_process(["restore", "file.txt"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(fs::read(ord.work().join("file.txt")).unwrap(), b"v0\n");
+
+    let ops_before = {
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+        idx.ops().len()
+    };
+
+    // Configure an explicit sentinel editor so we prove non-interactive and
+    // --json refuse even when $EDITOR is set, and never spawn the editor.
+    let marker = ord.work().parent().unwrap().join("promote-editor-invoked");
+    let _ = fs::remove_file(&marker);
+    #[cfg(unix)]
+    let sentinel_editor = {
+        use std::os::unix::fs::PermissionsExt;
+        let script = ord.work().parent().unwrap().join("promote-sentinel.sh");
+        fs::write(
+            &script,
+            format!("#!/bin/sh\ntouch '{}'\nexit 99\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        script.into_os_string()
+    };
+    #[cfg(not(unix))]
+    let sentinel_editor = std::ffi::OsString::from("ord-sentinel-editor-must-not-run");
+
+    // 1. `--non-interactive` with `--save` and no `-m`.
+    let out = ord.run_in_process_with_env(
+        &ord.work(),
+        [
+            "--non-interactive",
+            "agent",
+            "promote",
+            &finished_run[..8],
+            "--save",
+        ],
+        &[
+            ("VISUAL", None),
+            ("EDITOR", Some(sentinel_editor.as_os_str())),
+            ("ORD_NON_INTERACTIVE", None),
+        ],
+    );
+    assert_ne!(out.status.code(), Some(0));
+    let stderr_text = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr_text.contains("-m <MESSAGE>"),
+        "expected -m guidance, got: {stderr_text}"
+    );
+    assert!(
+        !marker.exists(),
+        "promote --save --non-interactive spawned $EDITOR"
+    );
+
+    // 2. `ORD_NON_INTERACTIVE=1` with `--save` and no `-m`.
+    let out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["agent", "promote", &finished_run[..8], "--save"],
+        &[
+            ("VISUAL", None),
+            ("EDITOR", Some(sentinel_editor.as_os_str())),
+            ("ORD_NON_INTERACTIVE", Some(OsStr::new("1"))),
+        ],
+    );
+    assert_ne!(out.status.code(), Some(0));
+    let stderr_text = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr_text.contains("-m <MESSAGE>"),
+        "expected -m guidance, got: {stderr_text}"
+    );
+    assert!(
+        !marker.exists(),
+        "promote --save ORD_NON_INTERACTIVE=1 spawned $EDITOR"
+    );
+
+    // 3. `--json` with `--save` and no `-m`.
+    let out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["agent", "promote", &finished_run[..8], "--save", "--json"],
+        &[
+            ("VISUAL", None),
+            ("EDITOR", Some(sentinel_editor.as_os_str())),
+            ("ORD_NON_INTERACTIVE", None),
+        ],
+    );
+    assert_ne!(out.status.code(), Some(0));
+    let json_text = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.stdout.is_empty()
+            && json_text.contains("\"ok\":false")
+            && json_text.contains("interactive_required")
+            && json_text.contains("-m <MESSAGE>"),
+        "expected structured interactive_required JSON error on stderr, got stdout={} stderr={json_text}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(!marker.exists(), "promote --save --json spawned $EDITOR");
+
+    // Working copy and oplog must remain completely untouched (no OP_RESTORE).
+    assert_eq!(fs::read(ord.work().join("file.txt")).unwrap(), b"v0\n");
+    let ops_after = {
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+        idx.ops().len()
+    };
+    assert_eq!(
+        ops_after, ops_before,
+        "promote --save must not commit OP_RESTORE before editor guard"
+    );
+}

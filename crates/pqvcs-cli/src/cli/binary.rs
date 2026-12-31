@@ -47,8 +47,8 @@ pub fn run_binary() -> ExitCode {
         }
         if let Some(top_help) = help::resolve_top_level_help(
             &raw_args,
-            || std::io::IsTerminal::is_terminal(&std::io::stdout()),
-            || std::io::IsTerminal::is_terminal(&std::io::stderr()),
+            crate::term::stdout_is_terminal,
+            crate::term::stderr_is_terminal,
         ) {
             return top_help.write_and_exit_code();
         }

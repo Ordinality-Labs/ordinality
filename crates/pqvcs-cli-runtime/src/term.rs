@@ -23,6 +23,16 @@ pub use pager::PagedWriter;
 use pager::{resolve_pager_command, resolve_windows_default_pager, try_run_pager};
 pub use style::Style;
 
+/// Returns whether standard output is attached to an interactive terminal.
+pub fn stdout_is_terminal() -> bool {
+    io::stdout().is_terminal()
+}
+
+/// Returns whether standard error is attached to an interactive terminal.
+pub fn stderr_is_terminal() -> bool {
+    io::stderr().is_terminal()
+}
+
 /// Minimum prefix length highlighted for unique IDs, matching `ord`'s prefix
 /// acceptance rules (Requirements 11.6, 12.3).
 pub const MIN_UNIQUE_PREFIX: usize = 4;
@@ -247,9 +257,9 @@ impl Presentation {
             is_json,
             verbosity,
             prefs,
-            || io::stdout().is_terminal(),
+            stdout_is_terminal,
             crate::console::enable_stdout_vt,
-            || io::stderr().is_terminal(),
+            stderr_is_terminal,
             crate::console::enable_stderr_vt,
         )
     }

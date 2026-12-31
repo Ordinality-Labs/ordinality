@@ -152,15 +152,21 @@ impl RunContext {
     }
 
     /// Requires interactive mode for an editor-driven workflow (such as
-    /// `ord rebase -i`), blocking launches whenever `--non-interactive`,
-    /// `ORD_NON_INTERACTIVE`, or an active agent run is set even if an
-    /// explicit editor (`$VISUAL`, `$EDITOR`, or `core.editor`) is configured.
+    /// `ord rebase -i`), blocking launches whenever `--json`,
+    /// `--non-interactive`, `ORD_NON_INTERACTIVE`, or an active agent run is
+    /// set even if an explicit editor (`$VISUAL`, `$EDITOR`, or `core.editor`)
+    /// is configured.
     pub fn require_interactive_editor(
         &self,
         is_terminal: bool,
         has_explicit_editor: bool,
         action: &str,
     ) -> Result<(), CliError> {
+        if self.is_json() {
+            return Err(CliError::Editor(format!(
+                "{action} cannot launch an editor with --json"
+            )));
+        }
         if !self.is_interactive(true) {
             return Err(CliError::Editor(format!(
                 "{action} cannot launch an editor in non-interactive mode"

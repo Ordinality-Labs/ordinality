@@ -2,7 +2,7 @@
 //! `ord undo --run` (and selective `ord undo --run <prefix> <paths...>`).
 
 use std::fmt::Write as _;
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 use pqvcs_kernel::chunk::read_file;
@@ -239,7 +239,7 @@ pub fn confirm(
     diff_cache: &mut PlanDiffCache<'_>,
     style: Style,
 ) -> Result<bool, CliError> {
-    let is_terminal = io::stdin().is_terminal() && ctx.stdout_is_terminal();
+    let is_terminal = ctx.stdin_is_interactive() && ctx.stdout_is_terminal();
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let mut output = ctx.stdout_writer();

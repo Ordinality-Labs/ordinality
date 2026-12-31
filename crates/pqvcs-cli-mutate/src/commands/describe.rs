@@ -116,7 +116,16 @@ fn describe_with_terminal_and_input(
                 let target_id = resolve_single(&repo, &overlay, &idx, &view, rev_expr)?;
                 let target_change = load_change(&overlay, &target_id)?;
                 let template = describe_editor_template(&target_id, &target_change);
-                (editor::resolve_editor_for_repo(&repo)?, template)
+                (
+                    editor::resolve_interactive_editor_for_repo(
+                        &repo,
+                        ctx,
+                        is_terminal,
+                        "ord describe",
+                        "pass '-m <MESSAGE>' or '-F <PATH>' to provide a description without launching an editor",
+                    )?,
+                    template,
+                )
             };
             // `repo` and its read lock are dropped before spawning the editor.
             editor::prompt_message_with(&editor_spec, &template)?

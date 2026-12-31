@@ -18,7 +18,9 @@ use std::path::PathBuf;
 use clap::Args;
 use pqvcs_cli_core::workspace_registry;
 use pqvcs_cli_engine::commands::bisect::refuse_bisect_in_progress;
-use pqvcs_cli_engine::commands::editor::{prompt_message_with, resolve_editor_for_repo};
+use pqvcs_cli_engine::commands::editor::{
+    prompt_message_with, resolve_interactive_editor_for_repo,
+};
 use pqvcs_cli_engine::commands::workspace::{
     refuse_protected_workspace_removal, remove_workspace, RemoveWorkspaceOptions, RemovedWorkspace,
 };
@@ -100,15 +102,26 @@ pub(super) fn agent_promote(args: &AgentPromoteArgs, ctx: &RunContext) -> Result
         ));
     }
     let wants_save = args.save || args.message.is_some();
-    if wants_save && args.message.is_none() && ctx.is_json() && !args.dry_run {
-        return Err(CliError::BadAgentArgs(
-            "ord agent promote --save with --json requires -m/--message",
-        ));
-    }
 
     if args.dry_run {
         return agent_promote_dry_run(args, ctx, wants_save);
     }
+
+    // Validate interactive editor eligibility before acquiring the write lock or
+    // committing `OP_RESTORE`, so headless/`--json`/`--non-interactive` runs fail
+    // fast without mutating the working copy or oplog.
+    let save_editor = if wants_save && args.message.is_none() {
+        let repo = ctx.open_repo(LockMode::Read)?;
+        Some(resolve_interactive_editor_for_repo(
+            &repo,
+            ctx,
+            ctx.stdin_is_interactive(),
+            "ord agent promote --save",
+            "pass '-m <MESSAGE>' to provide the save message without launching an editor",
+        )?)
+    } else {
+        None
+    };
 
     let repo = ctx.open_repo(LockMode::Write)?;
     refuse_bisect_in_progress(&repo)?;
@@ -204,16 +217,20 @@ pub(super) fn agent_promote(args: &AgentPromoteArgs, ctx: &RunContext) -> Result
         let (repo, idx, description) = if let Some(msg) = args.message.as_deref() {
             (repo, idx, msg.to_owned())
         } else {
-            let editor_spec =
-                resolve_editor_for_repo(&repo).map_err(|source| CliError::RecordedThenFailed {
+            let editor_spec = save_editor
+                .as_ref()
+                .ok_or_else(|| CliError::RecordedThenFailed {
                     op: id_prefix(&restore_op),
-                    source: Box::new(source),
+                    source: Box::new(CliError::Editor(
+                        "ord agent promote --save requires a resolved interactive editor"
+                            .to_owned(),
+                    )),
                 })?;
             let template = promote_save_editor_template(&resolved.run_hex);
             bridge_opt = None;
             drop(idx);
             drop(repo);
-            let prompted = prompt_message_with(&editor_spec, &template).map_err(|source| {
+            let prompted = prompt_message_with(editor_spec, &template).map_err(|source| {
                 CliError::RecordedThenFailed {
                     op: id_prefix(&restore_op),
                     source: Box::new(source),
