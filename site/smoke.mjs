@@ -48,6 +48,7 @@ const origin = 'https://ordinality.dev';
 const IMMUTABLE_CC = 'public, max-age=31536000, immutable';
 const STRONG_ETAG_RE = /^"[0-9a-f]{16}"$/;
 const FINGERPRINTED_ASSET_RE = /\.[0-9a-f]{16}\.(?:css|js|svg|jpg)$/;
+const ISO_LASTMOD_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/;
 
 function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -94,10 +95,14 @@ const removedWorkbenchAliases = [
   '/workbench/chunks/repo-fixtures-core-sdk.js',
 ];
 
-assert.equal(Object.keys(routes).length, 38, 'Worker routes manifest must contain 38 routes (11 non-static + 27 fingerprinted static).');
+assert.equal(Object.keys(routes).length, 40, 'Worker routes manifest must contain 40 routes (13 non-static + 27 fingerprinted static).');
 assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
 assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
 assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
+assert.ok(Object.hasOwn(routes, '/robots.txt'), 'Worker routes manifest must include /robots.txt.');
+assert.ok(Object.hasOwn(routes, '/sitemap.xml'), 'Worker routes manifest must include /sitemap.xml.');
+assert.ok(Object.hasOwn(routes, '/llms.txt'), 'Worker routes manifest must include /llms.txt.');
+assert.ok(Object.hasOwn(routes, '/llms-full.txt'), 'Worker routes manifest must include /llms-full.txt.');
 
 assert.equal(
   Object.keys(assetRedirects).length,
@@ -177,7 +182,7 @@ const fingerprintedRoutes = allRoutes
   .filter(([path]) => FINGERPRINTED_ASSET_RE.test(path))
   .sort(([a], [b]) => (a === socialFingerprintedPath ? -1 : b === socialFingerprintedPath ? 1 : 0));
 const expectedRoutes = [...fingerprintedRoutes, ...nonStaticRoutes];
-assert.equal(nonStaticRoutes.length, 10, 'Worker routes manifest must include 10 non-404 non-static routes.');
+assert.equal(nonStaticRoutes.length, 12, 'Worker routes manifest must include 12 non-404 non-static routes.');
 assert.equal(fingerprintedRoutes.length, 27, 'Worker routes manifest must include 27 fingerprinted static routes.');
 for (const [path] of nonStaticRoutes) {
   assert.ok(
@@ -215,8 +220,8 @@ function assertSecurityHeaders(res, label, { expectHsts = true } = {}) {
   );
   assert.equal(
     res.headers.get('Referrer-Policy'),
-    'no-referrer',
-    `${label}: expected Referrer-Policy: no-referrer`
+    'strict-origin-when-cross-origin',
+    `${label}: expected Referrer-Policy: strict-origin-when-cross-origin`
   );
   assert.equal(
     res.headers.get('Strict-Transport-Security'),
@@ -433,6 +438,23 @@ for (const [path, expectedType] of expectedRoutes) {
       );
     }
     assert.ok(!xml.includes('404'), 'GET /sitemap.xml: must not include 404 route');
+    const urls = [...xml.matchAll(/<url>([\s\S]*?)<\/url>/g)];
+    assert.ok(urls.length >= 6, `GET /sitemap.xml: expected at least 6 <url> entries, got ${urls.length}`);
+    for (const [, entry] of urls) {
+      const lastmodMatch = entry.match(/<lastmod>([^<]+)<\/lastmod>/);
+      assert.ok(lastmodMatch, `GET /sitemap.xml: missing <lastmod> in ${entry}`);
+      assert.match(
+        lastmodMatch[1],
+        ISO_LASTMOD_RE,
+        `GET /sitemap.xml: invalid <lastmod> value ${lastmodMatch[1]}`
+      );
+    }
+  } else if (path === '/llms.txt' || path === '/llms-full.txt') {
+    const text = new TextDecoder().decode(bytes);
+    assert.match(text, /^# Ordinality\b/, `GET ${path}: missing # Ordinality heading`);
+    assert.ok(!text.includes('/404.html'), `GET ${path}: must not include /404.html`);
+    assert.ok(!/\{\{\w+\}\}/.test(text), `GET ${path}: unresolved template placeholder found`);
+    assert.ok(text.includes(`${origin}/try/`), `GET ${path}: missing /try/ link`);
   }
 
   const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }), assetsEnv);
