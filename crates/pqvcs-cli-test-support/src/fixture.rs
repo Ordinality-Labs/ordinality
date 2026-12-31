@@ -730,7 +730,6 @@ fn crc32c(bytes: &[u8]) -> u32 {
     !crc
 }
 
-#[path = "fixture_copy.rs"]
 mod copy;
 
 pub(crate) use self::copy::copy_dir_linking_objects_writable;
