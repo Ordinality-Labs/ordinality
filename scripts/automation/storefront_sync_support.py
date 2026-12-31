@@ -9,7 +9,7 @@ import sys
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -68,8 +68,8 @@ def _parse_iso_utc(raw: Any) -> datetime | None:
     except ValueError:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def _normalize_pr_title(title: str) -> str:
@@ -91,7 +91,7 @@ def classify_bot_pull_requests(
     now: datetime | None = None,
 ) -> BotPrTriageResult:
     """Classify open bot pull requests into close candidates (stale/superseded) vs keep-open."""
-    reference_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    reference_now = (now or datetime.now(UTC)).astimezone(UTC)
     target_author = bot_author.strip().lower()
 
     bot_prs: list[dict[str, Any]] = []
@@ -133,7 +133,7 @@ def classify_bot_pull_requests(
         bot_prs.append(pr)
 
     def sort_key(pr: dict[str, Any]) -> tuple[datetime, int]:
-        dt = _parse_iso_utc(pr.get("updated_at")) or datetime.min.replace(tzinfo=timezone.utc)
+        dt = _parse_iso_utc(pr.get("updated_at")) or datetime.min.replace(tzinfo=UTC)
         return (dt, int(pr.get("number") or 0))
 
     title_groups: dict[str, list[dict[str, Any]]] = {}
