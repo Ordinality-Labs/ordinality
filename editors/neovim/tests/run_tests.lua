@@ -18,6 +18,53 @@ local function assert_ok(cond, label)
   end
 end
 
+local function trigger_buf_keymap(bufnr, lhs)
+  local maps = vim.api.nvim_buf_get_keymap(bufnr, "n")
+  for _, m in ipairs(maps) do
+    if m.lhs == lhs and type(m.callback) == "function" then
+      m.callback()
+      return
+    end
+  end
+  fail("buffer keymap not found: " .. tostring(lhs))
+end
+
+local function find_line_matching(bufnr, pattern)
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  for idx, line in ipairs(lines) do
+    if line:find(pattern, 1, true) then
+      return idx, line
+    end
+  end
+  return nil, nil
+end
+
+local function assert_has_ordinality_extmarks(bufnr, ns, label)
+  local marks = vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, { details = true })
+  assert_ok(#marks > 0, (label or "window") .. ": expected non-empty highlight extmarks")
+  local found_ord_hl = false
+  for _, m in ipairs(marks) do
+    local hl = m[4] and m[4].hl_group
+    if type(hl) == "string" and hl:sub(1, 10) == "Ordinality" then
+      found_ord_hl = true
+      break
+    end
+  end
+  assert_ok(found_ord_hl, (label or "window") .. ": expected Ordinality* highlight group on extmarks")
+end
+
+local function with_input_stub(value, fn)
+  local orig_input = vim.ui.input
+  vim.ui.input = function(_, on_confirm)
+    on_confirm(value)
+  end
+  local ok, err = pcall(fn)
+  vim.ui.input = orig_input
+  if not ok then
+    error(err)
+  end
+end
+
 -- Locate repository root and plugin directory relative to this script.
 local script_path = debug.getinfo(1, "S").source:sub(2)
 local tests_dir = vim.fs.dirname(vim.fs.normalize(script_path))
@@ -62,7 +109,18 @@ local function run_suite()
 
   -- Verify user commands are registered.
   local commands = vim.api.nvim_get_commands({})
-  for _, name in ipairs({ "OrdStatus", "OrdBlame", "OrdHistory", "OrdLog", "OrdSave", "OrdDescribe", "OrdSwitch", "OrdUndo" }) do
+  for _, name in ipairs({
+    "OrdStatus",
+    "OrdBlame",
+    "OrdBlameHover",
+    "OrdOps",
+    "OrdHistory",
+    "OrdLog",
+    "OrdSave",
+    "OrdDescribe",
+    "OrdSwitch",
+    "OrdUndo",
+  }) do
     assert_ok(commands[name] ~= nil, "expected user command :" .. name)
   end
 
@@ -128,10 +186,455 @@ local function run_suite()
   assert_ok(log_text:find("Ordinality Revision Log", 1, true) ~= nil, "log header rendered")
   vim.api.nvim_win_close(log_win, true)
 
-  -- 6. Undo last operation.
+  -- 6. Undo last operation (backwards-compatible non-interactive Lua API).
   local undo_data, undo_err = ord.undo({}, { repo_root = test_repo, env = test_env })
   assert_eq(undo_err, nil, "undo error")
   assert_ok(undo_data ~= nil, "undo returned data")
+
+  -- 7. CLI wrappers: version, op_log, branch_list, and call_json_async.
+  local ver_data, ver_err = ord.cli.version({ env = test_env })
+  assert_eq(ver_err, nil, "cli.version error")
+  assert_ok(ver_data ~= nil and ver_data.version ~= nil, "cli.version returned version")
+
+  local ops_data, ops_err = ord.cli.op_log({ limit = 20 }, { repo_root = test_repo, env = test_env })
+  assert_eq(ops_err, nil, "cli.op_log error")
+  assert_ok(ops_data and type(ops_data.operations) == "table" and #ops_data.operations >= 2, "cli.op_log returned operations")
+
+  local br_data, br_err = ord.cli.branch_list({ repo_root = test_repo, env = test_env })
+  assert_eq(br_err, nil, "cli.branch_list error")
+  assert_ok(br_data and type(br_data.branches) == "table", "cli.branch_list returned branches")
+
+  local async_done = false
+  local async_data, async_err = nil, nil
+  ord.cli.call_json_async({ "status", "--no-snapshot" }, { repo_root = test_repo, env = test_env }, function(d, e)
+    async_data = d
+    async_err = e
+    async_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return async_done end, 10), "call_json_async completed")
+  assert_eq(async_err, nil, "call_json_async error")
+  assert_ok(async_data ~= nil and async_data.working_copy ~= nil, "call_json_async returned working_copy")
+
+  -- 8. Relative timestamps, current_line blame mode, hover card, async BufWritePost refresh & stale drop.
+  assert_eq(ord.blame.format_relative_time(1000, 1010), "just now", "relative time just now")
+  assert_eq(ord.blame.format_relative_time(1000, 1000 + 3 * 86400), "3d ago", "relative time 3d ago")
+
+  -- Create a saved file for blame tests.
+  local blame_file = test_repo .. "/blame_test.txt"
+  vim.fn.writefile({ "alpha", "beta", "gamma" }, blame_file)
+  local _, save_blame_err = ord.save("add blame_test", { repo_root = test_repo, env = test_env })
+  assert_eq(save_blame_err, nil, "save blame_test error")
+
+  vim.cmd("edit " .. vim.fn.fnameescape(blame_file))
+  local bbuf = vim.api.nvim_get_current_buf()
+
+  -- Test relative_time = true in all mode.
+  ord.config.values.blame.mode = "all"
+  ord.config.values.blame.relative_time = true
+  local b_ok, b_err = ord.toggle_blame(bbuf, { repo_root = test_repo, env = test_env })
+  assert_eq(b_err, nil, "blame toggle error")
+  assert_eq(b_ok, true, "blame enabled")
+  local rel_marks = vim.api.nvim_buf_get_extmarks(bbuf, ord.blame.namespace, 0, -1, { details = true })
+  assert_ok(#rel_marks == 3, "expected 3 blame extmarks in all mode, got " .. tostring(#rel_marks))
+  local first_virt = rel_marks[1][4].virt_text[1][1]
+  assert_ok(first_virt:find("ago", 1, true) ~= nil or first_virt:find("just now", 1, true) ~= nil, "relative time rendered: " .. first_virt)
+
+  -- Test current_line mode and CursorMoved update.
+  ord.toggle_blame(bbuf, { repo_root = test_repo, env = test_env }) -- off
+  ord.config.values.blame.mode = "current_line"
+  local cl_ok, cl_err = ord.toggle_blame(bbuf, { repo_root = test_repo, env = test_env })
+  assert_eq(cl_err, nil, "current_line blame error")
+  assert_eq(cl_ok, true, "current_line blame enabled")
+  vim.api.nvim_win_set_cursor(0, { 2, 0 })
+  vim.api.nvim_exec_autocmds("CursorMoved", { buffer = bbuf })
+  local cl_marks = vim.api.nvim_buf_get_extmarks(bbuf, ord.blame.namespace, 0, -1, { details = true })
+  assert_eq(#cl_marks, 1, "current_line mode renders exactly 1 extmark")
+  assert_eq(cl_marks[1][2], 1, "current_line extmark is on line 2 (0-indexed 1)")
+
+  -- Test :OrdBlameHover floating card.
+  local hbuf, hwin, herr = ord.blame_hover(bbuf, { repo_root = test_repo, env = test_env, line = 2 })
+  assert_eq(herr, nil, "blame_hover error")
+  assert_ok(hbuf and hwin, "blame_hover opened floating window")
+  local htext = table.concat(vim.api.nvim_buf_get_lines(hbuf, 0, -1, false), "\n")
+  assert_ok(htext:find("Revision:", 1, true) ~= nil, "blame_hover shows Revision")
+  assert_ok(htext:find("Signer:", 1, true) ~= nil, "blame_hover shows Signer")
+  assert_ok(htext:find("add blame_test", 1, true) ~= nil, "blame_hover shows description")
+  vim.api.nvim_win_close(hwin, true)
+
+  -- Test async refresh via BufWritePost and stale generation drop on rapid saves.
+  ord.config.values.blame.mode = "all"
+  local stale_result = nil
+  local fresh_done = false
+  local fresh_ok = false
+  local gen1 = ord.blame.refresh_async(bbuf, { repo_root = test_repo, env = test_env }, function(_, err)
+    stale_result = err
+  end)
+  local gen2 = ord.blame.refresh_async(bbuf, { repo_root = test_repo, env = test_env }, function(ok_res)
+    fresh_ok = ok_res
+    fresh_done = true
+  end)
+  assert_ok(gen1 and gen2 and gen2 > gen1, "generation counter incremented")
+  assert_ok(vim.wait(5000, function() return fresh_done and stale_result ~= nil end, 10), "rapid async blame settled")
+  assert_eq(stale_result, "stale", "stale async blame response dropped")
+  assert_eq(fresh_ok, true, "latest async blame response applied")
+
+  -- Verify BufWritePost does not call vim.system():wait().
+  local orig_system = vim.system
+  local wait_called = false
+  local async_system_called = false
+  vim.system = function(cmd, opts, on_exit)
+    if on_exit then
+      async_system_called = true
+      return orig_system(cmd, opts, on_exit)
+    end
+    local obj = orig_system(cmd, opts)
+    return setmetatable({}, {
+      __index = function(_, k)
+        if k == "wait" then
+          return function(_, ...)
+            wait_called = true
+            return obj:wait(...)
+          end
+        end
+        return obj[k]
+      end,
+    })
+  end
+  vim.api.nvim_exec_autocmds("BufWritePost", { buffer = bbuf })
+  vim.wait(500, function() return async_system_called end, 10)
+  vim.system = orig_system
+  assert_eq(async_system_called, true, "BufWritePost spawned async vim.system")
+  assert_eq(wait_called, false, "BufWritePost never called :wait()")
+
+  -- 9. Interactive :OrdUndo preview (cancel & confirm) and :OrdOps floating browser.
+  local orig_select = vim.ui.select
+  local select_prompts = {}
+  -- Cancel first: verify dry-run preview shown and no mutation occurs.
+  local ops_before = ord.cli.op_log({ limit = 50 }, { repo_root = test_repo, env = test_env })
+  vim.ui.select = function(items, opts, on_choice)
+    table.insert(select_prompts, opts.prompt or "")
+    on_choice(items[2]) -- Cancel
+  end
+  local preview_data, preview_err = ord.undo({ interactive = true }, { repo_root = test_repo, env = test_env })
+  assert_eq(preview_err, nil, "interactive undo dry-run preview error")
+  assert_ok(preview_data and preview_data.dry_run == true, "interactive undo ran dry-run first")
+  assert_ok(#select_prompts == 1 and select_prompts[1]:find("Ordinality Undo Preview", 1, true) ~= nil, "vim.ui.select showed undo preview")
+  local ops_after_cancel = ord.cli.op_log({ limit = 50 }, { repo_root = test_repo, env = test_env })
+  assert_eq(#ops_after_cancel.operations, #ops_before.operations, "cancelled undo did not mutate repo")
+
+  -- Confirm interactive undo.
+  vim.ui.select = function(items, _, on_choice)
+    on_choice(items[1]) -- Confirm
+  end
+  local _, confirm_err = ord.undo({ interactive = true }, { repo_root = test_repo, env = test_env })
+  assert_eq(confirm_err, nil, "confirmed interactive undo error")
+  local ops_after_confirm = ord.cli.op_log({ limit = 50 }, { repo_root = test_repo, env = test_env })
+  assert_ok(#ops_after_confirm.operations > #ops_before.operations, "confirmed undo recorded undo op")
+  vim.ui.select = orig_select
+
+  -- :OrdOps floating browser (including <CR> dry-run preview + cancel).
+  local ops_buf, ops_win, ops_ui_err = ord.ops({ repo_root = test_repo, env = test_env })
+  assert_eq(ops_ui_err, nil, "ord.ops error")
+  assert_ok(ops_buf and ops_win, "ord.ops opened floating window")
+  local ops_text = table.concat(vim.api.nvim_buf_get_lines(ops_buf, 0, -1, false), "\n")
+  assert_ok(ops_text:find("Ordinality Operations", 1, true) ~= nil, "ops browser header rendered")
+  assert_ok(ops_text:find("[undone]", 1, true) ~= nil, "ops browser displays undone state")
+  -- Trigger <CR> on the first operation row (line 3) and cancel after verifying dry-run preview.
+  local ops_cr_preview = nil
+  vim.ui.select = function(items, opts, on_choice)
+    ops_cr_preview = opts.prompt or ""
+    on_choice(items[2]) -- Cancel
+  end
+  vim.api.nvim_win_set_cursor(ops_win, { 3, 0 })
+  local cr_maps = vim.api.nvim_buf_get_keymap(ops_buf, "n")
+  local cr_cb = nil
+  for _, km in ipairs(cr_maps) do
+    if km.lhs == "<CR>" then
+      cr_cb = km.callback
+      break
+    end
+  end
+  assert_ok(type(cr_cb) == "function", "ops browser registered <CR> keymap")
+  cr_cb()
+  vim.ui.select = orig_select
+  assert_ok(ops_cr_preview and ops_cr_preview:find("Ordinality Undo Preview", 1, true) ~= nil, "ops <CR> previewed undo")
+  vim.api.nvim_win_close(ops_win, true)
+
+  -- 10. Branch picker & argument-less :OrdSwitch.
+  local _, save_clean_err = ord.save("re-save before branch switch", { repo_root = test_repo, env = test_env })
+  assert_eq(save_clean_err, nil, "re-save before branch switch error")
+  local _, br_create_err = ord.switch("feature-picker", { create = true }, { repo_root = test_repo, env = test_env })
+  assert_eq(br_create_err, nil, "create branch feature-picker error")
+
+  local picked_branches = nil
+  vim.ui.select = function(items, opts, on_choice)
+    picked_branches = items
+    for _, item in ipairs(items) do
+      if item.name == "main" then
+        on_choice(item)
+        return
+      end
+    end
+    on_choice(items[1])
+  end
+  ord.config.values.picker = "select"
+  ord.switch(nil, nil, { repo_root = test_repo, env = test_env })
+  vim.ui.select = orig_select
+  assert_ok(picked_branches ~= nil and #picked_branches >= 2, "argument-less switch opened branch picker with branches")
+  local br_after_switch = ord.cli.branch_list({ repo_root = test_repo, env = test_env })
+  assert_eq(br_after_switch.head.branch, "main", "branch picker switched back to main")
+
+  -- 11. :checkhealth ordinality.
+  local health_reports = { ok = {}, warn = {}, error = {}, info = {}, start = {} }
+  local orig_health = vim.health
+  vim.health = {
+    start = function(msg) table.insert(health_reports.start, msg) end,
+    ok = function(msg) table.insert(health_reports.ok, msg) end,
+    warn = function(msg) table.insert(health_reports.warn, msg) end,
+    error = function(msg) table.insert(health_reports.error, msg) end,
+    info = function(msg) table.insert(health_reports.info, msg) end,
+  }
+  local health_ok, health_err = pcall(require("ordinality.health").check)
+  vim.health = orig_health
+  assert_ok(health_ok, "health.check ran without error: " .. tostring(health_err))
+  assert_eq(#health_reports.error, 0, "health.check reported 0 errors")
+  assert_ok(#health_reports.ok >= 3, "health.check reported Neovim version, ord binary, and repo/picker ok")
+
+  -- 12. Async statusline cache (current_change / statusline never block; BufWipeout cleans up).
+  local status_done = false
+  ord.refresh_status_async(bbuf, { repo_root = test_repo, env = test_env }, function()
+    status_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return status_done end, 10), "refresh_status_async completed")
+
+  -- Verify statusline() and current_change() never invoke vim.system synchronously.
+  local sl_spawned = false
+  vim.system = function(...)
+    sl_spawned = true
+    return orig_system(...)
+  end
+  local cc = ord.current_change(bbuf)
+  local sl = ord.statusline(bbuf)
+  vim.system = orig_system
+  assert_eq(sl_spawned, false, "statusline() must never spawn a subprocess")
+  assert_ok(cc ~= nil and cc.short_change_id ~= nil, "current_change returned cached change info")
+  assert_ok(sl:find("ord:", 1, true) == 1, "statusline returned formatted ord: string, got: " .. sl)
+  assert_ok(sl:find("main", 1, true) ~= nil, "statusline includes active branch name: " .. sl)
+
+  -- Verify BufWipeout cleans up blame and statusline caches.
+  vim.api.nvim_buf_delete(bbuf, { force = true })
+  assert_eq(ord.current_change(bbuf), nil, "BufWipeout cleared statusline cache")
+  assert_eq(ord.blame.get_state(bbuf), nil, "BufWipeout cleared blame cache")
+
+  -- 13. Linkable default Ordinality* highlight groups (and user override preservation).
+  for _, group in ipairs({
+    "OrdinalityHeader",
+    "OrdinalityWorkingCopy",
+    "OrdinalityConflict",
+    "OrdinalityAdded",
+    "OrdinalityModified",
+    "OrdinalityDeleted",
+    "OrdinalityRef",
+    "OrdinalityTag",
+    "OrdinalityFooter",
+  }) do
+    local hl = vim.api.nvim_get_hl(0, { name = group, link = true })
+    assert_ok(hl and hl.link ~= nil, "expected default link for highlight group " .. group)
+  end
+  vim.api.nvim_set_hl(0, "OrdinalityHeader", { bold = true, fg = 0x112233 })
+  ord.highlights.setup()
+  local overridden = vim.api.nvim_get_hl(0, { name = "OrdinalityHeader", link = true })
+  assert_eq(overridden.fg, 0x112233, "default=true must preserve user highlight override")
+
+  -- 14. Side-by-side diff filetype detection (known, nil, single-sided) and `q` tab close.
+  local lua_file = test_repo .. "/sample.lua"
+  vim.fn.writefile({ "local x = 1", "return x" }, lua_file)
+  local _, lua_save1_err = ord.save("add sample.lua", { repo_root = test_repo, env = test_env })
+  assert_eq(lua_save1_err, nil, "save sample.lua error")
+
+  vim.fn.writefile({ "local x = 2", "return x" }, lua_file)
+  local tabs_before = #vim.api.nvim_list_tabpages()
+  local left_buf, right_buf = ord.ui.open_file_diff(test_repo, "sample.lua", "@-", nil, { env = test_env })
+  assert_eq(#vim.api.nvim_list_tabpages(), tabs_before + 1, "diff opened in a new tabpage")
+  assert_eq(vim.bo[left_buf].filetype, "lua", "diff left buffer filetype detected as lua")
+  assert_eq(vim.bo[right_buf].filetype, "lua", "diff right buffer filetype detected as lua")
+
+  -- Closing from right_buf via `q` closes the diff tab and wipes both scratch buffers.
+  trigger_buf_keymap(right_buf, "q")
+  assert_eq(#vim.api.nvim_list_tabpages(), tabs_before, "diff tab closed on q from right buffer")
+  assert_eq(vim.api.nvim_buf_is_valid(left_buf), false, "left diff buffer wiped on q")
+  assert_eq(vim.api.nvim_buf_is_valid(right_buf), false, "right diff buffer wiped on q")
+
+  -- Diff with unknown extension (vim.filetype.match -> nil) and single-sided (from_rev = nil) stays safe and closes from left_buf.
+  local unknown_file = test_repo .. "/blob.zzzzunknown"
+  vim.fn.writefile({ "opaque content" }, unknown_file)
+  local u_left, u_right = ord.ui.open_file_diff(test_repo, "blob.zzzzunknown", nil, nil, { env = test_env })
+  assert_ok(vim.api.nvim_buf_is_valid(u_left) and vim.api.nvim_buf_is_valid(u_right), "unknown-ext diff buffers valid")
+  trigger_buf_keymap(u_left, "q")
+  assert_eq(#vim.api.nvim_list_tabpages(), tabs_before, "diff tab closed on q from left buffer")
+  assert_eq(vim.api.nvim_buf_is_valid(u_left), false, "unknown-ext left buffer wiped")
+  assert_eq(vim.api.nvim_buf_is_valid(u_right), false, "unknown-ext right buffer wiped")
+
+  -- 15. :OrdStatus highlights + interactive keymaps (y, ?, r, o, w, d, u).
+  vim.cmd("enew")
+  local orig_edit_win = vim.api.nvim_get_current_win()
+  local s_buf, s_win, s_err = ord.status({ repo_root = test_repo, env = test_env })
+  assert_eq(s_err, nil, "status open error")
+  assert_has_ordinality_extmarks(s_buf, ord.ui.namespace, "OrdStatus")
+
+  -- `?` toggles compact keymap legend on and off.
+  trigger_buf_keymap(s_buf, "?")
+  assert_ok(find_line_matching(s_buf, "Keymap Legend") ~= nil, "? toggles keymap legend on")
+  trigger_buf_keymap(s_buf, "?")
+  assert_eq(find_line_matching(s_buf, "Keymap Legend"), nil, "? toggles keymap legend off")
+
+  -- `y` yanks file path on a file line and working-copy ID on header line.
+  local sample_row = find_line_matching(s_buf, "sample.lua")
+  assert_ok(sample_row ~= nil, "status lists sample.lua")
+  vim.api.nvim_win_set_cursor(s_win, { sample_row, 0 })
+  trigger_buf_keymap(s_buf, "y")
+  assert_eq(vim.fn.getreg('"'), "sample.lua", "y in status yanks selected file path")
+
+  vim.api.nvim_win_set_cursor(s_win, { 1, 0 })
+  trigger_buf_keymap(s_buf, "y")
+  assert_ok(#vim.fn.getreg('"') > 0, "y on status header yanks working-copy change ID")
+
+  -- `r` refreshes status asynchronously in place.
+  local extra_file = test_repo .. "/fresh_refresh.lua"
+  vim.fn.writefile({ "return true" }, extra_file)
+  trigger_buf_keymap(s_buf, "r")
+  local refreshed = vim.wait(5000, function()
+    return find_line_matching(s_buf, "fresh_refresh.lua") ~= nil
+  end, 25)
+  assert_ok(refreshed, "r in status refreshed buffer asynchronously in place")
+
+  -- `o` opens target file in previous editing window.
+  local fresh_row = find_line_matching(s_buf, "fresh_refresh.lua")
+  assert_ok(fresh_row ~= nil, "fresh_refresh.lua present after refresh")
+  vim.api.nvim_win_set_cursor(s_win, { fresh_row, 0 })
+  trigger_buf_keymap(s_buf, "o")
+  assert_eq(vim.api.nvim_get_current_win(), orig_edit_win, "o returned focus to previous editing window")
+  assert_eq(vim.fs.normalize(vim.api.nvim_buf_get_name(0)), vim.fs.normalize(extra_file), "o opened target file")
+
+  -- Re-open status to test `w` (save), `d` (describe), and `u` (undo) with in-place refresh.
+  local s2_buf, s2_win, s2_err = ord.status({ repo_root = test_repo, env = test_env })
+  assert_eq(s2_err, nil, "status reopen error")
+  with_input_stub("save via status keymap", function()
+    trigger_buf_keymap(s2_buf, "w")
+  end)
+  local saved_clean = vim.wait(5000, function()
+    return find_line_matching(s2_buf, "(working copy clean)") ~= nil
+  end, 25)
+  assert_ok(saved_clean, "w in status saved working copy and refreshed to clean")
+
+  with_input_stub("describe via status keymap", function()
+    trigger_buf_keymap(s2_buf, "d")
+  end)
+  local described = vim.wait(5000, function()
+    local log_res = ord.cli.log({ revision = "@", all = false, limit = 1 }, { repo_root = test_repo, env = test_env })
+    return log_res and log_res.revisions and log_res.revisions[1]
+      and log_res.revisions[1].description == "describe via status keymap"
+  end, 25)
+  assert_ok(described, "d in status updated working copy description")
+
+  trigger_buf_keymap(s2_buf, "u")
+  local undone = vim.wait(5000, function()
+    local log_res = ord.cli.log({ revision = "@", all = false, limit = 1 }, { repo_root = test_repo, env = test_env })
+    return log_res and log_res.revisions and log_res.revisions[1]
+      and log_res.revisions[1].description ~= "describe via status keymap"
+  end, 25)
+  assert_ok(undone, "u in status undid last operation")
+  vim.api.nvim_win_close(s2_win, true)
+
+  -- 16. :OrdHistory highlights + y/r keymaps.
+  local h_buf, h_win, h_err = ord.file_history(lua_file, { repo_root = test_repo, env = test_env })
+  assert_eq(h_err, nil, "file_history lua_file error")
+  assert_has_ordinality_extmarks(h_buf, ord.ui.namespace, "OrdHistory")
+  local h_row = find_line_matching(h_buf, "add sample.lua")
+  assert_ok(h_row ~= nil, "file_history lists add sample.lua commit")
+  vim.api.nvim_win_set_cursor(h_win, { h_row, 0 })
+  trigger_buf_keymap(h_buf, "y")
+  assert_ok(#vim.fn.getreg('"') >= 8, "y in file_history yanks change ID")
+  trigger_buf_keymap(h_buf, "r")
+  vim.wait(200, function() return false end)
+  assert_ok(find_line_matching(h_buf, "add sample.lua") ~= nil, "r in file_history preserves content after async refresh")
+  vim.api.nvim_win_close(h_win, true)
+
+  -- 17. :OrdLog highlights + `<CR>` Revision Details -> `<CR>` syntax diff drill-down + d/s/y keymaps.
+  local l_buf, l_win, l_err = ord.log({ repo_root = test_repo, env = test_env })
+  assert_eq(l_err, nil, "log reopen error")
+  assert_has_ordinality_extmarks(l_buf, ord.ui.namespace, "OrdLog")
+
+  local lua_commit_row = find_line_matching(l_buf, "add sample.lua")
+  assert_ok(lua_commit_row ~= nil, "log lists add sample.lua revision")
+  vim.api.nvim_win_set_cursor(l_win, { lua_commit_row, 0 })
+
+  -- `y` yanks change ID from log.
+  trigger_buf_keymap(l_buf, "y")
+  local yanked_chg = vim.fn.getreg('"')
+  assert_ok(#yanked_chg >= 8, "y in log yanks change ID")
+
+  -- `<CR>` opens Revision Details popup with highlights and line-to-file mapping.
+  trigger_buf_keymap(l_buf, "<CR>")
+  local detail_win = vim.api.nvim_get_current_win()
+  local detail_buf = vim.api.nvim_win_get_buf(detail_win)
+  assert_ok(detail_win ~= l_win, "<CR> in log opened Revision Details window")
+  assert_eq(vim.bo[detail_buf].filetype, "ordinality-show", "Revision Details filetype")
+  assert_has_ordinality_extmarks(detail_buf, ord.ui.namespace, "Revision Details")
+
+  local detail_file_row = find_line_matching(detail_buf, "  A sample.lua")
+  assert_ok(detail_file_row ~= nil, "Revision Details lists added sample.lua with A tag")
+  vim.api.nvim_win_set_cursor(detail_win, { detail_file_row, 0 })
+
+  -- `<CR>` on file line in Revision Details opens syntax-highlighted side-by-side diff tab.
+  local tabs_before_drill = #vim.api.nvim_list_tabpages()
+  trigger_buf_keymap(detail_buf, "<CR>")
+  assert_eq(#vim.api.nvim_list_tabpages(), tabs_before_drill + 1, "<CR> in Revision Details opened diff tab")
+  local drill_wins = vim.api.nvim_tabpage_list_wins(0)
+  assert_eq(#drill_wins, 2, "side-by-side diff has 2 windows")
+  local drill_buf_1 = vim.api.nvim_win_get_buf(drill_wins[1])
+  local drill_buf_2 = vim.api.nvim_win_get_buf(drill_wins[2])
+  assert_eq(vim.bo[drill_buf_1].filetype, "lua", "drill-down diff buffer 1 has lua filetype")
+  assert_eq(vim.bo[drill_buf_2].filetype, "lua", "drill-down diff buffer 2 has lua filetype")
+  trigger_buf_keymap(drill_buf_2, "q")
+  assert_eq(#vim.api.nvim_list_tabpages(), tabs_before_drill, "q closed drill-down diff tab")
+  assert_eq(vim.api.nvim_buf_is_valid(drill_buf_1), false, "drill-down diff buffer 1 wiped")
+  assert_eq(vim.api.nvim_buf_is_valid(drill_buf_2), false, "drill-down diff buffer 2 wiped")
+
+  -- Close Revision Details and test `d` (describe) and `s` (switch) in :OrdLog.
+  if vim.api.nvim_win_is_valid(detail_win) then
+    vim.api.nvim_win_close(detail_win, true)
+  end
+  vim.api.nvim_set_current_win(l_win)
+  vim.api.nvim_win_set_cursor(l_win, { lua_commit_row, 0 })
+  with_input_stub("add sample.lua (edited)", function()
+    trigger_buf_keymap(l_buf, "d")
+  end)
+  local log_described = vim.wait(5000, function()
+    return find_line_matching(l_buf, "add sample.lua (edited)") ~= nil
+  end, 25)
+  assert_ok(log_described, "d in log updated description and refreshed log in place")
+
+  -- `s` switches to selected revision (detached) and refreshes log in place.
+  local before_wc = ord.cli.status({ repo_root = test_repo, env = test_env })
+  local switch_row = find_line_matching(l_buf, "add sample.lua (edited)")
+  assert_ok(switch_row ~= nil, "edited revision visible in log")
+  vim.api.nvim_win_set_cursor(l_win, { switch_row, 0 })
+  trigger_buf_keymap(l_buf, "s")
+  local switched = vim.wait(5000, function()
+    local after_wc = ord.cli.status({ repo_root = test_repo, env = test_env })
+    return after_wc and before_wc and after_wc.working_copy ~= before_wc.working_copy
+  end, 25)
+  assert_ok(switched, "s in log switched working copy and refreshed log")
+  vim.api.nvim_win_close(l_win, true)
+
+  -- 18. Async loading (`async = true`) and safe cancellation when window closes early.
+  local a_buf, a_win, a_err = ord.status({ repo_root = test_repo, env = test_env, async = true })
+  assert_eq(a_err, nil, "async status open error")
+  assert_ok(a_buf and a_win, "async status opened immediately")
+  vim.api.nvim_win_close(a_win, true)
+  vim.wait(300, function() return false end)
+  assert_eq(vim.api.nvim_buf_is_valid(a_buf), false, "closed async status buffer wiped cleanly")
 
   io.stdout:write("OK: all editors/neovim headless tests passed\n")
 end
