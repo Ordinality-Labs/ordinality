@@ -31,6 +31,14 @@ pub fn render(summary: &GcSummary, style: Style) -> String {
             style.header("dry-run:"),
             summary.reachable_objects,
         );
+        if summary.ops_pruned > 0 {
+            let _ = writeln!(
+                out,
+                "  {} {} operation(s)",
+                style.header("prune-ops:"),
+                summary.ops_pruned,
+            );
+        }
         let _ = writeln!(
             out,
             "  {} {} objects ({})",
@@ -79,6 +87,14 @@ pub fn render(summary: &GcSummary, style: Style) -> String {
             .saturating_sub(summary.metadata_files_after);
         let mut out = String::new();
         let _ = writeln!(out, "{} compacted repository", style.ok("gc:"));
+        if summary.ops_pruned > 0 {
+            let _ = writeln!(
+                out,
+                "  {} {} operation(s)",
+                style.header("pruned-ops:"),
+                summary.ops_pruned,
+            );
+        }
         let _ = writeln!(
             out,
             "  {} {} objects ({} -> {})",
@@ -136,6 +152,7 @@ pub(crate) fn write_summary_json<S: json::JsonSink>(
 ) {
     w.object(|obj| {
         obj.field_bool("dry_run", summary.dry_run);
+        obj.field_u64("ops_pruned", summary.ops_pruned);
         obj.field_u64("reachable_objects", summary.reachable_objects);
         obj.field_u64("packed_objects", summary.packed_objects);
         obj.field_u64(
@@ -181,6 +198,7 @@ pub(crate) fn write_summary_json<S: json::JsonSink>(
 pub fn summary_json(summary: &GcSummary) -> Json {
     Json::Object(vec![
         ("dry_run", Json::Bool(summary.dry_run)),
+        ("ops_pruned", Json::Number(summary.ops_pruned)),
         ("reachable_objects", Json::Number(summary.reachable_objects)),
         ("packed_objects", Json::Number(summary.packed_objects)),
         (
@@ -297,6 +315,7 @@ mod tests {
     fn sample_summary(dry_run: bool) -> GcSummary {
         GcSummary {
             dry_run,
+            ops_pruned: 0,
             reachable_objects: 42,
             packed_objects: 10,
             packed_uncompressed_bytes: 1536,
@@ -330,11 +349,7 @@ mod tests {
             } else {
                 Vec::new()
             },
-            rescued_revision: if dry_run {
-                None
-            } else {
-                Some("deadbeef\x1b[31m".to_owned())
-            },
+            rescued_revision: (!dry_run).then(|| "deadbeef\x1b[31m".to_owned()),
         }
     }
 

@@ -35,6 +35,7 @@ mod frames_zero;
 pub mod memory;
 #[doc(hidden)]
 pub mod oplog;
+mod oplog_compact;
 mod oplog_resume;
 
 pub use action_log::{
@@ -50,6 +51,7 @@ pub use frames::combine_prefix_crc;
 pub use frames::{OpenReport, ReadReport};
 pub use memory::MemoryLogStorage;
 pub use oplog::{DecodedOpLogEntry, DecodedOpLogPrefix, OpLogFile, OpLogPrefix, MAX_OP_RECORD};
+pub use oplog_compact::OPLOG_COMPACT_TEMP_PREFIX;
 
 use std::sync::Arc;
 
