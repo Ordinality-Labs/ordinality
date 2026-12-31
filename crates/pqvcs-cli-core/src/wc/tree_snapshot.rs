@@ -314,6 +314,7 @@ impl TreeAttrSummary {
             entries: total_entries,
             path_bytes: total_path_bytes,
             max_depth,
+            max_depth_exact: true,
         };
         stats.check_at(0, 0)?;
 

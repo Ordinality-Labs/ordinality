@@ -538,6 +538,7 @@ class CiScopeConformanceMixin:
             "test_pr_workbench_and_cli_coverage.py",
             "test_prototype_cli_audit.py",
             "test_sticky_header_focus.py",
+            "test_workbench_cli_browser.py",
         }
         self.assertTrue(
             expected_suites.issubset(discovered),
