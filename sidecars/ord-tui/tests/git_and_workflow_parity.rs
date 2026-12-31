@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use crossterm::event::KeyCode;
 
+use common::client::{op_log, stash_list};
 use common::input::{ctrl, key};
 use common::process::{run_ord, setup_repo};
 use common::render::render_at;
@@ -60,14 +61,14 @@ fn op_log_tab_renders_9_tabs_at_80_cols_and_supports_dry_run_restore() {
     // Move to the earlier save operation, preview restore, cancel (no mutation), then confirm.
     app.handle_key(key(KeyCode::Char('j')));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
-    let ops_before = app.client.op_log(50).unwrap().operations.len();
+    let ops_before = op_log(&app.client, 50).unwrap().operations.len();
 
     app.handle_key(key(KeyCode::Char('R')));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     app.handle_key(key(KeyCode::Char('n')));
     assert!(app.modal.is_none());
-    let ops_after_cancel = app.client.op_log(50).unwrap().operations.len();
+    let ops_after_cancel = op_log(&app.client, 50).unwrap().operations.len();
     assert_eq!(
         ops_before, ops_after_cancel,
         "canceling restore must not mutate repo"
@@ -78,7 +79,7 @@ fn op_log_tab_renders_9_tabs_at_80_cols_and_supports_dry_run_restore() {
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     app.handle_key(key(KeyCode::Char('y')));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
-    let ops_after_confirm = app.client.op_log(50).unwrap().operations.len();
+    let ops_after_confirm = op_log(&app.client, 50).unwrap().operations.len();
     assert!(
         ops_after_confirm > ops_before,
         "confirming op restore should record a new operation"
@@ -106,7 +107,7 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     assert!(app.wait_for_idle(Duration::from_secs(10)));
 
     // 1. Split dry-run cancel vs confirm (splitting @-)
-    let ops_before = app.client.op_log(50).unwrap().operations.len();
+    let ops_before = op_log(&app.client, 50).unwrap().operations.len();
     app.preview_split(SplitOptions {
         revision: Some("@-".to_owned()),
         message: Some("split a".to_owned()),
@@ -119,7 +120,10 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     app.handle_key(key(KeyCode::Esc));
-    assert_eq!(ops_before, app.client.op_log(50).unwrap().operations.len());
+    assert_eq!(
+        ops_before,
+        op_log(&app.client, 50).unwrap().operations.len()
+    );
 
     app.preview_split(SplitOptions {
         revision: Some("@-".to_owned()),
@@ -134,10 +138,10 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     app.handle_key(key(KeyCode::Char('y')));
     assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
-    assert!(app.client.op_log(50).unwrap().operations.len() > ops_before);
+    assert!(op_log(&app.client, 50).unwrap().operations.len() > ops_before);
 
     // 2. Revert dry-run cancel vs confirm
-    let ops_before_revert = app.client.op_log(50).unwrap().operations.len();
+    let ops_before_revert = op_log(&app.client, 50).unwrap().operations.len();
     app.preview_revert(vec!["@-".to_owned()]);
     assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
@@ -145,7 +149,7 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     app.handle_key(key(KeyCode::Char('n')));
     assert_eq!(
         ops_before_revert,
-        app.client.op_log(50).unwrap().operations.len()
+        op_log(&app.client, 50).unwrap().operations.len()
     );
 
     app.preview_revert(vec!["@-".to_owned()]);
@@ -153,7 +157,7 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     app.handle_key(key(KeyCode::Char('y')));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
-    assert!(app.client.op_log(50).unwrap().operations.len() > ops_before_revert);
+    assert!(op_log(&app.client, 50).unwrap().operations.len() > ops_before_revert);
 
     // 3. Merge dry-run cancel vs confirm
     run_ord(&ord, &repo, &key_dir, &["branch", "create", "feat"]);
@@ -174,7 +178,7 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
         &["switch", "--non-interactive", "main"],
     );
 
-    let ops_before_merge = app.client.op_log(50).unwrap().operations.len();
+    let ops_before_merge = op_log(&app.client, 50).unwrap().operations.len();
     app.preview_merge(vec!["feat".to_owned()]);
     assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
@@ -182,7 +186,7 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     app.handle_key(key(KeyCode::Char('n')));
     assert_eq!(
         ops_before_merge,
-        app.client.op_log(50).unwrap().operations.len()
+        op_log(&app.client, 50).unwrap().operations.len()
     );
 
     app.preview_merge(vec!["feat".to_owned()]);
@@ -310,7 +314,7 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     app.handle_key(key(KeyCode::Enter));
     assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
-    assert_eq!(app.client.stash_list().unwrap().stashes.len(), 1);
+    assert_eq!(stash_list(&app.client).unwrap().stashes.len(), 1);
     assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), original_a);
 
     // Apply via stash menu -> background stash_list -> dry-run confirm -> cancel leaves working copy & stash intact
@@ -330,7 +334,7 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     ));
     app.handle_key(key(KeyCode::Char('n')));
     assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), original_a);
-    assert_eq!(app.client.stash_list().unwrap().stashes.len(), 1);
+    assert_eq!(stash_list(&app.client).unwrap().stashes.len(), 1);
 
     // Confirm Apply -> working copy gets stashed edit, stash is kept
     app.handle_key(key(KeyCode::Char('z')));
@@ -346,7 +350,7 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
         fs::read_to_string(repo.join("a.txt")).unwrap(),
         "stashed edit\n"
     );
-    assert_eq!(app.client.stash_list().unwrap().stashes.len(), 1);
+    assert_eq!(stash_list(&app.client).unwrap().stashes.len(), 1);
 
     // Restore a.txt, then Pop via stash menu -> dry-run confirm -> Esc cancels cleanly -> y pops & drops
     run_ord(&ord, &repo, &key_dir, &["restore", "--", "a.txt"]);
@@ -364,7 +368,7 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     ));
     app.handle_key(key(KeyCode::Esc));
     assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), original_a);
-    assert_eq!(app.client.stash_list().unwrap().stashes.len(), 1);
+    assert_eq!(stash_list(&app.client).unwrap().stashes.len(), 1);
 
     app.handle_key(key(KeyCode::Char('z')));
     app.handle_key(key(KeyCode::Char('j'))); // Pop
@@ -378,14 +382,14 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
         fs::read_to_string(repo.join("a.txt")).unwrap(),
         "stashed edit\n"
     );
-    assert!(app.client.stash_list().unwrap().stashes.is_empty());
+    assert!(stash_list(&app.client).unwrap().stashes.is_empty());
 
     // Push again and Drop via stash menu -> dry-run confirm cancel keeps stash, 'y' drops it
     app.handle_key(key(KeyCode::Char('z')));
     app.handle_key(key(KeyCode::Enter)); // Push
     app.handle_key(key(KeyCode::Enter)); // empty message
     assert!(app.wait_for_idle(Duration::from_secs(10)));
-    assert_eq!(app.client.stash_list().unwrap().stashes.len(), 1);
+    assert_eq!(stash_list(&app.client).unwrap().stashes.len(), 1);
 
     app.handle_key(key(KeyCode::Char('z')));
     app.handle_key(key(KeyCode::Char('j')));
@@ -400,7 +404,7 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
         Some(ActiveModal::Confirm(ref c)) if matches!(c.action, ConfirmAction::StashDrop { .. })
     ));
     app.handle_key(key(KeyCode::Char('n')));
-    assert_eq!(app.client.stash_list().unwrap().stashes.len(), 1);
+    assert_eq!(stash_list(&app.client).unwrap().stashes.len(), 1);
 
     app.handle_key(key(KeyCode::Char('z')));
     app.handle_key(key(KeyCode::Char('j')));
@@ -412,7 +416,7 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     app.handle_key(key(KeyCode::Char('y')));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
-    assert!(app.client.stash_list().unwrap().stashes.is_empty());
+    assert!(stash_list(&app.client).unwrap().stashes.is_empty());
 
     app.shutdown();
     let _ = fs::remove_dir_all(&base);
