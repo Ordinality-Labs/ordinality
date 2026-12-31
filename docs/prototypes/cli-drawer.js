@@ -253,15 +253,27 @@
           if (tok === '--author') {
             if (li + 1 >= args.length || args[li + 1].indexOf('-') === 0) {
               var missingAuthorMsg =
-                'error: flag `--author` requires a value (use `--author all|human|agent|bridge`).';
+                'error: flag `--author` requires a value (use `--author <TEXT>`).';
               return { output: missingAuthorMsg, exitCode: 1, announcement: missingAuthorMsg, isError: true };
             }
-            reqAuthor = args[li + 1].toLowerCase();
+            reqAuthor = args[li + 1].trim().toLowerCase();
             li += 1;
           } else if (tok.indexOf('--author=') === 0) {
-            reqAuthor = tok.slice('--author='.length).toLowerCase();
+            var eqAuthorVal = tok.slice('--author='.length).trim();
+            if (!eqAuthorVal) {
+              var missingEqAuthorMsg =
+                'error: flag `--author` requires a value (use `--author <TEXT>`).';
+              return { output: missingEqAuthorMsg, exitCode: 1, announcement: missingEqAuthorMsg, isError: true };
+            }
+            reqAuthor = eqAuthorVal.toLowerCase();
           } else if (validValueFlags.indexOf(tok) !== -1) {
             li += 1;
+          } else if (
+            tok.indexOf('--revision=') === 0 ||
+            tok.indexOf('-r=') === 0 ||
+            tok.indexOf('-n=') === 0
+          ) {
+            // supported value flag with inline assignment
           } else if (validBoolFlags.indexOf(tok) !== -1) {
             // supported boolean flag
           } else if (tok.indexOf('-') === 0) {
@@ -272,7 +284,7 @@
         if (unknownFlag) {
           var flagHint =
             unknownFlag === '--actor' || unknownFlag === '--node'
-              ? ' Use `--author all|human|agent|bridge` instead.'
+              ? ' Use `--author <TEXT>` instead.'
               : '';
           var unknownFlagMsg =
             'error: unknown flag `' + unknownFlag + '` for `ord log`.' + flagHint;
@@ -280,11 +292,9 @@
         }
         var hasExplicitFilter = false;
         if (reqAuthor !== null) {
-          if (['all', 'human', 'agent', 'bridge'].indexOf(reqAuthor) !== -1) {
-            state.actionLogFilter = reqAuthor;
-            state.actionLogNode = 'all';
-            hasExplicitFilter = true;
-          }
+          state.actionLogFilter = reqAuthor;
+          state.actionLogNode = 'all';
+          hasExplicitFilter = true;
         } else if (args.length === 0) {
           state.actionLogFilter = 'all';
           state.actionLogNode = 'all';
@@ -591,9 +601,31 @@
     };
   }
 
+  function matchesAuthorFilter(entry, actor, node, rawFilter) {
+    var filter = String(rawFilter || 'all').toLowerCase();
+    if (filter === 'all') return true;
+    if (filter === 'human' || filter === 'agent' || filter === 'bridge') {
+      return actor === filter;
+    }
+    var authorHaystack = [
+      actor,
+      node,
+      entry.author,
+      entry.signer,
+      entry.cardActorLabel,
+      entry.warrant && entry.warrant.assignee,
+      entry.subtitle
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return authorHaystack.indexOf(filter) !== -1;
+  }
+
   window.OrdCliDrawer = {
     create: create,
     writeClipboardText: writeClipboardText,
-    flashCopyButton: flashCopyButton
+    flashCopyButton: flashCopyButton,
+    matchesAuthorFilter: matchesAuthorFilter
   };
 })();
