@@ -333,6 +333,7 @@ fn compute_wave_merge(
 
     let mut cache = TreeCache::new(store);
     cache.load_local_stats(repo);
+    cache.load_commit_graph(repo);
     for parent_id in &parents {
         let change = load_change(store, parent_id)?;
         ensure_no_existing_conflicts(&mut cache, parent_id, &change, active_wc, "merge")?;
